@@ -7,8 +7,10 @@ from django.core.cache import cache
 from django.core.management import call_command
 from django.test import override_settings
 from obs import metrics
+from obs.exporter import RENDER_REASONS, RENDERS_BY_PURPOSE, render_labels, seed_series
 from obs.metrics import PREFIX, CounterLostError
 from obs.models import MetricSnapshot
+from prometheus_client import REGISTRY
 
 from next.boundaries import ErrorKind
 from next.components.signals import (
@@ -30,6 +32,7 @@ from next.forms.signals import (
 )
 from next.pages.signals import context_registered, page_rendered, template_loaded
 from next.partial.signals import partial_backend_loaded
+from next.requests import PrefetchDepth, Purpose
 from next.router import CutKind
 from next.server import iter_all_autoreload_watch_specs
 from next.server.signals import watch_specs_ready
@@ -610,6 +613,72 @@ class TestLatencyStream:
         html = navigation_html(navigation)
         assert shown in html
         assert hidden not in html
+
+
+RENDERED_PAGE = "/stats/static/"
+
+
+def render_counts() -> dict[tuple[Purpose, PrefetchDepth | None], float | None]:
+    return {
+        (purpose, depth): REGISTRY.get_sample_value(
+            "next_page_renders_total", render_labels(purpose, depth)
+        )
+        for purpose, depth in RENDER_REASONS
+    }
+
+
+class TestRenderPurpose:
+    """Every page render counts under the purpose and depth of its `request.next`."""
+
+    @pytest.fixture(autouse=True)
+    def fresh_renders(self) -> None:
+        RENDERS_BY_PURPOSE.clear()
+        seed_series()
+
+    def test_every_reason_exports_zero_before_any_render(self) -> None:
+        assert set(render_counts().values()) == {0}
+
+    @pytest.mark.parametrize(
+        ("send", "reason"),
+        [
+            (lambda client: client.get(RENDERED_PAGE), (Purpose.DOCUMENT, None)),
+            (lambda client: client.navigate(RENDERED_PAGE), (Purpose.NAVIGATE, None)),
+            (
+                lambda client: client.navigate(RENDERED_PAGE, prefetch=True),
+                (Purpose.PREFETCH, PrefetchDepth.SHELL),
+            ),
+            (
+                lambda client: client.navigate(
+                    RENDERED_PAGE, headers={"X-Next-Prefetch": "full"}
+                ),
+                (Purpose.PREFETCH, PrefetchDepth.FULL),
+            ),
+            (
+                lambda client: client.get(
+                    RENDERED_PAGE, headers={"Sec-Purpose": "prefetch"}
+                ),
+                (Purpose.SPECULATION, None),
+            ),
+        ],
+        ids=("document", "navigate", "shell", "full", "speculation"),
+    )
+    def test_a_render_counts_under_its_own_reason_alone(
+        self, next_client, send, reason
+    ) -> None:
+        send(next_client)
+        counts = render_counts()
+        assert counts.pop(reason) == 1
+        assert set(counts.values()) == {0}
+
+    def test_a_zone_poll_renders_no_page(self, next_client) -> None:
+        next_client.get_zones("/", "overview-totals")
+        assert set(render_counts().values()) == {0}
+
+    @override_settings(DEBUG=True)
+    def test_the_exposition_labels_a_shell_prefetch(self, next_client) -> None:
+        next_client.navigate(RENDERED_PAGE, prefetch=True)
+        body = next_client.get("/metrics/").content.decode()
+        assert 'next_page_renders_total{depth="shell",purpose="prefetch"} 1.0' in body
 
 
 PAGE_RENDERS = "/stats/pages/"

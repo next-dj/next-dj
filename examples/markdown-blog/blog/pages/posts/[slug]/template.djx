@@ -1,1 +1,6 @@
+{% if landed %}
+  <aside data-landing class="not-prose mb-6 rounded-md border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
+    New here? <a href="{% url 'next:page_' %}" class="font-medium text-foreground hover:underline">Browse every post</a> or follow the <a href="{% url 'feed' %}" class="font-medium text-foreground hover:underline">RSS feed</a>.
+  </aside>
+{% endif %}
 {{ article.html }}

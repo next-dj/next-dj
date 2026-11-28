@@ -332,6 +332,8 @@ Every post link the router owns is prefetched once it scrolls into view, on top 
 
 The "Print view" link in [`posts/layout.djx`](blog/pages/posts/layout.djx) opts out with `data-next-prefetch="off"`. The print view starts its own root layout, so a navigation to it is a hard load: the router answers with a `visit` operation and the browser loads the URL as a new document. A prefetch of that link would render the whole print page for an answer the click never applies. `TestIndex` reads the `prefetch` mode the page hands the router, and `TestPrintView` the attribute on the link and the `visit` cut of the navigation.
 
+A post reads `request.next` for one thing, a note for a reader who comes from outside the blog. The `landed` callable in [`posts/[slug]/page.py`](blog/pages/posts/[slug]/page.py) is true when `request.next.purpose` is `Purpose.DOCUMENT` or `Purpose.SPECULATION`, the way a reader from a search page or a shared link arrives, and the post template then opens with a "New here?" note linking the index and the feed. A navigation or a router prefetch at either depth only ever answers a reader already on the blog, so its answer leaves the note out. The `welcome` post embeds a script, so the router loads it whole and the note shows there after a click too. `TestLandingNote` sends a document load, a browser prefetch, a navigation and both prefetch depths, and the browser suite opens a post directly and then through a link of the index.
+
 ## Gotchas
 
 ### A page needs a body source, and a layout is none

@@ -7,6 +7,7 @@ from prometheus_client import Counter, Gauge, Histogram
 
 from next.realtime.frames import UpstreamError
 from next.realtime.signals import UnsubscribeReason
+from next.requests import PrefetchDepth, Purpose
 
 
 TRANSPORTS = ("sse", "ws")
@@ -52,6 +53,24 @@ UPSTREAM_REJECTED = Counter(
     "Upstream events that were not delivered, by the reason of the failed ack.",
     ["reason"],
 )
+RENDERS_BY_PURPOSE = Counter(
+    "next_page_renders",
+    "Page renders, by the purpose and the prefetch depth of request.next.",
+    ["purpose", "depth"],
+)
+
+RENDER_REASONS = (
+    (Purpose.DOCUMENT, None),
+    (Purpose.NAVIGATE, None),
+    (Purpose.SPECULATION, None),
+    (Purpose.PREFETCH, PrefetchDepth.SHELL),
+    (Purpose.PREFETCH, PrefetchDepth.FULL),
+)
+
+
+def render_labels(purpose: Purpose, depth: PrefetchDepth | None) -> dict[str, str]:
+    """Return the labels of one page render, an empty depth outside a prefetch."""
+    return {"purpose": purpose.value, "depth": depth.value if depth else ""}
 
 
 def seed_series() -> None:
@@ -69,6 +88,8 @@ def seed_series() -> None:
         PRESENCE_SNAPSHOTS.labels(family=family)
     for error in UpstreamError:
         UPSTREAM_REJECTED.labels(reason=error.value)
+    for purpose, depth in RENDER_REASONS:
+        RENDERS_BY_PURPOSE.labels(**render_labels(purpose, depth))
 
 
 def topic_family(topic: str) -> str:
