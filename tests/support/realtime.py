@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from functools import partial
 
 import fakeredis
-import fakeredis._basefakesocket
-import fakeredis._commands
+import fakeredis._helpers
+import fakeredis._socket._base
 import fakeredis.aioredis
 import pytest
 from django.contrib.auth import get_user_model, login
@@ -266,7 +266,7 @@ class ServerClock:
 
 def freeze_fakeredis(monkeypatch: pytest.MonkeyPatch, clock: ServerClock) -> None:
     """Make fakeredis read `clock` for `TIME`, key expiry and timestamp arguments."""
-    for module in (server_mixin, fakeredis._basefakesocket, fakeredis._commands):
+    for module in (server_mixin, fakeredis._socket._base, fakeredis._helpers):
         monkeypatch.setattr(module, "time", clock)
 
 

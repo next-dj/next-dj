@@ -77,7 +77,7 @@ dev = [
     "markdown>=3.7",
     "prometheus-client>=0.21",
     "time-machine>=2.16",
-    "fakeredis[lua]>=2",
+    "fakeredis[lua]>=2.41",
     "redis>=8",
     "pytest-randomly==5.1.0",
     "defusedxml==0.7.1",
