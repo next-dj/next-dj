@@ -1,4 +1,5 @@
 import gzip
+import secrets
 import zlib
 
 import pytest
@@ -80,9 +81,14 @@ class TestGzipBackend:
         assert len(sizes) > 1
         assert max(sizes) - min(sizes) <= 9
 
-    def test_a_padded_name_sets_the_flag(self) -> None:
-        named = {GzipBackend().compress_once(b"x", 4, pad=4)[3] for _ in range(40)}
-        assert named == {0, gzip.FNAME}
+    @pytest.mark.parametrize(
+        ("size", "flag"), [(0, 0), (1, gzip.FNAME), (4, gzip.FNAME)]
+    )
+    def test_a_padded_name_sets_the_flag(self, monkeypatch, size, flag) -> None:
+        monkeypatch.setattr(secrets, "randbelow", lambda _bound: size)
+        assert GzipBackend().compress_once(b"x", 4, pad=4)[3] == flag
+
+    def test_no_padding_sets_no_flag(self) -> None:
         assert GzipBackend().compress_once(b"x", 4)[3] == 0
 
     def test_a_padded_stream_carries_its_name_once_and_checks_out(self) -> None:
