@@ -311,8 +311,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``router_cleared``
      - ``next.router.navigation.Routing``
      - ``reason``, ``request``
-     - Once per request whose response tells the client router to drop its snapshots and its prefetched answers with ``X-Next-Router: clear``, sent from ``router_clear`` even while the router is off.
+     - Once per request whose response tells the client router to drop its snapshots and its prefetched answers with ``X-Next-Router: clear``.
        ``reason`` is ``login`` or ``logout`` from the auth signals, ``session`` for a session key that changed during the request, or what ``router_clear(request, reason)`` passed, ``policy`` by default.
+       The framework clears on a login, a logout and a changed session key only while the router is on, and a ``router_clear`` call from project code sends the signal even while the router is off.
    * - ``routes_reloaded``
      - The route manager class
      - none

@@ -74,13 +74,15 @@ The request namespace
 ``request.next`` tells a view or a template why next.dj renders the page.
 ``request.next.purpose`` is the reason, a ``Purpose`` that reads ``document`` for a plain page load, ``navigate`` for a client router navigation, ``prefetch`` for a router prefetch, and ``speculation`` for a browser prefetch.
 ``request.next.depth`` is how much of the page a router prefetch asks for, ``PrefetchDepth.SHELL`` or ``PrefetchDepth.FULL``, and it is ``None`` on every other request.
-``purpose`` is never ``None``, and a request ``note_purpose`` never marked answers ``Purpose.DOCUMENT``, a form re-render, a login view, and a plain Django view alike.
-``purpose_of(request)`` and ``depth_of(request)`` read the same two values off any request without creating the namespace.
+``purpose`` is never ``None``, and a namespace ``note_purpose`` never marked answers ``Purpose.DOCUMENT``, the one of a form action and of the page it re-renders included.
+Every page view creates the namespace before the page code runs.
+A request no next.dj code wrote to, such as the one of a plain Django view or of a login view while the router is off, carries no ``request.next`` at all, and reading the attribute there raises ``AttributeError``.
+``purpose_of(request)`` and ``depth_of(request)`` read the same two values off any request without creating the namespace, and they answer ``Purpose.DOCUMENT`` and ``None`` for a request that carries none.
 
 ``request.next`` is owned by next.dj, and that is a hard requirement.
 A project never assigns it.
 Any value other than the namespace the framework made, ``None`` included, makes the next framework read of it raise :exc:`~django.core.exceptions.ImproperlyConfigured`.
-The read can come from anywhere, a page view, the auth login and logout signals, a middleware, or a plain template that renders a component or reads consent.
+The read can come from anywhere, a page view, the auth login and logout signals while the router is on, a middleware, or a plain template that renders a component or reads consent.
 The refusal is deliberate, because the framework keeps no tolerance path that would let two owners of one attribute disagree silently.
 Keep project state under an attribute with a name of the project's own.
 

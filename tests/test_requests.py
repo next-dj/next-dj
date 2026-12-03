@@ -25,7 +25,8 @@ from next.requests import (
     next_of,
     purpose_of,
 )
-from next.testing import AsyncNextClient, NextClient
+from next.router import router_cleared
+from next.testing import AsyncNextClient, NextClient, capture_signals
 from tests.support import isolated_form_registries, routed
 from tests.support.cases.requests import KindCase
 from tests.support.requests import FORMS_PAGE, SITE_PAGES, URLCONF
@@ -496,3 +497,19 @@ class TestLoginNamespace:
             response = NextClient().post("/login/", _CREDENTIALS)
         assert response.status_code == 302
         assert "next" not in vars(_settled(response))
+
+    def test_the_router_off_sends_no_clear(self) -> None:
+        get_user_model().objects.create_user(**_CREDENTIALS)
+        with (
+            routed(SITE_PAGES, urlconf=URLCONF),
+            capture_signals(router_cleared) as recorder,
+        ):
+            response = NextClient().post("/login/", _CREDENTIALS)
+        assert response.status_code == 302
+        assert recorder.events == []
+
+    def test_the_router_on_sends_the_login_clear(self, kinds_client) -> None:
+        get_user_model().objects.create_user(**_CREDENTIALS)
+        with capture_signals(router_cleared) as recorder:
+            kinds_client.post("/login/", _CREDENTIALS)
+        assert [event.kwargs["reason"] for event in recorder.events] == ["login"]

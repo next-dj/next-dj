@@ -270,7 +270,7 @@ On the request
    ``RequestState`` in ``next/defer/state.py`` sits on ``request.next.defer``, one slot of the namespace of :ref:`ref-request-next`.
    It holds the delivery decision, the server facts, the URL kwargs a trip token binds, the subjects issued to a binding, the context processor results the jobs share, and the session a render outside a render session counts on.
    Its lazy fields are made once under one lock, whichever thread asks first.
-   The kernel types the slot as ``object`` and the feature narrows it, since the kernel never imports the feature.
+   ``next.requests`` names ``RequestState`` for the slot under ``TYPE_CHECKING`` only, so the foundation never imports the feature at run time.
 In context variables
    The render session in ``next/boundaries/ids.py`` follows the context into a template render and across a hop.
    The current job and its deadline, kept in ``next/bridge/deadline.py``, are set around a task, and the error scope of an error boundary lives in ``next.boundaries``.

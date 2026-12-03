@@ -36,7 +36,7 @@ def _clear_reason(request: HttpRequest) -> str | None:
 def router_clear(request: HttpRequest, reason: str = "policy") -> None:
     """Tell the client router to flush every prefetch and snapshot on this response.
 
-    Login, logout and a session key cycle send it on their own.
+    While the router is on, login, logout and a session key cycle send it on their own.
     """
     if _clear_reason(request) is not None:
         return
