@@ -1,8 +1,13 @@
 from blog.posts import SOCIAL_IMAGE, Post, load_post
+from django.http import HttpRequest
 
 from next import context, page
 from next.pages import MetadataDict
 from next.pages.metadata import absolute_url
+from next.requests import Purpose
+
+
+LANDING_PURPOSES = frozenset({Purpose.DOCUMENT, Purpose.SPECULATION})
 
 
 @context("article", inherit_context=True)
@@ -15,6 +20,12 @@ def article(slug: str) -> Post:
 def post(article: Post) -> dict[str, str]:
     """Hand the share button the two fields it reads from `window.Next.context`."""
     return {"slug": article.slug, "title": article.title}
+
+
+@context("landed")
+def landed(request: HttpRequest) -> bool:
+    """Tell a reader who opened the post as a document from one the router brought."""
+    return request.next.purpose in LANDING_PURPOSES
 
 
 @page.metadata

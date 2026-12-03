@@ -244,7 +244,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - After ``Page.render`` produces HTML and injects static assets.
        ``duration_ms`` times the render.
        ``context_keys`` is the tuple of context keys.
-       ``purpose`` is the ``Purpose`` of ``request.next``, ``document``, ``navigate``, ``prefetch`` or ``speculation``.
+       ``purpose`` is the ``Purpose`` of ``request.next``, ``document`` by default, ``navigate``, ``prefetch`` or ``speculation``.
        ``depth`` is the ``PrefetchDepth`` of ``request.next``, ``shell`` or ``full`` for a router prefetch and ``None`` for any other request.
        ``depth`` does not count visits, so see :ref:`topics-router-prefetch-visits` for how to count them.
        Fired only when a receiver for ``Page`` is connected, and the ``duration_ms`` timer runs under the same gate.
@@ -311,8 +311,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``router_cleared``
      - ``next.router.navigation.Routing``
      - ``reason``, ``request``
-     - Once per request whose response tells the client router to drop its snapshots and its prefetched answers with ``X-Next-Router: clear``, sent from ``router_clear`` even while the router is off.
+     - Once per request whose response tells the client router to drop its snapshots and its prefetched answers with ``X-Next-Router: clear``.
        ``reason`` is ``login`` or ``logout`` from the auth signals, ``session`` for a session key that changed during the request, or what ``router_clear(request, reason)`` passed, ``policy`` by default.
+       The framework clears on a login, a logout and a changed session key only while the router is on, and a ``router_clear`` call from project code sends the signal even while the router is off.
    * - ``routes_reloaded``
      - The route manager class
      - none

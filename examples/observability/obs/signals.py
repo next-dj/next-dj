@@ -30,6 +30,7 @@ from next.realtime.signals import (
     upstream_received,
     upstream_rejected,
 )
+from next.requests import PrefetchDepth, Purpose
 from next.server.signals import watch_specs_ready
 from next.static.signals import (
     asset_registered,
@@ -42,11 +43,13 @@ from next.urls.signals import page_backend_loaded, route_registered, routes_relo
 from .exporter import (
     MESSAGES_PUBLISHED,
     PRESENCE_SNAPSHOTS,
+    RENDERS_BY_PURPOSE,
     STREAM_DURATION,
     STREAM_UNSUBSCRIBES,
     STREAMS_OPEN,
     UPSTREAM_EVENTS,
     UPSTREAM_REJECTED,
+    render_labels,
     topic_family,
 )
 from .metrics import incr
@@ -100,10 +103,15 @@ def on_context_registered(file_path: object = None, **kwargs: object) -> None:
 
 @receiver(page_rendered)
 def on_page_rendered(
-    file_path: object = None, duration_ms: float | None = None, **kwargs: object
+    file_path: object = None,
+    duration_ms: float | None = None,
+    purpose: Purpose = Purpose.DOCUMENT,
+    depth: PrefetchDepth | None = None,
+    **kwargs: object,
 ) -> None:
-    """Count page renders and accumulate their render-time milliseconds."""
+    """Count page renders, accumulate their milliseconds and label them by purpose."""
     incr("pages.rendered", page_key(file_path))
+    RENDERS_BY_PURPOSE.labels(**render_labels(purpose, depth)).inc()
     if duration_ms is not None:
         incr("pages.duration_ms_total", page_key(file_path), by=int(duration_ms) or 1)
 

@@ -93,6 +93,40 @@ class TestPost:
         assert next_client.get("/posts/missing/").status_code == 404
 
 
+LANDING = "data-landing"
+HELLO_BODY = "Short one. Just enough to prove the render pipeline works."
+
+
+class TestLandingNote:
+    """Only a post opened as a document greets the reader with the landing note."""
+
+    def test_a_document_load_shows_the_note_with_its_links(self, next_client) -> None:
+        body = next_client.get("/posts/hello-world/").content.decode()
+        assert LANDING in body
+        assert find_anchor(body, href="/", text="Browse every post")
+        assert find_anchor(body, href="/feed.xml", text="RSS feed")
+
+    def test_a_browser_prefetch_shows_the_note(self, next_client) -> None:
+        response = next_client.get(
+            "/posts/hello-world/", headers={"Sec-Purpose": "prefetch"}
+        )
+        assert LANDING in response.content.decode()
+
+    @pytest.mark.parametrize(
+        "sent",
+        [{}, {"prefetch": True}, {"headers": {"X-Next-Prefetch": "full"}}],
+        ids=("navigate", "shell", "full"),
+    )
+    def test_a_router_answer_leaves_the_note_out(self, next_client, sent) -> None:
+        step = next_client.navigate("/posts/hello-world/", origin="/", **sent)
+        body = step.response.content.decode()
+        assert HELLO_BODY in body
+        assert LANDING not in body
+
+    def test_the_index_has_no_note(self, next_client) -> None:
+        assert LANDING not in next_client.get("/").content.decode()
+
+
 class TestBreadcrumbs:
     """`{% breadcrumbs as crumbs %}` walks the page tree from the index down."""
 

@@ -126,7 +126,8 @@ Clearing the router
 
 .. autofunction:: next.router.router_clear
 
-The framework calls it with the reason ``login`` from ``user_logged_in``, ``logout`` from ``user_logged_out``, and ``session`` for a request whose session key changed, the signed-cookie engine left out.
+While the router is on, the framework calls it with the reason ``login`` from ``user_logged_in``, ``logout`` from ``user_logged_out``, and ``session`` for a request whose session key changed, the signed-cookie engine left out.
+With the router off none of the three runs, so a login or a logout sends no ``router_cleared``.
 The first call of a request wins, and each request that clears sends ``router_cleared`` once.
 
 Signals

@@ -13,7 +13,7 @@ from django.test import override_settings
 import next.pages.loaders as loaders_module
 from next.caches import BoundedCache
 from next.conf import next_framework_settings
-from next.errors import AsyncCallableError
+from next.errors import AsyncCallableError, SettingError
 from next.pages.loaders import (
     NO_BOUNDARIES,
     AncestorStamps,
@@ -1494,6 +1494,24 @@ class TestPageModuleImportErrors:
         error = last_load_error(page_file)
         assert isinstance(error, PageModuleImportError)
         assert isinstance(error.__cause__, cause_type)
+
+    def test_a_setting_error_in_the_body_propagates_unrecorded(
+        self, tmp_path, caplog
+    ) -> None:
+        reset_module_memo()
+        page_file = tmp_path / "page.py"
+        page_file.write_text(
+            "from next.errors import SettingError\nraise SettingError('misshapen')\n"
+        )
+
+        with (
+            caplog.at_level(logging.DEBUG, logger="next.pages.loaders"),
+            pytest.raises(SettingError, match="misshapen"),
+        ):
+            load_python_module_memo(page_file)
+
+        assert has_load_errors() is False
+        assert _loader_records(caplog, logging.ERROR) == []
 
     def test_an_absent_file_is_never_executed(self, tmp_path, monkeypatch) -> None:
         """A file that does not stat returns `None` without reaching the loader."""

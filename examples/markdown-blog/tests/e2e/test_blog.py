@@ -1,6 +1,11 @@
 import pytest
 from blog.posts import load_post
-from e2e_support.browser import PageProbe, mark_document, wait_for_runtime
+from e2e_support.browser import (
+    PageProbe,
+    assert_same_document,
+    mark_document,
+    wait_for_runtime,
+)
 from playwright.sync_api import Page, expect
 
 
@@ -10,6 +15,7 @@ SHARE = "[data-share]"
 META_BAR = "article header div"
 BODY = "article > div.prose"
 TRAIL = "nav[aria-label='Breadcrumb']"
+LANDING = "[data-landing]"
 
 
 def open_post(page: Page, base_url: str, slug: str) -> None:
@@ -152,3 +158,21 @@ def test_a_post_embedding_a_script_loads_whole_and_runs_it(
     expect(page).to_have_url(f"{base_url}/posts/welcome/")
     expect(page.locator("[data-embed]")).to_have_text("Embedded widget")
     assert page.evaluate("() => window.__stillHere") is None
+
+
+def test_only_a_post_opened_as_a_document_greets_the_reader(
+    page: Page, base_url: str
+) -> None:
+    open_post(page, base_url, "hello-world")
+    expect(page.locator(LANDING)).to_contain_text("New here?")
+
+    page.goto(base_url)
+    wait_for_runtime(page)
+    mark_document(page)
+    page.get_by_role("link", name="Hello, world").click()
+
+    expect(page).to_have_url(f"{base_url}/posts/hello-world/")
+    expect(page.locator("article header h1")).to_have_text("Hello, world")
+    expect(page.locator(f"{BODY} pre code")).to_have_count(1)
+    expect(page.locator(LANDING)).to_have_count(0)
+    assert_same_document(page)
