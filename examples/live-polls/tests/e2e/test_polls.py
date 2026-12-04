@@ -9,9 +9,11 @@ from e2e_support.browser import (
     PageProbe,
     applied_count,
     assert_same_document,
+    bridge_events,
     expect_no_partial_request,
     mark_document,
     wait_for_apply,
+    wait_for_presence,
     wait_for_runtime,
 )
 from e2e_support.settings import CONTEXT_ARGS
@@ -28,7 +30,6 @@ pytestmark = pytest.mark.e2e
 CHART_APP = "[data-poll-chart-app]"
 VUE_ROW = f"{CHART_APP} li[data-just-updated]"
 TOTAL = "[data-poll-chart-total]"
-STREAM = "/stream/"
 DIALOG = "dialog[data-next-dialog]"
 MODAL = "dialog[data-next-dialog]:modal"
 
@@ -45,6 +46,7 @@ def vim_or_emacs(demo_data: None) -> Poll:
 def watcher(page: Page, tabs_or_spaces: Poll) -> Iterator[Page]:
     """Return a second tab watching the poll, released by a publish on teardown."""
     second = page.context.new_page()
+    bridge_events(second)
     probe = PageProbe()
     probe.attach(second)
     yield second
@@ -72,9 +74,9 @@ def no_script_page(browser: Browser) -> Iterator[Page]:
 
 
 def open_poll(page: Page, base_url: str, poll: Poll, suffix: str = "") -> None:
-    with page.expect_response(lambda response: STREAM in response.url):
-        page.goto(f"{base_url}/polls/{poll.pk}/{suffix}")
+    page.goto(f"{base_url}/polls/{poll.pk}/{suffix}")
     wait_for_runtime(page)
+    wait_for_presence(page)
     expect(page.locator(VUE_ROW)).to_have_count(poll.choices.count())
 
 

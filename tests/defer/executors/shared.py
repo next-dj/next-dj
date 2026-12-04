@@ -4,7 +4,8 @@ from typing import TYPE_CHECKING
 from django.db.utils import ConnectionHandler
 
 from next.bridge.tasks import StealableTask
-from tests.support.waits import WAIT
+from next.defer.executors import LaneExecutor
+from tests.support.waits import WAIT, until
 
 
 if TYPE_CHECKING:
@@ -21,6 +22,19 @@ def pool_threads() -> set[threading.Thread]:
 
 def blocked(gate: threading.Event) -> StealableTask[bool]:
     return StealableTask(lambda: gate.wait(WAIT))
+
+
+def holding(executor: LaneExecutor, busy: int, queued: int = 0) -> None:
+    """Wait until `busy` workers run a claimed task and `queued` tasks still wait.
+
+    A worker counts as busy before it claims its task, which still sits in the queue.
+    """
+
+    def held() -> bool:
+        capacity = executor.capacity()
+        return (capacity.busy, capacity.queued) == (busy, queued)
+
+    until(held)
 
 
 class Clock:

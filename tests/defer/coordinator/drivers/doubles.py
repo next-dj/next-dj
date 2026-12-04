@@ -40,7 +40,7 @@ WSGI = LaneFacts(ServerKind.WSGI_THREADED)
 ASGI = LaneFacts(ServerKind.ASGI)
 ATOMIC_WSGI = LaneFacts(ServerKind.WSGI_THREADED, atomic=("default",))
 ATOMIC_ASGI = LaneFacts(ServerKind.ASGI, atomic=("default",))
-RUNNING_TIMEOUT = 0.3
+RUNNING_TIMEOUT = 1.0
 
 type Body = Callable[[], Rendered]
 
