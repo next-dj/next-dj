@@ -19,7 +19,7 @@ from next.defer.executors import LaneExecutor, pool, retire_thread
 from next.defer.executors.pool import _forget_pools, _stop_at_exit, _Worker
 from next.testing import override_next_settings
 from tests.bridge.shared import interrupt
-from tests.defer.executors.shared import Clock, blocked, pool_threads
+from tests.defer.executors.shared import Clock, blocked, holding, pool_threads
 from tests.django_setup import PROJECT_ROOT
 from tests.support.errors import fail_hop
 from tests.support.starts import Request, held, spied_starts
@@ -67,7 +67,7 @@ class TestLaneExecutorThreads:
         executor = pools(max_workers=2)
         gate = threading.Event()
         futures = [executor.submit(blocked(gate)) for _ in range(4)]
-        until(lambda: executor.capacity().busy == 2)
+        holding(executor, 2, 2)
         capacity = executor.capacity()
         assert (capacity.workers, capacity.busy, capacity.queued) == (2, 2, 2)
         assert capacity.idle == 0
@@ -79,7 +79,7 @@ class TestLaneExecutorThreads:
         executor = pools(max_workers=1, max_queue=2)
         gate = threading.Event()
         executor.submit(blocked(gate))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1)
         queued = [executor.submit(StealableTask(lambda: 0)) for _ in range(2)]
         with pytest.raises(BoundaryShedError):
             executor.submit(StealableTask(lambda: 0))
@@ -133,7 +133,7 @@ class TestLaneExecutorSteal:
         executor = pools(max_workers=1)
         gate = threading.Event()
         executor.submit(blocked(gate))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1)
         ran: dict[str, threading.Thread] = {}
 
         def recorded(name: str) -> StealableTask[str]:
@@ -169,7 +169,7 @@ class TestLaneExecutorSteal:
         executor = pools(max_workers=1, max_queue=1)
         gate = threading.Event()
         executor.submit(blocked(gate))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1)
         direct = StealableTask(lambda: "direct")
         executor.submit(direct)
         assert direct.run() is True
@@ -274,7 +274,7 @@ class TestLaneExecutorStop:
         executor = pools(max_workers=1)
         gate = threading.Event()
         running = executor.submit(StealableTask(lambda: gate.wait(WAIT) and "finished"))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1)
         queued = executor.submit(StealableTask(lambda: "never"))
         queued.add_done_callback(lambda _: gate.set())
         executor.shutdown(5)
@@ -288,7 +288,7 @@ class TestLaneExecutorStop:
         executor = pools(max_workers=1, shutdown_timeout=0.05)
         gate = threading.Event()
         running = executor.submit(blocked(gate))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1)
         started = time.monotonic()
         executor.shutdown()
         assert time.monotonic() - started < WAIT
@@ -340,7 +340,15 @@ class TestLaneExecutorStop:
         monkeypatch.setattr(pool, "background_loop", loop_owner)
         loop = loop_owner.get()
         order: list[str] = []
-        executor.submit(StealableTask(lambda: order.append("job")))
+        gate = threading.Event()
+
+        def job() -> None:
+            gate.wait(WAIT)
+            order.append("job")
+
+        executor.submit(StealableTask(job))
+        holding(executor, 1)
+        gate.set()
         _stop_at_exit()
         order.append("stopped")
         assert order == ["job", "stopped"]
@@ -388,7 +396,7 @@ class TestLaneExecutorStop:
         gate = threading.Event()
         executor.submit(blocked(gate))
         executor.submit(StealableTask(lambda: 1))
-        until(lambda: executor.capacity().busy == 1)
+        holding(executor, 1, 1)
         inherited = list(pool_threads() - before)
         _forget_pools()
         assert executor.capacity() == Capacity(1, 0, 0, 0.0)

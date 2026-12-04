@@ -375,8 +375,8 @@ def test_redis_snapshot_after_the_window_owner_died_arrives_on_a_touch(prefix) -
     try:
         with other.subscribe([ROOM], timeout=0.05) as messages:
             owner.presence_schedule.close()
-            owner.join(ROOM, "owner", {"id": 2}, 30)
-            other.join(ROOM, "other", {"id": 1}, 30)
+            owner.join(ROOM, "owner", {"id": 1}, 30)
+            other.join(ROOM, "other", {"id": 2}, 30)
             _wait_for(
                 lambda: (
                     other.touch(ROOM, "other", 30) and other.presence_schedule.pending()
@@ -391,7 +391,7 @@ def test_redis_snapshot_after_the_window_owner_died_arrives_on_a_touch(prefix) -
     assert not snapshot.numbered
     assert snapshot.envelope.ops[0].extras["detail"] == {
         "count": 2,
-        "members": [{"id": 2}, {"id": 1}],
+        "members": [{"id": 1}, {"id": 2}],
     }
     assert position.seq == 0
 

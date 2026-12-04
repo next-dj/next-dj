@@ -50,6 +50,7 @@ BUS_EVENTS = (
     "partial:layer-accepted",
     "partial:layer-dismissed",
     "next:toast",
+    "next:presence",
 )
 
 DOM_EVENTS = (
@@ -258,13 +259,19 @@ def _settle(page: Page) -> None:
         page.wait_for_load_state("networkidle", timeout=SETTLE_TIMEOUT_MS)
 
 
+def bridge_events(page: Page) -> None:
+    """Record the runtime events of every document the page loads from now on."""
+    page.add_init_script(
+        EVENT_BRIDGE % {"dom": list(DOM_EVENTS), "bus": list(BUS_EVENTS)}
+    )
+
+
 @pytest.fixture()
 def next_probe(request: pytest.FixtureRequest) -> Iterator[PageProbe]:
     """Stub the CDN, bridge the runtime events, and collect browser noise."""
     page: Page = request.getfixturevalue("page")
     page.context.route(CDN_URL_PATTERN, _serve_from_cache)
-    bridge = EVENT_BRIDGE % {"dom": list(DOM_EVENTS), "bus": list(BUS_EVENTS)}
-    page.add_init_script(bridge)
+    bridge_events(page)
 
     collected = PageProbe()
     collected.attach(page)
@@ -334,6 +341,15 @@ def wait_for_chunk(page: Page, name: str, timeout: int = 10_000) -> None:
         " entry.name === 'script:loaded'"
         " && new URL(entry.src).pathname.endsWith(`/next.${name}.min.js`))",
         arg=name,
+        timeout=timeout,
+    )
+
+
+def wait_for_presence(page: Page, timeout: int = 10_000) -> None:
+    """Block until a presence snapshot arrived, which the server sends after hello."""
+    page.wait_for_function(
+        "() => (window.__nextEvents ?? [])"
+        ".some((entry) => entry.name === 'next:presence')",
         timeout=timeout,
     )
 
