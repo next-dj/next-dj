@@ -19,7 +19,7 @@ The framework runs no size check, no content sniff, and no filename rewrite of i
 Four framework behaviours around uploads are worth knowing before writing that code.
 
 An action nothing guards is open to anyone.
-   The dispatch endpoint accepts a POST from any visitor, so an upload action under no access rule of its page tree and with no guard of its own lets an anonymous client write files, which ``next.forms.W013`` reports once the project declares access anywhere.
+   The dispatch endpoint accepts a POST from any visitor, so an upload action under no access rule of its page tree and with no guard of its own lets an anonymous client write files, which :checkcode:`next.forms.W013` reports once the project declares access anywhere.
    Declare ``page.login_required(inherit=True)`` in a ``page.py`` over the page, ``Meta.login_required`` on the form, or a stricter guard, see :doc:`actions`.
 
 The inline validate pass never reports a file field.
@@ -29,7 +29,7 @@ The inline validate pass never reports a file field.
 
 Wizard steps hold no files.
    Wizard storage persists each step's ``cleaned_data`` between requests and an uploaded file does not survive that round trip.
-   The ``next.forms.W006`` check reports a ``FileField`` or ``ImageField`` in a static wizard step.
+   The :checkcode:`next.forms.W006` check reports a ``FileField`` or ``ImageField`` in a static wizard step.
 
 Uploaded media never travels through the static pipeline.
    The static collector serves only assets its scanner registered, and it reads nothing from ``MEDIA_ROOT``.

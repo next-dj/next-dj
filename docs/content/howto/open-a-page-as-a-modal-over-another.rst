@@ -148,12 +148,12 @@ The row of the intercept follows the row of its target, with the same URL, the `
    uv run python manage.py check
 
 The checks name a mistake that would leave the intercept silent.
-``next.pages.E044`` reports a target no page of the tree routes, and ``next.partial.E012`` a zone a sibling intercept of the target serves too.
-``next.partial.E013`` reports an intercept without a standalone zone, and ``next.pages.E048`` a kwarg the target URL cannot supply.
-``next.deps.E007`` reports an ``obj=DObject[Model]`` whose kwarg the target route does not capture.
-``next.pages.W025`` reports a breadcrumb, ``headers``, or ``cache`` that a zone response never carries, and ``next.pages.W026`` a ``layout.djx`` inside the intercept directory.
-``next.pages.W027`` reports an intercept that falls under the default login while its target is public.
-``next.partial.W007`` reports a ``loading.photo-modal.djx`` whose zone no layer can open.
+:checkcode:`next.pages.E044` reports a target no page of the tree routes, and :checkcode:`next.partial.E012` a zone a sibling intercept of the target serves too.
+:checkcode:`next.partial.E013` reports an intercept without a standalone zone, and :checkcode:`next.pages.E048` a kwarg the target URL cannot supply.
+:checkcode:`next.deps.E007` reports an ``obj=DObject[Model]`` whose kwarg the target route does not capture.
+:checkcode:`next.pages.W025` reports a breadcrumb, ``headers``, or ``cache`` that a zone response never carries, and :checkcode:`next.pages.W026` a ``layout.djx`` inside the intercept directory.
+:checkcode:`next.pages.W027` reports an intercept that falls under the default login while its target is public.
+:checkcode:`next.partial.W007` reports a ``loading.photo-modal.djx`` whose zone no layer can open.
 
 See also
 --------

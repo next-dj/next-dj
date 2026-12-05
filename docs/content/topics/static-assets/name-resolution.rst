@@ -135,7 +135,7 @@ The key of a tree comes from where the tree lives.
 - A ``pages()`` mount takes the application label and the mounted subdirectory, by the same rule as an application tree.
 - A ``DIRS`` root outside ``BASE_DIR``, any ``DIRS`` root while ``BASE_DIR`` is unset, and a tree a third-party router reports with no ``key`` have none.
 
-A tree with no key serves no ``layout`` or ``template`` asset, and ``manage.py check`` reports ``next.static.W014`` for it.
+A tree with no key serves no ``layout`` or ``template`` asset, and ``manage.py check`` reports :checkcode:`next.static.W014` for it.
 A hand-written reference to a co-located file therefore carries the key, so ``{% static "next/archive.css" %}`` for a ``DIRS`` root ``site/`` becomes ``next/site/archive.css``, and ``manage.py findstatic`` prints the name a file has now.
 A page backend gives its trees a key through the ``key`` field of ``PageRoot``, see :doc:`/content/ref/urls`.
 When two page roots contain a file, the deepest one names it.
@@ -143,7 +143,7 @@ When two page roots contain a file, the deepest one names it.
 A page collects the ``layout`` files of the layouts in its cut chain, see :ref:`topics-layouts-root`.
 Each layout takes its name from the deepest root that holds it, not from the root of the page, so the ``layout.css`` of a ``DIRS`` root reaches a page of an application tree under the key of the ``DIRS`` root.
 A layout under no root, or under a root with no key, serves no asset to a page inside a root.
-``manage.py check`` reports a layout under no root as ``next.static.W015`` when it carries co-located assets, so the files that never reach the page stay visible.
+``manage.py check`` reports a layout under no root as :checkcode:`next.static.W015` when it carries co-located assets, so the files that never reach the page stay visible.
 A page outside every root keeps the fallback names, which come from the directory name of the layout.
 
 ``template`` role.
@@ -164,7 +164,7 @@ The parentheses stay in the ``static()`` URL as Django staticfiles writes them.
 Moving a page into or out of a group leaves its URL alone and renames its assets, see :ref:`topics-file-router-route-groups`.
 
 The stem is no part of the name, so two stems of one role in one directory compete for a single path, see :doc:`/content/howto/add-a-custom-stem`.
-The finder keeps the first file in sorted path order, logs a warning for the other, and ``manage.py check`` reports ``next.static.E010``.
+The finder keeps the first file in sorted path order, logs a warning for the other, and ``manage.py check`` reports :checkcode:`next.static.E010`.
 
 .. warning::
 

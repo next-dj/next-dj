@@ -159,7 +159,7 @@ Run the framework system checks under each module.
    uv run python manage.py check
    DJANGO_SETTINGS_MODULE=config.settings.prod uv run python manage.py check --deploy
 
-Both runs report no errors, and the production run lists the deployment warnings the base settings still earn, such as ``next.site.W001`` for a missing ``SITE["URL"]``, and ``next.realtime.W007`` for the in-process broker once the project uses realtime.
+Both runs report no errors, and the production run lists the deployment warnings the base settings still earn, such as :checkcode:`next.site.W001` for a missing ``SITE["URL"]``, and :checkcode:`next.realtime.W007` for the in-process broker once the project uses realtime.
 The development run has ``DEBUG`` on and the production run has it off.
 The production run carries the ``STRICT_CONTEXT`` override, the development run keeps the default.
 

@@ -273,7 +273,7 @@ The integration tests read the head back through `next.testing.assert_metadata`,
 
 ### 11. Context processor for site-wide chrome
 
-[`blog/context_processors.py`](blog/context_processors.py) returns `site_tagline`, `site_year`, and `site_path` for every template rendered through the router. `site_path` is read straight off `request.path` and rendered by the footer, so the processor uses the argument the `next.pages.E012` check requires it to accept instead of ignoring it. A processor that reads the path changes the chrome on every page, and `next.router.W001` counts every key it returns as such a value, so [`site/layout.djx`](site/layout.djx) renders the tagline in the `tagline` zone and the footer in the `site-footer` zone, which the router re-renders on each navigation while the shell stays.
+[`blog/context_processors.py`](blog/context_processors.py) returns `site_tagline`, `site_year`, and `site_path` for every template rendered through the router. `site_path` is read straight off `request.path` and rendered by the footer, so the processor uses the argument the `next.pages.E012` check requires it to accept instead of ignoring it. A value that reads the path changes the chrome on every page, and `next.router.W001` counts each key whose value reads it, here `site_path`, so [`site/layout.djx`](site/layout.djx) renders the footer in the `site-footer` zone, which the router re-renders on each navigation while the shell stays. The constant tagline needs no zone, and the layout keeps it in the `tagline` zone by choice.
 
 ### 12. URL names from the file router
 

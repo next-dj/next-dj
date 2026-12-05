@@ -157,7 +157,7 @@ The two registries in ``next.partial.registry`` have nothing in common but their
 
 ``zones`` is a read-through index rather than a registration point.
 ``zones_of`` walks a compiled template once for its ``ZoneNode`` instances, builds a ``ZoneInfo`` per name, and memoises the mapping in a ``WeakKeyDictionary`` keyed on the template object.
-The page path anchors the component lookups of ``next.partial.guards``, the analysis ``next.partial.E011`` and ``next.partial.E004`` read as well, which sets ``standalone`` on each ``ZoneInfo``.
+The page path anchors the component lookups of ``next.partial.guards``, the analysis :checkcode:`next.partial.E011` and :checkcode:`next.partial.E004` read as well, which sets ``standalone`` on each ``ZoneInfo``.
 A zone under a ``{% has_perm %}``, an ``{% if %}``, a ``{% for %}``, or a block tag the analysis cannot read, or in the body of a component that decides what it shows, gets ``standalone=False``, and ``render_zone`` treats it as undeclared for every request.
 The entry keeps the files that analysis read with their modification times, so with ``DEBUG`` on an edit to one of them recomputes ``standalone`` on the next read.
 A recompiled page is a different object, so it gets a fresh entry and the old one is collected with the template it belonged to.
@@ -165,7 +165,7 @@ The first read of a template announces each zone through ``zone_registered``, wh
 
 ``ops`` is an ordinary registry.
 ``BUILTIN_OPS`` is the frozen set of fifteen verbs the client already understands, and ``PatchOpRegistry`` records the ones a project adds through ``register_patch_op``.
-Membership is what ``Patches.op`` consults, and the recorded names are what ``next.partial.E010`` reads.
+Membership is what ``Patches.op`` consults, and the recorded names are what :checkcode:`next.partial.E010` reads.
 ``register`` raises ``BuiltinPatchOpError`` for a built-in verb before anything is recorded or announced.
 The registry carries a ``version`` counter bumped on each new name.
 

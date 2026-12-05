@@ -23,10 +23,6 @@ from next.checks.common import (
     import_backend_class,
     registration_file_errors,
 )
-from next.components.codes import (
-    E_COMPONENT_ASYNC_CALLABLE,
-    E_COMPONENT_CONTEXT_UNCOLLECTED,
-)
 from next.conf import next_framework_settings
 from next.conf.boundaries import boundary_settings
 from next.conf.checks import error_for_unusable_path
@@ -36,12 +32,14 @@ from next.utils import MAX_DURATION
 
 from .backends import ComponentsBackend
 from .codes import (
+    E_COMPONENT_ASYNC_CALLABLE,
     E_COMPONENT_BACKEND_ENTRY_NOT_DICT,
     E_COMPONENT_BACKEND_IMPORT_FAILED,
     E_COMPONENT_BACKEND_KEY_MISSING,
     E_COMPONENT_BACKEND_NOT_STRING,
     E_COMPONENT_BACKEND_NOT_SUBCLASS,
     E_COMPONENT_BACKENDS_EMPTY,
+    E_COMPONENT_CONTEXT_UNCOLLECTED,
     E_COMPONENT_DIR_NOT_STRING,
     E_COMPONENT_DIRS_NOT_LIST,
     E_COMPONENT_ERROR_SELF_REFERENCE,

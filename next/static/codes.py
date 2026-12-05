@@ -94,11 +94,11 @@ W_STATIC_CONTEXT_KEY_RESERVED: Final = CheckCode("next.static.W005")
 """A keyed `serialize=True` context uses a name the `next.min.js` init payload reserves.
 
 A page or a component registers it, and the reserved names are `$csrf`, `$dev`,
-`$chunks`, `$realtime`, `$scripts`, and `$consent`. The framework owns those names on
-every render, so the registered value never reaches `window.Next.context` and no
-`context` patch updates it. The message names the declaring `page.py` or `component.py`
-and asks for a rename. A keyless `serialize=True` provider spreads the keys of the dict
-it returns at render time, so the check never sees them.
+`$chunks`, `$realtime`, `$scripts`, `$consent`, `$stream`, `$version`, `$protocol`, and
+`$router`. The framework owns those names on every render, so the registered value never
+reaches `window.Next.context` and no `context` patch updates it. The message names the
+declaring `page.py` or `component.py` and asks for a rename. A keyless `serialize=True`
+provider spreads its keys only at render time, out of reach of this check.
 """
 
 W_STATIC_ASSET_KIND_TAG_MISMATCH: Final = CheckCode("next.static.W006")

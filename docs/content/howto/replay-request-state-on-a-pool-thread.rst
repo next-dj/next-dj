@@ -9,7 +9,7 @@ Problem
 A deferred job runs on a pool thread with a database connection of its own, see :doc:`/content/topics/boundaries/async`.
 The context variables of the view reach it, while state the view keeps on its connection or in a ``threading.local`` does not.
 A multi-tenant project that sets the PostgreSQL ``search_path`` of the tenant on the request connection would then read the rows of the wrong schema from a job.
-The framework detects such sources and keeps every job on the request thread instead, which ``manage.py check`` reports as ``next.defer.W002`` for connection state and ``next.defer.W008`` for thread-local state.
+The framework detects such sources and keeps every job on the request thread instead, which ``manage.py check`` reports as :checkcode:`next.defer.W002` for connection state and :checkcode:`next.defer.W008` for thread-local state.
 
 Solution
 --------
@@ -120,7 +120,7 @@ The backend below carries the current user of ``django-crum``.
 Verification
 ------------
 
-Run ``manage.py check``, and neither ``next.defer.W002`` nor ``next.defer.W008`` names a covered source.
+Run ``manage.py check``, and neither :checkcode:`next.defer.W002` nor :checkcode:`next.defer.W008` names a covered source.
 On a page with deferred boundaries, ``boundary_settled`` reports the ``pool`` lane for each job once no other request-lane rule holds, see :doc:`/content/ref/signals`.
 
 See also

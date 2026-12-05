@@ -59,7 +59,7 @@ ASGI server
 ``server_options()`` returns the server-neutral ``max_frame_bytes`` and ``ping_interval`` options the realtime socket needs, and the ``options`` argument overrides them.
 ``UvicornServer`` maps them onto uvicorn's ``ws_max_size`` and ``ws_ping_interval``, and another ``ASGIServer`` maps them onto its own server or ignores them.
 A CLI of a project uses these to serve the same app as ``manage.py runserver`` without a Django command.
-``manage.py check`` reports a ``DEV_SERVER`` path that names no ``ASGIServer`` class as ``next.server.E001``, and an app listed above ``next`` that ships its own ``runserver`` as ``next.server.W001`` while an ASGI server is installed.
+``manage.py check`` reports a ``DEV_SERVER`` path that names no ``ASGIServer`` class as :checkcode:`next.server.E001`, and an app listed above ``next`` that ships its own ``runserver`` as :checkcode:`next.server.W001` while an ASGI server is installed.
 
 .. automodule:: next.server.asgi
    :members:

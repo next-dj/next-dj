@@ -81,7 +81,7 @@ class TestLoadedSeoRoots:
             assert loaded_seo_roots() is not first
 
     def test_a_router_that_fails_to_start_reads_no_tree(self, tmp_path) -> None:
-        failed = (None, [ImportError("router down")])
+        failed = (None, ["router down"])
         root = write_tree(tmp_path / "pages", sitemap="")
         with (
             routed(root),

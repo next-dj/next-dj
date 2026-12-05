@@ -67,7 +67,7 @@ Component folder discovery
 
 The URL router reads the component folder name from the ``COMPONENTS_DIR`` key of the first ``COMPONENT_BACKENDS`` entry and treats every directory with that name as a component namespace.
 ``FileComponentsBackend`` itself never reads the key.
-The key is required in every entry, an entry that omits it is reported by the ``next.components.E003`` system check, and only the value of the first entry takes effect.
+The key is required in every entry, an entry that omits it is reported by the :checkcode:`next.components.E003` system check, and only the value of the first entry takes effect.
 A first entry without the key also raises ``ImproperlyConfigured`` while the file router builds its patterns, because that is where the router reads the folder name it skips.
 
 When the URL router walks the page trees it skips directories that match a configured ``COMPONENTS_DIR``, so component folders never become URL segments.
@@ -128,7 +128,7 @@ Global scope.
 
 Two components with the same name are valid when their scopes differ, for example one in a page tree and one in a ``DIRS`` root, or one at a tree root and one under a route below it.
 One name in each of two page trees is valid too, because neither tree is visible from the other.
-The resolver rejects a name it cannot decide between two components under one route scope (``next.components.E001``) or one name at the root scope of two ``DIRS`` roots, both visible everywhere (``next.components.E006``).
+The resolver rejects a name it cannot decide between two components under one route scope (:checkcode:`next.components.E001`) or one name at the root scope of two ``DIRS`` roots, both visible everywhere (:checkcode:`next.components.E006`).
 Both clashes are reported by system checks, covered in the `System checks`_ section below.
 
 Calling a component
@@ -469,7 +469,7 @@ A bare ``render_component`` has no call site, so it guards the reserved keys alo
 The same component code therefore raises under ``{% component "note_card" preview=text %}`` and merges quietly under ``{% component "note_card" %}``.
 This failure leaves the render rather than degrading to an empty string, so ``STRICT_LOADING`` and ``DEBUG`` do not change it.
 A reload of a deferred component publishes the props its token carries, so it meets the guard exactly as the inline render of the same call does, and an error boundary around either contains the failure like any other.
-A keyless callable whose returned dict literal names a prop the component declares is ``next.components.W004``.
+A keyless callable whose returned dict literal names a prop the component declares is :checkcode:`next.components.W004`.
 
 Lookup performance
 ------------------
@@ -494,7 +494,7 @@ They are available regardless of ``LAZY_COMPONENT_MODULES``.
 A ``component.py`` whose body raises while it imports closes the component.
 The loader logs the traceback and holds the exception under that file path, and the component renders as an empty string, since the access it would have declared is unknown, and under ``next.conf.fail_loudly`` it raises ``ComponentModuleImportError`` with the import failure as ``__cause__``.
 A declaration made before the failing line would otherwise be lost silently, so no part of the component renders without it.
-The held error is what ``next.components.E013`` reports, so a broken module that nobody noticed in a rendered page is still named by ``manage.py check``.
+The held error is what :checkcode:`next.components.E013` reports, so a broken module that nobody noticed in a rendered page is still named by ``manage.py check``.
 
 The ``LAZY_COMPONENT_MODULES`` flag gates the ``DIRS`` bulk import only.
 When the flag is set the framework skips that step and imports a ``component.py`` on first resolve instead.
@@ -556,8 +556,8 @@ Component backends
 
 ``COMPONENT_BACKENDS`` lists the sources the framework asks for components.
 A backend subclasses ``next.components.ComponentsBackend`` and receives its whole settings entry as the single constructor argument.
-Every entry declares ``BACKEND``, ``DIRS``, and ``COMPONENTS_DIR``, and ``next.components.E003`` reports an entry that omits one of them.
-The entry carries no other key, and any additional key reports ``next.conf.E001``, so a custom backend reads its configuration from ``DIRS`` rather than from an options mapping of its own.
+Every entry declares ``BACKEND``, ``DIRS``, and ``COMPONENTS_DIR``, and :checkcode:`next.components.E003` reports an entry that omits one of them.
+The entry carries no other key, and any additional key reports :checkcode:`next.conf.E001`, so a custom backend reads its configuration from ``DIRS`` rather than from an options mapping of its own.
 
 A backend answers with ``ComponentInfo`` records and never renders.
 ``ComponentsManager`` owns the render pipeline and shares it across every configured backend, which is why the contract asks for only two methods.
@@ -723,20 +723,20 @@ System checks
 
 The components subsystem contributes Django system checks.
 
-- ``next.components.E001`` reports two components with the same name under one route scope, where nothing tells them apart.
+- :checkcode:`next.components.E001` reports two components with the same name under one route scope, where nothing tells them apart.
   Rename one of the colliding components or move it under a route scope of its own.
-- ``next.components.E002`` reports a ``component.py`` that uses the page ``context`` decorator, whether it comes from ``next.pages`` or from the curated ``next`` root.
+- :checkcode:`next.components.E002` reports a ``component.py`` that uses the page ``context`` decorator, whether it comes from ``next.pages`` or from the curated ``next`` root.
   Use ``@component.context`` from ``next.components`` instead.
-- ``next.components.E006`` reports one name at the root scope of two roots the same template resolves against with neither taking precedence.
+- :checkcode:`next.components.E006` reports one name at the root scope of two roots the same template resolves against with neither taking precedence.
   Rename one of the colliding components or move it under a route scope.
-- ``next.conf.E001`` reports a ``COMPONENT_BACKENDS`` entry carrying a key beyond ``BACKEND``, ``DIRS``, and ``COMPONENTS_DIR``.
+- :checkcode:`next.conf.E001` reports a ``COMPONENT_BACKENDS`` entry carrying a key beyond ``BACKEND``, ``DIRS``, and ``COMPONENTS_DIR``.
   Drop the extra key and read the backend configuration from ``DIRS``.
-- ``next.components.E010`` reports a ``@component.context`` registration bound to a file no component render collects.
+- :checkcode:`next.components.E010` reports a ``@component.context`` registration bound to a file no component render collects.
   Decorate callables defined in the ``component.py`` itself.
-- ``next.components.E013`` reports a ``component.py`` that raised while importing, naming the exception type and its message.
+- :checkcode:`next.components.E013` reports a ``component.py`` that raised while importing, naming the exception type and its message.
   It runs on every ``manage.py check`` and imports every user module a backend holds.
   Fix whatever the module body raised, since the components of that module render without their Python context until it imports.
-- ``next.components.E003``, ``next.components.E004``, ``next.components.E005``, ``next.components.E007``, ``next.components.E008``, ``next.components.E009``, ``next.components.E011``, and ``next.components.E012`` validate the shape of each ``COMPONENT_BACKENDS`` entry.
+- :checkcode:`next.components.E003`, :checkcode:`next.components.E004`, :checkcode:`next.components.E005`, :checkcode:`next.components.E007`, :checkcode:`next.components.E008`, :checkcode:`next.components.E009`, :checkcode:`next.components.E011`, and :checkcode:`next.components.E012` validate the shape of each ``COMPONENT_BACKENDS`` entry.
   See :doc:`/content/ref/system-checks` for the condition behind each id.
 
 Run them with ``uv run python manage.py check``.

@@ -17,36 +17,10 @@ and `LOADER` scopes are checked the same way.
 E_CONF_WRONG_SHAPE: Final = CheckCode("next.conf.E002")
 """A `NEXT_FRAMEWORK` value has a type its key does not take.
 
-A top-level one leaves the key at its default, so the startup and the checks still run,
-and every request raises `ImproperlyConfigured` until it is fixed, while a value inside
-a scope raises it at the first read of that scope. Every other framework check that
-meets the value yields, so one mistake reads as this one error rather than a cascade or
-a traceback. The check covers `PAGE_BACKENDS`, `COMPONENT_BACKENDS`, `STATIC_BACKENDS`,
-and `TEMPLATE_LOADERS` as lists. It also covers `COMPONENT_TEMPLATE_LOADER`,
-`CSRF_DELIVERY`, `DEPENDENCY_RESOLVER`, `DEV_SERVER`, `URL_NAME_TEMPLATE`, and
-`URL_RESOLVER` as strings, `STATIC_VERSION` as a string or `None`, and
-`NEXT_JS_OPTIONS`, `METADATA`, `REALTIME`, `SITE`, `SEO`, `CONSENT`, `TRANSACTIONS`,
-`BOUNDARIES`, `LOADER`, `DEFER`, `COMPRESSION`, and `ROUTER` as dicts. Inside
-`TRANSACTIONS` it also covers `SAFE` and `UNSAFE` as `True`, `False`, `"writes"`, or
-`"auto"`, `ALIASES` as `"all"` or a list of aliases, and `RULE` as a string or `None`.
-Inside `DEFER` it covers every value at every level, a negative duration or one above a
-day, a cap below one, and a value outside its set, and inside `BOUNDARIES` and `LOADER`
-every value the same way. The token `MAX_AGE` carries its own code, `next.defer.E009`.
-Inside `COMPRESSION` it covers a `BACKENDS` entry that is no dict with a `BACKEND`
-string, or whose `OPTIONS` holds a key other than `LEVEL` and `WINDOW` or a value that
-is no integer. Inside `ROUTER` it covers a `SCOPE`, `PREFETCH`, `INTERCEPT` or `FOREIGN`
-value outside its set, a delay or a TTL that is no finite number above zero, a
-`PREFETCH_ENTRIES` or `SNAPSHOTS` that is no integer from one, an `EXCLUDE` that is no
-list or tuple of paths starting with `/`, an `ENABLED`, `TRANSITIONS` or
-`ACTIVE_LINKS['ENABLED']` that is no bool, a `CUT`, `DIGEST` or `SHED` that is no
-non-empty string, an `ACTIVE_LINKS['PASS']` other than `"template"` or `"document"`, a
-`SPECULATION` that is neither `None`, a string, nor a dict, an `ACTIVE_LINKS` that is
-neither a bool nor a dict, and an `ACTIVE_LINKS['CONTAINERS']` entry that is not one
-simple selector, a tag name, `[attr]` or `[attr=value]`. `PARTIAL_BACKENDS`,
-`FORM_ACTION_BACKENDS`, `FORM_ANCHOR_FILES`, `FORM_WIZARD_BACKEND`, and
-`JS_CONTEXT_SERIALIZER` carry their own per-key checks, `next.partial.E006`,
-`next.forms.E002`, `next.forms.E010`, `next.forms.E009`, and `next.static.W003`, so the
-generic shape probe of this check leaves those keys out.
+A top-level value leaves the key at its default, so startup and the checks still run
+while every request raises `ImproperlyConfigured`, and a value inside a scope raises it
+at the first read of that scope. Every other check that meets the value yields, so one
+mistake reads as one error, and a key that owns a code is reported under it.
 """
 
 E_CONF_NOT_DICT: Final = CheckCode("next.conf.E003")
@@ -60,31 +34,10 @@ and the per-key probes are skipped. It carries its own code rather than sharing
 E_CONF_UNUSABLE_PATH: Final = CheckCode("next.conf.E004")
 """A `NEXT_FRAMEWORK` dotted path does not import or names no usable class or callable.
 
-It covers a `BACKEND` of `NEXT_FRAMEWORK['DEFER']` that names no concrete subclass of
-its base, `BoundaryExecutor` for `EXECUTOR`, `Admission` for `ADMISSION`,
-`DeliveryPolicy` for `DELIVERY`, `ServerProbe` for `SERVER`, and `BoundaryTokenBackend`
-for `TOKENS`, and a `THREAD_STATE` or `CONNECTION_STATE` entry that names no concrete
-`ThreadState` or `ConnectionState` subclass. Under the shipped token backend it covers
-the `STORAGE` and `SEAL` options against `TokenStorage` and `TokenSeal`, a `BINDING`
-that names neither a short binding name, a concrete `SubjectBinding` subclass that takes
-no arguments, nor a callable, and a `MAX_AGE` path that names no callable. These
-backends are built on the first deferred call of a page, so the check reports the path
-before that render fails. It covers the `BACKEND` of a
-`NEXT_FRAMEWORK['COMPRESSION']['BACKENDS']` entry that names no concrete
-`CompressionBackend` subclass and an `EXCLUDE` path that names no callable, named by
-position such as `['BACKENDS'][1]['BACKEND']`, which the compression manager skips with
-a logged warning or raises as `CompressionBackendError` under `DEBUG` or
-`STRICT_LOADING`. It covers a `NEXT_FRAMEWORK['ROUTER']` `CUT`, `DIGEST` or `SHED` that
-names no concrete `NavigationCut`, `ChromeDigest` or `PrefetchShed` subclass, which
-raises `ImproperlyConfigured` on the first navigation or prefetch, a
-`NEXT_FRAMEWORK['TRANSACTIONS']['RULE']` that names no callable, which raises on the
-first request the rule is asked about, and a `NEXT_FRAMEWORK['BOUNDARIES']['REPORTER']`
-that names no callable, which raises at the first failure a boundary contains. It covers
-a `NEXT_FRAMEWORK['COMPONENT_TEMPLATE_LOADER']` that names no concrete
-`ComponentTemplateLoader` subclass, which raises `ImproperlyConfigured` on the first
-component render, and a `NEXT_FRAMEWORK['PARTIAL_BACKENDS']` entry whose `BACKEND` names
-no concrete `PartialProtocolBackend` subclass, which raises on the first partial
-request. A value that is no string is reported by `next.conf.E002` instead.
+It covers the backend, hook, and rule paths of the `DEFER`, `COMPRESSION`, `ROUTER`,
+`TRANSACTIONS`, and `BOUNDARIES` scopes, `COMPONENT_TEMPLATE_LOADER`, and the
+`PARTIAL_BACKENDS` entries, each of which would otherwise fail only at its first use. A
+value that is no string is left to `next.conf.E002` or `next.partial.E008`.
 """
 
 W_CONF_NON_BOOL_FLAG: Final = CheckCode("next.conf.W001")

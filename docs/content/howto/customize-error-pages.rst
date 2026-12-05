@@ -56,7 +56,7 @@ A ``500.html`` template renders with an empty context because the failure may ha
        },
    ]
 
-The request processor stays in the list because ``next.pages.E009`` reports its absence and ``{% form %}`` needs it.
+The request processor stays in the list because :checkcode:`next.pages.E009` reports its absence and ``{% form %}`` needs it.
 
 .. code-block:: html
    :caption: templates/404.html

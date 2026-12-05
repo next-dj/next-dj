@@ -229,7 +229,7 @@ The tests run under pytest-django, set up as :doc:`test-a-page-with-actions` sho
 ``uv run pytest tests/test_product_page.py`` passes.
 In a browser, open the page with the network throttled.
 The page appears at once with the placeholder, and the list replaces it without a reload.
-``manage.py check`` reports no ``next.components.W001`` for the component.
+``manage.py check`` reports no :checkcode:`next.components.W001` for the component.
 
 See also
 --------

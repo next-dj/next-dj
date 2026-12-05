@@ -77,15 +77,8 @@ def check_builtin_tag_libraries_complete(
     ]
 
 
-def _silences_nothing(entry: str | CheckCode) -> CheckMessage:
+def _silences_nothing(entry: str) -> CheckMessage:
     """Build the warning for a `SILENCED_SYSTEM_CHECKS` entry that silences nothing."""
-    if isinstance(entry, CheckCode):
-        return W_APPS_SILENCED_CHECK_UNKNOWN.emit(
-            f"SILENCED_SYSTEM_CHECKS lists the CheckCode of {entry.id!r} rather than "
-            "the id, and Django compares entries as strings, so it silences nothing.",
-            hint=f"Write the id itself, {entry.id!r}, or `.id` of the constant.",
-            obj=settings,
-        )
     return W_APPS_SILENCED_CHECK_UNKNOWN.emit(
         f"SILENCED_SYSTEM_CHECKS lists {entry!r}, which is no check id of "
         "next-dj, so it silences nothing.",
@@ -97,15 +90,16 @@ def _silences_nothing(entry: str | CheckCode) -> CheckMessage:
 
 @register(NEXT)
 def check_silenced_checks_known(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn on a `SILENCED_SYSTEM_CHECKS` entry that is a `CheckCode` or unknown id."""
+    """Warn on a `SILENCED_SYSTEM_CHECKS` entry that names no declared `next.` id."""
     known = {
         code.id for module in CODE_MODULES for code in declared_codes(module).values()
     }
     unknown = dict.fromkeys(
-        entry
+        str(entry)
         for entry in getattr(settings, "SILENCED_SYSTEM_CHECKS", [])
-        if isinstance(entry, CheckCode)
-        or (isinstance(entry, str) and entry.startswith("next.") and entry not in known)
+        if isinstance(entry, str | CheckCode)
+        and str(entry).startswith("next.")
+        and str(entry) not in known
     )
     return [_silences_nothing(entry) for entry in unknown]
 

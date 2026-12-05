@@ -1278,7 +1278,7 @@ class TestSinglePartialBackendCheck:
 
 
 class TestBackendNamesPathCheck:
-    """`next.partial.E008` fires when a PARTIAL_BACKENDS entry omits its BACKEND key."""
+    """`next.partial.E008` fires when a PARTIAL_BACKENDS entry names no BACKEND path."""
 
     @pytest.mark.parametrize(
         "config",
@@ -1289,6 +1289,13 @@ class TestBackendNamesPathCheck:
         with _partial_backends(config):
             ids = [m.id for m in checks.check_partial_backend_names_a_path()]
         assert ids == ["next.partial.E008"]
+
+    @pytest.mark.parametrize("backend", [5, None, ""], ids=["int", "none", "empty"])
+    def test_backend_that_is_no_dotted_path_errors(self, backend: object) -> None:
+        with _partial_backends([{"BACKEND": backend}]):
+            messages = checks.check_partial_backend_names_a_path()
+        assert [m.id for m in messages] == ["next.partial.E008"]
+        assert f"has the BACKEND {backend!r}" in messages[0].msg
 
     @pytest.mark.parametrize(
         "config", [[_BACKEND_DICT], "not-a-list"], ids=["valid_entry", "non_sequence"]

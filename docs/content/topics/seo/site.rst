@@ -149,8 +149,8 @@ What the checks read
 --------------------
 
 The system checks run without a request and never call a callable ``INDEXABLE``, which reads as open there so every check runs, and ``"auto"`` reads ``DEBUG`` at check time.
-``next.site.E001`` reports a callable that cannot take the request as its one positional argument.
-On a site closed at check time the checks treat every page as ``noindex``, and the two that read the served sitemap, ``next.seo.W004`` and ``next.seo.W006``, stay quiet, since no sitemap is served.
+:checkcode:`next.site.E001` reports a callable that cannot take the request as its one positional argument.
+On a site closed at check time the checks treat every page as ``noindex``, and the two that read the served sitemap, :checkcode:`next.seo.W004` and :checkcode:`next.seo.W006`, stay quiet, since no sitemap is served.
 
 See also
 --------

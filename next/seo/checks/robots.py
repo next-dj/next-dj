@@ -11,8 +11,8 @@ from django.urls.converters import get_converters
 
 from next.checks import NEXT, SEO, register
 from next.seo.codes import (
-    E_SEO_TEXT_FILE_MULTIPLE_SOURCES,
-    E_SEO_TEXT_FILE_NOT_UTF8,
+    E_ROBOTS_MULTIPLE_SOURCES,
+    E_ROBOTS_NOT_UTF8,
     W_ROBOTS_DISALLOWS_NOINDEX_PAGES,
     W_ROBOTS_DISALLOWS_SITEMAP_URLS,
     W_ROBOTS_NO_SITEMAP_LINE,
@@ -55,7 +55,7 @@ def _single_source(url: str, paths: Sequence[Path]) -> list[CheckMessage]:
     winner, *ignored = paths
     listed = ", ".join(str(path) for path in ignored)
     return [
-        E_SEO_TEXT_FILE_MULTIPLE_SOURCES.emit(
+        E_ROBOTS_MULTIPLE_SOURCES.emit(
             f"{url} has {len(paths)} sources, and {winner} answers it while "
             f"{listed} is ignored. Keep one source across the page trees, "
             "deleting the ignored ones or merging them into the one that answers.",
@@ -82,7 +82,7 @@ def _file_text(file_path: Path) -> tuple[str | None, CheckMessage | None]:
     except OSError:
         return None, None
     except UnicodeDecodeError as exc:
-        return None, E_SEO_TEXT_FILE_NOT_UTF8.emit(
+        return None, E_ROBOTS_NOT_UTF8.emit(
             f"{file_path} does not decode as UTF-8 ({exc.reason} at byte "
             f"{exc.start}), so crawlers misread its rules. Save the file as UTF-8.",
             obj=str(file_path),

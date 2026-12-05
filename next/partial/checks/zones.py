@@ -18,12 +18,12 @@ from next.pages.skeletons import PAGE_BODY, SKELETON_GLOB, declared_zones, skele
 from next.partial.codes import (
     E_CONTEXT_ZONE_UNKNOWN,
     E_DUPLICATE_ZONE,
-    E_NON_ASCII_ZONE,
     E_SKELETON_ZONE_UNKNOWN,
     E_ZONE_IN_COMPONENT,
+    E_ZONE_IN_DECIDING_BLOCK,
     E_ZONE_IN_FOR,
-    E_ZONE_IN_HAS_PERM,
     E_ZONE_IN_IF,
+    E_ZONE_NAME_NOT_SLUG,
     W_SKELETON_UNSHOWN,
     W_WITH_OVER_ZONE,
 )
@@ -105,7 +105,7 @@ def check_zone_name_is_slug(*args: object, **kwargs: object) -> list[CheckMessag
             if _ZONE_SLUG.match(node.name):
                 continue
             messages.append(
-                E_NON_ASCII_ZONE.emit(
+                E_ZONE_NAME_NOT_SLUG.emit(
                     f'Zone name "{node.name}" in {page_path} is not an ASCII '
                     f"slug. Zone names travel in the {ZONE} header, which "
                     "is latin-1. Use letters, digits, hyphens, or underscores.",
@@ -166,12 +166,12 @@ def check_zone_not_in_has_perm(*args: object, **kwargs: object) -> list[CheckMes
     """
     manager = get_components_manager()
     messages = _ancestor_check(
-        ancestor=HasPermNode, code=E_ZONE_IN_HAS_PERM, reason=_PERMISSION_REASON
+        ancestor=HasPermNode, code=E_ZONE_IN_DECIDING_BLOCK, reason=_PERMISSION_REASON
     )
     for page_path, template in iter_composed_pages():
         components = Components(manager, page_path)
         messages.extend(
-            E_ZONE_IN_HAS_PERM.emit(
+            E_ZONE_IN_DECIDING_BLOCK.emit(
                 _guard_message(zone_name, component, page_path), obj=str(page_path)
             )
             for zone_name, component in guarded_zones(template.nodelist, components)

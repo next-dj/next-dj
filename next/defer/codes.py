@@ -86,9 +86,9 @@ secret with `secrets.token_urlsafe(32)` clears it.
 E_DEFER_TOKEN_MAX_AGE_INVALID: Final = CheckCode("next.defer.E009")
 """The token `MAX_AGE` is below `1` or neither an integer nor a dotted path.
 
-The option is `DEFER['TOKENS']['OPTIONS']['MAX_AGE']`. A token without a lifetime is
-born expired, so the first read of `DEFER` raises `ImproperlyConfigured` for it. Keeping
-`MAX_AGE` an integer from `1` or the dotted path of a callable clears it.
+The option is `DEFER['TOKENS']['OPTIONS']['MAX_AGE']` of the shipped token backend. A
+token without a lifetime is born expired, so the first read of `DEFER` raises
+`ImproperlyConfigured`. An integer from `1` or the dotted path of a callable clears it.
 """
 
 E_DEFER_TOKEN_CACHE_SHARES_SESSIONS: Final = CheckCode("next.defer.E010")
@@ -102,7 +102,7 @@ where each evicts the other. Giving tokens a cache alias of their own clears it.
 """
 
 E_DEFER_PROP_TOKEN_UNMINTABLE: Final = CheckCode("next.defer.E011")
-"""A prop of a client-trip component carries a type or a constant no token holds.
+"""A declared prop of a component carries a type or a constant no token holds.
 
 The prop is declared through `component.defer(props=...)` or `component.props()`. It is
 annotated, in a `@component.context` parameter of the same name, with a type no boundary
@@ -274,7 +274,7 @@ it until it expires. Dropping `BINDING` for the default `"auto"`, or setting it 
 public content silences it through `SILENCED_SYSTEM_CHECKS`.
 """
 
-W_DEFER_CONNECTION_BUDGET_EXCEEDED: Final = CheckCode("next.defer.W015")
+W_DEFER_PARALLEL_WITHOUT_POOL: Final = CheckCode("next.defer.W015")
 """A PostgreSQL alias has no `OPTIONS['pool']` while `EXECUTOR['PARALLEL']` is on.
 
 A deployment check, run only by `manage.py check --deploy`. The message gives the
@@ -308,12 +308,12 @@ __all__ = [
     "E_DEFER_TOKEN_MAX_AGE_INVALID",
     "W_DEFER_BINDING_BINDS_NOBODY",
     "W_DEFER_BUNDLE_RUNTIME_DISABLED",
-    "W_DEFER_CONNECTION_BUDGET_EXCEEDED",
     "W_DEFER_CONNECTION_STATE_MISSING",
     "W_DEFER_DURABLE_WITH_CONNECTION_STATE",
     "W_DEFER_GZIP_BUFFERS_STREAM",
     "W_DEFER_IDLE_PAGE_DEFER",
     "W_DEFER_MAX_AGE_BELOW_SHELL_CACHE",
+    "W_DEFER_PARALLEL_WITHOUT_POOL",
     "W_DEFER_POOL_BELOW_CONCURRENCY",
     "W_DEFER_POOL_TIMEOUT_PAST_DEADLINE",
     "W_DEFER_RELOAD_READS_UNDECLARED",

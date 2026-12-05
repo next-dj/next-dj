@@ -35,8 +35,8 @@ Without the middleware a streamed page still compresses itself and every other r
 
 The position matters.
 Middleware above it read the compressed body, and ``CommonMiddleware`` and the cache middleware below it read the plain one, which is what they need to set a correct ``ETag`` and ``Content-Length``.
-``manage.py check`` reports one listed too low as ``next.compression.W001``.
-Django's ``GZipMiddleware`` and this one do not mix, and ``next.compression.E001`` reports both.
+``manage.py check`` reports one listed too low as :checkcode:`next.compression.W001`.
+Django's ``GZipMiddleware`` and this one do not mix, and :checkcode:`next.compression.E001` reports both.
 
 The defaults need no setting.
 ``COMPRESSION`` is on, and zstd is offered first, then brotli, then gzip.
@@ -48,8 +48,8 @@ gzip needs nothing, zstd comes from the standard library from Python 3.14 and fr
 
    uv add "next.dj[zstd,brotli]"
 
-A codec named in ``ORDER`` or ``BACKENDS`` whose library is missing is ``next.compression.E002``, with the extra to install in its hint.
-With ``STREAMS`` set to ``"middleware"``, a ``MIDDLEWARE`` without this middleware is ``next.compression.W003``, since no page stream is then compressed.
+A codec named in ``ORDER`` or ``BACKENDS`` whose library is missing is :checkcode:`next.compression.E002`, with the extra to install in its hint.
+With ``STREAMS`` set to ``"middleware"``, a ``MIDDLEWARE`` without this middleware is :checkcode:`next.compression.W003`, since no page stream is then compressed.
 
 Know what is compressed
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -82,7 +82,7 @@ Tune it
 
 ``BACKENDS`` replaces the default list whole, so it names every codec the project offers.
 ``LEVEL`` in the ``OPTIONS`` of an entry sets the compression level of that codec, and a ``WINDOW`` left out keeps the window of the codec.
-A level outside the range of the codec is ``next.compression.E002``, and an option other than ``LEVEL`` and ``WINDOW`` is ``next.conf.E002``.
+A level outside the range of the codec is :checkcode:`next.compression.E002`, and an option other than ``LEVEL`` and ``WINDOW`` is :checkcode:`next.conf.E002`.
 ``MIN_SIZE`` is the smallest buffered body that is compressed.
 ``EXCLUDE`` names a callable that takes the request and the response and returns ``True`` to keep the response plain.
 

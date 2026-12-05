@@ -198,7 +198,7 @@ class TestFailedRouters:
         ],
     )
     def test_no_route_manager_draws_no_message(self, check: CheckFunction) -> None:
-        failure = ImportError("broken")
+        failure = "broken"
         with patch(
             "next.deps.checks.get_route_manager", return_value=(None, [failure])
         ):

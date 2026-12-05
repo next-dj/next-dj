@@ -21,11 +21,11 @@ from next.forms.codes import (
     E_FORMS_META_SCOPE_INVALID,
     E_FORMS_SHARED_ACTION_COLLISION,
     E_FORMS_TRANSPORT_INVALID,
+    W_FORMS_ACTION_ACCESS_UNDECLARED,
     W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY,
-    W_FORMS_EMPTY_BRANCH_DECLARATION,
+    W_FORMS_EMPTY_BRANCH,
     W_FORMS_OUTSIDE_BASE_DIR,
     W_FORMS_PERMISSION_WITHOUT_AUTH,
-    W_FORMS_PUBLIC_ACTION_UNGUARDED,
     W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES,
     W_FORMS_TUNNELED_COOKIE_MESSAGES,
 )
@@ -224,7 +224,7 @@ def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
     if login_by_default() or not access_in_use():
         return []
     return [
-        W_FORMS_PUBLIC_ACTION_UNGUARDED.emit(
+        W_FORMS_ACTION_ACCESS_UNDECLARED.emit(
             f"{source} declares the actions {', '.join(map(repr, names))}, and no "
             "declaration of its page or of a page.py above it, no Meta guard and "
             "no default login guard them, so anyone may post to them.",
@@ -333,7 +333,7 @@ def check_empty_branches(*args: object, **kwargs: object) -> list[CheckMessage]:
     """
     action_dirs = {owner.parent for owner in action_owners()}
     return [
-        W_FORMS_EMPTY_BRANCH_DECLARATION.emit(
+        W_FORMS_EMPTY_BRANCH.emit(
             f"{branch.directory} holds no page and no action, so "
             f"{_vain_reach(branch)}.",
             hint=(

@@ -93,7 +93,7 @@ The template ``URL_NAME_TEMPLATE`` controls the format.
 The default ``page_{name}`` produces the names listed in :doc:`/content/topics/file-router`.
 
 The name computation collapses ``/``, brackets, ``:``, ``-``, and ``_`` into a single underscore, so distinct routes such as ``foo-bar`` and ``foo_bar`` can produce the same name.
-The ``check_reverse_name_collisions`` system check walks every page tree of every router, computes the reverse name of each route through the same parser, and fails with ``next.urls.E014`` when two distinct routes collapse to one name within one namespace, listing the conflicting paths.
+The ``check_reverse_name_collisions`` system check walks every page tree of every router, computes the reverse name of each route through the same parser, and fails with :checkcode:`next.urls.E014` when two distinct routes collapse to one name within one namespace, listing the conflicting paths.
 
 A ``pages()`` tree is named from its tree-relative trail in a namespace of its own.
 
@@ -132,7 +132,7 @@ Route order
 
 The lazy sequence lists the framework routes first, the CSRF token endpoint at ``_next/csrf/`` and the form action endpoint at ``_next/form/<uid>/``, then the page routes, then the SEO routes.
 A page tree with a root catch-all such as ``[[rest]]`` matches every path, so a framework route listed after it would never answer, and every deferred token fetch and form post would reach that page instead.
-The ``next.urls.E020`` system check resolves both addresses and compares the resolved view with the framework view, so a pattern of the root URLconf listed above the include is caught even when it reuses the framework URL name.
+The :checkcode:`next.urls.E020` system check resolves both addresses and compares the resolved view with the framework view, so a pattern of the root URLconf listed above the include is caught even when it reuses the framework URL name.
 
 Inside one page tree the walker yields the page of a directory first, real or virtual, then the pages of the route groups inside it, and then descends into the routed subdirectories.
 Those subdirectories are the directory's own and those of every group inside it, ranked together by kind, static names first, then names holding a ``[param]`` segment, then names holding a ``[[catch-all]]`` segment.
@@ -155,25 +155,25 @@ A routed directory contributes a URL segment and is walked.
 A group, a name such as ``(auth)``, contributes nothing to the URL or to the URL name.
 An intercept, a name that starts with ``(.``, is walked on its own and never routed, and a malformed one is dropped.
 A skipped directory, one that starts with an underscore or is named in ``skip_dir_names``, is reported to ``on_skipped_dir`` and not entered.
-Any other parenthesised name is routed literally, and ``next.pages.E043`` reports it.
+Any other parenthesised name is routed literally, and :checkcode:`next.pages.E043` reports it.
 
 The walk flattens a group into the level that holds it.
 It collects the page of the directory, then the pages of its groups, which come in name order with a nested group depth-first, and then the routed children of the directory and of every group.
 The children are sorted again by the route rank only when a group contributed, so a tree without groups pays no sort.
 The walk yields the group-free URL trail, so ``pages/(app)/[id]/page.py`` and ``pages/new/page.py`` rank as siblings, and ``new/`` is tried before ``[id]/``.
-Two pages on one URL, whether from a group and its parent or from two groups, are the ``next.urls.E007`` duplicate, and its hint explains that a group leaves the URL when a source passes through one.
+Two pages on one URL, whether from a group and its parent or from two groups, are the :checkcode:`next.urls.E007` duplicate, and its hint explains that a group leaves the URL when a source passes through one.
 Alongside the URL trail the walk carries the raw file-system trail, which keeps the groups, and reports it to ``on_skipped_dir`` so a ``_components`` folder scopes to the subtree below the group that holds it.
 
 An intercepting directory is named by a marker and a segment.
 The scope of an intercept is the group-free URL trail of the directory that holds it.
 ``(.)x`` targets the scope plus ``x``, ``(..)x`` the scope minus its last segment plus ``x`` with one more segment dropped for each repeated ``(..)``, and ``(...)x`` targets ``x`` from the tree root.
-A ``(..)`` that climbs past the root drops the intercept and ``next.pages.E045`` reports it.
+A ``(..)`` that climbs past the root drops the intercept and :checkcode:`next.pages.E045` reports it.
 The subtree under the directory walks with its trail seeded to the target, so ``feed/(.)photo/[id]/page.py`` targets ``feed/photo/[id]``.
 Groups inside the directory flatten, and an intercept inside an intercept is never read.
-Each page found is handed to the ``on_intercept`` callback as an ``InterceptPage`` and never yielded as a route, so it gets no URL pattern, no URL name, no ``next.urls.E007`` and no sitemap entry.
+Each page found is handed to the ``on_intercept`` callback as an ``InterceptPage`` and never yielded as a route, so it gets no URL pattern, no URL name, no :checkcode:`next.urls.E007` and no sitemap entry.
 
 The file router publishes the intercepts after the walk of a page root, in ``next.intercept.intercepts``, an ``InterceptTable``.
-A rule is published only when its target trail matches exactly a trail the same walk routed, so ``[id]`` does not match ``[int:id]``, and ``next.pages.E044`` reports a rule without a target.
+A rule is published only when its target trail matches exactly a trail the same walk routed, so ``[id]`` does not match ``[int:id]``, and :checkcode:`next.pages.E044` reports a rule without a target.
 A rule whose directory lies under a nested page root belongs to the inner root and is left out here.
 A body-less ``page.py`` that only carries rules to the intercepts below it publishes no rule.
 The router imports the page module of each published intercept, as it does for a routed page, so its context, metadata, actions, and access rules register.
@@ -235,11 +235,11 @@ The settings list accepts more than one backend.
 Each backend reports its own list of patterns.
 Resolution preserves the concatenated list order, so the first match wins.
 
-If two routes convert to exactly the same Django path string the ``check_url_patterns`` system check reports the conflict at startup as ``next.urls.E007``, whether they come from one tree or several.
+If two routes convert to exactly the same Django path string the ``check_url_patterns`` system check reports the conflict at startup as :checkcode:`next.urls.E007`, whether they come from one tree or several.
 The comparison is string equality after bracket conversion, so semantic overlap between typed converters, such as ``posts/[int:id]`` next to ``posts/[id]``, is not reported.
 The comparison keys each route from the URLconf root, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
-The same collection pass owns the duplicate parameter report, failing with ``next.urls.E013`` and listing every conflicting name in one message, or with ``next.urls.E021`` when the repeated name comes from the ``pages()`` prefix, and reports a router whose collection raises as ``next.urls.E008``.
-``check_reverse_name_collisions`` reuses the collection but drops its errors, so ``next.urls.E008`` and ``next.urls.E013`` never appear twice.
+The same collection pass owns the duplicate parameter report, failing with :checkcode:`next.urls.E013` and listing every conflicting name in one message, or with :checkcode:`next.urls.E021` when the repeated name comes from the ``pages()`` prefix, and reports a router whose collection raises as :checkcode:`next.urls.E008`.
+``check_reverse_name_collisions`` reuses the collection but drops its errors, so :checkcode:`next.urls.E008` and :checkcode:`next.urls.E013` never appear twice.
 
 Route introspection
 -------------------
@@ -253,7 +253,7 @@ It answers ``True`` for a view the file router built and ``None`` for any other,
 
 ``page_roots`` reports the page trees the system checks walk as ``PageRoot`` entries, each pairing a directory with the label the reports name it by.
 Implement ``page_roots`` when the backend has page trees.
-Give each ``PageRoot`` a ``key``, because the co-located ``layout`` and ``template`` assets of a tree without one are not served and ``next.static.W014`` warns about it, see :ref:`topics-static-name-resolution-colocated`.
+Give each ``PageRoot`` a ``key``, because the co-located ``layout`` and ``template`` assets of a tree without one are not served and :checkcode:`next.static.W014` warns about it, see :ref:`topics-static-name-resolution-colocated`.
 The base returns an empty list, so a backend that does not implement it is not checked and not watched, which is the right answer for a backend routing from a database or another source that is no tree on disk.
 
 A subclass of ``FilePageBackend`` inherits the file router's own implementation and is checked as it stands.
@@ -262,7 +262,7 @@ Report only trees the backend actually serves from, because the same list is wha
 ``skip_dir_names`` names the directories the backend's own walk refuses to enter, an empty set for a backend that refuses none.
 
 The checks walk the reported trees themselves rather than asking the backend to walk them, so ``page_roots`` is the whole contract for being checked.
-A backend that reports a tree is reached by every page check, from the structural ones to the partial zone checks and ``next.pages.E007``.
+A backend that reports a tree is reached by every page check, from the structural ones to the partial zone checks and :checkcode:`next.pages.E007`.
 The names that walk refuses to enter are the folder ``components_folder_name`` returns plus the names ``skip_dir_names`` returns.
 Both come from the backend under check rather than from the settings, so one entry's ``DIRS`` never blinds the checks to another entry's trees.
 ``FilePageBackend`` answers with the skip set it built from its own ``DIRS``, the entries that name no existing directory.
@@ -275,9 +275,9 @@ The ``scripts.py`` and SEO source discovery a request runs reads ``page_roots`` 
 
 ``skip_dir_names`` is guarded the same way, and a backend that raises there or answers anything but a collection of names refuses no directory to the check walk.
 These paths run per reloader tick and per static lookup, so the failure is logged at the FailureLog rate, a backend that raised with its traceback and one that answered the wrong type by that type, see :ref:`topics-failure-containment`.
-``manage.py check`` reports the same failure once as ``next.pages.E011``, with the traceback, which is where a human is reading output on purpose.
-``next.pages.E011`` covers the report itself, a ``page_roots`` that raises or answers something other than ``PageRoot`` entries.
-A tree the backend reports successfully but the check walk then cannot read, an unreadable directory among them, is a separate report, ``next.pages.E017``.
+``manage.py check`` reports the same failure once as :checkcode:`next.pages.E011`, with the traceback, which is where a human is reading output on purpose.
+:checkcode:`next.pages.E011` covers the report itself, a ``page_roots`` that raises or answers something other than ``PageRoot`` entries.
+A tree the backend reports successfully but the check walk then cannot read, an unreadable directory among them, is a separate report, :checkcode:`next.pages.E017`.
 An override that can fail slowly is still worth a cache of its own, because nothing upstream caches the answer for it.
 
 The checks walk the reported trees themselves, refusing every directory whose name starts with an underscore, the names ``skip_dir_names`` returns, and the folder ``components_folder_name`` names, while the watcher derives its watch specs from ``page_roots`` and ``components_folder_name`` alone, as :doc:`autoreload` describes.

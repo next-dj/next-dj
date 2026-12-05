@@ -10,8 +10,8 @@ from django.core.checks import CheckMessage
 from next.checks import NEXT, register
 from next.conf.defer import defer_count, defer_seconds, parallel
 from next.defer.codes import (
-    W_DEFER_CONNECTION_BUDGET_EXCEEDED,
     W_DEFER_CONNECTION_STATE_MISSING,
+    W_DEFER_PARALLEL_WITHOUT_POOL,
     W_DEFER_POOL_BELOW_CONCURRENCY,
     W_DEFER_POOL_TIMEOUT_PAST_DEADLINE,
     W_DEFER_THREAD_STATE_MISSING,
@@ -163,7 +163,7 @@ def check_connection_budget(*args: object, **kwargs: object) -> list[CheckMessag
     for alias, config in unpooled():
         fresh = _FRESH if config.get("CONN_MAX_AGE", 0) == 0 else ""
         messages.append(
-            W_DEFER_CONNECTION_BUDGET_EXCEEDED.emit(
+            W_DEFER_PARALLEL_WITHOUT_POOL.emit(
                 f"The database alias {alias!r} may hold up to {budget} connections "
                 f"per process, REQUEST_CONCURRENCY {requests} plus "
                 f"EXECUTOR['OPTIONS']['MAX_WORKERS'] {workers} of "
@@ -173,7 +173,7 @@ def check_connection_budget(*args: object, **kwargs: object) -> list[CheckMessag
                 hint=(
                     "Put PgBouncer in transaction mode in front of the server, set "
                     "OPTIONS['pool'] of the alias, or lower MAX_WORKERS, then "
-                    "silence next.defer.W015 once the sum fits."
+                    f"silence {W_DEFER_PARALLEL_WITHOUT_POOL.id} once the sum fits."
                 ),
                 obj=settings,
             )

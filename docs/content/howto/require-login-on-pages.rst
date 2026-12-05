@@ -138,7 +138,7 @@ The ``page.py`` of each group declares the rule of its side.
 
 ``/notes/`` requires a login and ``/login/`` stays open, and neither URL carries the group.
 Neither ``page.py`` has a body, so they route nothing and only bind the pages below them.
-Without ``inherit=True`` such a rule protects nothing, and ``next.forms.E022`` reports it, see :ref:`ref-system-checks`.
+Without ``inherit=True`` such a rule protects nothing, and :checkcode:`next.forms.E022` reports it, see :ref:`ref-system-checks`.
 
 Wire the login route
 ~~~~~~~~~~~~~~~~~~~~

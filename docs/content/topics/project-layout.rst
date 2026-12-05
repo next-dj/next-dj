@@ -372,7 +372,7 @@ The first directory inside ``pages/`` is the first URL segment, for example ``bi
 An application whose tree should answer under a prefix without the repeated directory is included from the root URLconf through ``pages()``, so ``billing/pages/invoices/page.py`` answers ``/billing/invoices/`` under the name ``billing:page_invoices``.
 A second tree of one application, such as a staff area beside its public pages, sits in a subdirectory of its own and gets a ``pages()`` include of its own.
 :doc:`/content/howto/serve-an-application-under-a-prefix` walks through both and :ref:`topics-file-router-trees` states the rules.
-Two applications that answer the same URL path are reported by the ``next.urls.E007`` check.
+Two applications that answer the same URL path are reported by the :checkcode:`next.urls.E007` check.
 
 A layout in a project ``DIRS`` root such as ``chrome/`` wraps the pages of every application, as *Per project page DIRS* above shows.
 

@@ -428,7 +428,7 @@ A test that checks state between the shell and the chunks reads ``streaming_cont
 ``issue_boundary_token(request, claims, *, tokens=(), at=None)`` mints the token the configured backend issues for ``claims``, at the Unix second ``at`` when one is given.
 ``expire_boundary_token(request, claims, *, tokens=())`` mints one whose lifetime ended a second before now, or at the epoch for a backend other than the shipped stack.
 ``freeze_token_clock(at)`` holds the clock every token reads at the Unix second ``at`` inside the block and yields the ``FrozenClock``.
-``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and ``next.defer.E001`` refuses it while ``DEBUG`` is off.
+``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and :checkcode:`next.defer.E001` refuses it while ``DEBUG`` is off.
 ``reset_failure_logs``, under `Isolation`_, makes a repeated failure log again.
 
 ``gated(name)`` holds every job of the component ``name`` inside the block and yields the ``ComponentGate`` that ``boundary_gate(component=name)`` yields, with its ``wait()`` and ``release()``.

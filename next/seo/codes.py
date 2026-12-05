@@ -36,7 +36,7 @@ that is no slug. In `robots.py` it covers a `rules` that is no list of `RobotsRu
 callable, and a `sitemaps` entry that is no one-line absolute http or https URL.
 """
 
-E_SEO_TEXT_FILE_MULTIPLE_SOURCES: Final = CheckCode("next.seo.E005")
+E_ROBOTS_MULTIPLE_SOURCES: Final = CheckCode("next.seo.E005")
 """More than one source serves `/robots.txt`, and only the first answers.
 
 The sources are a `robots.py` beside a `robots.txt` or a source in two page roots. The
@@ -60,7 +60,7 @@ E_SITEMAP_SECTION_COLLISION: Final = CheckCode("next.seo.E007")
 The sources are two page trees, an `@sitemap.items(section=...)`, or a backend.
 """
 
-E_SEO_TEXT_FILE_NOT_UTF8: Final = CheckCode("next.seo.E008")
+E_ROBOTS_NOT_UTF8: Final = CheckCode("next.seo.E008")
 """A static `robots.txt` does not decode as UTF-8."""
 
 E_SITEMAP_ITEMS_OUTSIDE_TREE_TOP: Final = CheckCode("next.seo.E009")
@@ -194,12 +194,12 @@ and the `seo` tag, so only `manage.py check --deploy` runs it.
 """
 
 __all__ = [
+    "E_ROBOTS_MULTIPLE_SOURCES",
+    "E_ROBOTS_NOT_UTF8",
     "E_SEO_ROUTE_SHADOWS_PAGE",
     "E_SEO_SOURCE_FUTURE_ANNOTATIONS",
     "E_SEO_SOURCE_IMPORT_FAILED",
     "E_SEO_SOURCE_VALUE_SHAPE",
-    "E_SEO_TEXT_FILE_MULTIPLE_SOURCES",
-    "E_SEO_TEXT_FILE_NOT_UTF8",
     "E_SITEMAP_BACKEND_INVALID",
     "E_SITEMAP_ITEMS_OUTSIDE_TREE_TOP",
     "E_SITEMAP_ITEMS_TRAIL_REPEATED",

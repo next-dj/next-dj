@@ -75,7 +75,7 @@ A form declared in any other file is shared, carries a project-wide name, and is
            return redirect_to_origin(request)
 
 Set ``Meta.scope`` to ``"page"`` or ``"shared"`` to pin the scope regardless of file name.
-See :doc:`actions` for the anchor-file rule, the ``Meta.scope`` override, and the ``next.forms.E005`` check.
+See :doc:`actions` for the anchor-file rule, the ``Meta.scope`` override, and the :checkcode:`next.forms.E005` check.
 
 Autodiscover
 ------------

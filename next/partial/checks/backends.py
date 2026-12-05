@@ -94,19 +94,22 @@ def check_single_partial_backend(*args: object, **kwargs: object) -> list[CheckM
 def check_partial_backend_names_a_path(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when a PARTIAL_BACKENDS entry omits its BACKEND key (`next.partial.E008`).
-
-    Such an entry falls back to the default backend, so the wire format never loads.
-    """
+    """Error on a PARTIAL_BACKENDS entry with no BACKEND path (`next.partial.E008`)."""
     messages: list[CheckMessage] = []
     for index, config in enumerate(partial_backend_configs()):
-        if not isinstance(config, dict) or "BACKEND" in config:
+        if not isinstance(config, dict):
+            continue
+        if "BACKEND" not in config:
+            problem = "has no BACKEND key"
+        elif not isinstance(config["BACKEND"], str) or not config["BACKEND"]:
+            problem = f"has the BACKEND {config['BACKEND']!r}, which is no dotted path"
+        else:
             continue
         messages.append(
             E_BACKEND_WITHOUT_PATH.emit(
-                f"PARTIAL_BACKENDS entry {index} has no BACKEND key. Every "
-                "entry names its protocol backend by dotted path under "
-                "BACKEND, so add it or drop the entry."
+                f"PARTIAL_BACKENDS entry {index} {problem}. Every entry names its "
+                "protocol backend by dotted path under BACKEND, so set it or drop "
+                "the entry."
             )
         )
     return messages

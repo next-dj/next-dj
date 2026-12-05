@@ -179,7 +179,7 @@ Custom verbs
 
 ``register_patch_op`` registers a custom verb name on the server and earns the generic ``Patches.op`` channel.
 ``register_patch_op`` raises ``BuiltinPatchOpError`` for a built-in verb name, because the client applies the built-in verb and a custom handler under that name would never run.
-``manage.py check`` reads the registered names and reports ``next.partial.E010`` for a name that is not a valid verb token.
+``manage.py check`` reads the registered names and reports :checkcode:`next.partial.E010` for a name that is not a valid verb token.
 An unregistered name fails at runtime with ``UnknownPatchOpError``.
 The client supplies the handler through ``Next.partial.defineOp``.
 See :doc:`/content/topics/partial-rendering/extending` for the end-to-end recipe.
@@ -290,7 +290,7 @@ Shaping
 Its ``shape`` answers a partial request through ``shape_partial`` and a plain one with ``None``, so the backend serves the full page.
 Its ``validate`` answers a submission whose ``X-Next-Validate`` header names fields with a form morph envelope and any other with ``None``.
 A project that shapes form responses differently names its own class under ``OPTIONS["SHAPER"]``, and a subclass of ``FormShaper`` keeps the patch envelopes for what it does not change.
-A custom backend that overrides ``shape_response`` without calling ``super().shape_response`` or ``self.shaper.shape`` serves a full page to a partial request, which the ``next.partial.W002`` check warns about.
+A custom backend that overrides ``shape_response`` without calling ``super().shape_response`` or ``self.shaper.shape`` serves a full page to a partial request, which the :checkcode:`next.partial.W002` check warns about.
 See :doc:`forms` for the protocol and :doc:`settings` for the option.
 
 .. autoclass:: next.partial.FormShaper
@@ -426,7 +426,7 @@ See :doc:`signals` and :doc:`/content/topics/signals` for the partial signals (`
 System checks
 -------------
 
-See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (``next.partial.E001`` to ``next.partial.E019`` and ``next.partial.W001`` to ``next.partial.W007``).
+See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E019` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W007`).
 
 See also
 --------

@@ -152,7 +152,7 @@ A backend that subclasses ``PageBackend`` directly rather than ``FilePageBackend
    }
 
 Every router of the family takes its own entry as the single constructor argument, so a backend that is not a file router reads whatever keys it declares off that mapping.
-The entry carries ``BACKEND`` and nothing else, and any other key reports ``next.conf.E001``.
+The entry carries ``BACKEND`` and nothing else, and any other key reports :checkcode:`next.conf.E001`.
 A constructor that refuses the entry raises ``TypeError``, which nothing catches, because a backend that does not take its own entry is a bug rather than a misconfigured site.
 
 Reload when the table changes

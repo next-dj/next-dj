@@ -205,7 +205,7 @@ def _samesite_errors(options: Mapping[str, object]) -> list[CheckMessage]:
 
 
 def _max_age_errors(options: Mapping[str, object]) -> list[CheckMessage]:
-    """Report a non-positive `max_age` (`next.consent.E006`)."""
+    """Report a `max_age` that is not a positive int (`next.consent.E006`)."""
     max_age = options.get("max_age")
     if max_age is None or (is_int(max_age) and max_age > 0):
         return []

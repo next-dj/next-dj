@@ -66,8 +66,8 @@ Outside ``DEBUG`` and ``STRICT_LOADING`` a value that cannot serve gives way to 
 Under ``DEBUG`` the ``ImportError`` of an unimportable path or the ``TypeError`` of a class without a ``dumps(value) -> str`` method reaches the page.
 
 Run ``uv run python manage.py check`` before deploying.
-Five warnings split the failures, ``next.static.W003`` for a value that is not a dotted-path string, ``next.static.W007`` for a path that cannot be imported, ``next.static.W008`` for a path that imports into something other than a class, ``next.static.W009`` for a class that refuses to instantiate with no arguments, and ``next.static.W010`` for an instance without a ``dumps`` method.
-``next.static.W009`` is also what a missing pydantic package reports against ``PydanticJsContextSerializer``, whose constructor raises ``ImportError``.
+Five warnings split the failures, :checkcode:`next.static.W003` for a value that is not a dotted-path string, :checkcode:`next.static.W007` for a path that cannot be imported, :checkcode:`next.static.W008` for a path that imports into something other than a class, :checkcode:`next.static.W009` for a class that refuses to instantiate with no arguments, and :checkcode:`next.static.W010` for an instance without a ``dumps`` method.
+:checkcode:`next.static.W009` is also what a missing pydantic package reports against ``PydanticJsContextSerializer``, whose constructor raises ``ImportError``.
 
 Per-key override
 ~~~~~~~~~~~~~~~~

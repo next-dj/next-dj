@@ -8,7 +8,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core.checks import run_checks
-from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next import discovery
@@ -208,8 +207,7 @@ class TestRouteManagerCache:
 
         assert manager is None
         assert len(errors) == 1
-        assert isinstance(errors[0], ImproperlyConfigured)
-        assert "unbound" in str(errors[0])
+        assert "unbound" in errors[0]
 
     def test_init_error_result_is_cached(self) -> None:
         with _counting_route_access(ImportError("boom")) as access:
@@ -218,7 +216,7 @@ class TestRouteManagerCache:
         assert manager is None
         assert second_manager is None
         assert errors is second_errors
-        assert isinstance(errors[0], ImportError)
+        assert errors == ["boom"]
         assert access.built == 1
 
     def test_a_full_check_run_reports_one_failure_once(self) -> None:
@@ -353,10 +351,7 @@ class TestPageRegistrationDiscovery:
 
     def test_an_uninitialised_manager_imports_nothing(self) -> None:
         with (
-            patch(
-                "next.discovery.get_route_manager",
-                return_value=(None, [ImportError("boom")]),
-            ),
+            patch("next.discovery.get_route_manager", return_value=(None, ["boom"])),
             _counting_page_scan() as scan,
         ):
             loaded = discover_page_registrations()

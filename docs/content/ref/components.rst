@@ -37,12 +37,12 @@ Access declarations
 ``perm`` takes a name or a tuple of names as on ``page``, while ``obj`` is a string that names a prop or a ``@component.context`` value rather than a ``DObject``, since a component has no URL of its own.
 A name neither provides raises ``UnknownAccessObjectError`` at render, which no check catches ahead of time since props are known only at the tag.
 A refused request renders the component as an empty string, the way a ``{% has_perm %}`` block without ``else`` renders, with no redirect and no 403, and the component runs none of its contexts past the one the check reads.
-Any component with a ``component.py`` counts as one that decides what it shows, so a zone in its body is ``next.partial.E011`` and a partial request for it is refused, see :ref:`topics-permissions-zones`.
+Any component with a ``component.py`` counts as one that decides what it shows, so a zone in its body is :checkcode:`next.partial.E011` and a partial request for it is refused, see :ref:`topics-permissions-zones`.
 ``decide(info, request, lookup=None)`` of ``next.components.access`` is the one decision every call path asks, the inline render, the shell of a deferred call, a client trip, a token reload, and the error and loading UI.
 It answers a ``AccessDecision`` whose ``verdict`` is ``OPEN`` for a component without a rule, ``GRANTED`` for a passed rule, ``DENIED`` with the ``denial`` that says why, or ``PENDING`` when every requirement without an object passed and the rest waits for objects no ``lookup`` reads yet.
 The shell of a deferred call refuses a signed-out visitor or a missing model permission at once, and an object requirement then runs in the job, where the context of the component reads the object.
 
-``ComponentModuleImportError`` is raised under ``next.conf.fail_loudly`` for a ``component.py`` that failed to import, with the original exception as ``__cause__`` and the path as ``file_path``, and without it the component renders as an empty string, see ``next.components.E013``.
+``ComponentModuleImportError`` is raised under ``next.conf.fail_loudly`` for a ``component.py`` that failed to import, with the original exception as ``__cause__`` and the path as ``file_path``, and without it the component renders as an empty string, see :checkcode:`next.components.E013`.
 
 .. autoclass:: next.components.ComponentModuleImportError
    :members:
@@ -164,7 +164,7 @@ Prefer the Application imports tier unless you are building framework tooling.
 .. autoclass:: next.components.ComponentInfo
    :members:
 
-The duplicate-name check groups by ``(scope_root, scope_relative, name)``, and the first two are exactly the scope the visibility resolver scores on, so only two components the resolver cannot tell apart collide under ``next.components.E001``.
+The duplicate-name check groups by ``(scope_root, scope_relative, name)``, and the first two are exactly the scope the visibility resolver scores on, so only two components the resolver cannot tell apart collide under :checkcode:`next.components.E001`.
 The same name under a deeper route trail of one tree is the documented override and stays silent.
 
 .. autoclass:: next.components.ContextFunction
@@ -202,7 +202,7 @@ Nodes
 -----
 
 ``next.components.nodes`` holds ``ComponentTagNode``, the base of the node the ``{% component %}`` tag compiles to, apart from the tag library.
-The tag library reaches ``next.static``, which imports ``next.components``, so the checks behind ``next.pages.W007`` and ``next.pages.W016`` find compiled component tags through this base rather than importing the library.
+The tag library reaches ``next.static``, which imports ``next.components``, so the checks behind :checkcode:`next.pages.W007` and :checkcode:`next.pages.W016` find compiled component tags through this base rather than importing the library.
 
 .. automodule:: next.components.nodes
    :members:

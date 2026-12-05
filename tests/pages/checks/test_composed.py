@@ -71,7 +71,7 @@ class TestIterComposedPages:
         assert len(paths) == len(set(paths)) == 2
 
     def test_no_route_manager_yields_nothing(self) -> None:
-        error = ImportError("boom")
+        error = "boom"
         with patch.object(composed, "get_route_manager", return_value=(None, [error])):
             assert list(iter_composed_pages()) == []
 

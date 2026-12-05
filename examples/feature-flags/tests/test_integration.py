@@ -14,7 +14,7 @@ from flags.metrics import render_counts
 from flags.models import Flag
 from flags.signals import access_denied_count
 
-from next.forms.codes import W_FORMS_PUBLIC_ACTION_UNGUARDED
+from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import (
     assert_metadata,
     find_anchor,
@@ -399,6 +399,6 @@ class TestOpenActions:
         )
 
     def test_the_declared_access_leaves_no_action_unguarded(self) -> None:
-        assert W_FORMS_PUBLIC_ACTION_UNGUARDED.id not in {
+        assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
             message.id for message in run_checks()
         }

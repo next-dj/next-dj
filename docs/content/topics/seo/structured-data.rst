@@ -124,7 +124,7 @@ A node a ``@page.metadata`` callable builds with a value JSON cannot hold is lef
 ``jsonld`` merges by ``@id`` along the tree.
 A node whose raw ``@id`` an ancestor declared replaces that node in place, and a node without an ``@id`` appends.
 ``Replace([...])`` takes the list whole and ``RESET`` drops the inherited graph, see :doc:`merge`.
-``manage.py check`` reports a node that does not serialise to JSON (``next.pages.E036``), two nodes with one ``@id`` in one ``page.py`` (``next.pages.W010``), and one ``@id`` declared under two types (``next.pages.E022``).
+``manage.py check`` reports a node that does not serialise to JSON (:checkcode:`next.pages.E036`), two nodes with one ``@id`` in one ``page.py`` (:checkcode:`next.pages.W010`), and one ``@id`` declared under two types (:checkcode:`next.pages.E022`).
 The serialisation check writes the node through the same call the renderer makes, so a node that passes it renders.
 
 See also

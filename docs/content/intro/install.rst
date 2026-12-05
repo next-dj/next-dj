@@ -100,7 +100,7 @@ Add next.dj to INSTALLED_APPS
 
    ``next`` sits above ``django.contrib.staticfiles`` because both apps ship a ``runserver`` command and Django runs the one of the app listed first, as :ref:`django:overriding-commands` describes.
    The ``runserver`` of ``next`` serves the project over ASGI with the realtime WebSocket once uvicorn with a WebSocket library is installed, for example through ``uv add "uvicorn[standard]"``, and over WSGI otherwise.
-   With ``django.contrib.staticfiles`` listed first the development server stays on WSGI and the pages silently speak SSE, which ``manage.py check`` reports as ``next.server.W001``.
+   With ``django.contrib.staticfiles`` listed first the development server stays on WSGI and the pages silently speak SSE, which ``manage.py check`` reports as :checkcode:`next.server.W001`.
 
 Open ``config/settings.py`` and register both ``next`` and your application in :doc:`INSTALLED_APPS <django:ref/settings>`.
 
@@ -153,7 +153,7 @@ The block below spells the defaults out and changes nothing.
 Components are covered in :doc:`tutorial03` and both keys in :ref:`ref-settings`.
 
 Keep ``django.template.context_processors.request`` in the ``OPTIONS`` of your ``TEMPLATES`` setting.
-A fresh ``django-admin startproject`` already includes it, and ``manage.py check`` reports ``next.pages.E009`` if it is missing.
+A fresh ``django-admin startproject`` already includes it, and ``manage.py check`` reports :checkcode:`next.pages.E009` if it is missing.
 
 Compress every response
 -----------------------
@@ -258,7 +258,7 @@ A project built exactly as this page prescribes reports a clean run.
 The command exits with status zero, and every message it does print names both the configuration key it read and the recommended fix.
 The partial asset version needs no settings of its own, because it is derived from the staticfiles manifest when the project has one and falls back to a stable string when it does not, see :doc:`/content/ref/settings`.
 
-Among its reports ``next.pages.E007`` names a ``page.py`` that raises while importing, ``next.components.E013`` names the same for a ``component.py``, and ``next.partial.E007`` names a composed page template that fails to compile.
+Among its reports :checkcode:`next.pages.E007` names a ``page.py`` that raises while importing, :checkcode:`next.components.E013` names the same for a ``component.py``, and :checkcode:`next.partial.E007` names a composed page template that fails to compile.
 Ten framework checks carry Django's ``deploy`` flag and stay silent until the deployment run asks for them.
 
 .. code-block:: bash

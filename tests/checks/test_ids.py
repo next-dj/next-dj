@@ -1,37 +1,60 @@
 import ast
+import copy
+import dataclasses
 import functools
 import re
 import subprocess
+import sys
 from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from django.core.checks import (
+    CheckMessage,
+    Critical,
+    Debug,
+    Error,
+    Info,
+    Warning as DjangoWarning,
+)
 
 from next.apps.areas import CODE_MODULES
-from next.checks import declared_codes
+from next.checks import CheckCode, declared_codes
 from next.testing import code_problems
-from tests.support.imports import module_files, package_root, statements
+from tests.support.imports import Kind, module_files, package_root, statements
 
 
 _REPO = Path(__file__).resolve().parents[2]
-_TESTS = ("tests",)
-_SOURCE = ("next", "docs/content", "examples", "README.md")
+_TESTS = "tests"
+_CHECKED_OUT = ("next", "docs/content", "examples", "README.md")
 _REFERENCE = _REPO / "docs/content/ref/system-checks.rst"
 _NOT_CHECKED_OUT = "the documentation is not checked out"
 _DIRECTIVE = re.compile(r"^\.\. check-codes:: (\S+)\s*$", re.MULTILINE)
-_LEVELS = ("Error", "Warning", "Info", "Debug", "Critical", "CheckMessage")
-_MESSAGES = frozenset(
-    f"{source}.{name}"
-    for source in ("django.core.checks", "django.core.checks.messages")
-    for name in _LEVELS
+_MESSAGE_CLASSES = frozenset({Critical, Debug, Error, Info, DjangoWarning})
+_LEVEL_NAMES = frozenset(
+    {*(level.__name__ for level in _MESSAGE_CLASSES), "CheckMessage"}
+)
+_REPLACERS = frozenset(
+    replace
+    for replace in (dataclasses.replace, getattr(copy, "replace", None))
+    if replace is not None
 )
 _BUILDER = "next.checks.codes"
-_CODE_CLASS = frozenset({"next.checks.CheckCode", "next.checks.codes.CheckCode"})
+_GUARD = "tests/checks/test_ids.py"
+_MISSING = object()
+_HOLE = "\0"
+_FIXTURE_IDS = frozenset(
+    {"next.apps.W999", "next.W999", "next.E218", "next.W062", "next.seo.sitemaps.W002"}
+)
 _FRAMEWORK_ID = re.compile(
     r"(?<![\w.])next(?:\\{1,2})?\.((?:[a-z][a-z0-9_]*(?:\\{1,2})?\.)+[CDEIW][0-9]{3})(?![0-9])"
 )
 _FLAT_ID = re.compile(r"(?<![\w.])next(?:\\{1,2})?\.[CDEIW][0-9]{3}(?![0-9])")
+_BUILT_ID = re.compile(
+    r"(?<![\w.])next\.(?:(?:[a-z][a-z0-9_]*|\0)\.)*(?:[CDEIW][0-9]{0,2}\0|\0[0-9]{3})"
+)
 
 
 @functools.cache
@@ -72,6 +95,13 @@ def _bindings(tree: ast.Module, module: str) -> dict[str, str]:
     return bound
 
 
+@functools.cache
+def _bound(module: str) -> dict[str, str]:
+    """Return the import bindings of one framework module, read once."""
+    _, tree = _trees()[module]
+    return _bindings(tree, module)
+
+
 def _resolved(func: ast.expr, bound: dict[str, str]) -> str | None:
     """Return the full dotted name a called name or attribute chain resolves to."""
     parts = []
@@ -83,17 +113,98 @@ def _resolved(func: ast.expr, bound: dict[str, str]) -> str | None:
     return ".".join([bound[func.id], *reversed(parts)])
 
 
-def _calls(names: frozenset[str]) -> list[tuple[str, str, int, str]]:
-    """Return module, path, line and target of each call that resolves into `names`."""
-    found = []
-    for module, (shown, tree) in _trees().items():
-        bound = _bindings(tree, module)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                target = _resolved(node.func, bound)
-                if target in names:
-                    found.append((module, shown, node.lineno, target))
-    return found
+@functools.cache
+def _object(dotted: str) -> object:
+    """Return the object a full dotted name names, from the modules already loaded.
+
+    Every message class and code lives in a module the framework loads at startup.
+    """
+    parts = dotted.split(".")
+    for cut in range(len(parts), 0, -1):
+        found: object = sys.modules.get(".".join(parts[:cut]), _MISSING)
+        if found is _MISSING:
+            continue
+        for attr in parts[cut:]:
+            found = getattr(found, attr, _MISSING)
+        return found
+    return _MISSING
+
+
+def _named(node: ast.expr, bound: dict[str, str]) -> object:
+    """Return the object a name or attribute chain of a module stands for."""
+    dotted = _resolved(node, bound)
+    return _MISSING if dotted is None else _object(dotted)
+
+
+def _references(
+    tree: ast.Module, bound: dict[str, str]
+) -> Iterator[tuple[ast.expr, ast.AST | None, object]]:
+    """Yield every whole name or attribute chain of a module, its parent and object."""
+    parents = {
+        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
+    }
+    for node in ast.walk(tree):
+        parent = parents.get(node)
+        if isinstance(node, ast.Name | ast.Attribute) and not isinstance(
+            parent, ast.Attribute
+        ):
+            yield node, parent, _named(node, bound)
+
+
+def _builds(node: ast.expr, parent: ast.AST | None) -> bool:
+    """Whether a reference is called or subclassed where it stands."""
+    if isinstance(parent, ast.Call):
+        return parent.func is node
+    return isinstance(parent, ast.ClassDef) and node in parent.bases
+
+
+def _builds_a_code(node: ast.Call, bound: dict[str, str]) -> bool:
+    """Whether a call makes a `CheckCode`, directly, by replacement, or by its type."""
+    target = _named(node.func, bound)
+    if target is CheckCode:
+        return True
+    if target in _REPLACERS:
+        return bool(node.args) and isinstance(_named(node.args[0], bound), CheckCode)
+    inner = node.func
+    return (
+        isinstance(inner, ast.Call)
+        and isinstance(inner.func, ast.Name)
+        and inner.func.id == "type"
+        and len(inner.args) == 1
+        and isinstance(_named(inner.args[0], bound), CheckCode)
+    )
+
+
+def _folded(node: ast.AST) -> str | None:
+    """Spell a string expression, with a hole for each part only the runtime knows."""
+    match node:
+        case ast.Constant(value=str() as text):
+            return text
+        case ast.JoinedStr(values=values):
+            return "".join(
+                part.value if isinstance(part, ast.Constant) else _HOLE
+                for part in values
+            )
+        case ast.BinOp(op=ast.Add(), left=left, right=right):
+            parts = (_folded(left), _folded(right))
+            if parts == (None, None):
+                return None
+            return "".join(_HOLE if part is None else part for part in parts)
+        case ast.BinOp(op=ast.Mod(), left=ast.Constant(value=str() as text)):
+            return re.sub(r"%[sdr]", _HOLE, text)
+    return None
+
+
+def _strings(text: str) -> Iterator[tuple[int, str]]:
+    """Yield the line and folded spelling of every string expression of a source."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        folded = _folded(node)
+        if folded is not None:
+            yield getattr(node, "lineno", 1), folded
 
 
 def _lines(module: ModuleType) -> dict[str, int]:
@@ -145,11 +256,11 @@ def _listed() -> list[str]:
 
 
 @functools.cache
-def _texts(tops: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
-    """Return the path and text of every tracked or new text file under `tops`."""
+def _texts(*, tests: bool) -> tuple[tuple[str, str], ...]:
+    """Return the path and text of every tracked or new text file in or out of tests."""
     found = []
     for name in _listed():
-        if not any(name == top or name.startswith(f"{top}/") for top in tops):
+        if name.startswith(f"{_TESTS}/") is not tests:
             continue
         file = _REPO / name
         if not file.is_file():
@@ -161,35 +272,59 @@ def _texts(tops: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-def _unnamed_ids(tops: tuple[str, ...]) -> list[str]:
-    """Describe every id under `tops` that names no live code."""
-    texts = _texts(tops)
-    assert texts
-    declared = {
-        code.id for module in CODE_MODULES for code in declared_codes(module).values()
-    }
+@functools.cache
+def _live() -> frozenset[str]:
+    """Return every declared id that no codes module has retired."""
     retired = {
         check_id
         for module in CODE_MODULES
         for check_id in getattr(module, "RETIRED", frozenset())
     }
-    faults = []
+    return frozenset(
+        code.id
+        for module in CODE_MODULES
+        for code in declared_codes(module).values()
+        if code.id not in retired
+    )
+
+
+def _judged(text: str, allowed: frozenset[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield the offset, id and fault of each id in a text that names no live code."""
+    for match in _FRAMEWORK_ID.finditer(text):
+        check_id = "next." + match[1].replace("\\", "")
+        if check_id not in allowed and check_id not in _live():
+            yield match.start(), check_id, f"names {check_id}, no live code."
+    for match in _FLAT_ID.finditer(text):
+        check_id = match[0].replace("\\", "")
+        if check_id not in allowed:
+            yield (
+                match.start(),
+                check_id,
+                f"holds {match[0]}, an id of the retired flat form.",
+            )
+
+
+def _unnamed_ids(*, tests: bool) -> list[str]:
+    """Describe every id in or out of tests that names no live code or is built."""
+    texts = _texts(tests=tests)
+    assert texts
+    allowed = _FIXTURE_IDS if tests else frozenset()
+    faults: dict[tuple[str, str], str] = {}
     for name, text in texts:
-        for match in _FRAMEWORK_ID.finditer(text):
-            check_id = "next." + match[1].replace("\\", "")
-            if check_id not in declared or check_id in retired:
-                line = _line_of(text, match.start())
-                faults.append(f"{name}:{line} names {check_id}, no live code.")
-        faults.extend(
-            f"{name}:{_line_of(text, match.start())} holds {match[0]}, an id of "
-            "the retired flat form."
-            for match in _FLAT_ID.finditer(text)
-        )
-    return faults
-
-
-def _line_of(text: str, offset: int) -> int:
-    return text.count("\n", 0, offset) + 1
+        for offset, check_id, fault in _judged(text, allowed):
+            line = text.count("\n", 0, offset) + 1
+            faults.setdefault((name, check_id), f"{name}:{line} {fault}")
+        if not name.endswith(".py"):
+            continue
+        for line, folded in _strings(text):
+            for _, check_id, fault in _judged(folded, allowed):
+                faults.setdefault((name, check_id), f"{name}:{line} {fault}")
+            if name != _GUARD and _BUILT_ID.search(folded):
+                faults.setdefault(
+                    (name, folded),
+                    f"{name}:{line} builds a check id at runtime, which no guard reads.",
+                )
+    return list(faults.values())
 
 
 class TestIdPatterns:
@@ -201,7 +336,7 @@ class TestIdPatterns:
             ("next.pages.E001", "pages.E001"),
             ("next\\.pages\\.E001", "pages\\.E001"),
             ("next\\\\.pages\\\\.E001", "pages\\\\.E001"),
-            ("(next.seo" + ".sitemaps.W002)", "seo.sitemaps.W002"),
+            ("(next.seo.sitemaps.W002)", "seo.sitemaps.W002"),
             ("xnext.pages.E001", None),
             ("a.next.pages.E001", None),
             ("next.pages.E0011", None),
@@ -214,39 +349,121 @@ class TestIdPatterns:
 
     @pytest.mark.parametrize(
         ("text", "found"),
-        [("next" + ".E218", True), ("next" + "\\.W062", True), ("next.E2180", False)],
+        [("next.E218", True), ("next\\.W062", True), ("next.E2180", False)],
     )
     def test_flat_id(self, text: str, *, found: bool) -> None:
         assert bool(_FLAT_ID.search(text)) is found
 
+    @pytest.mark.parametrize(
+        ("source", "folded"),
+        [
+            ('"next.apps.W" + "999"', "next.apps.W999"),
+            ('"next.apps." "W999"', "next.apps.W999"),
+            ('f"next.apps.W{n:03d}"', "next.apps.W\0"),
+            ('"next.%s" % level', "next.\0"),
+            ("name + suffix", None),
+            ("1 + 2", None),
+        ],
+    )
+    def test_folded(self, source: str, folded: str | None) -> None:
+        assert _folded(ast.parse(source, mode="eval").body) == folded
+
+    @pytest.mark.parametrize(
+        ("text", "built"),
+        [
+            ("next.apps.W\0", True),
+            ("next.\0.E\0", True),
+            ("next.pages.\x00001", True),
+            ("next.\0.codes", False),
+            ("next.\0", False),
+            ("\0", False),
+        ],
+    )
+    def test_built_id(self, text: str, *, built: bool) -> None:
+        assert bool(_BUILT_ID.search(text)) is built
+
+    def test_a_syntax_error_yields_no_strings(self) -> None:
+        assert list(_strings("def (")) == []
+
     @pytest.mark.skipif(
-        not all((_REPO / top).exists() for top in _SOURCE), reason=_NOT_CHECKED_OUT
+        not all((_REPO / top).exists() for top in _CHECKED_OUT), reason=_NOT_CHECKED_OUT
     )
     def test_the_source_trees_hold_ids_to_check(self) -> None:
-        assert any(_FRAMEWORK_ID.search(text) for _, text in _texts(_SOURCE))
+        assert any(_FRAMEWORK_ID.search(text) for _, text in _texts(tests=False))
 
 
 class TestFrameworkIds:
     """Every framework check id is one `CheckCode` of its area's codes module."""
 
     def test_only_the_code_builds_a_check_message(self) -> None:
-        built = [
-            f"{shown}:{line} builds {target}, which only CheckCode.emit may build."
-            for module, shown, line, target in _calls(_MESSAGES)
-            if module != _BUILDER
-        ]
+        built = []
+        for module, (shown, tree) in _trees().items():
+            if module == _BUILDER:
+                continue
+            bound = _bound(module)
+            built.extend(
+                f"{shown}:{node.lineno} reaches {found.__name__}, a message class "
+                "only CheckCode.emit may build."
+                for node, parent, found in _references(tree, bound)
+                if isinstance(found, type)
+                and (
+                    found in _MESSAGE_CLASSES
+                    or (found is CheckMessage and _builds(node, parent))
+                )
+            )
+            built.extend(
+                f"{shown}:{node.lineno} looks up {node.args[1].value} by name, a "
+                "message class only CheckCode.emit may build."
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in _LEVEL_NAMES
+            )
+            built.extend(
+                f"{shown}:{node.lineno} builds a CheckCode outside the codes modules "
+                "of the framework."
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and _builds_a_code(node, bound)
+                and module not in {m.__name__ for m in CODE_MODULES}
+            )
         assert not built, "\n".join(built)
 
+    def test_a_message_names_its_own_id_only_through_its_code(self) -> None:
+        faults = []
+        for module, (shown, tree) in _trees().items():
+            bound = _bound(module)
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "emit"
+                ):
+                    continue
+                code = _named(node.func.value, bound)
+                if not isinstance(code, CheckCode):
+                    continue
+                faults.extend(
+                    f"{shown}:{inner.lineno} spells {code.id}, the id of its own "
+                    "message, rather than taking it from the code."
+                    for inner in ast.walk(node)
+                    if code.id in (_folded(inner) or "")
+                    and isinstance(inner, ast.Constant)
+                )
+        assert not faults, "\n".join(faults)
+
     def test_every_code_is_declared_once_in_a_sound_codes_module(self) -> None:
-        catalogued = {module.__name__ for module in CODE_MODULES}
-        constructions = _calls(_CODE_CLASS)
-        assert constructions
-        faults = [
-            f"{shown}:{line} builds a CheckCode outside the codes modules of the "
-            "framework."
-            for module, shown, line, _ in constructions
-            if module not in catalogued
+        built = [
+            module
+            for module, (_, tree) in _trees().items()
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _builds_a_code(node, _bound(module))
         ]
+        assert set(built) >= {module.__name__ for module in CODE_MODULES}
+        faults = []
         holders: dict[str, list[str]] = defaultdict(list)
         for module in CODE_MODULES:
             label = _codes_of(module)
@@ -274,8 +491,9 @@ class TestFrameworkIds:
 
     def test_every_code_is_imported_by_exactly_one_other_module(self) -> None:
         importers: dict[str, set[str]] = defaultdict(set)
-        for module, name, _, _ in statements():
-            importers[name].add(module)
+        for module, name, _, kind in statements():
+            if kind is Kind.RUNTIME:
+                importers[name].add(module)
         faults = []
         for module in CODE_MODULES:
             for name, code in declared_codes(module).items():
@@ -290,14 +508,14 @@ class TestFrameworkIds:
         assert not faults, "\n".join(faults)
 
     def test_every_id_in_the_tests_names_a_declared_code(self) -> None:
-        faults = _unnamed_ids(_TESTS)
+        faults = _unnamed_ids(tests=True)
         assert not faults, "\n".join(faults)
 
     @pytest.mark.skipif(
-        not all((_REPO / top).exists() for top in _SOURCE), reason=_NOT_CHECKED_OUT
+        not all((_REPO / top).exists() for top in _CHECKED_OUT), reason=_NOT_CHECKED_OUT
     )
     def test_every_id_in_the_source_trees_names_a_declared_code(self) -> None:
-        faults = _unnamed_ids(_SOURCE)
+        faults = _unnamed_ids(tests=False)
         assert not faults, "\n".join(faults)
 
     @pytest.mark.skipif(not _REFERENCE.is_file(), reason=_NOT_CHECKED_OUT)

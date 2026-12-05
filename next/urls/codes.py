@@ -45,8 +45,8 @@ URL. Keeping one page there or moving the other under a segment of its own clear
 E_URLS_ROUTER_LISTING_FAILED: Final = CheckCode("next.urls.E008")
 """An error was raised while collecting patterns from a router.
 
-That router adds no route to the shared collection, so `next.urls.E007` and
-`next.urls.E014` miss a duplicate path or reverse name it would have caused.
+That router adds no route from the tree it failed on or from any tree after it, so
+`next.urls.E007` and `next.urls.E014` miss every duplicate path or reverse name in them.
 """
 
 E_URLS_NO_ROUTER_BACKEND: Final = CheckCode("next.urls.E009")

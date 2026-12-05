@@ -97,7 +97,7 @@ class TestOncePerRun:
         assert [entry.url_path for entry in second] == [""]
 
     def test_a_manager_that_fails_to_build_answers_no_pages(self) -> None:
-        error = ImportError("boom")
+        error = "boom"
         with patch.object(
             metadata_pages, "get_route_manager", return_value=(None, [error])
         ):

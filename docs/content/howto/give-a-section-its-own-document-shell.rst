@@ -136,9 +136,9 @@ Run the checks.
 
    uv run python manage.py check
 
-``next.pages.E042`` reports a marker that stands after other content or appears twice.
-``next.pages.W021`` reports a layout that writes ``<html`` without a working marker while a layout further out exists.
-``next.pages.W022`` reports a marker in a ``template.djx`` or a component template, where it has no effect.
+:checkcode:`next.pages.E042` reports a marker that stands after other content or appears twice.
+:checkcode:`next.pages.W021` reports a layout that writes ``<html`` without a working marker while a layout further out exists.
+:checkcode:`next.pages.W022` reports a marker in a ``template.djx`` or a component template, where it has no effect.
 
 Zones declared in the site layout are gone for these pages, so a partial request for one of them is answered as an unknown zone.
 
@@ -159,4 +159,4 @@ See also
    :doc:`/content/topics/layouts` for the rules of the marker and what the cut removes.
    :doc:`/content/ref/template-tags` for the ``{% layout root %}`` tag.
    :doc:`ship-a-site-wide-stylesheet` for the stylesheet the site layout carries.
-   :doc:`/content/ref/system-checks` for ``next.pages.E042``, ``next.pages.W021``, ``next.pages.W022``, and ``next.static.W015``.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.pages.E042`, :checkcode:`next.pages.W021`, :checkcode:`next.pages.W022`, and :checkcode:`next.static.W015`.

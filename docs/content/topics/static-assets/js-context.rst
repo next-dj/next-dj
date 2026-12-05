@@ -73,20 +73,20 @@ System checks
 
 Five warnings cover ``JS_CONTEXT_SERIALIZER`` at startup, one condition per id.
 
-``next.static.W003``.
+:checkcode:`next.static.W003`.
    The value is not a dotted-path string.
 
-``next.static.W007``.
+:checkcode:`next.static.W007`.
    The dotted path cannot be imported.
 
-``next.static.W008``.
+:checkcode:`next.static.W008`.
    The path imports into something that is not a class.
 
-``next.static.W009``.
+:checkcode:`next.static.W009`.
    The class refuses to instantiate with no arguments.
    ``PydanticJsContextSerializer`` reports here when the optional pydantic package is absent, because its constructor raises ``ImportError``.
 
-``next.static.W010``.
+:checkcode:`next.static.W010`.
    The instance does not implement the ``JsContextSerializer`` protocol, a ``dumps(value) -> str`` method.
 
 Every one of them is skipped when the key is absent or set to an empty string.
@@ -218,7 +218,7 @@ Point ``JS_CONTEXT_POLICY`` in the first static backend ``OPTIONS`` at the dotte
 Reserved payload keys
 ---------------------
 
-The framework owns six ``$``-prefixed keys of the init payload, ``$csrf``, ``$dev``, ``$chunks``, ``$realtime``, ``$scripts``, and ``$consent``, and claims them after the conflict policy has run.
+The framework owns ten ``$``-prefixed keys of the init payload, ``$csrf``, ``$dev``, ``$chunks``, ``$realtime``, ``$scripts``, ``$consent``, ``$stream``, ``$version``, ``$protocol``, and ``$router``, and claims them after the conflict policy has run.
 A project key of any of these names is dropped from the collected context on every automatically injected payload, whichever way the project registered it, together with the pre-encoded fragment and the per-key serializer that key recorded.
 The framework then writes its own value where it has one, ``$csrf`` on a payload whose request can mint a CSRF token and ``$dev`` on a payload built while ``DEBUG`` is on.
 The runtime reads ``$csrf`` at bootstrap and seeds the header it stamps on every unsafe request, so a programmatic ``Next.partial.fetch`` carries a token without a form field.
@@ -255,7 +255,7 @@ The runtime fetches the ``dev`` chunk only when ``$dev`` is true.
 ``$realtime`` appears only when the enabled transports or the protocol content type differ from the defaults, and carries the protocol version, the transports in preference order, and the content type the stream bridge expects, see :doc:`/content/topics/realtime`.
 ``$scripts`` and ``$consent`` carry the script manifest and the consent state, see :doc:`/content/ref/client-extras`.
 
-A chunk the static files storage cannot serve is left out of ``$chunks`` with a warning, and the render stays shareable since its HTML is complete, while ``next.static.W011`` reports the chunk at deploy.
+A chunk the static files storage cannot serve is left out of ``$chunks`` with a warning, and the render stays shareable since its HTML is complete, while :checkcode:`next.static.W011` reports the chunk at deploy.
 A reserved key the framework has no value for is left out of the payload, so a production page carries no ``$dev`` key, and a project value registered under a reserved name never reaches an automatically injected payload.
 A payload the project assembles itself under the ``MANUAL`` policy answers for its own filtering, see `Manual injection`_.
 
@@ -265,7 +265,7 @@ A partial render honours the same ownership.
 Reporting a collision
 ~~~~~~~~~~~~~~~~~~~~~
 
-The ``next.static.W005`` system check reports a registration under a reserved key at ``manage.py check`` and names the ``page.py`` or ``component.py`` that declares it, so the declaring module keeps its value by renaming the key.
+The :checkcode:`next.static.W005` system check reports a registration under a reserved key at ``manage.py check`` and names the ``page.py`` or ``component.py`` that declares it, so the declaring module keeps its value by renaming the key.
 The check walks the keyed registrations only.
 A keyless ``serialize=True`` provider spreads the keys of the dict it returns at render time, so a collision hidden inside such a dict is invisible to ``manage.py check`` and surfaces on the client as a value that never arrives.
 
@@ -387,10 +387,10 @@ Set the policy through the ``NEXT_JS_OPTIONS`` dict.
 Accepted string values for ``policy`` are ``"auto"``, ``"disabled"``, and ``"manual"``.
 The key also accepts a ``ScriptInjectionPolicy`` member directly, so a settings module may import the enum from ``next.static`` instead of spelling the string.
 
-A value that names no policy is reported by ``next.static.E007`` at ``manage.py check``.
+A value that names no policy is reported by :checkcode:`next.static.E007` at ``manage.py check``.
 A render outside ``DEBUG`` and ``STRICT_LOADING`` logs the cause and injects the runtime as under ``auto``.
 ``DEBUG`` and ``STRICT_LOADING`` raise the ``ValueError`` of the builder instead.
-``next.conf.E002`` reports a ``NEXT_JS_OPTIONS`` that is not a dict, and ``next.static.E008`` reports a tag template that ``str.format`` cannot fill.
+:checkcode:`next.conf.E002` reports a ``NEXT_JS_OPTIONS`` that is not a dict, and :checkcode:`next.static.E008` reports a tag template that ``str.format`` cannot fill.
 
 .. warning::
 
@@ -486,7 +486,7 @@ Use them to add attributes such as ``async`` or ``crossorigin`` without writing 
 A template carries only its own placeholders, ``{url}`` or ``{payload}`` and ``{nonce_attr}``, and no other substitution is supported.
 The templates are formatted with Python ``str.format``, not Django templates.
 A literal ``{`` or ``}`` inside the template body collides with the formatter and must be doubled to ``{{`` or ``}}`` to survive ``str.format``.
-A template without ``{nonce_attr}`` renders a tag the Content Security Policy refuses while a nonce is active, which ``next.static.W012`` reports, see :doc:`/content/security/csp-and-nonce`.
+A template without ``{nonce_attr}`` renders a tag the Content Security Policy refuses while a nonce is active, which :checkcode:`next.static.W012` reports, see :doc:`/content/security/csp-and-nonce`.
 
 See also
 --------

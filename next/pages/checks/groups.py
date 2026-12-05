@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from next.checks import NEXT, register
-from next.pages.codes import E_ROUTE_GROUP_NAME_UNREADABLE, W_ROUTE_GROUP_POINTLESS
+from next.pages.codes import E_PARENTHESISED_NAME_UNREADABLE, W_ROUTE_GROUP_POINTLESS
 from next.utils import (
     is_intercept_name,
     is_route_group,
@@ -45,14 +45,14 @@ def _name_error(directory: TreeDirectory) -> CheckMessage:
     """Return `next.pages.E043` for a directory name the router cannot read."""
     name = directory.path.name
     if is_intercept_name(name):
-        return E_ROUTE_GROUP_NAME_UNREADABLE.emit(
+        return E_PARENTHESISED_NAME_UNREADABLE.emit(
             f"The directory {directory.path} is named {name!r}. The (.), (..) and "
             "(...) prefixes are reserved for intercepting routes, and this name "
             "parses as none, so the router skips the directory and every page in it.",
             hint=_INTERCEPT_HINT,
             obj=str(directory.path),
         )
-    return E_ROUTE_GROUP_NAME_UNREADABLE.emit(
+    return E_PARENTHESISED_NAME_UNREADABLE.emit(
         f"The directory {directory.path} is named {name!r}, which is neither a "
         "route group nor an intercept, so the router routes it literally, "
         "parentheses and all.",

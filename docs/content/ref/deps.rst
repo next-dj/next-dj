@@ -143,7 +143,7 @@ Errors
 .. automodule:: next.deps.errors
    :members:
 
-``AsyncDependencyError`` is raised for an async callable a resolve cannot await, an async generator or an ``async def`` handed to the sync ``resolve_dependencies``, and it subclasses ``AsyncCallableError``, so a module load reports it as ``next.pages.E049``, or as ``next.components.E015`` for a ``component.py``.
+``AsyncDependencyError`` is raised for an async callable a resolve cannot await, an async generator or an ``async def`` handed to the sync ``resolve_dependencies``, and it subclasses ``AsyncCallableError``, so a module load reports it as :checkcode:`next.pages.E049`, or as :checkcode:`next.components.E015` for a ``component.py``.
 ``MissingKeyError`` is raised by a ``Loader`` for a key its batch function returned no value for, and it is a ``LookupError`` rather than a ``KeyError``, so a template lookup cannot hide it.
 ``DependencyCycleError`` carries the chain that closed the loop on ``cycle``, and ``UnknownDependencyError`` carries the missing ``name``, the ``param_name`` it was asked for, the ``suggestion`` a close registered name produced, and the ``func`` the failed resolve attributed it to.
 ``UnboundObjectError`` subclasses :exc:`~django.core.exceptions.ImproperlyConfigured` and carries the ``param_name`` of the ``DObject`` parameter, the ``key`` it found nothing under, and ``parent``, which is ``True`` when that key is a missing parent context value rather than a missing URL kwarg.
@@ -189,14 +189,14 @@ Checks
 
 ``next.deps.checks`` registers the ``DObject`` checks, which read annotations, routes, and registries without running a query.
 
-- ``next.deps.E001`` reports a model whose default manager has no ``visible_to``, named by a ``DObject`` parameter or by an ``obj=DObject[Model]`` of an access declaration.
-- ``next.deps.E002`` reports a page ``DObject`` whose parent no earlier context callable provides.
-- ``next.deps.E003`` reports a ``DObject`` with a parent on a form handler, a form factory, a form hook, ``has_object_permission`` included, or a ``FormWizard`` hook.
-- ``next.deps.E004`` reports a ``DObject`` on a ``@component.context`` callable.
-- ``next.deps.E005`` reports a project that declares a ``DObject`` and registers no ``scope`` dependency.
-- ``next.deps.E006`` reports a ``DObject`` on a callable whose type hints do not resolve, which raises ``TypeError`` on every resolve.
-- ``next.deps.W001`` reports a page ``DObject`` whose full route, with every prefix and include around the tree, hands it no kwarg of its name.
-- ``next.deps.E007`` reports an ``obj=DObject[Model]`` of a ``page.py`` when the route of a page the declaration binds captures no kwarg named after the ``model_name`` of the model.
+- :checkcode:`next.deps.E001` reports a model whose default manager has no ``visible_to``, named by a ``DObject`` parameter or by an ``obj=DObject[Model]`` of an access declaration.
+- :checkcode:`next.deps.E002` reports a page ``DObject`` whose parent no earlier context callable provides.
+- :checkcode:`next.deps.E003` reports a ``DObject`` with a parent on a form handler, a form factory, a form hook, ``has_object_permission`` included, or a ``FormWizard`` hook.
+- :checkcode:`next.deps.E004` reports a ``DObject`` on a ``@component.context`` callable.
+- :checkcode:`next.deps.E005` reports a project that declares a ``DObject`` and registers no ``scope`` dependency.
+- :checkcode:`next.deps.E006` reports a ``DObject`` on a callable whose type hints do not resolve, which raises ``TypeError`` on every resolve.
+- :checkcode:`next.deps.W001` reports a page ``DObject`` whose full route, with every prefix and include around the tree, hands it no kwarg of its name.
+- :checkcode:`next.deps.E007` reports an ``obj=DObject[Model]`` of a ``page.py`` when the route of a page the declaration binds captures no kwarg named after the ``model_name`` of the model.
 
 A ``Depends`` name nothing registered raises ``UnknownDependencyError`` at resolve time, with a ``Did you mean`` hint naming the closest registered dependency.
 See :doc:`system-checks` for the exact conditions.

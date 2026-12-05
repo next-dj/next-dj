@@ -25,7 +25,7 @@ A ``login_required()`` or ``permission_required()`` that a ``page.py`` declares 
 The same declaration in a ``component.py`` hides the component from a refused user, which renders it as an empty string with no redirect.
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or a listed ``LoginRequiredMiddleware`` asks the same login of every page, action, and zone that declares nothing, see :ref:`topics-access-default-login`.
 ``Meta.login_required`` and ``Meta.permission_required`` test ``request.user.is_authenticated`` and ``user.has_perms`` before any POST data reaches a handler, and an anonymous caller gets a 302 to ``LOGIN_URL`` carrying the validated origin path as ``next``, see :ref:`topics-forms-actions-guards`.
-``manage.py check`` reports ``next.forms.W008`` when an action declares ``permission_required`` while ``django.contrib.auth`` is out of ``INSTALLED_APPS``, because the guard cannot resolve a permission without it.
+``manage.py check`` reports :checkcode:`next.forms.W008` when an action declares ``permission_required`` while ``django.contrib.auth`` is out of ``INSTALLED_APPS``, because the guard cannot resolve a permission without it.
 
 Beyond those checks the framework runs project code that reads the user on its behalf.
 A submission is authorized by the page its origin names and by the page that owns the action, which means the ``render()`` of each runs on the POST and whatever identity check it performs decides the answer, see :doc:`/content/topics/pages`.
@@ -50,7 +50,7 @@ Each step's ``cleaned_data`` is persisted between requests so the flow can span 
 
 The bundled ``SessionFormWizardBackend`` writes one ``_next_wizard:<storage_id>`` key per wizard into ``request.session``, where the storage id hashes the wizard's scope key together with its instance id.
 The bundled ``CacheFormWizardBackend`` writes to the Django cache under ``next_wizard:<session_key>:<storage_id>`` instead and forces a session to exist so the key has something to hang on, which means it depends on the session even though the bytes live elsewhere.
-Both need ``django.contrib.sessions`` installed, and ``manage.py check`` reports ``next.forms.W004`` when a wizard is registered without it.
+Both need ``django.contrib.sessions`` installed, and ``manage.py check`` reports :checkcode:`next.forms.W004` when a wizard is registered without it.
 
 Two consequences follow for a wizard that collects anything sensitive.
 Partially entered data sits in the store from the first step until the flow finishes, so it outlives the request that entered it and inherits the retention of whatever store holds it, the session cookie or table for one backend and the cache timeout for the other.

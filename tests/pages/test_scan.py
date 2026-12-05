@@ -16,9 +16,7 @@ class TestSerializedPageContextKeys:
         return page_file
 
     def test_no_route_manager_reports_nothing(self) -> None:
-        with patch(
-            "next.pages.scan.get_route_manager", return_value=(None, [ImportError("x")])
-        ):
+        with patch("next.pages.scan.get_route_manager", return_value=(None, ["x"])):
             assert list(iter_serialized_page_context_keys()) == []
 
     def test_keyed_serialized_key_is_reported_once_per_page(self, tmp_path) -> None:

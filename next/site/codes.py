@@ -26,8 +26,9 @@ Canonical, Open Graph, sitemap, and robots URLs then follow the `Host` header.
 W_SITE_URL_UNSET_WILDCARD_HOSTS: Final = CheckCode("next.site.W002")
 """`SITE["URL"]` is unset while `ALLOWED_HOSTS` holds `"*"`.
 
-Any client then picks the host of the canonical, Open Graph, sitemap, and robots URLs,
-and a CDN may keep them for everyone. The check carries `deploy=True` and the `seo` tag.
+No `django.contrib.sites` row is pinned through `SITE_ID` either. Any client then picks
+the host of the canonical, Open Graph, sitemap, and robots URLs, and a CDN may keep them
+for everyone. The check carries `deploy=True` and the `seo` tag.
 """
 
 __all__ = [

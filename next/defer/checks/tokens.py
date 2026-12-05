@@ -310,7 +310,7 @@ def check_token_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
             "entry another process wrote.",
             hint=(
                 "Point CACHE_ALIAS at a shared cache such as Redis, or list "
-                "next.defer.E003 in SILENCED_SYSTEM_CHECKS for a "
+                f"{E_DEFER_TOKEN_CACHE_LOCMEM.id} in SILENCED_SYSTEM_CHECKS for a "
                 "single-process deployment."
             ),
             obj=settings,
@@ -334,8 +334,8 @@ def check_token_binding(*args: object, **kwargs: object) -> list[CheckMessage]:
             "it until it expires.",
             hint=(
                 'Drop BINDING for "auto", set it to "user" or "session", or list '
-                "next.defer.W014 in SILENCED_SYSTEM_CHECKS when every client-trip "
-                "boundary shows public content."
+                f"{W_DEFER_BINDING_BINDS_NOBODY.id} in SILENCED_SYSTEM_CHECKS when "
+                "every client-trip boundary shows public content."
             ),
             obj=settings,
         )

@@ -302,7 +302,7 @@ the check fails the project so the marker does not go missing unnoticed. Moving 
 marker to the top of the file and keeping one clears it, see :ref:`topics-layouts-root`.
 """
 
-E_ROUTE_GROUP_NAME_UNREADABLE: Final = CheckCode("next.pages.E043")
+E_PARENTHESISED_NAME_UNREADABLE: Final = CheckCode("next.pages.E043")
 """A directory name carries a parenthesis the router cannot read.
 
 The router skips the directory and every page in it, or routes it literally, parentheses
@@ -471,7 +471,8 @@ It does so through `user_scalable=False` or a `maximum_scale` below 2.
 W_METADATA_OG_LOCALE_UNDERIVED: Final = CheckCode("next.pages.W015")
 """A page folds an `og:locale` Open Graph cannot read.
 
-`locale_alternates=True` with a language no `ll_CC` locale derives from warns too.
+A page with an `og` block and no `og.locale` warns too when `LANGUAGE_CODE` derives no
+`ll_CC` locale, and so does `locale_alternates=True` with a language that derives none.
 """
 
 W_METADATA_HEAD_LITERAL: Final = CheckCode("next.pages.W016")
@@ -565,7 +566,7 @@ intercept template, or into a layout above the intercept, clears it.
 W_INTERCEPT_DEFAULT_LOGIN: Final = CheckCode("next.pages.W027")
 """An intercept page declares no access while the default login applies.
 
-The default login applies through `LOGIN_REQUIRED` or a listed
+The default login applies through `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` or a listed
 `LoginRequiredMiddleware`, and the target of the intercept admits anonymous users. An
 anonymous visitor opening the modal then gets a login redirect over a public page.
 Declaring `page.public()` in the intercept `page.py` clears it, or
@@ -619,9 +620,10 @@ context callable of a page without `guard=True` that renders a `load`, `visible`
 another component, since a reload of that boundary by its token never runs the callable
 and an access check in it does not hold there. The scan resolves names through the
 globals and closure of each function it reads and follows plain functions and the
-methods of modules and classes, so it misses dynamic dispatch. Declaring the callable
-`@context(..., guard=True)`, or moving the status check into a callable of its own
-declared so, clears it and lets the page send the status.
+methods of modules and classes, so it misses dynamic dispatch, and the runtime never
+relies on it, since only `guard=True` and a provider that answers a status by contract
+run a callable before the shell. Declaring the callable `@context(..., guard=True)`, or
+moving the status check into a callable so declared, clears it.
 """
 
 __all__ = [
@@ -673,7 +675,7 @@ __all__ = [
     "E_PAGE_RESPONSE_DECLARATION_INVALID",
     "E_PAGE_ROOTS_INVALID",
     "E_PAGE_STRUCTURE_WALK_FAILED",
-    "E_ROUTE_GROUP_NAME_UNREADABLE",
+    "E_PARENTHESISED_NAME_UNREADABLE",
     "W_CONTEXT_ASYNC_CYCLE",
     "W_CONTEXT_SYNC_READS_ASYNC",
     "W_CONTEXT_UNGUARDED_STATUS",

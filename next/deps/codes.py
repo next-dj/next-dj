@@ -15,20 +15,18 @@ every lookup of that model fails. The fix is a `visible_to` method on the manage
 E_DEPS_OBJECT_PARENT_UNPROVIDED: Final = CheckCode("next.deps.E002")
 """A `DObject` with a parent runs before any callable provides the parent.
 
-The `DObject` sits on a page context callable that runs before any context callable
-provides a value under the parent name, which an ancestor `page.py` declares with
-`@context("post", inherit_context=True)`. A parent read after a keyless callable is not
-judged, since its keys are known only at render time. The message quotes the full route
-of the page, every prefix included, as `next.deps.W001` does.
+The `DObject` sits on a page context or `@page.metadata` callable that runs before any
+context callable provides a value under the parent name, which an ancestor `page.py`
+declares with `@context("post", inherit_context=True)`. A parent read after a keyless
+callable is not judged, since its keys are known only at render time. The message quotes
+the full route of the page, every prefix included, as `next.deps.W001` does.
 """
 
 E_DEPS_OBJECT_FORM_PARENT: Final = CheckCode("next.deps.E003")
 """A `DObject` with a parent sits on a form callable that resolves with no page context.
 
-The callable is a form handler, a form factory, or one of the form hooks `get_initial`,
-`get_form_kwargs`, `check_permissions`, `has_object_permission`, and `on_valid`, or a
-`FormWizard` hook `check_permissions` or `done`. These resolve with no page context, so
-the parent is never there when the lookup runs.
+The callable is a form handler, a form factory, a form hook, or a `FormWizard` hook.
+These resolve with no page context, so the parent is never there when the lookup runs.
 """
 
 E_DEPS_OBJECT_COMPONENT_URL_KWARG: Final = CheckCode("next.deps.E004")
@@ -66,15 +64,16 @@ including the kwargs of a `pages()` mount.
 W_DEPS_OBJECT_ROUTE_KWARG_MISSING: Final = CheckCode("next.deps.W001")
 """A `DObject` parameter is named after no kwarg the full route of its page hands it.
 
-The parameter is on a context callable that a routed `page.py` runs, an inherited one
-included, so the lookup finds no URL kwarg. The full route counts the bracket segments
-of the page and each kwarg the includes around the tree capture or pass as extra kwargs,
-the `path()` that includes a `pages()` tree and the one that includes `next.urls` alike.
-A `DObject` named `wallet` under `path("w/<int:wallet>/", pages("wallets"))` therefore
-draws no warning, and the message quotes the full route, like `/w/<int:wallet>/ops/`. A
-tree that `pages()` includes twice is judged by the include the URLconf lists first. It
-is a warning rather than an error, because the walk cannot read an include hidden behind
-a lazy pattern sequence, while a kwarg missing at runtime raises `UnboundObjectError`.
+The parameter is on a context or `@page.metadata` callable that a routed `page.py` runs,
+an inherited one included, so the lookup finds no URL kwarg. The full route counts the
+bracket segments of the page and each kwarg the includes around the tree capture or pass
+as extra kwargs, the `path()` that includes a `pages()` tree and the one that includes
+`next.urls` alike. A `DObject` named `wallet` under `path("w/<int:wallet>/",
+pages("wallets"))` therefore draws no warning, and the message quotes the full route,
+like `/w/<int:wallet>/ops/`. A tree that `pages()` includes twice is judged by the
+include the URLconf lists first. It is a warning rather than an error, since the walk
+cannot read an include hidden behind a lazy pattern sequence, and at runtime a missing
+kwarg raises `UnboundObjectError` on the first request that reaches the page.
 """
 
 __all__ = [

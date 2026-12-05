@@ -25,15 +25,18 @@ _LEVELS: Final[Mapping[str, Level]] = MappingProxyType(
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CheckCode:
-    """One system-check id, whose level letter names the message class it builds."""
+    """One system-check id, whose level letter names the message class it builds.
+
+    It compares and hashes as its id, so it matches a message id and silences one.
+    """
 
     id: str
 
     def __post_init__(self) -> None:
         """Refuse an id other than a dotted label, a level letter and three digits."""
-        if _ID.fullmatch(self.id) is None:
+        if not isinstance(self.id, str) or _ID.fullmatch(self.id) is None:
             msg = (
                 f"{self.id!r} is no check id, which is a dotted lowercase label, "
                 "a level letter of C, D, E, I or W and three digits, as "
@@ -51,6 +54,18 @@ class CheckCode:
     ) -> CheckMessage:
         """Build the message of this code at its level."""
         return self.level(msg, hint=hint, obj=obj, id=self.id)
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        """Equal another code or a string that carries the same id."""
+        if isinstance(other, CheckCode | str):
+            return str(other) == self.id
+        return NotImplemented
+
+    @override
+    def __hash__(self) -> int:
+        """Hash as the id, so a code and its id share one set or dict slot."""
+        return hash(self.id)
 
     @override
     def __str__(self) -> str:

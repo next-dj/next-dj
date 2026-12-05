@@ -384,13 +384,13 @@ class TestCheckReverseNameCollisions:
         ):
             messages = check_reverse_name_collisions(None)
 
-        assert len(messages) == 1
+        assert [m.id for m in messages] == ["next.urls.E014"]
         assert '"next-foo_bar"' in messages[0].msg
         assert "page_foo_bar" not in messages[0].msg
 
     def test_init_errors_are_left_to_the_router_check(self) -> None:
         """A failed manager initialisation skips quietly, next.urls.E006 reports it."""
-        failure = ImportError("route manager unavailable")
+        failure = "route manager unavailable"
 
         with patch(
             "next.urls.checks.get_route_manager", return_value=(None, [failure])

@@ -40,7 +40,7 @@ The session backend
 It stores drafts in ``request.session`` under one key per wizard, so durability and worker sharing follow the project's session engine.
 Database-backed and cache-backed sessions share drafts across workers out of the box, which makes the default safe under a multi-worker server.
 Because it writes to the session, ``django.contrib.sessions`` must be installed and ``SessionMiddleware`` enabled.
-Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the ``next.forms.W004`` system check flags the misconfiguration at startup.
+Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the :checkcode:`next.forms.W004` system check flags the misconfiguration at startup.
 
 The backend reads no ``OPTIONS`` keys, and the draft lives as long as the session does.
 
@@ -76,7 +76,7 @@ It stores drafts in Django's configured cache, namespaced by the session key and
 Choose it when drafts need their own lifetime separate from the session, when they should live in a dedicated store such as a Redis alias, or when large or non-JSON draft values must stay out of the session.
 
 Because it keys drafts by session, ``SessionMiddleware`` must be enabled, and the backend creates a session on the first saved step.
-Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the same ``next.forms.W004`` check applies.
+Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the same :checkcode:`next.forms.W004` check applies.
 
 Durability and worker sharing follow whichever cache the project configures.
 A local-memory cache loses drafts on restart and does not share them between workers, which suits development and tests only.
@@ -168,10 +168,10 @@ Switch to the cache backend to point drafts at a dedicated cache alias and short
    }
 
 Four system checks read the key, one per condition.
-``next.forms.E009`` fires when the value is not a dict.
-``next.forms.E016`` fires when ``BACKEND`` is not a string.
-``next.forms.E017`` fires when the dotted path cannot be imported.
-``next.forms.E018`` fires when the imported class is no ``FormWizardBackend``.
+:checkcode:`next.forms.E009` fires when the value is not a dict.
+:checkcode:`next.forms.E016` fires when ``BACKEND`` is not a string.
+:checkcode:`next.forms.E017` fires when the dotted path cannot be imported.
+:checkcode:`next.forms.E018` fires when the imported class is no ``FormWizardBackend``.
 
 Writing a custom backend
 ------------------------

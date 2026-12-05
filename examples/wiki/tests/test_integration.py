@@ -20,7 +20,7 @@ from wiki.backends import HybridPageBackend
 from wiki.deps import ArticleProvider, DArticle
 from wiki.models import Article
 
-from next.forms.codes import W_FORMS_PUBLIC_ACTION_UNGUARDED
+from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import (
     NextClient,
     SignalRecorder,
@@ -816,6 +816,6 @@ class TestOpenActions:
         )
 
     def test_the_declared_access_leaves_no_action_unguarded(self) -> None:
-        assert W_FORMS_PUBLIC_ACTION_UNGUARDED.id not in {
+        assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
             message.id for message in run_checks()
         }

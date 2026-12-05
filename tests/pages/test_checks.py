@@ -442,7 +442,7 @@ def get_context_data() -> str:
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             errors = check_context_functions(None)
-            assert len(errors) == 1
+            assert [e.id for e in errors] == ["next.pages.E010"]
             assert "must return a dictionary" in errors[0].msg
             assert "str" in errors[0].msg
 

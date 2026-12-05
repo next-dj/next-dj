@@ -82,21 +82,21 @@ W_ROUTER_SCOPE_ALL_NON_PAGE_ROUTES: Final = CheckCode("next.router.W006")
 """`ROUTER['SCOPE']` is `"all"` and the URLconf serves routes that are no page.
 
 The routes lie outside `ROUTER['EXCLUDE']` and the derived exclusions, and the message
-names their first path segments. The router fetches each such link before it loads it as
-a document, so a plain view answers twice and a view with an effect on `GET` runs from a
-hover prefetch. Dropping `SCOPE` for the default `"pages"` clears it, and so does
-adopting the `EXCLUDE` list the hint writes out.
+names the first path segments of up to five and counts the rest. The router fetches each
+such link before it loads it as a document, so a plain view answers twice and a view
+with an effect on `GET` runs from a hover prefetch. Dropping `SCOPE` for the default
+`"pages"` clears it, and so does adopting the `EXCLUDE` list the hint writes out.
 """
 
 W_ROUTER_SCOPE_PAGES_STRANDED: Final = CheckCode("next.router.W007")
 r"""`ROUTER['SCOPE']` is `"pages"` and the route table cannot own some pages.
 
-The message names each page with its reason. Either the route of the page uses a
-converter or a regex the table cannot carry, or a route before it reads wider in the
-table and may take its paths. The router loads each link to such a page as a document,
-so the page works but without a soft navigation. A built-in converter, a regex with
-ASCII classes such as `[0-9]` in place of `\d`, moving the page ahead of the route in
-its way, or `data-next-router` on its links clears it.
+The message names up to five pages with their reasons and counts the rest. Either the
+route of the page uses a converter or a regex the table cannot carry, or a route before
+it reads wider in the table and may take its paths. The router loads each link to such a
+page as a document, so the page works but without a soft navigation. A built-in
+converter, a regex with ASCII classes such as `[0-9]` in place of `\d`, moving the page
+ahead of the route in its way, or `data-next-router` on its links clears it.
 """
 
 __all__ = [

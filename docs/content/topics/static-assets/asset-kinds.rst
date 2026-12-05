@@ -135,7 +135,7 @@ A renderer method builds markup the template engine never sees, so an override e
 The injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce.
 ``nonce_attr(nonce)`` writes the nonce, or nothing without one.
 A renderer without ``request`` fails every page holding the asset, and one without ``nonce`` fails every page that carries a nonce.
-``next.static.E009`` reports both before the first render.
+:checkcode:`next.static.E009` reports both before the first render.
 
 .. code-block:: python
    :caption: notes/apps.py
@@ -261,7 +261,7 @@ The bundled ``render_link_tag`` writes ``rel="stylesheet"``, so a font kind name
 Register the slot before the kind that targets it.
 A kind whose ``slot`` names no registered slot collects into a bucket the manager never reads, so its assets vanish with no error and no warning.
 ``FontPreloadBackend`` takes its place in ``STATIC_BACKENDS`` the way any backend does, see :doc:`backends`.
-A custom renderer carries no client insertion verb, so a font arrives on a full-page render only and ``next.static.W004`` reports the kind.
+A custom renderer carries no client insertion verb, so a font arrives on a full-page render only and :checkcode:`next.static.W004` reports the kind.
 
 The layout must contain the slot token, or a template tag that emits it, for the manager to find a place to inject.
 A module-level list named after the slot, such as ``preload = [...]`` in ``page.py``, registers names and URLs into it, see :ref:`topics-static-module-lists`.
@@ -284,12 +284,12 @@ System checks
 -------------
 
 ``manage.py check`` validates the backend entry, the serializer setting, and the renderer signatures, see :doc:`/content/ref/system-checks`.
-The ``next.static.E009`` check reports a renderer that lacks the keywords the injector passes.
+The :checkcode:`next.static.E009` check reports a renderer that lacks the keywords the injector passes.
 
-The ``next.static.W004`` check walks the registered kinds and warns about each one whose renderer carries no client insertion verb.
-The ``next.static.W006`` check walks the same kinds and warns about each one whose ``inline_tag`` is not the element its renderer's verb builds, so its URL form travels in a patch envelope while its inline bodies do not.
+The :checkcode:`next.static.W004` check walks the registered kinds and warns about each one whose renderer carries no client insertion verb.
+The :checkcode:`next.static.W006` check walks the same kinds and warns about each one whose ``inline_tag`` is not the element its renderer's verb builds, so its URL form travels in a patch envelope while its inline bodies do not.
 Both checks read the registry of the running process, so a kind that was never registered is outside their reach.
-The ``next.static.W005`` check covers the init-payload keys the framework reserves rather than the kinds, see :doc:`js-context`.
+The :checkcode:`next.static.W005` check covers the init-payload keys the framework reserves rather than the kinds, see :doc:`js-context`.
 No check validates the shape of a registration, because a bad call to ``default_kinds.register`` raises ``ValueError`` during ``AppConfig.ready``.
 Because Django runs ``ready`` for every management command and during ASGI or WSGI worker boot, the exception aborts whatever process is starting up, not only ``manage.py check``.
 

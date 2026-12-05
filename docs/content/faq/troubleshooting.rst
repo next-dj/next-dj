@@ -29,8 +29,8 @@ Page renders without layout
 
 A layout must contain the ``{% template %}`` placeholder, or the paired ``{% #template %}...{% /template %}`` form whose body is a fallback.
 Without one the framework skips that layout during composition, so its markup disappears from the rendered page while the body still renders through the remaining ancestor layouts.
-``manage.py check`` reports ``next.pages.W001`` for a layout that carries no placeholder.
-A layout carrying more than one draws ``next.pages.W005``, because composition fills the first placeholder and every other renders its own fallback in place of the page.
+``manage.py check`` reports :checkcode:`next.pages.W001` for a layout that carries no placeholder.
+A layout carrying more than one draws :checkcode:`next.pages.W005`, because composition fills the first placeholder and every other renders its own fallback in place of the page.
 
 Confirm that ``layout.djx`` sits in the same directory as ``page.py`` or in an ancestor directory.
 
@@ -64,7 +64,7 @@ The ``page.py`` behind the URL raised while importing.
 The view raises ``PageModuleImportError`` with the original exception as its ``__cause__``, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
 Under ``DEBUG`` the technical 500 page points at the failing line.
 Without ``DEBUG`` the client sees the generic 500 page, and the server log holds the ``Could not import page module`` record and the ``django.request`` record with the full traceback.
-``uv run python manage.py check`` reports the same failure as ``next.pages.E007``, naming the exception type and message.
+``uv run python manage.py check`` reports the same failure as :checkcode:`next.pages.E007`, naming the exception type and message.
 See :doc:`/content/ref/pages` for the full import-failure contract.
 
 next.pages.E008 on multiple keyless context functions
@@ -123,7 +123,7 @@ Sign in, or hide the form from anonymous visitors in the template, since the gua
 
 The form declares ``Meta.success_message`` but the messages framework is not fully installed.
 Add ``django.contrib.messages`` to ``INSTALLED_APPS`` and ``django.contrib.messages.middleware.MessageMiddleware`` to ``MIDDLEWARE``.
-The framework raises rather than dropping the requested message silently, and ``manage.py check`` reports the gap upfront as ``next.forms.W009``.
+The framework raises rather than dropping the requested message silently, and ``manage.py check`` reports the gap upfront as :checkcode:`next.forms.W009`.
 
 next.forms.E001 collision
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -143,7 +143,7 @@ Wizard draft disappears between steps
 
 The default ``SessionFormWizardBackend`` stores drafts in the session, so a lost draft means the session itself did not survive.
 Confirm that ``django.contrib.sessions`` is in ``INSTALLED_APPS`` and ``SessionMiddleware`` is enabled.
-``manage.py check`` reports ``next.forms.W004`` when sessions are missing while wizards are registered.
+``manage.py check`` reports :checkcode:`next.forms.W004` when sessions are missing while wizards are registered.
 With ``CacheFormWizardBackend`` the usual cause is a local-memory cache under a multi-worker server, where each worker holds its own copy of the draft.
 Point that backend at a shared cache such as Redis, and check that its ``TIMEOUT`` does not expire mid-flow.
 
@@ -279,7 +279,7 @@ next.partial.W003 manifest version without manifest storage
 A partial backend sets ``VERSION`` to ``"manifest"`` explicitly while the staticfiles storage does not hash files into a manifest.
 The sentinel asks for a version stamp derived from a hashed manifest, so without one the asset-version guard stays silent and a deploy of new assets cannot ask an open client to reload.
 Switch the storage to a ``ManifestStaticFilesStorage``, or pin ``VERSION`` to an explicit string you bump on a deploy.
-An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``STATIC_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as ``next.partial.W006``.
+An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``STATIC_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as :checkcode:`next.partial.W006`.
 
 next.partial.W006 the asset version cannot move between deploys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -295,7 +295,7 @@ Partial rendering
 Zone GET returns HTTP 400
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A response body of ``unknown zone`` means the requested name matches no ``{% zone %}`` in the composed page, or names one that may not render on its own, under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides what that part shows, or under a block tag from a module outside ``django.`` and ``next.``, which ``next.partial.E011``, ``next.partial.E004``, and ``next.partial.E003`` report at ``manage.py check``.
+A response body of ``unknown zone`` means the requested name matches no ``{% zone %}`` in the composed page, or names one that may not render on its own, under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides what that part shows, or under a block tag from a module outside ``django.`` and ``next.``, which :checkcode:`next.partial.E011`, :checkcode:`next.partial.E004`, and :checkcode:`next.partial.E003` report at ``manage.py check``.
 Such a zone is refused to every user, so move the decision inside the zone, see :ref:`topics-permissions-zones`.
 A zone GET that answers 403 hit the access rule of the page itself, see :ref:`topics-permissions-tree`.
 Check that ``data-next-target`` names the same string as the zone tag on the page that serves the request.
@@ -433,7 +433,7 @@ The router still maps it to a URL.
 
 Captured-parameter directories (names in brackets) must serve a page, a ``page.py`` with a body or a lone ``template.djx``, at any depth the router walks, which leaves out ``_name`` folders.
 A ``layout.djx`` or a ``page.py`` without a body does not count, since neither routes a URL.
-Otherwise ``manage.py check`` reports ``next.pages.E003``.
+Otherwise ``manage.py check`` reports :checkcode:`next.pages.E003`.
 
 URL name not found
 ~~~~~~~~~~~~~~~~~~
@@ -451,7 +451,7 @@ Read it with a parameter named ``my_id`` annotated ``DUrl[str]``, or rename the 
 Two pages collide under the same URL pattern
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The system check ``next.urls.E007`` reports when the same Django URL pattern is produced from multiple sources.
+The system check :checkcode:`next.urls.E007` reports when the same Django URL pattern is produced from multiple sources.
 This happens when two backends each walk a directory that maps to the same logical path.
 Verify that ``DIRS`` and ``APP_DIRS`` in your page backends do not overlap.
 
@@ -492,7 +492,7 @@ Component modules load at startup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default ``LAZY_COMPONENT_MODULES = False``, so ``AppConfig.ready`` imports every ``component.py`` under the configured component roots.
-A module that raises while importing never stops the server, because the loader logs ``Could not import component module`` and records the failure, which ``manage.py check`` reports as ``next.components.E013``.
+A module that raises while importing never stops the server, because the loader logs ``Could not import component module`` and records the failure, which ``manage.py check`` reports as :checkcode:`next.components.E013`.
 Set ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK`` to defer the imports of those roots until a component first resolves.
 A ``_components/`` folder inside a page tree still loads its modules while the URL patterns are built.
 

@@ -16,14 +16,14 @@ The framework edits ``STATICFILES_FINDERS`` at startup rather than owning it.
 It appends ``NextStaticFilesFinder``, which publishes co-located assets under the ``next/`` namespace, and it rewrites a listed ``AppDirectoriesFinder`` entry to ``NextAppDirectoriesFinder``, which drops the framework's own application from the app-directories scan.
 
 That rewrite is the control the pipeline actually owns, because ``next/static`` is the ``next.static`` Python package and a stock app-directories finder reads it as an application static directory, which would let ``collectstatic`` copy the framework's own modules and their bytecode cache into a directory the web server hands out.
-``manage.py check`` reports ``next.static.E004`` for a project finder that extends Django's ``AppDirectoriesFinder`` without extending ``NextAppDirectoriesFinder``, and it is an error rather than a warning so the publication cannot happen behind a warning nobody reads.
+``manage.py check`` reports :checkcode:`next.static.E004` for a project finder that extends Django's ``AppDirectoriesFinder`` without extending ``NextAppDirectoriesFinder``, and it is an error rather than a warning so the publication cannot happen behind a warning nobody reads.
 
 Every other finder in the list keeps serving what it served.
 Each application ``static/`` directory and each ``STATICFILES_DIRS`` entry is published on Django's own terms, and in production the web server answers the ``STATIC_URL`` prefix without consulting Django at all.
 Treat those directories as published space and keep out of them anything the project does not intend to hand out, see :doc:`/content/deployment/static-files`.
 
 A static backend decides the URL a tag carries and sits in no serving path, so a backend that refuses a reference drops a tag from the HTML while the file behind it stays reachable at its own URL.
-An empty ``STATIC_BACKENDS`` falls back to the bundled ``StaticFilesBackend``, and ``manage.py check`` reports ``next.static.W001`` so the missing chain stays visible.
+An empty ``STATIC_BACKENDS`` falls back to the bundled ``StaticFilesBackend``, and ``manage.py check`` reports :checkcode:`next.static.W001` so the missing chain stays visible.
 
 An asset reference that is no staticfiles name passes through to the rendered tag byte for byte, so a database column or a request value that reaches ``{% use_script %}`` or ``{% use_module %}`` loads whatever origin it names and is a script injection sink.
 Constrain such a value to a known set of references the project ships, and map the stored key to that set rather than rendering the stored string.

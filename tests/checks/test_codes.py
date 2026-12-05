@@ -49,10 +49,33 @@ class TestFormat:
         with pytest.raises(ValueError, match="is no check id"):
             CheckCode(check_id)
 
+    @pytest.mark.parametrize("check_id", [None, b"shop.E001", 1])
+    def test_an_id_that_is_no_string_is_refused(self, check_id: object) -> None:
+        with pytest.raises(ValueError, match="is no check id"):
+            CheckCode(check_id)  # type: ignore[arg-type]
+
     def test_the_code_is_frozen(self) -> None:
         code = CheckCode("shop.E001")
         with pytest.raises(dataclasses.FrozenInstanceError):
             code.id = "shop.cart.E001"
+
+    def test_the_code_equals_its_id_and_another_code_of_it(self) -> None:
+        code = CheckCode("shop.E001")
+        assert code == "shop.E001"
+        assert code == CheckCode("shop.E001")
+        assert code != "shop.E002"
+        assert code != CheckCode("shop.E002")
+        assert code != 1
+
+    def test_a_string_finds_the_code_in_a_list(self) -> None:
+        # Django tests a message id against SILENCED_SYSTEM_CHECKS with `in`.
+        assert "shop.E001" in ["shop.E002", CheckCode("shop.E001")]
+
+    def test_the_code_hashes_as_its_id(self) -> None:
+        code = CheckCode("shop.E001")
+        assert "shop.E001" in {code, CheckCode("shop.E002")}
+        assert code in {"shop.E001", "shop.E002"}
+        assert {code: 1}["shop.E001"] == 1
 
     def test_str_returns_the_id(self) -> None:
         assert str(CheckCode("shop.cart.W002")) == "shop.cart.W002"

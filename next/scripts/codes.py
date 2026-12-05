@@ -49,7 +49,8 @@ so the element closes early or hides the rest of the page.
 E_SCRIPT_ATTRIBUTE_INVALID: Final = CheckCode("next.scripts.E008")
 """A script carries an attribute outside the allowed set.
 
-The allowed ones are `integrity`, `crossorigin`, `referrerpolicy`, and `data-*` names.
+The allowed ones are `integrity`, `crossorigin`, `referrerpolicy`, and the lower-case
+`data-*` names, except `data-next-script` which the framework writes itself.
 """
 
 E_SCRIPT_STRATEGY_INVALID: Final = CheckCode("next.scripts.E009")

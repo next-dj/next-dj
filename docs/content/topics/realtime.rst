@@ -193,7 +193,7 @@ A ticket grants at most 64 topics and lives ``TICKET_MAX_AGE`` seconds, 60 by de
 A stream over more topics stays on SSE.
 It is signed from ``SECRET_KEY`` and also verifies under ``SECRET_KEY_FALLBACKS``, so a rotation that keeps the old key as a fallback leaves outstanding tickets valid, and dropping the old key invalidates them.
 The socket checks the request Origin before it accepts, and it rechecks the session and topic access before joining the broker and during the connection.
-WebSocket works best with a session engine that stores sessions on the server, and ``next.realtime.W002``, logged by ``WebSocketApp`` at startup, flags the signed-cookie engine under the default ticket binding, see `The signed-cookie session engine`_.
+WebSocket works best with a session engine that stores sessions on the server, and :checkcode:`next.realtime.W002`, logged by ``WebSocketApp`` at startup, flags the signed-cookie engine under the default ticket binding, see `The signed-cookie session engine`_.
 The socket loads its session from the cookie at the handshake and on every recheck, so a session cache that evicts live entries closes sockets with ``4401``.
 Size the session cache for the open connections, or use the ``db`` or ``cached_db`` engine.
 
@@ -205,7 +205,7 @@ A stream without a stable, importable ``authorize`` callback answers negotiation
 The signed-cookie session engine
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The signed-cookie session engine works with the default ticket binding only in part, and ``next.realtime.W002`` reports it.
+The signed-cookie session engine works with the default ticket binding only in part, and :checkcode:`next.realtime.W002` reports it.
 
 - A first visit without a session cookie cannot negotiate a ticket, since the engine has no session key before it saves one, and neither can a forged or expired signed cookie.
   The negotiation answers ``503`` with ``session_unavailable`` and the client falls back to SSE after its retries.
@@ -218,7 +218,7 @@ It binds a signed-in user by primary key and auth hash and an anonymous visitor 
 Neither changes when the engine re-signs the session.
 The third limit stays, because the signed cookie holds nothing on the server to delete.
 The binding needs no server-side session engine.
-Next to one it never rechecks the stored session, so ``next.realtime.W006`` suggests ``SessionBinding`` there.
+Next to one it never rechecks the stored session, so :checkcode:`next.realtime.W006` suggests ``SessionBinding`` there.
 A project with another source of identity writes a binding of its own, see :doc:`/content/howto/bind-tickets-to-your-own-identity`.
 
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines avoid all three with the default binding.
@@ -253,7 +253,7 @@ Delivery guarantees
 
 Delivery is at most once and best-effort.
 Bounded subscriber queues drop their oldest message when full, and a reconnect recovers only what the replay log still holds, see `Replay after a reconnect`_.
-The in-memory broker is process-local, and ``manage.py check --deploy`` reports ``MemoryBroker`` as ``next.realtime.W007``.
+The in-memory broker is process-local, and ``manage.py check --deploy`` reports ``MemoryBroker`` as :checkcode:`next.realtime.W007`.
 Use ``RedisBroker`` for multiple workers or hosts, so they share publication and sequence state.
 An event that must not be lost goes through an outbox table, see :doc:`/content/howto/deliver-events-durably`.
 
@@ -689,7 +689,7 @@ On ``http_only`` the client fires ``partial:error`` of kind ``undelivered`` with
 The event cannot be cancelled, and its listeners run before the reload.
 The other refusals that may follow a run, a dropped socket, and a client timeout fire ``undelivered`` without a reload, so a listener reads the state again rather than resending.
 An action whose page must not reload keeps the default ``transport="http"``, and so do login and logout.
-For flashed messages, set ``MESSAGE_STORAGE`` to the session storage with a server-side session engine, and ``next.forms.W014`` flags a cookie-based storage next to an opted-in action.
+For flashed messages, set ``MESSAGE_STORAGE`` to the session storage with a server-side session engine, and :checkcode:`next.forms.W014` flags a cookie-based storage next to an opted-in action.
 The signed-cookie engine rewrites its cookie on every session write, so a tunneled action that writes to the session ends in ``http_only`` there.
 
 The socket loads its cookies once, at the handshake.

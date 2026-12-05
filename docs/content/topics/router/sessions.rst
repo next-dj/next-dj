@@ -105,7 +105,7 @@ A zone response also varies on ``X-Next-Origin`` while active links are on, beca
 A page cached publicly stays cacheable for document requests, see :doc:`/content/topics/caching`.
 Its navigation envelope says so in its ``shared`` field.
 The router then fetches that path as a plain document on later navigations within the life of the page, so a shared cache can answer, and reads the swap out of the document as ``ROUTER["FOREIGN"] = "extract"`` does.
-A page whose ``cache`` forbids every store keeps no back-forward copy in the browser, and ``next.router.W003`` suggests ``no_cache`` instead.
+A page whose ``cache`` forbids every store keeps no back-forward copy in the browser, and :checkcode:`next.router.W003` suggests ``no_cache`` instead.
 
 Security
 --------

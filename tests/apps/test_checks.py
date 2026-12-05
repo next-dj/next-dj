@@ -15,6 +15,7 @@ from next.apps.checks import (
     check_django_templates_backend_present,
     check_silenced_checks_known,
 )
+from next.apps.codes import W_APPS_SILENCED_CHECK_UNKNOWN
 from next.apps.templates import _BUILTIN_MODULES
 from next.checks import CheckCode
 from tests.support import check_ids
@@ -22,8 +23,8 @@ from tests.support import check_ids
 
 _DJANGO_BACKEND = "django.template.backends.django.DjangoTemplates"
 _JINJA_BACKEND = "django.template.backends.jinja2.Jinja2"
-_UNKNOWN_SHAPED = "next.apps.W" + "999"
-_UNKNOWN_OTHER = "next." + "W999"
+_UNKNOWN_SHAPED = "next.apps.W999"
+_UNKNOWN_OTHER = "next.W999"
 _UNKNOWN_FREE = "next.nowhere"
 _HINT = (
     "Correct the entry or remove it. `manage.py check` prints the id of every "
@@ -150,20 +151,23 @@ class TestSilencedChecksKnown:
             assert check_silenced_checks_known(app_configs=None) == []
 
     @pytest.mark.parametrize("check_id", ["next.apps.W001", "shop.E001"])
-    def test_check_code_entry_emits_a_warning_once(self, check_id: str) -> None:
-        code = CheckCode(check_id)
-        with override_settings(SILENCED_SYSTEM_CHECKS=[code, code, check_id]):
+    def test_check_code_entry_of_a_known_or_foreign_id_is_left_alone(
+        self, check_id: str
+    ) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[CheckCode(check_id)]):
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    def test_check_code_entry_of_an_unknown_id_emits_a_warning_once(self) -> None:
+        code = CheckCode(_UNKNOWN_SHAPED)
+        with override_settings(SILENCED_SYSTEM_CHECKS=[code, code, _UNKNOWN_SHAPED]):
             messages = check_silenced_checks_known(app_configs=None)
-        assert messages == [
-            DjangoWarning(
-                f"SILENCED_SYSTEM_CHECKS lists the CheckCode of {check_id!r} rather "
-                "than the id, and Django compares entries as strings, so it "
-                "silences nothing.",
-                hint=f"Write the id itself, {check_id!r}, or `.id` of the constant.",
-                obj=settings,
-                id="next.apps.W003",
-            )
-        ]
+        assert messages == [_warning(_UNKNOWN_SHAPED)]
+
+    def test_check_code_entry_silences_its_message(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED]):
+            message = check_silenced_checks_known(app_configs=None)[0]
+        with override_settings(SILENCED_SYSTEM_CHECKS=[W_APPS_SILENCED_CHECK_UNKNOWN]):
+            assert message.is_silenced()
 
     def test_order_follows_the_setting(self) -> None:
         entries = [_UNKNOWN_OTHER, "security.W004", _UNKNOWN_SHAPED, _UNKNOWN_FREE]

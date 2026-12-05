@@ -137,7 +137,7 @@ The area codes module
 Every system-check id of the area is declared once, as a ``CheckCode`` constant in ``next/<area>/codes.py``, at the root of the area and never under ``checks/``.
 The ``codes`` field of the manifest names the module, and ``CODE_MODULES`` of ``next.apps.areas`` collects the modules the manifests name.
 The documentation directive, the guard test, and the check for a mistyped ``SILENCED_SYSTEM_CHECKS`` entry all find the codes through that tuple.
-The ``name`` of the manifest is the label of every id in the module, so the ``transactions`` manifest owns ``next.transactions.E001`` and ``next.transactions.W001``.
+The ``name`` of the manifest is the label of every id in the module, so the ``transactions`` manifest owns :checkcode:`next.transactions.E001` and :checkcode:`next.transactions.W001`.
 
 .. code-block:: python
 
@@ -159,14 +159,15 @@ The rules of the module are these.
 - Errors come first, then warnings, each block in the order of its numbers, and ``__all__`` is sorted and lists every constant.
 - The docstring under a constant states the condition in the words of the reader of a check report.
   The reference page renders it, and a constant without one fails the documentation build.
+  Its one paragraph after the summary may run longer than other docstrings, since it is the whole reference entry, while a catalogue of keys or an example belongs in the settings reference.
 - A single backtick span in the docstring renders as code.
 - A number is never issued twice.
   A code that stops being emitted leaves the module and its id goes into ``RETIRED``, a ``frozenset`` of ids never to be issued again.
-- A code is declared in the area whose checks emit it, and another area that emits it imports the constant, as far as ``tests/test_layers.py`` allows the import.
+- A code is declared in the area whose checks emit it, and exactly one module imports it, so a condition two modules report goes through a shared helper that takes the code as an argument, as the helpers of ``next.checks.common`` do.
 
 A check message is built only through a declared code, as ``E_TRANSACTION_DECLARES_NOTHING.emit(message, hint=hint, obj=obj)``.
 No ``Error(...)`` or ``Warning(...)`` call with an ``id`` argument stays under ``next/`` outside ``next/checks/codes.py``.
-An id quoted inside a message, a hint, or a docstring stays a plain literal string.
+An id quoted inside a message, a hint, or a docstring stays a plain literal string, except the id of the message itself, which its text takes from the ``.id`` of the constant, so a renumbered code never leaves a hint naming the old one.
 
 ``tests/checks/test_ids.py`` enforces the scheme over the whole tree.
 
@@ -174,7 +175,7 @@ An id quoted inside a message, a hint, or a docstring stays a plain literal stri
 - Every ``CheckCode`` is built in a module listed in ``CODE_MODULES``, in the area whose manifest names it.
 - Each module passes ``next.testing.code_problems``, so an id sits under the label of its area, appears once, and runs from ``001`` without a gap in each level.
 - A constant name carries the prefix of its level, and ``__all__`` lists exactly the constants of the module.
-- Every code is imported by some other module of the framework, which proves a use outside its own declaration and not that a check emits it.
+- Every code is imported by exactly one other module of the framework, which proves a single place of use and not that a check emits it.
 - Every id written anywhere in the sources, tests, examples, and documentation names a live code, and none names a retired one.
 
 .. _internals-adding-an-area-participant:
@@ -204,7 +205,7 @@ Two existing areas depart from the recurring set on purpose.
 - ``next/pages/`` ships no ``backends.py`` at all.
   Page loading offers no settings-driven choice between implementations, so a backend contract would guard nothing.
 - ``next/partial/`` configures exactly one protocol backend.
-  ``PARTIAL_BACKENDS`` activates the first entry, and a second entry is reported by the ``next.partial.W005`` warning instead of joining a pool of interchangeable backends.
+  ``PARTIAL_BACKENDS`` activates the first entry, and a second entry is reported by the :checkcode:`next.partial.W005` warning instead of joining a pool of interchangeable backends.
 
 Choosing a layer
 ----------------

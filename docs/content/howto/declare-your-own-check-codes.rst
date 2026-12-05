@@ -143,7 +143,7 @@ Silence a code
 A project lists the exact id in ``SILENCED_SYSTEM_CHECKS``.
 Django compares the entry with the id of each message by string equality and ignores an entry it does not know.
 next.dj reports an unknown entry only when it starts with ``next.``, as :checkcode:`next.apps.W003`, so a mistyped ``shop.`` entry stays silent.
-An entry is the id as a string, ``E_CURRENCY_UNKNOWN.id`` or ``"shop.E001"``, since Django never matches the constant itself to a message, and :checkcode:`next.apps.W003` names a constant listed there.
+An entry is the id as a string, ``"shop.E001"``, or the constant ``E_CURRENCY_UNKNOWN`` itself, since a ``CheckCode`` compares and hashes as its id.
 
 Verification
 ------------

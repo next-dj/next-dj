@@ -10,6 +10,7 @@ from docutils.statemachine import StringList
 from sphinx.application import Sphinx
 from sphinx.errors import PycodeError
 from sphinx.pycode import ModuleAnalyzer
+from sphinx.roles import XRefRole
 from sphinx.util import logging
 from sphinx.util.docutils import SphinxDirective, register_role, switch_source_input
 from sphinx.util.parsing import nested_parse_to_nodes
@@ -92,7 +93,7 @@ class CheckCodes(SphinxDirective):
             row["ids"].append(anchor)
             self.state.document.set_id(row)
             std = self.env.domains.standard_domain
-            std.note_object(OBJECT_TYPE, code.id, anchor, location=row)
+            std.note_object(OBJECT_TYPE, code.id, anchor, location=self.get_location())
         row += nodes.entry("", nodes.paragraph("", "", nodes.literal(code.id, code.id)))
         row += nodes.entry("", *self._condition(code, constant, analyzer))
         return row
@@ -154,5 +155,7 @@ def _header() -> nodes.row:
 def setup(app: Sphinx) -> ExtensionMetadata:
     """Register the directive and the `checkcode` role that links to one of its rows."""
     app.add_crossref_type(OBJECT_TYPE, OBJECT_TYPE, objname="system check code")
+    role = XRefRole(warn_dangling=True)
+    app.add_role_to_domain("std", OBJECT_TYPE, role, override=True)
     app.add_directive("check-codes", CheckCodes)
     return {"version": "1", "parallel_read_safe": True, "parallel_write_safe": True}

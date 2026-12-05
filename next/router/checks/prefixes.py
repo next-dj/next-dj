@@ -103,7 +103,8 @@ def check_exclude_prefixes(*args: object, **kwargs: object) -> list[CheckMessage
             f"{PREFIX}['EXCLUDE'] holds {prefix!r}, which starts no path the URLconf "
             "serves, so it keeps nothing out of the client router.",
             hint="Correct the prefix to the path of a route, or drop it. Silence "
-            "next.router.W005 for a prefix that a server outside Django answers.",
+            f"{W_ROUTER_EXCLUDE_PREFIX_UNSERVED.id} for a prefix that a server "
+            "outside Django answers.",
             obj=settings,
         )
         for prefix in written

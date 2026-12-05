@@ -559,8 +559,8 @@ def check_shared_broker(*args: object, **kwargs: object) -> list[CheckMessage]:
             "publishing process.",
             hint=(
                 "Select next.realtime.RedisBroker or another shared BrokerBackend, "
-                "or list next.realtime.W007 in SILENCED_SYSTEM_CHECKS for a "
-                "single-process deployment."
+                f"or list {W_REALTIME_BROKER_PROCESS_LOCAL.id} in "
+                "SILENCED_SYSTEM_CHECKS for a single-process deployment."
             ),
             obj=settings,
         )

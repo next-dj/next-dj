@@ -65,11 +65,10 @@ Zero is accepted and turns the client-side health check off.
 """
 
 E_REALTIME_REDIS_CLIENT_INVALID: Final = CheckCode("next.realtime.E011")
-"""The `CLIENT` option of `RedisBroker` is no string-keyed mapping or forces a decode.
+"""The `CLIENT` option of `RedisBroker` is no string-keyed mapping or disables decoding.
 
-It is not a mapping with string keys, or it sets `decode_responses` to anything other
-than `True`. The broker reads text and forces `decode_responses`, so the option is
-rejected rather than silently overridden.
+It is not a mapping with string keys, or it sets `decode_responses` to anything but
+`True`. The broker reads text and forces that flag, so it rejects the option.
 """
 
 E_REALTIME_INTROSPECTION_TOKEN_MISSING: Final = CheckCode("next.realtime.E012")

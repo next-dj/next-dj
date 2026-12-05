@@ -81,7 +81,7 @@ When the new kind needs a tag shape that the bundled methods do not produce, add
 A renderer method builds markup the template engine never sees, so an override escapes the URL itself rather than relying on the engine to do it.
 The injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce, and ``nonce_attr(nonce)`` writes the nonce, or nothing without one.
 A renderer without ``request`` fails every page holding the asset, and one without ``nonce`` fails every page that carries a nonce.
-``next.static.E009`` reports both before the first render.
+:checkcode:`next.static.E009` reports both before the first render.
 
 Register the kind against the new method and register the backend.
 Replace the ``ready`` registration from the walkthrough with this one, keeping a single registration per kind.

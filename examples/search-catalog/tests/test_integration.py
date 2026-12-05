@@ -16,7 +16,7 @@ from django.core.management import call_command
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
-from next.forms.codes import W_FORMS_PUBLIC_ACTION_UNGUARDED
+from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import (
     NextClient,
     assert_metadata,
@@ -1209,7 +1209,7 @@ class TestOpenActions:
         )
 
     def test_the_declared_access_leaves_no_action_unguarded(self) -> None:
-        assert W_FORMS_PUBLIC_ACTION_UNGUARDED.id not in {
+        assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
             message.id for message in run_checks()
         }
 

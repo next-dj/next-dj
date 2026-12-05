@@ -53,13 +53,13 @@ The framework merges those defaults under the project dict, so a key a project n
 
    * - Code
      - Reported for
-   * - ``next.conf.E001``
-     - A top-level key that is not a framework setting.
-   * - ``next.conf.E002``
+   * - :checkcode:`next.conf.E001`
+     - An unknown key, at the top level or inside a scope.
+   * - :checkcode:`next.conf.E002`
      - A value whose type the settings merge would discard.
-   * - ``next.conf.E003``
+   * - :checkcode:`next.conf.E003`
      - A ``NEXT_FRAMEWORK`` that is no dict at all.
-   * - ``next.conf.W001``
+   * - :checkcode:`next.conf.W001`
      - A non-bool value for a bool flag.
 
 A misspelled or unknown key therefore fails a check run instead of degrading a deployment silently.

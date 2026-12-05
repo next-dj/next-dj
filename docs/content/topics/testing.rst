@@ -797,7 +797,7 @@ The method is mandatory, and a stub that omits it is refused with a ``TypeError`
        assert kwargs == {"limit": 7}
 
 ``override_form_action`` registers a handler under an action name for the block.
-It snapshots the action registry and the registration diagnostics on entry and restores both on exit, so an action the project already registered under that name survives the block and no false ``next.forms.E001`` collision outlives it.
+It snapshots the action registry and the registration diagnostics on entry and restores both on exit, so an action the project already registered under that name survives the block and no false :checkcode:`next.forms.E001` collision outlives it.
 The override is a shared action with no guard that answers over HTTP alone, so a guard or a tunnel test registers its action through a page module instead.
 The override claims the name binding, which means it wins name lookup even when such an action exists.
 Pass ``form_class=`` to give the override a form, which is what ``build_form_for`` and a bound dispatch need.
@@ -899,7 +899,7 @@ Pytest can run ``manage.py check`` as part of the suite.
 A suite that wants the warnings gated too passes ``fail_level="WARNING"``.
 A test that rewrites the page or component tree in place and runs the checks again calls ``reset_check_caches()`` from ``next.testing`` first, because the per-run check caches otherwise keep the tree the first run scanned.
 
-That run already reports ``next.pages.E007`` for a ``page.py`` that raises on import, ``next.components.E013`` for a ``component.py`` that does, and ``next.partial.E007`` for a composed page template that does not compile.
+That run already reports :checkcode:`next.pages.E007` for a ``page.py`` that raises on import, :checkcode:`next.components.E013` for a ``component.py`` that does, and :checkcode:`next.partial.E007` for a composed page template that does not compile.
 Ten framework checks are registered with ``deploy=True`` and stay out of it, because each describes a deployment rather than a development checkout.
 A second call turns them on.
 
@@ -911,10 +911,10 @@ A second call turns them on.
    def test_deploy_checks_pass() -> None:
        call_command("check", deploy=True, fail_level="WARNING", verbosity=0)
 
-That run adds ``next.defer.E003``, ``next.defer.W015``, ``next.partial.W006``, ``next.static.W011``, ``next.site.W001``, ``next.seo.W014``, ``next.scripts.W003``, ``next.consent.W001``, ``next.site.W002``, ``next.realtime.W007``, and ``next.realtime.W008``, see :doc:`/content/deployment/checklist` for what each one reports.
+That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.static.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and :checkcode:`next.realtime.W008`, see :doc:`/content/deployment/checklist` for what each one reports.
 A suite that gates on ``fail_level="WARNING"`` runs against settings that name ``SITE["URL"]``, see :doc:`seo/auditing`.
-The same suite selects a shared realtime broker, or lists ``next.realtime.W007`` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
-A suite on ``RedisBroker`` sets the connection limit ``next.realtime.W008`` asks for, or lists the code in ``SILENCED_SYSTEM_CHECKS``.
+The same suite selects a shared realtime broker, or lists :checkcode:`next.realtime.W007` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
+A suite on ``RedisBroker`` sets the connection limit :checkcode:`next.realtime.W008` asks for, or lists the code in ``SILENCED_SYSTEM_CHECKS``.
 See :ref:`ref-system-checks` for the full catalog.
 
 See also

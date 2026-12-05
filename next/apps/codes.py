@@ -18,7 +18,7 @@ Its tags never install.
 """
 
 W_APPS_SILENCED_CHECK_UNKNOWN: Final = CheckCode("next.apps.W003")
-"""`SILENCED_SYSTEM_CHECKS` lists a `CheckCode` or a `next.` id no check declares.
+"""`SILENCED_SYSTEM_CHECKS` lists a `next.` id no check declares.
 
 Django matches an entry to a message id as a string, so the entry silences nothing.
 """

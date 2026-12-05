@@ -11,7 +11,7 @@ E_DUPLICATE_ZONE: Final = CheckCode("next.partial.E001")
 The composed template is the layout chain plus the page body.
 """
 
-E_NON_ASCII_ZONE: Final = CheckCode("next.partial.E002")
+E_ZONE_NAME_NOT_SLUG: Final = CheckCode("next.partial.E002")
 """A zone name is not an ASCII slug.
 
 It cannot travel in the latin-1 `X-Next-Zone` header.
@@ -56,9 +56,10 @@ The syntax error would otherwise surface only as a 500 on the first request to t
 """
 
 E_BACKEND_WITHOUT_PATH: Final = CheckCode("next.partial.E008")
-"""A `PARTIAL_BACKENDS` entry has no `BACKEND` key.
+"""A `PARTIAL_BACKENDS` entry names no `BACKEND` dotted path.
 
-The default protocol backend takes over and the intended wire format never loads.
+Without the key the default backend takes over and the wire format never loads. A value
+that is no non-empty string raises `ImproperlyConfigured`.
 """
 
 E_CONTEXT_ZONE_UNKNOWN: Final = CheckCode("next.partial.E009")
@@ -73,7 +74,7 @@ E_OP_BAD_NAME: Final = CheckCode("next.partial.E010")
 A verb travels in the JSON envelope, so it holds only letters, digits, `.`, `-` and `_`.
 """
 
-E_ZONE_IN_HAS_PERM: Final = CheckCode("next.partial.E011")
+E_ZONE_IN_DECIDING_BLOCK: Final = CheckCode("next.partial.E011")
 """A `{% zone %}` sits inside a block or a component that decides whether it shows.
 
 The block is a `{% has_perm %}` of the composed page at any depth, or the body of a
@@ -106,8 +107,8 @@ E_INTERCEPT_WITHOUT_ZONE: Final = CheckCode("next.partial.E013")
 It has neither a `template.djx` nor a template string, or declares no zone it can render
 on its own, so no zone request over its target ever selects it. Wrapping the content in
 `{% zone "name" %}` outside any component that binds it, and opening it with
-`data-next-layer="name"`, clears it. A body-less `page.py` that passes access rules,
-context, metadata or actions to the intercept pages below is a carrier and stays silent.
+`data-next-layer="name"`, clears it. A body-less `page.py` that passes access rules or
+context to the intercept pages below, or owns an action, is a carrier and stays silent.
 """
 
 E_SSE_OPTION_INVALID: Final = CheckCode("next.partial.E014")
@@ -227,15 +228,15 @@ __all__ = [
     "E_INTERCEPT_ZONE_SHARED",
     "E_MORE_WITHOUT_WINDOW",
     "E_MORE_ZONE_UNKNOWN",
-    "E_NON_ASCII_ZONE",
     "E_OP_BAD_NAME",
     "E_PAGER_PARAM_SHARED",
     "E_SKELETON_ZONE_UNKNOWN",
     "E_SSE_OPTION_INVALID",
     "E_ZONE_IN_COMPONENT",
+    "E_ZONE_IN_DECIDING_BLOCK",
     "E_ZONE_IN_FOR",
-    "E_ZONE_IN_HAS_PERM",
     "E_ZONE_IN_IF",
+    "E_ZONE_NAME_NOT_SLUG",
     "W_ASSET_VERSION_FROZEN",
     "W_FORM_BACKEND_NOT_AWARE",
     "W_FORM_IN_FOR_NO_KEY",

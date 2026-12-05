@@ -191,7 +191,7 @@ declares `requires_runtime` does not count, while one naming its action through 
 variable or naming no registered action still does.
 """
 
-W_FORMS_EMPTY_BRANCH_DECLARATION: Final = CheckCode("next.forms.W012")
+W_FORMS_EMPTY_BRANCH: Final = CheckCode("next.forms.W012")
 """A directory of a routed page tree holds no page and no action at any depth.
 
 The message names what it holds in vain, a `page.py` whose `inherit=True` access guards
@@ -206,7 +206,7 @@ wraps the pages of every tree. A branch holding a file or a directory that
 reports is left to that error and draws no warning here.
 """
 
-W_FORMS_PUBLIC_ACTION_UNGUARDED: Final = CheckCode("next.forms.W013")
+W_FORMS_ACTION_ACCESS_UNDECLARED: Final = CheckCode("next.forms.W013")
 """A page tree file declares actions that no access declaration covers.
 
 The file is a `page.py` or another file of a page tree. No declaration of its page, no
@@ -270,13 +270,13 @@ __all__ = [
     "E_FORMS_WIZARD_BACKEND_WRONG_BASE",
     "E_FORMS_WIZARD_NO_STEPS",
     "E_FORMS_WIZARD_URL_PARAM_MISSING",
+    "W_FORMS_ACTION_ACCESS_UNDECLARED",
     "W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY",
     "W_FORMS_CSRF_EAGER_SHARED_PAGE",
     "W_FORMS_CSRF_FIELD_DEFERRED",
-    "W_FORMS_EMPTY_BRANCH_DECLARATION",
+    "W_FORMS_EMPTY_BRANCH",
     "W_FORMS_OUTSIDE_BASE_DIR",
     "W_FORMS_PERMISSION_WITHOUT_AUTH",
-    "W_FORMS_PUBLIC_ACTION_UNGUARDED",
     "W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES",
     "W_FORMS_TUNNELED_COOKIE_MESSAGES",
     "W_FORMS_WIDGET_COMPONENT_UNREGISTERED",

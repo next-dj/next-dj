@@ -45,7 +45,7 @@ For the Notes application the most common layout sits at the root of the page tr
 
 Every ``layout.djx`` carries exactly one ``{% template %}`` placeholder, and it marks where the page body lands.
 The framework substitutes the body of each page into that placeholder.
-A layout that carries none is dropped from composition whole, the pages under it render without its markup, and ``manage.py check`` reports the layout as ``next.pages.W001``.
+A layout that carries none is dropped from composition whole, the pages under it render without its markup, and ``manage.py check`` reports the layout as :checkcode:`next.pages.W001`.
 When the page has no sibling ``layout.djx``, the framework wraps the page body in the paired ``{% #template %}`` form itself, so an ancestor layout's placeholder stays valid.
 
 Reverse names such as ``next:page_`` come from the file router.

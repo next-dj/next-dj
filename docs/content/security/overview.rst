@@ -91,7 +91,7 @@ Origin spoofing.
    Before any handler runs, the dispatcher asks the page the origin names whether it would serve the request, and a denial emits ``form_access_denied`` with ``layer="page"``.
    The ``render()`` of the page that owns the action answers too, so an action of a ``page.py`` with a ``render()`` is refused with HTTP 403 for an origin outside the directory of that page, a route with no page included, and an origin below it runs that ``render()`` before the handler.
    Substituting a public origin therefore lifts neither the declared rules nor the ``render()`` guard of the owner page.
-   A declaration such as ``page.login_required()`` remains the preferred guard, because it holds for every origin and ``manage.py check`` reports an action guarded only by ``render()`` with ``next.forms.W015``, see `Access control`_, :doc:`/content/topics/pages` and :doc:`/content/topics/forms/validation-rerender`.
+   A declaration such as ``page.login_required()`` remains the preferred guard, because it holds for every origin and ``manage.py check`` reports an action guarded only by ``render()`` with :checkcode:`next.forms.W015`, see `Access control`_, :doc:`/content/topics/pages` and :doc:`/content/topics/forms/validation-rerender`.
 
 Caching and content negotiation.
    A full page response and a partial response can answer the same URL with different bodies, so the framework declares what it negotiated on.
@@ -130,7 +130,7 @@ Access control
 
 Every form action answers at ``/_next/form/<uid>/``, an endpoint any visitor can POST to.
 An action declared in a page tree answers to the access its page and the ``page.py`` files above it declare, and a forged origin lifts none of it.
-An action nothing guards, declared under no requirement, with no ``Meta`` guard, and without the default login, runs for anonymous visitors, which ``next.forms.W013`` reports in a project that declares access.
+An action nothing guards, declared under no requirement, with no ``Meta`` guard, and without the default login, runs for anonymous visitors, which :checkcode:`next.forms.W013` reports in a project that declares access.
 :doc:`actions` states the rule in full.
 
 Enforce access at one of these layers.
@@ -177,9 +177,9 @@ WebSocket negotiation issues a short-lived session-bound ticket through that gua
 The ticket is sent in the first socket frame, never in the URL, and carries the stream's topics, transform, and authorizer reference.
 A ticket is signed from ``SECRET_KEY`` and stays reusable until ``REALTIME['TICKET_MAX_AGE']``, see :doc:`/content/ref/realtime`.
 If the stream cannot be represented by stable importable callbacks, negotiation falls back to SSE.
-The default binding needs a server-side session engine, and ``next.realtime.W002`` reports the signed-cookie engine, see :ref:`topics-realtime-signed-cookie`.
+The default binding needs a server-side session engine, and :checkcode:`next.realtime.W002` reports the signed-cookie engine, see :ref:`topics-realtime-signed-cookie`.
 
-``SignedCookieBinding`` serves the signed-cookie engine, keeps an open socket running after logout, and ``next.realtime.W006`` reports it next to a server-side engine.
+``SignedCookieBinding`` serves the signed-cookie engine, keeps an open socket running after logout, and :checkcode:`next.realtime.W006` reports it next to a server-side engine.
 A handler sees an opaque ``subject`` digest of the identity and never the session key or another credential.
 Under the default binding the socket loads its session from the cookie and reads it without writing, so rotating ``SECRET_KEY`` with ``SECRET_KEY_FALLBACKS`` does not log an open socket out.
 The WebSocket Origin check follows Django's CSRF rule, so the Origin has to name the validated ``Host`` or match ``CSRF_TRUSTED_ORIGINS``, and a connection with no Origin is refused, see :doc:`/content/deployment/wsgi-asgi`.
@@ -206,17 +206,17 @@ A client-trip component boundary reloads through the page URL with a signed toke
 The token names the component, its props, the URL, and the permissions of the call site, and a reload renders only that component.
 It is bound by default, ``"auto"``, to the user ``AuthenticationMiddleware`` put on the request, so a token minted for a signed-in user opens the boundary for that user alone, and a logout or a password change revokes it.
 Every anonymous visitor proves one subject, so a shell minted for anonymous visitors stays shareable, and a component whose props name an object of an anonymous session, such as a cart or a draft, declares ``tokens={"binding": "session"}`` so the token opens that object for its own session alone.
-``DEFER["TOKENS"]["OPTIONS"]["BINDING"]`` set to ``"none"`` binds nobody, and within ``MAX_AGE`` any client that holds such a token replays it and reads what its own account may see of that boundary, which ``next.defer.W014`` reports in a project running ``AuthenticationMiddleware``.
+``DEFER["TOKENS"]["OPTIONS"]["BINDING"]`` set to ``"none"`` binds nobody, and within ``MAX_AGE`` any client that holds such a token replays it and reads what its own account may see of that boundary, which :checkcode:`next.defer.W014` reports in a project running ``AuthenticationMiddleware``.
 A token lives ``MAX_AGE`` seconds, ten minutes by default, and ``EPOCH`` revokes every token issued before it.
 The props travel in the token signed and readable, so keep a secret out of a prop of a client-trip component, or set ``SEAL`` to ``EncryptedSeal``, which hides them.
 The props are a snapshot of the call when the page rendered, and a reload never renders the page template, so a ``{% if %}`` or a ``{% for %}`` around the call holds only when the token is minted.
-A visitor who loses that access keeps loading the boundary with the token in the page until it expires after ``MAX_AGE``, which ``next.defer.W004`` reports.
+A visitor who loses that access keeps loading the boundary with the token in the page until it expires after ``MAX_AGE``, which :checkcode:`next.defer.W004` reports.
 The visibility of a client-trip boundary is therefore an access rule of its component, with ``obj=`` naming the prop for the right to one object, or a page callable declared ``@context(..., guard=True)``, since a reload checks both again.
 Both seals use ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``, and the token is refused before any key is tried when it outgrows ``MAX_BYTES``.
 
 A guard in the context of a page that has a ``loading.djx`` runs before the first byte only when its callable is declared ``@context(..., guard=True)``, or has a parameter whose provider answers a status by contract.
 Every other callable under a ``loading.djx`` is deferred, so a status it raises reaches the visitor as an error UI under ``200``, and a reload of a client-trip boundary does not run it again.
-Mark each access check of such a page ``guard=True``, and ``next.pages.W031`` reports one that is not.
+Mark each access check of such a page ``guard=True``, and :checkcode:`next.pages.W031` reports one that is not.
 See :doc:`/content/topics/boundaries/loading` for the rule and :doc:`/content/topics/boundaries/errors` for what the visitor sees.
 
 A token that is expired, minted under another version of the claims, or whose claims the storage lost or could not answer for answers ``409`` with ``X-Next-Reload: token_expired``, which reloads the page once.
@@ -260,9 +260,9 @@ A prefetch runs the context callables of the page, and a full one, sent at the p
 ``ROUTER["PRESS"] = "off"`` keeps every press at the shell depth, and ``data-next-press="off"`` does the same for the links inside one element.
 An answer may be shown to the visitor with no further request, so code that acts on a visit declares ``page.router(prefetch=False)``, see :ref:`topics-router-prefetch-visits`.
 Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` the router fetches and prefetches only the URLs a page answers, so a hover or a click never sends a request to a plain Django view with an effect on ``GET``, see :ref:`topics-router-scope`.
-A route the route table cannot carry exactly loads as a document rather than through the router, and ``next.router.W007`` names the pages that lose the router that way.
+A route the route table cannot carry exactly loads as a document rather than through the router, and :checkcode:`next.router.W007` names the pages that lose the router that way.
 The one gap is a converter of its own whose ``to_python()`` rejects a value its pattern matched, since Django then passes the path on to a later route the table does not consult.
-Under ``"all"`` such a view runs from a hover prefetch and twice from a click, so its link carries ``data-next-router="off"`` or its prefix goes into ``ROUTER["EXCLUDE"]``, and ``next.router.W006`` names the prefixes.
+Under ``"all"`` such a view runs from a hover prefetch and twice from a click, so its link carries ``data-next-router="off"`` or its prefix goes into ``ROUTER["EXCLUDE"]``, and :checkcode:`next.router.W006` names the prefixes.
 The route table the router fetches is public and lists the shape of each page route and of each route in front of a page.
 ``ROUTER["SPECULATION"]`` lets the browser prefetch every same-origin link the router does not own, which often includes a sign-out or a download link marked ``data-next-router="off"``.
 A page or an endpoint that changes state on a ``GET`` declares ``page.router(prefetch=False)`` or carries ``data-next-prefetch="off"`` on its links, see :doc:`/content/topics/router/prefetch`.
@@ -291,7 +291,7 @@ Every tunneled request runs the access recheck of the stream first, so a revoked
 A WebSocket cannot set a cookie, so the tunnel never applies one.
 A reply that sets a cookie becomes the ``http_only`` refusal after the action has run, and ``cycle_key()`` and ``flush()`` raise ``SessionRotationError`` so ``login()`` and ``logout()`` leave the stored session intact.
 Login, logout, and every action that sets its own cookie therefore keep the default ``transport="http"``.
-``next.forms.W014`` reports the cookie message storage that turns a success message into ``http_only``.
+:checkcode:`next.forms.W014` reports the cookie message storage that turns a success message into ``http_only``.
 
 The framework limits each connection and caps no number of open streams per user, address, or process.
 The proxy and the Redis ``maxclients`` and pool limits own that cap, see :ref:`deployment-capacity`.
@@ -305,15 +305,15 @@ System checks
 
 The framework system checks cover configuration mistakes that affect security.
 
-- ``next.forms.E001`` reports two actions registered under the same name from different handlers.
-- ``next.forms.E003`` reports a form action backend that does not subclass ``FormActionBackend``.
-- ``next.forms.E004`` reports one shared action name declared by two different modules, where a lookup by bare name resolves to whichever module imported first.
-- ``next.forms.W008`` reports an action that declares ``permission_required`` while ``django.contrib.auth`` is out of ``INSTALLED_APPS``, so the guard described under `Access control`_ cannot resolve users or permissions.
-- ``next.forms.W009`` reports an action that declares ``Meta.success_message`` while the messages framework is not fully installed, which makes the submission raise ``MessageFailure``.
-- ``next.forms.W014`` reports an action that opts in to the WebSocket tunnel while messages are stored in a cookie.
-- ``next.realtime.W005`` reports an explicit ``WebSocketApp`` origin that ``CSRF_TRUSTED_ORIGINS`` does not cover, whose tunneled posts fail the CSRF check.
-- ``next.defer.W014`` reports a project running ``AuthenticationMiddleware`` whose ``BINDING`` mints boundary tokens bound to nobody.
-- ``next.permissions.E001``, ``next.permissions.E002``, ``next.deps.E007``, ``next.pages.E040``, ``next.pages.E041``, ``next.forms.E021``, ``next.forms.E022``, ``next.permissions.W001``, ``next.permissions.W002``, ``next.permissions.W003``, ``next.forms.W013``, and ``next.forms.W015`` report access declarations that guard nothing, name no permission, or contradict the login default, see :ref:`ref-system-checks`.
+- :checkcode:`next.forms.E001` reports two actions registered under the same name from different handlers.
+- :checkcode:`next.forms.E003` reports a form action backend that does not subclass ``FormActionBackend``.
+- :checkcode:`next.forms.E004` reports one shared action name declared by two different modules, where a lookup by bare name resolves to whichever module imported first.
+- :checkcode:`next.forms.W008` reports an action that declares ``permission_required`` while ``django.contrib.auth`` is out of ``INSTALLED_APPS``, so the guard described under `Access control`_ cannot resolve users or permissions.
+- :checkcode:`next.forms.W009` reports an action that declares ``Meta.success_message`` while the messages framework is not fully installed, which makes the submission raise ``MessageFailure``.
+- :checkcode:`next.forms.W014` reports an action that opts in to the WebSocket tunnel while messages are stored in a cookie.
+- :checkcode:`next.realtime.W005` reports an explicit ``WebSocketApp`` origin that ``CSRF_TRUSTED_ORIGINS`` does not cover, whose tunneled posts fail the CSRF check.
+- :checkcode:`next.defer.W014` reports a project running ``AuthenticationMiddleware`` whose ``BINDING`` mints boundary tokens bound to nobody.
+- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W013`, and :checkcode:`next.forms.W015` report access declarations that guard nothing, name no permission, or contradict the login default, see :ref:`ref-system-checks`.
 
 Run them with ``uv run python manage.py check``.
 

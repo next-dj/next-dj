@@ -134,7 +134,7 @@ The first ticket negotiation in such a process logs one warning on the ``next.re
    }
 
 Route ``WS_PATH`` to the ASGI deployment at the proxy, and share ``SECRET_KEY``, the session store, and the broker between both.
-The explicit list also makes ``manage.py check`` run the WebSocket session checks, ``next.realtime.W001`` and ``next.realtime.W002`` among them, in the WSGI project.
+The explicit list also makes ``manage.py check`` run the WebSocket session checks, :checkcode:`next.realtime.W001` and :checkcode:`next.realtime.W002` among them, in the WSGI project.
 Put ``"sse"`` alone in the list to turn WebSocket off whatever is mounted.
 
 Reverse proxy
@@ -235,7 +235,7 @@ Hot reload through ``route_manager.reload`` updates the running worker.
 A multi worker deployment must trigger the reload from every worker or restart the process group.
 
 Realtime publication has the same process boundary.
-The default ``MemoryBroker`` reaches subscribers in one process only, so a deployment with several workers or hosts needs a shared broker such as ``RedisBroker``, and ``manage.py check --deploy`` reports ``next.realtime.W007`` until it has one.
+The default ``MemoryBroker`` reaches subscribers in one process only, so a deployment with several workers or hosts needs a shared broker such as ``RedisBroker``, and ``manage.py check --deploy`` reports :checkcode:`next.realtime.W007` until it has one.
 See :ref:`howto-realtime-several-workers` for the gunicorn and uvicorn commands, ``--preload``, and several hosts.
 A reconnect catches up from the broker's bounded replay log, and any gap the log cannot cover is repaired by a guarded HTTP zone resync.
 

@@ -486,7 +486,7 @@ A site whose rows belong to tenants returns the tenant the request acts under, a
 
 :doc:`/content/howto/scope-requests-per-tenant` covers where ``request.tenant`` comes from and why the client must not choose it.
 The scope is a named dependency like any other, so it resolves once per render, and a callable that lists rows asks for the same value through ``Depends("scope")``.
-A project that declares a ``DObject`` and registers no ``scope`` fails ``manage.py check`` with ``next.deps.E005``.
+A project that declares a ``DObject`` and registers no ``scope`` fails ``manage.py check`` with :checkcode:`next.deps.E005`.
 
 Nested rows
 ~~~~~~~~~~~
@@ -529,16 +529,16 @@ Where DObject applies
 ~~~~~~~~~~~~~~~~~~~~~
 
 Page context callables, ``@page.metadata`` callables, form handlers and form hooks, and named dependencies resolve a ``DObject``.
-A form handler or hook reads the URL kwargs of the page the submission came from, but it resolves with no page context, so a ``DObject`` with a parent there is ``next.deps.E003``.
+A form handler or hook reads the URL kwargs of the page the submission came from, but it resolves with no page context, so a ``DObject`` with a parent there is :checkcode:`next.deps.E003`.
 A submission whose origin names a page without the kwarg comes from the client rather than from the wiring, so the dispatcher answers it with 400 Bad Request and logs a warning instead of raising.
-A ``@component.context`` callable receives no URL kwargs at all, so any ``DObject`` there is ``next.deps.E004``, and the component reads the row from the page context by name instead.
+A ``@component.context`` callable receives no URL kwargs at all, so any ``DObject`` there is :checkcode:`next.deps.E004`, and the component reads the row from the page context by name instead.
 An access declaration of a ``page.py`` names its row as ``permission_required(perm, obj=DObject[Model])``, which loads by the URL kwarg named after the ``model_name`` of the model and shares the cached row with a ``DObject`` parameter of the same model and primary key, see :ref:`topics-access`.
 
 ``manage.py check`` reads the annotations without running a query.
-``next.deps.E001`` reports a model whose default manager has no ``visible_to``, ``next.deps.W001`` a page ``DObject`` whose full route hands it no kwarg of its name, ``next.deps.E007`` the same for an ``obj=DObject[Model]`` of an access declaration, and ``next.deps.E002`` a parent no earlier context callable provides.
-``next.deps.E006`` reports a ``DObject`` written in a module whose type hints do not resolve, such as one under ``from __future__ import annotations`` that imports the model under ``TYPE_CHECKING``, where every resolve of the parameter raises ``TypeError`` rather than passing the raw kwarg.
+:checkcode:`next.deps.E001` reports a model whose default manager has no ``visible_to``, :checkcode:`next.deps.W001` a page ``DObject`` whose full route hands it no kwarg of its name, :checkcode:`next.deps.E007` the same for an ``obj=DObject[Model]`` of an access declaration, and :checkcode:`next.deps.E002` a parent no earlier context callable provides.
+:checkcode:`next.deps.E006` reports a ``DObject`` written in a module whose type hints do not resolve, such as one under ``from __future__ import annotations`` that imports the model under ``TYPE_CHECKING``, where every resolve of the parameter raises ``TypeError`` rather than passing the raw kwarg.
 The full route counts the kwargs the includes around the tree capture, so a ``wallet`` that ``path("wallets/<int:wallet>/", pages("wallets"))`` captures satisfies a ``DObject`` named ``wallet``.
-``next.deps.W001`` stays a warning because the walk of the URLconf cannot read an include hidden behind a lazy pattern sequence.
+:checkcode:`next.deps.W001` stays a warning because the walk of the URLconf cannot read an include hidden behind a lazy pattern sequence.
 See :doc:`/content/ref/system-checks` for the full conditions.
 
 Writing a custom provider

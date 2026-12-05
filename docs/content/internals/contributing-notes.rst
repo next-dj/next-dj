@@ -70,7 +70,7 @@ System checks
 ~~~~~~~~~~~~~
 
 Every check lives next to the subsystem it validates.
-An id reads ``next.<area>.<level letter><number>``, such as ``next.static.W004``.
+An id reads ``next.<area>.<level letter><number>``, such as :checkcode:`next.static.W004`.
 Each area numbers its errors and its warnings from 001, and a number is never issued twice.
 A new check function lands in the area's checks and registers with ``@register`` when that module is imported.
 A new area's checks module is named by the ``checks`` field of the area manifest, and ``tests/checks/test_catalog.py`` fails until it is.
