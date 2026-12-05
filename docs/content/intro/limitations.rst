@@ -25,7 +25,7 @@ The async part runs on the event loop of the ASGI server, or on a background loo
 See :doc:`/content/topics/boundaries/async` for how the callables overlap and what they share.
 
 Everything else on the request path stays synchronous.
-An ``@action`` handler and the form and wizard hooks refuse ``async def``, registration raises :exc:`~next.errors.AsyncCallableError`, and ``manage.py check`` reports the module as ``next.E218``, see :ref:`topics-pages-sync-callables`.
+An ``@action`` handler and the form and wizard hooks refuse ``async def``, registration raises :exc:`~next.errors.AsyncCallableError`, and ``manage.py check`` reports the module as ``next.pages.E049``, or as ``next.components.E015`` for a ``component.py``, see :ref:`topics-pages-sync-callables`.
 An async generator is refused wherever an async callable is allowed.
 The pipeline provides no async middleware layer of its own, so a middleware of the project that is sync or async follows Django's rules for adapting it.
 A long async workload lives behind a task queue or an ordinary Django view rather than in the routed page tree.
@@ -66,7 +66,7 @@ Single partial backend
 
 The partial backend manager runs one protocol backend.
 ``PARTIAL_BACKENDS`` activates its first entry.
-A second entry does not fail ``manage.py check`` and is reported as the ``next.W071`` warning instead.
+A second entry does not fail ``manage.py check`` and is reported as the ``next.partial.W005`` warning instead.
 See :doc:`/content/topics/partial-rendering/index` for the partial model and its own boundary list.
 
 Web-coupled dependency injection

@@ -335,7 +335,7 @@ SHARED_ZONE_CASES: tuple[SharedZoneCase, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class BodyCase:
-    """One intercept `page.py` and body and whether `next.E174` flags it.
+    """One intercept `page.py` and body and whether `next.partial.E013` flags it.
 
     `wording` is the part of the message the error is told apart by.
     """

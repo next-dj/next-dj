@@ -79,7 +79,7 @@ class AuditedFormActionBackend(RegistryFormActionBackend):
         return response
 ```
 
-If the dotted path fails to import, the `next.E068` system check fires at `manage.py check`. If the resolved class is not a `FormActionBackend`, `next.E045` does. Both live in [`next/forms/checks/config.py`](../../next/forms/checks/config.py), alongside `next.E044` for a `FORM_ACTION_BACKENDS` that is no list at all.
+If the dotted path fails to import, the `next.forms.E015` system check fires at `manage.py check`. If the resolved class is not a `FormActionBackend`, `next.forms.E003` does. Both live in [`next/forms/checks/config.py`](../../next/forms/checks/config.py), alongside `next.forms.E002` for a `FORM_ACTION_BACKENDS` that is no list at all.
 
 ### 3. One declarative `FormWizard` for three steps
 
@@ -115,7 +115,7 @@ The gate is the retention-policy acknowledgement. Every step form inherits it fr
 
 One kind of POST passes ahead of the gate. A blur-validation probe (`validate="blur"` on the `{% form %}` tag, section 10) asks only whether one named field is well formed and saves no step data, so the hook returns early when `partial_intent(request).validate_fields` is set. Denying it would break inline validation on the very first field, long before the user has scrolled to the acknowledgement.
 
-The portal has no accounts, so the wizard page declares `page.public()`, which says anyone may post the steps on purpose and leaves the acknowledgement as the rule on every step. `manage.py check` reports `next.W129` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+The portal has no accounts, so the wizard page declares `page.public()`, which says anyone may post the steps on purpose and leaves the acknowledgement as the rule on every step. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 The framework fires `next.forms.signals.form_access_denied` **only** on a dynamic-hook denial, never on the static `ActionGuard` fast-path. The sender is `FormActionDispatch` and the kwargs are `action_name`, `uid`, `request`, `layer` (`"view"` for `check_permissions`, `"object"` for `has_object_permission`), and `reason` (`"denied"` when the hook returned `False`, `"raised"` on `PermissionDenied`, `"response"` on an `HttpResponse` short-circuit). The receiver in [`access/signals.py`](access/signals.py) records one signal-sourced `AuditEntry` per denial with `kind="access_denied"`, storing `layer` and `reason` in the dedicated `access_layer` / `access_reason` columns:
 
@@ -139,7 +139,7 @@ Because the denied step writes no draft and no `dispatched` row, this `access_de
 
 ### 3b. A deliberately shared field, and the check it silences
 
-The acknowledgement lives on all three steps on purpose, and the framework warns about exactly that shape. `next.W059` fires when two static `Meta.steps` declare the same field name, because the merged mapping `get_all_cleaned_data()` returns keeps only the value from the last step that declared it, so the earlier steps' answers are gone.
+The acknowledgement lives on all three steps on purpose, and the framework warns about exactly that shape. `next.forms.W007` fires when two static `Meta.steps` declare the same field name, because the merged mapping `get_all_cleaned_data()` returns keeps only the value from the last step that declared it, so the earlier steps' answers are gone.
 
 Nothing in this example reads the acknowledgement out of that merged mapping, so the collapse costs nothing. `check_permissions` reads the tick per step straight from the POST being dispatched (`AcknowledgedStep.is_acknowledged(request)`, which asks the field's own `CheckboxInput` so the gate cannot disagree with the bound form), and that is the per-step read `get_cleaned_data_for_step()` exists to give, one step earlier in the request. `done` drops the key before `create_access_request`, and `step_section` filters it out of the fields each section renders, so the merged value is never user data anyone consumes. A real per-step answer, a value each step must keep, would call for `wizard.get_cleaned_data_for_step("identity")` instead.
 
@@ -147,14 +147,14 @@ Because the warning describes the shape correctly and the shape is intended, it 
 
 ```python
 # config/settings.py
-SILENCED_SYSTEM_CHECKS = ["next.W059"]
+SILENCED_SYSTEM_CHECKS = ["next.forms.W007"]
 ```
 
 `manage.py check` then reports the message as silenced instead of a warning. Silence a check only when you can name why its advice does not apply, as the comment above that setting does. The id is the narrowest lever Django offers, and it stays scoped to this one message.
 
 ### 4. Three ordinary forms, one per step
 
-Each step is a bare `django.forms.ModelForm` (or `Form`). The wizard owns dispatching, so step forms never register as standalone actions and need none of the `next.forms` base classes (a step that does subclass `next.forms` and ends up registered trips the `next.W057` check):
+Each step is a bare `django.forms.ModelForm` (or `Form`). The wizard owns dispatching, so step forms never register as standalone actions and need none of the `next.forms` base classes (a step that does subclass `next.forms` and ends up registered trips the `next.forms.W005` check):
 
 - `IdentityStep`: a `ModelForm` on `["full_name", "email", "team"]`.
 - `ScopeStep`: a `ModelForm` on `["project_slug", "reason", "expires_in_days"]`.
@@ -399,7 +399,7 @@ access/pages/
           audit/                     zone "audit-log-peek"
 ```
 
-The marker counts from the URL trail of the directory that holds the intercept. `(.)request` sits at the root of the tree, so it targets `request`, and the directories below it extend the target to `request/[int:access_request]/audit`. `(...)request` always starts at the tree root, so the one under `admin/audit/` targets the same trail. The brackets spell the target exactly, `[int:access_request]` on both sides, and `manage.py check` reports a mismatch as `next.E170`.
+The marker counts from the URL trail of the directory that holds the intercept. `(.)request` sits at the root of the tree, so it targets `request`, and the directories below it extend the target to `request/[int:access_request]/audit`. `(...)request` always starts at the tree root, so the one under `admin/audit/` targets the same trail. The brackets spell the target exactly, `[int:access_request]` on both sides, and `manage.py check` reports a mismatch as `next.pages.E044`.
 
 #### What the two `(.)` peeks share
 
@@ -482,7 +482,7 @@ The string `render()` returns is template source, composed into the layout and r
 
 #### Access
 
-The portal has no accounts and no default login, so neither the targets nor the intercepts declare access and both chains admit everyone. Both still run on every zone GET, so a row `visible_to` hides is a `404` inside the modal too. Under `LoginRequiredMiddleware` an intercept that declares nothing would require a login even over a public target, which `manage.py check` reports as `next.W140`.
+The portal has no accounts and no default login, so neither the targets nor the intercepts declare access and both chains admit everyone. Both still run on every zone GET, so a row `visible_to` hides is a `404` inside the modal too. Under `LoginRequiredMiddleware` an intercept that declares nothing would require a login even over a public target, which `manage.py check` reports as `next.pages.W027`.
 
 `TestAuditPeek`, `TestAuditLogPeek`, and `TestReceipt` in the integration suite pin the server side: the plain GET against the zone GET, the `meta` op, the poll, the `400` for an unknown zone, the `404` for a hidden row, and `render()` running once. [`tests/e2e/test_intercepts.py`](tests/e2e/test_intercepts.py) drives each modal in a browser: the `:modal` dialog, the URL and title on open and close, Back, reload, the plain link, and a poll that brings in a new row.
 
@@ -502,9 +502,9 @@ The mode opens the transaction right before the first write, never on entry. A s
 - [`next/forms/manager.py`](../../next/forms/manager.py): the lazy, settings-driven `FormActionManager` used by every example.
 - [`next/forms/backends.py`](../../next/forms/backends.py): the `FormActionBackend` ABC and `RegistryFormActionBackend` superclass.
 - [`next/forms/dispatch/`](../../next/forms/dispatch/): where `action_dispatched`, `form_validation_failed`, `wizard_step_submitted`, `wizard_completed`, and `form_access_denied` are sent, and where the `check_permissions` / `has_object_permission` hooks run.
-- [`next/forms/checks/actions.py`](../../next/forms/checks/actions.py): `next.E041` (duplicate handlers).
-- [`next/forms/checks/config.py`](../../next/forms/checks/config.py): `next.E044` (`FORM_ACTION_BACKENDS` is no list), `next.E068` (backend path cannot be imported), `next.E045` (wrong backend type).
-- [`next/forms/checks/wizards.py`](../../next/forms/checks/wizards.py): `next.W057` (a step form registered as an action) and `next.W059` (a field two steps both declare).
+- [`next/forms/checks/actions.py`](../../next/forms/checks/actions.py): `next.forms.E001` (duplicate handlers).
+- [`next/forms/checks/config.py`](../../next/forms/checks/config.py): `next.forms.E002` (`FORM_ACTION_BACKENDS` is no list), `next.forms.E015` (backend path cannot be imported), `next.forms.E003` (wrong backend type).
+- [`next/forms/checks/wizards.py`](../../next/forms/checks/wizards.py): `next.forms.W005` (a step form registered as an action) and `next.forms.W007` (a field two steps both declare).
 - [`next/pages/metadata/`](../../next/pages/metadata/): the metadata chain behind the dicts and the `@page.metadata` callable of section 11.
 - [`next/deps/objects.py`](../../next/deps/objects.py): `DObject` and the provider that loads its row through `visible_to(scope)`.
 - [`next/intercept.py`](../../next/intercept.py) and [`next/partial/intercept.py`](../../next/partial/intercept.py): the intercept table and the zone selection of section 12.

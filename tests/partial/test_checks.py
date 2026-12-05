@@ -87,7 +87,7 @@ def _page_dir(tmp_path: Path, name: str) -> Path:
 
 
 class TestDuplicateZoneCheck:
-    """`next.E060` fires when two zones in one page share a name."""
+    """`next.partial.E001` fires when two zones in one page share a name."""
 
     def test_duplicate_name_in_one_page(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "dup")
@@ -97,7 +97,7 @@ class TestDuplicateZoneCheck:
         )
         with _composed_pages((page_file, body)):
             ids = [m.id for m in checks.check_duplicate_zone_names()]
-        assert ids == [checks.E_DUPLICATE_ZONE]
+        assert ids == ["next.partial.E001"]
 
     def test_distinct_names_are_silent(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "ok")
@@ -110,7 +110,7 @@ class TestDuplicateZoneCheck:
 
 
 class TestZoneSlugCheck:
-    """`next.E061` fires when a zone name is not an ASCII slug."""
+    """`next.partial.E002` fires when a zone name is not an ASCII slug."""
 
     def test_non_ascii_name(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "slug")
@@ -118,7 +118,7 @@ class TestZoneSlugCheck:
             (page_file, '{% zone "зона" %}<p>{{ a }}</p>{% endzone %}')
         ):
             ids = [m.id for m in checks.check_zone_name_is_slug()]
-        assert ids == [checks.E_NON_ASCII_ZONE]
+        assert ids == ["next.partial.E002"]
 
     def test_ascii_slug_is_silent(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "slug_ok")
@@ -129,7 +129,7 @@ class TestZoneSlugCheck:
 
 
 class TestZoneInLoopCheck:
-    """`next.E062` fires when a zone sits inside a `{% for %}`."""
+    """`next.partial.E003` fires when a zone sits inside a `{% for %}`."""
 
     def test_zone_in_for(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "loop")
@@ -140,7 +140,7 @@ class TestZoneInLoopCheck:
         )
         with _composed_pages((page_file, body)):
             ids = [m.id for m in checks.check_zone_not_in_loop()]
-        assert ids == [checks.E_ZONE_IN_FOR]
+        assert ids == ["next.partial.E003"]
 
     def test_a_zone_nested_in_a_zone_under_for(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "loop_nested")
@@ -151,7 +151,7 @@ class TestZoneInLoopCheck:
         )
         with _composed_pages((page_file, body)):
             messages = checks.check_zone_not_in_loop()
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_FOR] * 2
+        assert [m.id for m in messages] == ["next.partial.E003"] * 2
         assert [m.msg.split('"')[1] for m in messages] == ["outer", "inner"]
 
     def test_a_loop_inside_a_zone_is_silent(self, tmp_path: Path) -> None:
@@ -171,14 +171,14 @@ class TestZoneInLoopCheck:
 
 
 class TestZoneInIfCheck:
-    """`next.E063` fires when a zone sits inside an `{% if %}`, either branch."""
+    """`next.partial.E004` fires when a zone sits in an `{% if %}`, either branch."""
 
     def test_zone_in_if_branch(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "if_then")
         body = '{% if cond %}{% zone "guard" %}<p>{{ a }}</p>{% endzone %}{% endif %}'
         with _composed_pages((page_file, body)):
             ids = [m.id for m in checks.check_zone_not_in_if()]
-        assert ids == [checks.E_ZONE_IN_IF]
+        assert ids == ["next.partial.E004"]
 
     def test_zone_in_else_branch(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "if_else")
@@ -189,7 +189,7 @@ class TestZoneInIfCheck:
         )
         with _composed_pages((page_file, body)):
             ids = [m.id for m in checks.check_zone_not_in_if()]
-        assert ids == [checks.E_ZONE_IN_IF]
+        assert ids == ["next.partial.E004"]
 
     def test_a_zone_nested_in_a_zone_under_if(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "if_nested")
@@ -199,7 +199,7 @@ class TestZoneInIfCheck:
         )
         with _composed_pages((page_file, body)):
             messages = checks.check_zone_not_in_if()
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_IF]
+        assert [m.id for m in messages] == ["next.partial.E004"]
         assert '"inner"' in messages[0].msg
 
     def test_two_zones_deep_under_if(self, tmp_path: Path) -> None:
@@ -227,7 +227,7 @@ class TestZoneInIfCheck:
         )
         with _composed_pages((page_file, body)):
             messages = checks.check_zone_not_in_if()
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_IF] * 2
+        assert [m.id for m in messages] == ["next.partial.E004"] * 2
         assert all("inside a {% staffonly %} block" in m.msg for m in messages)
 
     def test_a_django_block_tag_is_silent(self, tmp_path: Path) -> None:
@@ -238,7 +238,7 @@ class TestZoneInIfCheck:
 
 
 class TestZoneInHasPermCheck:
-    """`next.E161` fires for a zone a `{% has_perm %}` holds, in either branch."""
+    """`next.partial.E011` fires for a zone a `{% has_perm %}` holds, either branch."""
 
     @pytest.mark.parametrize(
         "body",
@@ -261,7 +261,7 @@ class TestZoneInHasPermCheck:
         page_file = _page_dir(tmp_path, "perm")
         with _composed_pages((page_file, body)):
             (message,) = checks.check_zone_not_in_has_perm()
-        assert message.id == checks.E_ZONE_IN_HAS_PERM
+        assert message.id == "next.partial.E011"
         assert message.obj == str(page_file)
         assert message.msg == (
             f'Zone "guard" in {page_file} is nested inside a {{% has_perm %}} block. '
@@ -289,15 +289,12 @@ class TestZoneInHasPermCheck:
         )
         with _composed_pages((page_file, body)):
             messages = checks.check_zone_not_in_has_perm()
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_HAS_PERM]
+        assert [m.id for m in messages] == ["next.partial.E011"]
         assert messages[0].msg.split('"')[1] == "inner"
-
-    def test_the_code_is_e161(self) -> None:
-        assert checks.E_ZONE_IN_HAS_PERM == "next.E161"
 
 
 class TestZoneInGuardedComponentPart:
-    """`next.E161` fires for a zone in the body of a component that guards it."""
+    """`next.partial.E011` fires for a zone in a component body that guards it."""
 
     @pytest.fixture()
     def pages(self, tmp_path: Path) -> Path:
@@ -335,7 +332,7 @@ class TestZoneInGuardedComponentPart:
     ) -> None:
         messages = self._messages(pages, component, body)
         page_file = pages / "hello" / "page.py"
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_HAS_PERM]
+        assert [m.id for m in messages] == ["next.partial.E011"]
         assert messages[0].msg.startswith(
             f'Zone "cz" in {page_file} sits in the body of the component "guarded", '
             "which has a component.py, or whose template reaches a {% has_perm %} "
@@ -366,7 +363,7 @@ class TestZoneInGuardedComponentPart:
             ),
             pytest.param(
                 "{% load guard_tags %}{% peek %}<div>{{ children }}</div>",
-                [checks.E_ZONE_IN_HAS_PERM],
+                ["next.partial.E011"],
                 id="third-party",
             ),
         ],
@@ -382,12 +379,12 @@ class TestZoneInGuardedComponentPart:
         folder.mkdir(parents=True)
         (folder / "component.py").write_text("x = 1\n")
         messages = self._messages(pages, None, CHILDREN_BODY)
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_HAS_PERM]
+        assert [m.id for m in messages] == ["next.partial.E011"]
 
     def test_a_repeated_zone_is_named_once(self, pages: Path) -> None:
         body = fill_slot("content") + fill_slot("content")
         messages = self._messages(pages, GUARDED_SET_SLOT, body)
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_HAS_PERM]
+        assert [m.id for m in messages] == ["next.partial.E011"]
 
     def test_a_page_block_beside_the_component_is_named_first(
         self, pages: Path
@@ -396,20 +393,20 @@ class TestZoneInGuardedComponentPart:
             CHILDREN_BODY
         )
         messages = self._messages(pages, GUARDED_CHILDREN, body)
-        assert [m.id for m in messages] == [checks.E_ZONE_IN_HAS_PERM] * 2
+        assert [m.id for m in messages] == ["next.partial.E011"] * 2
         assert "inside a {% has_perm %} block" in messages[0].msg
         assert 'the component "guarded"' in messages[1].msg
 
 
 class TestComposedTemplateCompileCheck:
-    """`next.E072` fires when a composed page template fails to compile."""
+    """`next.partial.E007` fires when a composed page template fails to compile."""
 
     def test_a_placeholder_branch_is_an_unknown_tag(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "broken")
         body = '{% zone "z" %}<p>{{ a }}</p>{% placeholder %}<p>p</p>{% endzone %}'
         with _composed_pages((page_file, body)):
             messages = checks.check_composed_templates_compile()
-        assert [m.id for m in messages] == [checks.E_COMPOSED_TEMPLATE_SYNTAX]
+        assert [m.id for m in messages] == ["next.partial.E007"]
         assert str(page_file) in messages[0].msg
         assert "Invalid block tag on line 1: 'placeholder'" in messages[0].msg
 
@@ -418,7 +415,7 @@ class TestComposedTemplateCompileCheck:
         body = '{% zone "z" lazy="load" %}<p>{{ a }}</p>{% endzone %}'
         with _composed_pages((page_file, body)):
             messages = checks.check_composed_templates_compile()
-        assert [m.id for m in messages] == [checks.E_COMPOSED_TEMPLATE_SYNTAX]
+        assert [m.id for m in messages] == ["next.partial.E007"]
         assert "got an unknown option 'lazy'" in messages[0].msg
 
     def test_healthy_page_is_silent(self, tmp_path: Path) -> None:
@@ -435,7 +432,7 @@ class TestComposedTemplateCompileCheck:
             (broken, '{% zone "z" %}b{% placeholder %}p{% endzone %}'),
         ):
             messages = checks.check_composed_templates_compile()
-        assert [m.id for m in messages] == [checks.E_COMPOSED_TEMPLATE_SYNTAX]
+        assert [m.id for m in messages] == ["next.partial.E007"]
         assert messages[0].obj == str(broken)
 
     def test_a_template_attribute_without_a_layout_is_compiled(
@@ -464,14 +461,14 @@ class TestComposedTemplateCompileCheck:
 
 
 class TestComposedTemplateCompileRunsOnCheck:
-    """`next.E072` runs on a plain `check`, as the other checks compile the tree too."""
+    """`next.partial.E007` runs on a plain `check`, as other checks compile the tree."""
 
     def test_present_in_the_default_registry(self) -> None:
         assert checks.check_composed_templates_compile in check_registry.get_checks()
 
 
 class TestWithOverZoneCheck:
-    """`next.W067` warns when a `{% with %}` wraps a zone directly."""
+    """`next.partial.W001` warns when a `{% with %}` wraps a zone directly."""
 
     def test_with_directly_over_zone(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "with_bad")
@@ -482,14 +479,14 @@ class TestWithOverZoneCheck:
         )
         with _composed_pages((page_file, body)):
             messages = checks.check_with_directly_over_zone()
-        assert [m.id for m in messages] == [checks.W_WITH_OVER_ZONE]
+        assert [m.id for m in messages] == ["next.partial.W001"]
 
     def test_whitespace_around_the_zone_still_counts(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "with_spaced")
         body = '{% with a="1" %}\n  {% zone "z" %}{{ a }}{% endzone %}\n{% endwith %}'
         with _composed_pages((page_file, body)):
             messages = checks.check_with_directly_over_zone()
-        assert [m.id for m in messages] == [checks.W_WITH_OVER_ZONE]
+        assert [m.id for m in messages] == ["next.partial.W001"]
 
     def test_zone_without_with_is_silent(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "with_ok")
@@ -499,7 +496,7 @@ class TestWithOverZoneCheck:
 
 
 class TestContextZoneNameCheck:
-    """`next.E078` fires when a `@context(zone=)` names an undeclared zone."""
+    """`next.partial.E009` fires when a `@context(zone=)` names an undeclared zone."""
 
     def test_undeclared_zone_name(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "zone_unknown")
@@ -512,7 +509,7 @@ class TestContextZoneNameCheck:
         body = '{% zone "table" %}<p>{{ rows }}</p>{% endzone %}'
         with _context_pages((page_file, source, body)):
             messages = checks.check_context_zone_names_exist()
-        assert [m.id for m in messages] == [checks.E_CONTEXT_ZONE_UNKNOWN]
+        assert [m.id for m in messages] == ["next.partial.E009"]
         assert 'rows (key "rows")' in messages[0].msg
         assert '"ledger"' in messages[0].msg
         assert "Declared zones: 'table'." in messages[0].msg
@@ -580,13 +577,13 @@ class TestContextZoneNameCheck:
         )
         with _context_pages((page_file, source, "<p>{{ a }}</p>")):
             messages = checks.check_context_zone_names_exist()
-        assert [m.id for m in messages] == [checks.E_CONTEXT_ZONE_UNKNOWN]
+        assert [m.id for m in messages] == ["next.partial.E009"]
         assert "The @context merged in" in messages[0].msg
         assert "The page declares no zones." in messages[0].msg
 
 
 class TestRepeatedFormKeyCheck:
-    """`next.W070` warns when a looped `{% form %}` has no key or zone."""
+    """`next.partial.W004` warns when a looped `{% form %}` has no key or zone."""
 
     def test_form_in_for_without_key_or_zone(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "rows_bad")
@@ -597,7 +594,7 @@ class TestRepeatedFormKeyCheck:
         )
         with _composed_pages((page_file, body)):
             ids = [m.id for m in checks.check_repeated_form_has_key()]
-        assert ids == [checks.W_FORM_IN_FOR_NO_KEY]
+        assert ids == ["next.partial.W004"]
 
     def test_form_in_for_with_key_is_silent(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "rows_key")
@@ -628,7 +625,7 @@ class TestRepeatedFormKeyCheck:
 
 @contextmanager
 def _component(*template_paths: Path | None) -> Generator[None, None, None]:
-    """Point `next.E065` at a fake components manager with one component per path."""
+    """Point `next.partial.E005` at a fake components manager, a component per path."""
     backend = FileComponentsBackend({"DIRS": [], "COMPONENTS_DIR": "_components"})
     for index, template_path in enumerate(template_paths):
         backend._registry.register(
@@ -657,14 +654,14 @@ def _component(*template_paths: Path | None) -> Generator[None, None, None]:
 
 
 class TestZoneInComponentCheck:
-    """`next.E065` fires when a component template declares a zone."""
+    """`next.partial.E005` fires when a component template declares a zone."""
 
     def test_zone_in_component_template(self, tmp_path: Path) -> None:
         component = tmp_path / "card.djx"
         component.write_text('<div>{% zone "inner" %}x{% endzone %}</div>')
         with _component(component):
             ids = [m.id for m in checks.check_no_zone_in_component()]
-        assert ids == [checks.E_ZONE_IN_COMPONENT]
+        assert ids == ["next.partial.E005"]
 
     @pytest.mark.parametrize(
         ("source", "tag"),
@@ -681,7 +678,7 @@ class TestZoneInComponentCheck:
         component.write_text(f"<div>{source}</div>")
         with _component(component):
             [message] = checks.check_no_zone_in_component()
-        assert message.id == checks.E_ZONE_IN_COMPONENT
+        assert message.id == "next.partial.E005"
         assert f"declares a zone through a {{% {tag} %}} tag" in message.msg
 
     @pytest.mark.parametrize(
@@ -699,7 +696,7 @@ class TestZoneInComponentCheck:
         component.write_text('<div>{% zone "inner" %}x{% endzone %}</div>')
         with _component(component, component):
             ids = [m.id for m in checks.check_no_zone_in_component()]
-        assert ids == [checks.E_ZONE_IN_COMPONENT]
+        assert ids == ["next.partial.E005"]
 
     def test_components_without_a_readable_template_are_skipped(
         self, tmp_path: Path
@@ -725,7 +722,7 @@ class TestZoneInComponentCheck:
 
 
 def _skeleton_errors(root: Path) -> list[tuple[str, str]]:
-    """Return the `next.E232` errors under `root` as (id, file name) pairs."""
+    """Return the `next.partial.E017` errors under `root` as (id, file name) pairs."""
     return [
         (m.id, Path(str(m.obj)).name)
         for m in checks.check_zone_skeletons_have_zones()
@@ -734,7 +731,7 @@ def _skeleton_errors(root: Path) -> list[tuple[str, str]]:
 
 
 class TestZoneSkeletonCheck:
-    """`next.E232` fires on a `loading.<zone>.djx` whose template lacks the zone."""
+    """`next.partial.E017` fires on a `loading.<zone>.djx` whose page lacks the zone."""
 
     def test_a_skeleton_of_a_declared_zone_is_silent(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "rows")
@@ -752,7 +749,7 @@ class TestZoneSkeletonCheck:
                 for m in checks.check_zone_skeletons_have_zones()
                 if str(m.obj).startswith(str(tmp_path))
             ]
-        assert [m.id for m in messages] == [checks.E_SKELETON_ZONE_UNKNOWN]
+        assert [m.id for m in messages] == ["next.partial.E017"]
         assert 'zone "rowz"' in messages[0].msg
         assert messages[0].obj == str(page_file.parent / "loading.rowz.djx")
 
@@ -767,7 +764,7 @@ class TestZoneSkeletonCheck:
         page_file = _page_dir(tmp_path, "rows")
         with _composed_pages((page_file, '{% zone "rows" %}x{% endzone %}')):
             errors = _skeleton_errors(tmp_path)
-        assert errors == [(checks.E_SKELETON_ZONE_UNKNOWN, "loading.rows.djx")]
+        assert errors == [("next.partial.E017", "loading.rows.djx")]
 
     def test_an_inline_page_template_declares_its_zones(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "inline")
@@ -784,11 +781,11 @@ class TestZoneSkeletonCheck:
         (tmp_path / "loading.card.djx").write_text("S")
         with _component(component):
             errors = _skeleton_errors(tmp_path)
-        assert errors == [(checks.E_SKELETON_ZONE_UNKNOWN, "loading.card.djx")]
+        assert errors == [("next.partial.E017", "loading.card.djx")]
 
 
 def _unshown(root: Path) -> list[str]:
-    """Return the file names `next.W187` reports under `root`."""
+    """Return the file names `next.partial.W007` reports under `root`."""
     return [
         Path(str(m.obj)).name
         for m in checks.check_zone_skeletons_shown()
@@ -797,7 +794,7 @@ def _unshown(root: Path) -> list[str]:
 
 
 class TestZoneSkeletonShownCheck:
-    """`next.W187` fires on a `loading.<zone>.djx` no layer and no reload shows."""
+    """`next.partial.W007` fires on a `loading.<zone>.djx` no layer or reload shows."""
 
     @pytest.mark.parametrize(
         "body",
@@ -832,7 +829,7 @@ class TestZoneSkeletonShownCheck:
                 for m in checks.check_zone_skeletons_shown()
                 if str(m.obj).startswith(str(tmp_path))
             ]
-        assert [m.id for m in messages] == [checks.W_SKELETON_UNSHOWN]
+        assert [m.id for m in messages] == ["next.partial.W007"]
         assert messages[0].obj == str(skeleton)
         assert 'reload="loading"' in messages[0].msg
 
@@ -863,7 +860,7 @@ class TestCustomPatchOpCheck:
     def test_malformed_verb_token_errors(self) -> None:
         register_patch_op("not a token")
         messages = checks.check_custom_patch_ops_well_formed()
-        assert [m.id for m in messages] == [checks.E_OP_BAD_NAME]
+        assert [m.id for m in messages] == ["next.partial.E010"]
         assert "is not a valid verb token" in messages[0].msg
 
 
@@ -1000,7 +997,7 @@ class _ClassHookBackend(RegistryFormActionBackend):
 
 @contextmanager
 def _form_backends(*backends, partial_active: bool) -> Generator[None]:
-    """Point the W068 check at given form backends and partial-config state."""
+    """Point the next.partial.W002 check at form backends and a partial config."""
     manager = MagicMock()
     manager.backends = tuple(backends)
     settings_ns = MagicMock()
@@ -1017,7 +1014,7 @@ def _form_backends(*backends, partial_active: bool) -> Generator[None]:
 
 
 class TestFormBackendPartialAwareCheck:
-    """`next.W068` fires on a partial-unaware custom form backend."""
+    """`next.partial.W002` fires on a partial-unaware custom form backend."""
 
     def test_default_backend_is_silent(self) -> None:
         with _form_backends(RegistryFormActionBackend(), partial_active=True):
@@ -1026,13 +1023,13 @@ class TestFormBackendPartialAwareCheck:
     def test_unaware_override_warns(self) -> None:
         with _form_backends(_PartialUnawareBackend(), partial_active=True):
             ids = [m.id for m in checks.check_form_backend_partial_aware()]
-        assert ids == [checks.W_FORM_BACKEND_NOT_AWARE]
+        assert ids == ["next.partial.W002"]
 
     def test_one_backend_class_warns_once(self) -> None:
         backends = (_PartialUnawareBackend(), _PartialUnawareBackend())
         with _form_backends(*backends, partial_active=True):
             ids = [m.id for m in checks.check_form_backend_partial_aware()]
-        assert ids == [checks.W_FORM_BACKEND_NOT_AWARE]
+        assert ids == ["next.partial.W002"]
 
     def test_silent_when_partial_backends_inactive(self) -> None:
         with _form_backends(_PartialUnawareBackend(), partial_active=False):
@@ -1072,7 +1069,7 @@ class TestFormBackendPartialAwareCheck:
     def test_an_override_missing_the_shaper_warns(self, backend_class) -> None:
         with _form_backends(backend_class(), partial_active=True):
             ids = [m.id for m in checks.check_form_backend_partial_aware()]
-        assert ids == [checks.W_FORM_BACKEND_NOT_AWARE]
+        assert ids == ["next.partial.W002"]
 
     def test_an_override_without_readable_source_is_silent(self) -> None:
         """A check that cannot read the override does not guess at a warning."""
@@ -1100,7 +1097,7 @@ _PLAIN_STORAGE = "django.contrib.staticfiles.storage.StaticFilesStorage"
 def _partial_options(
     options: object, *, storage: str = _PLAIN_STORAGE
 ) -> Generator[None]:
-    """Run the W069 check against one backend entry and a staticfiles storage."""
+    """Run the next.partial.W003 check on one backend entry and a static storage."""
     config = {"BACKEND": "next.partial.JsonPartialProtocolBackend", "OPTIONS": options}
     with override_settings(
         NEXT_FRAMEWORK={"PARTIAL_BACKENDS": [config]},
@@ -1110,12 +1107,12 @@ def _partial_options(
 
 
 class TestManifestVersionStorageCheck:
-    """`next.W069` fires when manifest versioning has no manifest storage."""
+    """`next.partial.W003` fires when manifest versioning has no manifest storage."""
 
     def test_sentinel_without_manifest_storage_warns(self) -> None:
         with _partial_options({"VERSION": "manifest"}):
             ids = [m.id for m in checks.check_manifest_version_has_manifest_storage()]
-        assert ids == [checks.W_MANIFEST_VERSION_NO_STORAGE]
+        assert ids == ["next.partial.W003"]
 
     def test_manifest_storage_is_silent(self) -> None:
         with _partial_options({"VERSION": "manifest"}, storage=_MANIFEST_STORAGE):
@@ -1177,23 +1174,23 @@ class TestManifestVersionStorageCheck:
             patch("next.partial.checks.backends.settings", stand_in),
         ):
             ids = [m.id for m in checks.check_manifest_version_has_manifest_storage()]
-        assert ids == [checks.W_MANIFEST_VERSION_NO_STORAGE]
+        assert ids == ["next.partial.W003"]
 
 
 class TestAssetVersionMovesBetweenDeploysCheck:
-    """`next.W083` fires when nothing can move the derived asset version."""
+    """`next.partial.W006` fires when nothing can move the derived asset version."""
 
     def test_derived_version_without_a_source_warns(self) -> None:
         with _partial_options({"VERSION": None}):
             ids = [m.id for m in checks.check_asset_version_moves_between_deploys()]
-        assert ids == [checks.W_ASSET_VERSION_FROZEN]
+        assert ids == ["next.partial.W006"]
 
     def test_stock_defaults_warn(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={}, STORAGES={"staticfiles": {"BACKEND": _PLAIN_STORAGE}}
         ):
             ids = [m.id for m in checks.check_asset_version_moves_between_deploys()]
-        assert ids == [checks.W_ASSET_VERSION_FROZEN]
+        assert ids == ["next.partial.W006"]
 
     def test_project_static_version_is_silent(self) -> None:
         with override_settings(
@@ -1212,7 +1209,7 @@ class TestAssetVersionMovesBetweenDeploysCheck:
         ids=["pinned_tag", "manifest_sentinel"],
     )
     def test_a_named_version_is_silent(self, options: dict[str, object]) -> None:
-        # A pinned tag is moved by hand and the sentinel is reported as next.W069.
+        # A pinned tag is moved by hand, the sentinel is reported as next.partial.W003.
         with _partial_options(options):
             assert checks.check_asset_version_moves_between_deploys() == []
 
@@ -1228,7 +1225,7 @@ class TestAssetVersionMovesBetweenDeploysCheck:
 
 
 class TestAssetVersionCheckIsDeployOnly:
-    """`next.W083` describes a development checkout, so only `--deploy` runs it."""
+    """`next.partial.W006` describes a dev checkout, so only `--deploy` runs it."""
 
     def test_absent_from_the_default_registry(self) -> None:
         registered = check_registry.get_checks()
@@ -1241,7 +1238,7 @@ class TestAssetVersionCheckIsDeployOnly:
 
 @contextmanager
 def _partial_backends(configs: object) -> Generator[None]:
-    """Point the W071 check at the given PARTIAL_BACKENDS config value."""
+    """Point the next.partial.W005 check at the given PARTIAL_BACKENDS config value."""
     settings_ns = MagicMock()
     settings_ns.PARTIAL_BACKENDS = configs
     with patch("next.partial.checks.backends.next_framework_settings", settings_ns):
@@ -1252,12 +1249,12 @@ _BACKEND_DICT = {"BACKEND": "next.partial.JsonPartialProtocolBackend"}
 
 
 class TestSinglePartialBackendCheck:
-    """`next.W071` warns on more than one valid PARTIAL_BACKENDS entry."""
+    """`next.partial.W005` warns on more than one valid PARTIAL_BACKENDS entry."""
 
     def test_two_valid_dicts_warn(self) -> None:
         with _partial_backends([_BACKEND_DICT, dict(_BACKEND_DICT)]):
             ids = [m.id for m in checks.check_single_partial_backend()]
-        assert ids == [checks.W_TOO_MANY_BACKENDS]
+        assert ids == ["next.partial.W005"]
 
     def test_one_dict_is_silent(self) -> None:
         with _partial_backends([_BACKEND_DICT]):
@@ -1281,7 +1278,7 @@ class TestSinglePartialBackendCheck:
 
 
 class TestBackendNamesPathCheck:
-    """`next.E073` fires when a PARTIAL_BACKENDS entry omits its BACKEND key."""
+    """`next.partial.E008` fires when a PARTIAL_BACKENDS entry omits its BACKEND key."""
 
     @pytest.mark.parametrize(
         "config",
@@ -1291,7 +1288,7 @@ class TestBackendNamesPathCheck:
     def test_entry_without_backend_key_errors(self, config: object) -> None:
         with _partial_backends(config):
             ids = [m.id for m in checks.check_partial_backend_names_a_path()]
-        assert ids == [checks.E_BACKEND_WITHOUT_PATH]
+        assert ids == ["next.partial.E008"]
 
     @pytest.mark.parametrize(
         "config", [[_BACKEND_DICT], "not-a-list"], ids=["valid_entry", "non_sequence"]
@@ -1302,7 +1299,7 @@ class TestBackendNamesPathCheck:
 
 
 class TestBackendPathCheck:
-    """`next.E219` fires when a PARTIAL_BACKENDS entry names no usable backend."""
+    """`next.conf.E004` fires when a PARTIAL_BACKENDS entry names no usable backend."""
 
     @pytest.mark.parametrize(
         ("dotted", "problem"),
@@ -1316,7 +1313,7 @@ class TestBackendPathCheck:
     def test_an_unusable_path_errors(self, dotted: str, problem: str) -> None:
         with _partial_backends([{"BACKEND": dotted}]):
             (message,) = checks.check_partial_backend_paths()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert f"NEXT_FRAMEWORK['PARTIAL_BACKENDS'][0]['BACKEND'] {dotted!r}" in (
             message.msg
         )
@@ -1333,7 +1330,7 @@ class TestBackendPathCheck:
 
 
 class TestBackendsShapeCheck:
-    """`next.E067` fires when PARTIAL_BACKENDS holds anything but a list."""
+    """`next.partial.E006` fires when PARTIAL_BACKENDS holds anything but a list."""
 
     @pytest.mark.parametrize(
         "configs",
@@ -1343,7 +1340,7 @@ class TestBackendsShapeCheck:
     def test_non_list_value_errors(self, configs: object) -> None:
         with written({"PARTIAL_BACKENDS": configs}):
             ids = [m.id for m in checks.check_partial_backends_is_a_list()]
-        assert ids == [checks.E_BACKENDS_NOT_A_LIST]
+        assert ids == ["next.partial.E006"]
 
     @pytest.mark.parametrize(
         "framework",
@@ -1371,7 +1368,7 @@ class TestThirdPartyBackendPagesReachTheZoneChecks:
         ):
             ids = [m.id for m in checks.check_duplicate_zone_names()]
 
-        assert ids == [checks.E_DUPLICATE_ZONE]
+        assert ids == ["next.partial.E001"]
 
 
 class TestChecksSilentOnValidComposite:
@@ -1436,7 +1433,7 @@ class TestComposedPagesMemo:
         dup = '{% zone "x" %}a{% endzone %}{% zone "x" %}b{% endzone %}'
         with _composed_pages((second_page, dup)):
             ids = [m.id for m in checks.check_duplicate_zone_names()]
-        assert ids == [checks.E_DUPLICATE_ZONE]
+        assert ids == ["next.partial.E001"]
 
     def test_a_check_cache_reset_recollects_on_a_live_manager(
         self, tmp_path: Path
@@ -1451,13 +1448,13 @@ class TestComposedPagesMemo:
             checks.check_zone_not_in_loop()
             assert compose.call_count == 2
 
-    def test_memo_does_not_hide_e072(self, tmp_path: Path) -> None:
+    def test_memo_does_not_hide_the_error(self, tmp_path: Path) -> None:
         broken = _page_dir(tmp_path, "torn")
         body = '{% zone "z" %}b{% placeholder %}p{% endzone %}'
         with _composed_pages((broken, body)):
             checks.check_duplicate_zone_names()
             messages = checks.check_composed_templates_compile()
-        assert [m.id for m in messages] == [checks.E_COMPOSED_TEMPLATE_SYNTAX]
+        assert [m.id for m in messages] == ["next.partial.E007"]
 
 
 def _sse_entry(sse: object) -> dict[str, object]:
@@ -1465,7 +1462,7 @@ def _sse_entry(sse: object) -> dict[str, object]:
 
 
 class TestSseOptionsCheck:
-    """`next.E214` fires on an SSE option the stream would replace by its default."""
+    """`next.partial.E014` fires on an SSE option the stream replaces by default."""
 
     @pytest.mark.parametrize(
         "sse",
@@ -1514,7 +1511,7 @@ class TestSseOptionsCheck:
     def test_unusable_options_error(self, sse: object, count: int) -> None:
         with _partial_backends([_sse_entry(sse)]):
             messages = checks.check_partial_backend_sse_options()
-        assert [m.id for m in messages] == [checks.E_SSE_OPTION_INVALID] * count
+        assert [m.id for m in messages] == ["next.partial.E014"] * count
         assert all(m.hint for m in messages)
 
 
@@ -1538,14 +1535,14 @@ class _MissingStreamBackend(PartialProtocolBackend):
 
 
 class TestStreamDataContractCheck:
-    """`next.E215` fires on a backend still written to the `sse_event` contract."""
+    """`next.partial.E015` fires on a backend written to the `sse_event` contract."""
 
     @pytest.mark.parametrize("name", ["_RetiredHookBackend", "_MissingStreamBackend"])
     def test_retired_contract_errors_with_a_hint(self, name: str) -> None:
         entry = {"BACKEND": f"tests.partial.test_checks.{name}"}
         with _partial_backends([entry]):
             (message,) = checks.check_partial_backend_implements_stream_data()
-        assert message.id == checks.E_BACKEND_STALE_CONTRACT
+        assert message.id == "next.partial.E015"
         assert "stream_data(envelope, meta)" in message.hint
 
     @pytest.mark.parametrize(

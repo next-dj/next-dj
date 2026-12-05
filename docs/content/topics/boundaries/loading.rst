@@ -36,8 +36,8 @@ A deferred callable that raises ``Http404``, ``PermissionDenied``, or ``BadReque
 A ``SuspiciousOperation`` renders the same error UI and is logged as an ``ERROR`` on the ``django.security`` logger of its class, where Django logs one.
 
 The status is honest whenever the page does not stream, since an inline assembly runs the jobs before the response, which is what a bot, a ``POST``, and a buffering server get.
-A boundary reload runs the guards before its component the way the shell runs them, so a status check of the page in a callable without ``guard=True`` does not hold on a reload of a client-trip boundary, which ``next.W169`` reports for such a page too.
-``manage.py check`` reports a deferred callable that a static scan sees answer a status as ``next.W169``, and a layout, a loading UI, or the page metadata that reads a key only the job provides as ``next.W152``.
+A boundary reload runs the guards before its component the way the shell runs them, so a status check of the page in a callable without ``guard=True`` does not hold on a reload of a client-trip boundary, which ``next.pages.W031`` reports for such a page too.
+``manage.py check`` reports a deferred callable that a static scan sees answer a status as ``next.pages.W031``, and a layout, a loading UI, or the page metadata that reads a key only the job provides as ``next.pages.W028``.
 
 .. code-block:: python
    :caption: shop/pages/orders/[order_id]/page.py
@@ -72,8 +72,8 @@ A boundary reload runs the guards before its component the way the shell runs th
 
 ``timeout`` is a number of seconds or a ``"3s"`` or ``"500ms"`` literal, at most one day, after which the boundary settles as ``timeout``.
 ``parallel=False`` keeps the job on the request thread, and the default ``True`` lets it take the pool when no request-lane rule holds, see :doc:`async`.
-A value outside its shape raises :exc:`~django.core.exceptions.ImproperlyConfigured` and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs, and a call outside a ``page.py`` declares nothing and is reported as ``next.E222``.
-A page that calls ``page.defer()`` while no ``loading.djx`` defers it is ``next.W190``, since the call tunes nothing there.
+A value outside its shape raises :exc:`~django.core.exceptions.ImproperlyConfigured` and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs, and a call outside a ``page.py`` declares nothing and is reported as ``next.defer.E002``.
+A page that calls ``page.defer()`` while no ``loading.djx`` defers it is ``next.defer.W016``, since the call tunes nothing there.
 
 Component boundaries
 --------------------
@@ -101,13 +101,13 @@ A call site overrides the mode and the timeout with literal options, so one call
 
 The mode comes from the call site first, then from ``component.defer()``, then from the presence of a ``loading.djx``, which means ``stream``.
 ``defer=`` and ``timeout=`` take literals only, and ``reload=`` and ``delay=`` are options of ``{% zone %}`` only, so a component call that writes either raises ``TemplateSyntaxError`` at parse time and a component never receives a prop under any of the four names.
-A ``@component.context`` callable that takes a parameter of one of those names is ``next.W158``.
+A ``@component.context`` callable that takes a parameter of one of those names is ``next.components.W002``.
 
 ``component.defer(mode, *, timeout, props, tag, parallel, tokens)`` declares the boundary.
 ``props`` names the props a reload or a retry renders the component from, and ``component.props(*names)`` declares the same list on its own.
 It is the one list of what the token carries to the browser, so nothing reaches the client by a parameter name alone, and ``manage.py check`` holds the call sites and the ``@component.context`` callables to it.
 ``tag`` names the wrapper element, ``parallel=False`` keeps the job on the request thread the way ``page.defer`` does, and ``tokens`` overrides ``max_age``, ``binding``, or ``max_bytes`` of the token settings for this component.
-A deferred component without a ``loading.djx`` renders the template ``BOUNDARIES["LOADING_TEMPLATE"]`` names, or nothing, which ``next.W157`` reports.
+A deferred component without a ``loading.djx`` renders the template ``BOUNDARIES["LOADING_TEMPLATE"]`` names, or nothing, which ``next.components.W001`` reports.
 
 A ``loading.djx`` renders over the context of the call site, and the props of the call sit at its top level, so it reads a prop by the same name as ``component.djx``, ``{{ title }}`` for ``title="..."``.
 A component that declares its props shows the declared ones alone.
@@ -153,8 +153,8 @@ Client-trip boundaries
 ----------------------
 
 A ``load``, ``visible``, or ``manual`` component renders on its own request, from its declared props alone.
-The call-site context, the children, and the slots never reach it, so the tag raises ``TemplateSyntaxError`` on an undeclared prop, a child, or a slot, and ``manage.py check`` reports the call as ``next.E224``.
-Its ``@component.context`` callables and the context processors still run, and a template variable that is neither a prop nor one of their keys is ``next.W156``, as is a variable of its ``error.djx`` outside the props and ``error``, and a parameter of a callable without a default that only a context key of its name fills.
+The call-site context, the children, and the slots never reach it, so the tag raises ``TemplateSyntaxError`` on an undeclared prop, a child, or a slot, and ``manage.py check`` reports the call as ``next.defer.E004``.
+Its ``@component.context`` callables and the context processors still run, and a template variable that is neither a prop nor one of their keys is ``next.defer.W003``, as is a variable of its ``error.djx`` outside the props and ``error``, and a parameter of a callable without a default that only a context key of its name fills.
 
 The wrapper carries a token that names the component, its props, the URL, and the permissions the call site rendered it under.
 The default seal signs the token without hiding it, so the browser can read the props, and ``EncryptedSeal`` hides them, see ``DEFER["TOKENS"]`` in :doc:`/content/ref/settings`.
@@ -167,8 +167,8 @@ A client-trip call under a ``{% has_perm %}`` whose permission is a variable or 
 
 A refusal answers 403, after which a ``load`` or ``visible`` boundary reloads the page once and a ``manual`` one, or one refused again, settles as ``forbidden``.
 An asset version the page no longer serves answers 409, which reloads the page.
-A component whose access rule takes ``obj=`` must name a declared prop there, ``next.E225``, since the props are all the reload has to check it on.
-A call shown under a template condition that the component does not repeat as an access rule of its own is ``next.W159``.
+A component whose access rule takes ``obj=`` must name a declared prop there, ``next.defer.E005``, since the props are all the reload has to check it on.
+A call shown under a template condition that the component does not repeat as an access rule of its own is ``next.defer.W004``.
 
 A reload never renders the page template, so a condition around the call, such as ``{% if user.is_staff %}`` or a ``{% for %}`` over the visitor's own rows, holds only when the token is minted.
 A visitor who loses that access keeps loading the component with the token already in the page until it expires after ``MAX_AGE``.
@@ -224,7 +224,7 @@ Every refusal raises ``BoundaryPropsError`` when the token is minted, naming the
 Props of one request that outgrow ``MAX_BYTES``, such as a long search query, or an ``int`` outside 64 bits, such as ``int(request.GET["page"])`` for a forty-digit number, raise ``BoundarySizeError`` instead, and the page renders that boundary as a ``stream`` boundary in the same response and logs a warning to ``next.defer``.
 A ``float`` or ``Decimal`` that is NaN or infinite, such as ``float(request.GET["ratio"])`` for ``?ratio=inf``, raises ``BoundaryValueError`` and is delivered the same way, with a warning that names the value.
 Under ``DEBUG`` the ``X-Next-Boundaries`` header lists such a boundary as ``stream``.
-``manage.py check`` reports an annotation no token carries, and a constant a call site passes that its annotation refuses, as ``next.E243``.
+``manage.py check`` reports an annotation no token carries, and a constant a call site passes that its annotation refuses, as ``next.defer.E011``.
 
 Retrying a boundary
 ~~~~~~~~~~~~~~~~~~~
@@ -244,7 +244,7 @@ Within ``MAX_AGE`` the token still opens the boundary for any client that holds 
 
 ``"auto"`` and ``"user"`` bind the token to the primary key and the session auth hash of a signed-in user, so a logout or a password change revokes it, and ``"session"`` binds it to the session key.
 A token bound to one visitor makes the response ``Cache-Control: private``, and every binding but ``"none"`` reads the user or the session on every mint and every reload, which marks the session read, so the response varies on ``Cookie``.
-``"none"`` binds nobody, so a token minted for one signed-in user opens the boundary for whoever holds it, and ``manage.py check`` reports it in a project running ``AuthenticationMiddleware`` as ``next.W186``.
+``"none"`` binds nobody, so a token minted for one signed-in user opens the boundary for whoever holds it, and ``manage.py check`` reports it in a project running ``AuthenticationMiddleware`` as ``next.defer.W014``.
 
 Without JavaScript
 ------------------

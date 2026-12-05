@@ -50,6 +50,7 @@ class Manifest:
     participants: tuple[Participant, ...] = ()
     providers: tuple[PageScripts, ...] = ()
     checks: ModuleType | None = None
+    codes: ModuleType | None = None
     signals: ModuleType | None = None
 
 

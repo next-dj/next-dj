@@ -79,7 +79,7 @@ class TestReturnAnnotationHelpers:
 
 
 class TestStrayContexts:
-    """next.E074 flags a `@context` outside a `page.py`, which no render collects."""
+    """next.pages.E015 flags a `@context` outside a `page.py`, which no render reads."""
 
     def test_a_helper_context_is_flagged(self, tmp_path: Path) -> None:
         root = tmp_path / "pages"
@@ -91,7 +91,9 @@ class TestStrayContexts:
         with routed(root):
             messages = check_context_registration_files()
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E074", str(declaring))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.E015", str(declaring))
+        ]
         assert "is not a page.py" in messages[0].msg
 
 
@@ -155,7 +157,7 @@ async def _leaf() -> int:
 
 @pytest.mark.usefixtures("framework_providers")
 class TestAsyncContextReads:
-    """next.W163 flags a sync `@context` waiting on an async one it reads by name."""
+    """next.pages.W029 flags a sync `@context` waiting on an async one read by name."""
 
     def test_a_sync_reader_of_an_async_key_is_flagged(self, tmp_path: Path) -> None:
         page_file = write_page(tmp_path, "", _SERIALISING)
@@ -163,7 +165,9 @@ class TestAsyncContextReads:
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_async_context_reads()
 
-        assert [(m.id, m.obj) for m in messages] == [("next.W163", str(page_file))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.W029", str(page_file))
+        ]
         assert "'b_count'" in messages[0].msg
         assert "a_rows" in messages[0].msg
 
@@ -190,7 +194,7 @@ class TestAsyncContextReads:
 
 
 class TestAsyncDependencyCycles:
-    """next.W168 flags an async `@context` reaching a cycle of named dependencies."""
+    """next.pages.W030 flags an async `@context` reaching a cycle of dependencies."""
 
     def test_a_cycle_is_flagged_without_running_anything(self, tmp_path: Path) -> None:
         page_file = write_page(tmp_path, "", _CYCLING)
@@ -202,7 +206,9 @@ class TestAsyncDependencyCycles:
         ):
             messages = check_async_dependency_cycles()
 
-        assert [(m.id, m.obj) for m in messages] == [("next.W168", str(page_file))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.W030", str(page_file))
+        ]
         assert "'rows'" in messages[0].msg
 
     def test_an_acyclic_dependency_is_not_flagged(self, tmp_path: Path) -> None:

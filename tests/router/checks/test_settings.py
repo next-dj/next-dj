@@ -10,7 +10,7 @@ from tests.support.checks import written
 
 
 class TestSettings:
-    """`next.E035` and `next.E076` name every key and value outside the `ROUTER` shape."""
+    """`next.conf.E001` and `next.conf.E002` name each misshapen `ROUTER` entry."""
 
     def test_a_clean_scope(self) -> None:
         with override_next_settings(ROUTER={"ENABLED": False}):
@@ -28,7 +28,10 @@ class TestSettings:
     def test_misfits(self) -> None:
         with written({"ROUTER": {"BOGUS": 1, "SCOPE": "some"}}):
             messages = check_router_settings()
-        assert [message.id for message in messages] == ["next.E035", "next.E076"]
+        assert [message.id for message in messages] == [
+            "next.conf.E001",
+            "next.conf.E002",
+        ]
         assert "'BOGUS'" in messages[0].msg
         assert (
             "['SCOPE'] must be 'pages', 'all' or 'opt_in', got 'some'"
@@ -37,7 +40,7 @@ class TestSettings:
 
 
 class TestSeams:
-    """`next.E219` names a seam path that names no usable class."""
+    """`next.conf.E004` names a seam path that names no usable class."""
 
     @pytest.mark.parametrize(
         ("scope", "problem"),
@@ -53,7 +56,7 @@ class TestSeams:
     def test_an_unusable_path(self, scope: dict[str, object], problem: str) -> None:
         with override_next_settings(ROUTER=scope):
             (message,) = check_router_seams()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert problem in message.msg
 
     def test_usable_and_unset_paths(self) -> None:
@@ -64,7 +67,7 @@ class TestSeams:
 
 @pytest.mark.usefixtures("router_on")
 class TestSpeculation:
-    """`next.E242` names a `SPECULATION` value that emits no rules."""
+    """`next.router.E003` names a `SPECULATION` value that emits no rules."""
 
     @pytest.mark.parametrize(
         "value", [None, 3, "moderate", {"eagerness": "eager"}], ids=repr
@@ -90,6 +93,6 @@ class TestSpeculation:
     def test_a_value_without_rules(self, value: object, problem: str) -> None:
         with override_next_settings(ROUTER={"SPECULATION": value}):
             (message,) = check_speculation()
-        assert message.id == "next.E242"
+        assert message.id == "next.router.E003"
         assert problem in message.msg
         assert "NEXT_FRAMEWORK['ROUTER']['SPECULATION']" in message.msg

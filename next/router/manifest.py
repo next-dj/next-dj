@@ -5,7 +5,7 @@ from django.contrib.auth.signals import user_logged_in, user_logged_out
 from next.manifest import Bind, Manifest
 from next.ports import router_stamp_slot, zone_marking_slot
 
-from . import checks, signals
+from . import checks, codes, signals
 from .declarations import router_declaration
 from .lifecycle import RouterParticipant
 from .navigation import action_marking, clear_on_login, clear_on_logout, stamp
@@ -20,6 +20,7 @@ manifest = Manifest(
     declarations=(router_declaration,),
     participants=(RouterParticipant(),),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

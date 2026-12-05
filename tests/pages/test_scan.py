@@ -2,8 +2,6 @@ import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from django.core.checks import Error
-
 from next.pages.loaders import module_stamps
 from next.pages.scan import iter_serialized_page_context_keys, load_scanned_page_modules
 from tests.support import MalformedRootsRouter, patch_checks_route_manager
@@ -19,7 +17,7 @@ class TestSerializedPageContextKeys:
 
     def test_no_route_manager_reports_nothing(self) -> None:
         with patch(
-            "next.pages.scan.get_route_manager", return_value=(None, [Error("x")])
+            "next.pages.scan.get_route_manager", return_value=(None, [ImportError("x")])
         ):
             assert list(iter_serialized_page_context_keys()) == []
 

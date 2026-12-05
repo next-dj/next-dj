@@ -4,35 +4,56 @@ import pkgutil
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.core.checks import Warning as DjangoWarning
+import pytest
+from django.conf import settings
+from django.core.checks import WARNING, Warning as DjangoWarning
 from django.test import override_settings
 
 from next.apps import checks
 from next.apps.checks import (
     check_builtin_tag_libraries_complete,
     check_django_templates_backend_present,
+    check_silenced_checks_known,
 )
 from next.apps.templates import _BUILTIN_MODULES
+from next.checks import CheckCode
 from tests.support import check_ids
 
 
 _DJANGO_BACKEND = "django.template.backends.django.DjangoTemplates"
 _JINJA_BACKEND = "django.template.backends.jinja2.Jinja2"
+_UNKNOWN_SHAPED = "next.apps.W" + "999"
+_UNKNOWN_OTHER = "next." + "W999"
+_UNKNOWN_FREE = "next.nowhere"
+_HINT = (
+    "Correct the entry or remove it. `manage.py check` prints the id of every "
+    "message, and the system checks reference lists them all."
+)
+
+
+def _warning(entry: str) -> DjangoWarning:
+    return DjangoWarning(
+        f"SILENCED_SYSTEM_CHECKS lists {entry!r}, which is no check id of "
+        "next-dj, so it silences nothing.",
+        hint=_HINT,
+        obj=settings,
+        id="next.apps.W003",
+    )
 
 
 class TestDjangoTemplatesBackendCheck:
     """``check_django_templates_backend_present`` guards tag availability."""
 
-    def test_missing_backend_emits_w062(self) -> None:
+    def test_missing_backend_emits_a_warning(self) -> None:
         with override_settings(TEMPLATES=[{"BACKEND": _JINJA_BACKEND}]):
             messages = check_django_templates_backend_present(app_configs=None)
-        assert check_ids(messages) == ["next.W062"]
+        assert check_ids(messages) == ["next.apps.W001"]
         assert isinstance(messages[0], DjangoWarning)
 
-    def test_empty_templates_emits_w062(self) -> None:
+    def test_empty_templates_emits_a_warning(self) -> None:
         with override_settings(TEMPLATES=[]):
             messages = check_django_templates_backend_present(app_configs=None)
-        assert check_ids(messages) == ["next.W062"]
+        assert check_ids(messages) == ["next.apps.W001"]
 
     def test_present_backend_emits_nothing(self) -> None:
         with override_settings(TEMPLATES=[{"BACKEND": _DJANGO_BACKEND}]):
@@ -58,10 +79,10 @@ class TestBuiltinTagLibrariesComplete:
         messages = check_builtin_tag_libraries_complete(app_configs=None)
         assert messages == []
 
-    def test_unregistered_library_emits_w063(self) -> None:
+    def test_unregistered_library_emits_a_warning(self) -> None:
         with patch.object(checks, "_BUILTIN_MODULES", ("next.templatetags.forms",)):
             messages = check_builtin_tag_libraries_complete(app_configs=None)
-        assert check_ids(messages) == ["next.W063"] * (len(_BUILTIN_MODULES) - 1)
+        assert check_ids(messages) == ["next.apps.W002"] * (len(_BUILTIN_MODULES) - 1)
         assert all(isinstance(m, DjangoWarning) for m in messages)
         objs = {m.obj for m in messages}
         assert "next.templatetags.forms" not in objs
@@ -80,3 +101,85 @@ class TestBuiltinTagLibrariesComplete:
         ):
             assert checks._iter_tag_library_modules() == []
         importer.assert_called_once_with("next.templatetags.plain")
+
+
+class TestSilencedChecksKnown:
+    """``check_silenced_checks_known`` reports silenced ids that match no check."""
+
+    def test_no_setting_emits_nothing(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[]):
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    def test_missing_setting_emits_nothing(self) -> None:
+        with override_settings():
+            del settings.SILENCED_SYSTEM_CHECKS
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    def test_foreign_ids_are_left_alone(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=["security.W004", "fields.W342"]):
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    def test_declared_ids_are_known_in_any_area(self) -> None:
+        with override_settings(
+            SILENCED_SYSTEM_CHECKS=["next.apps.W001", "next.transactions.W002"]
+        ):
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    def test_unknown_id_emits_a_warning(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED]):
+            messages = check_silenced_checks_known(app_configs=None)
+        assert messages == [_warning(_UNKNOWN_SHAPED)]
+        assert messages[0].id == "next.apps.W003"
+        assert messages[0].level == WARNING
+        assert messages[0].obj is settings
+
+    def test_unknown_id_of_another_shape_emits_a_warning(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[_UNKNOWN_OTHER, _UNKNOWN_FREE]):
+            messages = check_silenced_checks_known(app_configs=None)
+        assert messages == [_warning(_UNKNOWN_OTHER), _warning(_UNKNOWN_FREE)]
+
+    def test_duplicate_is_reported_once(self) -> None:
+        with override_settings(
+            SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED, _UNKNOWN_SHAPED]
+        ):
+            messages = check_silenced_checks_known(app_configs=None)
+        assert messages == [_warning(_UNKNOWN_SHAPED)]
+
+    def test_non_string_entry_is_ignored(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[42, None, ("next.",)]):
+            assert check_silenced_checks_known(app_configs=None) == []
+
+    @pytest.mark.parametrize("check_id", ["next.apps.W001", "shop.E001"])
+    def test_check_code_entry_emits_a_warning_once(self, check_id: str) -> None:
+        code = CheckCode(check_id)
+        with override_settings(SILENCED_SYSTEM_CHECKS=[code, code, check_id]):
+            messages = check_silenced_checks_known(app_configs=None)
+        assert messages == [
+            DjangoWarning(
+                f"SILENCED_SYSTEM_CHECKS lists the CheckCode of {check_id!r} rather "
+                "than the id, and Django compares entries as strings, so it "
+                "silences nothing.",
+                hint=f"Write the id itself, {check_id!r}, or `.id` of the constant.",
+                obj=settings,
+                id="next.apps.W003",
+            )
+        ]
+
+    def test_order_follows_the_setting(self) -> None:
+        entries = [_UNKNOWN_OTHER, "security.W004", _UNKNOWN_SHAPED, _UNKNOWN_FREE]
+        with override_settings(SILENCED_SYSTEM_CHECKS=entries):
+            messages = check_silenced_checks_known(app_configs=None)
+        assert [m.msg.split("'")[1] for m in messages] == [
+            _UNKNOWN_OTHER,
+            _UNKNOWN_SHAPED,
+            _UNKNOWN_FREE,
+        ]
+
+    def test_warning_is_silenced_by_its_own_id(self) -> None:
+        with override_settings(SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED]):
+            message = check_silenced_checks_known(app_configs=None)[0]
+            assert not message.is_silenced()
+        with override_settings(
+            SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED, "next.apps.W003"]
+        ):
+            assert message.is_silenced()

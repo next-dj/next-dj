@@ -23,7 +23,7 @@ def _default_budget() -> int:
 
 
 class TestChecks:
-    """W155 and W171 name each uncovered source."""
+    """next.defer.W002 and next.defer.W008 name each uncovered source."""
 
     def test_each_uncovered_source_warns(self, deployment: Callable[..., None]) -> None:
         deployment(
@@ -33,9 +33,9 @@ class TestChecks:
         )
         connection_found = check_connection_sources()
         thread_found = check_thread_sources()
-        assert [message.id for message in connection_found] == ["next.W155"] * 2
+        assert [message.id for message in connection_found] == ["next.defer.W002"] * 2
         assert "'routers:a.Router'" in connection_found[0].msg
-        assert [message.id for message in thread_found] == ["next.W171"]
+        assert [message.id for message in thread_found] == ["next.defer.W008"]
         assert "'django-crum:crum'" in thread_found[0].msg
 
     def test_nothing_uncovered_warns_nothing(self) -> None:
@@ -97,7 +97,7 @@ class TestPools:
 
 
 class TestPoolChecks:
-    """next.W162 and next.W172 compare each pool with the budget and the deadline."""
+    """next.defer.W006 and next.defer.W009 compare each pool with budget, deadline."""
 
     def test_a_default_pool_is_below_the_default_budget(
         self, monkeypatch: pytest.MonkeyPatch
@@ -105,7 +105,7 @@ class TestPoolChecks:
         monkeypatch.setattr(settings, "DATABASES", {"default": _pooled(True)})
         [message] = check_pool_budget()
         budget = _default_budget()
-        assert message.id == "next.W162"
+        assert message.id == "next.defer.W006"
         assert f"holds at most 4 connections, below the {budget}" in message.msg
         assert f"at least {budget}" in (message.hint or "")
 
@@ -132,7 +132,7 @@ class TestPoolChecks:
     ) -> None:
         monkeypatch.setattr(settings, "DATABASES", {"default": _pooled(True)})
         [message] = check_pool_timeout()
-        assert message.id == "next.W172"
+        assert message.id == "next.defer.W009"
         assert "waits up to 30 seconds" in message.msg
         assert "DEADLINE'] of 10 seconds" in message.msg
 
@@ -142,7 +142,7 @@ def _plain(**config: object) -> dict[str, object]:
 
 
 class TestConnectionBudget:
-    """next.W189 states the connections one process may open on an unpooled alias."""
+    """next.defer.W015 states the connections a process may open on an unpooled DB."""
 
     def test_an_unpooled_alias_gets_the_formula_and_the_number(
         self, monkeypatch: pytest.MonkeyPatch
@@ -151,7 +151,7 @@ class TestConnectionBudget:
         defer = {"REQUEST_CONCURRENCY": 8, "EXECUTOR": {"OPTIONS": {"MAX_WORKERS": 16}}}
         with override_next_settings(DEFER=defer):
             [message] = check_connection_budget()
-        assert message.id == "next.W189"
+        assert message.id == "next.defer.W015"
         assert "up to 24 connections per process" in message.msg
         assert "REQUEST_CONCURRENCY 8 plus" in message.msg
         assert "MAX_WORKERS'] 16" in message.msg

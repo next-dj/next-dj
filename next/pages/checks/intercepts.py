@@ -8,11 +8,19 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
-
 from next.checks import NEXT, register
 from next.checks.common import RunMemo, get_route_manager, iter_scanned_pages
 from next.pages.access import anonymous_admitted, default_login, page_access, routed
+from next.pages.codes import (
+    E_INTERCEPT_CLIMBS_ABOVE_ROOT,
+    E_INTERCEPT_DEFINES_RENDER,
+    E_INTERCEPT_KWARG_MISSING,
+    E_INTERCEPT_NESTED,
+    E_INTERCEPT_TARGET_UNROUTED,
+    W_INTERCEPT_DEFAULT_LOGIN,
+    W_INTERCEPT_INERT_DECLARATION,
+    W_INTERCEPT_LAYOUT_INERT,
+)
 from next.pages.errors import PageMetadataShapeError
 from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
@@ -34,6 +42,8 @@ if TYPE_CHECKING:
     import types
     from collections.abc import Iterable, Iterator
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
     from next.urls import RouteManager
 
@@ -104,7 +114,7 @@ _targeted: RunMemo[tuple[ServedIntercept, ...]] = RunMemo()
 def targeted_intercepts() -> Iterator[ServedIntercept]:
     """Yield every intercept page that loads and whose target its tree routes.
 
-    A broken `page.py` is left to the import check, a missing target to `next.E170`.
+    A broken `page.py` goes to the import check, a missing target to `next.pages.E044`.
     """
     route_manager, _errors = get_route_manager()
     if route_manager is None:
@@ -186,18 +196,17 @@ def _target_hint(hit: TreeIntercept) -> str:
 
 @register(NEXT)
 def check_intercept_targets(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an intercept whose target its own tree does not route (`next.E170`).
+    """Flag an intercept whose target its own tree does not route (`next.pages.E044`).
 
     A body-less `page.py` only passes declarations down, so it targets nothing.
     """
     return [
-        Error(
+        E_INTERCEPT_TARGET_UNROUTED.emit(
             f"The intercept page {hit.file} targets the trail {hit.target_trail!r}, "
             f"which no page of its tree {hit.root.path} serves, so the router drops "
             "it and it never serves a zone.",
             hint=_target_hint(hit),
             obj=str(hit.file),
-            id="next.E170",
         )
         for hit in tree_walk().intercepts
         if target_of(hit) is None and serves(hit.file, *load_page_module(hit.file))
@@ -206,7 +215,7 @@ def check_intercept_targets(*args: object, **kwargs: object) -> list[CheckMessag
 
 @register(NEXT)
 def check_intercept_scope(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `(..)` intercept that climbs above its tree root (`next.E171`)."""
+    """Flag a `(..)` intercept that climbs above its tree root (`next.pages.E045`)."""
     errors: list[CheckMessage] = []
     for directory in tree_walk().directories:
         name = directory.path.name
@@ -216,7 +225,7 @@ def check_intercept_scope(*args: object, **kwargs: object) -> list[CheckMessage]
             continue
         scope = directory.scope_trail
         errors.append(
-            Error(
+            E_INTERCEPT_CLIMBS_ABOVE_ROOT.emit(
                 f"The intercept {directory.path} climbs above its tree root, since "
                 f"its (..) markers count more levels than the URL trail {scope!r} "
                 "of its parent holds, so the router drops it.",
@@ -225,7 +234,6 @@ def check_intercept_scope(*args: object, **kwargs: object) -> list[CheckMessage]
                     "from the tree root."
                 ),
                 obj=str(directory.path),
-                id="next.E171",
             )
         )
     return errors
@@ -233,15 +241,14 @@ def check_intercept_scope(*args: object, **kwargs: object) -> list[CheckMessage]
 
 @register(NEXT)
 def check_nested_intercepts(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an intercept directory inside another intercept (`next.E172`)."""
+    """Flag an intercept directory inside another intercept (`next.pages.E046`)."""
     return [
-        Error(
+        E_INTERCEPT_NESTED.emit(
             f"The intercept {directory.path} sits inside the intercept "
             f"{directory.within.source}, and the router reads no intercept nested "
             "in another, so it never serves a zone.",
             hint="Move it out beside the outer intercept, over the page it targets.",
             obj=str(directory.path),
-            id="next.E172",
         )
         for directory in tree_walk().directories
         if directory.within is not None
@@ -251,12 +258,12 @@ def check_nested_intercepts(*args: object, **kwargs: object) -> list[CheckMessag
 
 @register(NEXT)
 def check_intercept_render(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an intercept page that defines `render()` (`next.E175`).
+    """Flag an intercept page that defines `render()` (`next.pages.E047`).
 
     An intercept answers zone requests alone, which render its template and skip it.
     """
     return [
-        Error(
+        E_INTERCEPT_DEFINES_RENDER.emit(
             f"The intercept page {served.hit.file} defines render(), which never "
             "runs, since an intercept serves zone requests only and renders the "
             "zone from its template.",
@@ -265,7 +272,6 @@ def check_intercept_render(*args: object, **kwargs: object) -> list[CheckMessage
                 "of the target page."
             ),
             obj=str(served.hit.file),
-            id="next.E175",
         )
         for served in served_intercepts()
         if callable(getattr(served.module, "render", None))
@@ -287,7 +293,7 @@ def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
     if not missing:
         return []
     return [
-        Error(
+        E_INTERCEPT_KWARG_MISSING.emit(
             f"The intercept page {hit.file} sits under the bracket directories "
             f"{joined(missing)}, which its target trail {hit.target_trail!r} "
             "does not capture, so a zone request passes no such kwarg to its "
@@ -297,16 +303,15 @@ def _kwarg_errors(served: ServedIntercept) -> list[CheckMessage]:
                 "out from under those directories."
             ),
             obj=str(hit.file),
-            id="next.E176",
         )
     ]
 
 
 @register(NEXT)
 def check_intercept_url_kwargs(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a URL kwarg an intercept sits under that its target lacks (`next.E176`).
+    """Flag an intercept URL kwarg its target lacks (`next.pages.E048`).
 
-    A zone request carries the target kwargs alone, and `next.E162` judges its `obj=`.
+    A zone request carries only the target kwargs, so `next.deps.E007` judges `obj=`.
     """
     errors: list[CheckMessage] = []
     for served in served_intercepts():
@@ -337,7 +342,7 @@ def _inert_declarations(served: ServedIntercept) -> list[str]:
 def check_intercept_inert_declarations(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn about what an intercept page declares in vain (`next.W138`).
+    """Warn about what an intercept page declares in vain (`next.pages.W025`).
 
     A zone response keeps the headers of its target, is never cached, gives no crumb.
     """
@@ -349,13 +354,12 @@ def check_intercept_inert_declarations(
         listed = ", ".join(inert[:-1])
         named = f"{listed} and {inert[-1]}" if listed else inert[0]
         warnings.append(
-            DjangoWarning(
+            W_INTERCEPT_INERT_DECLARATION.emit(
                 f"The intercept page {served.hit.file} declares {named}, which "
                 "never take effect. Its zone response carries the headers of its "
                 "target, is never cached and builds no breadcrumbs.",
                 hint="Drop them from the intercept, or declare them on the target.",
                 obj=str(served.hit.file),
-                id="next.W138",
             )
         )
     return warnings
@@ -363,7 +367,7 @@ def check_intercept_inert_declarations(
 
 @register(NEXT)
 def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a `layout.djx` inside an intercept directory (`next.W139`)."""
+    """Warn about a `layout.djx` inside an intercept directory (`next.pages.W026`)."""
     warnings: list[CheckMessage] = []
     seen: set[Path] = set()
     for directory in tree_walk().directories:
@@ -375,7 +379,7 @@ def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessag
             continue
         seen.add(layout)
         warnings.append(
-            DjangoWarning(
+            W_INTERCEPT_LAYOUT_INERT.emit(
                 f"{layout} sits inside the intercept {scope.source}, and no layout "
                 "wraps a zone response, so its markup never renders.",
                 hint=(
@@ -383,7 +387,6 @@ def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessag
                     "above the intercept."
                 ),
                 obj=str(layout),
-                id="next.W139",
             )
         )
     return warnings
@@ -393,7 +396,7 @@ def check_intercept_layouts(*args: object, **kwargs: object) -> list[CheckMessag
 def check_intercept_default_login(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn about an intercept asking a login over a public target (`next.W140`).
+    """Warn about an intercept asking a login over a public target (`next.pages.W027`).
 
     The stricter chain wins, so the modal answers a login redirect over an open page.
     """
@@ -405,7 +408,7 @@ def check_intercept_default_login(
         if not anonymous_admitted(page_access(served.target)):
             continue
         warnings.append(
-            DjangoWarning(
+            W_INTERCEPT_DEFAULT_LOGIN.emit(
                 f"The intercept page {served.hit.file} declares no access, so the "
                 f"default login applies to it, while its target {served.target} "
                 "admits anonymous users. An anonymous visitor opening the modal "
@@ -415,7 +418,6 @@ def check_intercept_default_login(
                     "page.login_required() to keep the login on purpose."
                 ),
                 obj=str(served.hit.file),
-                id="next.W140",
             )
         )
     return warnings

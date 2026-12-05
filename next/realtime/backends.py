@@ -29,13 +29,14 @@ from typing import Final, NamedTuple, Protocol, TypeGuard, override
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.core.checks import CheckMessage, Error
+from django.core.checks import CheckMessage
 
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.merge import FROZEN_DEFAULTS
 from next.partial.envelope import Envelope
 from next.utils import is_int
 
+from .codes import E_REALTIME_MEMORY_QUEUE_SIZE_INVALID
 from .lifecycle import apublished, published
 from .messages import Message, Position, validate_topic, validate_topics
 from .replay import INCOMPLETE, Replay, replay_after, replay_window
@@ -405,10 +406,9 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         )
         if not valid_queue_size(options.get("QUEUE_SIZE", _QUEUE_SIZE)):
             errors.append(
-                Error(
+                E_REALTIME_MEMORY_QUEUE_SIZE_INVALID.emit(
                     f"{BROKER_OPTIONS}['QUEUE_SIZE'] must be a positive integer.",
                     obj=settings,
-                    id="next.E178",
                 )
             )
         return errors

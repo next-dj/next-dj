@@ -96,7 +96,7 @@ def _compute_scope(file_path: str) -> str:
 
 
 def _record_invalid_meta_scope(cls: type, bad_value: object) -> None:
-    """Append a (qualname, bad_scope) entry for the E047 system check."""
+    """Append a (qualname, bad_scope) entry for the `next.forms.E005` check."""
     registration_diagnostics.invalid_meta_scope.append(
         (cls.__qualname__, str(bad_value))
     )
@@ -132,7 +132,7 @@ def _instance_lookup_from_spec(
 
 
 def _validate_instance_from_url(cls: type, *, is_model_form: bool) -> None:
-    """Record E048/E049 problems for a class that declares Meta.instance_from_url."""
+    """Record `instance_from_url` problems (`next.forms.E006`, `next.forms.E007`)."""
     meta = getattr(cls, "Meta", None)
     spec = getattr(meta, "instance_from_url", None)
     if not spec:

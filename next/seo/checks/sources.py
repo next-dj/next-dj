@@ -11,10 +11,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, SEO, register
 from next.pages.responses import cache_problems
+from next.seo.codes import (
+    E_SEO_SOURCE_FUTURE_ANNOTATIONS,
+    E_SEO_SOURCE_IMPORT_FAILED,
+    E_SEO_SOURCE_VALUE_SHAPE,
+    E_SITEMAP_ITEMS_OUTSIDE_TREE_TOP,
+    E_SITEMAP_ITEMS_TRAIL_REPEATED,
+    W_SEO_SOURCE_BELOW_TREE_TOP,
+    W_SEO_SOURCES_ON_CLOSED_SITE,
+)
 from next.seo.discovery import SLUG, SOURCE_NAMES, SeoRoot, SeoSource
 from next.seo.markers import CHANGEFREQS, RobotsRule, is_number
 from next.seo.registry import sitemap_items_registry
@@ -46,16 +55,15 @@ def imports_future_annotations(file_path: Path) -> bool:
 
 
 def _import_error(source: SeoSource) -> CheckMessage | None:
-    """Return `next.E110` naming the cause of a failed import."""
+    """Return `next.seo.E001` naming the cause of a failed import."""
     if source.error is None:
         return None
     cause = source.error.__cause__
-    return Error(
+    return E_SEO_SOURCE_IMPORT_FAILED.emit(
         f"{source.path} failed to import ({type(cause).__name__}: {cause}), so "
         "it declares nothing. Fix the module so its declarations reach the SEO "
         "routes.",
         obj=str(source.path),
-        id="next.E110",
     )
 
 
@@ -68,7 +76,7 @@ def _sources(root: SeoRoot) -> Iterator[SeoSource]:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_imports(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require every Python SEO source to import (`next.E110`)."""
+    """Require every Python SEO source to import (`next.seo.E001`)."""
     roots = loaded_seo_roots()
     errors: list[CheckMessage] = []
     for root in roots:
@@ -82,7 +90,7 @@ def check_seo_module_imports(*args: object, **kwargs: object) -> list[CheckMessa
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_annotations(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse deferred annotations in the Python SEO sources (`next.E119`).
+    """Refuse deferred annotations in the Python SEO sources (`next.seo.E010`).
 
     The dependency resolver reads the annotations of the callables of both sources.
     """
@@ -93,12 +101,11 @@ def check_seo_module_annotations(*args: object, **kwargs: object) -> list[CheckM
             if not imports_future_annotations(source.path):
                 continue
             errors.append(
-                Error(
+                E_SEO_SOURCE_FUTURE_ANNOTATIONS.emit(
                     f"{source.path} imports annotations from __future__, which turns "
                     "the annotations of its callables into strings the dependency "
                     "resolver cannot read. Drop the import and keep them real.",
                     obj=str(source.path),
-                    id="next.E119",
                 )
             )
     return errors
@@ -179,32 +186,30 @@ _ROBOTS_ATTRIBUTES: Final[tuple[_Attribute, ...]] = (
 def _shape_errors(
     path: Path, module: types.ModuleType, attributes: tuple[_Attribute, ...]
 ) -> list[CheckMessage]:
-    """Return `next.E113` for every declared attribute outside its shape."""
+    """Return `next.seo.E004` for every declared attribute outside its shape."""
     errors: list[CheckMessage] = []
     for name, accepts, expected in attributes:
         value = getattr(module, name, None)
         if value is None or accepts(value):
             continue
         errors.append(
-            Error(
+            E_SEO_SOURCE_VALUE_SHAPE.emit(
                 f"{path} declares {name} = {reprlib.repr(value)}, expected "
                 f"{expected}. The value is not read as written.",
                 obj=str(path),
-                id="next.E113",
             )
         )
     return errors
 
 
 def _items_conflicts(path: Path) -> list[CheckMessage]:
-    """Return `next.E128` for every trail a `sitemap.py` binds two callables to."""
+    """Return `next.seo.E012` for every trail a `sitemap.py` binds two callables to."""
     return [
-        Error(
+        E_SITEMAP_ITEMS_TRAIL_REPEATED.emit(
             f"{path} runs @sitemap.items twice for the trail {conflict.trail!r}, on "
             f"{conflict.replaced} and then on {conflict.kept}, so only "
             f"{conflict.kept} lists its URLs. Merge them into one callable.",
             obj=str(path),
-            id="next.E128",
         )
         for conflict in sitemap_items_registry.conflicts()
         if conflict.file == path
@@ -213,9 +218,9 @@ def _items_conflicts(path: Path) -> list[CheckMessage]:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_module_attributes(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the module attributes of `sitemap.py` and `robots.py` (`next.E113`).
+    """Validate the module attributes of `sitemap.py` and `robots.py` (`next.seo.E004`).
 
-    Two `@sitemap.items` callables on one trail are `next.E128`.
+    Two `@sitemap.items` callables on one trail are `next.seo.E012`.
     """
     roots = loaded_seo_roots()
     errors: list[CheckMessage] = []
@@ -229,7 +234,7 @@ def check_seo_module_attributes(*args: object, **kwargs: object) -> list[CheckMe
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_items_files(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an `@sitemap.items` run outside the root `sitemap.py` (`next.E118`).
+    """Flag an `@sitemap.items` run outside the root `sitemap.py` (`next.seo.E009`).
 
     Only the registrations the `sitemap.py` at the top of a routed tree runs are read.
     """
@@ -239,13 +244,12 @@ def check_sitemap_items_files(*args: object, **kwargs: object) -> list[CheckMess
     anchors = {root.sitemap.path for root in roots if root.sitemap is not None}
     registered = sitemap_items_registry.registered_names()
     return [
-        Error(
+        E_SITEMAP_ITEMS_OUTSIDE_TREE_TOP.emit(
             f"{file_path} runs @sitemap.items on {', '.join(registered[file_path])}, "
             "but only the sitemap.py at the top of a routed page tree is read, so no "
             "sitemap lists them. Run the decorator in that sitemap.py, which may "
             "import the callable.",
             obj=str(file_path),
-            id="next.E118",
         )
         for file_path in sorted(registered, key=str)
         if file_path not in anchors
@@ -265,16 +269,15 @@ def _sources_below(root: SeoRoot) -> Iterator[Path]:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_sources_below_root(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an SEO source below the top of its page tree (`next.W097`)."""
+    """Warn about an SEO source below the top of its page tree (`next.seo.W008`)."""
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
     for root in roots:
         warnings.extend(
-            DjangoWarning(
+            W_SEO_SOURCE_BELOW_TREE_TOP.emit(
                 f"{file_path} sits below the top of the page tree {root.path}, "
                 f"where nothing reads it. Move it to {root.path / file_path.name}.",
                 obj=str(file_path),
-                id="next.W097",
             )
             for file_path in _sources_below(root)
         )
@@ -285,7 +288,7 @@ def check_seo_sources_below_root(*args: object, **kwargs: object) -> list[CheckM
 def check_seo_sources_on_closed_site(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a site closed to search still publishes for crawlers (`next.W111`).
+    """Warn when a site closed to search still publishes for crawlers (`next.seo.W014`).
 
     A private site without a sitemap or a robots.txt raises no warning.
     """
@@ -296,13 +299,12 @@ def check_seo_sources_on_closed_site(
     if not sources:
         return []
     return [
-        DjangoWarning(
+        W_SEO_SOURCES_ON_CLOSED_SITE.emit(
             "NEXT_FRAMEWORK['SITE']['INDEXABLE'] is False, so every page renders "
             f"noindex, yet the site publishes {' and '.join(sources)} for crawlers. "
             "Remove the key, answer per request through a callable, or drop the "
             "sources if the site is private.",
             obj=settings,
-            id="next.W111",
         )
     ]
 

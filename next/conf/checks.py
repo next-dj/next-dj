@@ -5,11 +5,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
 
 from next.checks import NEXT, register
 
 from . import boundaries
+from .codes import (
+    E_CONF_NOT_DICT,
+    E_CONF_UNKNOWN_KEYS,
+    E_CONF_UNUSABLE_PATH,
+    E_CONF_WRONG_SHAPE,
+    W_CONF_NON_BOOL_FLAG,
+)
 from .defaults import USER_SETTING
 from .imports import callable_problem
 from .merge import OPTIONAL_STR_KEYS, UNSET, WARNED_KEYS, accepted_value
@@ -19,6 +25,8 @@ from .shapes import misfits, text
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from django.core.checks import CheckMessage
 
     from .shapes import Misfit
 
@@ -36,13 +44,12 @@ def errors_for_unknown_keys(
 def _unknown_keys_error(
     prefix: str, unknown: Iterable[object], allowed: Iterable[str]
 ) -> CheckMessage:
-    """Build the `next.E035` error naming the unknown keys and the allowed ones."""
+    """Build the `next.conf.E001` error naming the unknown keys and the allowed ones."""
     unknown_fmt = ", ".join(repr(key) for key in unknown)
     allowed_fmt = ", ".join(allowed)
-    return Error(
+    return E_CONF_UNKNOWN_KEYS.emit(
         f"{prefix} has unknown keys {unknown_fmt}. Allowed keys are {allowed_fmt}.",
         obj=settings,
-        id="next.E035",
     )
 
 
@@ -104,13 +111,12 @@ def check_next_framework_value_types(
         return []
     if not isinstance(raw, dict):
         return [
-            Error(
+            E_CONF_NOT_DICT.emit(
                 f"NEXT_FRAMEWORK must be a dict, got {type(raw).__name__!r}. "
                 "The settings layer ignores a non-dict value entirely and "
                 "uses the framework defaults.",
                 hint=_SILENCE_HINT,
                 obj=settings,
-                id="next.E077",
             )
         ]
     if not raw:
@@ -124,13 +130,12 @@ def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
     Asked of the merge itself, so the check and the merge cannot drift apart.
     """
     return [
-        Error(
+        E_CONF_WRONG_SHAPE.emit(
             f"NEXT_FRAMEWORK[{key!r}] must be a {expected.__name__}, "
             f"got {type(raw[key]).__name__!r}. The settings keep its default and "
             "every request raises ImproperlyConfigured until it is fixed.",
             hint=_SILENCE_HINT,
             obj=settings,
-            id="next.E076",
         )
         for key, expected in _KEY_TYPES.items()
         if key in raw and accepted_value(key, raw[key]) is UNSET
@@ -140,13 +145,12 @@ def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
 def _non_bool_warnings(raw: dict[str, Any]) -> list[CheckMessage]:
     """Report every bool flag holding a value `bool()` would coerce."""
     return [
-        DjangoWarning(
+        W_CONF_NON_BOOL_FLAG.emit(
             f"NEXT_FRAMEWORK[{key!r}] should be a bool, got "
             f"{type(raw[key]).__name__!r}. The bool() coercion turns "
             "falsy-looking strings such as 'False' into True.",
             hint=_SILENCE_HINT,
             obj=settings,
-            id="next.W072",
         )
         for key in sorted(NextFrameworkSettings.BOOL_KEYS)
         if key in raw and not isinstance(raw[key], bool)
@@ -154,18 +158,17 @@ def _non_bool_warnings(raw: dict[str, Any]) -> list[CheckMessage]:
 
 
 def error_for_wrong_shape(prefix: str, expected: str, found: str) -> CheckMessage:
-    """Return the `next.E076` error for a nested settings value outside its shape."""
-    return Error(
+    """Return `next.conf.E002` for a nested settings value outside its shape."""
+    return E_CONF_WRONG_SHAPE.emit(
         f"{prefix} must be {expected}, got {found}. The first read of the scope "
         "raises ImproperlyConfigured for it.",
         hint="Write the value in the shape named, or drop the key for its default.",
         obj=settings,
-        id="next.E076",
     )
 
 
 def error_for_misfit(prefix: str, misfit: Misfit) -> CheckMessage:
-    """Return the `next.E035` or `next.E076` error for one misfit below `prefix`."""
+    """Return `next.conf.E001` or `next.conf.E002` for one misfit below `prefix`."""
     where = prefix + "".join(f"[{key!r}]" for key in misfit.path)
     if misfit.unknown:
         return _unknown_keys_error(where, misfit.unknown, misfit.allowed)
@@ -175,12 +178,9 @@ def error_for_misfit(prefix: str, misfit: Misfit) -> CheckMessage:
 def error_for_unusable_path(
     prefix: str, dotted: str, problem: str, consequence: str, hint: str
 ) -> CheckMessage:
-    """Return the `next.E219` error for a settings path that names nothing usable."""
-    return Error(
-        f"{prefix} {dotted!r} {problem}, so {consequence}.",
-        hint=hint,
-        obj=settings,
-        id="next.E219",
+    """Return `next.conf.E004` for a settings path that names nothing usable."""
+    return E_CONF_UNUSABLE_PATH.emit(
+        f"{prefix} {dotted!r} {problem}, so {consequence}.", hint=hint, obj=settings
     )
 
 

@@ -1,12 +1,26 @@
 """System checks for the `NEXT_FRAMEWORK` keys the forms subsystem reads."""
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error
+from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached
 from next.forms.backends import FormActionBackend, ResponseShaper
+from next.forms.codes import (
+    E_FORMS_ANCHOR_FILES_NOT_LIST,
+    E_FORMS_ANCHOR_FILES_NOT_STRINGS,
+    E_FORMS_BACKEND_ENTRY_NOT_DICT,
+    E_FORMS_BACKEND_NOT_IMPORTABLE,
+    E_FORMS_BACKEND_NOT_STRING,
+    E_FORMS_BACKEND_WRONG_BASE,
+    E_FORMS_BACKENDS_NOT_LIST,
+    E_FORMS_SHAPER_INVALID,
+    E_FORMS_WIZARD_BACKEND_NOT_DICT,
+    E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE,
+    E_FORMS_WIZARD_BACKEND_NOT_STRING,
+    E_FORMS_WIZARD_BACKEND_WRONG_BASE,
+)
 from next.forms.manager import form_action_manager
 from next.forms.wizard import FormWizardBackend
 
@@ -30,8 +44,8 @@ def check_form_action_backends_configuration(
     if not isinstance(configs, list):
         key = _FORM_ACTION_BACKEND_SETTINGS_KEY
         return [
-            Error(
-                f"NEXT_FRAMEWORK[{key!r}] must be a list.", obj=settings, id="next.E044"
+            E_FORMS_BACKENDS_NOT_LIST.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must be a list.", obj=settings
             )
         ]
     errors: list[CheckMessage] = []
@@ -46,28 +60,32 @@ def _validate_single_form_action_backend(
 ) -> list[CheckMessage]:
     """Validate one `FORM_ACTION_BACKENDS` entry down to its backend class."""
     if not isinstance(config, dict):
-        return [Error(f"{prefix} must be a dict.", obj=settings, id="next.E058")]
+        return [
+            E_FORMS_BACKEND_ENTRY_NOT_DICT.emit(
+                f"{prefix} must be a dict.", obj=settings
+            )
+        ]
     backend_path = config.get("BACKEND")
     if not isinstance(backend_path, str):
         return [
-            Error(f"{prefix}.BACKEND must be a string.", obj=settings, id="next.E059")
+            E_FORMS_BACKEND_NOT_STRING.emit(
+                f"{prefix}.BACKEND must be a string.", obj=settings
+            )
         ]
     try:
         cls = import_class_cached(backend_path)
     except ImportError as exc:
         return [
-            Error(
+            E_FORMS_BACKEND_NOT_IMPORTABLE.emit(
                 f"{prefix}.BACKEND {backend_path!r} cannot be imported: {exc}.",
                 obj=settings,
-                id="next.E068",
             )
         ]
     if not isinstance(cls, type) or not issubclass(cls, FormActionBackend):
         return [
-            Error(
+            E_FORMS_BACKEND_WRONG_BASE.emit(
                 f"{prefix}.BACKEND {backend_path!r} must subclass FormActionBackend.",
                 obj=settings,
-                id="next.E045",
             )
         ]
     return []
@@ -75,7 +93,7 @@ def _validate_single_form_action_backend(
 
 @register(NEXT)
 def check_form_action_shapers(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Resolve the response shaper of every loaded form action backend (`next.E241`).
+    """Resolve the response shaper of every loaded form backend (`next.forms.E024`).
 
     A bad `OPTIONS["SHAPER"]` would otherwise fail every form POST with a 500.
     """
@@ -84,15 +102,14 @@ def check_form_action_shapers(*args: object, **kwargs: object) -> list[CheckMess
         try:
             shaper: object = backend.shaper
         except ImproperlyConfigured as exc:
-            errors.append(Error(str(exc), obj=settings, id="next.E241"))
+            errors.append(E_FORMS_SHAPER_INVALID.emit(str(exc), obj=settings))
             continue
         if not isinstance(shaper, ResponseShaper):
             errors.append(
-                Error(
+                E_FORMS_SHAPER_INVALID.emit(
                     f"Form action backend {type(backend).__name__!r} answers through "
                     f"{shaper!r}, which defines no shape() and validate().",
                     obj=settings,
-                    id="next.E241",
                 )
             )
     return errors
@@ -115,39 +132,34 @@ def _validate_form_wizard_backend(config: object) -> list[CheckMessage]:
     key = _FORM_WIZARD_BACKEND_SETTINGS_KEY
     if not isinstance(config, dict):
         return [
-            Error(
+            E_FORMS_WIZARD_BACKEND_NOT_DICT.emit(
                 f"NEXT_FRAMEWORK[{key!r}] must be a dict with a BACKEND key.",
                 obj=settings,
-                id="next.E051",
             )
         ]
     backend_path = config.get("BACKEND")
     if not isinstance(backend_path, str):
         return [
-            Error(
-                f"NEXT_FRAMEWORK[{key!r}].BACKEND must be a string.",
-                obj=settings,
-                id="next.E069",
+            E_FORMS_WIZARD_BACKEND_NOT_STRING.emit(
+                f"NEXT_FRAMEWORK[{key!r}].BACKEND must be a string.", obj=settings
             )
         ]
     try:
         cls = import_class_cached(backend_path)
     except ImportError as exc:
         return [
-            Error(
+            E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE.emit(
                 f"NEXT_FRAMEWORK[{key!r}].BACKEND {backend_path!r} cannot be "
                 f"imported: {exc}.",
                 obj=settings,
-                id="next.E070",
             )
         ]
     if not (isinstance(cls, type) and issubclass(cls, FormWizardBackend)):
         return [
-            Error(
+            E_FORMS_WIZARD_BACKEND_WRONG_BASE.emit(
                 f"NEXT_FRAMEWORK[{key!r}].BACKEND {backend_path!r} must subclass "
                 "FormWizardBackend.",
                 obj=settings,
-                id="next.E071",
             )
         ]
     return []
@@ -166,18 +178,15 @@ def check_form_anchor_files(*args: object, **kwargs: object) -> list[CheckMessag
     # Only a list round-trips the settings merge, so tuples and sets are rejected here.
     if not isinstance(value, list):
         return [
-            Error(
+            E_FORMS_ANCHOR_FILES_NOT_LIST.emit(
                 f"NEXT_FRAMEWORK[{key!r}] must be None or a list of strings.",
                 obj=settings,
-                id="next.E052",
             )
         ]
     if not all(isinstance(item, str) for item in value):
         return [
-            Error(
-                f"NEXT_FRAMEWORK[{key!r}] must contain only strings.",
-                obj=settings,
-                id="next.E086",
+            E_FORMS_ANCHOR_FILES_NOT_STRINGS.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must contain only strings.", obj=settings
             )
         ]
     return []

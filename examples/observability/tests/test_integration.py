@@ -376,7 +376,7 @@ class TestDevFlagChannel:
 class TestSparklineStaysOutsideEveryZone:
     """No zone on the dashboard renders the sparkline mount.
 
-    The `next.W074` silencing in `config/settings.py` holds only while that stays true.
+    The `next.static.W004` silencing in settings holds only while that stays true.
     """
 
     def test_full_render_owns_the_sparkline(self, next_client) -> None:

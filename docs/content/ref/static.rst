@@ -33,7 +33,7 @@ Backends
 
 Every renderer takes the URL and the ``request`` and ``nonce`` keywords, ``(self, url, *, request=None, nonce=None)``, and writes the nonce onto the tag it returns whenever one is set.
 A registered kind whose renderer on the rendering backend lacks ``request`` fails every page that holds such an asset, and one that lacks ``nonce`` fails every page that carries a nonce.
-``next.E147`` reports both before the first render.
+``next.static.E009`` reports both before the first render.
 
 .. automodule:: next.static.backends
    :members:
@@ -101,7 +101,7 @@ Every builder method takes a ``nonce`` keyword, and the three templates take ``{
 The reserved init payload keys and the lazy chunks are described in :doc:`/content/topics/static-assets/js-context`.
 
 The CSRF payload and the header name are built by ``next.csrf``, see :doc:`csrf`.
-See :doc:`/content/topics/static-assets/js-context` for the ownership rule and the ``next.W075`` check that reports a collision.
+See :doc:`/content/topics/static-assets/js-context` for the ownership rule and the ``next.static.W005`` check that reports a collision.
 
 Nonce
 ~~~~~
@@ -137,9 +137,9 @@ Staticfiles finders
 ``NextStaticFilesFinder`` is the Django staticfiles finder for co-located assets.
 It maps assets such as ``template.css``, ``layout.js``, ``component.css``, and any registered stems to their source files under the ``next/`` staticfiles namespace.
 The ``layout`` and ``template`` files of a page tree are named after the key of the tree, see :ref:`topics-static-name-resolution-colocated`.
-Discovery on a request takes its layouts from the cut ``layout_chain`` of the page, while the finder walks every ``layout.djx`` under the roots, so a layout above every root serves no asset on either side, which ``next.W135`` reports.
+Discovery on a request takes its layouts from the cut ``layout_chain`` of the page, while the finder walks every ``layout.djx`` under the roots, so a layout above every root serves no asset on either side, which ``next.static.W015`` reports.
 For page-tree assets the finder visits paths sorted, keeps the first file when two share a name, and logs a warning for the other, while a component collision keeps one file silently.
-``scan_page_tree_assets`` returns that mapping as a ``PageTreeScan``, and ``manage.py check`` reads it for ``next.E167``.
+``scan_page_tree_assets`` returns that mapping as a ``PageTreeScan``, and ``manage.py check`` reads it for ``next.static.E010``.
 It surfaces every such asset to ``collectstatic`` for production output, to ``manage.py findstatic``, and to the staticfiles view that serves files directly while ``DEBUG`` is true.
 Asset URLs themselves come from ``staticfiles_storage.url``, not from the finder.
 
@@ -151,7 +151,7 @@ The ``next.min.js``, ``next.scripts.min.js``, ``next.stream.min.js``, ``next.ws.
 ``NextAppDirectoriesFinder`` replaces Django's ``AppDirectoriesFinder`` in the same list.
 The framework ships its runtime bundle inside ``next/static``, which is also the ``next.static`` Python package, so the stock finder treats every framework module as an app static file and ``collectstatic`` copies them into ``STATIC_ROOT``.
 The subclass drops the framework app from the scan, and ``NextStaticFilesFinder`` serves ``next/next.min.js``, ``next/next.scripts.min.js``, ``next/next.stream.min.js``, ``next/next.ws.min.js``, ``next/next.csrf.min.js``, ``next/next.poll.min.js``, ``next/next.dev.min.js``, and their sourcemaps instead.
-A project with its own app-directories finder subclasses ``NextAppDirectoriesFinder`` rather than Django's class, and ``manage.py check`` refuses one that does not as ``next.E083``.
+A project with its own app-directories finder subclasses ``NextAppDirectoriesFinder`` rather than Django's class, and ``manage.py check`` refuses one that does not as ``next.static.E004``.
 
 The finder is appended to ``STATICFILES_FINDERS`` automatically by ``NextFrameworkConfig.ready`` through ``next.apps.staticfiles.install``.
 The install step is idempotent and skips the entry when it is already present.

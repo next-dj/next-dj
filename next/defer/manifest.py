@@ -3,7 +3,7 @@
 from next.manifest import Bind, Manifest
 from next.ports import deferrals_slot, server_load_slot
 
-from . import checks, signals
+from . import checks, codes, signals
 from .assembly import inline_sink
 from .lifecycle import DeferParticipant
 from .manager import defer_manager
@@ -16,6 +16,7 @@ manifest = Manifest(
     providers=(StreamScripts(),),
     participants=(DeferParticipant(),),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

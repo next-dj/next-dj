@@ -115,8 +115,8 @@ class TestActionDecoratorBareForm:
         assert meta is not None
         assert meta["handler"] is empty_parens_handler
 
-    def test_bare_form_on_class_records_e053_without_registering(self) -> None:
-        """A bare @action on a class is buffered for E053 and returned unchanged."""
+    def test_bare_form_on_class_records_the_misuse_without_registering(self) -> None:
+        """A bare @action on a class is buffered for next.forms.E011, returned as is."""
 
         @action_decorator
         class BareDecoratedClass:
@@ -162,8 +162,8 @@ class TestActionDecoratorScope:
         assert meta is not None
         assert meta["scope"] == "page"
 
-    def test_invalid_scope_skips_registration_and_buffers_e047(self) -> None:
-        """An invalid scope value skips registration and feeds the E047 buffer."""
+    def test_invalid_scope_skips_registration_and_buffers_the_error(self) -> None:
+        """An invalid scope value skips registration and feeds next.forms.E005."""
 
         @action_decorator(scope="global")
         def bad_scope_handler(request: HttpRequest) -> None:

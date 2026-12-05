@@ -85,7 +85,7 @@ def keyword_only(user, *, obj):
 
 
 class TestPredicateSignatures:
-    """`next.E159` names every predicate whose function it cannot call."""
+    """`next.permissions.E001` names every predicate whose function it cannot call."""
 
     @pytest.mark.parametrize(
         "test",
@@ -118,7 +118,7 @@ class TestPredicateSignatures:
     def test_a_test_with_the_wrong_signature_errors(self, test, problem: str) -> None:
         add_perm("blog.change_post", test)
         messages = check_permission_predicates()
-        assert check_ids(messages) == ["next.E159"]
+        assert check_ids(messages) == ["next.permissions.E001"]
         assert messages[0].obj == "blog.change_post"
         assert repr(test.__name__) in messages[0].msg
         assert problem in messages[0].msg
@@ -129,7 +129,7 @@ class TestPredicateSignatures:
         add_perm("blog.view_post", two_params)
         add_perm("blog.delete_post", var_positional)
         messages = check_permission_predicates()
-        assert check_ids(messages) == ["next.E159", "next.E159"]
+        assert check_ids(messages) == ["next.permissions.E001", "next.permissions.E001"]
         assert [m.obj for m in messages] == ["blog.change_post", "blog.delete_post"]
 
     def test_nothing_registered_is_silent(self) -> None:
@@ -137,13 +137,13 @@ class TestPredicateSignatures:
 
 
 class TestBackendListed:
-    """`next.E160` fires when permissions are registered but no backend asks them."""
+    """`next.permissions.E002` fires when permissions exist but no backend asks them."""
 
     def test_registered_without_the_backend_errors(self) -> None:
         add_perm("blog.change_post", two_params)
         with override_settings(AUTHENTICATION_BACKENDS=[MODEL_BACKEND]):
             messages = check_permission_backend()
-        assert check_ids(messages) == ["next.E160"]
+        assert check_ids(messages) == ["next.permissions.E002"]
         assert messages[0].obj is django_settings
         assert "next.permissions.ObjectPermissionBackend" in messages[0].msg
         assert "login(request, user, backend=" in messages[0].hint
@@ -179,7 +179,7 @@ class TestBackendListed:
     ) -> None:
         add_perm("blog.change_post", two_params)
         with override_settings(AUTHENTICATION_BACKENDS=backends):
-            assert check_ids(check_permission_backend()) == ["next.E160"]
+            assert check_ids(check_permission_backend()) == ["next.permissions.E002"]
 
     def test_nothing_registered_is_silent(self) -> None:
         with override_settings(AUTHENTICATION_BACKENDS=[MODEL_BACKEND]):
@@ -191,10 +191,10 @@ def _tag(perm: str) -> str:
 
 
 def _warned(head: str) -> list[tuple[object, str]]:
-    """Return the `obj` and the permission of each W127, all opening with `head`."""
+    """Return the `obj` and permission of each next.permissions.W001 under `head`."""
     found: list[tuple[object, str]] = []
     for message in check_permissions_known():
-        assert (message.id, message.msg[: len(head)]) == ("next.W127", head)
+        assert (message.id, message.msg[: len(head)]) == ("next.permissions.W001", head)
         found.append((message.obj, _UNKNOWN.search(message.msg)[1]))
     return found
 
@@ -207,7 +207,7 @@ _DECLARED = "permission_required()"
 
 
 class TestPermissionsKnownInTemplates:
-    """`next.W127` names a literal `{% has_perm %}` nothing can grant."""
+    """`next.permissions.W001` names a literal `{% has_perm %}` nothing can grant."""
 
     @pytest.fixture()
     def pages(self, tmp_path: Path) -> Path:
@@ -294,7 +294,7 @@ class TestPermissionsKnownInTemplates:
 
 
 class TestPermissionsKnownInDeclarations:
-    """`next.W127` names each file declaring a permission nothing grants."""
+    """`next.permissions.W001` names each file declaring a permission nothing grants."""
 
     @pytest.fixture()
     def project(self, tmp_path) -> Path:
@@ -406,7 +406,7 @@ def _guarded(action_name: str) -> list[tuple[object, str]]:
 
 
 class TestPermissionsKnownInFormGuards:
-    """`next.W127` names a form action whose guard asks for an ungranted permission."""
+    """`next.permissions.W001` names a form action guarded by an ungranted perm."""
 
     @pytest.fixture(autouse=True)
     def _access_declared(self, isolated_permissions) -> None:
@@ -479,12 +479,14 @@ class TestPermissionsKnownBeforeAccess:
 
 
 class TestLoginRequiredSetting:
-    """`next.W130` warns about a false `LOGIN_REQUIRED` the login middleware overrides."""
+    """`next.permissions.W002` warns of a false `LOGIN_REQUIRED` the login overrides."""
 
     @pytest.mark.parametrize(
         ("framework", "listed", "expected"),
         [
-            pytest.param({"LOGIN_REQUIRED": False}, True, ["next.W130"], id="false"),
+            pytest.param(
+                {"LOGIN_REQUIRED": False}, True, ["next.permissions.W002"], id="false"
+            ),
             pytest.param({}, True, [], id="unset"),
             pytest.param({"LOGIN_REQUIRED": True}, True, [], id="true"),
             pytest.param({"LOGIN_REQUIRED": False}, False, [], id="no-middleware"),
@@ -511,13 +513,15 @@ class TestLoginRequiredSetting:
 
 
 class TestLoginRequiredWithoutAuth:
-    """`next.W131` warns about a default login that no signed-in user can meet."""
+    """`next.permissions.W003` warns of a default login no signed-in user can meet."""
 
     @pytest.mark.parametrize(
         ("required", "auth", "middleware", "expected"),
         [
-            pytest.param(True, False, True, ["next.W131"], id="no-auth"),
-            pytest.param(True, True, False, ["next.W131"], id="no-middleware"),
+            pytest.param(True, False, True, ["next.permissions.W003"], id="no-auth"),
+            pytest.param(
+                True, True, False, ["next.permissions.W003"], id="no-middleware"
+            ),
             pytest.param(True, True, True, [], id="auth"),
             pytest.param(False, False, False, [], id="off"),
         ],

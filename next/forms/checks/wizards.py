@@ -3,11 +3,19 @@
 from pathlib import Path
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 from django.forms import FileField
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
+from next.forms.codes import (
+    E_FORMS_WIZARD_NO_STEPS,
+    E_FORMS_WIZARD_URL_PARAM_MISSING,
+    W_FORMS_WIZARD_FIELD_COLLISION,
+    W_FORMS_WIZARD_SESSIONS_MISSING,
+    W_FORMS_WIZARD_STEP_FILE_FIELD,
+    W_FORMS_WIZARD_STEP_IS_ACTION,
+)
 from next.forms.wizard import CacheFormWizardBackend, SessionFormWizardBackend
 
 from .sources import diagnostics, iter_registered_actions
@@ -20,10 +28,9 @@ _PAGE_MODULE_NAME = "page.py"
 def check_form_wizard_steps(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Error when a FormWizard declares no steps."""
     return [
-        Error(
+        E_FORMS_WIZARD_NO_STEPS.emit(
             f"FormWizard {cls_name!r} has no Meta.steps or Meta.steps is empty. "
-            "Declare steps as a list of (name, FormClass) tuples.",
-            id="next.E050",
+            "Declare steps as a list of (name, FormClass) tuples."
         )
         for cls_name in diagnostics().wizard_without_steps
     ]
@@ -50,13 +57,12 @@ def check_form_wizard_sessions(*args: object, **kwargs: object) -> list[CheckMes
     if not session_bound:
         return []
     return [
-        DjangoWarning(
+        W_FORMS_WIZARD_SESSIONS_MISSING.emit(
             "FormWizard subclasses are registered and the configured wizard "
             "backend needs Django sessions to store steps, but "
             "django.contrib.sessions is not in INSTALLED_APPS. Saving a step "
             "will raise ImproperlyConfigured at request time.",
             obj=settings,
-            id="next.W056",
         )
     ]
 
@@ -84,12 +90,11 @@ def check_wizard_step_actions(*args: object, **kwargs: object) -> list[CheckMess
             if action_name is None:
                 continue
             messages.append(
-                DjangoWarning(
+                W_FORMS_WIZARD_STEP_IS_ACTION.emit(
                     f"Form {step_class.__name__!r} is registered as action "
                     f"{action_name!r} and is also step {step_name!r} of wizard "
                     f"{wizard_class.__name__!r}. Subclass django.forms "
-                    "directly or set Meta.abstract = True on the step form.",
-                    id="next.W057",
+                    "directly or set Meta.abstract = True on the step form."
                 )
             )
     return messages
@@ -116,13 +121,12 @@ def check_wizard_url_param_route(*args: object, **kwargs: object) -> list[CheckM
         if f"[{url_param}]" in path.parts:
             continue
         messages.append(
-            Error(
+            E_FORMS_WIZARD_URL_PARAM_MISSING.emit(
                 f"FormWizard {wizard_class.__name__!r} is declared in "
                 f"{file_path} but no [{url_param}] directory appears on that "
                 "page path, so the wizard can never advance past its first "
                 f"step. Add a [{url_param}] route segment or set "
-                "Meta.url_param to the captured kwarg name.",
-                id="next.E054",
+                "Meta.url_param to the captured kwarg name."
             )
         )
     return messages
@@ -146,13 +150,12 @@ def check_wizard_step_file_fields(
             if not any(isinstance(field, FileField) for field in base_fields.values()):
                 continue
             messages.append(
-                DjangoWarning(
+                W_FORMS_WIZARD_STEP_FILE_FIELD.emit(
                     f"FormWizard {wizard_class.__name__!r} step {step_name!r} "
                     "declares a FileField. Wizard storage persists "
                     "cleaned_data between requests and uploaded files do not "
                     "survive that round-trip. Collect the upload in a "
-                    "standalone form action instead.",
-                    id="next.W058",
+                    "standalone form action instead."
                 )
             )
     return messages
@@ -180,12 +183,11 @@ def check_wizard_step_field_collisions(
                 continue
             rendered = ", ".join(repr(step_name) for step_name in step_names)
             messages.append(
-                DjangoWarning(
+                W_FORMS_WIZARD_FIELD_COLLISION.emit(
                     f"Wizard {wizard_class.__name__!r}: field {field_name!r} "
                     f"is declared by steps {rendered}. get_all_cleaned_data() "
                     "keeps the last value, use get_cleaned_data_for_step() "
-                    "for per-step access.",
-                    id="next.W059",
+                    "for per-step access."
                 )
             )
     return messages

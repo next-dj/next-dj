@@ -2,12 +2,16 @@
 
 from next.manifest import Manifest
 
-from . import checks, signals
+from . import checks, codes, signals
 from .offer import RealtimeScripts
 
 
 manifest = Manifest(
-    "realtime", providers=(RealtimeScripts(),), checks=checks, signals=signals
+    "realtime",
+    providers=(RealtimeScripts(),),
+    checks=checks,
+    codes=codes,
+    signals=signals,
 )
 
 

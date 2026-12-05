@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
-
 from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.discovery import get_layout_djx_paths_for_watch
@@ -21,11 +19,17 @@ from next.pages.loaders import (
 )
 from next.pages.manager import page
 from next.pages.placeholder import placeholder_spans, slot_problem
+from next.router.codes import (
+    E_ROUTER_LAYOUT_SLOT_MISPLACED,
+    W_ROUTER_LAYOUT_READS_PAGE_CONTEXT,
+)
 from next.utils import is_within
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
 
 def layouts() -> list[Path]:
@@ -35,7 +39,7 @@ def layouts() -> list[Path]:
 
 @register(NEXT)
 def check_layout_slots(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a layout placeholder the slot markers cannot wrap (`next.E239`)."""
+    """Report a layout placeholder the slot markers cannot wrap (`next.router.E002`)."""
     if not router_enabled():
         return []
     errors: list[CheckMessage] = []
@@ -44,13 +48,12 @@ def check_layout_slots(*args: object, **kwargs: object) -> list[CheckMessage]:
         problem = None if text is None else slot_problem(text)
         if problem is not None:
             errors.append(
-                Error(
+                E_ROUTER_LAYOUT_SLOT_MISPLACED.emit(
                     f"The {{% template %}} placeholder of {layout} sits {problem}, "
                     "where the client router cannot mark the slot, so every "
                     "navigation under it loads hard or morphs the whole body.",
                     hint="Move the placeholder into the body of an element.",
                     obj=str(layout),
-                    id="next.E239",
                 )
             )
     return errors
@@ -109,7 +112,7 @@ def _page_reads() -> dict[Path, dict[str, Path]]:
 
 @register(NEXT)
 def check_layout_page_reads(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a layout chrome reading a key the pages below set (`next.W183`)."""
+    """Warn about a layout chrome reading a key pages below set (`next.router.W004`)."""
     if not router_enabled():
         return []
     warnings: list[CheckMessage] = []
@@ -117,7 +120,7 @@ def check_layout_page_reads(*args: object, **kwargs: object) -> list[CheckMessag
         shown = ", ".join(repr(key) for key in sorted(keys))
         first = min(keys)
         warnings.append(
-            DjangoWarning(
+            W_ROUTER_LAYOUT_READS_PAGE_CONTEXT.emit(
                 f"The layout {layout} reads {shown} outside a zone, which a @context "
                 f"callable of a page below it provides, as {keys[first]} does for "
                 f"{first!r}, so its chrome differs between pages that set it "
@@ -126,7 +129,6 @@ def check_layout_page_reads(*args: object, **kwargs: object) -> list[CheckMessag
                 hint="Wrap the part that reads it in a {% zone %}, which a kept "
                 "layout morphs on its own, or move it into the page slot.",
                 obj=str(layout),
-                id="next.W183",
             )
         )
     return warnings

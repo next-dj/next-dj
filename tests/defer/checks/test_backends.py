@@ -24,7 +24,7 @@ def _messages(defer: dict[str, object]) -> list[str]:
 
 
 class TestCheckDeferBackends:
-    """``check_defer_backends`` reports an unusable backend path as ``next.E219``."""
+    """``check_defer_backends`` reports an unusable backend path as `next.conf.E004`."""
 
     def test_the_defaults_report_nothing(self) -> None:
         assert check_defer_backends() == []
@@ -48,10 +48,10 @@ class TestCheckDeferBackends:
         with override_next_settings(DEFER=defer):
             assert check_defer_backends() == []
 
-    def test_a_path_that_does_not_import_reports_e219(self) -> None:
+    def test_a_path_that_does_not_import_reports_an_error(self) -> None:
         with override_next_settings(DEFER={"DELIVERY": {"BACKEND": "nowhere.Policy"}}):
             messages = check_defer_backends()
-        assert check_ids(messages) == ["next.E219"]
+        assert check_ids(messages) == ["next.conf.E004"]
         assert (
             "['DELIVERY']['BACKEND'] 'nowhere.Policy' does not import"
             in messages[0].msg
@@ -65,19 +65,19 @@ class TestCheckDeferBackends:
             ("os.path.join", "names no class"),
         ],
     )
-    def test_a_path_outside_the_family_reports_e219(
+    def test_a_path_outside_the_family_reports_an_error(
         self, path: str, words: str
     ) -> None:
         (message,) = _messages({"ADMISSION": {"BACKEND": path}})
         assert f"['ADMISSION']['BACKEND'] {path!r} {words}" in message
 
-    def test_an_executor_that_does_not_import_reports_e219(self) -> None:
+    def test_an_executor_that_does_not_import_reports_an_error(self) -> None:
         with override_next_settings(DEFER={"EXECUTOR": {"BACKEND": "nowhere.Pool"}}):
             (message,) = check_defer_backends()
         assert "['EXECUTOR']['BACKEND'] 'nowhere.Pool' does not import" in message.msg
         assert "'next.defer.LaneExecutor'" in (message.hint or "")
 
-    def test_abstract_roots_report_e219_for_each_family(self) -> None:
+    def test_abstract_roots_report_an_error_for_each_family(self) -> None:
         defer = {
             "EXECUTOR": {"BACKEND": "next.defer.BoundaryExecutor"},
             "ADMISSION": {"BACKEND": "next.defer.Admission"},
@@ -100,10 +100,10 @@ class TestStatePaths:
         ("key", "base"),
         [("THREAD_STATE", "ThreadState"), ("CONNECTION_STATE", "ConnectionState")],
     )
-    def test_an_entry_that_names_no_backend_reports_e219(self, key, base) -> None:
+    def test_an_entry_that_names_no_backend_reports_an_error(self, key, base) -> None:
         with override_next_settings(DEFER={key: ["nowhere.State", "builtins.object"]}):
             messages = check_defer_backends()
-        assert check_ids(messages) == ["next.E219", "next.E219"]
+        assert check_ids(messages) == ["next.conf.E004", "next.conf.E004"]
         assert f"['{key}'] 'nowhere.State' does not import" in messages[0].msg
         assert f"is no subclass of {base}" in messages[1].msg
 
@@ -113,9 +113,9 @@ class TestStatePaths:
 
 
 class TestTokenPaths:
-    """``check_defer_backends`` reports token paths that name nothing as ``next.E219``."""
+    """`check_defer_backends` reports token paths naming nothing as `next.conf.E004`."""
 
-    def test_a_token_backend_that_does_not_import_reports_e219(self) -> None:
+    def test_a_token_backend_that_does_not_import_reports_an_error(self) -> None:
         (message,) = _messages({"TOKENS": {"BACKEND": "nowhere.Tokens"}})
         assert "['TOKENS']['BACKEND'] 'nowhere.Tokens' does not import" in message
 
@@ -133,7 +133,7 @@ class TestTokenPaths:
             ("BINDING", "next.defer.tokens.binding.CallableBinding", "takes arguments"),
         ],
     )
-    def test_an_unusable_option_reports_e219(
+    def test_an_unusable_option_reports_an_error(
         self, key: str, path: str, words: str
     ) -> None:
         (message,) = _messages(_tokens(**{key: path}))
@@ -144,7 +144,7 @@ class TestTokenPaths:
             DEFER=_tokens(BINDING="next.defer.tokens.binding.CallableBinding")
         ):
             (message,) = check_defer_backends()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert "SubjectBinding subclass that takes no arguments" in (message.hint or "")
         assert "request callable" in (message.hint or "")
 

@@ -5,12 +5,11 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Final
 
-from django.core.checks import CheckMessage, Warning as DjangoWarning
-
 from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.discovery import get_template_djx_paths_for_watch
 from next.pages.loaders import template_source
+from next.router.codes import W_ROUTER_INLINE_SCRIPT_NO_NONCE
 
 from .layouts import layouts
 
@@ -18,6 +17,8 @@ from .layouts import layouts
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
 
 _INLINE_SCRIPT: Final = re.compile(r"<script\b(?P<attrs>[^>]*)>", re.IGNORECASE)
@@ -49,7 +50,7 @@ def _templates() -> Iterable[Path]:
 
 @register(NEXT)
 def check_inline_scripts(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an inline script without a nonce in a template (`next.W177`)."""
+    """Warn about a template inline script without a nonce (`next.router.W002`)."""
     if not router_enabled():
         return []
     warnings: list[CheckMessage] = []
@@ -57,7 +58,7 @@ def check_inline_scripts(*args: object, **kwargs: object) -> list[CheckMessage]:
         text = template_source(path)
         if text is not None and _inline_scripts(text):
             warnings.append(
-                DjangoWarning(
+                W_ROUTER_INLINE_SCRIPT_NO_NONCE.emit(
                     f"{path} holds an inline <script> without a nonce, which does "
                     "not run after a client router navigation inserts it.",
                     hint="The router runs an inline script only when its nonce is "
@@ -65,7 +66,6 @@ def check_inline_scripts(*args: object, **kwargs: object) -> list[CheckMessage]:
                     'nonce="{{ request.csp_nonce }}" under a CSP middleware, or move '
                     "the code into a co-located script.",
                     obj=str(path),
-                    id="next.W177",
                 )
             )
     return warnings

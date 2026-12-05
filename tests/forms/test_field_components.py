@@ -639,9 +639,9 @@ class TestBindComponentWidgets:
 
 
 class TestCheckComponentWidgetComponents:
-    """`check_component_widget_components` emits W054 for unresolved components."""
+    """`check_component_widget_components` emits next.forms.W002 for unresolved ones."""
 
-    def test_missing_component_yields_w054(self, echo_component: Path) -> None:
+    def test_missing_component_yields_a_warning(self, echo_component: Path) -> None:
         class _MissingForm(django_forms.Form):
             field = django_forms.CharField(widget=ComponentWidget("nope"))
 
@@ -649,7 +649,7 @@ class TestCheckComponentWidgetComponents:
         warnings = check_component_widget_components()
         assert len(warnings) == 1
         assert isinstance(warnings[0], DjangoWarning)
-        assert warnings[0].id == "next.W054"
+        assert warnings[0].id == "next.forms.W002"
         assert "nope" in warnings[0].msg
 
     def test_resolved_component_yields_no_warning(self, echo_component: Path) -> None:
@@ -667,7 +667,7 @@ class TestCheckComponentWidgetComponents:
         register_page_action("two_field_form", _TwoFieldForm, str(echo_component))
         warnings = check_component_widget_components()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W054"
+        assert warnings[0].id == "next.forms.W002"
 
     def test_form_without_component_widget_is_clean(self, echo_component: Path) -> None:
         class _PlainForm(django_forms.Form):
@@ -715,9 +715,9 @@ class TestCheckComponentWidgetComponents:
 
 
 class TestCheckComponentWidgetFieldTypes:
-    """`check_component_widget_field_types` emits W055 for a mispaired widget."""
+    """`check_component_widget_field_types` emits next.forms.W003 for a bad pairing."""
 
-    def test_file_field_yields_w055(self, echo_component: Path) -> None:
+    def test_file_field_yields_a_warning(self, echo_component: Path) -> None:
         class _FileForm(django_forms.Form):
             upload = django_forms.FileField(widget=ComponentWidget("echo"))
 
@@ -725,7 +725,7 @@ class TestCheckComponentWidgetFieldTypes:
         warnings = check_component_widget_field_types()
         assert len(warnings) == 1
         assert isinstance(warnings[0], DjangoWarning)
-        assert warnings[0].id == "next.W055"
+        assert warnings[0].id == "next.forms.W003"
         assert warnings[0].msg.startswith(
             "ComponentWidget is attached to _FileForm.upload which is a FileField."
         )
@@ -749,7 +749,7 @@ class TestCheckComponentWidgetFieldTypes:
         register_page_action("image_widget_form", _ImageForm, str(echo_component))
         assert check_component_widget_field_types() == []
 
-    def test_char_field_with_file_widget_yields_w055(
+    def test_char_field_with_file_widget_yields_a_warning(
         self, echo_component: Path
     ) -> None:
         class _CharForm(django_forms.Form):
@@ -758,12 +758,12 @@ class TestCheckComponentWidgetFieldTypes:
         register_page_action("char_file_widget_form", _CharForm, str(echo_component))
         warnings = check_component_widget_field_types()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W055"
+        assert warnings[0].id == "next.forms.W003"
         assert warnings[0].msg.startswith(
             "ComponentFileWidget is attached to _CharForm.slug which is a CharField."
         )
 
-    def test_multi_value_field_with_file_widget_yields_w055(
+    def test_multi_value_field_with_file_widget_yields_a_warning(
         self, echo_component: Path
     ) -> None:
         class _MultiForm(django_forms.Form):
@@ -776,7 +776,7 @@ class TestCheckComponentWidgetFieldTypes:
         register_page_action("multi_file_widget_form", _MultiForm, str(echo_component))
         warnings = check_component_widget_field_types()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W055"
+        assert warnings[0].id == "next.forms.W003"
         assert warnings[0].msg.startswith(
             "ComponentFileWidget is attached to _MultiForm.combo which is a "
             "MultiValueField."
@@ -791,7 +791,7 @@ class TestCheckComponentWidgetFieldTypes:
         register_page_action("mixin_file_form", _MixinForm, str(echo_component))
         assert check_component_widget_field_types() == []
 
-    def test_file_input_mixin_on_char_field_yields_w055(
+    def test_file_input_mixin_on_char_field_yields_a_warning(
         self, echo_component: Path
     ) -> None:
         class _MixinForm(django_forms.Form):
@@ -799,13 +799,13 @@ class TestCheckComponentWidgetFieldTypes:
 
         register_page_action("mixin_char_form", _MixinForm, str(echo_component))
         warnings = check_component_widget_field_types()
-        assert [warning.id for warning in warnings] == ["next.W055"]
+        assert [warning.id for warning in warnings] == ["next.forms.W003"]
         assert warnings[0].msg.startswith(
             "_ClearableComponentFileWidget is attached to _MixinForm.slug which is a "
             "CharField."
         )
 
-    def test_multi_value_field_yields_w055(self, echo_component: Path) -> None:
+    def test_multi_value_field_yields_a_warning(self, echo_component: Path) -> None:
         class _MultiForm(django_forms.Form):
             combo = django_forms.MultiValueField(
                 fields=(django_forms.CharField(), django_forms.CharField()),
@@ -816,7 +816,7 @@ class TestCheckComponentWidgetFieldTypes:
         register_page_action("multi_form", _MultiForm, str(echo_component))
         warnings = check_component_widget_field_types()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W055"
+        assert warnings[0].id == "next.forms.W003"
         assert "MultiValueField" in warnings[0].msg
 
     def test_char_field_yields_no_warning(self, echo_component: Path) -> None:

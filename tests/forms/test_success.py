@@ -517,7 +517,7 @@ class TestModelInstanceNormalisation:
 
 
 class TestSuccessMessageFrameworkCheck:
-    """next.W061 warns on success_message without the messages framework."""
+    """next.forms.W009 warns on success_message without the messages framework."""
 
     def test_full_framework_is_clean(self) -> None:
         assert check_success_message_framework() == []
@@ -530,7 +530,7 @@ class TestSuccessMessageFrameworkCheck:
         ]
         messages = check_success_message_framework()
         assert messages
-        assert all(m.id == "next.W061" for m in messages)
+        assert all(m.id == "next.forms.W009" for m in messages)
         flagged = " ".join(m.msg for m in messages)
         assert "message_form" in flagged
         assert "message_wizard" in flagged
@@ -549,7 +549,7 @@ class TestSuccessMessageFrameworkCheck:
         settings.INSTALLED_APPS = [
             app for app in settings.INSTALLED_APPS if app != "django.contrib.messages"
         ]
-        assert any(m.id == "next.W061" for m in check_success_message_framework())
+        assert any(m.id == "next.forms.W009" for m in check_success_message_framework())
 
 
 class ProjectMessages(MessageMiddleware):

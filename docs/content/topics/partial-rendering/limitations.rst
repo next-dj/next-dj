@@ -82,11 +82,11 @@ Zone placement has a boundary
 
 A standalone render does not see loop variables, the condition that gated a block, or a permission block, so a zone placed under one is undeclared for every user.
 A system check reports the placement before a request reaches it.
-``next.E062`` and ``next.E063`` cover a zone under a ``{% for %}``, an ``{% if %}``, or a block tag from an outside module.
-``next.E161`` covers a zone under a permission decision of the page or of a component, and ``next.E065`` covers a zone in a component template.
+``next.partial.E003`` and ``next.partial.E004`` cover a zone under a ``{% for %}``, an ``{% if %}``, or a block tag from an outside module.
+``next.partial.E011`` covers a zone under a permission decision of the page or of a component, and ``next.partial.E005`` covers a zone in a component template.
 A standalone request for such a zone answers 400 ``unknown zone``.
 
-A zone directly inside a ``{% with %}`` still renders standalone, without the bindings, which ``next.W067`` warns about.
+A zone directly inside a ``{% with %}`` still renders standalone, without the bindings, which ``next.partial.W001`` warns about.
 See :doc:`zones` for the rules and :doc:`/content/ref/system-checks` for the checks.
 
 A dynamic body answers 400 on a zone request

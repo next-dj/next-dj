@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 def loaded_seo_roots() -> tuple[SeoRoot, ...]:
     """Return every routed page tree with its sources, from the runtime discovery.
 
-    A router that fails to start yields no tree, as `next.E007` already reports it.
+    A router that fails to start yields no tree, as `next.urls.E006` already reports it.
     """
     route_manager, init_errors = get_route_manager()
     if route_manager is None or init_errors:

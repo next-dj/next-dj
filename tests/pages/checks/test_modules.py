@@ -45,10 +45,10 @@ _ASYNC_PAGES = [
 
 
 class TestAsyncPageCallables:
-    """`next.E218` names the async callable that stopped a `page.py` from loading."""
+    """`next.pages.E049` names the async callable that stopped a `page.py` loading."""
 
     @pytest.mark.parametrize(("source", "named"), _ASYNC_PAGES)
-    def test_async_callable_reports_e218(
+    def test_async_callable_reports_the_async_callable_error(
         self, tmp_path: Path, source: str, named: str
     ) -> None:
         page_file = tmp_path / "page.py"
@@ -57,7 +57,9 @@ class TestAsyncPageCallables:
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_module_imports()
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E218", str(page_file))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.E049", str(page_file))
+        ]
         assert named in messages[0].msg
         assert messages[0].hint is None
 
@@ -67,13 +69,17 @@ class TestAsyncPageCallables:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_page_module_imports() == []
 
-    def test_other_import_failure_is_e017(self, tmp_path: Path) -> None:
+    def test_other_import_failure_reports_the_generic_import_error(
+        self, tmp_path: Path
+    ) -> None:
         (tmp_path / "page.py").write_text("raise RuntimeError('boom')\n")
 
         with patch_checks_route_manager(pages_directory=tmp_path):
-            assert [m.id for m in check_page_module_imports()] == ["next.E017"]
+            assert [m.id for m in check_page_module_imports()] == ["next.pages.E007"]
 
-    def test_vanished_page_reports_the_generic_e017(self, tmp_path: Path) -> None:
+    def test_vanished_page_reports_the_generic_import_error(
+        self, tmp_path: Path
+    ) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text("template = 'ok'\n")
 
@@ -85,12 +91,12 @@ class TestAsyncPageCallables:
         ):
             [message] = check_page_module_imports()
 
-        assert message.id == "next.E017"
+        assert message.id == "next.pages.E007"
         assert "could not be imported" in message.msg
 
 
 class TestAsyncComponentCallables:
-    """`next.E218` names the async generator that stopped a `component.py`."""
+    """`next.components.E015` names the async generator that stopped a component."""
 
     @pytest.mark.parametrize(
         ("source", "named"),
@@ -107,7 +113,7 @@ class TestAsyncComponentCallables:
             ),
         ],
     )
-    def test_async_callable_reports_e218(
+    def test_async_callable_reports_the_async_callable_error(
         self, tmp_path: Path, source: str, named: str
     ) -> None:
         module_path = tmp_path / "component.py"
@@ -122,5 +128,7 @@ class TestAsyncComponentCallables:
         with patch_checks_components_manager(backend):
             messages = check_component_module_imports()
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E218", str(module_path))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.components.E015", str(module_path))
+        ]
         assert named in messages[0].msg

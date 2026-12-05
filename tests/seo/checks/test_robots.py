@@ -45,13 +45,13 @@ _EVERY_CRAWLER_AMONG_BOTS = (
 
 
 class TestSingleSources:
-    """`/robots.txt` takes one source across every tree (`next.E114`)."""
+    """`/robots.txt` takes one source across every tree (`next.seo.E005`)."""
 
     def test_both_forms_in_one_tree_are_an_error(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", robots="", robots_txt=b"User-agent: *\n")
         with routed(root):
             messages = check_seo_single_sources()
-        assert check_ids(messages) == ["next.E114"]
+        assert check_ids(messages) == ["next.seo.E005"]
         assert (
             f"{root / 'robots.py'} answers it while {root / 'robots.txt'} is ignored"
             in messages[0].msg
@@ -63,7 +63,7 @@ class TestSingleSources:
         second = write_tree(tmp_path / "b", robots="")
         with routed(first, second):
             messages = check_seo_single_sources()
-        assert check_ids(messages) == ["next.E114"]
+        assert check_ids(messages) == ["next.seo.E005"]
         assert "/robots.txt has 2 sources" in messages[0].msg
         assert messages[0].obj == str(first / "robots.txt")
 
@@ -79,7 +79,7 @@ class TestTextFiles:
         root = write_tree(tmp_path / "pages", robots_txt=b"User-agent: \xff\xfe\n")
         with routed(root):
             messages = check_seo_text_files()
-        assert check_ids(messages) == ["next.E117"]
+        assert check_ids(messages) == ["next.seo.E008"]
         assert "does not decode as UTF-8" in messages[0].msg
         assert messages[0].obj == str(root / "robots.txt")
 
@@ -89,7 +89,7 @@ class TestTextFiles:
         root = write_tree(tmp_path / "pages", sitemap="", robots_txt=b"User-agent: *\n")
         with routed(root):
             messages = check_seo_text_files()
-        assert check_ids(messages) == ["next.W098"]
+        assert check_ids(messages) == ["next.seo.W009"]
         assert "names no Sitemap: line" in messages[0].msg
         assert messages[0].obj == str(root / "robots.txt")
 
@@ -125,7 +125,7 @@ class TestRobotsDisallow:
         )
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W095"]
+        assert check_ids(messages) == ["next.seo.W006"]
         assert "covers /sitemap.xml" in messages[0].msg
         assert messages[0].obj == str(root / "robots.py")
 
@@ -146,7 +146,7 @@ class TestRobotsDisallow:
         )
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == (["next.W095"] if warned else [])
+        assert check_ids(messages) == (["next.seo.W006"] if warned else [])
 
     def test_a_disallow_over_a_listed_route_warns(self, tmp_path) -> None:
         root = write_tree(
@@ -157,7 +157,7 @@ class TestRobotsDisallow:
         )
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W095", "next.W095"]
+        assert check_ids(messages) == ["next.seo.W006", "next.seo.W006"]
         assert "disallows '/about/', which covers /about/" in messages[0].msg
         assert "disallows '/posts/', which covers /posts/" in messages[1].msg
 
@@ -170,7 +170,7 @@ class TestRobotsDisallow:
         )
         with routed(root, urlconf=PREFIXED_URLCONF):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W095"]
+        assert check_ids(messages) == ["next.seo.W006"]
         assert "disallows '/prefix/posts/', which covers /prefix/posts/" in (
             messages[0].msg
         )
@@ -191,7 +191,7 @@ class TestRobotsDisallow:
         )
         with routed(root, **({} if urlconf is None else {"urlconf": urlconf})):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W095"]
+        assert check_ids(messages) == ["next.seo.W006"]
         assert f"disallows {prefix!r}, which covers {prefix}" in messages[0].msg
 
     def test_a_disallow_over_a_dynamic_noindex_page_alone_warns(self, tmp_path) -> None:
@@ -199,7 +199,7 @@ class TestRobotsDisallow:
         write_page(root, "hidden/[int:id]", NOINDEX)
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W096"]
+        assert check_ids(messages) == ["next.seo.W007"]
         assert "covers the noindex pages /hidden/" in messages[0].msg
 
     def test_wildcards_and_anchors_read_like_a_crawler(self, tmp_path) -> None:
@@ -211,7 +211,7 @@ class TestRobotsDisallow:
         )
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W095", "next.W095"]
+        assert check_ids(messages) == ["next.seo.W006", "next.seo.W006"]
         assert "covers /about/team/," in messages[0].msg
         assert "covers /about/," in messages[1].msg
 
@@ -220,7 +220,7 @@ class TestRobotsDisallow:
         write_page(root, "hidden", NOINDEX)
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W096"]
+        assert check_ids(messages) == ["next.seo.W007"]
         assert "covers the noindex pages /hidden/" in messages[0].msg
         assert messages[0].obj == str(root / "robots.py")
 
@@ -240,7 +240,7 @@ class TestRobotsDisallow:
         write_page(root, "hidden", NOINDEX)
         with routed(root):
             messages = check_robots_disallow()
-        assert check_ids(messages) == ["next.W096"]
+        assert check_ids(messages) == ["next.seo.W007"]
         assert "covers the noindex pages /hidden/" in messages[0].msg
 
     def test_a_disallow_over_an_excluded_or_indexed_page_passes(self, tmp_path) -> None:
@@ -379,6 +379,6 @@ class TestMountedTreeRobots:
         with installed_apps(tmp_path, "shop", "wallets", "audit", urlconf=urlconf):
             messages = check_robots_disallow()
 
-        assert check_ids(messages) == ["next.W095"] * len(warned)
+        assert check_ids(messages) == ["next.seo.W006"] * len(warned)
         for message, url in zip(messages, warned, strict=True):
             assert f"which covers {url}" in message.msg

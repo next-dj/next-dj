@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
 from next.checks.common import (
@@ -30,6 +30,14 @@ from next.pages.compression import compress_declaration
 from next.pages.loaders import PAGE_MODULE
 
 from .backends import CompressionBackend
+from .codes import (
+    E_COMPRESS_OUTSIDE_PAGE,
+    E_COMPRESSION_CODEC_INVALID,
+    E_COMPRESSION_MIDDLEWARE_DUPLICATED,
+    W_COMPRESSION_COOKIES_BREACH,
+    W_COMPRESSION_MIDDLEWARE_ORDER,
+    W_COMPRESSION_STREAMS_NO_MIDDLEWARE,
+)
 from .manager import GZIP_MIDDLEWARE, MIDDLEWARE, in_range
 
 
@@ -92,7 +100,7 @@ def check_compression_settings(*args: object, **kwargs: object) -> list[CheckMes
 
 
 def _path_error(where: str, dotted: str, problem: str) -> CheckMessage:
-    """Build the `next.E219` error for one unusable `COMPRESSION` path."""
+    """Build the `next.conf.E004` error for one unusable `COMPRESSION` path."""
     return error_for_unusable_path(
         f"{_PREFIX}{where}",
         dotted,
@@ -105,7 +113,7 @@ def _path_error(where: str, dotted: str, problem: str) -> CheckMessage:
 
 @register(NEXT)
 def check_compression_paths(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a `BACKENDS` or `EXCLUDE` path that names nothing usable (`next.E219`)."""
+    """Report a `BACKENDS` or `EXCLUDE` path that is unusable (`next.conf.E004`)."""
     current = compression_settings()
     errors = [
         _path_error(f"['BACKENDS'][{index}]['BACKEND']", entry.path, problem)
@@ -120,8 +128,8 @@ def check_compression_paths(*args: object, **kwargs: object) -> list[CheckMessag
 
 
 def _codec_error(message: str, hint: str) -> CheckMessage:
-    """Build one `next.E228` error."""
-    return Error(message, hint=hint, obj=settings, id="next.E228")
+    """Build one `next.compression.E002` error."""
+    return E_COMPRESSION_CODEC_INVALID.emit(message, hint=hint, obj=settings)
 
 
 def _unknown_codings(
@@ -172,7 +180,7 @@ def _option_errors(built: Sequence[_Built]) -> list[CheckMessage]:
 
 
 def _missing_library(backend: CompressionBackend) -> CheckMessage:
-    """Build the `next.E228` error of a codec the project names without its library."""
+    """Build `next.compression.E002` for a codec named without its library."""
     install = (
         "the library of the codec"
         if backend.extra is None
@@ -260,13 +268,12 @@ def check_compression_middleware(*args: object, **kwargs: object) -> list[CheckM
     messages: list[CheckMessage] = []
     if position is not None and _position(middleware, GZIP_MIDDLEWARE) is not None:
         messages.append(
-            Error(
+            E_COMPRESSION_MIDDLEWARE_DUPLICATED.emit(
                 f"settings.MIDDLEWARE lists both {MIDDLEWARE} and {GZIP_MIDDLEWARE}, "
                 "so whichever sits lower encodes every response and the other one "
                 "never runs.",
                 hint=f"Remove {GZIP_MIDDLEWARE}.",
                 obj=settings,
-                id="next.E227",
             )
         )
     if position is None:
@@ -278,13 +285,12 @@ def check_compression_middleware(*args: object, **kwargs: object) -> list[CheckM
     ]
     if below:
         messages.append(
-            DjangoWarning(
+            W_COMPRESSION_MIDDLEWARE_ORDER.emit(
                 f"settings.MIDDLEWARE lists {MIDDLEWARE} below {', '.join(below)}, "
                 "which then read the compressed body, so an ETag, a Content-Length "
                 "or a cached copy describes compressed bytes.",
                 hint=f"List {MIDDLEWARE} directly below SecurityMiddleware.",
                 obj=settings,
-                id="next.W165",
             )
         )
     return messages
@@ -292,7 +298,7 @@ def check_compression_middleware(*args: object, **kwargs: object) -> list[CheckM
 
 @register(NEXT)
 def check_stream_middleware(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn that page streams go to a middleware `MIDDLEWARE` lacks (`next.W193`)."""
+    """Warn that streams target a missing middleware (`next.compression.W003`)."""
     current = compression_settings()
     middleware = list(getattr(settings, "MIDDLEWARE", None) or ())
     if (
@@ -302,13 +308,12 @@ def check_stream_middleware(*args: object, **kwargs: object) -> list[CheckMessag
     ):
         return []
     return [
-        DjangoWarning(
+        W_COMPRESSION_STREAMS_NO_MIDDLEWARE.emit(
             f"{_PREFIX}['STREAMS'] is 'middleware' while settings.MIDDLEWARE lists no "
             f"{MIDDLEWARE}, so next.dj compresses no page stream.",
             hint=f"List {MIDDLEWARE} directly below SecurityMiddleware, or set "
             "STREAMS to 'self'.",
             obj=settings,
-            id="next.W193",
         )
     ]
 
@@ -329,26 +334,25 @@ def check_compression_cookies(*args: object, **kwargs: object) -> list[CheckMess
     if not cross_site:
         return []
     return [
-        DjangoWarning(
+        W_COMPRESSION_COOKIES_BREACH.emit(
             f"{' and '.join(cross_site)} is 'None' while compression is on, so another "
             "site can send credentialed requests and measure compressed lengths, the "
             "BREACH attack.",
             hint="Set the cookie to 'Lax' or 'Strict', or keep pages that reflect "
             "input beside a secret uncompressed.",
             obj=settings,
-            id="next.W166",
         )
     ]
 
 
 _COMPRESS_CALL: Final = DeclaringCall(
-    "page.compress()", "next.E245", PAGE_MODULE, "page"
+    "page.compress()", E_COMPRESS_OUTSIDE_PAGE, PAGE_MODULE, "page"
 )
 
 
 @register(NEXT)
 def check_compress_declarations(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a `page.compress()` call made outside a `page.py` (`next.E245`)."""
+    """Report a `page.compress()` call outside a `page.py` (`next.compression.E003`)."""
     load_declarations()
     return misplaced_errors(_COMPRESS_CALL, compress_declaration.outside())
 

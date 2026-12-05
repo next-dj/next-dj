@@ -49,13 +49,13 @@ class TestLinks:
             ("stylesheet", "{% use_style %}"),
         ],
     )
-    def test_a_rel_a_key_renders_is_e122(
+    def test_a_rel_a_key_renders_is_an_error(
         self, tmp_path: Path, rel: str, fragment: str
     ) -> None:
         messages = _messages(
             tmp_path, f'{{"links": [{{"rel": "{rel}", "href": "/x"}}]}}'
         )
-        assert [code for code, _msg in messages].count("next.E122") >= 1
+        assert [code for code, _msg in messages].count("next.pages.E031") >= 1
         assert fragment in messages[0][1]
 
     @pytest.mark.parametrize(
@@ -68,11 +68,13 @@ class TestLinks:
         ],
         ids=["path", "relative", "query", "fragment"],
     )
-    def test_a_preconnect_to_no_origin_is_e123(self, tmp_path: Path, href: str) -> None:
+    def test_a_preconnect_to_no_origin_is_an_error(
+        self, tmp_path: Path, href: str
+    ) -> None:
         messages = _messages(
             tmp_path, f'{{"links": [{{"rel": "dns-prefetch", "href": "{href}"}}]}}'
         )
-        assert messages[0][0] == "next.E123"
+        assert messages[0][0] == "next.pages.E032"
         assert "is an origin" in messages[0][1]
 
     def test_a_lazy_preconnect_href_is_not_forced(self, tmp_path: Path) -> None:
@@ -85,11 +87,11 @@ class TestLinks:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_metadata_head_tags() == []
 
-    def test_a_preload_without_as_is_e123(self, tmp_path: Path) -> None:
+    def test_a_preload_without_as_is_an_error(self, tmp_path: Path) -> None:
         messages = _messages(tmp_path, '{"links": [{"rel": "preload", "href": "/f"}]}')
         assert messages == [
             (
-                "next.E123",
+                "next.pages.E032",
                 (
                     f"{tmp_path / 'page.py'} declares links[0] as a preload without "
                     "'as'. Name what it preloads, the browser ignores it otherwise."
@@ -97,11 +99,11 @@ class TestLinks:
             )
         ]
 
-    def test_an_unknown_rel_is_w105(self, tmp_path: Path) -> None:
+    def test_an_unknown_rel_is_a_warning(self, tmp_path: Path) -> None:
         messages = _messages(
             tmp_path, '{"links": [{"rel": "prefetchh", "href": "/f"}]}'
         )
-        assert [code for code, _msg in messages] == ["next.W105"]
+        assert [code for code, _msg in messages] == ["next.pages.W012"]
         assert "'prefetchh'" in messages[0][1]
 
 
@@ -124,23 +126,23 @@ class TestIcons:
         ],
         ids=["sizes", "type"],
     )
-    def test_a_malformed_icon_is_e124(
+    def test_a_malformed_icon_is_an_error(
         self, tmp_path: Path, icon: str, fragment: str
     ) -> None:
         messages = _messages(tmp_path, f'{{"icons": {{"icon": {icon}}}}}')
-        assert [code for code, _msg in messages] == ["next.E124"]
+        assert [code for code, _msg in messages] == ["next.pages.E033"]
         assert fragment in messages[0][1]
 
-    def test_a_mask_icon_without_a_color_is_e124(self, tmp_path: Path) -> None:
+    def test_a_mask_icon_without_a_color_is_an_error(self, tmp_path: Path) -> None:
         messages = _messages(
             tmp_path, '{"icons": {"other": [{"rel": "mask-icon", "url": "/m.svg"}]}}'
         )
-        assert [code for code, _msg in messages] == ["next.E124"]
+        assert [code for code, _msg in messages] == ["next.pages.E033"]
         assert "without a color" in messages[0][1]
 
-    def test_a_repeated_icon_is_w106(self, tmp_path: Path) -> None:
+    def test_a_repeated_icon_is_a_warning(self, tmp_path: Path) -> None:
         messages = _messages(tmp_path, '{"icons": {"icon": ["/a.png", "/b.png"]}}')
-        assert [code for code, _msg in messages] == ["next.W106"]
+        assert [code for code, _msg in messages] == ["next.pages.W013"]
 
 
 class TestNames:
@@ -158,11 +160,11 @@ class TestNames:
         ],
         ids=["keywords", "theme_color", "pinterest", "twitter", "og", "book"],
     )
-    def test_a_typed_name_is_e125(
+    def test_a_typed_name_is_an_error(
         self, tmp_path: Path, metadata: str, key: str
     ) -> None:
         messages = _messages(tmp_path, metadata)
-        assert [code for code, _msg in messages] == ["next.E125"]
+        assert [code for code, _msg in messages] == ["next.pages.E034"]
         assert key in messages[0][1]
 
     @pytest.mark.parametrize(
@@ -196,20 +198,22 @@ class TestViewport:
         ['"initial-scale=20"', '"minimum-scale=0.01"', '"initial-scale=big"'],
         ids=["above", "below", "not_a_number"],
     )
-    def test_a_scale_out_of_range_is_e126(self, tmp_path: Path, viewport: str) -> None:
+    def test_a_scale_out_of_range_is_an_error(
+        self, tmp_path: Path, viewport: str
+    ) -> None:
         messages = _messages(tmp_path, f'{{"viewport": {viewport}}}')
-        assert [code for code, _msg in messages] == ["next.E126"]
+        assert [code for code, _msg in messages] == ["next.pages.E035"]
 
     @pytest.mark.parametrize(
         "viewport",
         ['{"user_scalable": False}', '"maximum-scale=1"', '"user-scalable=0"'],
         ids=["mapping", "maximum", "zero"],
     )
-    def test_a_viewport_without_zoom_is_w107(
+    def test_a_viewport_without_zoom_is_a_warning(
         self, tmp_path: Path, viewport: str
     ) -> None:
         messages = _messages(tmp_path, f'{{"viewport": {viewport}}}')
-        assert [code for code, _msg in messages] == ["next.W107"]
+        assert [code for code, _msg in messages] == ["next.pages.W014"]
 
     def test_the_pairs_of_either_form(self) -> None:
         assert viewport_pairs(None) == {}
@@ -224,7 +228,7 @@ class TestSettingsTier:
         defaults = {"links": [{"rel": "icon", "href": "/i.png"}]}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_head_tags()
-        assert check_ids(messages) == ["next.E122"]
+        assert check_ids(messages) == ["next.pages.E031"]
         assert messages[0].msg.startswith(SITE_SOURCE)
 
 
@@ -236,24 +240,28 @@ class TestSocialFolds:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_metadata_social_folds() == []
 
-    def test_a_declared_locale_of_another_form_is_w108(self, tmp_path: Path) -> None:
+    def test_a_declared_locale_of_another_form_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         metadata_page(
             tmp_path,
             '{"og": {"locale": "en-US", "locale_alternates": ["de_DE", "fr"]}}',
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_social_folds()
-        assert check_ids(messages) == ["next.W108", "next.W108"]
+        assert check_ids(messages) == ["next.pages.W015", "next.pages.W015"]
         assert "'en-US'" in messages[0].msg
         assert "'fr'" in messages[1].msg
 
-    def test_a_locale_facebook_spells_otherwise_is_w108(self, tmp_path: Path) -> None:
+    def test_a_locale_facebook_spells_otherwise_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         metadata_page(
             tmp_path, '{"og": {"locale": "ar_AA", "locale_alternates": ["no_NO"]}}'
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_social_folds()
-        assert check_ids(messages) == ["next.W108", "next.W108"]
+        assert check_ids(messages) == ["next.pages.W015", "next.pages.W015"]
         assert "Facebook reads ar_AR" in messages[0].msg
         assert "Facebook reads nb_NO" in messages[1].msg
 
@@ -261,12 +269,12 @@ class TestSocialFolds:
         LANGUAGE_CODE="kab",
         LANGUAGES=[("kab", "Kabyle"), ("en", "English"), ("ast", "Asturian")],
     )
-    def test_an_underived_language_is_one_w108(self, tmp_path: Path) -> None:
+    def test_an_underived_language_is_one_warning(self, tmp_path: Path) -> None:
         metadata_page(tmp_path / "a", '{"og": {"locale_alternates": True}}')
         metadata_page(tmp_path / "b", '{"og": {"type": "website"}}')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_social_folds()
-        assert check_ids(messages) == ["next.W108"]
+        assert check_ids(messages) == ["next.pages.W015"]
         assert "'ast', 'kab'" in messages[0].msg
 
     @override_settings(**I18N)
@@ -286,7 +294,7 @@ class TestLiterals:
         metadata_page(pages / "hello", metadata)
         return pages
 
-    def test_a_literal_in_a_component_is_w109(self, tmp_path: Path) -> None:
+    def test_a_literal_in_a_component_is_a_warning(self, tmp_path: Path) -> None:
         pages = self._project(
             tmp_path,
             '<html>{% component "head" %}{% template %}</html>',
@@ -299,10 +307,10 @@ class TestLiterals:
         )
         with override_settings(NEXT_FRAMEWORK=framework(pages)):
             messages = check_metadata_head_literals()
-        assert check_ids(messages) == ["next.W109"]
+        assert check_ids(messages) == ["next.pages.W016"]
         assert '<meta name="viewport">' in messages[0].msg
 
-    def test_a_theme_color_literal_is_w109(self, tmp_path: Path) -> None:
+    def test_a_theme_color_literal_is_a_warning(self, tmp_path: Path) -> None:
         pages = self._project(
             tmp_path,
             '<html><meta name="theme-color" content="#000">{% template %}</html>',
@@ -310,7 +318,7 @@ class TestLiterals:
         )
         with patch_checks_route_manager(pages_directory=pages):
             messages = check_metadata_head_literals()
-        assert check_ids(messages) == ["next.W109"]
+        assert check_ids(messages) == ["next.pages.W016"]
         assert "'theme_color'" in messages[0].msg
 
     @pytest.mark.parametrize(

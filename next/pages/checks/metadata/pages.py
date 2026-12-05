@@ -43,7 +43,7 @@ _metadata_pages: RunMemo[list[MetadataPage]] = RunMemo()
 def loaded_metadata_pages() -> list[MetadataPage]:
     """Return every routed `page.py` with what it declares and what it folds to.
 
-    A router that fails to build returns no pages, since `next.E007` reports it once.
+    A router that fails to build returns no pages, `next.urls.E006` reports it once.
     """
     route_manager, _init_errors = get_route_manager()
     if route_manager is None:

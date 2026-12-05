@@ -616,14 +616,14 @@ class TestChecks:
     """The checks report bad settings, unmatchable handlers and duplicates."""
 
     @pytest.mark.parametrize("value", ["a.b", ["a b"], 3])
-    def test_an_invalid_handlers_setting_is_e197(self, value: object) -> None:
+    def test_an_invalid_handlers_setting_is_an_error(self, value: object) -> None:
         with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": value}}):
-            assert "next.E197" in check_ids(check_realtime_settings())
+            assert "next.realtime.E021" in check_ids(check_realtime_settings())
 
     @pytest.mark.parametrize("value", [None, [], ["a.realtime"]])
     def test_a_valid_handlers_setting_passes(self, value: object) -> None:
         with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": value}}):
-            assert "next.E197" not in check_ids(check_realtime_settings())
+            assert "next.realtime.E021" not in check_ids(check_realtime_settings())
 
     def test_a_clean_registry_passes(self, registry: HandlerRegistry) -> None:
         realtime.on("room:{code}", "typing")(_first)
@@ -636,19 +636,19 @@ class TestChecks:
             ("room:{a}{b}", "typing", "topic pattern"),
         ],
     )
-    def test_an_unmatchable_binding_is_e198(
+    def test_an_unmatchable_binding_is_an_error(
         self, registry: HandlerRegistry, pattern: str, name: str, fragment: str
     ) -> None:
         realtime.on(pattern, name)(_first)
         [message] = check_upstream_handlers()
-        assert message.id == "next.E198"
+        assert message.id == "next.realtime.E022"
         assert fragment in message.msg
         assert message.obj == f"{__name__}._first"
 
-    def test_a_duplicate_pair_is_e199(self, registry: HandlerRegistry) -> None:
+    def test_a_duplicate_pair_is_an_error(self, registry: HandlerRegistry) -> None:
         realtime.on("lobby", "typing")(_first)
         realtime.on("lobby", "typing")(_second)
         [message] = check_upstream_handlers()
-        assert message.id == "next.E199"
+        assert message.id == "next.realtime.E023"
         assert "_first" in message.msg
         assert "_second" in message.msg

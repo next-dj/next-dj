@@ -9,7 +9,7 @@ from tests.support.trees import templated_page
 
 
 class TestRouteGroupBreadcrumbs:
-    """next.W136 warns about a breadcrumb a route group page.py declares in vain."""
+    """next.pages.W023 warns of a breadcrumb a route group page.py declares in vain."""
 
     @pytest.mark.parametrize("case", CRUMB_CASES, ids=lambda c: c.id)
     def test_a_page_is_flagged_or_silent(self, tmp_path: Path, case: CrumbCase) -> None:
@@ -18,7 +18,7 @@ class TestRouteGroupBreadcrumbs:
 
         messages = run_check(check_route_group_breadcrumbs, root)
 
-        expected = [("next.W136", str(page_file.relative_to(root)))]
+        expected = [("next.pages.W023", str(page_file.relative_to(root)))]
         assert located(messages, root) == (expected if case.flagged else [])
 
     def test_the_message_names_the_group_and_the_fix(self, tmp_path: Path) -> None:

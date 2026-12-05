@@ -280,10 +280,10 @@ def test_public_presence_reads_the_configured_broker(memory, monkeypatch) -> Non
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ([], {"next.E193"}),
-        ({"WINDOW": 0}, {"next.E194"}),
-        ({"SIZE": 5000}, {"next.E195"}),
-        ({"MEMBER_BYTES": True}, {"next.E196"}),
+        ([], {"next.realtime.E017"}),
+        ({"WINDOW": 0}, {"next.realtime.E018"}),
+        ({"SIZE": 5000}, {"next.realtime.E019"}),
+        ({"MEMBER_BYTES": True}, {"next.realtime.E020"}),
         ({"WINDOW": 0.5, "SIZE": 0, "MEMBER_BYTES": 64}, set()),
     ],
 )
@@ -297,7 +297,7 @@ def test_check_warns_presence_settings_on_a_broker_without_presence() -> None:
     config = {"REALTIME": {"BROKER": backend, "PRESENCE": {}, "REPLAY": {"SIZE": 0}}}
     with override_settings(NEXT_FRAMEWORK=config):
         (warning,) = check_realtime_settings()
-    assert warning.id == "next.W144"
+    assert warning.id == "next.realtime.W004"
 
 
 @pytest.mark.parametrize("payload", [b"{broken", '"text"', None])

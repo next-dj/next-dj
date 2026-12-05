@@ -15,7 +15,7 @@ Sections
 
 Each page root with a ``sitemap.py`` is one section, served at ``/sitemap-<section>.xml``.
 The name is the ``section`` attribute of the file when it declares one, else the label of the innermost installed application whose directory holds the root, else the slugified directory name.
-Two trees that would take one name get numbered sections in router order, ``pages`` and ``pages-2``, and ``next.W099`` warns until each declares a ``section`` of its own, since the number depends on router order.
+Two trees that would take one name get numbered sections in router order, ``pages`` and ``pages-2``, and ``next.seo.W010`` warns until each declares a ``section`` of its own, since the number depends on router order.
 A tree a URLconf includes twice through ``pages()`` is still one section, which lists the URLs of the include the URLconf names first, see :ref:`topics-file-router-trees`.
 
 ``@sitemap.items(..., section="products")`` moves the URLs of one route into a section of their own, so a large catalog pages separately from the static pages.
@@ -34,7 +34,7 @@ A tree a URLconf includes twice through ``pages()`` is still one section, which 
        return Product.objects.live().order_by("pk")
 
 The tree serves ``/sitemap-shop.xml`` for its static pages and ``/sitemap-products.xml`` for the products.
-Two sources serving one section name, an ``@sitemap.items`` section and a tree section or a backend section, list only the first, and ``next.E116`` reports the collision.
+Two sources serving one section name, an ``@sitemap.items`` section and a tree section or a backend section, list only the first, and ``next.seo.E007`` reports the collision.
 
 Route groups and intercepts
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -95,7 +95,7 @@ The sections of every backend merge in list order, the first holder of a name wi
 Each backend built sends ``sitemap_backend_loaded``.
 
 ``manage.py check`` calls ``sections(None)`` on every backend but the page trees, to compare its section names with the others, so the method runs without a request and may reach the database there.
-One that raises triggers ``next.W089`` and takes no part in the comparison.
+One that raises triggers ``next.seo.W002`` and takes no part in the comparison.
 
 A backend that raises never takes the site down.
 ``sections()`` raising, or a section raising while it lists its URLs, answers 503 with ``Retry-After``, see :ref:`topics-failure-containment`.

@@ -39,7 +39,7 @@ def _trip_tree(root: Path, body: str, *, guard: str = "", **files: str) -> Path:
 
 
 class TestReloadedGuards:
-    """next.W169 flags an unguarded status check of a page that a client trip reloads."""
+    """next.pages.W031 flags an unguarded status check of a page a trip reloads."""
 
     @pytest.mark.parametrize(
         "body",
@@ -56,7 +56,7 @@ class TestReloadedGuards:
         messages = run_check(check_hidden_guards, root, COMPONENT_BACKENDS=COMPONENTS)
 
         assert [(m.id, Path(m.obj).resolve()) for m in messages] == [
-            ("next.W169", page_file.resolve())
+            ("next.pages.W031", page_file.resolve())
         ]
         assert "never runs it" in messages[0].msg
         assert "guard=True" in messages[0].hint

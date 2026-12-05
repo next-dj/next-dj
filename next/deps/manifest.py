@@ -2,7 +2,7 @@
 
 from next.manifest import Manifest
 
-from . import checks, signals
+from . import checks, codes, signals
 from .resolver import apply_resolver_setting, reapply_resolver_setting
 
 
@@ -11,6 +11,7 @@ manifest = Manifest(
     settings_reloaded=(reapply_resolver_setting,),
     startup=(apply_resolver_setting,),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

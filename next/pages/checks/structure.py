@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
 from django.urls.converters import get_converters
 
 from next.checks import NEXT, register
@@ -22,11 +21,22 @@ from next.checks.common import (
 )
 from next.conf import next_framework_settings
 from next.pages.access import routed
+from next.pages.codes import (
+    E_PAGE_ARGS_SYNTAX_INCOMPLETE,
+    E_PAGE_ARGS_SYNTAX_INVALID,
+    E_PAGE_PARAMETER_DIRECTORY_SERVES_NOTHING,
+    E_PAGE_PARAMETER_SYNTAX_INVALID,
+    E_PAGE_ROOTS_INVALID,
+    E_PAGE_STRUCTURE_WALK_FAILED,
+    W_PAGE_TREE_UNROUTED,
+)
 from next.utils import list_page_dir, normalise_route_name, routes_into, walk_page_tree
 
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from django.core.checks import CheckMessage
 
 
 logger = logging.getLogger(__name__)
@@ -62,7 +72,7 @@ def check_pages_structure(*args: object, **kwargs: object) -> list[CheckMessage]
                     "page_roots() returns a list of next.urls.PageRoot entries, "
                     "each pairing a directory with its label."
                 )
-            errors.append(Error(detail, hint=hint, obj=settings, id="next.E030"))
+            errors.append(E_PAGE_ROOTS_INVALID.emit(detail, hint=hint, obj=settings))
             continue
         skip_dir_names = page_tree_skip_names(router)
         try:
@@ -72,12 +82,11 @@ def check_pages_structure(*args: object, **kwargs: object) -> list[CheckMessage]
                 )
         except (AttributeError, OSError) as e:
             errors.append(
-                Error(
+                E_PAGE_STRUCTURE_WALK_FAILED.emit(
                     f"{type(router).__name__} page trees could not be walked to "
                     f"check their structure: {e}",
                     hint=WALK_HINT,
                     obj=settings,
-                    id="next.E088",
                 )
             )
 
@@ -128,7 +137,7 @@ def _holds_a_page(directory: Path) -> bool:
 def check_unrouted_working_directory_pages(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a pages tree beside the process is routed by nobody (`next.W002`).
+    """Warn when a pages tree beside the process goes unrouted (`next.pages.W002`).
 
     Nothing else reports this, since the other checks only walk trees routers report.
     """
@@ -141,14 +150,13 @@ def check_unrouted_working_directory_pages(
         for root in get_page_roots(router)
     }
     return [
-        DjangoWarning(
+        W_PAGE_TREE_UNROUTED.emit(
             f"{directory} holds pages that no configured router routes, so "
             "nothing under it is served. Name the directory in "
             "NEXT_FRAMEWORK['PAGE_BACKENDS'] DIRS, or set that entry's "
             "APP_DIRS to False, which routes BASE_DIR / PAGES_DIR when DIRS "
             "names no root.",
             obj=str(directory),
-            id="next.W002",
         )
         for directory in _working_directory_page_trees()
         if not _touches_a_routed_tree(directory, routed) and _holds_a_page(directory)
@@ -180,11 +188,10 @@ def _check_directory_syntax(
             reason = _args_syntax_error(dir_name_str)
             if reason is not None:
                 errors.append(
-                    Error(
+                    E_PAGE_ARGS_SYNTAX_INVALID.emit(
                         f"{context} pages: Invalid args syntax "
                         f'"{dir_name_str}" in {relative_path}. {reason}',
                         obj=settings,
-                        id="next.E009",
                     )
                 )
 
@@ -192,22 +199,20 @@ def _check_directory_syntax(
             reason = _parameter_syntax_error(dir_name_str)
             if reason is not None:
                 errors.append(
-                    Error(
+                    E_PAGE_PARAMETER_SYNTAX_INVALID.emit(
                         f"{context} pages: Invalid parameter syntax "
                         f'"{dir_name_str}" in {relative_path}. {reason}',
                         obj=settings,
-                        id="next.E008",
                     )
                 )
 
         elif dir_name_str.startswith("["):
             errors.append(
-                Error(
+                E_PAGE_ARGS_SYNTAX_INCOMPLETE.emit(
                     f"{context} pages: Incomplete args syntax "
                     f'"{dir_name_str}" in {relative_path}. '
                     f"Use [[args]] format.",
                     obj=settings,
-                    id="next.E087",
                 )
             )
 
@@ -233,12 +238,11 @@ def _check_missing_page_files(
         if any(routed(page) for _trail, page in walk_page_tree(item, skip_dir_names)):
             continue
         errors.append(
-            Error(
+            E_PAGE_PARAMETER_DIRECTORY_SERVES_NOTHING.emit(
                 f"{context} pages: Parameter directory "
                 f'"{relative}" serves no page. Add a page.py with a body or a '
                 "template.djx in it or below it.",
                 obj=settings,
-                id="next.E010",
             )
         )
 

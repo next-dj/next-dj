@@ -5,10 +5,17 @@ from dataclasses import dataclass
 from typing import Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
 from next.conf.defer import defer_count, defer_seconds, parallel
+from next.defer.codes import (
+    W_DEFER_CONNECTION_BUDGET_EXCEEDED,
+    W_DEFER_CONNECTION_STATE_MISSING,
+    W_DEFER_POOL_BELOW_CONCURRENCY,
+    W_DEFER_POOL_TIMEOUT_PAST_DEADLINE,
+    W_DEFER_THREAD_STATE_MISSING,
+)
 from next.defer.connections.detection import connection_sources, thread_sources
 
 
@@ -72,7 +79,7 @@ def pools() -> Iterator[Pool]:
 def check_connection_sources(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about per-connection state no `ConnectionState` backend covers."""
     return [
-        DjangoWarning(
+        W_DEFER_CONNECTION_STATE_MISSING.emit(
             f"Per-connection state from {source!r} has no ConnectionState backend, "
             "so every deferred job runs on the request thread.",
             hint=(
@@ -81,7 +88,6 @@ def check_connection_sources(*args: object, **kwargs: object) -> list[CheckMessa
                 "next_stateless = True on a router that keeps no state."
             ),
             obj=settings,
-            id="next.W155",
         )
         for source in connection_sources()
     ]
@@ -91,7 +97,7 @@ def check_connection_sources(*args: object, **kwargs: object) -> list[CheckMessa
 def check_thread_sources(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about thread-local scoping no `ThreadState` backend covers."""
     return [
-        DjangoWarning(
+        W_DEFER_THREAD_STATE_MISSING.emit(
             f"Thread-local scoping from {source!r} has no ThreadState backend, "
             "so every deferred job runs on the request thread.",
             hint=(
@@ -99,7 +105,6 @@ def check_thread_sources(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "NEXT_FRAMEWORK['DEFER']['THREAD_STATE']."
             ),
             obj=settings,
-            id="next.W171",
         )
         for source in thread_sources()
     ]
@@ -114,7 +119,7 @@ def check_pool_budget(*args: object, **kwargs: object) -> list[CheckMessage]:
     workers = defer_count("EXECUTOR", "OPTIONS", "MAX_WORKERS")
     budget = defer_count("REQUEST_CONCURRENCY") + workers
     return [
-        DjangoWarning(
+        W_DEFER_POOL_BELOW_CONCURRENCY.emit(
             f"The connection pool of the database alias {pool.alias!r} holds at "
             f"most {pool.size} connections, below the {budget} that the requests "
             "one process serves at once, REQUEST_CONCURRENCY, and its pool workers, "
@@ -126,7 +131,6 @@ def check_pool_budget(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "worker, or the concurrency limit of an ASGI one."
             ),
             obj=settings,
-            id="next.W162",
         )
         for pool in pools()
         if pool.size is not None and pool.size < budget
@@ -159,7 +163,7 @@ def check_connection_budget(*args: object, **kwargs: object) -> list[CheckMessag
     for alias, config in unpooled():
         fresh = _FRESH if config.get("CONN_MAX_AGE", 0) == 0 else ""
         messages.append(
-            DjangoWarning(
+            W_DEFER_CONNECTION_BUDGET_EXCEEDED.emit(
                 f"The database alias {alias!r} may hold up to {budget} connections "
                 f"per process, REQUEST_CONCURRENCY {requests} plus "
                 f"EXECUTOR['OPTIONS']['MAX_WORKERS'] {workers} of "
@@ -169,10 +173,9 @@ def check_connection_budget(*args: object, **kwargs: object) -> list[CheckMessag
                 hint=(
                     "Put PgBouncer in transaction mode in front of the server, set "
                     "OPTIONS['pool'] of the alias, or lower MAX_WORKERS, then "
-                    "silence next.W189 once the sum fits."
+                    "silence next.defer.W015 once the sum fits."
                 ),
                 obj=settings,
-                id="next.W189",
             )
         )
     return messages
@@ -183,7 +186,7 @@ def check_pool_timeout(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about a pool that waits for a connection past the response deadline."""
     deadline = defer_seconds("DEADLINE")
     return [
-        DjangoWarning(
+        W_DEFER_POOL_TIMEOUT_PAST_DEADLINE.emit(
             f"The connection pool of the database alias {pool.alias!r} waits up to "
             f"{pool.timeout:g} seconds for a connection, past the "
             f"NEXT_FRAMEWORK['DEFER']['DEADLINE'] of {deadline:g} seconds, so a "
@@ -193,7 +196,6 @@ def check_pool_timeout(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "Set OPTIONS['pool']['timeout'] of the alias at or below the deadline."
             ),
             obj=settings,
-            id="next.W172",
         )
         for pool in pools()
         if pool.timeout is not None and pool.timeout > deadline

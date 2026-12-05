@@ -6,10 +6,29 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.messages.storage.cookie import CookieStorage
 from django.contrib.messages.storage.fallback import FallbackStorage
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 from django.utils.module_loading import import_string
 
 from next.checks import NEXT, register
+from next.forms.codes import (
+    E_FORMS_ACTION_NAME_COLLISION,
+    E_FORMS_ACTION_ON_CLASS,
+    E_FORMS_ACTION_SCOPE_INVALID,
+    E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION,
+    E_FORMS_DECLARATION_WITHOUT_PAGE,
+    E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM,
+    E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD,
+    E_FORMS_META_SCOPE_INVALID,
+    E_FORMS_SHARED_ACTION_COLLISION,
+    E_FORMS_TRANSPORT_INVALID,
+    W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY,
+    W_FORMS_EMPTY_BRANCH_DECLARATION,
+    W_FORMS_OUTSIDE_BASE_DIR,
+    W_FORMS_PERMISSION_WITHOUT_AUTH,
+    W_FORMS_PUBLIC_ACTION_UNGUARDED,
+    W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES,
+    W_FORMS_TUNNELED_COOKIE_MESSAGES,
+)
 from next.forms.dispatch.permissions import COMPONENT_MODULE, owner_rule
 from next.pages.access import render_guard
 from next.pages.checks.access import access_in_use, load_declarations, tree_pages
@@ -29,12 +48,11 @@ _MESSAGE_MIDDLEWARE = "django.contrib.messages.middleware.MessageMiddleware"
 def check_form_action_collisions(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Flag two `@action` calls that share a name but come from different handlers."""
     return [
-        Error(
+        E_FORMS_ACTION_NAME_COLLISION.emit(
             f"Form action {name!r} is registered by {len(fps)} different "
             "handlers. Rename one of them or move one to a different scope "
             "to avoid the collision.",
             obj=settings,
-            id="next.E041",
         )
         for name, fps in diagnostics().action_collisions.items()
     ]
@@ -46,7 +64,7 @@ def check_shared_action_name_collisions(
 ) -> list[CheckMessage]:
     """Error when one shared action name is declared by two different modules."""
     return [
-        Error(
+        E_FORMS_SHARED_ACTION_COLLISION.emit(
             f"Shared form action {name!r} is declared in "
             f"{len(scope_keys)} modules: "
             f"{', '.join(repr(key) for key in sorted(scope_keys))}. "
@@ -54,7 +72,6 @@ def check_shared_action_name_collisions(
             "first. Rename one class or set Meta.scope = 'page' on one "
             "of them.",
             obj=settings,
-            id="next.E046",
         )
         for name, scope_keys in diagnostics().shared_name_collisions.items()
     ]
@@ -64,10 +81,9 @@ def check_shared_action_name_collisions(
 def check_forms_outside_base_dir(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when form classes are declared outside BASE_DIR."""
     return [
-        DjangoWarning(
+        W_FORMS_OUTSIDE_BASE_DIR.emit(
             f"Form class {cls_name!r} declared in {file_path!r} which is outside "
-            "BASE_DIR. It won't be registered automatically.",
-            id="next.W046",
+            "BASE_DIR. It won't be registered automatically."
         )
         for cls_name, file_path in diagnostics().outside_base_dir
     ]
@@ -79,18 +95,16 @@ def check_invalid_form_meta_scope(
 ) -> list[CheckMessage]:
     """Error when a form class Meta.scope or an @action scope is invalid."""
     class_errors: list[CheckMessage] = [
-        Error(
+        E_FORMS_META_SCOPE_INVALID.emit(
             f"Form class {cls_name!r} has Meta.scope = {bad_value!r}. "
-            "Valid values are 'page' and 'shared'.",
-            id="next.E047",
+            "Valid values are 'page' and 'shared'."
         )
         for cls_name, bad_value in diagnostics().invalid_meta_scope
     ]
     action_errors: list[CheckMessage] = [
-        Error(
+        E_FORMS_ACTION_SCOPE_INVALID.emit(
             f"Action {qualname!r} declares scope={bad_value!r}. "
-            "Valid values are 'page' and 'shared'.",
-            id="next.E085",
+            "Valid values are 'page' and 'shared'."
         )
         for qualname, bad_value in diagnostics().invalid_action_scope
     ]
@@ -103,11 +117,10 @@ def check_invalid_action_transport(
 ) -> list[CheckMessage]:
     """Error when an @action transport or a form class Meta.transport is unknown."""
     return [
-        Error(
+        E_FORMS_TRANSPORT_INVALID.emit(
             f"{owner} declares transport={bad_value!r}. Valid values are 'http' "
             "and 'any'.",
             hint="The action answers over HTTP alone until the value is fixed.",
-            id="next.E200",
         )
         for owner, bad_value in diagnostics().invalid_transport
     ]
@@ -119,10 +132,9 @@ def check_action_applied_to_class(
 ) -> list[CheckMessage]:
     """Error when @action decorator was applied to a class."""
     return [
-        Error(
+        E_FORMS_ACTION_ON_CLASS.emit(
             f"@action was applied to class {cls_name!r}. "
-            "Form classes register automatically through __init_subclass__.",
-            id="next.E053",
+            "Form classes register automatically through __init_subclass__."
         )
         for cls_name in diagnostics().action_applied_to_class
     ]
@@ -134,10 +146,9 @@ def check_instance_from_url_unknown_field(
 ) -> list[CheckMessage]:
     """Error when Meta.instance_from_url references a field absent on the model."""
     return [
-        Error(
+        E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD.emit(
             f"Form class {cls_name!r} sets Meta.instance_from_url referencing "
-            f"{field!r}, which is not a field on {model_label}.",
-            id="next.E048",
+            f"{field!r}, which is not a field on {model_label}."
         )
         for (
             cls_name,
@@ -153,10 +164,9 @@ def check_instance_from_url_on_non_model_form(
 ) -> list[CheckMessage]:
     """Error when Meta.instance_from_url is set on a class that is not a ModelForm."""
     return [
-        Error(
+        E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM.emit(
             f"Form class {cls_name!r} sets Meta.instance_from_url but is not a "
-            "ModelForm. Subclass next.forms.ModelForm to load instances by URL.",
-            id="next.E049",
+            "ModelForm. Subclass next.forms.ModelForm to load instances by URL."
         )
         for cls_name in diagnostics().instance_from_url_on_non_model_form
     ]
@@ -173,12 +183,11 @@ def check_action_guard_permissions(
     if auth_installed():
         return []
     return [
-        DjangoWarning(
+        W_FORMS_PERMISSION_WITHOUT_AUTH.emit(
             f"Form action {meta.get('name')!r} declares permission_required "
             "but django.contrib.auth is not in INSTALLED_APPS, so the "
             "permission check cannot resolve users or permissions.",
             obj=settings,
-            id="next.W060",
         )
         for meta in iter_registered_actions()
         if (guard := meta.get("guard")) is not None and guard.permissions
@@ -208,14 +217,14 @@ def _open_actions() -> dict[Path, list[str]]:
 
 @register(NEXT)
 def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an action of a page tree that nothing guards (`next.W129`).
+    """Warn about an action of a page tree that nothing guards (`next.forms.W013`).
 
     It waits for the project to declare access, and the default login or a guard counts.
     """
     if login_by_default() or not access_in_use():
         return []
     return [
-        DjangoWarning(
+        W_FORMS_PUBLIC_ACTION_UNGUARDED.emit(
             f"{source} declares the actions {', '.join(map(repr, names))}, and no "
             "declaration of its page or of a page.py above it, no Meta guard and "
             "no default login guard them, so anyone may post to them.",
@@ -227,7 +236,6 @@ def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "actions are meant for everyone."
             ),
             obj=str(source),
-            id="next.W129",
         )
         for source, names in _open_actions().items()
     ]
@@ -251,11 +259,11 @@ def _render_guarded_actions() -> dict[Path, list[str]]:
 
 @register(NEXT)
 def check_render_guarded_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about actions a page `render()` guards with no declaration (`next.W150`)."""
+    """Warn about actions a page `render()` guards undeclared (`next.forms.W015`)."""
     if login_by_default():
         return []
     return [
-        DjangoWarning(
+        W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY.emit(
             f"{source} declares the actions {', '.join(map(repr, names))} beside a "
             "render() and no access declaration, so only that render() guards them "
             "and each POST needs an origin inside the page's directory.",
@@ -265,7 +273,6 @@ def check_render_guarded_actions(*args: object, **kwargs: object) -> list[CheckM
                 "page.public() if the actions are meant for everyone."
             ),
             obj=str(source),
-            id="next.W150",
         )
         for source, names in _render_guarded_actions().items()
     ]
@@ -275,13 +282,13 @@ def check_render_guarded_actions(*args: object, **kwargs: object) -> list[CheckM
 def check_declarations_without_page(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a `page.py` with no body whose declaration binds nothing (`next.E166`).
+    """Flag a bodyless `page.py` whose declaration binds nothing (`next.forms.E022`).
 
     An action beside the file answers to its rule, so a directory with one passes.
     """
     owners = action_owners()
     return [
-        Error(
+        E_FORMS_DECLARATION_WITHOUT_PAGE.emit(
             f"{file_path} has no body, so it serves no page, no action of its "
             "directory answers to it, and it declares access without inherit=True, "
             "which only its own page would. The declaration protects nothing.",
@@ -290,7 +297,6 @@ def check_declarations_without_page(
                 "render function, a template attribute, or a template.djx."
             ),
             obj=str(file_path),
-            id="next.E166",
         )
         for file_path in sorted(entry.page_path for entry in tree_pages())
         if file_path not in owners
@@ -299,7 +305,7 @@ def check_declarations_without_page(
 
 
 def _vain_reach(branch: EmptyBranch) -> str:
-    """Return what reaches no page in an empty branch, for the `next.W128` text.
+    """Return what reaches no page in an empty branch, for the `next.forms.W012` text.
 
     A file pairing `public()` with a requirement passes no `public()` to its subtree.
     """
@@ -321,13 +327,13 @@ def _vain_reach(branch: EmptyBranch) -> str:
 
 @register(NEXT)
 def check_empty_branches(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a directory of a page tree with no page and no action (`next.W128`).
+    """Warn about a page-tree directory with no page and no action (`next.forms.W012`).
 
     One warning names the outermost such directory, since one fix there fills it all.
     """
     action_dirs = {owner.parent for owner in action_owners()}
     return [
-        DjangoWarning(
+        W_FORMS_EMPTY_BRANCH_DECLARATION.emit(
             f"{branch.directory} holds no page and no action, so "
             f"{_vain_reach(branch)}.",
             hint=(
@@ -336,7 +342,6 @@ def check_empty_branches(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "directory, or move what it holds over the pages it is meant for."
             ),
             obj=str(branch.directory),
-            id="next.W128",
         )
         for branch in empty_branches(action_dirs)
     ]
@@ -354,7 +359,7 @@ def _context_objects(source: Path) -> tuple[str, ...]:
 def check_component_action_objects(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a `component.py` action whose permission names a context (`next.E165`).
+    """Flag a component action whose permission names a context (`next.forms.E021`).
 
     A POST renders no component, so the context is never there and the action refuses.
     """
@@ -365,7 +370,7 @@ def check_component_action_objects(
         if objects := _context_objects(source):
             found.setdefault(source, (objects, []))[1].append(meta["name"])
     return [
-        Error(
+        E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION.emit(
             f"{source} declares permission_required(obj=) on the context "
             f"{', '.join(map(repr, objects))} and the actions "
             f"{', '.join(map(repr, names))}. An action POST renders no component, "
@@ -376,7 +381,6 @@ def check_component_action_objects(
                 "add_perm() registers, or move the actions to the page.py of the page."
             ),
             obj=str(source),
-            id="next.E165",
         )
         for source, (objects, names) in found.items()
     ]
@@ -397,13 +401,12 @@ def check_success_message_framework(
     if has_app and has_middleware:
         return []
     return [
-        DjangoWarning(
+        W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES.emit(
             f"Form action {meta.get('name')!r} declares Meta.success_message "
             "but the messages framework is not fully installed. Add "
             "django.contrib.messages to INSTALLED_APPS and MessageMiddleware "
             "to MIDDLEWARE, or the submission will raise MessageFailure.",
             obj=settings,
-            id="next.W061",
         )
         for meta in iter_registered_actions()
         if _declares_success_message(meta.get("form_class"))
@@ -440,7 +443,7 @@ def check_tunneled_cookie_messages(
     if not tunneled or not _cookie_messages():
         return []
     return [
-        DjangoWarning(
+        W_FORMS_TUNNELED_COOKIE_MESSAGES.emit(
             f"Form actions {', '.join(map(repr, tunneled))} admit transport='any' "
             f"while MESSAGE_STORAGE {settings.MESSAGE_STORAGE!r} keeps messages in a "
             "cookie, so a message flashed over the WebSocket tunnel refuses the "
@@ -450,7 +453,6 @@ def check_tunneled_cookie_messages(
                 "'django.contrib.messages.storage.session.SessionStorage'."
             ),
             obj=settings,
-            id="next.W145",
         )
     ]
 

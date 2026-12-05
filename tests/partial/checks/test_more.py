@@ -3,9 +3,6 @@ from pathlib import Path
 import pytest
 
 from next.partial.checks import (
-    E_MORE_WITHOUT_WINDOW,
-    E_MORE_ZONE_UNKNOWN,
-    E_PAGER_PARAM_SHARED,
     check_more_has_page_window,
     check_more_zone_exists,
     check_pager_params_unique,
@@ -46,7 +43,7 @@ def _rows(
 
 
 class TestMoreZoneExists:
-    """next.E220 flags a `{% more %}` whose zone the page does not declare."""
+    """next.partial.E016 flags a `{% more %}` whose zone the page does not declare."""
 
     def test_an_undeclared_zone_is_flagged(self, root: Path) -> None:
         write_page(
@@ -55,7 +52,7 @@ class TestMoreZoneExists:
 
         [message] = run_check(check_more_zone_exists, root)
 
-        assert located([message], root) == [(E_MORE_ZONE_UNKNOWN, "feed/page.py")]
+        assert located([message], root) == [("next.partial.E016", "feed/page.py")]
         assert 'grows the zone "rows"' in message.msg
         assert "zone=" in message.hint
 
@@ -69,7 +66,7 @@ class TestMoreZoneExists:
 
         [message] = run_check(check_more_zone_exists, root)
 
-        assert message.id == E_MORE_ZONE_UNKNOWN
+        assert message.id == "next.partial.E016"
 
     def test_a_declared_zone_is_silent(self, root: Path) -> None:
         write_page(root, "feed", PAGE_HEAD, body=_more())
@@ -86,7 +83,7 @@ class TestMoreZoneExists:
 
 
 class TestMoreHasPageWindow:
-    """next.E235 flags `prune=` or `url=` on a page no `Paging` callable serves."""
+    """next.partial.E018 flags `prune=` or `url=` on a page with no `Paging`."""
 
     @pytest.mark.parametrize("options", [" prune=200", ' url="replace"'])
     def test_a_windowed_tag_without_a_window_is_flagged(
@@ -96,7 +93,7 @@ class TestMoreHasPageWindow:
 
         [message] = run_check(check_more_has_page_window, root)
 
-        assert located([message], root) == [(E_MORE_WITHOUT_WINDOW, "feed/page.py")]
+        assert located([message], root) == [("next.partial.E018", "feed/page.py")]
         assert "prune= or url=" in message.msg
         assert "Annotated[Paging, pager]" in message.hint
 
@@ -118,7 +115,7 @@ class TestMoreHasPageWindow:
 
         messages = run_check(check_more_has_page_window, root)
 
-        assert located(messages, root) == [(E_MORE_WITHOUT_WINDOW, "feed/page.py")]
+        assert located(messages, root) == [("next.partial.E018", "feed/page.py")]
 
     @pytest.mark.parametrize(
         "annotation", ["int", "Paging", "Annotated[Paging, 'doc']"]
@@ -135,7 +132,7 @@ class TestMoreHasPageWindow:
 
         [message] = run_check(check_more_has_page_window, root)
 
-        assert message.id == E_MORE_WITHOUT_WINDOW
+        assert message.id == "next.partial.E018"
 
     def test_a_plain_tag_needs_no_window(self, root: Path) -> None:
         write_page(root, "feed", PAGE_HEAD, body=_more())
@@ -144,7 +141,7 @@ class TestMoreHasPageWindow:
 
 
 class TestPagerParamsUnique:
-    """next.E236 flags two pagers of one page reading the same query parameter."""
+    """next.partial.E019 flags two pagers of one page reading one query parameter."""
 
     def test_two_pagers_sharing_a_param_are_flagged(self, root: Path) -> None:
         source = (
@@ -156,7 +153,7 @@ class TestPagerParamsUnique:
 
         [message] = run_check(check_pager_params_unique, root)
 
-        assert located([message], root) == [(E_PAGER_PARAM_SHARED, "feed/page.py")]
+        assert located([message], root) == [("next.partial.E019", "feed/page.py")]
         assert "2 pagers of" in message.msg
         assert '"page"' in message.msg
         assert "param=" in message.hint
@@ -172,7 +169,7 @@ class TestPagerParamsUnique:
 
         messages = run_check(check_pager_params_unique, root)
 
-        assert located(messages, root) == [(E_PAGER_PARAM_SHARED, "feed/page.py")]
+        assert located(messages, root) == [("next.partial.E019", "feed/page.py")]
 
     def test_one_pager_used_twice_is_silent(self, root: Path) -> None:
         write_page(

@@ -71,7 +71,7 @@ def _first_served[P: tuple[Path, object]](
 ) -> P | None:
     """Return the first candidate that serves, warning about the rest under `DEBUG`.
 
-    In production only the `next.E114` check reports the ignored sources.
+    In production only the `next.seo.E005` check reports the ignored sources.
     """
     served = next((pair for pair in candidates if pair[1] is not None), None)
     if served is not None and len(candidates) > 1 and settings.DEBUG:

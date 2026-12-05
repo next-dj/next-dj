@@ -80,7 +80,7 @@ STATICFILES_DIRS = [SHARED_DIR / "static"]
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # The acknowledgement repeats on every step but is read per step, never merged.
-SILENCED_SYSTEM_CHECKS = ["next.W059"]
+SILENCED_SYSTEM_CHECKS = ["next.forms.W007"]
 
 NEXT_FRAMEWORK = {
     "PAGE_BACKENDS": [

@@ -54,7 +54,7 @@ Both read ``error``, a ``BoundaryFailure`` of strings and integers, never the ex
 
 A component ``error.djx`` also reads the props of the call at its top level, by the same names as ``component.djx``, narrowed to the declared ones when the component declares any.
 The props stay out for ``not_found`` and ``forbidden``, and for a component whose access rule did not pass before the failure, so an error UI never shows what the visitor may not see.
-The error UI of a reload or a retry renders from the declared props alone, so a variable of its ``error.djx`` outside them and ``error`` is ``next.W156``.
+The error UI of a reload or a retry renders from the declared props alone, so a variable of its ``error.djx`` outside them and ``error`` is ``next.defer.W003``.
 
 .. code-block:: jinja
    :caption: shop/components/price_chart/error.djx
@@ -68,7 +68,7 @@ The error UI of a reload or a retry renders from the declared props alone, so a 
 ``BOUNDARIES["KINDS"]`` set to ``"opaque"`` reads every kind with a status as ``error``, so an error UI tells a visitor nothing about why.
 A deferred component without an ``error.djx`` renders the template ``BOUNDARIES["ERROR_TEMPLATE"]`` names, or else the built-in error UI, an unstyled ``<div role="alert">`` with one translatable sentence and a ``data-next-retry`` button when ``error.retry`` holds.
 The built-in error UI names nothing of the failure, so it reads the same with ``DEBUG`` on, where the traceback follows it as for any error UI, and a boundary that adopts the root of a table row or a list item leaves it out, since a ``<div>`` cannot stand there.
-An ``error.djx`` that renders its own component is ``next.E229``, and a failure inside an error UI propagates to the boundary above it.
+An ``error.djx`` that renders its own component is ``next.components.E014``, and a failure inside an error UI propagates to the boundary above it.
 
 Under ``DEBUG`` the wrapper of a failed boundary carries ``data-next-error-digest`` and ``data-next-boundary-source``, the ``error.djx`` it came from, and an unstyled ``<details data-next-error-detail>`` element with the traceback follows the error UI, or an attribute of the same name where no element may stand.
 ``BOUNDARIES["DEBUG_DETAIL"]`` set to ``False`` drops the traceback.

@@ -72,7 +72,7 @@ class TokenSeal(ABC):
     """
 
     protects: ClassVar[bool] = True
-    """Whether no client can forge the sealed text, which `next.E221` asks for."""
+    """Whether no client can forge the sealed text, which `next.defer.E001` asks for."""
 
     @classmethod
     def available(cls) -> bool:

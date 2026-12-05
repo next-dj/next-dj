@@ -6,10 +6,11 @@ import re
 from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.urls import Resolver404, ResolverMatch, resolve
 
 from next.checks import NEXT, SEO, register
+from next.seo.codes import E_SEO_ROUTE_SHADOWS_PAGE, W_SEO_ROUTE_BEHIND_URLCONF
 from next.seo.routes import ROBOTS_ROUTE, SITEMAP_ROUTE
 from next.seo.views import robots_view, sitemap_view
 
@@ -55,7 +56,7 @@ def _trail_address(trail: str, served: list[str]) -> str | None:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_route_collisions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a page directory named after an address the SEO sources serve (`next.E115`).
+    """Flag a page directory named after an address SEO sources serve (`next.seo.E006`).
 
     The page answers its own path, so a visitor and a crawler reach two documents.
     """
@@ -69,12 +70,11 @@ def check_seo_route_collisions(*args: object, **kwargs: object) -> list[CheckMes
                 continue
             routed_at = route_path(trail, root.root) or f"/{trail}/"
             errors.append(
-                Error(
+                E_SEO_ROUTE_SHADOWS_PAGE.emit(
                     f"{page_path} routes {routed_at}, beside the {address} the "
                     "framework serves from the SEO sources, so crawlers and visitors "
                     "reach two different documents. Rename the directory.",
                     obj=str(page_path),
-                    id="next.E115",
                 )
             )
     return errors
@@ -84,7 +84,7 @@ def check_seo_route_collisions(*args: object, **kwargs: object) -> list[CheckMes
 def check_seo_routes_at_host_root(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a served SEO path does not reach the framework view (`next.W094`).
+    """Warn when a served SEO path does not reach the framework view (`next.seo.W005`).
 
     An include of `next.urls` under a prefix or `i18n_patterns()` moves the routes.
     """
@@ -99,14 +99,13 @@ def check_seo_routes_at_host_root(
             "does not resolve" if match is None else f"resolves to {match.view_name}"
         )
         warnings.append(
-            DjangoWarning(
+            W_SEO_ROUTE_BEHIND_URLCONF.emit(
                 f"/{route} {found} under ROOT_URLCONF {urlconf!r} although {source} "
                 "declares it, so crawlers never reach the framework route there. "
                 "Mount include('next.urls') at the root of the URLconf, or "
                 "include('next.seo.urls') there when it sits under a prefix or "
                 "i18n_patterns(), ahead of any pattern of your own at that address.",
                 obj=settings,
-                id="next.W094",
             )
         )
     return warnings

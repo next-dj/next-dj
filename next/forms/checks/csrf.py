@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, cast
 
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.csrf import CsrfDelivery, csrf_delivery
+from next.forms.codes import W_FORMS_CSRF_EAGER_SHARED_PAGE, W_FORMS_CSRF_FIELD_DEFERRED
 from next.forms.manager import form_action_manager
 from next.forms.nodes import FormNode
 from next.pages.checks.composed import iter_composed_pages
@@ -49,7 +50,7 @@ def _forms(template: Template) -> list[FormNode]:
 def _eager_csrf(
     page_path: Path, template: Template, forms: list[FormNode]
 ) -> CheckMessage | None:
-    """Return `next.W112` for a shared page whose HTML carries the CSRF token."""
+    """Return `next.forms.W010` for a shared page whose HTML carries the CSRF token."""
     if csrf_delivery() is not CsrfDelivery.EAGER:
         return None
     if not forms and not renders_runtime(template):
@@ -59,7 +60,7 @@ def _eager_csrf(
         "CSRF_DELIVERY is 'eager' and it renders a {% form %} or the runtime, so "
         "every response sets the CSRF cookie and is sent with Cache-Control: "
         "private. Set CSRF_DELIVERY to 'auto'.",
-        "next.W112",
+        W_FORMS_CSRF_EAGER_SHARED_PAGE,
     )
 
 
@@ -78,28 +79,27 @@ def _bare_forms(page_path: Path, forms: list[FormNode]) -> bool:
 
 
 def _deferred_form(page_path: Path, forms: list[FormNode]) -> CheckMessage | None:
-    """Return `next.W115` for a shared page whose forms post without a token field."""
+    """Return `next.forms.W011` for a shared page with forms lacking a token field."""
     if csrf_delivery() is CsrfDelivery.EAGER or not _bare_forms(page_path, forms):
         return None
     return shared_warning(
         page_path,
         f"{_BARE_FORM} Keep the page private if it must work without the runtime, "
         f"or {_REQUIRES_RUNTIME}",
-        "next.W115",
+        W_FORMS_CSRF_FIELD_DEFERRED,
     )
 
 
 def _lazy_private_forms(shared: set[Path]) -> list[CheckMessage]:
-    """Return `next.W115` for every private page `CSRF_DELIVERY="lazy"` strips."""
+    """Return `next.forms.W011` for every private page `CSRF_DELIVERY="lazy"` strips."""
     if csrf_delivery() is not CsrfDelivery.LAZY:
         return []
     return [
-        DjangoWarning(
+        W_FORMS_CSRF_FIELD_DEFERRED.emit(
             f"{page_path} renders under CSRF_DELIVERY 'lazy', and {_BARE_FORM} Set "
             f"CSRF_DELIVERY to 'auto' to keep the token on private pages, or "
             f"{_REQUIRES_RUNTIME}",
             obj=str(page_path),
-            id="next.W115",
         )
         for page_path, template in iter_composed_pages()
         if page_path not in shared and _bare_forms(page_path, _forms(template))

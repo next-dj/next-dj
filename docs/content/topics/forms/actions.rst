@@ -103,7 +103,7 @@ Shared scope.
 
 Override with ``Meta.scope``.
    Set ``class Meta: scope = "page"`` or ``class Meta: scope = "shared"`` to pin the scope explicitly, regardless of file name.
-   Any other value triggers ``next.E047`` and the class is not registered.
+   Any other value triggers ``next.forms.E005`` and the class is not registered.
 
 Customise the set of anchor file names through ``NEXT_FRAMEWORK["FORM_ANCHOR_FILES"]``.
 The setting defaults to ``None``, which means the built-in set of ``page.py`` and ``component.py``.
@@ -268,11 +268,11 @@ The scope of a form-less action follows the same anchor-file rule.
 ``page.py`` and ``component.py`` produce page-scoped actions.
 All other files produce shared actions.
 Pass ``scope="page"`` or ``scope="shared"`` to override the file-derived scope, the same override ``Meta.scope`` provides for a form class.
-Any other value triggers ``next.E085`` and the action is not registered.
+Any other value triggers ``next.forms.E019`` and the action is not registered.
 The ``login_required`` and ``permission_required`` keywords guard the endpoint, see `Access guards`_.
 
 Applying ``@action`` to a class registers no action.
-The decorator records the misuse, returns the class unchanged, and ``manage.py check`` reports it as ``next.E053``.
+The decorator records the misuse, returns the class unchanged, and ``manage.py check`` reports it as ``next.forms.E011``.
 Form classes register through ``__init_subclass__`` and must not use ``@action``.
 
 Stacking decorators on ``@action``
@@ -468,8 +468,8 @@ The guard protects the mutation, not the markup, exactly as a rendered Django fo
 Hide the form in the template when the page should not show it to anonymous visitors.
 
 The guard is stored as an ``ActionGuard`` on the action's registry metadata, so a custom backend that delegates to the standard pipeline inherits the enforcement.
-The ``next.W060`` check warns when ``permission_required`` is declared while ``django.contrib.auth`` is not installed.
-In a project that declares access through a ``page.py`` or ``component.py`` declaration or ``add_perm``, the ``next.W127`` check warns about a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, since such a guard refuses every user but a superuser.
+The ``next.forms.W008`` check warns when ``permission_required`` is declared while ``django.contrib.auth`` is not installed.
+In a project that declares access through a ``page.py`` or ``component.py`` declaration or ``add_perm``, the ``next.permissions.W001`` check warns about a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, since such a guard refuses every user but a superuser.
 It reads the model permissions off the model classes, so a ``Permission`` row created only by a data migration or through the admin draws it, and declaring that permission in ``Meta.permissions`` or silencing the code quiets it.
 
 .. _topics-forms-actions-dynamic-guards:
@@ -592,7 +592,7 @@ A wizard step binds from posted data and the ``get_form_kwargs`` of the wizard a
 
 .. note::
 
-   The dynamic hooks are not statically inspectable, so the ``next.W060`` check covers only the static ``permission_required`` declaration.
+   The dynamic hooks are not statically inspectable, so the ``next.forms.W008`` check covers only the static ``permission_required`` declaration.
    A hook that calls ``request.user`` without an upstream login requirement is the author's responsibility, the same boundary the static guard draws.
 
 .. _topics-forms-actions-uid:
@@ -685,7 +685,7 @@ The writes after that point still commit or roll back as one unit, and an ``on_c
 ``Meta.atomic`` takes the values of ``atomic=``, ``True``, ``False``, ``"writes"``, ``None``, or an ``AtomicOverride`` of ``next.transactions`` that names its own ``aliases``, and it is read once when the class registers.
 Like the guard keys, it survives subclassing through the inherited ``Meta``.
 An ``@action(form_class=F)`` that passes no ``atomic=`` takes ``F.Meta.atomic``, an abstract or mixin form class included, and an ``atomic=`` on the decorator wins over it.
-Any other value applies nothing, leaves the action on the method rule, and is reported as ``next.E240``.
+Any other value applies nothing, leaves the action on the method rule, and is reported as ``next.transactions.E001``.
 ``page.transaction()`` decides for the page view of its ``page.py`` alone and never for the actions the page declares, so each action carries its own choice.
 
 .. _topics-forms-actions-requires-runtime:
@@ -710,7 +710,7 @@ A page a CDN caches carries no CSRF token in its HTML, so its forms post only th
            requires_runtime = True
 
 The flag changes no dispatch behaviour.
-It tells ``next.W115`` that a shared page rendering this form has accepted the JavaScript requirement, so the warning stays for a shared page whose other forms must still work without the runtime.
+It tells ``next.forms.W011`` that a shared page rendering this form has accepted the JavaScript requirement, so the warning stays for a shared page whose other forms must still work without the runtime.
 Like the guard keys, it survives subclassing through the inherited ``Meta``.
 
 .. _topics-forms-actions-transport:
@@ -743,7 +743,7 @@ An opted-in action that rotates or flushes the session over the tunnel, such as 
 
 ``Meta.transport`` on a ``Form``, ``ModelForm``, or ``FormWizard``, and the ``transport`` keyword of ``@action``, take the same two values.
 Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``.
-Any other value registers the action for HTTP alone and is reported as ``next.E200``.
+Any other value registers the action for HTTP alone and is reported as ``next.forms.E023``.
 
 The server enforces the flag.
 A tunneled request to an action that stays on ``"http"`` is answered with ``421`` and an ``X-Next-Transport: http`` header before the guards run, so nothing executes and the client repeats the request over ``fetch``.
@@ -751,7 +751,7 @@ A response of an opted-in action carries ``X-Next-Transport: any``, the server-s
 The tunnel refuses an unmarked reply, so the client never relies on the header itself.
 
 Uploads, wizard steps with files, and every action that sets a cookie belong on HTTP.
-A message flashed in a cookie turns the tunneled reply into an error after the action ran, so ``next.W145`` warns when an opted-in action meets a ``MESSAGE_STORAGE`` that writes cookies, Django's default ``FallbackStorage`` included.
+A message flashed in a cookie turns the tunneled reply into an error after the action ran, so ``next.forms.W014`` warns when an opted-in action meets a ``MESSAGE_STORAGE`` that writes cookies, Django's default ``FallbackStorage`` included.
 ``SessionStorage`` clears the warning.
 
 The ``{% form %}`` tag writes ``data-next-transport="any"`` on the ``<form>`` of an opted-in action, and the client runtime reads the marker on submit and on inline validation.
@@ -815,7 +815,7 @@ On a ``FormWizard`` the message is sent once, after ``done`` succeeds, interpola
 Under the partial runtime a pending message becomes a toast patch of its own, one per message, see :doc:`/content/topics/partial-rendering/reference`.
 
 The messages framework must be fully installed, with ``django.contrib.messages`` in ``INSTALLED_APPS`` and ``MessageMiddleware`` in ``MIDDLEWARE``.
-Without it a valid submission raises ``MessageFailure`` rather than silently dropping the message, and the ``next.W061`` check reports the gap at ``manage.py check`` time.
+Without it a valid submission raises ``MessageFailure`` rather than silently dropping the message, and the ``next.forms.W009`` check reports the gap at ``manage.py check`` time.
 
 A handler-only action has no ``cleaned_data`` to interpolate, so ``@action`` takes no ``success_message`` keyword.
 Call ``messages.success`` in the handler body instead.
@@ -872,64 +872,64 @@ System checks
 The forms subsystem contributes Django system checks that run through ``python manage.py check``.
 The registration and scope checks are listed here, the wizard checks on :doc:`wizard`, the backend-configuration checks on :doc:`backends`, and the component-widget checks on :doc:`field-components`.
 
-``next.E041``
+``next.forms.E001``
    One scope registered the same action name twice with two different handlers, for example two decorated functions sharing a name in one file.
    Rename one of them, or move one declaration to a different file so the two get distinct scope keys.
-   The same name in two different page scopes is legal and raises nothing, and a clash between two shared declarations is reported by ``next.E046`` instead.
+   The same name in two different page scopes is legal and raises nothing, and a clash between two shared declarations is reported by ``next.forms.E004`` instead.
 
-``next.E046``
+``next.forms.E004``
    Two distinct modules declare a shared form action with the same derived name.
    Bare-name lookups resolve to whichever module imported first.
    Rename one class or set ``Meta.scope = 'page'`` on one of them.
 
-``next.W046`` (Warning)
+``next.forms.W001`` (Warning)
    A form class was declared in a file outside ``BASE_DIR``.
    The class is not registered automatically.
 
-``next.E047``
+``next.forms.E005``
    A form class ``Meta.scope`` is set to a value other than ``"page"`` or ``"shared"``.
    The class is not registered.
 
-``next.E085``
+``next.forms.E019``
    An ``@action`` ``scope`` keyword is set to a value other than ``"page"`` or ``"shared"``.
    The action is not registered.
 
-``next.E048``
+``next.forms.E006``
    ``Meta.instance_from_url`` references a field name that does not exist on the model.
 
-``next.E049``
+``next.forms.E007``
    ``Meta.instance_from_url`` is set on a class that does not subclass ``next.forms.ModelForm``.
 
-``next.E052``
+``next.forms.E010``
    ``FORM_ANCHOR_FILES`` is neither ``None`` nor a list.
    Only a list round-trips through the settings merge, so a tuple or set is rejected instead of silently falling back to the defaults.
 
-``next.E086``
+``next.forms.E020``
    ``FORM_ANCHOR_FILES`` is a list holding a value that is not a string.
 
-``next.E053``
+``next.forms.E011``
    ``@action`` was applied to a class.
    Remove the decorator and let the class register through ``__init_subclass__``.
 
-``next.W060`` (Warning)
+``next.forms.W008`` (Warning)
    An action declares ``permission_required`` while ``django.contrib.auth`` is not in ``INSTALLED_APPS``, so the permission check cannot resolve users or permissions.
 
-``next.W127`` (Warning)
+``next.permissions.W001`` (Warning)
    An action declares a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, so the guard refuses every user but a superuser.
    It judges a form guard only in a project that declares access, see :doc:`/content/ref/system-checks`.
    The same check reads the names of ``{% has_perm %}`` tags and of access declarations in every project, and the message names the place.
 
-``next.W129`` (Warning)
+``next.forms.W013`` (Warning)
    A file of a page tree declares actions that no declaration of its page, no ``inherit=True`` declaration above it, no ``Meta`` guard, and no default login guard, so anyone may post to them.
    It runs only in a project that declares access and keeps ``LOGIN_REQUIRED`` and ``LoginRequiredMiddleware`` off, see :doc:`/content/security/actions`.
 
-``next.W061`` (Warning)
+``next.forms.W009`` (Warning)
    An action declares ``Meta.success_message`` while the messages framework is not fully installed.
    A valid submission raises ``MessageFailure`` until ``django.contrib.messages`` and ``MessageMiddleware`` are both configured.
 
 A UID hash collision between two distinct registrations is not reported as a system check.
 It raises ``ImproperlyConfigured`` at import time when two different ``(scope_key, name)`` pairs hash to the same UID.
-This is distinct from the ``next.E041`` name collision above, which fires when one name is registered from two different handlers.
+This is distinct from the ``next.forms.E001`` name collision above, which fires when one name is registered from two different handlers.
 
 See also
 --------

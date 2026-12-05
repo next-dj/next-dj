@@ -3,11 +3,11 @@
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import URLPattern, URLResolver, get_resolver
 
-from next.checks import NEXT, register
+from next.checks import NEXT, CheckCode, register
 from next.checks.common import errors_for_unknown_keys, get_route_manager
 from next.conf.defaults import USER_SETTING
 from next.conf.scopes import scope_value
@@ -16,6 +16,40 @@ from next.pages.scan import iter_existing_scanned_pages
 
 from .backends import BrokerBackend, MemoryBroker
 from .binding import binding_class
+from .codes import (
+    E_REALTIME_BROKER_BACKEND_INVALID,
+    E_REALTIME_BROKER_NOT_A_MAPPING,
+    E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING,
+    E_REALTIME_HANDLER_DUPLICATE,
+    E_REALTIME_HANDLER_PATTERN_INVALID,
+    E_REALTIME_HANDLERS_INVALID,
+    E_REALTIME_HEARTBEAT_INVALID,
+    E_REALTIME_INTROSPECTION_TOKEN_MISSING,
+    E_REALTIME_PRESENCE_MEMBER_BYTES_INVALID,
+    E_REALTIME_PRESENCE_NOT_A_MAPPING,
+    E_REALTIME_PRESENCE_SIZE_INVALID,
+    E_REALTIME_PRESENCE_WINDOW_INVALID,
+    E_REALTIME_REPLAY_NOT_A_MAPPING,
+    E_REALTIME_REPLAY_SIZE_INVALID,
+    E_REALTIME_REPLAY_TTL_INVALID,
+    E_REALTIME_TICKET_BINDING_INVALID,
+    E_REALTIME_TICKET_MAX_AGE_INVALID,
+    E_REALTIME_TRANSPORTS_INVALID,
+    E_REALTIME_TUNNEL_CONCURRENCY_INVALID,
+    E_REALTIME_TUNNEL_INVALID,
+    E_REALTIME_TUNNEL_MAX_REPLY_BYTES_INVALID,
+    E_REALTIME_TUNNEL_TIMEOUT_INVALID,
+    E_REALTIME_UPSTREAM_BURST_INVALID,
+    E_REALTIME_UPSTREAM_CONCURRENCY_INVALID,
+    E_REALTIME_UPSTREAM_MAX_BYTES_INVALID,
+    E_REALTIME_UPSTREAM_NOT_A_MAPPING,
+    E_REALTIME_UPSTREAM_RATE_INVALID,
+    E_REALTIME_UPSTREAM_TIMEOUT_INVALID,
+    E_REALTIME_WS_PATH_INVALID,
+    W_REALTIME_BROKER_PROCESS_LOCAL,
+    W_REALTIME_PRESENCE_BROKER_UNAWARE,
+    W_REALTIME_REPLAY_BROKER_UNAWARE,
+)
 from .deployment import websocket_deployment_messages
 from .frames import MAX_INBOUND_BYTES
 from .handlers import (
@@ -106,8 +140,8 @@ def check_realtime_settings(*args: object, **kwargs: object) -> list[CheckMessag
     if not isinstance(broker, Mapping):
         return [
             *errors,
-            Error(
-                f"{_PREFIX}['BROKER'] must be a mapping.", obj=settings, id="next.E177"
+            E_REALTIME_BROKER_NOT_A_MAPPING.emit(
+                f"{_PREFIX}['BROKER'] must be a mapping.", obj=settings
             ),
         ]
     errors.extend(_transport_errors(realtime))
@@ -115,19 +149,17 @@ def check_realtime_settings(*args: object, **kwargs: object) -> list[CheckMessag
         realtime["TICKET_MAX_AGE"]
     ):
         errors.append(
-            Error(
+            E_REALTIME_TICKET_MAX_AGE_INVALID.emit(
                 f"{_PREFIX}['TICKET_MAX_AGE'] must be an integer from 1 to "
                 f"{MAX_TICKET_AGE}.",
                 obj=settings,
-                id="next.E182",
             )
         )
     if "WS_PATH" in realtime and not valid_ws_path(realtime["WS_PATH"]):
         errors.append(
-            Error(
+            E_REALTIME_WS_PATH_INVALID.emit(
                 f"{_PREFIX}['WS_PATH'] must be absolute and have no query or fragment.",
                 obj=settings,
-                id="next.E183",
             )
         )
     errors.extend(_binding_errors(realtime))
@@ -150,13 +182,12 @@ def _binding_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     if binding_class(realtime["TICKET_BINDING"]) is not None:
         return []
     return [
-        Error(
+        E_REALTIME_TICKET_BINDING_INVALID.emit(
             f"{_PREFIX}['TICKET_BINDING'] must be the dotted path of an importable "
             "concrete TicketBinding subclass.",
             hint="Use 'next.realtime.SessionBinding' or "
             "'next.realtime.SignedCookieBinding'.",
             obj=settings,
-            id="next.E211",
         )
     ]
 
@@ -166,14 +197,13 @@ def _heartbeat_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     if "HEARTBEAT" not in realtime or valid_heartbeat(realtime["HEARTBEAT"]):
         return []
     return [
-        Error(
+        E_REALTIME_HEARTBEAT_INVALID.emit(
             f"{_PREFIX}['HEARTBEAT'] must be a positive finite number of seconds.",
             hint=(
                 "It times the WebSocket ping, an SSE stream takes its heartbeat from "
                 "the HEARTBEAT_SECONDS option of the partial backend."
             ),
             obj=settings,
-            id="next.E185",
         )
     ]
 
@@ -188,8 +218,8 @@ def _replay_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     replay = realtime["REPLAY"]
     if not isinstance(replay, Mapping):
         return [
-            Error(
-                f"{_PREFIX}['REPLAY'] must be a mapping.", obj=settings, id="next.E191"
+            E_REALTIME_REPLAY_NOT_A_MAPPING.emit(
+                f"{_PREFIX}['REPLAY'] must be a mapping.", obj=settings
             )
         ]
     errors = errors_for_unknown_keys(
@@ -197,20 +227,18 @@ def _replay_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     )
     if "SIZE" in replay and not valid_size(replay["SIZE"]):
         errors.append(
-            Error(
+            E_REALTIME_REPLAY_SIZE_INVALID.emit(
                 f"{_PREFIX}['REPLAY']['SIZE'] must be an integer from 0 to {MAX_SIZE}.",
                 hint="Use 0 to turn the replay log off.",
                 obj=settings,
-                id="next.E189",
             )
         )
     if "TTL" in replay and not valid_ttl(replay["TTL"]):
         errors.append(
-            Error(
+            E_REALTIME_REPLAY_TTL_INVALID.emit(
                 f"{_PREFIX}['REPLAY']['TTL'] must be a positive number of seconds "
                 f"up to {MAX_TTL}, one year.",
                 obj=settings,
-                id="next.E190",
             )
         )
     return errors
@@ -226,35 +254,36 @@ def _presence_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     presence = realtime["PRESENCE"]
     prefix = f"{_PREFIX}['PRESENCE']"
     if not isinstance(presence, Mapping):
-        return [Error(f"{prefix} must be a mapping.", obj=settings, id="next.E193")]
+        return [
+            E_REALTIME_PRESENCE_NOT_A_MAPPING.emit(
+                f"{prefix} must be a mapping.", obj=settings
+            )
+        ]
     errors = errors_for_unknown_keys(
         dict(presence), allowed=PRESENCE_KEYS, prefix=prefix
     )
     if "WINDOW" in presence and not valid_window(presence["WINDOW"]):
         errors.append(
-            Error(
+            E_REALTIME_PRESENCE_WINDOW_INVALID.emit(
                 f"{prefix}['WINDOW'] must be a positive number of seconds up to "
                 f"{MAX_WINDOW}.",
                 obj=settings,
-                id="next.E194",
             )
         )
     if "SIZE" in presence and not valid_snapshot_size(presence["SIZE"]):
         errors.append(
-            Error(
+            E_REALTIME_PRESENCE_SIZE_INVALID.emit(
                 f"{prefix}['SIZE'] must be an integer from 0 to {MAX_MEMBERS}.",
                 hint="Use 0 to send the count without members.",
                 obj=settings,
-                id="next.E195",
             )
         )
     if "MEMBER_BYTES" in presence and not valid_member_bytes(presence["MEMBER_BYTES"]):
         errors.append(
-            Error(
+            E_REALTIME_PRESENCE_MEMBER_BYTES_INVALID.emit(
                 f"{prefix}['MEMBER_BYTES'] must be an integer from 1 to "
                 f"{MAX_MEMBER_BYTES}.",
                 obj=settings,
-                id="next.E196",
             )
         )
     return errors
@@ -266,14 +295,13 @@ def _handler_module_errors(realtime: Mapping[str, object]) -> list[CheckMessage]
     if modules is None or valid_modules(modules):
         return []
     return [
-        Error(
+        E_REALTIME_HANDLERS_INVALID.emit(
             f"{_PREFIX}['HANDLERS'] must be None or a list of dotted module names.",
             hint=(
                 "Leave it None to import the realtime module of every installed "
                 "app, or use [] to import none."
             ),
             obj=settings,
-            id="next.E197",
         )
     ]
 
@@ -281,11 +309,11 @@ def _handler_module_errors(realtime: Mapping[str, object]) -> list[CheckMessage]
 def _limit_errors(
     section: str,
     values: Mapping[str, object],
-    rules: Sequence[tuple[str, Callable[[object], bool], str, str]],
+    rules: Sequence[tuple[str, Callable[[object], bool], str, CheckCode]],
 ) -> list[CheckMessage]:
     """Report every present key of a limits mapping that its rule refuses."""
     return [
-        Error(f"{_PREFIX}['{section}']['{key}'] must be {text}.", obj=settings, id=code)
+        code.emit(f"{_PREFIX}['{section}']['{key}'] must be {text}.", obj=settings)
         for key, valid, text, code in rules
         if key in values and not valid(values[key])
     ]
@@ -298,7 +326,11 @@ def _upstream_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     upstream = realtime["UPSTREAM"]
     prefix = f"{_PREFIX}['UPSTREAM']"
     if not isinstance(upstream, Mapping):
-        return [Error(f"{prefix} must be a mapping.", obj=settings, id="next.E201")]
+        return [
+            E_REALTIME_UPSTREAM_NOT_A_MAPPING.emit(
+                f"{prefix} must be a mapping.", obj=settings
+            )
+        ]
     errors = errors_for_unknown_keys(
         dict(upstream), allowed=UPSTREAM_KEYS, prefix=prefix
     )
@@ -311,31 +343,31 @@ def _upstream_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
                     "RATE",
                     valid_rate,
                     f"a positive number of frames a second up to {MAX_RATE}",
-                    "next.E202",
+                    E_REALTIME_UPSTREAM_RATE_INVALID,
                 ),
                 (
                     "BURST",
                     valid_burst,
                     f"an integer from 1 to {MAX_BURST}",
-                    "next.E203",
+                    E_REALTIME_UPSTREAM_BURST_INVALID,
                 ),
                 (
                     "MAX_BYTES",
                     valid_max_bytes,
                     f"an integer from 1 to {MAX_INBOUND_BYTES}",
-                    "next.E204",
+                    E_REALTIME_UPSTREAM_MAX_BYTES_INVALID,
                 ),
                 (
                     "CONCURRENCY",
                     valid_concurrency,
                     f"an integer from 1 to {MAX_CONCURRENCY}",
-                    "next.E209",
+                    E_REALTIME_UPSTREAM_CONCURRENCY_INVALID,
                 ),
                 (
                     "TIMEOUT",
                     valid_timeout,
                     f"a positive number of seconds up to {MAX_TIMEOUT}",
-                    "next.E210",
+                    E_REALTIME_UPSTREAM_TIMEOUT_INVALID,
                 ),
             ),
         )
@@ -351,7 +383,9 @@ def _tunnel_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     prefix = f"{_PREFIX}['TUNNEL']"
     if not isinstance(tunnel, Mapping):
         return [
-            Error(f"{prefix} must be False or a mapping.", obj=settings, id="next.E205")
+            E_REALTIME_TUNNEL_INVALID.emit(
+                f"{prefix} must be False or a mapping.", obj=settings
+            )
         ]
     errors = errors_for_unknown_keys(dict(tunnel), allowed=TUNNEL_KEYS, prefix=prefix)
     errors.extend(
@@ -363,19 +397,19 @@ def _tunnel_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
                     "CONCURRENCY",
                     valid_concurrency,
                     f"an integer from 1 to {MAX_CONCURRENCY}",
-                    "next.E206",
+                    E_REALTIME_TUNNEL_CONCURRENCY_INVALID,
                 ),
                 (
                     "TIMEOUT",
                     valid_timeout,
                     f"a positive number of seconds up to {MAX_TIMEOUT}",
-                    "next.E207",
+                    E_REALTIME_TUNNEL_TIMEOUT_INVALID,
                 ),
                 (
                     "MAX_REPLY_BYTES",
                     valid_reply_bytes,
                     f"an integer from 1 to {MAX_REPLY_BYTES}",
-                    "next.E208",
+                    E_REALTIME_TUNNEL_MAX_REPLY_BYTES_INVALID,
                 ),
             ),
         )
@@ -396,7 +430,7 @@ def _presence_warnings(
     if backend_class is None or issubclass(backend_class, PresenceBroker):
         return []
     return [
-        DjangoWarning(
+        W_REALTIME_PRESENCE_BROKER_UNAWARE.emit(
             f"{_PREFIX}['PRESENCE'] is set, but {backend_class.__qualname__} keeps "
             "no presence, so every stream that asks for it fails to start.",
             hint=(
@@ -404,7 +438,6 @@ def _presence_warnings(
                 "PRESENCE and presence= from the streams."
             ),
             obj=settings,
-            id="next.W144",
         )
     ]
 
@@ -424,11 +457,10 @@ def _transport_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
         or len(set(transports)) != len(transports)
     ):
         return [
-            Error(
+            E_REALTIME_TRANSPORTS_INVALID.emit(
                 f"{_PREFIX}['TRANSPORTS'] must be a unique non-empty list or tuple of "
                 "only 'sse' and 'ws'.",
                 obj=settings,
-                id="next.E181",
             )
         ]
     return []
@@ -454,10 +486,8 @@ def _broker_errors(broker: Mapping[str, object]) -> list[CheckMessage]:
     options = broker.get("OPTIONS")
     if options is not None and not isinstance(options, Mapping):
         errors.append(
-            Error(
-                f"{_PREFIX}['BROKER']['OPTIONS'] must be a mapping.",
-                obj=settings,
-                id="next.E180",
+            E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING.emit(
+                f"{_PREFIX}['BROKER']['OPTIONS'] must be a mapping.", obj=settings
             )
         )
     if backend_class is not None:
@@ -466,11 +496,10 @@ def _broker_errors(broker: Mapping[str, object]) -> list[CheckMessage]:
     errors.extend(_replay_warnings(backend_class))
     if backend_class is None:
         errors.append(
-            Error(
+            E_REALTIME_BROKER_BACKEND_INVALID.emit(
                 f"{_PREFIX}['BROKER']['BACKEND'] must name an importable "
                 "concrete BrokerBackend subclass.",
                 obj=settings,
-                id="next.E184",
             )
         )
     return errors
@@ -487,7 +516,7 @@ def _replay_warnings(backend_class: type[BrokerBackend] | None) -> list[CheckMes
     if size == 0:
         return []
     return [
-        DjangoWarning(
+        W_REALTIME_REPLAY_BROKER_UNAWARE.emit(
             f"{_PREFIX}['REPLAY']['SIZE'] is {size}, but "
             f"{backend_class.__qualname__} keeps no replay log, so every reconnect "
             "resyncs from hello.",
@@ -497,7 +526,6 @@ def _replay_warnings(backend_class: type[BrokerBackend] | None) -> list[CheckMes
                 "to 0."
             ),
             obj=settings,
-            id="next.W143",
         )
     ]
 
@@ -514,7 +542,7 @@ def _broker_class(broker: Mapping[str, object]) -> type[BrokerBackend] | None:
 def check_shared_broker(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when realtime is in use and the broker keeps topics in one process.
 
-    The code is `next.W149`, and a project that never touches realtime gets none.
+    The code is `next.realtime.W007`, and a project without realtime gets none.
     """
     broker = scope_value("REALTIME", "BROKER")
     if not isinstance(broker, Mapping):
@@ -525,17 +553,16 @@ def check_shared_broker(*args: object, **kwargs: object) -> list[CheckMessage]:
     if not _realtime_in_use():
         return []
     return [
-        DjangoWarning(
+        W_REALTIME_BROKER_PROCESS_LOCAL.emit(
             f"{backend_class.__qualname__} keeps topics inside one process, so with "
             "several workers or hosts a publish reaches only the subscribers of the "
             "publishing process.",
             hint=(
                 "Select next.realtime.RedisBroker or another shared BrokerBackend, "
-                "or list next.W149 in SILENCED_SYSTEM_CHECKS for a single-process "
-                "deployment."
+                "or list next.realtime.W007 in SILENCED_SYSTEM_CHECKS for a "
+                "single-process deployment."
             ),
             obj=settings,
-            id="next.W149",
         )
     ]
 
@@ -585,7 +612,7 @@ def _introspection(view: Callable[..., object]) -> bool:
 
 @register(NEXT, deploy=True)
 def check_broker_deployment(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report the deploy warnings of the selected broker, `next.W151` for Redis."""
+    """Report the selected broker's deploy warnings, `next.realtime.W008` for Redis."""
     broker = scope_value("REALTIME", "BROKER")
     if not isinstance(broker, Mapping):
         return []
@@ -602,18 +629,19 @@ def check_broker_deployment(*args: object, **kwargs: object) -> list[CheckMessag
 def check_upstream_handlers(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Report handlers that can never match and pairs two handlers claim."""
     messages: list[CheckMessage] = [
-        Error(_invalid_route(entry), obj=_handler_label(entry), id="next.E198")
+        E_REALTIME_HANDLER_PATTERN_INVALID.emit(
+            _invalid_route(entry), obj=_handler_label(entry)
+        )
         for entry in handler_registry
         if not entry.valid
     ]
     messages.extend(
-        Error(
+        E_REALTIME_HANDLER_DUPLICATE.emit(
             f"The upstream event {other.name!r} on {other.pattern!r} is registered "
             f"by {_handler_label(held)} and {_handler_label(other)}, and only the "
             "first one runs.",
             hint="Rename the event or narrow the topic pattern of one of them.",
             obj=_handler_label(other),
-            id="next.E199",
         )
         for held, other in handler_registry.duplicates()
     )
@@ -658,7 +686,7 @@ def check_ticket_introspection(*args: object, **kwargs: object) -> list[CheckMes
     if not any(_default_access(view) for view in views):
         return []
     return [
-        Error(
+        E_REALTIME_INTROSPECTION_TOKEN_MISSING.emit(
             "The ticket introspection endpoint is routed, but "
             f"{_PREFIX}['GATEWAY_TOKEN'] is not a non-empty string, so it refuses "
             "every gateway.",
@@ -667,7 +695,6 @@ def check_ticket_introspection(*args: object, **kwargs: object) -> list[CheckMes
                 "TicketIntrospectionView.authorize in a subclass."
             ),
             obj=settings,
-            id="next.E188",
         )
     ]
 

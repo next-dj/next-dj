@@ -208,7 +208,7 @@ The opposite direction runs on a request without the runtime, where ``response``
 A verb beyond this set is registered on both sides.
 ``register_patch_op("confetti")`` on the server registers the name and earns the generic ``op()`` channel on the builder.
 ``register_patch_op`` raises ``BuiltinPatchOpError`` for a built-in verb name, because the client applies the built-in verb and a custom handler under that name would never run.
-``manage.py check`` reads the registered names and reports ``next.E090`` for a name that is not a valid verb token.
+``manage.py check`` reads the registered names and reports ``next.partial.E010`` for a name that is not a valid verb token.
 An unregistered name fails at runtime with ``UnknownPatchOpError``.
 ``Next.partial.defineOp("confetti", handler)`` on the client supplies the handler.
 See :doc:`extending` for the end-to-end recipe, the ``context`` and ``event`` seams, and the custom-verb exceptions.
@@ -260,7 +260,7 @@ An entry carrying an inline body takes no such fallback, because the server spel
 A body with no explicit ``load`` is therefore dropped at the boundary rather than executed in an element a full page render prints verbatim.
 
 An entry that resolves to no verb is skipped.
-The ``next.W074`` check reports a registered kind whose renderer implies no verb, and ``next.W076`` a registered kind whose inline bodies lose the verb its URL form keeps.
+The ``next.static.W004`` check reports a registered kind whose renderer implies no verb, and ``next.static.W006`` a registered kind whose inline bodies lose the verb its URL form keeps.
 Both checks walk the kinds registered in the running process, so an entry naming a kind no registration backs is skipped with no check to announce it.
 See :doc:`/content/topics/static-assets/asset-kinds` for the renderer-to-verb mapping.
 
@@ -479,7 +479,7 @@ Any other value is a template bug, so the tag raises ``TemplateSyntaxError`` at 
    * - ``zone``
      - Required
      - The quoted name of the list zone the fetched rows merge into.
-       ``next.E220`` reports a name the page does not declare.
+       ``next.partial.E016`` reports a name the page does not declare.
    * - ``next``
      - Required unless ``previous`` is set
      - A template expression for the batch after the list, usually the ``Window`` the list loops over.
@@ -675,8 +675,8 @@ While a next batch follows, it keeps whole batches only, so every batch boundary
 At the end of the list it keeps every row it read.
 A restored window that starts below the top of the list is grown back by the ``previous=`` tag above it, while the ``next=`` tag below keeps linking the batch after it.
 
-``next.E235`` reports a ``{% more %}`` with ``prune=`` or ``url=`` on a page where no context callable a render runs, its own or one it inherits, takes an ``Annotated[Paging, <pager>]``, since the written restore address would render a single batch.
-``next.E236`` reports two distinct pagers of one page that read the same query parameter, since each list would page by the token of the other.
+``next.partial.E018`` reports a ``{% more %}`` with ``prune=`` or ``url=`` on a page where no context callable a render runs, its own or one it inherits, takes an ``Annotated[Paging, <pager>]``, since the written restore address would render a single batch.
+``next.partial.E019`` reports two distinct pagers of one page that read the same query parameter, since each list would page by the token of the other.
 
 .. _topics-partial-rendering-reference-tokens:
 
@@ -1031,7 +1031,7 @@ Settings
 
 The partial subsystem reads ``PARTIAL_BACKENDS`` inside ``NEXT_FRAMEWORK``.
 The list holds the protocol backends, and only the first entry is active.
-The rest are ignored, multi-backend selection is not supported, and a list with more than one entry earns the ``next.W071`` warning at ``manage.py check``.
+The rest are ignored, multi-backend selection is not supported, and a list with more than one entry earns the ``next.partial.W005`` warning at ``manage.py check``.
 
 .. code-block:: python
    :caption: the default
@@ -1060,8 +1060,8 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
    * - ``VERSION``
      - ``None``
      - The source of ``X-Next-Version``.
-       The default derives it from ``NEXT_FRAMEWORK["STATIC_VERSION"]``, falls back to the hash of the staticfiles manifest when the active storage hashes its files, and resolves the stable string ``"0"`` when neither is there, which ``next.W083`` reports on a deployment audit.
-       The sentinel ``"manifest"`` skips the deploy stamp and demands the manifest, which is the requirement ``next.W069`` enforces, and any other string pins a release tag of its own.
+       The default derives it from ``NEXT_FRAMEWORK["STATIC_VERSION"]``, falls back to the hash of the staticfiles manifest when the active storage hashes its files, and resolves the stable string ``"0"`` when neither is there, which ``next.partial.W006`` reports on a deployment audit.
+       The sentinel ``"manifest"`` skips the deploy stamp and demands the manifest, which is the requirement ``next.partial.W003`` enforces, and any other string pins a release tag of its own.
    * - ``PUSH_WIZARD_STEPS``
      - ``False``
      - The global default for pushing wizard steps to history.
@@ -1074,7 +1074,7 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
      - The ``EventSource`` reconnect hint, ``None`` or an integer of milliseconds from ``0`` that is not a bool, where ``0`` asks the browser to reconnect at once.
 
 ``SSE`` itself is a dict or ``None``, and ``None`` in either option takes the default.
-A wrong value falls back to the default at runtime, and ``manage.py check`` reports it as ``next.E214``.
+A wrong value falls back to the default at runtime, and ``manage.py check`` reports it as ``next.partial.E014``.
 
 See :doc:`/content/ref/settings` for every key inside ``NEXT_FRAMEWORK``.
 

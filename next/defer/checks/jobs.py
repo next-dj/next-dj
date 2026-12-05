@@ -5,10 +5,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
-from django.core.checks import CheckMessage, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
 from next.conf.defer import backend_paths
+from next.defer.codes import W_DEFER_DURABLE_WITH_CONNECTION_STATE
 from next.pages.checks.contexts import load_routed_pages
 from next.pages.loaders import load_page_module, page_boundaries, serves
 from next.pages.manager import page
@@ -64,14 +65,14 @@ def _durable(path: Path) -> bool:
 
 @register(NEXT)
 def check_durable_jobs(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about `durable=True` in a deferred job with connection state (`next.W173`).
+    """Warn about `durable=True` on a job with connection state (`next.defer.W010`).
 
     The scan reads the literal keyword only, so a value it cannot see is not found.
     """
     if not backend_paths("CONNECTION_STATE"):
         return []
     return [
-        DjangoWarning(
+        W_DEFER_DURABLE_WITH_CONNECTION_STATE.emit(
             f"{path} passes durable=True while NEXT_FRAMEWORK['DEFER']"
             "['CONNECTION_STATE'] is set. A ConnectionState replays its state with "
             "transaction-local statements, so a deferred job runs inside a "
@@ -81,7 +82,6 @@ def check_durable_jobs(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "that boundary inline."
             ),
             obj=str(path),
-            id="next.W173",
         )
         for path in _deferred_sources()
         if _durable(path)

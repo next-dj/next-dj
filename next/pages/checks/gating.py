@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template import Template, TemplateSyntaxError
 
 from next.checks import NEXT, register
@@ -14,6 +14,10 @@ from next.components.sources import get_components_manager
 from next.components.trip import client_mode
 from next.deps.resolver import current_resolver
 from next.introspect import callable_name
+from next.pages.codes import (
+    W_CONTEXT_UNGUARDED_STATUS,
+    W_DEFERRED_READ_OUTSIDE_BOUNDARY,
+)
 from next.pages.gating import answers_by_contract
 from next.pages.guards import hidden_guards, scans_as_guard
 from next.pages.loaders import (
@@ -63,7 +67,7 @@ def _template_reads(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage]:
         for layout in layouts[slots[source] :]:
             read = template_names(template_source(layout) or "")
             for key in sorted(keys & read):
-                yield DjangoWarning(
+                yield W_DEFERRED_READ_OUTSIDE_BOUNDARY.emit(
                     f"{layout} renders outside the deferred page boundary of "
                     f"{page_path} and reads {key!r}, which only a @context callable "
                     "the boundary defers provides, so the layout renders it empty.",
@@ -71,7 +75,6 @@ def _template_reads(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage]:
                     "directory or above, or declare the callable @context(..., "
                     "guard=True) so it runs before the shell.",
                     obj=str(page_path),
-                    id="next.W152",
                 )
 
 
@@ -90,14 +93,13 @@ def _loading_reads(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage]:
         }
         read = template_names(template_source(loading) or "")
         for key in sorted(gated.keys() & later & read):
-            yield DjangoWarning(
+            yield W_DEFERRED_READ_OUTSIDE_BOUNDARY.emit(
                 f"{loading} shows before the deferred page boundary of {page_path} "
                 f"runs and reads {key!r}, which only a @context callable the "
                 "boundary defers provides, so the loading UI renders it empty.",
                 hint="Read the value in the page body only, or pass it through a "
                 "callable of the boundary's directory or above.",
                 obj=str(page_path),
-                id="next.W152",
             )
 
 
@@ -105,20 +107,19 @@ def _metadata_reads(page_path: Path, plan: SplitPlan) -> Iterator[CheckMessage]:
     """Yield a warning per gated callable the page metadata pulls into the shell."""
     steps = plan.graph.steps
     for index, key in plan.split.pulled:
-        yield DjangoWarning(
+        yield W_DEFERRED_READ_OUTSIDE_BOUNDARY.emit(
             f"The page metadata of {page_path} reads {key!r}, which only the "
             f"@context callable '{callable_name(steps[index].func)}' provides, so "
             "it runs before the shell rather than in the deferred page boundary.",
             hint="Read the value in the page body only, or accept that the "
             "callable delays the first byte.",
             obj=str(page_path),
-            id="next.W152",
         )
 
 
 @register(Tags.templates, NEXT)
 def check_gated_reads(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a read outside a page boundary of a key it gates (`next.W152`)."""
+    """Warn about a gated key read outside a page boundary (`next.pages.W028`)."""
     warnings: list[CheckMessage] = []
     for page_path, plan in _gated_plans():
         warnings.extend(_template_reads(page_path, plan))
@@ -147,12 +148,11 @@ _HINT = (
 def _hidden(
     page_path: Path, func: Callable[..., object], answer: str, why: str
 ) -> CheckMessage:
-    return DjangoWarning(
+    return W_CONTEXT_UNGUARDED_STATUS.emit(
         f"The @context callable '{callable_name(func)}' of {page_path} is not "
         f"declared guard=True and {answer}, so {why}.",
         hint=_HINT,
         obj=str(page_path),
-        id="next.W169",
     )
 
 
@@ -228,7 +228,7 @@ def _reloaded_answers(page_path: Path) -> Iterator[CheckMessage]:
 
 @register(Tags.templates, NEXT)
 def check_hidden_guards(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an unguarded callable the scan sees answer a status (`next.W169`).
+    """Warn about an unguarded callable seen answering a status (`next.pages.W031`).
 
     It runs after the first byte under a `loading.djx`, and never on a client trip.
     """

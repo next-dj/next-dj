@@ -47,7 +47,7 @@ Each entry of ``CONTAINERS`` is one simple selector in one of three shapes.
 ``[attr=value]``
    An element whose attribute holds exactly the value, written bare as an identifier or in single or double quotes, such as ``[role=navigation]`` or ``[aria-label="Primary"]``.
 
-A descendant, a class, an id, or a list in one entry is no simple selector, and ``next.E076`` reports it while the whole list falls back to its default.
+A descendant, a class, an id, or a list in one entry is no simple selector, and ``next.conf.E002`` reports it while the whole list falls back to its default.
 Markup inside ``<script>``, ``<style>``, ``<template>``, ``<textarea>``, ``<title>``, and the other raw text elements is never scanned.
 
 The rule

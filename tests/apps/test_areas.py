@@ -7,7 +7,7 @@ from django.dispatch import Signal
 
 import next as next_package
 import next.signals as aggregate
-from next.apps.areas import APPS, MANIFESTS, ROOT
+from next.apps.areas import APPS, CODE_MODULES, MANIFESTS, ROOT
 from next.lifecycle import lifecycle
 from next.manifest import Manifest
 
@@ -50,6 +50,30 @@ class TestManifests:
             if (_ROOT / area / "signals.py").exists()
         }
         assert named == expected
+
+    def test_every_area_codes_module_is_named(self) -> None:
+        named = {manifest.codes for manifest in MANIFESTS if manifest.codes}
+        expected = {
+            import_module(f"next.{area}.codes")
+            for area in _AREAS
+            if area != "checks" and (_ROOT / area / "codes.py").exists()
+        }
+        assert named == expected
+
+    def test_every_codes_module_sits_in_the_area_of_its_manifest(self) -> None:
+        stray = {
+            manifest.name: manifest.codes.__name__
+            for manifest in MANIFESTS
+            if manifest.codes
+            and manifest.codes.__name__ != f"next.{manifest.name}.codes"
+        }
+        assert stray == {}
+
+    def test_the_catalogue_lists_every_named_codes_module_once(self) -> None:
+        named = [manifest.codes for manifest in MANIFESTS if manifest.codes]
+        assert named
+        assert tuple(named) == CODE_MODULES
+        assert len(set(CODE_MODULES)) == len(CODE_MODULES)
 
     def test_the_aggregate_re_exports_every_named_signal(self) -> None:
         names = {

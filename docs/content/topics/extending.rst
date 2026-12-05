@@ -106,7 +106,7 @@ The shipped ``next.partial.JsonPartialProtocolBackend`` implements that contract
 ``FORM_WIZARD_BACKEND`` is singular rather than a list, so the key holds one configuration dict instead of a list of them.
 That shape puts it outside ``extend_default_backend``, which patches an entry of a backend list and rejects any other key.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so an entry that sets only ``OPTIONS`` carries no ``BACKEND``.
-``manage.py check`` reports a value that is no dict as ``next.E051``, a missing or non-string ``BACKEND`` as ``next.E069``, a path that does not import as ``next.E070``, and a class outside the ``FormWizardBackend`` family as ``next.E071``, and a misconfiguration that survives to the first wizard request raises :class:`~django.core.exceptions.ImproperlyConfigured` there rather than being skipped.
+``manage.py check`` reports a value that is no dict as ``next.forms.E009``, a missing or non-string ``BACKEND`` as ``next.forms.E016``, a path that does not import as ``next.forms.E017``, and a class outside the ``FormWizardBackend`` family as ``next.forms.E018``, and a misconfiguration that survives to the first wizard request raises :class:`~django.core.exceptions.ImproperlyConfigured` there rather than being skipped.
 
 Beyond the abstract methods, a base class carries optional hooks whose defaults decline.
 
@@ -305,7 +305,7 @@ Use a strategy when the customisation is a single algorithm rather than a comple
 
 Three strategies are configured at the top level of ``NEXT_FRAMEWORK`` rather than inside a backend ``OPTIONS`` mapping, and the metadata renderer inside the ``METADATA`` scope.
 ``URL_RESOLVER``, ``DEPENDENCY_RESOLVER``, ``COMPONENT_TEMPLATE_LOADER``, and ``METADATA["RENDERER"]`` each hold a single dotted path, and ``next.backends.resolve_setting_class`` reads all four against the base class its key declares, the last one through its ``scope`` argument.
-A value that is not a string is dropped by the settings merge for the three top-level keys, which leaves the default in place, and ``next.E076`` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as ``next.E107``.
+A value that is not a string is dropped by the settings merge for the three top-level keys, which leaves the default in place, and ``next.conf.E002`` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as ``next.pages.E028``.
 
 ``URL_RESOLVER`` names a ``django.urls.resolvers.URLResolver`` subclass, and the framework builds one instance of that class around the lazy list of page and form-action patterns.
 Swap it to change how a request path is matched against those patterns, for example to trade the default trie for a different index.
@@ -322,7 +322,7 @@ The loader decides where a component body comes from and how long a compiled tem
 ``METADATA["RENDERER"]`` names a ``next.pages.MetadataRenderer`` subclass, whose ``render(resolved)`` turns the ``ResolvedMetadata`` of one response into the markup ``{% metadata %}`` writes into the head.
 The resolve has already read the request and the settings, so the renderer sees neither and cannot lose a policy.
 Subclass ``HtmlMetadataRenderer`` and extend its ``sections`` or override a ``render_<name>`` hook to add a tag while keeping every stock one, see :doc:`/content/ref/metadata` for the contract.
-A path that does not import or names no concrete subclass is ``next.E107``, and a render with it falls back to ``HtmlMetadataRenderer``.
+A path that does not import or names no concrete subclass is ``next.pages.E028``, and a render with it falls back to ``HtmlMetadataRenderer``.
 
 Signals
 -------

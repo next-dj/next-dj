@@ -150,7 +150,7 @@ Configuring the default backend
 ``module_tag``.
    Format string for ``<script type="module">`` tags.
 
-Every template takes ``{nonce_attr}`` as well, which renders the ``nonce`` attribute of the request's CSP nonce or nothing without one, and a template that leaves it out while a nonce is active triggers ``next.W117``.
+Every template takes ``{nonce_attr}`` as well, which renders the ``nonce`` attribute of the request's CSP nonce or nothing without one, and a template that leaves it out while a nonce is active triggers ``next.static.W012``.
 
 Bake attributes such as ``crossorigin``, ``defer``, or ``integrity`` directly into the format string.
 This covers most customisation without a subclass, see :doc:`/content/howto/write-a-static-backend` for a worked example.
@@ -256,28 +256,28 @@ The static checks validate the backend configuration at startup.
 Run ``uv run python manage.py check`` after editing the backend list.
 The full list of static check codes lives in :doc:`/content/ref/system-checks`.
 
-``next.W030``.
+``next.static.W001``.
    An empty ``STATIC_BACKENDS`` list is a warning, because the framework falls back to ``StaticFilesBackend``.
 
-``next.E037``.
+``next.static.E002``.
    An entry that is not a dict is an error.
 
-``next.E092``.
+``next.static.E005``.
    A ``BACKEND`` value that is not a dotted string is an error.
 
-``next.E038``.
+``next.static.E003``.
    Two entries naming the same ``BACKEND`` are refused, so a second instance of one class is not a supported shape.
 
-``next.E036``.
+``next.static.E001``.
    A ``BACKEND`` path that does not import is an error.
 
-``next.E093``.
+``next.static.E006``.
    A ``BACKEND`` class outside the ``StaticBackend`` family is an error.
 
-``next.W031``.
+``next.static.W002``.
    A ``css_tag``, ``js_tag``, or ``module_tag`` template that carries no ``{url}`` placeholder raises the warning, because the rendered tag would carry no asset URL.
 
-``next.E139``.
+``next.static.E008``.
    A tag template that ``str.format`` cannot fill with its fields is an error, and the default tag renders in its place.
 
 See also

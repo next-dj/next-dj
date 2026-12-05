@@ -3,7 +3,7 @@
 from next.manifest import Bind, Manifest
 from next.ports import page_scan_slot
 
-from . import checks, signals
+from . import checks, codes, signals
 from .compression import compress_declaration
 from .defer import defer_declaration
 from .ports import PageScanImpl
@@ -15,6 +15,7 @@ manifest = Manifest(
     ports=(Bind(page_scan_slot, PageScanImpl()),),
     declarations=(transaction_declaration, compress_declaration, defer_declaration),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

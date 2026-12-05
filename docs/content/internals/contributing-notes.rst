@@ -70,16 +70,19 @@ System checks
 ~~~~~~~~~~~~~
 
 Every check lives next to the subsystem it validates.
-The codes follow ``next.E<NNN>`` for errors and ``next.W<NNN>`` for warnings.
+An id reads ``next.<area>.<level letter><number>``, such as ``next.static.W004``.
+Each area numbers its errors and its warnings from 001, and a number is never issued twice.
 A new check function lands in the area's checks and registers with ``@register`` when that module is imported.
 A new area's checks module is named by the ``checks`` field of the area manifest, and ``tests/checks/test_catalog.py`` fails until it is.
 The area's checks are one module while one file holds them, and a package of one-word submodules once it does not, as in ``next/forms/checks/``, ``next/partial/checks/``, ``next/seo/checks/``, and ``next/pages/checks/``, the largest of the four.
+A check builds its message through a ``CheckCode`` constant declared in the ``codes.py`` of its area, which the ``codes`` field of the manifest names, see :ref:`internals-adding-an-area-codes`.
 Every checks module is held to the coverage gate like any other module, and a branch no configuration reaches is removed.
 
 The catalogue binds a core check alone.
 A third-party package registers its checks the ordinary Django way, by decorating them with ``django.core.checks.register`` from a module its ``AppConfig.ready`` imports, and the framework neither knows nor needs to know about them.
 Decorating with ``@register(NEXT)`` from ``next.checks`` puts a third-party check under the ``next`` tag, so ``manage.py check --tag next`` reaches it beside the framework ones, which is the only coupling on offer.
 The difference is a place in the area manifests, which a package outside ``next/`` neither gets nor needs.
+A package of your own declares its codes the same way, under its own label, see :doc:`/content/howto/declare-your-own-check-codes`.
 
 Signals
 ~~~~~~~

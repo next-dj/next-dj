@@ -240,7 +240,7 @@ Choosing the server
 ~~~~~~~~~~~~~~~~~~~
 
 Once the server ``NEXT_FRAMEWORK['DEV_SERVER']`` names is installed, uvicorn by default, it runs the system checks and the migration check as Django does, then serves the project over ASGI on that server.
-The checks run before the command resolves the server, so a ``DEV_SERVER`` that names no server stops it with ``next.E212``, and under ``--skip-checks`` with a ``CommandError`` that names the path and ``next.E212``.
+The checks run before the command resolves the server, so a ``DEV_SERVER`` that names no server stops it with ``next.server.E001``, and under ``--skip-checks`` with a ``CommandError`` that names the path and ``next.server.E001``.
 The app is the one the ``ASGI_APPLICATION`` setting names by dotted path, the key Daphne and Channels read, since Django has no ASGI setting of its own.
 Without the setting it is ``next.realtime.application`` over :func:`~django.core.asgi.get_asgi_application`, which serves the realtime WebSocket at ``REALTIME['WS_PATH']`` and turns ``ws`` on for the process.
 
@@ -266,7 +266,7 @@ Fallback and application order
 When the default ``DEV_SERVER`` finds no uvicorn, or with ``--wsgi``, the command is Django's ``runserver`` with the static serving of ``django.contrib.staticfiles``.
 
 Django runs the command of the application listed first in ``INSTALLED_APPS``, so ``next`` sits above ``django.contrib.staticfiles``, as Daphne asks of its own ``runserver``.
-Listed below it, ``manage.py runserver`` is the staticfiles command and serves WSGI, where the pages speak SSE, and ``next.W148`` reports the order while an ASGI server is installed.
+Listed below it, ``manage.py runserver`` is the staticfiles command and serves WSGI, where the pages speak SSE, and ``next.server.W001`` reports the order while an ASGI server is installed.
 A framework CLI that serves the same app calls ``serve_development`` from ``next.server.asgi``, see :doc:`server`.
 
 .. code-block:: python
@@ -308,7 +308,7 @@ Hypercorn stands in here as one example, and the framework depends on neither it
    NEXT_FRAMEWORK = {"DEV_SERVER": "config.devserver.HypercornServer"}
 
 The rest of the command stays the same, from the system checks and Django's autoreloader to the static files and the banner.
-A path that does not import or names no class with a ``run`` method is ``next.E212`` at ``manage.py check`` and at ``manage.py runserver``.
+A path that does not import or names no class with a ``run`` method is ``next.server.E001`` at ``manage.py check`` and at ``manage.py runserver``.
 
 See also
 --------

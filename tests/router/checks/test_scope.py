@@ -43,12 +43,12 @@ def _messages(count: int = 2, **router: object) -> list[str]:
         override_next_settings(ROUTER={"SCOPE": "all", **router}),
     ):
         messages = check_router_scope()
-    assert {message.id for message in messages} <= {"next.W191"}
+    assert {message.id for message in messages} <= {"next.router.W006"}
     return [f"{message.msg} {message.hint}" for message in messages]
 
 
 class TestRouterScope:
-    """`next.W191` names the routes beyond pages the `all` scope fetches first."""
+    """`next.router.W006` names the non-page routes the `all` scope fetches first."""
 
     @pytest.fixture(autouse=True)
     def _caches(self) -> Iterator[None]:
@@ -117,12 +117,12 @@ def _stranded(*patterns: URLPattern | URLResolver, **router: object) -> list[str
     module.urlpatterns = list(patterns)
     with override_settings(ROOT_URLCONF=module), override_next_settings(ROUTER=router):
         messages = check_stranded_pages()
-    assert {message.id for message in messages} <= {"next.W192"}
+    assert {message.id for message in messages} <= {"next.router.W007"}
     return [f"{message.msg} {message.hint}" for message in messages]
 
 
 class TestStrandedPages:
-    """`next.W192` names the pages the `pages` scope loads as a document, and why."""
+    """`next.router.W007` names the pages the `pages` scope loads as a document."""
 
     @pytest.fixture(autouse=True)
     def _caches(self) -> Iterator[None]:

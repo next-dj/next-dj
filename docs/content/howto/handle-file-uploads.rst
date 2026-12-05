@@ -70,7 +70,7 @@ The tag also emits the CSRF token and the hidden ``_next_form_origin`` field on 
 .. note::
 
    The walkthrough renders the file input through the plain Django widget, ``{{ form.file }}``.
-   To render the file control through a component, give the field ``ComponentFileWidget`` rather than ``ComponentWidget``, a pairing the ``next.W055`` system check warns about at startup.
+   To render the file control through a component, give the field ``ComponentFileWidget`` rather than ``ComponentWidget``, a pairing the ``next.forms.W003`` system check warns about at startup.
    The file widget makes the form multipart on its own, so the ``{% form %}`` tag still needs no ``enctype`` argument.
    See :ref:`topics-forms-field-components-files` for the widget and its component contract.
 
@@ -78,7 +78,7 @@ The tag also emits the CSRF token and the hidden ``_next_form_origin`` field on 
 
    Keep file fields out of ``FormWizard`` steps.
    Wizard storage persists each step's ``cleaned_data`` between requests, and an uploaded file does not survive that round trip.
-   The ``next.W058`` check flags a ``FileField`` or ``ImageField`` in a static wizard step, so collect the upload in a standalone form action like the one on this page.
+   The ``next.forms.W006`` check flags a ``FileField`` or ``ImageField`` in a static wizard step, so collect the upload in a standalone form action like the one on this page.
 
 Configure media storage.
 

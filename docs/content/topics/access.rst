@@ -52,7 +52,7 @@ A row the scope does not see answers 404 before the permission on that row is as
 The row shares its cache entry with a ``DObject`` parameter of the same model and primary key, so a page that also shows the book reads it with one query.
 ``obj`` takes ``DObject[Model]`` alone, and a string, a ``DObject`` with a parent, or a bare model raises ``TypeError`` where the call is written, since the check runs before any context exists.
 
-``manage.py check`` reports a page the declaration binds whose route does not capture the kwarg as ``next.E162``, because every request to that page would raise ``UnboundObjectError``.
+``manage.py check`` reports a page the declaration binds whose route does not capture the kwarg as ``next.deps.E007``, because every request to that page would raise ``UnboundObjectError``.
 
 Inheritance
 -----------
@@ -95,17 +95,17 @@ A directory that needs a rule of its own for its subtree but serves no page of i
 
 Such a ``page.py`` has no ``render``, no ``template``, and no template a loader finds, and it declares at least one thing with ``inherit=True``.
 It routes no URL, even beside or under a ``layout.djx``, while its ``inherit=True`` declarations bind every page below it.
-``next.E012`` does not report it for its missing body, ``manage.py routes``, ``manage.py permissions``, and the sitemap leave it out, and a request to its directory answers 404 unless another tree routes that URL.
-``manage.py check`` warns with ``next.W128`` when no page and no action sits below it, since it then guards nothing.
+``next.pages.E005`` does not report it for its missing body, ``manage.py routes``, ``manage.py permissions``, and the sitemap leave it out, and a request to its directory answers 404 unless another tree routes that URL.
+``manage.py check`` warns with ``next.forms.W012`` when no page and no action sits below it, since it then guards nothing.
 A declaration without ``inherit=True`` in such a file binds only its own page, which it does not serve, and the actions of its directory.
-``manage.py check`` reports ``next.E166`` for it, alone or beside ``inherit=True`` declarations, when the directory declares no action, since the declaration then protects nothing.
+``manage.py check`` reports ``next.forms.E022`` for it, alone or beside ``inherit=True`` declarations, when the directory declares no action, since the declaration then protects nothing.
 The fix is ``inherit=True`` on the declaration or a template that makes the file a page.
 A ``page.py`` without a body that only registers a ``@context(..., inherit_context=True)`` serves its subtree the same way, see :doc:`context`.
-One that only declares an ``@action`` serves that action, which answers to its rule, and one that passes nothing below it and serves no action is ``next.E012``.
+One that only declares an ``@action`` serves that action, which answers to its rule, and one that passes nothing below it and serves no action is ``next.pages.E005``.
 
 A route group is such a directory with a name in parentheses, such as ``(app)/``.
 An inherited rule in its ``page.py`` covers every page below the group and adds no URL segment, see :ref:`topics-file-router-route-groups`.
-A group ``page.py`` without a body follows the rules above, so a declaration without ``inherit=True`` in it is ``next.E166``.
+A group ``page.py`` without a body follows the rules above, so a declaration without ``inherit=True`` in it is ``next.forms.E022``.
 
 The same file may carry ``metadata``, such as a ``breadcrumb`` for the crumb trail of the pages below, see :doc:`seo/breadcrumbs`.
 
@@ -133,7 +133,7 @@ A booking receipt that opens from a direct link under a tree that requires a log
 
 A requirement declared below the lift binds again, so ``receipt/admin/`` requires a login and a permission.
 The requirements lifted above stay lifted there, so the page answers to what ``receipt/admin/page.py`` declares and to nothing of ``bookings/pages/page.py``.
-``public()`` beside a ``login_required()`` or a ``permission_required()`` of the same file opens nothing and lifts nothing, whatever ``inherit`` each carries, so ``manage.py check`` reports it as ``next.E163``.
+``public()`` beside a ``login_required()`` or a ``permission_required()`` of the same file opens nothing and lifts nothing, whatever ``inherit`` each carries, so ``manage.py check`` reports it as ``next.pages.E040``.
 
 A lift is allowed and stays visible.
 ``manage.py permissions`` shows ``public`` in the ``Access`` column of every page under the lift and names the lifting file as ``public (bookings/pages/booking/[int:booking]/receipt/page.py)`` in the ``Sources`` column, see :doc:`/content/ref/management`.
@@ -162,7 +162,7 @@ The key closes the page trees and nothing else.
 A Django view of the project, such as a view in a ``views.py`` or one that calls ``render_component()``, stays open under the key, and the middleware or :func:`~django.contrib.auth.decorators.login_required` on the view closes it.
 A project that routes its own views beside the trees therefore keeps the middleware, and a project whose views all live in page trees needs the key alone.
 
-``manage.py check`` warns with ``next.W130`` about ``"LOGIN_REQUIRED": False`` written beside the middleware, which asks the login anyway, and with ``next.W131`` about ``"LOGIN_REQUIRED": True`` without ``django.contrib.auth`` or its ``AuthenticationMiddleware``, since no request then carries a signed-in user.
+``manage.py check`` warns with ``next.permissions.W002`` about ``"LOGIN_REQUIRED": False`` written beside the middleware, which asks the login anyway, and with ``next.permissions.W003`` about ``"LOGIN_REQUIRED": True`` without ``django.contrib.auth`` or its ``AuthenticationMiddleware``, since no request then carries a signed-in user.
 
 public() and login_not_required
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -195,7 +195,7 @@ The framework sets that mark on the view of every page whose rule is public, so 
    * - ``manage.py permissions``
      - A ``view`` row reading ``public``.
      - ``public`` with the file that opened the rule.
-   * - ``next.W129``
+   * - ``next.forms.W013``
      - Not applicable.
      - Counts as an access declaration that opens its actions on purpose, so they draw no warning.
 
@@ -214,7 +214,7 @@ A ``component.py`` declares for its own component alone, through ``component.log
 It has no ``inherit`` and no ``public()``, and a refused request renders the component as an empty string, with no redirect and no 403, see :ref:`topics-permissions-tree`.
 An ``@action`` in a ``component.py`` answers to the rule of its directory joined with what the component declares, so a user the component hides from cannot post to it either.
 A component whose check refuses the user also publishes none of its ``serialize=True`` context, because those values reach the page collector only after the grant.
-A POST renders no component, so a permission on a context, ``obj="name"``, finds no object there, the action refuses every user, and ``manage.py check`` reports it as ``next.E165``.
+A POST renders no component, so a permission on a context, ``obj="name"``, finds no object there, the action refuses every user, and ``manage.py check`` reports it as ``next.forms.E021``.
 
 .. _topics-access-intercepts:
 
@@ -235,11 +235,11 @@ The ``render()`` of an intercept page never runs.
 
 The URL kwargs of a zone request are the ones of the target URL.
 An object permission on the intercept, ``page.permission_required(perm, obj=DObject[Photo])``, loads the row by the matching kwarg of the target.
-``manage.py check`` reports a kwarg the target lacks as ``next.E162``.
+``manage.py check`` reports a kwarg the target lacks as ``next.deps.E007``.
 
 The intercept falls under the default login, see :ref:`topics-access-default-login`.
 An intercept that declares nothing requires a login under ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware`` even over a target that calls ``page.public()``, and an anonymous visitor then gets a login redirect inside the modal.
-``manage.py check`` warns with ``next.W140``, and ``page.public()`` on the intercept lifts the default.
+``manage.py check`` warns with ``next.pages.W027``, and ``page.public()`` on the intercept lifts the default.
 
 A form or an action posted from the modal travels the form path, where a denied intercept answers 403, also under a login rule, since that path sends no redirect.
 An action keeps the rule of its owner joined with the rule of the posted origin, so the guard of an action protects a mutation and the modal does not.
@@ -260,7 +260,7 @@ In a process that does not, a new ``page.py`` above a page, or an edit to one, a
 
 A declaration binds to the module that calls it, and only a call from the top level of that module counts.
 A call made inside a function, such as ``render()``, a context function, or a helper that a page calls, raises ``DeclarationOutsideModuleError``, so no request can rewrite the rule of a page.
-A ``page.py`` a loader ran outside every tree declares for nothing, and ``manage.py check`` reports it as ``next.E164``.
+A ``page.py`` a loader ran outside every tree declares for nothing, and ``manage.py check`` reports it as ``next.pages.E041``.
 
 .. _topics-access-tree-boundary:
 
@@ -280,7 +280,7 @@ Under the default login an anonymous request meets the login redirect first, the
 A ``Patches.morph`` onto a page under a broken ``page.py`` raises ``PageModuleImportError`` too.
 An intercept page under a broken ``page.py`` is refused as a routed page is, on a zone request and inside ``Patches.morph_zone`` or a form outcome alike.
 The chain is read again on every request while a file in it is broken, so a fixed ``page.py`` serves on the next request.
-``manage.py check`` reports the failure as ``next.E017``.
+``manage.py check`` reports the failure as ``next.pages.E007``.
 
 See also
 --------
@@ -292,4 +292,4 @@ See also
    :doc:`context` for ``inherit_context=True``.
    :doc:`/content/ref/pages` for the ``page`` object.
    :doc:`/content/ref/settings` for ``LOGIN_REQUIRED``.
-   :doc:`/content/ref/system-checks` for ``next.E162`` to ``next.E164``, ``next.E166``, and ``next.W128`` to ``next.W131``.
+   :doc:`/content/ref/system-checks` for ``next.deps.E007``, ``next.pages.E040``, ``next.pages.E041``, ``next.forms.E022``, ``next.forms.W012``, ``next.forms.W013``, ``next.permissions.W002``, and ``next.permissions.W003``.

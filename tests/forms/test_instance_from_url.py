@@ -167,11 +167,11 @@ def _flagged_unknown_field(class_name: str) -> bool:
     )
 
 
-class TestValidateInstanceFromUrlE048:
-    """_validate_instance_from_url records unknown model fields for E048."""
+class TestValidateInstanceFromUrlUnknownFields:
+    """_validate_instance_from_url records unknown model fields for next.forms.E006."""
 
     def test_unknown_field_recorded(self) -> None:
-        """A spec naming a field absent on the model records into the E048 list."""
+        """A spec naming a field absent on the model feeds the next.forms.E006 list."""
 
         class UnknownFieldForm(ModelForm):
             class Meta:
@@ -227,11 +227,11 @@ class TestValidateInstanceFromUrlE048:
         assert not _flagged_unknown_field("NoModelForm")
 
 
-class TestValidateInstanceFromUrlE049:
-    """_validate_instance_from_url records non-ModelForm usage for E049."""
+class TestValidateInstanceFromUrlNonModelForm:
+    """_validate_instance_from_url records non-ModelForm usage for next.forms.E007."""
 
     def test_non_model_form_recorded(self, settings, tmp_path) -> None:
-        """instance_from_url on a plain Form records into the E049 list."""
+        """instance_from_url on a plain Form records into the next.forms.E007 list."""
         settings.BASE_DIR = tmp_path
         app_dir = tmp_path / "myapp"
         app_dir.mkdir()
@@ -250,30 +250,30 @@ class TestValidateInstanceFromUrlE049:
         )
 
 
-class TestChecksE048E049:
+class TestInstanceFromUrlChecks:
     """check_instance_from_url_* turn accumulator entries into Error messages."""
 
     def test_unknown_field_check_emits_one_error(self) -> None:
-        """Each unknown-field entry produces one next.E048 error."""
+        """Each unknown-field entry produces one next.forms.E006 error."""
         registration_diagnostics.instance_from_url_unknown_field.append(
             ("SomeForm", "auth.Group", "does_not_exist")
         )
         errors = check_instance_from_url_unknown_field()
         assert len(errors) == 1
-        assert errors[0].id == "next.E048"
+        assert errors[0].id == "next.forms.E006"
         assert "SomeForm" in errors[0].msg
         assert "does_not_exist" in errors[0].msg
 
     def test_non_model_form_check_emits_one_error(self) -> None:
-        """Each non-ModelForm entry produces one next.E049 error."""
+        """Each non-ModelForm entry produces one next.forms.E007 error."""
         registration_diagnostics.instance_from_url_on_non_model_form.append("PlainForm")
         errors = check_instance_from_url_on_non_model_form()
         assert len(errors) == 1
-        assert errors[0].id == "next.E049"
+        assert errors[0].id == "next.forms.E007"
         assert "PlainForm" in errors[0].msg
 
     def test_empty_lists_yield_no_errors(self) -> None:
-        """No accumulator entries means no E048/E049 errors."""
+        """No accumulator entries means no next.forms.E006/next.forms.E007 errors."""
         assert check_instance_from_url_unknown_field() == []
         assert check_instance_from_url_on_non_model_form() == []
 

@@ -6,7 +6,7 @@ import reprlib
 from typing import TYPE_CHECKING, Final, cast
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template.defaulttags import CsrfTokenNode
 from django.template.library import SimpleNode
 from django.urls import NoReverseMatch
@@ -21,6 +21,15 @@ from next.checks.common import (
 )
 from next.conf.defaults import USER_SETTING
 from next.csrf import CsrfDelivery, csrf_delivery, csrf_url
+from next.pages.codes import (
+    E_PAGE_CSRF_DELIVERY_UNKNOWN,
+    E_PAGE_CSRF_ENDPOINT_UNROUTED,
+    E_PAGE_RESPONSE_DECLARATION_INVALID,
+    W_PAGE_CONDITIONAL_GET_ORDER,
+    W_PAGE_CSRF_SESSIONS_PRIVATE,
+    W_PAGE_SHARED_CSRF_TOKEN_TAG,
+    W_PAGE_SHARED_LOCALE_MIXED,
+)
 from next.pages.loaders import load_python_module_memo
 from next.pages.responses import cache_control, cache_problems, headers_problems
 from next.utils import is_middleware, middleware_listed
@@ -33,6 +42,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from django.template.base import Template
+
+    from next.checks import CheckCode
 
 
 _LOCALE_MIDDLEWARE: Final = "django.middleware.locale.LocaleMiddleware"
@@ -90,7 +101,7 @@ def _page_modules() -> Iterator[tuple[Path, object, object]]:
 def check_page_response_declarations(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Require a readable `cache` and `headers` in every `page.py` (`next.E131`)."""
+    """Require readable `cache` and `headers` in every `page.py` (`next.pages.E037`)."""
     errors: list[CheckMessage] = []
     for page_path, cache, headers in _page_modules():
         for name, value, problems in (
@@ -99,12 +110,11 @@ def check_page_response_declarations(
         ):
             if problems:
                 errors.append(
-                    Error(
+                    E_PAGE_RESPONSE_DECLARATION_INVALID.emit(
                         f"{page_path} declares {name} = {reprlib.repr(value)}, and "
                         f"{', '.join(problems)}. The response does not carry it as "
                         "written.",
                         obj=str(page_path),
-                        id="next.E131",
                     )
                 )
     return errors
@@ -112,18 +122,17 @@ def check_page_response_declarations(
 
 @register(NEXT)
 def check_csrf_delivery(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require `CSRF_DELIVERY` to name a delivery mode (`next.E132`)."""
+    """Require `CSRF_DELIVERY` to name a delivery mode (`next.pages.E038`)."""
     raw = getattr(settings, USER_SETTING, None)
     value = raw.get("CSRF_DELIVERY") if isinstance(raw, dict) else None
     if not isinstance(value, str) or value in set(CsrfDelivery):
         return []
     modes = ", ".join(repr(mode.value) for mode in CsrfDelivery)
     return [
-        Error(
+        E_PAGE_CSRF_DELIVERY_UNKNOWN.emit(
             f"NEXT_FRAMEWORK['CSRF_DELIVERY'] is {value!r}, which names no delivery "
             f"mode, so pages deliver the token as under 'auto'. Write one of {modes}.",
             obj=settings,
-            id="next.E132",
         )
     ]
 
@@ -132,7 +141,7 @@ def check_csrf_delivery(*args: object, **kwargs: object) -> list[CheckMessage]:
 def check_csrf_endpoint_reversible(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Require the token endpoint wherever a page may defer its token (`next.E148`).
+    """Require the token endpoint where a page may defer its token (`next.pages.E039`).
 
     `auto` defers only on a page a shared cache may store, so it needs one such page.
     """
@@ -145,13 +154,12 @@ def check_csrf_endpoint_reversible(
         csrf_url()
     except NoReverseMatch:
         return [
-            Error(
+            E_PAGE_CSRF_ENDPOINT_UNROUTED.emit(
                 f"NEXT_FRAMEWORK['CSRF_DELIVERY'] is {mode.value!r}, so a page may "
                 "leave its CSRF token to the _next/csrf/ endpoint, but ROOT_URLCONF "
                 "does not route it. Pages fall back to embedding the token.",
                 hint="Add path('', include('next.urls')) to ROOT_URLCONF.",
                 obj=settings,
-                id="next.E148",
             )
         ]
     return []
@@ -199,30 +207,29 @@ def shared_page_paths() -> tuple[Path, ...]:
     )
 
 
-def private_pages_warning(cause: str, check_id: str) -> list[CheckMessage]:
+def private_pages_warning(cause: str, code: CheckCode) -> list[CheckMessage]:
     """Warn that a setting makes every page a CDN may store private, for `cause`."""
     pages = shared_page_paths()
     if not pages:
         return []
     return [
-        DjangoWarning(
+        code.emit(
             "Every page declaring a cache a CDN may hold is sent with Cache-Control: "
             f"private, since {cause} Pages affected: {_listed(pages)}.",
             obj=settings,
-            id=check_id,
         )
     ]
 
 
 @register(NEXT)
 def check_csrf_in_session(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when `CSRF_USE_SESSIONS` makes every shared page private (`next.W121`)."""
+    """Warn when `CSRF_USE_SESSIONS` makes shared pages private (`next.pages.W019`)."""
     if not getattr(settings, "CSRF_USE_SESSIONS", False):
         return []
     return private_pages_warning(
         "CSRF_USE_SESSIONS reads the session on every request. Keep the CSRF token "
         "in its cookie, or drop the shared cache.",
-        "next.W121",
+        W_PAGE_CSRF_SESSIONS_PRIVATE,
     )
 
 
@@ -242,7 +249,7 @@ def _guarded(middleware: list[object]) -> bool:
 
 @register(NEXT)
 def check_conditional_get_order(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a cookie may be set on a shared 304 (`next.W124`).
+    """Warn when a cookie may be set on a shared 304 (`next.pages.W020`).
 
     `ConditionalGetMiddleware` copies a shared cache onto the 304 it builds.
     """
@@ -259,7 +266,7 @@ def check_conditional_get_order(*args: object, **kwargs: object) -> list[CheckMe
     if not pages:
         return []
     return [
-        DjangoWarning(
+        W_PAGE_CONDITIONAL_GET_ORDER.emit(
             f"settings.MIDDLEWARE lists {', '.join(outer)} above "
             "ConditionalGetMiddleware, and it may set a cookie on the 304 that "
             "middleware builds after the page made its response private, so a public "
@@ -270,7 +277,6 @@ def check_conditional_get_order(*args: object, **kwargs: object) -> list[CheckMe
                 f"list {_CACHE_GUARD} first, which makes such a response private."
             ),
             obj=settings,
-            id="next.W124",
         )
     ]
 
@@ -289,17 +295,16 @@ def renders_runtime(template: Template) -> bool:
     return any(getattr(node.func, "__name__", None) == _RUNTIME_TAG for node in nodes)
 
 
-def shared_warning(page_path: Path, text: str, check_id: str) -> CheckMessage:
+def shared_warning(page_path: Path, text: str, code: CheckCode) -> CheckMessage:
     """Return a warning about a page a CDN may store, `text` naming the problem."""
-    return DjangoWarning(
+    return code.emit(
         f"{_named(page_path)} declares a cache a CDN may hold, but {text}",
         obj=str(page_path),
-        id=check_id,
     )
 
 
 def _csrf_token_tag(page_path: Path, template: Template) -> CheckMessage | None:
-    """Return `next.W113` for a shared page rendering `{% csrf_token %}`."""
+    """Return `next.pages.W017` for a shared page rendering `{% csrf_token %}`."""
     if not template.nodelist.get_nodes_by_type(CsrfTokenNode):
         return None
     return shared_warning(
@@ -307,7 +312,7 @@ def _csrf_token_tag(page_path: Path, template: Template) -> CheckMessage | None:
         "it renders {% csrf_token %}, which sets the CSRF cookie, so every response "
         "is sent with Cache-Control: private. Post through {% form %}, which leaves "
         "the token to the runtime.",
-        "next.W113",
+        W_PAGE_SHARED_CSRF_TOKEN_TAG,
     )
 
 
@@ -352,7 +357,7 @@ def check_shared_page_responses(*args: object, **kwargs: object) -> list[CheckMe
                     "LocaleMiddleware picks its language per request outside "
                     "i18n_patterns(), so a CDN hands one language to every visitor. "
                     "Route the pages through i18n_patterns().",
-                    "next.W114",
+                    W_PAGE_SHARED_LOCALE_MIXED,
                 )
             )
     return warnings

@@ -130,7 +130,7 @@ class PageContextRegistry:
         """Start with an empty registry, calling `on_change` after every write."""
         self._on_change = on_change
         self._context_registry: dict[Path, dict[str | None, PageContextEntry]] = {}
-        # Keyless callables share the `None` slot, so overwritten names feed E018.
+        # Keyless callables share the `None` slot, so overwrites feed `next.pages.E008`.
         self._keyless_conflicts: dict[Path, list[str]] = {}
         self._misattributions = MisattributionLog()
         self._version = 0
@@ -174,7 +174,7 @@ class PageContextRegistry:
     ) -> None:
         """Record a `@context` whose callable was declared outside the running file.
 
-        It binds to `declared_in`, which `registered_from` never renders (`next.E074`).
+        Binds to `declared_in`, never rendered by `registered_from` (`next.pages.E015`).
         """
         self._misattributions.record(registered_from, declared_in, func)
 

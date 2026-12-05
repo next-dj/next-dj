@@ -292,6 +292,7 @@ ignore = [
 "build_hooks.py" = ["D100"]
 "docs/prose_lint.py" = ["INP001", "D100"]
 "docs/snippet_lint.py" = ["INP001", "D100"]
+"docs/_ext/*.py" = ["INP001"]
 # The ASCII banner is the package docstring, so summary-line rules cannot hold there
 "next/__init__.py" = ["D205", "D210", "D400", "D415"]
 # `DEFAULTS` is open for third-party keys and every value carries the shape of its own

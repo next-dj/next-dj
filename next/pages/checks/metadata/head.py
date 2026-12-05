@@ -8,11 +8,23 @@ from typing import TYPE_CHECKING, Final, cast
 from urllib.parse import urlsplit
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template.base import TextNode
 
 from next.checks import NEXT, SEO, register
 from next.pages.checks.composed import iter_composed_pages
+from next.pages.codes import (
+    E_METADATA_ICON_INVALID,
+    E_METADATA_LINK_INVALID,
+    E_METADATA_LINK_REL_DEDICATED,
+    E_METADATA_NAME_DEDICATED,
+    E_METADATA_VIEWPORT_INVALID,
+    W_METADATA_HEAD_LITERAL,
+    W_METADATA_ICON_REPEATED,
+    W_METADATA_LINK_REL_UNKNOWN,
+    W_METADATA_OG_LOCALE_UNDERIVED,
+    W_METADATA_VIEWPORT_NO_ZOOM,
+)
 from next.pages.loaders import renders_itself
 from next.pages.metadata.resolve import (
     MISSPELT_OG_LOCALES,
@@ -30,6 +42,7 @@ from .templates import TemplateSearch, page_template_path
 if TYPE_CHECKING:
     from django.template.base import NodeList
 
+    from next.checks import CheckCode
     from next.pages.metadata import OpenGraph, Viewport
 
     from .scope import DeclaredSegment
@@ -131,14 +144,11 @@ _LITERALS: Final = {
 }
 
 
-def _declared(item: DeclaredSegment, detail: str, hint: str, code: str) -> Error:
-    return Error(f"{item.source} declares {detail}. {hint}", obj=item.obj, id=code)
-
-
-def _warned(item: DeclaredSegment, detail: str, hint: str, code: str) -> DjangoWarning:
-    return DjangoWarning(
-        f"{item.source} declares {detail}. {hint}", obj=item.obj, id=code
-    )
+def _declared(
+    item: DeclaredSegment, detail: str, hint: str, code: CheckCode
+) -> CheckMessage:
+    """Build the message for a declared segment, its level coming from the code."""
+    return code.emit(f"{item.source} declares {detail}. {hint}", obj=item.obj)
 
 
 def _origin(href: str) -> bool:
@@ -152,7 +162,7 @@ def _origin(href: str) -> bool:
 
 
 def _link_errors(item: DeclaredSegment) -> list[CheckMessage]:
-    """Return `next.E122`, `next.E123` and `next.W105` for the free-form links."""
+    """Return `next.pages.E031`, `next.pages.E032` and `next.pages.W012` for links."""
     messages: list[CheckMessage] = []
     for index, link in enumerate(item.segment.metadata.links):
         where = f"links[{index}]"
@@ -162,7 +172,7 @@ def _link_errors(item: DeclaredSegment) -> list[CheckMessage]:
                 item,
                 f"{where} with rel {rel!r}",
                 f"Declare it through {DEDICATED_RELS[rel]}, which renders it.",
-                "next.E122",
+                E_METADATA_LINK_REL_DEDICATED,
             )
             for rel in rels
             if rel in DEDICATED_RELS
@@ -179,7 +189,7 @@ def _link_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     f"{where} with the href {link.href!r}",
                     "A preconnect or dns-prefetch href is an origin, write it "
                     "without a path.",
-                    "next.E123",
+                    E_METADATA_LINK_INVALID,
                 )
             )
         if "preload" in rels and "as" not in dict(link.attrs):
@@ -188,15 +198,15 @@ def _link_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     item,
                     f"{where} as a preload without 'as'",
                     "Name what it preloads, the browser ignores it otherwise.",
-                    "next.E123",
+                    E_METADATA_LINK_INVALID,
                 )
             )
         messages.extend(
-            _warned(
+            _declared(
                 item,
                 f"{where} with the unknown rel {rel!r}",
                 "Check the spelling, a browser ignores a rel it does not know.",
-                "next.W105",
+                W_METADATA_LINK_REL_UNKNOWN,
             )
             for rel in rels
             if rel not in KNOWN_RELS
@@ -205,7 +215,7 @@ def _link_errors(item: DeclaredSegment) -> list[CheckMessage]:
 
 
 def _icon_errors(item: DeclaredSegment) -> list[CheckMessage]:
-    """Return `next.E124` for a malformed icon and `next.W106` for a repeated one."""
+    """Return `next.pages.E033` for a malformed icon, `next.pages.W013` for a repeat."""
     messages: list[CheckMessage] = []
     icons = item.segment.metadata.icons
     for index, icon in enumerate(icons):
@@ -216,7 +226,7 @@ def _icon_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     item,
                     f"{where} with the sizes {icon.sizes!r}",
                     "Write 'any' or sizes of the form 32x32.",
-                    "next.E124",
+                    E_METADATA_ICON_INVALID,
                 )
             )
         if icon.type is not None and not icon.type.startswith("image/"):
@@ -225,7 +235,7 @@ def _icon_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     item,
                     f"{where} with the type {icon.type!r}",
                     "An icon type is an image/* media type.",
-                    "next.E124",
+                    E_METADATA_ICON_INVALID,
                 )
             )
         if icon.rel == "mask-icon" and icon.color is None:
@@ -234,16 +244,16 @@ def _icon_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     item,
                     f"{where} as a mask-icon without a color",
                     "Safari paints a mask icon in its color, add one.",
-                    "next.E124",
+                    E_METADATA_ICON_INVALID,
                 )
             )
     repeated = Counter((icon.rel, icon.sizes, icon.media) for icon in icons)
     messages.extend(
-        _warned(
+        _declared(
             item,
             f"the icon rel {rel!r} with sizes {sizes!r} and media {media!r} twice",
             "Keep one, the browser picks either at random.",
-            "next.W106",
+            W_METADATA_ICON_REPEATED,
         )
         for (rel, sizes, media), count in repeated.items()
         if count > 1
@@ -263,7 +273,7 @@ def _typed_key(name: str, *, property_: bool) -> str | None:
 
 
 def _name_errors(item: DeclaredSegment) -> list[CheckMessage]:
-    """Return `next.E125` for a free-form name a typed key renders."""
+    """Return `next.pages.E034` for a free-form name a typed key renders."""
     meta = item.segment.metadata
     groups = (("other", meta.other, False), ("properties", meta.properties, True))
     names = {
@@ -276,7 +286,7 @@ def _name_errors(item: DeclaredSegment) -> list[CheckMessage]:
             item,
             f"{group}[{name!r}]",
             f"Declare it through {key}, which renders it and keeps it typed.",
-            "next.E125",
+            E_METADATA_NAME_DEDICATED,
         )
         for group, name, property_ in sorted(names)
         if (key := _typed_key(name, property_=property_)) is not None
@@ -304,7 +314,7 @@ def _scale(value: str) -> float | None:
 
 
 def _viewport_errors(item: DeclaredSegment) -> list[CheckMessage]:
-    """Return `next.E126` for a scale out of range and `next.W107` for no zoom."""
+    """Return `next.pages.E035` for a bad scale and `next.pages.W014` for no zoom."""
     pairs = viewport_pairs(item.segment.metadata.viewport)
     low, high = _SCALE_RANGE
     messages: list[CheckMessage] = []
@@ -318,7 +328,7 @@ def _viewport_errors(item: DeclaredSegment) -> list[CheckMessage]:
                     item,
                     f"the viewport {key} {pairs[key]!r}",
                     "Write a number from 0.1 to 10.",
-                    "next.E126",
+                    E_METADATA_VIEWPORT_INVALID,
                 )
             )
     maximum = _scale(pairs.get("maximum-scale", ""))
@@ -326,12 +336,12 @@ def _viewport_errors(item: DeclaredSegment) -> list[CheckMessage]:
         maximum is not None and maximum < _ZOOM_FLOOR
     ):
         messages.append(
-            _warned(
+            _declared(
                 item,
                 "a viewport that keeps the page from zooming",
                 "Drop user_scalable=False and keep maximum_scale at 2 or more, "
                 "readers with low vision rely on zoom.",
-                "next.W107",
+                W_METADATA_VIEWPORT_NO_ZOOM,
             )
         )
     return messages
@@ -341,7 +351,7 @@ def _viewport_errors(item: DeclaredSegment) -> list[CheckMessage]:
 def check_metadata_head_tags(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate links, icons, names and viewport of every declared segment.
 
-    The ids are `next.E122` to `next.E126` and `next.W105` to `next.W107`.
+    Ids `next.pages.E031` to `next.pages.E035`, `next.pages.W012` to `next.pages.W014`.
     """
     pages = loaded_metadata_pages()
     messages: list[CheckMessage] = []
@@ -377,7 +387,7 @@ def _underived_languages(og: OpenGraph) -> list[str]:
 
 @register(Tags.templates, NEXT, SEO)
 def check_metadata_social_folds(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an og locale Open Graph cannot read (`next.W108`).
+    """Warn about an og locale Open Graph cannot read (`next.pages.W015`).
 
     A language with no `ll_CC` form renders no `og:locale`, reported once.
     """
@@ -390,22 +400,20 @@ def check_metadata_social_folds(*args: object, **kwargs: object) -> list[CheckMe
             continue
         underived.update(_underived_languages(og))
         messages.extend(
-            DjangoWarning(
+            W_METADATA_OG_LOCALE_UNDERIVED.emit(
                 f"{entry.page_path} folds the og locale {code!r}, which Open Graph "
                 f"does not read. {fix}",
                 obj=str(entry.page_path),
-                id="next.W108",
             )
             for code, fix in _explicit_locales(og)
         )
     if underived:
         messages.append(
-            DjangoWarning(
+            W_METADATA_OG_LOCALE_UNDERIVED.emit(
                 f"The languages {', '.join(map(repr, sorted(underived)))} derive no "
                 "ll_CC og:locale, so their pages render none. Set og.locale on "
                 "those pages, or list og.locale_alternates explicitly.",
                 obj=settings,
-                id="next.W108",
             )
         )
     return messages
@@ -425,7 +433,7 @@ def _literal_test(key: str) -> TemplateSearch:
 def check_metadata_head_literals(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when a template writes the viewport or theme-color a fold declares.
 
-    The id is `next.W109`, since the head would carry two tags that disagree.
+    The id is `next.pages.W016`, since the head would carry two tags that disagree.
     """
     pages = loaded_metadata_pages()
     warnings: list[CheckMessage] = []
@@ -444,12 +452,11 @@ def check_metadata_head_literals(*args: object, **kwargs: object) -> list[CheckM
                 continue
             name = key.replace("_", "-")
             warnings.append(
-                DjangoWarning(
+                W_METADATA_HEAD_LITERAL.emit(
                     f"{page_path} folds the metadata key {key!r}, and its composed "
                     f'template already writes a literal <meta name="{name}">. Drop '
                     "the literal tag, {% metadata %} renders it.",
                     obj=str(page_path),
-                    id="next.W109",
                 )
             )
     return warnings

@@ -183,7 +183,7 @@ Page module is not discovered.
 
 The page module raises while importing.
    A ``page.py`` that fails to import keeps its URL, and every request to it answers 500 with ``PageModuleImportError``, the technical page under ``DEBUG`` naming the original error.
-   Run ``uv run python manage.py check``, which imports every page module and reports the failure as ``next.E017``, naming the module path and the exception that stopped it.
+   Run ``uv run python manage.py check``, which imports every page module and reports the failure as ``next.pages.E007``, naming the module path and the exception that stopped it.
 
 Template renders without the notes loop.
    Make sure ``notes/pages/template.djx`` sits next to ``notes/pages/page.py``.

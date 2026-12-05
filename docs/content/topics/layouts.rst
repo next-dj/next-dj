@@ -33,7 +33,7 @@ The collected layouts are composed in order, with the closest layout wrapping th
 The walk does not stop at the page root.
 A ``layout.djx`` in a directory above the page root, such as the application package directory, also joins the chain and wraps every page below it.
 Keep layout files inside the page tree unless that wrapping is intended.
-A layout above the page tree root wraps the page but serves no co-located assets, and ``next.W135`` reports a ``layout.css`` or ``layout.js`` there.
+A layout above the page tree root wraps the page but serves no co-located assets, and ``next.static.W015`` reports a ``layout.css`` or ``layout.js`` there.
 A ``{% layout root %}`` marker in a layout ends the walk, see :ref:`topics-layouts-root`.
 
 .. code-block:: text
@@ -63,8 +63,8 @@ A layout is no body
 
 A ``layout.djx`` wraps the body of a page and is no body itself.
 A ``page.py`` with no ``render``, no ``template``, and no template a loader finds routes no URL, whatever ``layout.djx`` sits beside it or above it.
-``next.E012`` reports such a file when it passes nothing to the pages below it and its directory declares no action, and ``next.E166`` when it declares access without ``inherit=True`` and no action of its directory answers to that rule.
-A ``layout.djx`` in a directory with no page and no action at any depth wraps nothing, and ``next.W128`` names the outermost such directory.
+``next.pages.E005`` reports such a file when it passes nothing to the pages below it and its directory declares no action, and ``next.forms.E022`` when it declares access without ``inherit=True`` and no action of its directory answers to that rule.
+A ``layout.djx`` in a directory with no page and no action at any depth wraps nothing, and ``next.forms.W012`` names the outermost such directory.
 A landing route whose whole markup belongs in the layout shell gets a ``template.djx``, and an empty one is enough.
 
 Layouts in a route group
@@ -138,7 +138,7 @@ The marker rule
 ~~~~~~~~~~~~~~~
 
 Only ``{% load %}`` tags, ``{% comment %}`` blocks, ``{# #}`` comments, ASCII whitespace, and a leading byte order mark may stand before the marker.
-Any other tag or text before it, or a second marker in the same file, is ``next.E168``, and the framework ignores that marker.
+Any other tag or text before it, or a second marker in the same file, is ``next.pages.E042``, and the framework ignores that marker.
 A marker written under ``{% verbatim %}`` is text to the template lexer and counts as no marker.
 The tag renders nothing and accepts the single argument ``root``, see :doc:`/content/ref/template-tags`.
 
@@ -185,10 +185,10 @@ Ancestor layouts that stand nearer to the page than the marker still wrap it.
 Checks
 ~~~~~~
 
-``next.E168`` reports a marker that stands in the wrong place or repeats.
-``next.W133`` reports a layout that writes ``<html`` without a working marker while a layout further out exists, since the page would carry two documents.
-``next.W134`` reports a marker in a ``template.djx`` or a component template, where the tag has no effect.
-``next.W135`` reports co-located assets on a layout above the page tree root.
+``next.pages.E042`` reports a marker that stands in the wrong place or repeats.
+``next.pages.W021`` reports a layout that writes ``<html`` without a working marker while a layout further out exists, since the page would carry two documents.
+``next.pages.W022`` reports a marker in a ``template.djx`` or a component template, where the tag has no effect.
+``next.static.W015`` reports co-located assets on a layout above the page tree root.
 See :doc:`/content/howto/give-a-section-its-own-document-shell` for the full recipe.
 
 Layout template contract
@@ -218,7 +218,7 @@ Composition fills the first placeholder a layout carries, so keep exactly one pe
    </html>
 
 Without the placeholder that layout is skipped during composition, so its own markup vanishes from the output while the page body and every inner layout still render, with no error raised.
-The ``check_layout_templates`` system check emits ``next.W001`` for a ``layout.djx`` sitting next to a discovered page when it carries no placeholder, and ``next.W078`` when it carries more than one.
+The ``check_layout_templates`` system check emits ``next.pages.W001`` for a ``layout.djx`` sitting next to a discovered page when it carries no placeholder, and ``next.pages.W005`` when it carries more than one.
 The check walks every layout of the chain of every page, so both codes surface for a layout in a folder with no page of its own, in a ``DIRS`` root, and above the page tree root, under any application.
 A layout that a root layout cuts away from every chain is judged too, because the check reads the whole ancestry and ignores the cut.
 
@@ -418,8 +418,8 @@ Common pitfalls
 
 Layout markup is missing from the output.
    A ``{% template %}`` placeholder is required in every layout.
-   Without one the framework drops that layout from the chain and renders the page body without its wrapper, which ``next.W001`` reports at check time.
-   A layout carrying two placeholders draws ``next.W078`` instead, because composition fills the first one and the second renders its own fallback in place of the page.
+   Without one the framework drops that layout from the chain and renders the page body without its wrapper, which ``next.pages.W001`` reports at check time.
+   A layout carrying two placeholders draws ``next.pages.W005`` instead, because composition fills the first one and the second renders its own fallback in place of the page.
 
 Inherited context not visible to a sub-page.
    The ``inherit_context=True`` flag is required on the ancestor ``page.py`` that declares the value.
@@ -432,7 +432,7 @@ A ``pages()`` tree misses a requirement.
 Two roots produce one composed page.
    A page composes its layout chain from its own ancestor directories.
    The chain follows the directory the file sits in, so a file routed by two backends composes the same layouts under both routes.
-   The duplicate route itself is reported as ``next.E015``, see :doc:`file-router`.
+   The duplicate route itself is reported as ``next.urls.E007``, see :doc:`file-router`.
 
 See also
 --------

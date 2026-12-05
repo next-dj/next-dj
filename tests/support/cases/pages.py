@@ -40,7 +40,7 @@ PAGE_CONTENT_CASES: tuple[PageContentCase, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class PageBodySourceCase:
-    """One combination of body sources, pinned to the ``next.W043`` report it earns.
+    """One combination of body sources, pinned to the `next.pages.W003` it earns.
 
     `winner` and `shadowed` stay unset for a page carrying one source, which is silent.
     """

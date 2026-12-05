@@ -72,7 +72,7 @@ def _made() -> HttpRequest:
 
 @pytest.mark.usefixtures("router_on")
 class TestRootLayoutPaths:
-    """`next.W176` names a root chrome that reads the path outside its zones."""
+    """`next.router.W001` names a root chrome that reads the path outside its zones."""
 
     def test_path_reads(self, tmp_path: Path) -> None:
         root = write_file(
@@ -93,7 +93,7 @@ class TestRootLayoutPaths:
             ),
         ):
             (message,) = check_root_layout_paths()
-        assert message.id == "next.W176"
+        assert message.id == "next.router.W001"
         assert "reads site_path, request.get_full_path outside" in message.msg
 
     def test_a_clean_root(self, tmp_path: Path) -> None:
@@ -154,4 +154,6 @@ class TestRootLayoutPaths:
             ),
         ):
             messages = check_root_layout_paths()
-        assert [message.id for message in messages] == (["next.W176"] if warned else [])
+        assert [message.id for message in messages] == (
+            ["next.router.W001"] if warned else []
+        )

@@ -86,7 +86,7 @@ The page roots are the trees every configured router reports through ``page_root
 A tree no router routes is not watched, because no edit under it can change a response.
 A backend that does not implement ``page_roots`` reports no tree and is therefore not watched at all.
 The system checks walk exactly that set and no tree beyond it.
-A ``pages`` directory beside the working directory that no router routes is neither watched nor walked, and ``next.W002`` names it instead.
+A ``pages`` directory beside the working directory that no router routes is neither watched nor walked, and ``next.pages.W002`` names it instead.
 
 Every read of a router here is guarded, and the guard drops a value of the wrong type instead of passing it on.
 ``runserver`` boots, ``collectstatic`` runs, and the staticfiles finder answers even when a backend raises from ``page_roots`` or ``components_folder_name``, and equally when it answers the wrong shape.

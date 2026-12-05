@@ -9,12 +9,23 @@ from django.apps import apps
 from django.conf import settings
 from django.core.cache import DEFAULT_CACHE_ALIAS
 from django.core.cache.backends.locmem import LocMemCache
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
-from next.checks import NEXT, register
+from next.checks import NEXT, CheckCode, register
 from next.checks.common import import_backend_class, raw_scope
 from next.conf.defer import SCOPE, defer_option
+from next.defer.codes import (
+    E_DEFER_BINDING_NEEDS_SESSIONS,
+    E_DEFER_SEAL_LIBRARY_MISSING,
+    E_DEFER_SEAL_PROTECTS_NOTHING,
+    E_DEFER_SECRET_KEY_TOO_SHORT,
+    E_DEFER_TOKEN_CACHE_LOCMEM,
+    E_DEFER_TOKEN_CACHE_SHARES_SESSIONS,
+    W_DEFER_BINDING_BINDS_NOBODY,
+    W_DEFER_MAX_AGE_BELOW_SHELL_CACHE,
+    W_DEFER_TOKEN_CACHE_UNPICKLE_RISK,
+)
 from next.defer.connections.settle import AUTHENTICATION
 from next.defer.tokens import CacheStorage, TokenSeal
 from next.defer.tokens.binding import BINDINGS
@@ -82,14 +93,15 @@ def _cache_storage() -> str | None:
     return alias
 
 
-def _missing(path: tuple[str, ...], root: type, code: str, hint: str) -> CheckMessage:
+def _missing(
+    path: tuple[str, ...], root: type, code: CheckCode, hint: str
+) -> CheckMessage:
     """Return the error for a seam whose library does not import in this process."""
-    return Error(
+    return code.emit(
         f"{where(path)} names {root.__name__}, whose library does not import, so no "
         "boundary token can be minted.",
         hint=hint,
         obj=settings,
-        id=code,
     )
 
 
@@ -101,12 +113,11 @@ def _seal_errors() -> list[CheckMessage]:
         return errors
     if not klass.protects and not settings.DEBUG:
         errors.append(
-            Error(
+            E_DEFER_SEAL_PROTECTS_NOTHING.emit(
                 f"{where(_SEAL)} names {klass.__name__}, which protects nothing, while "
                 "DEBUG is off, so anyone can forge a boundary token with any props.",
                 hint="Use next.defer.SignedSeal or next.defer.EncryptedSeal.",
                 obj=settings,
-                id="next.E221",
             )
         )
     if not klass.available():
@@ -114,7 +125,7 @@ def _seal_errors() -> list[CheckMessage]:
             "Install the package the seal needs, the next-dj[crypto] extra for "
             "EncryptedSeal, or use SignedSeal."
         )
-        errors.append(_missing(_SEAL, klass, "next.E230", hint))
+        errors.append(_missing(_SEAL, klass, E_DEFER_SEAL_LIBRARY_MISSING, hint))
     return errors
 
 
@@ -129,13 +140,12 @@ def _binding_errors() -> list[CheckMessage]:
     ):
         return []
     return [
-        Error(
+        E_DEFER_BINDING_NEEDS_SESSIONS.emit(
             f"{where(_BINDING)} {_token_option('BINDING')!r} reads the session, but "
             f"{_SESSIONS_APP} is not installed, so no bound boundary token can be "
             "minted.",
             hint="Add django.contrib.sessions to INSTALLED_APPS or bind otherwise.",
             obj=settings,
-            id="next.E226",
         )
     ]
 
@@ -172,13 +182,12 @@ def _session_cache_errors() -> list[CheckMessage]:
     if alias != sessions and (store is None or store != _store(sessions)):
         return []
     return [
-        Error(
+        E_DEFER_TOKEN_CACHE_SHARES_SESSIONS.emit(
             f"{where(_ALIAS)} is {alias!r}, which stores in the cache the session "
             "engine keeps sessions in, so token entries and sessions evict and expose "
             "each other.",
             hint="Give boundary tokens a cache alias of their own.",
             obj=settings,
-            id="next.E234",
         )
     ]
 
@@ -190,7 +199,7 @@ def _shared_cache_warnings() -> list[CheckMessage]:
     if alias != DEFAULT_CACHE_ALIAS or chosen is not None:
         return []
     return [
-        DjangoWarning(
+        W_DEFER_TOKEN_CACHE_UNPICKLE_RISK.emit(
             f"{where(_ALIAS)} is left at {alias!r} while the token storage keeps "
             "claims in a cache. Django unpickles a cache entry before any MAC is "
             "checked, so whoever can write that cache can run code in every process.",
@@ -199,7 +208,6 @@ def _shared_cache_warnings() -> list[CheckMessage]:
                 "those of the session cache."
             ),
             obj=settings,
-            id="next.W180",
         )
     ]
 
@@ -224,22 +232,21 @@ def _lifetime_warnings() -> list[CheckMessage]:
     if not short:
         return []
     return [
-        DjangoWarning(
+        W_DEFER_MAX_AGE_BELOW_SHELL_CACHE.emit(
             f"The boundary token MAX_AGE of {age} seconds is below the shared cache "
             f"lifetime of {', '.join(short)}, so a cached shell hands out expired "
             "tokens.",
             hint="Raise MAX_AGE to the longest shell lifetime.",
             obj=settings,
-            id="next.W167",
         )
     ]
 
 
 @register(NEXT)
 def check_defer_tokens(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report token seams that forge, fail or expire (`E221`, `E226`, `E230`, `E234`).
+    """Report token seams that forge, fail or expire.
 
-    It also warns about a shared token cache (`W180`) and a short lifetime (`W167`).
+    It also warns about a shared token cache and a short lifetime.
     """
     return [
         *_seal_errors(),
@@ -252,7 +259,7 @@ def check_defer_tokens(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 @register(NEXT)
 def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse a project secret too short to seal boundary tokens with (`next.E231`).
+    """Refuse a project secret too short to seal boundary tokens (`next.defer.E008`).
 
     A declaration only a lazy backend loads at render meets the refusal at mint instead.
     """
@@ -267,13 +274,12 @@ def check_token_keys(*args: object, **kwargs: object) -> list[CheckMessage]:
     if not mints_tokens():
         return []
     return [
-        Error(
+        E_DEFER_SECRET_KEY_TOO_SHORT.emit(
             f"SECRET_KEY or an entry of SECRET_KEY_FALLBACKS is shorter than "
             f"{MIN_KEY_LENGTH} characters, and boundary tokens are signed and "
             "verified with it, so anyone could forge one.",
             hint="Generate each secret with secrets.token_urlsafe(32).",
             obj=settings,
-            id="next.E231",
         )
     ]
 
@@ -293,46 +299,45 @@ def _locmem(alias: str) -> bool:
 
 @register(NEXT, deploy=True)
 def check_token_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse a process-local token cache for a deployment (`next.E223`)."""
+    """Refuse a process-local token cache for a deployment (`next.defer.E003`)."""
     alias = _cache_storage()
     if alias is None or not _locmem(alias):
         return []
     return [
-        Error(
+        E_DEFER_TOKEN_CACHE_LOCMEM.emit(
             f"{where(_ALIAS)} {alias!r} is a locmem cache, which keeps token entries "
             "inside one process, so with several workers or hosts a redeem misses the "
             "entry another process wrote.",
             hint=(
-                "Point CACHE_ALIAS at a shared cache such as Redis, or list next.E223 "
-                "in SILENCED_SYSTEM_CHECKS for a single-process deployment."
+                "Point CACHE_ALIAS at a shared cache such as Redis, or list "
+                "next.defer.E003 in SILENCED_SYSTEM_CHECKS for a "
+                "single-process deployment."
             ),
             obj=settings,
-            id="next.E223",
         )
     ]
 
 
 @register(NEXT)
 def check_token_binding(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a project with accounts mints tokens bound to nobody (`next.W186`)."""
+    """Warn when accounts exist but tokens bind to nobody (`next.defer.W014`)."""
     klass = _token_class("BINDING")
     if not isinstance(klass, type) or not issubclass(klass, SubjectBinding):
         return []
     if klass.binds or not middleware_installed(AUTHENTICATION) or not mints_tokens():
         return []
     return [
-        DjangoWarning(
+        W_DEFER_BINDING_BINDS_NOBODY.emit(
             f"{where(_BINDING)} {_token_option('BINDING')!r} binds nobody, in a "
             "project running AuthenticationMiddleware, so a boundary token minted for "
             "one signed-in user also opens the boundary for any client that obtains "
             "it until it expires.",
             hint=(
                 'Drop BINDING for "auto", set it to "user" or "session", or list '
-                "next.W186 in SILENCED_SYSTEM_CHECKS when every client-trip boundary "
-                "shows public content."
+                "next.defer.W014 in SILENCED_SYSTEM_CHECKS when every client-trip "
+                "boundary shows public content."
             ),
             obj=settings,
-            id="next.W186",
         )
     ]
 

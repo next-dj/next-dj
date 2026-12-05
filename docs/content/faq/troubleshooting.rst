@@ -29,13 +29,13 @@ Page renders without layout
 
 A layout must contain the ``{% template %}`` placeholder, or the paired ``{% #template %}...{% /template %}`` form whose body is a fallback.
 Without one the framework skips that layout during composition, so its markup disappears from the rendered page while the body still renders through the remaining ancestor layouts.
-``manage.py check`` reports ``next.W001`` for a layout that carries no placeholder.
-A layout carrying more than one draws ``next.W078``, because composition fills the first placeholder and every other renders its own fallback in place of the page.
+``manage.py check`` reports ``next.pages.W001`` for a layout that carries no placeholder.
+A layout carrying more than one draws ``next.pages.W005``, because composition fills the first placeholder and every other renders its own fallback in place of the page.
 
 Confirm that ``layout.djx`` sits in the same directory as ``page.py`` or in an ancestor directory.
 
-next.W043 warning
-~~~~~~~~~~~~~~~~~
+next.pages.W003 warning
+~~~~~~~~~~~~~~~~~~~~~~~
 
 A page module declares more than one body source.
 Keep exactly one body source.
@@ -48,8 +48,8 @@ The choices are a ``render`` function, a ``template`` module attribute, or a sib
 Other values raise ``TypeError`` naming the ``page.py`` path.
 See :doc:`/content/topics/pages`.
 
-next.E017 on a page.py that fails to import
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.pages.E007 on a page.py that fails to import
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``page.py`` raised while importing, so the framework loads it as nothing.
 Its ``render``, ``template``, and ``@context`` declarations never take effect, and a sibling ``template.djx`` can otherwise hide the failure.
@@ -64,18 +64,18 @@ The ``page.py`` behind the URL raised while importing.
 The view raises ``PageModuleImportError`` with the original exception as its ``__cause__``, whatever ``DEBUG`` and ``STRICT_LOADING`` hold.
 Under ``DEBUG`` the technical 500 page points at the failing line.
 Without ``DEBUG`` the client sees the generic 500 page, and the server log holds the ``Could not import page module`` record and the ``django.request`` record with the full traceback.
-``uv run python manage.py check`` reports the same failure as ``next.E017``, naming the exception type and message.
+``uv run python manage.py check`` reports the same failure as ``next.pages.E007``, naming the exception type and message.
 See :doc:`/content/ref/pages` for the full import-failure contract.
 
-next.E018 on multiple keyless context functions
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.pages.E008 on multiple keyless context functions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``page.py`` registers more than one keyless ``@context`` callable.
 Keyless callables share one slot, so only the last one runs and the earlier ones are ignored.
 Give each callable a key such as ``@context("name")``, or merge them into a single callable.
 
-next.E029 on a keyless context function
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.pages.E010 on a keyless context function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A keyless context function must be annotated as returning a dict.
 Keyless means the decorator carries no key, whether written as ``@context``, ``@page.context``, or an aliased import.
@@ -123,10 +123,10 @@ Sign in, or hide the form from anonymous visitors in the template, since the gua
 
 The form declares ``Meta.success_message`` but the messages framework is not fully installed.
 Add ``django.contrib.messages`` to ``INSTALLED_APPS`` and ``django.contrib.messages.middleware.MessageMiddleware`` to ``MIDDLEWARE``.
-The framework raises rather than dropping the requested message silently, and ``manage.py check`` reports the gap upfront as ``next.W061``.
+The framework raises rather than dropping the requested message silently, and ``manage.py check`` reports the gap upfront as ``next.forms.W009``.
 
-next.E041 collision
-~~~~~~~~~~~~~~~~~~~
+next.forms.E001 collision
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Two actions are registered under the same name by different handlers.
 Rename one of them or move one to a different scope to avoid the collision.
@@ -143,7 +143,7 @@ Wizard draft disappears between steps
 
 The default ``SessionFormWizardBackend`` stores drafts in the session, so a lost draft means the session itself did not survive.
 Confirm that ``django.contrib.sessions`` is in ``INSTALLED_APPS`` and ``SessionMiddleware`` is enabled.
-``manage.py check`` reports ``next.W056`` when sessions are missing while wizards are registered.
+``manage.py check`` reports ``next.forms.W004`` when sessions are missing while wizards are registered.
 With ``CacheFormWizardBackend`` the usual cause is a local-memory cache under a multi-worker server, where each worker holds its own copy of the draft.
 Point that backend at a shared cache such as Redis, and check that its ``TIMEOUT`` does not expire mid-flow.
 
@@ -158,8 +158,8 @@ See :doc:`/content/topics/forms/wizard-backend` for the codec rules.
 Components
 ----------
 
-next.E020 or next.E034 collision
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.components.E001 or next.components.E006 collision
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Two components share a name where the resolver has no rule to pick a winner, either under one route scope or at the root scope of two roots one template resolves against.
 Rename one, or move one under a route scope so the deeper one wins where it applies.
@@ -177,8 +177,8 @@ The name passed to ``{% component %}`` did not resolve from the rendering templa
 Turn on ``NEXT_FRAMEWORK["STRICT_LOADING"]`` to raise ``TemplateSyntaxError`` with a did-you-mean hint, or ``DEBUG`` to render a visible HTML comment in place of the component.
 See :doc:`/content/ref/template-tags` for the three outcomes.
 
-next.E084 on a component.py that fails to import
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.components.E013 on a component.py that fails to import
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``component.py`` raised while importing, so the access it would have declared is unknown and the component renders as an empty string.
 Under ``next.conf.fail_loudly``, which holds with ``DEBUG`` or ``STRICT_LOADING`` on, the render raises ``ComponentModuleImportError`` with the import failure as ``__cause__``.
@@ -231,58 +231,58 @@ A name resolving under the development server and failing in production points a
 A name that climbs above the staticfiles root, such as ``a/../../media/x.css``, raises ``StaticAssetTraversalError`` and the request answers HTTP 400.
 Spell the reference as a name inside the root, or pass the finished URL when the file is served from somewhere else.
 
-next.W030 empty static backends
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W001 empty static backends
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``manage.py check`` warns when ``STATIC_BACKENDS`` is empty.
 The framework falls back to the bundled ``StaticFilesBackend``, but you should either restore an explicit backend entry or accept that no custom chain is configured.
 
-next.E038 duplicate BACKEND entries
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.E003 duplicate BACKEND entries
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Two identical ``BACKEND`` dotted paths appear in ``STATIC_BACKENDS``.
 Remove or rename one entry so each backend class appears once.
 
-next.W042 JS_CONTEXT_SERIALIZER is not a string
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W003 JS_CONTEXT_SERIALIZER is not a string
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``JS_CONTEXT_SERIALIZER`` holds a class object, a list, or any other non-string value.
 The key takes a dotted path string, so write the path rather than the imported object.
 
-next.W079 JS_CONTEXT_SERIALIZER does not import
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W007 JS_CONTEXT_SERIALIZER does not import
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dotted path is a string, but importing it raises ``ImportError`` and the report carries the message.
 Fix the path, or install the optional dependency the module needs, such as ``pydantic`` for ``PydanticJsContextSerializer``.
 
-next.W080 JS_CONTEXT_SERIALIZER is not a class
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W008 JS_CONTEXT_SERIALIZER is not a class
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dotted path imports, but it names a function, a module attribute, or an instance rather than a class.
 Point the path at the serializer class itself.
 
-next.W081 JS_CONTEXT_SERIALIZER does not instantiate
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W009 JS_CONTEXT_SERIALIZER does not instantiate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The class imports, but calling it with no arguments raises ``TypeError`` or ``ImportError``.
 The framework builds the serializer without arguments, so give every constructor parameter a default.
 
-next.W082 JS_CONTEXT_SERIALIZER has no dumps
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.static.W010 JS_CONTEXT_SERIALIZER has no dumps
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The instance does not implement the ``JsContextSerializer`` protocol, which needs a ``dumps(value) -> str`` method.
 Add the method, or subclass one of the bundled serializers.
 
-next.W069 manifest version without manifest storage
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.partial.W003 manifest version without manifest storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A partial backend sets ``VERSION`` to ``"manifest"`` explicitly while the staticfiles storage does not hash files into a manifest.
 The sentinel asks for a version stamp derived from a hashed manifest, so without one the asset-version guard stays silent and a deploy of new assets cannot ask an open client to reload.
 Switch the storage to a ``ManifestStaticFilesStorage``, or pin ``VERSION`` to an explicit string you bump on a deploy.
-An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``STATIC_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as ``next.W083``.
+An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``STATIC_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as ``next.partial.W006``.
 
-next.W083 the asset version cannot move between deploys
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.partial.W006 the asset version cannot move between deploys
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 No ``PARTIAL_BACKENDS`` entry names a ``VERSION``, ``STATIC_VERSION`` is unset, and the staticfiles storage hashes nothing into a manifest, so the asset version every partial response stamps is the same constant on every deploy.
 The guard then cannot ask an open client to reload, and a tab left open across a release patches new HTML into a page running the previous bundle.
@@ -295,7 +295,7 @@ Partial rendering
 Zone GET returns HTTP 400
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A response body of ``unknown zone`` means the requested name matches no ``{% zone %}`` in the composed page, or names one that may not render on its own, under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides what that part shows, or under a block tag from a module outside ``django.`` and ``next.``, which ``next.E161``, ``next.E063``, and ``next.E062`` report at ``manage.py check``.
+A response body of ``unknown zone`` means the requested name matches no ``{% zone %}`` in the composed page, or names one that may not render on its own, under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides what that part shows, or under a block tag from a module outside ``django.`` and ``next.``, which ``next.partial.E011``, ``next.partial.E004``, and ``next.partial.E003`` report at ``manage.py check``.
 Such a zone is refused to every user, so move the decision inside the zone, see :ref:`topics-permissions-zones`.
 A zone GET that answers 403 hit the access rule of the page itself, see :ref:`topics-permissions-tree`.
 Check that ``data-next-target`` names the same string as the zone tag on the page that serves the request.
@@ -316,14 +316,14 @@ The applier strips every ``<script>`` element from patch HTML before the markup 
 With the runtime's dev mode on, that is with Django ``DEBUG``, the runtime prints a ``console.warn`` for each neutralised script, so the removal is visible rather than silent.
 Move the behaviour into a co-located module, see :doc:`/content/topics/partial-rendering/co-located-js`.
 
-next.W071 extra PARTIAL_BACKENDS entries
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.partial.W005 extra PARTIAL_BACKENDS entries
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``PARTIAL_BACKENDS`` lists more than one entry.
 Partial rendering activates only the first entry and ignores the rest, so remove the extra entries or merge their options into one.
 
-next.E067 PARTIAL_BACKENDS is not a list
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.partial.E006 PARTIAL_BACKENDS is not a list
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``PARTIAL_BACKENDS`` holds a tuple, a bare dict, or a dotted path rather than a list of config dicts.
 The framework merges the key only from a list, so the configured backend never loads and the default protocol backend serialises the wire format instead.
@@ -433,7 +433,7 @@ The router still maps it to a URL.
 
 Captured-parameter directories (names in brackets) must serve a page, a ``page.py`` with a body or a lone ``template.djx``, at any depth the router walks, which leaves out ``_name`` folders.
 A ``layout.djx`` or a ``page.py`` without a body does not count, since neither routes a URL.
-Otherwise ``manage.py check`` reports ``next.E010``.
+Otherwise ``manage.py check`` reports ``next.pages.E003``.
 
 URL name not found
 ~~~~~~~~~~~~~~~~~~
@@ -451,7 +451,7 @@ Read it with a parameter named ``my_id`` annotated ``DUrl[str]``, or rename the 
 Two pages collide under the same URL pattern
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The system check ``next.E015`` reports when the same Django URL pattern is produced from multiple sources.
+The system check ``next.urls.E007`` reports when the same Django URL pattern is produced from multiple sources.
 This happens when two backends each walk a directory that maps to the same logical path.
 Verify that ``DIRS`` and ``APP_DIRS`` in your page backends do not overlap.
 
@@ -492,7 +492,7 @@ Component modules load at startup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 By default ``LAZY_COMPONENT_MODULES = False``, so ``AppConfig.ready`` imports every ``component.py`` under the configured component roots.
-A module that raises while importing never stops the server, because the loader logs ``Could not import component module`` and records the failure, which ``manage.py check`` reports as ``next.E084``.
+A module that raises while importing never stops the server, because the loader logs ``Could not import component module`` and records the failure, which ``manage.py check`` reports as ``next.components.E013``.
 Set ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK`` to defer the imports of those roots until a component first resolves.
 A ``_components/`` folder inside a page tree still loads its modules while the URL patterns are built.
 

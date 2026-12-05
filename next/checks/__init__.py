@@ -8,6 +8,8 @@ from django.core import checks
 
 from next.errors import SettingError
 
+from .codes import CheckCode, declared_codes
+
 
 NEXT: str = "next"
 """Shared system-check tag that selects every `next-dj` check."""
@@ -44,4 +46,4 @@ def register(*tags: str, deploy: bool = False) -> Callable[[Check], Check]:
     return wrap
 
 
-__all__ = ["NEXT", "SEO", "register"]
+__all__ = ["NEXT", "SEO", "CheckCode", "declared_codes", "register"]
