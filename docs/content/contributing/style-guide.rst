@@ -93,7 +93,7 @@ Cross references
 
 Use ``:doc:`` for whole page links.
 Use ``:ref:`` for anchors.
-A system check is named by its code in double back ticks, as ``next.E238``, and the name carries no link, since :doc:`/content/ref/system-checks` lists every code in one table.
+A system check is named with the ``:checkcode:`` role, as :checkcode:`next.router.E001`, which links to its row in :doc:`/content/ref/system-checks`.
 Every topic page declares an anchor at the top in the form ``.. _topics-<area>:``.
 
 Admonitions

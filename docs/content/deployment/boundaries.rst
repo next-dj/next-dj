@@ -74,7 +74,7 @@ Database connections
 --------------------
 
 Each pool thread holds a connection of its own per database alias, and so does each request thread.
-The most connections one process holds on an alias is the sum below, and it is the figure ``next.W189`` prints under ``--deploy`` for a PostgreSQL alias without ``OPTIONS["pool"]``.
+The most connections one process holds on an alias is the sum below, and it is the figure ``next.defer.W015`` prints under ``--deploy`` for a PostgreSQL alias without ``OPTIONS["pool"]``.
 
 .. code-block:: text
 
@@ -92,7 +92,7 @@ Pool threads start on demand, so the connections open at the peak of load rather
 ``CONN_MAX_AGE`` decides how long a pool thread keeps a connection.
 At ``0`` the thread closes it after each job, so each boundary pays a new connection.
 Above ``0`` the connection lives until the thread has been idle for ``CONN_IDLE``, which saves the reconnect and makes the ceiling above real.
-Put the connections behind a pooler when the total does not fit, or set ``OPTIONS["pool"]`` on the alias, which ``next.W162`` and ``next.W172`` check against the same budget.
+Put the connections behind a pooler when the total does not fit, or set ``OPTIONS["pool"]`` on the alias, which ``next.defer.W006`` and ``next.defer.W009`` check against the same budget.
 
 PgBouncer in transaction pooling mode suits the framework when two rules hold.
 Set ``DISABLE_SERVER_SIDE_CURSORS`` to ``True`` on the alias, see :doc:`django:ref/databases`.

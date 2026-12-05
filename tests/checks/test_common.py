@@ -4,17 +4,21 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
-from django.core.checks import run_checks
+from django.core.checks import Error, Warning as DjangoWarning, run_checks
 from django.core.checks.registry import registry
 from django.test import override_settings
 
-from next.checks import NEXT
+from next.checks import NEXT, CheckCode
 from next.checks.common import (
+    DeclaringCall,
     RegistrationSubject,
     RunMemo,
+    async_callable_error,
+    async_refusal,
     callable_problem,
     class_problem,
     forget_run_memos,
+    misplaced_errors,
     raw_scope,
     registration_file_errors,
     takes_request,
@@ -23,6 +27,8 @@ from next.deps import resolver
 from next.deps.introspect import introspect_key
 from next.deps.resolver import forget_dep_caches
 from next.discovery import _page_backends_for_watch, _state, forget_watch_state
+from next.errors import AsyncCallableError
+from next.pages.codes import E_PAGE_CONTEXT_UNCOLLECTED
 from next.pages.loaders import _page_roots, forget_page_roots
 from next.router import NavigationCut
 from next.static.manager import forget_manager_page_roots, get_static_manager
@@ -80,7 +86,7 @@ class TestCollectAllPatternsDedup:
             memo_rev = check_reverse_name_collisions(None)
 
         assert spy.call_count == 1
-        assert any(m.id == "next.E015" for m in memo_url)
+        assert any(m.id == "next.urls.E007" for m in memo_url)
 
         urls_checks.reset_collected_patterns_cache()
         with patch_checks_route_manager_with_routers(routers=[router]):
@@ -151,7 +157,7 @@ class TestNextTag:
         with override_settings(NEXT_FRAMEWORK={"__unknown_top_level__": True}):
             messages = run_checks(tags=[NEXT])
         assert messages
-        assert any(message.id == "next.E035" for message in messages)
+        assert any(message.id == "next.conf.E001" for message in messages)
         assert all(message.id.startswith("next.") for message in messages)
 
     def test_unregistered_tag_runs_nothing(self) -> None:
@@ -167,6 +173,56 @@ class TestNextTag:
         assert all("compatibility" not in check.tags for check in next_checks)
 
 
+class TestMisplacedErrors:
+    """`misplaced_errors` reports each call outside its module under the call's code."""
+
+    def test_each_call_reports_under_its_code(self, tmp_path: Path) -> None:
+        subject = DeclaringCall("page.cut()", CheckCode("shop.W001"), "page.py", "page")
+        first, second = tmp_path / "a.py", tmp_path / "b.py"
+        messages = misplaced_errors(subject, [first, second])
+        assert messages == [
+            DjangoWarning(
+                f"page.cut() in {first} declares nothing, since the call sits outside "
+                "a page.py and so names no page.",
+                hint="Call page.cut() at the top of the page.py of the page it is for.",
+                obj=str(first),
+                id="shop.W001",
+            ),
+            DjangoWarning(
+                f"page.cut() in {second} declares nothing, since the call sits "
+                "outside a page.py and so names no page.",
+                hint="Call page.cut() at the top of the page.py of the page it is for.",
+                obj=str(second),
+                id="shop.W001",
+            ),
+        ]
+
+
+class TestAsyncCallableError:
+    """An async refusal behind a failed load reports under the code it is handed."""
+
+    refusal = AsyncCallableError("action", "handler")
+
+    def test_the_refusal_is_found_as_the_error_or_its_cause(self) -> None:
+        wrapped = ImportError("no")
+        wrapped.__cause__ = self.refusal
+        assert async_refusal(self.refusal) is self.refusal
+        assert async_refusal(wrapped) is self.refusal
+        assert async_refusal(ImportError("no")) is None
+        assert async_refusal(None) is None
+
+    def test_the_error_carries_the_code_and_the_module(self, tmp_path: Path) -> None:
+        module = tmp_path / "component.py"
+        message = async_callable_error(
+            CheckCode("next.components.E015"), module, self.refusal
+        )
+        assert message == Error(
+            f"{module} did not load. {self.refusal}",
+            obj=str(module),
+            id="next.components.E015",
+        )
+
+
 class TestRegistrationFileErrors:
     """`registration_file_errors` turns registry state into check messages."""
 
@@ -174,7 +230,7 @@ class TestRegistrationFileErrors:
         decorator="@context",
         anchor_name="page.py",
         render="page render",
-        code="next.E074",
+        code=E_PAGE_CONTEXT_UNCOLLECTED,
     )
 
     def test_anchor_file_registration_reports_nothing(self, tmp_path: Path) -> None:
@@ -194,7 +250,7 @@ class TestRegistrationFileErrors:
             registrations={helper: ("greeting", "farewell")},
             misattributed=[],
         )
-        assert [e.id for e in errors] == ["next.E074"]
+        assert [e.id for e in errors] == ["next.pages.E015"]
         assert "farewell, greeting" in errors[0].msg
 
     def test_misattributed_name_is_not_repeated_by_the_helper_arm(
@@ -207,7 +263,7 @@ class TestRegistrationFileErrors:
             registrations={helper: ("greeting", "farewell")},
             misattributed=[(page_file, helper, "greeting")],
         )
-        assert [e.id for e in errors] == ["next.E074", "next.E074"]
+        assert [e.id for e in errors] == ["next.pages.E015", "next.pages.E015"]
         assert "greeting" in errors[0].msg
         assert errors[1].msg.count("farewell") == 1
         assert "greeting" not in errors[1].msg

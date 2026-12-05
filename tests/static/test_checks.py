@@ -51,10 +51,10 @@ if TYPE_CHECKING:
 
 
 class TestEmptyConfig:
-    def test_empty_list_emits_w030(self) -> None:
+    def test_empty_list_emits_a_warning(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"STATIC_BACKENDS": []}):
             messages = check_static_backends(app_configs=None)
-        assert check_ids(messages) == ["next.W030"]
+        assert check_ids(messages) == ["next.static.W001"]
         assert isinstance(messages[0], DjangoWarning)
 
     def test_a_non_list_yields_to_the_shape_check(self) -> None:
@@ -91,32 +91,32 @@ class TestValidConfig:
 
 
 class TestBadEntries:
-    def test_non_dict_entry_emits_e037(self) -> None:
+    def test_non_dict_entry_emits_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"STATIC_BACKENDS": ["not-a-dict"]}):
             messages = check_static_backends(app_configs=None)
-        assert check_ids(messages) == ["next.E037"]
+        assert check_ids(messages) == ["next.static.E002"]
         assert isinstance(messages[0], Error)
 
-    def test_non_string_backend_emits_e092(self) -> None:
+    def test_non_string_backend_emits_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"STATIC_BACKENDS": [{"BACKEND": 123}]}):
             messages = check_static_backends(app_configs=None)
-        assert check_ids(messages) == ["next.E092"]
+        assert check_ids(messages) == ["next.static.E005"]
 
-    def test_missing_module_emits_e036(self) -> None:
+    def test_missing_module_emits_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"STATIC_BACKENDS": [{"BACKEND": "does.not.exist.Backend"}]}
         ):
             messages = check_static_backends(app_configs=None)
-        assert check_ids(messages) == ["next.E036"]
+        assert check_ids(messages) == ["next.static.E001"]
 
-    def test_not_subclass_emits_e093(self) -> None:
+    def test_not_subclass_emits_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"STATIC_BACKENDS": [{"BACKEND": "builtins.dict"}]}
         ):
             messages = check_static_backends(app_configs=None)
-        assert check_ids(messages) == ["next.E093"]
+        assert check_ids(messages) == ["next.static.E006"]
 
-    def test_duplicate_backend_emits_e038(self) -> None:
+    def test_duplicate_backend_emits_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={
                 "STATIC_BACKENDS": [
@@ -126,11 +126,11 @@ class TestBadEntries:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.E038" in check_ids(messages)
+        assert "next.static.E003" in check_ids(messages)
 
 
 class TestOptionsWarnings:
-    def test_css_tag_without_placeholder_emits_w031(self) -> None:
+    def test_css_tag_without_placeholder_emits_a_warning(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={
                 "STATIC_BACKENDS": [
@@ -142,9 +142,9 @@ class TestOptionsWarnings:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.W031" in check_ids(messages)
+        assert "next.static.W002" in check_ids(messages)
 
-    def test_js_tag_without_placeholder_emits_w031(self) -> None:
+    def test_js_tag_without_placeholder_emits_a_warning(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={
                 "STATIC_BACKENDS": [
@@ -156,9 +156,9 @@ class TestOptionsWarnings:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.W031" in check_ids(messages)
+        assert "next.static.W002" in check_ids(messages)
 
-    def test_module_tag_without_placeholder_emits_w031(self) -> None:
+    def test_module_tag_without_placeholder_emits_a_warning(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={
                 "STATIC_BACKENDS": [
@@ -170,7 +170,7 @@ class TestOptionsWarnings:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.W031" in check_ids(messages)
+        assert "next.static.W002" in check_ids(messages)
 
     def test_non_string_tag_template_is_ignored(self) -> None:
         with override_settings(
@@ -184,7 +184,7 @@ class TestOptionsWarnings:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.W031" not in check_ids(messages)
+        assert "next.static.W002" not in check_ids(messages)
 
     def test_options_that_are_no_mapping_name_no_tag(self) -> None:
         with override_settings(
@@ -198,7 +198,7 @@ class TestOptionsWarnings:
             }
         ):
             messages = check_static_backends(app_configs=None)
-        assert "next.W031" not in check_ids(messages)
+        assert "next.static.W002" not in check_ids(messages)
 
 
 class TestChecksRegistered:
@@ -256,7 +256,7 @@ class TestJsContextSerializerCheck:
         with written({"JS_CONTEXT_SERIALIZER": 42}):
             messages = check_js_context_serializer()
         assert len(messages) == 1
-        assert messages[0].id == "next.W042"
+        assert messages[0].id == "next.static.W003"
 
     def test_warns_on_import_error(self) -> None:
 
@@ -265,7 +265,7 @@ class TestJsContextSerializerCheck:
         ):
             messages = check_js_context_serializer()
         assert len(messages) == 1
-        assert messages[0].id == "next.W079"
+        assert messages[0].id == "next.static.W007"
         assert "Cannot import" in messages[0].msg
 
     def test_warns_when_target_is_not_a_class(self) -> None:
@@ -277,7 +277,7 @@ class TestJsContextSerializerCheck:
         ):
             messages = check_js_context_serializer()
         assert len(messages) == 1
-        assert messages[0].id == "next.W080"
+        assert messages[0].id == "next.static.W008"
         assert "not a class" in messages[0].msg
 
     def test_warns_when_instance_fails_protocol(self) -> None:
@@ -289,7 +289,7 @@ class TestJsContextSerializerCheck:
         ):
             messages = check_js_context_serializer()
         assert len(messages) == 1
-        assert messages[0].id == "next.W082"
+        assert messages[0].id == "next.static.W010"
         assert "JsContextSerializer protocol" in messages[0].msg
 
     def test_warns_when_instance_cannot_be_constructed(self) -> None:
@@ -299,7 +299,7 @@ class TestJsContextSerializerCheck:
         ):
             messages = check_js_context_serializer()
         assert len(messages) == 1
-        assert messages[0].id == "next.W081"
+        assert messages[0].id == "next.static.W009"
         assert "cannot be instantiated" in messages[0].msg
 
 
@@ -325,7 +325,7 @@ class TestAssetKindLoadableCheck:
         monkeypatch.setattr(checks_module, "default_kinds", registry_with_vue)
         assert check_asset_kinds_are_loadable() == []
 
-    def test_custom_renderer_kind_emits_w074(self, monkeypatch) -> None:
+    def test_custom_renderer_kind_emits_a_warning(self, monkeypatch) -> None:
         mixed = KindRegistry()
         mixed.register(
             "css", extension=".css", slot="styles", renderer="render_link_tag"
@@ -335,7 +335,7 @@ class TestAssetKindLoadableCheck:
         )
         monkeypatch.setattr(checks_module, "default_kinds", mixed)
         messages = check_asset_kinds_are_loadable()
-        assert check_ids(messages) == ["next.W074"]
+        assert check_ids(messages) == ["next.static.W004"]
         assert isinstance(messages[0], DjangoWarning)
         assert "'jsx'" in messages[0].msg
         assert "'render_babel_script_tag'" in messages[0].msg
@@ -387,7 +387,7 @@ class TestAssetRenderersCheck:
     def test_an_old_signature_names_the_migration(self) -> None:
         with override_settings(NEXT_FRAMEWORK=_OLD):
             messages = check_asset_renderers()
-        assert check_ids(messages) == ["next.E147"]
+        assert check_ids(messages) == ["next.static.E009"]
         assert isinstance(messages[0], Error)
         assert "'css'" in messages[0].msg
         assert "render_link_tag without the request keyword" in messages[0].msg
@@ -397,14 +397,14 @@ class TestAssetRenderersCheck:
     def test_a_renderer_without_the_nonce_fails_only_under_a_nonce(self) -> None:
         with override_settings(NEXT_FRAMEWORK=_REQUEST_ONLY):
             [message] = check_asset_renderers()
-        assert message.id == "next.E147"
+        assert message.id == "next.static.E009"
         assert "render_link_tag without the nonce keyword" in message.msg
         assert "whenever its request carries a CSP nonce" in message.msg
 
     def test_a_renderer_the_backend_lacks_is_named(self, monkeypatch) -> None:
         monkeypatch.setattr(checks_module, "default_kinds", _babel_kind())
         [message] = check_asset_renderers()
-        assert message.id == "next.E147"
+        assert message.id == "next.static.E009"
         assert "has no render_babel_script_tag method" in message.msg
 
     def test_a_renderer_taking_every_keyword_is_silent(self, monkeypatch) -> None:
@@ -422,7 +422,7 @@ class TestAssetRenderersCheck:
             *_OLD["STATIC_BACKENDS"],
         ]
         with override_settings(NEXT_FRAMEWORK={"STATIC_BACKENDS": entries}):
-            assert check_ids(check_asset_renderers()) == ["next.E147"]
+            assert check_ids(check_asset_renderers()) == ["next.static.E009"]
         with override_settings(NEXT_FRAMEWORK={"STATIC_BACKENDS": entries[:4]}):
             assert check_asset_renderers() == []
 
@@ -453,7 +453,7 @@ class TestInlineAssetBodyLoadableCheck:
         monkeypatch.setattr(checks_module, "default_kinds", verbatim)
         assert check_inline_asset_bodies_are_loadable() == []
 
-    def test_custom_renderer_kind_is_left_to_w074(self, monkeypatch) -> None:
+    def test_custom_renderer_kind_is_left_to_its_own_check(self, monkeypatch) -> None:
         custom = KindRegistry()
         custom.register(
             "jsx",
@@ -465,7 +465,7 @@ class TestInlineAssetBodyLoadableCheck:
         monkeypatch.setattr(checks_module, "default_kinds", custom)
         assert check_inline_asset_bodies_are_loadable() == []
 
-    def test_mismatched_inline_tag_emits_w076(self, monkeypatch) -> None:
+    def test_mismatched_inline_tag_emits_a_warning(self, monkeypatch) -> None:
         mismatched = KindRegistry()
         mismatched.register(
             "css",
@@ -483,14 +483,14 @@ class TestInlineAssetBodyLoadableCheck:
         )
         monkeypatch.setattr(checks_module, "default_kinds", mismatched)
         messages = check_inline_asset_bodies_are_loadable()
-        assert check_ids(messages) == ["next.W076"]
+        assert check_ids(messages) == ["next.static.W006"]
         assert isinstance(messages[0], DjangoWarning)
         assert "'tpl'" in messages[0].msg
         assert "'render_link_tag'" in messages[0].msg
         assert "'div'" in messages[0].msg
         assert "inline bodies carry no client insertion verb" in messages[0].msg
 
-    def test_module_kind_with_an_inline_tag_emits_w076(self, monkeypatch) -> None:
+    def test_module_kind_with_an_inline_tag_emits_a_warning(self, monkeypatch) -> None:
         wrapped_module = KindRegistry()
         wrapped_module.register(
             "vue",
@@ -500,7 +500,9 @@ class TestInlineAssetBodyLoadableCheck:
             inline_tag="script",
         )
         monkeypatch.setattr(checks_module, "default_kinds", wrapped_module)
-        assert check_ids(check_inline_asset_bodies_are_loadable()) == ["next.W076"]
+        assert check_ids(check_inline_asset_bodies_are_loadable()) == [
+            "next.static.W006"
+        ]
 
 
 class TestReservedJsContextKeyCheck:
@@ -515,7 +517,7 @@ class TestReservedJsContextKeyCheck:
         )
         assert check_reserved_js_context_keys() == []
 
-    def test_page_registering_a_reserved_key_emits_w075(self, tmp_path) -> None:
+    def test_page_registering_a_reserved_key_emits_a_warning(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "from next.pages import page\n\n\n"
@@ -528,7 +530,7 @@ class TestReservedJsContextKeyCheck:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_reserved_js_context_keys()
-        assert check_ids(messages) == ["next.W075"]
+        assert check_ids(messages) == ["next.static.W005"]
         assert "'$csrf'" in messages[0].msg
         assert "Rename the key." in messages[0].msg
 
@@ -545,7 +547,7 @@ class TestReservedJsContextKeyCheck:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_reserved_js_context_keys()
-        assert check_ids(messages) == ["next.W075"]
+        assert check_ids(messages) == ["next.static.W005"]
         assert f"'{key}'" in messages[0].msg
         assert f"The framework owns {key} on every render" in messages[0].msg
         assert (
@@ -555,7 +557,9 @@ class TestReservedJsContextKeyCheck:
         assert "reaches window.Next.context" in messages[0].msg
         assert "DEBUG" not in messages[0].msg
 
-    def test_component_registering_a_reserved_key_emits_w075(self, tmp_path) -> None:
+    def test_component_registering_a_reserved_key_emits_a_warning(
+        self, tmp_path
+    ) -> None:
         comp_dir = tmp_path / "widget"
         comp_dir.mkdir()
         (comp_dir / "component.djx").write_text("<div/>")
@@ -574,7 +578,7 @@ class TestReservedJsContextKeyCheck:
             "next.components.sources.get_components_manager", return_value=manager
         ):
             messages = check_reserved_js_context_keys()
-        assert check_ids(messages) == ["next.W075"]
+        assert check_ids(messages) == ["next.static.W005"]
         assert messages[0].msg.startswith("Component context key '$csrf'")
         assert messages[0].obj == str(comp_dir / "component.py")
 
@@ -592,7 +596,7 @@ class TestReservedJsContextKeyCheck:
 
 
 class TestAppDirectoriesFinderCheck:
-    """Which configured finder entry raises ``next.E083`` and which raises nothing."""
+    """Which finder entry raises ``next.static.E004`` and which raises nothing."""
 
     @pytest.mark.parametrize("case", APP_FINDER_CASES, ids=lambda case: case.id)
     def test_entry_is_refused_only_when_it_publishes_the_package(
@@ -601,7 +605,7 @@ class TestAppDirectoriesFinderCheck:
         with override_settings(STATICFILES_FINDERS=[case.path]):
             messages = check_app_directories_finder(app_configs=None)
 
-        assert check_ids(messages) == (["next.E083"] if case.refused else [])
+        assert check_ids(messages) == (["next.static.E004"] if case.refused else [])
 
     def test_the_refusal_names_the_entry_and_the_replacement(self) -> None:
         with override_settings(STATICFILES_FINDERS=[PROJECT_APP_DIRECTORIES_FINDER]):
@@ -660,7 +664,7 @@ class TestNonceTemplatesCheck:
             NEXT_FRAMEWORK=_BARE_TEMPLATES, MIDDLEWARE=_CSP_MIDDLEWARE
         ):
             messages = check_nonce_templates()
-        assert check_ids(messages) == ["next.W117"] * 3
+        assert check_ids(messages) == ["next.static.W012"] * 3
         assert "NEXT_JS_OPTIONS['script_tag_template']" in messages[0].msg
         assert "NEXT_JS_OPTIONS['chunk_template']" in messages[1].msg
         assert "STATIC_BACKENDS[0]['OPTIONS']['js_tag']" in messages[2].msg
@@ -678,7 +682,7 @@ class TestNonceTemplatesCheck:
 
 
 class TestNonceOnSharedPagesCheck:
-    """`next.W120` names an active nonce taking every shared page private."""
+    """`next.static.W013` names an active nonce taking every shared page private."""
 
     def _root(self, tmp_path):
         root = tmp_path / "pages"
@@ -687,13 +691,13 @@ class TestNonceOnSharedPagesCheck:
         write_page(root, "own", "template = 'x'\n")
         return root
 
-    def test_an_active_nonce_is_w120(self, tmp_path) -> None:
+    def test_an_active_nonce_is_a_warning(self, tmp_path) -> None:
         with (
             routed(self._root(tmp_path)),
             override_settings(MIDDLEWARE=_CSP_MIDDLEWARE),
         ):
             [warning] = check_nonce_on_shared_pages()
-        assert warning.id == "next.W120"
+        assert warning.id == "next.static.W013"
         assert "shared" in warning.msg
         assert "CSP_NONCE" in warning.msg
 
@@ -708,7 +712,7 @@ class TestNonceOnSharedPagesCheck:
 
 
 class TestScriptPolicyCheck:
-    """`next.E130` names a `NEXT_JS_OPTIONS["policy"]` no injection policy matches."""
+    """`next.static.E007` names a `NEXT_JS_OPTIONS["policy"]` no policy matches."""
 
     @pytest.mark.parametrize(
         "options",
@@ -719,12 +723,12 @@ class TestScriptPolicyCheck:
         with override_settings(NEXT_FRAMEWORK={"NEXT_JS_OPTIONS": options}):
             assert check_script_policy() == []
 
-    def test_an_unknown_policy_is_e130(self) -> None:
+    def test_an_unknown_policy_is_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"NEXT_JS_OPTIONS": {"policy": "sometimes"}}
         ):
             [error] = check_script_policy()
-        assert error.id == "next.E130"
+        assert error.id == "next.static.E007"
         assert "'sometimes'" in error.msg
         assert "'auto', 'disabled', 'manual'" in error.msg
 
@@ -735,7 +739,7 @@ class TestScriptPolicyCheck:
 
 
 class TestTagTemplatesFormatCheck:
-    """`next.E139` names a custom tag template `.format` cannot fill."""
+    """`next.static.E008` names a custom tag template `.format` cannot fill."""
 
     def test_formattable_templates_are_silent(self) -> None:
         with override_settings(NEXT_FRAMEWORK=_BARE_TEMPLATES):
@@ -755,7 +759,7 @@ class TestTagTemplatesFormatCheck:
         }
         with override_settings(NEXT_FRAMEWORK=framework):
             errors = check_tag_templates_format()
-        assert check_ids(errors) == ["next.E139"] * 4
+        assert check_ids(errors) == ["next.static.E008"] * 4
         assert "NEXT_JS_OPTIONS['preload_template']" in errors[0].msg
         assert "{url}, {nonce_attr}" in errors[0].msg
         assert "KeyError: 'rel'" in errors[0].msg
@@ -780,7 +784,7 @@ class TestTagTemplatesFormatCheck:
         framework = {"NEXT_JS_OPTIONS": {"chunk_template": template}}
         with override_settings(NEXT_FRAMEWORK=framework):
             [error] = check_tag_templates_format()
-        assert error.id == "next.E139"
+        assert error.id == "next.static.E008"
         assert "outside the text of a <script> element" in error.msg
 
     def test_a_chunk_payload_in_script_text_passes(self) -> None:
@@ -791,7 +795,7 @@ class TestTagTemplatesFormatCheck:
 
 
 class TestRuntimeBundlesDeployedCheck:
-    """`next.W090` names a runtime bundle the deployed storage cannot serve."""
+    """`next.static.W011` names a runtime bundle the deployed storage cannot serve."""
 
     def test_it_is_a_deployment_check(self) -> None:
         assert check_runtime_bundles_deployed in registry.get_checks(
@@ -808,16 +812,16 @@ class TestRuntimeBundlesDeployedCheck:
         ):
             assert check_runtime_bundles_deployed() == []
 
-    def test_an_unbuilt_runtime_is_w090_and_the_dev_chunk_is_not_asked(self) -> None:
+    def test_an_unbuilt_runtime_warns_and_the_dev_chunk_is_not_asked(self) -> None:
         with patch.object(checks_module.finders, "find", return_value=[]) as find:
             warnings = check_runtime_bundles_deployed()
-        assert check_ids(warnings) == ["next.W090"] * 13
+        assert check_ids(warnings) == ["next.static.W011"] * 13
         assert warnings[0].msg.startswith("next/next.min.js: no static files finder")
         assert "npm run build:next" in warnings[0].hint
         asked = [call.args[0] for call in find.call_args_list]
         assert "next/next.dev.min.js" not in asked
 
-    def test_an_uncollected_chunk_is_w090(self) -> None:
+    def test_an_uncollected_chunk_is_a_warning(self) -> None:
         def url(name: str) -> str:
             if name == "next/next.stream.min.js":
                 msg = "Missing staticfiles manifest entry"
@@ -837,7 +841,7 @@ class TestRuntimeBundlesDeployedCheck:
 
 
 class TestColocatedNameCollisionsCheck:
-    """`next.E167` names two page-tree files that are served as one static name."""
+    """`next.static.E010` names two page-tree files served as one static name."""
 
     @staticmethod
     def _template(root: Path, rel: str) -> Path:
@@ -848,7 +852,7 @@ class TestColocatedNameCollisionsCheck:
         template.write_text("")
         return template
 
-    def test_two_files_sharing_a_name_are_e167(self, tmp_path: Path) -> None:
+    def test_two_files_sharing_a_name_are_an_error(self, tmp_path: Path) -> None:
         first = tmp_path / "a"
         second = tmp_path / "b"
         templates = {self._template(first, "about"), self._template(second, "about")}
@@ -857,7 +861,7 @@ class TestColocatedNameCollisionsCheck:
             [error] = check_colocated_name_collisions()
 
         assert isinstance(error, Error)
-        assert error.id == "next.E167"
+        assert error.id == "next.static.E010"
         assert "next/site/about.css" in error.msg
         assert str(first / "about" / "template.css") in error.msg
         assert str(second / "about" / "template.css") in error.msg
@@ -883,9 +887,9 @@ class TestColocatedNameCollisionsCheck:
 
 
 class TestPageRootsHaveKeysCheck:
-    """`next.W132` warns about a page tree that has no static key."""
+    """`next.static.W014` warns about a page tree that has no static key."""
 
-    def test_a_dirs_root_outside_base_dir_is_w132(self, tmp_path: Path) -> None:
+    def test_a_dirs_root_outside_base_dir_is_a_warning(self, tmp_path: Path) -> None:
         base = tmp_path / "project"
         base.mkdir()
         outside = tmp_path / "elsewhere"
@@ -895,18 +899,20 @@ class TestPageRootsHaveKeysCheck:
             [warning] = check_page_roots_have_keys()
 
         assert isinstance(warning, DjangoWarning)
-        assert warning.id == "next.W132"
+        assert warning.id == "next.static.W014"
         assert str(outside.resolve()) in warning.msg
 
-    def test_an_unset_base_dir_is_w132(self, tmp_path: Path) -> None:
+    def test_an_unset_base_dir_is_a_warning(self, tmp_path: Path) -> None:
         tree = tmp_path / "site"
         write_page(tree, "")
 
         with override_settings(), routed(tree):
             del settings.BASE_DIR
-            assert check_ids(check_page_roots_have_keys()) == ["next.W132"]
+            assert check_ids(check_page_roots_have_keys()) == ["next.static.W014"]
 
-    def test_a_third_party_root_without_a_key_is_w132(self, tmp_path: Path) -> None:
+    def test_a_third_party_root_without_a_key_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         tree = tmp_path / "plugin"
         write_page(tree, "")
 
@@ -921,7 +927,7 @@ class TestPageRootsHaveKeysCheck:
         ):
             [warning] = check_page_roots_have_keys()
 
-        assert warning.id == "next.W132"
+        assert warning.id == "next.static.W014"
         assert str(tree.resolve()) in warning.msg
 
     def test_keyed_roots_are_silent(self, tmp_path: Path) -> None:
@@ -934,7 +940,7 @@ class TestPageRootsHaveKeysCheck:
 
 
 class TestLayoutAssetsAboveTreesCheck:
-    """`next.W135` warns about assets of a layout that sits above every page tree."""
+    """`next.static.W015` warns of assets of a layout above every page tree."""
 
     @staticmethod
     def _site(base: Path) -> Path:
@@ -942,7 +948,9 @@ class TestLayoutAssetsAboveTreesCheck:
         write_page(tree, "")
         return tree
 
-    def test_a_layout_above_the_tree_with_files_is_w135(self, tmp_path: Path) -> None:
+    def test_a_layout_above_the_tree_with_files_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         tree = self._site(tmp_path)
         layout = tree.parent / "layout.djx"
         layout.write_text("{% template %}")
@@ -953,7 +961,7 @@ class TestLayoutAssetsAboveTreesCheck:
             [warning] = check_layout_assets_above_trees()
 
         assert isinstance(warning, DjangoWarning)
-        assert warning.id == "next.W135"
+        assert warning.id == "next.static.W015"
         assert warning.obj == str(layout.resolve())
         assert "layout.css, layout.js" in warning.msg
 

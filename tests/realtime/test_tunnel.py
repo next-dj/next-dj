@@ -1090,7 +1090,11 @@ def test_explicit_origins_outside_csrf_are_reported(
     ]
     with caplog.at_level(logging.WARNING, logger="next.realtime.asgi"):
         WebSocketApp(origins=origins)
-    [warning] = [record for record in caplog.records if "W146" in record.getMessage()]
+    [warning] = [
+        record
+        for record in caplog.records
+        if "next.realtime.W005" in record.getMessage()
+    ]
     message = warning.getMessage()
     assert "'https://other.own.example', 'https://partner.example'" in message
     assert "trusted.example'" not in message
@@ -1101,7 +1105,11 @@ def test_explicit_origins_outside_csrf_are_reported(
 def test_disabled_tunnel_reports_no_origin(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="next.realtime.asgi"):
         WebSocketApp(origins=["https://partner.example"])
-    assert not [record for record in caplog.records if "W146" in record.getMessage()]
+    assert not [
+        record
+        for record in caplog.records
+        if "next.realtime.W005" in record.getMessage()
+    ]
 
 
 class TestDrain:

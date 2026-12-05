@@ -78,7 +78,7 @@ def _router(tmp_path: Path) -> Iterator[None]:
 
 
 class TestGatedReads:
-    """next.W152 flags a read outside a page boundary of a key the boundary gates."""
+    """next.pages.W028 flags a read outside a boundary of a key the boundary gates."""
 
     def test_a_layout_above_the_boundary_reading_a_gated_key_is_flagged(
         self, tmp_path: Path
@@ -89,7 +89,7 @@ class TestGatedReads:
 
         messages = check_gated_reads()
 
-        assert _flags(messages) == [("next.W152", str(page_file))]
+        assert _flags(messages) == [("next.pages.W028", str(page_file))]
         assert "'product'" in messages[0].msg
 
     def test_a_layout_reading_no_gated_key_is_quiet(self, tmp_path: Path) -> None:
@@ -112,7 +112,7 @@ class TestGatedReads:
 
         messages = check_gated_reads()
 
-        assert _flags(messages) == [("next.W152", str(page_file))]
+        assert _flags(messages) == [("next.pages.W028", str(page_file))]
         assert "'summary'" in messages[0].msg
         assert "loading UI" in messages[0].msg
 
@@ -127,19 +127,19 @@ class TestGatedReads:
 
         messages = check_gated_reads()
 
-        assert _flags(messages) == [("next.W152", str(page_file))]
+        assert _flags(messages) == [("next.pages.W028", str(page_file))]
         assert "'headline'" in messages[0].msg
 
 
 class TestHiddenGuards:
-    """next.W169 flags a deferred callable the scan sees answer a status."""
+    """next.pages.W031 flags a deferred callable the scan sees answer a status."""
 
     def test_a_guard_past_the_scan_depth_is_flagged(self, tmp_path: Path) -> None:
         page_file = _tree(tmp_path, _DEEP)
 
         messages = check_hidden_guards()
 
-        assert _flags(messages) == [("next.W169", str(page_file))]
+        assert _flags(messages) == [("next.pages.W031", str(page_file))]
         assert "'item'" in messages[0].msg
         assert "four" in messages[0].msg
         assert "guard=True" in messages[0].hint
@@ -149,7 +149,7 @@ class TestHiddenGuards:
 
         messages = check_hidden_guards()
 
-        assert _flags(messages) == [("next.W169", str(page_file))]
+        assert _flags(messages) == [("next.pages.W031", str(page_file))]
         assert "answers 404, 403 or 400" in messages[0].msg
 
     def test_a_declared_guard_runs_in_the_shell_and_is_quiet(

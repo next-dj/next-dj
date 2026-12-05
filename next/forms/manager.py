@@ -96,7 +96,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         """
         configs = backend_entries("FORM_ACTION_BACKENDS")
         self._bump()
-        # No default, an entry without BACKEND is a next.E044 misconfiguration.
+        # No default, an entry without BACKEND is a `next.forms.E014` misconfiguration.
         self._backends = load_backends(
             configs, base=FormActionBackend, signal=form_backend_loaded
         )

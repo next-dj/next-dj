@@ -192,6 +192,9 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`observe-framework-signals`
    Receive framework signals in production receivers.
 
+:doc:`declare-your-own-check-codes`
+   Give the system checks of an application stable ids with ``CheckCode`` and guard their numbering in a test.
+
 :doc:`write-a-vendor-adapter`
    Load Plausible or GA4 under consent and count every partial navigation as a page view.
 
@@ -279,6 +282,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    integrate-django-admin
    scope-requests-per-tenant
    observe-framework-signals
+   declare-your-own-check-codes
    write-a-vendor-adapter
    stream-live-updates-with-sse
    stream-over-websockets

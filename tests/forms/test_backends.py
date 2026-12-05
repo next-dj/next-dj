@@ -349,7 +349,7 @@ class TestRegistryFormActionBackend:
         assert empty_backend.generate_urls() == []
 
     def test_generate_urls_hands_out_one_view(self) -> None:
-        """Every URL build routes to the same view object, which E149 compares."""
+        """Every URL build routes to one view object, which next.urls.E020 compares."""
         backend = form_action_manager.default_backend
         assert isinstance(backend, RegistryFormActionBackend)
         [first] = backend.generate_urls()

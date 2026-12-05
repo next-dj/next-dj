@@ -69,13 +69,13 @@ Transaction declaration
 The declaration binds its own page alone, the pages below its directory follow their own ``page.py``, and a full page, a zone, a boundary, and a navigation request of the page all read it.
 The form actions the page declares do not read it and take their own choice through ``@action(atomic=...)`` or ``Meta.atomic``, see :doc:`forms`.
 The last call of a module wins, and an edited ``page.py`` that drops the call stops applying it once the module loads again.
-A mode other than ``True``, ``False``, or ``"writes"``, or an ``aliases`` value of another shape, raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the module runs, naming the file and the values it takes, a call inside a function raises ``DeclarationOutsideModuleError``, and a call outside a ``page.py`` is reported by ``next.E240``.
+A mode other than ``True``, ``False``, or ``"writes"``, or an ``aliases`` value of another shape, raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the module runs, naming the file and the values it takes, a call inside a function raises ``DeclarationOutsideModuleError``, and a call outside a ``page.py`` is reported by ``next.transactions.E001``.
 
 Boundary declaration
 ~~~~~~~~~~~~~~~~~~~~
 
 ``page.defer(*, timeout=None, parallel=True)`` at the top of a ``page.py`` bounds the job of the page boundary a ``loading.djx`` above the page declares, and ``parallel=False`` keeps that job on the request thread.
-The last call of a module wins, a value outside its shape or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.E222``.
+The last call of a module wins, a value outside its shape or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.defer.E002``.
 See :doc:`defer` and :doc:`/content/topics/boundaries/loading`.
 
 Every page view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias, so ``ATOMIC_REQUESTS`` never wraps it, settles the access check of the page before it opens its transaction, and closes the transaction once the response object exists.
@@ -89,14 +89,14 @@ Router declaration
 
 ``page.router(*, navigate=True, prefetch=True, snapshot=True)`` at the top of a ``page.py`` declares how the client router treats its page.
 ``navigate=False`` answers every navigation with a hard load, ``prefetch=False`` refuses a prefetch with ``204`` before any render, and ``snapshot=False`` keeps the page out of the history snapshots.
-The last call of a module wins, a flag that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.E238``.
+The last call of a module wins, a flag that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.router.E001``.
 See :doc:`router` and :doc:`/content/topics/router/index`.
 
 Compression declaration
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 ``page.compress(*, enabled)`` at the top of a ``page.py`` keeps every response of its page plain for ``False`` and states the default for ``True``, a page that renders a secret beside reflected input opting out against BREACH.
-The last call of a module wins, a value that is no bool, a flag passed by position, or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.E245``.
+The last call of a module wins, a value that is no bool, a flag passed by position, or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported by ``next.compression.E003``.
 The choice reaches the response through the ``compress`` field of ``ResponsePolicy``, see :doc:`compression`.
 
 .. code-block:: python
@@ -128,19 +128,19 @@ next.dj registers four declarations.
      - Inheritance
    * - ``page.transaction()``
      - ``next.pages.transactions.transaction_declaration``
-     - ``next.transactions.checks`` (``next.E240``)
+     - ``next.transactions.checks`` (``next.transactions.E001``)
      - Own page
    * - ``page.compress()``
      - ``next.pages.compression.compress_declaration``
-     - ``next.compression.checks`` (``next.E245``)
+     - ``next.compression.checks`` (``next.compression.E003``)
      - Own page
    * - ``page.defer()``
      - ``next.pages.defer.defer_declaration``
-     - ``next.defer.checks.declarations`` (``next.E222``)
+     - ``next.defer.checks.declarations`` (``next.defer.E002``)
      - Own page
    * - ``page.router()``
      - ``next.router.declarations.router_declaration``
-     - ``next.router.checks.pages`` (``next.E238``)
+     - ``next.router.checks.pages`` (``next.router.E001``)
      - Own page
 
 A project adds its own call the same way, see :doc:`/content/howto/add-a-page-declaration`.
@@ -229,7 +229,7 @@ It is the only loader in the default ``TEMPLATE_LOADERS`` chain.
 
 ``PythonTemplateLoader`` reads a ``template`` attribute defined inside ``page.py``.
 It is not registered by default, and the manager already consults ``module.template`` directly, so registering it changes nothing at render time.
-Registered, it counts the ``template`` attribute a second time, so ``next.W043`` warns on every ``page.py`` that sets a ``template`` string, and a project leaves it out of ``TEMPLATE_LOADERS``.
+Registered, it counts the ``template`` attribute a second time, so ``next.pages.W003`` warns on every ``page.py`` that sets a ``template`` string, and a project leaves it out of ``TEMPLATE_LOADERS``.
 
 .. autoclass:: next.pages.loaders.PythonTemplateLoader
    :members:
@@ -266,12 +266,12 @@ Placeholder
 
 ``next.pages.placeholder`` owns the layout placeholder grammar that :doc:`/content/topics/layouts` teaches.
 ``PLACEHOLDER`` is the canonical ``{% template %}`` spelling, and ``PLACEHOLDER_OPEN`` and ``PLACEHOLDER_CLOSE`` are the paired ``{% #template %}`` and ``{% /template %}`` form that carries a fallback body.
-Composition and the ``check_layout_templates`` check read the same scan from here, so ``next.W001`` and ``next.W078`` count exactly the placeholders composition would fill.
+Composition and the ``check_layout_templates`` check read the same scan from here, so ``next.pages.W001`` and ``next.pages.W005`` count exactly the placeholders composition would fill.
 ``ROOT_MARKER`` is the canonical ``{% layout root %}`` spelling.
 ``scan_root(content)`` returns a ``RootScan`` for a layout source, whose ``is_root`` tells whether the layout is a root and whose ``markers`` holds the bounds of every marker the lexer reaches.
 A layout is a root when exactly one marker stands after nothing but ``{% load %}`` tags, ``{% comment %}`` blocks, ``{# #}`` comments, ASCII whitespace, and a leading byte order mark.
-The scan serves composition and ``next.E168`` alike, so a marker that is misplaced or repeated is never half honored.
-``opens_html_document(content)`` tells whether a source writes an ``<html`` tag in text outside a ``{% comment %}``, which is what ``next.W133`` reads.
+The scan serves composition and ``next.pages.E042`` alike, so a marker that is misplaced or repeated is never half honored.
+``opens_html_document(content)`` tells whether a source writes an ``<html`` tag in text outside a ``{% comment %}``, which is what ``next.pages.W021`` reads.
 
 .. automodule:: next.pages.placeholder
    :members:
@@ -313,7 +313,7 @@ Context shape
 A keyless ``@context`` contributes its whole return value to the page context, which the merge reads as a mapping.
 A callable that answers something else raises ``PageContextShapeError``, a ``TypeError`` subclass carrying the ``context_name`` of the callable and the ``file_path`` of the page it was building.
 Without it the merge would fail inside ``dict.update`` and name neither.
-The ``next.E029`` check reports the same mistake statically, from the return annotation, so a callable annotated ``-> dict`` and answering otherwise is what reaches the runtime error.
+The ``next.pages.E010`` check reports the same mistake statically, from the return annotation, so a callable annotated ``-> dict`` and answering otherwise is what reaches the runtime error.
 
 .. autoclass:: next.pages.PageContextShapeError
    :members:
@@ -385,12 +385,12 @@ System checks
 They run through ``uv run python manage.py check``.
 The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, ``walk``, and ``zones``, and importing the package registers every one of them.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
-``access`` owns the checks of the access declarations, ``next.E163`` and ``next.E164``, while ``next.E162`` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
+``access`` owns the checks of the access declarations, ``next.pages.E040`` and ``next.pages.E041``, while ``next.deps.E007`` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
 Its ``passes_down(file_path)`` tells whether a ``page.py`` passes access with ``inherit=True`` or context with ``inherit_context=True`` to the pages below, and ``declares_for_itself(file_path)`` whether it declares access only a page of its own would take.
 ``modules`` builds on them with ``load_page(file_path)``, one load of a ``page.py`` and whether it routes, which every body check reads instead of loading the file again.
-Its ``faulty(file_path, loaded)`` tells whether ``next.E012``, ``next.E013``, or ``next.E166`` names a ``page.py``, so ``next.W128`` leaves to that error the branch it names and still reports every other empty branch around it.
-``next.E012``, ``next.E166``, and ``next.W128`` read the directories that declare actions through the one ``ActionOwners`` port of :doc:`ports`.
-``branches`` finds the directories with no page and no action for ``next.W128``, which ``next.forms.checks.actions`` registers, since only the forms area knows the actions.
+Its ``faulty(file_path, loaded)`` tells whether ``next.pages.E005``, ``next.pages.E006``, or ``next.forms.E022`` names a ``page.py``, so ``next.forms.W012`` leaves to that error the branch it names and still reports every other empty branch around it.
+``next.pages.E005``, ``next.forms.E022``, and ``next.forms.W012`` read the directories that declare actions through the one ``ActionOwners`` port of :doc:`ports`.
+``branches`` finds the directories with no page and no action for ``next.forms.W012``, which ``next.forms.checks.actions`` registers, since only the forms area knows the actions.
 
 See :doc:`system-checks` for each check identifier, its condition, and the full autodoc of ``next.pages.checks``.
 

@@ -68,25 +68,25 @@ class TestNodes:
         ],
         ids=["aware_time", "object", "nan"],
     )
-    def test_a_node_that_breaks_is_e127(
+    def test_a_node_that_breaks_is_an_error(
         self, tmp_path: Path, source: str, fragment: str
     ) -> None:
         messages = _messages(tmp_path, source)
-        assert [code for code, _msg in messages] == ["next.E127"]
+        assert [code for code, _msg in messages] == ["next.pages.E036"]
         assert fragment in messages[0][1]
 
     def test_the_defaults_are_checked(self) -> None:
         defaults = {"jsonld": [ld.Node(extra={"x": float("inf")})]}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_jsonld()
-        assert check_ids(messages) == ["next.E127"]
+        assert check_ids(messages) == ["next.pages.E036"]
         assert messages[0].msg.startswith(SITE_SOURCE)
 
 
 class TestGraph:
     """One `@id` names one node type across the fold of a page."""
 
-    def test_an_id_under_two_types_is_e101(self, tmp_path: Path) -> None:
+    def test_an_id_under_two_types_is_an_error(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '{"jsonld": {"@id": "#org", "@type": "Organization"}}')
         metadata_page(
             tmp_path / "leaf",
@@ -95,7 +95,7 @@ class TestGraph:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_jsonld()
-        assert check_ids(messages) == ["next.E101"]
+        assert check_ids(messages) == ["next.pages.E022"]
         assert "'/#org' as Organization, Person" in messages[0].msg
 
     def test_a_fragment_and_its_rooted_form_are_one_id(self, tmp_path: Path) -> None:
@@ -107,9 +107,11 @@ class TestGraph:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_jsonld()
-        assert check_ids(messages) == ["next.E101"]
+        assert check_ids(messages) == ["next.pages.E022"]
 
-    def test_a_node_e127_reports_stays_out_of_the_graph(self, tmp_path: Path) -> None:
+    def test_a_node_reported_as_unusable_stays_out_of_the_graph(
+        self, tmp_path: Path
+    ) -> None:
         metadata_page(
             tmp_path / "leaf",
             '{"jsonld": {"@id": "#org", "@type": "Person", "x": {1, 2}}}',
@@ -117,7 +119,7 @@ class TestGraph:
         metadata_page(tmp_path, '{"jsonld": {"@id": "#org", "@type": "Organization"}}')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_jsonld()
-        assert "next.E101" not in check_ids(messages)
+        assert "next.pages.E022" not in check_ids(messages)
 
     def test_an_id_repeated_under_one_type_is_silent(self, tmp_path: Path) -> None:
         metadata_page(

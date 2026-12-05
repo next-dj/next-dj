@@ -554,7 +554,10 @@ class TestShell:
         assert _op(response)["html"] == "<p>owned target</p>"
 
     def test_an_undeclared_prop_is_refused_when_rendered(self, pages: Path) -> None:
-        with _routed(pages), pytest.raises(TemplateSyntaxError, match=r"next\.E224"):
+        with (
+            _routed(pages),
+            pytest.raises(TemplateSyntaxError, match=r"next\.defer\.E004"),
+        ):
             Client().get("/extra/")
 
     def test_a_visitor_without_a_session_gets_the_boundary_streamed(

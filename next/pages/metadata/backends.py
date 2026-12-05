@@ -375,7 +375,7 @@ class HtmlMetadataRenderer(MetadataRenderer):
 def configured_renderer_class() -> type[MetadataRenderer]:
     """Return the class named by `NEXT_FRAMEWORK["METADATA"]["RENDERER"]`.
 
-    A bad path or non-renderer raises `ImproperlyConfigured`, which `next.E107` reports.
+    A bad path or non-renderer raises `ImproperlyConfigured` (`next.pages.E028`).
     """
     return resolve_setting_class(
         "RENDERER",

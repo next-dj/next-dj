@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
 
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError
 from django.http import HttpRequest
@@ -26,6 +26,13 @@ from next.components.sources import get_components_manager
 from next.components.tags import ComponentNode
 from next.components.trip import addressable, client_mode, declared_props, prop_types
 from next.conf import next_framework_settings
+from next.defer.codes import (
+    E_DEFER_ACCESS_OBJECT_NOT_PROP,
+    E_DEFER_CALL_PASSES_NON_PROPS,
+    E_DEFER_PROP_TOKEN_UNMINTABLE,
+    W_DEFER_RELOAD_READS_UNDECLARED,
+    W_DEFER_UNGUARDED_RELOAD,
+)
 from next.defer.errors import BoundaryPropsError
 from next.defer.tokens.props import check_annotation, encode_props
 from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
@@ -232,7 +239,7 @@ def _significant(node: Node) -> bool:
 
 
 def _shape_error(call: TemplateCall) -> CheckMessage | None:
-    """Return `next.E224` for a call with undeclared props, children or slots."""
+    """Return `next.defer.E004` for a call with undeclared props, children or slots."""
     node = call.node
     undeclared = sorted(node.prop_names - set(declared_props(call.info)))
     if undeclared:
@@ -241,13 +248,12 @@ def _shape_error(call: TemplateCall) -> CheckMessage | None:
         problem = "gives it children or slots"
     else:
         return None
-    return Error(
+    return E_DEFER_CALL_PASSES_NON_PROPS.emit(
         f"{_opening(node.site)} {problem}, but the component loads on a later "
         "request from its declared props alone.",
         hint="Declare every prop with component.defer(mode, props=(...)) and pass no "
         "children or slots to a client-trip component.",
         obj=str(call.where),
-        id="next.E224",
     )
 
 
@@ -264,26 +270,25 @@ def _unnamed_object(info: ComponentInfo) -> str | None:
 
 
 def _object_error(info: ComponentInfo) -> CheckMessage | None:
-    """Return `next.E225` for a client-trip rule whose object is no declared prop."""
+    """Return `next.defer.E005` for a client-trip rule whose object is no prop."""
     obj = _unnamed_object(info)
     if obj is None:
         return None
-    return Error(
+    return E_DEFER_ACCESS_OBJECT_NOT_PROP.emit(
         f"Component {info.name!r} loads on a later request, and its access rule names "
         f"the object {obj!r}, which is no declared prop, so the shell cannot check it "
         "before it mints the token.",
         hint="Name a declared prop in permission_required(perm, obj=...), or declare "
         "the object as a prop.",
         obj=str(info.module_path),
-        id="next.E225",
     )
 
 
 def _unguarded(call: TemplateCall) -> CheckMessage | None:
-    """Return `next.W159` for a guarded call of a component without a rule."""
+    """Return `next.defer.W004` for a guarded call of a component without a rule."""
     if not call.guarded or _ruled(call.info):
         return None
-    return DjangoWarning(
+    return W_DEFER_UNGUARDED_RELOAD.emit(
         f"{_opening(call.node.site)} sits under an {{% if %}}, a {{% for %}} over what "
         "the visitor reaches, an object-scoped, variable or else-branch {% has_perm %} "
         "or a guarding component, and a reload by its token checks none of them, so a "
@@ -293,7 +298,6 @@ def _unguarded(call: TemplateCall) -> CheckMessage | None:
         "or component.permission_required(), or check it in a page @context(..., "
         "guard=True) callable instead of the template.",
         obj=str(call.where),
-        id="next.W159",
     )
 
 
@@ -311,7 +315,10 @@ def mints_tokens() -> bool:
 
 @register(Tags.templates, NEXT)
 def check_client_calls(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report the calls the reload path cannot serve (`E224`, `E225`, `W159`)."""
+    """Report the calls the reload path cannot serve.
+
+    It covers `next.defer.E004`, `next.defer.E005` and `next.defer.W004`.
+    """
     messages: dict[tuple[str | None, str], CheckMessage] = {}
     infos: dict[tuple[str, Path | None], ComponentInfo] = {}
     for call in client_calls():
@@ -339,21 +346,20 @@ def _token_calls() -> Iterator[TemplateCall]:
 
 
 def _annotation_errors(info: ComponentInfo) -> Iterator[CheckMessage]:
-    """Yield `next.E243` for each declared prop annotated with a type no token holds."""
+    """Yield `next.defer.E011` for each prop annotated with a type no token holds."""
     for name, annotation in prop_types(info).items():
         try:
             check_annotation(name, annotation)
         except BoundaryPropsError as exc:
-            yield Error(
+            yield E_DEFER_PROP_TOKEN_UNMINTABLE.emit(
                 f"Component {info.name!r} cannot mint its token, as {exc}",
                 hint="Annotate the prop with a type the token codec carries.",
                 obj=str(info.module_path),
-                id="next.E243",
             )
 
 
 def _constant_error(call: TemplateCall) -> CheckMessage | None:
-    """Return `next.E243` for a constant prop of `call` that its token refuses."""
+    """Return `next.defer.E011` for a constant prop of `call` that its token refuses."""
     names = frozenset(declared_props(call.info))
     constants = {
         name: value
@@ -363,18 +369,17 @@ def _constant_error(call: TemplateCall) -> CheckMessage | None:
     try:
         encode_props(constants, prop_types(call.info), limit=sys.maxsize)
     except BoundaryPropsError as exc:
-        return Error(
+        return E_DEFER_PROP_TOKEN_UNMINTABLE.emit(
             f"{_opening(call.node.site)} cannot mint its token, as {exc}",
             hint="Pass a value of the type the prop is annotated with.",
             obj=str(call.where),
-            id="next.E243",
         )
     return None
 
 
 @register(Tags.templates, NEXT)
 def check_prop_types(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Refuse a declared prop no boundary token can carry (`next.E243`).
+    """Refuse a declared prop no boundary token can carry (`next.defer.E011`).
 
     Its annotation is read once per component, a constant once per call site.
     """
@@ -498,7 +503,7 @@ def _captured() -> frozenset[str]:
 def _unfed_warnings(
     info: ComponentInfo, processors: frozenset[str], captured: frozenset[str]
 ) -> list[CheckMessage]:
-    """Return `next.W156` for each name `info` reads that its props never give."""
+    """Return `next.defer.W003` for each name `info` reads that its props never give."""
     module = info.module_path
     keys = None if module is None else _context_keys(module)
     if keys is None:
@@ -509,33 +514,31 @@ def _unfed_warnings(
     stray = _stray(info, known)
     if stray:
         found.append(
-            DjangoWarning(
+            W_DEFER_RELOAD_READS_UNDECLARED.emit(
                 f"Component {info.name!r} declares its props, and its template reads "
                 f"{', '.join(stray)}, which no declared prop, context function or "
                 "context processor gives it, so a reload renders it empty.",
                 hint="Declare it as a prop, compute it in a @component.context "
                 "function, or bind it in the template.",
                 obj=str(info.template_path),
-                id="next.W156",
             )
         )
     stray = _error_stray(info, processors | props)
     if stray:
         found.append(
-            DjangoWarning(
+            W_DEFER_RELOAD_READS_UNDECLARED.emit(
                 f"Component {info.name!r} declares its props, and its error.djx reads "
                 f"{', '.join(stray)}, which is no declared prop, so the error UI of a "
                 "reload or a retry renders it empty.",
                 hint="Declare it as a prop, or read only the props and error in the "
                 "error.djx.",
                 obj=str(cast("BoundaryFiles", info.files).error),
-                id="next.W156",
             )
         )
     unfed = _unfed(info, known | captured)
     if unfed:
         found.append(
-            DjangoWarning(
+            W_DEFER_RELOAD_READS_UNDECLARED.emit(
                 f"Component {info.name!r} declares its props, and its context "
                 f"functions take {', '.join(unfed)}, which no declared prop, context "
                 "function, context processor or route kwarg gives them, so a reload "
@@ -543,7 +546,6 @@ def _unfed_warnings(
                 hint="Add the name to component.defer(..., props=(...)) so the call "
                 "passes it, or give the parameter a default.",
                 obj=str(module),
-                id="next.W156",
             )
         )
     return found
@@ -553,7 +555,7 @@ def _unfed_warnings(
 def check_declared_props(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn about a name a props-declaring component reads but is never given.
 
-    A reload renders such a component from its declared props alone (`next.W156`).
+    A reload renders such a component from its declared props alone (`next.defer.W003`).
     """
     processors = processor_names()
     if processors is None:

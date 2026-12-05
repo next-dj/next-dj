@@ -165,7 +165,7 @@ A page whose zone uses ``reload="loading"`` ships the skeleton once per response
 Without the file, a zone with no component boundary inside stays busy only.
 The loading content never replaces a part of the zone that holds the focused element or a field the user changed.
 A replaced part keeps its measured height as ``min-height`` while the loading content shows, so the page below it does not jump, and ``data-next-reserve="off"`` on the zone or on an element around it lets the part shrink to the loading content instead.
-``next.E232`` reports a ``loading.<zone>.djx`` whose template declares no zone of that name, and ``next.W187`` one whose zone neither opens in a layer nor reloads to its loading UI.
+``next.partial.E017`` reports a ``loading.<zone>.djx`` whose template declares no zone of that name, and ``next.partial.W007`` one whose zone neither opens in a layer nor reloads to its loading UI.
 
 A zone is not an error boundary, so there is no ``error.<zone>.djx``.
 A failure inside the zone falls to the nearest page or component ``error.djx``.
@@ -248,9 +248,9 @@ Repeated forms
 A repeated form needs the same key.
 A ``{% form %}`` rendered inside a ``{% for %}`` produces one instance per iteration, all sharing the action uid the morph addresses.
 Give each instance a ``key=`` with a stable per-row value, ``{% form "rename_item" key=item.pk %}``, so an invalid submit re-renders the submitted instance rather than the first one on the page.
-A wrapping ``zone=`` is the alternative, and a looped form with neither earns the ``next.W070`` warning at ``manage.py check``.
+A wrapping ``zone=`` is the alternative, and a looped form with neither earns the ``next.partial.W004`` warning at ``manage.py check``.
 
-``next.W070`` catches a ``{% form %}`` written directly inside a ``{% for %}`` of a composed page.
+``next.partial.W004`` catches a ``{% form %}`` written directly inside a ``{% for %}`` of a composed page.
 It does not descend into a component template, so a form inside a ``{% component %}`` that a loop renders is not flagged.
 The remedy is the same either way.
 Thread a ``key=`` with a stable per-row value into the form, and the repeated morph lands on the submitted instance even when the form lives inside a looped component.
@@ -260,7 +260,7 @@ Zone rules the checks enforce
 
 A few placements break a standalone zone render, and a system check catches each one before a request reaches it.
 A standalone render does not see loop variables, the condition that gated a block, or a permission decision.
-At runtime every zone the ``next.E062``, ``next.E063``, and ``next.E161`` rules report counts as undeclared for every user.
+At runtime every zone the ``next.partial.E003``, ``next.partial.E004``, and ``next.partial.E011`` rules report counts as undeclared for every user.
 A standalone request answers 400 ``unknown zone`` and ``Patches.morph_zone`` raises ``UnknownZoneError``.
 
 .. list-table::
@@ -271,35 +271,35 @@ A standalone request answers 400 ``unknown zone`` and ``Patches.morph_zone`` rai
      - Code
      - Effect
    * - A zone name is unique within the composed template, the layout chain plus the page template.
-     - ``next.E060``
+     - ``next.partial.E001``
      - A duplicate name is reported.
    * - A zone does not sit inside a ``{% for %}`` or an ``{% if %}``, at any depth.
-     - ``next.E062``, ``next.E063``
+     - ``next.partial.E003``, ``next.partial.E004``
      - The standalone render sees neither the loop variable nor the condition.
    * - A zone does not sit under a block tag from a module outside ``django.`` and ``next.``.
-     - ``next.E063``
+     - ``next.partial.E004``
      - Such a tag may hide its body in code the analysis cannot read, and the report names the tag.
    * - A zone does not sit inside a ``{% has_perm %}`` block of the page, the ``else`` branch included.
-     - ``next.E161``
+     - ``next.partial.E011``
      - A standalone render does not ask the permission again.
    * - A zone in a component body, any slot or the children, is not rendered on its own when the component decides whether that part shows.
-     - ``next.E161``
+     - ``next.partial.E011``
      - The permission decision lives inside the zone, see :ref:`topics-permissions-zones`.
    * - A zone does not sit directly inside a ``{% with %}``.
-     - ``next.W067``
+     - ``next.partial.W001``
      - A warning, since the bindings are invisible to a standalone render.
        Move them into a context provider or inside the zone body.
    * - A zone belongs to a page, not a component.
-     - ``next.E065``
+     - ``next.partial.E005``
      - A ``{% zone %}`` in a component template is rejected, and a component that loads later or shows a loading UI does so through its own ``loading.djx``.
    * - A ``loading.<zone>.djx`` sits beside the template that declares the zone.
-     - ``next.E232``
+     - ``next.partial.E017``
      - A file whose zone the template beside it does not declare never renders.
    * - Something shows a ``loading.<zone>.djx``.
-     - ``next.W187``
+     - ``next.partial.W007``
      - A file whose zone no partial request renders alone and that does not reload to its loading UI never renders.
    * - A zone name is an ASCII slug of letters, digits, hyphens, or underscores.
-     - ``next.E061``
+     - ``next.partial.E002``
      - The name travels in the ``X-Next-Zone`` header, which is latin-1.
 
 An unknown option or an invalid value of ``tag=``, ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.

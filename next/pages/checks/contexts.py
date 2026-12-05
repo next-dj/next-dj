@@ -6,7 +6,7 @@ import inspect
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple, get_origin
 
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.checks.common import (
@@ -19,6 +19,13 @@ from next.deps.errors import DependencyCycleError
 from next.deps.introspect import HINT_ERRORS, cached_type_hints
 from next.deps.resolver import current_resolver
 from next.introspect import callable_name
+from next.pages.codes import (
+    E_PAGE_CONTEXT_UNCOLLECTED,
+    E_PAGE_KEYLESS_CONTEXT_NOT_DICT,
+    E_PAGE_KEYLESS_CONTEXT_REPEATED,
+    W_CONTEXT_ASYNC_CYCLE,
+    W_CONTEXT_SYNC_READS_ASYNC,
+)
 from next.pages.manager import page
 
 from .access import tree_pages
@@ -34,7 +41,10 @@ if TYPE_CHECKING:
 
 # The file router routes only this name, so a context in any other file never runs.
 _PAGE_CONTEXT_SUBJECT = RegistrationSubject(
-    decorator="@context", anchor_name="page.py", render="page render", code="next.E074"
+    decorator="@context",
+    anchor_name="page.py",
+    render="page render",
+    code=E_PAGE_CONTEXT_UNCOLLECTED,
 )
 
 
@@ -49,7 +59,7 @@ class PageContexts(NamedTuple):
 def load_routed_pages() -> list[tuple[str, Path]] | None:
     """Import every routed `page.py` once per run and return the ones that loaded.
 
-    `None` means the routers failed to load, which `next.E007` reports.
+    `None` means the routers failed to load, which `next.urls.E006` reports.
     """
     route_manager, _init_errors = get_route_manager()
     if route_manager is None:
@@ -113,14 +123,13 @@ def _check_context_function(
     annotation_name = annotation_mismatch(func)
     if annotation_name is None:
         return None
-    return Error(
+    return E_PAGE_KEYLESS_CONTEXT_NOT_DICT.emit(
         f"Context function '{func_name}' in {page_path} "
         "must return a dictionary when registered as a keyless context "
         f"(got return annotation {annotation_name}). "
         "Annotate it '-> dict' (or a TypedDict), or register it with a key "
         "like @context('name').",
         obj=str(page_path),
-        id="next.E029",
     )
 
 
@@ -140,7 +149,7 @@ def _keyless_context_errors(
 
 @register(Tags.templates, NEXT)
 def check_context_functions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require a keyless `@context` callable to be annotated dict-like (`next.E029`)."""
+    """Require a keyless `@context` callable annotated dict-like (`next.pages.E010`)."""
     errors: list[CheckMessage] = []
     for entry in loaded_page_contexts():
         errors.extend(_keyless_context_errors(entry.page_path, entry.bindings))
@@ -151,7 +160,7 @@ def check_context_functions(*args: object, **kwargs: object) -> list[CheckMessag
 def check_context_registration_files(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a `@context` no page render collects (`next.E074`).
+    """Flag a `@context` no page render collects (`next.pages.E015`).
 
     A registration keys on the declaring file, so an imported helper binds elsewhere.
     """
@@ -167,7 +176,7 @@ def check_context_registration_files(
 
 @register(Tags.templates, NEXT)
 def check_single_keyless_context(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `page.py` with more than one keyless `@context` (`next.E018`).
+    """Flag a `page.py` with more than one keyless `@context` (`next.pages.E008`).
 
     Keyless callables share one slot, so only the last survives and runs.
     """
@@ -180,13 +189,12 @@ def check_single_keyless_context(*args: object, **kwargs: object) -> list[CheckM
             continue
         joined = ", ".join(names)
         errors.append(
-            Error(
+            E_PAGE_KEYLESS_CONTEXT_REPEATED.emit(
                 f"page.py at {entry.page_path} registers multiple keyless @context "
                 f"callables ({joined}). Only the last one runs, so the "
                 "earlier ones are ignored. Give each a key like "
                 "@context('name'), or merge them into a single callable.",
                 obj=str(entry.page_path),
-                id="next.E018",
             )
         )
     return errors
@@ -221,7 +229,7 @@ def _serialising_reads(page_path: Path, graph: ContextGraph) -> list[CheckMessag
         if not awaited:
             continue
         warnings.append(
-            DjangoWarning(
+            W_CONTEXT_SYNC_READS_ASYNC.emit(
                 f"The sync @context callable '{callable_name(step.func)}' of "
                 f"{page_path} reads the async {', '.join(awaited)} by name, so it "
                 "waits for them on the request thread and the callables after it "
@@ -229,7 +237,6 @@ def _serialising_reads(page_path: Path, graph: ContextGraph) -> list[CheckMessag
                 hint="Declare the reading callable 'async def', or pass the value "
                 "it needs another way.",
                 obj=str(page_path),
-                id="next.W163",
             )
         )
     return warnings
@@ -237,7 +244,7 @@ def _serialising_reads(page_path: Path, graph: ContextGraph) -> list[CheckMessag
 
 @register(Tags.templates, NEXT)
 def check_async_context_reads(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a sync `@context` reading an async one by name (`next.W163`)."""
+    """Warn about a sync `@context` reading an async one by name (`next.pages.W029`)."""
     warnings: list[CheckMessage] = []
     for page_path in _async_pages():
         warnings.extend(_serialising_reads(page_path, page.contexts.graph(page_path)))
@@ -248,7 +255,7 @@ def check_async_context_reads(*args: object, **kwargs: object) -> list[CheckMess
 def check_async_dependency_cycles(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn about a named-dependency cycle an async `@context` reaches (`next.W168`).
+    """Warn about a named-dependency cycle an async `@context` hits (`next.pages.W030`).
 
     The async plan compiler finds it without running anything, the render raises it.
     """
@@ -263,13 +270,12 @@ def check_async_dependency_cycles(
                 resolver.awaits(step.func, key=f"{page_path}:{name}")
             except DependencyCycleError as error:
                 warnings.append(
-                    DjangoWarning(
+                    W_CONTEXT_ASYNC_CYCLE.emit(
                         f"The async @context callable '{name}' of {page_path} "
                         f"reaches a cycle of named dependencies: {error}",
                         hint="Break the cycle, one of the dependencies must stop "
                         "naming the other.",
                         obj=str(page_path),
-                        id="next.W168",
                     )
                 )
     return warnings

@@ -374,7 +374,7 @@ _AUTH_CONFIG = "django.contrib.auth.apps.AuthConfig"
 
 
 class TestPermissionGuardCheck:
-    """next.W060 warns on permission_required without django.contrib.auth."""
+    """next.forms.W008 warns on permission_required without django.contrib.auth."""
 
     def test_auth_installed_is_clean(self) -> None:
         assert check_action_guard_permissions() == []
@@ -392,7 +392,7 @@ class TestPermissionGuardCheck:
         ]
         messages = check_action_guard_permissions()
         assert messages
-        assert all(m.id == "next.W060" for m in messages)
+        assert all(m.id == "next.forms.W008" for m in messages)
         flagged = " ".join(m.msg for m in messages)
         assert "guarded_permission_form" in flagged
         assert "guarded_login_form" not in flagged

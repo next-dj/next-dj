@@ -6,7 +6,7 @@ A zone set reads the composed template, so a page that fails to compose is skipp
 from collections.abc import Collection
 from pathlib import Path
 
-from django.core.checks import CheckMessage, Error, Tags
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.pages.checks.intercepts import (
@@ -17,6 +17,7 @@ from next.pages.checks.intercepts import (
 )
 from next.pages.checks.modules import load_page, serves_nothing
 from next.pages.loaders import has_body
+from next.partial.codes import E_INTERCEPT_WITHOUT_ZONE, E_INTERCEPT_ZONE_SHARED
 from next.partial.registry import (
     own_standalone_zones,
     own_zones,
@@ -24,8 +25,6 @@ from next.partial.registry import (
     zones_served,
 )
 from next.ports import action_owners_slot
-
-from .codes import E_INTERCEPT_WITHOUT_ZONE, E_INTERCEPT_ZONE_SHARED
 
 
 def _shared_with_target(
@@ -35,19 +34,18 @@ def _shared_with_target(
     shared = target_zones(served.target).intersection(mine)
     if not shared:
         return None
-    return Error(
+    return E_INTERCEPT_ZONE_SHARED.emit(
         f"The intercept page {served.hit.file} declares the zones {joined(shared)}, "
         f"which its target {served.target} declares too. The target serves a zone "
         "it declares, so the intercept never serves these.",
         hint="Rename the zone in the intercept and in the links that open it.",
         obj=str(served.hit.file),
-        id=E_INTERCEPT_ZONE_SHARED,
     )
 
 
 @register(Tags.templates, NEXT)
 def check_intercept_zones_unique(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an intercept zone its target or a sibling intercept declares (`next.E173`).
+    """Flag an intercept zone its target or a sibling declares (`next.partial.E012`).
 
     Of two intercepts sharing a zone the one later in file order never serves it.
     """
@@ -63,13 +61,12 @@ def check_intercept_zones_unique(*args: object, **kwargs: object) -> list[CheckM
             if first != served.hit.file:
                 taken.setdefault(first, []).append(name)
         errors.extend(
-            Error(
+            E_INTERCEPT_ZONE_SHARED.emit(
                 f"The intercept pages {first} and {served.hit.file} both serve the "
                 f"zones {joined(names)} over {served.target}. The first "
                 "in file order wins, so the second never serves them.",
                 hint="Give each intercept of one target zones of its own.",
                 obj=str(served.hit.file),
-                id=E_INTERCEPT_ZONE_SHARED,
             )
             for first, names in taken.items()
         )
@@ -93,7 +90,7 @@ def _body_error(
     if not has_body(file, served.module):
         if not _carries_nothing(served, owners):
             return None
-        return Error(
+        return E_INTERCEPT_WITHOUT_ZONE.emit(
             f"The intercept page {file} has neither a template.djx nor a template "
             "string and passes nothing to the pages below, so it declares no zone "
             "to serve over its target.",
@@ -102,12 +99,11 @@ def _body_error(
                 "or pass its access or context down with inherit=True."
             ),
             obj=str(file),
-            id=E_INTERCEPT_WITHOUT_ZONE,
         )
     zones = own_zones(file)
     if zones is None or any(info.standalone for info in zones.values()):
         return None
-    return Error(
+    return E_INTERCEPT_WITHOUT_ZONE.emit(
         f"The intercept page {file} declares no zone it can render on its own, so "
         "no zone request over its target ever selects it.",
         hint=(
@@ -115,15 +111,14 @@ def _body_error(
             'binds it, and open it with data-next-layer="name".'
         ),
         obj=str(file),
-        id=E_INTERCEPT_WITHOUT_ZONE,
     )
 
 
 @register(Tags.templates, NEXT)
 def check_intercept_bodies(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an intercept page with no template or no standalone zone (`next.E174`).
+    """Flag intercept pages lacking a template or standalone zone (`next.partial.E013`).
 
-    A body-less `page.py` passing declarations down is spared, as `next.E012` spares it.
+    A body-less `page.py` passing declarations down is spared, like `next.pages.E005`.
     """
     intercepts = list(targeted_intercepts())
     owners = action_owners_slot.get().page_files()

@@ -27,13 +27,13 @@ class TestBenchFormActionBackendsCheck:
 
     @pytest.mark.walltime()
     @pytest.mark.benchmark(group="forms.checks")
-    def test_check_e044_unimportable(self, benchmark) -> None:
+    def test_check_unimportable_backend(self, benchmark) -> None:
         """An unimportable dotted path raises ``ImportError``."""
         with override_settings(NEXT_FRAMEWORK=_INVALID_BACKEND_PATH):
             benchmark(check_form_action_backends_configuration)
 
     @pytest.mark.benchmark(group="forms.checks")
-    def test_check_e045_wrong_subclass(self, benchmark) -> None:
-        """An imported class that is not a `FormActionBackend` raises E045."""
+    def test_check_wrong_subclass(self, benchmark) -> None:
+        """A non-`FormActionBackend` class import raises next.forms.E003."""
         with override_settings(NEXT_FRAMEWORK=_WRONG_SUBCLASS):
             benchmark(check_form_action_backends_configuration)

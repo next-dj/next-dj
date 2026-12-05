@@ -1,7 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from django.core.checks import Error, run_checks
+from django.core.checks import run_checks
 from django.test import override_settings
 
 from next.checks import NEXT, SEO
@@ -97,7 +97,7 @@ class TestOncePerRun:
         assert [entry.url_path for entry in second] == [""]
 
     def test_a_manager_that_fails_to_build_answers_no_pages(self) -> None:
-        error = Error("boom", id="next.E007")
+        error = ImportError("boom")
         with patch.object(
             metadata_pages, "get_route_manager", return_value=(None, [error])
         ):

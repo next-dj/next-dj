@@ -4,7 +4,7 @@ from next.manifest import Bind, Manifest
 from next.ports import seo_routes_slot
 from next.urls.manager import seo_routes_version
 
-from . import checks, signals
+from . import checks, codes, signals
 from .ports import SeoRoutesImpl
 
 
@@ -13,6 +13,7 @@ manifest = Manifest(
     ports=(Bind(seo_routes_slot, SeoRoutesImpl()),),
     startup=(seo_routes_version.move,),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

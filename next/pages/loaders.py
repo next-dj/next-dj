@@ -466,7 +466,7 @@ def read_module_string_lists(
 class TemplateLoader(ABC):
     """Pluggable source of template text for a `page.py` path.
 
-    Subclasses set `source_name` to their filename, surfaced by the `next.W043` check.
+    Subclasses set `source_name` to their filename, which `next.pages.W003` reports.
     """
 
     source_name: ClassVar[str] = ""
@@ -1140,7 +1140,7 @@ class LayoutTemplateLoader:
     ) -> str:
         """Wrap the content in each layout from the nearest to the outermost.
 
-        Each layout gets the content in its first placeholder, see `next.W078`.
+        Each layout gets the content in its first placeholder, see `next.pages.W005`.
         With the client router on, the content sits inside the slot tag of its layout.
         """
         result = template_content

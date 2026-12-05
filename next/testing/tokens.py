@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class NoSeal(TokenSeal):
-    """Seal nothing, so a test reads its tokens, which `next.E221` refuses off DEBUG."""
+    """Seal nothing so tests read tokens, which `next.defer.E001` bars off DEBUG."""
 
     protects = False
 

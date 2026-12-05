@@ -36,10 +36,10 @@ class TestConsentSettings:
         with written(framework):
             assert check_consent_settings() == []
 
-    def test_an_unknown_key_is_e035(self) -> None:
+    def test_an_unknown_key_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"COOKIE": "x"}}):
             messages = check_consent_settings()
-        assert check_ids(messages) == ["next.E035"]
+        assert check_ids(messages) == ["next.conf.E001"]
         assert "NEXT_FRAMEWORK['CONSENT']" in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -50,22 +50,24 @@ class TestConsentSettings:
             ("next.consent.Consent", "is not a next.consent.ConsentBackend subclass"),
         ],
     )
-    def test_an_unusable_backend_is_e137(self, backend: object, fragment: str) -> None:
+    def test_an_unusable_backend_is_an_error(
+        self, backend: object, fragment: str
+    ) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"BACKEND": backend}}):
             messages = check_consent_settings()
-        assert check_ids(messages) == ["next.E137"]
+        assert check_ids(messages) == ["next.consent.E002"]
         assert fragment in messages[0].msg
         assert "remove BACKEND" in messages[0].msg
 
-    def test_an_unknown_render_mode_is_e145(self) -> None:
+    def test_an_unknown_render_mode_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"SERVER_RENDER": "yes"}}):
             messages = check_consent_settings()
-        assert check_ids(messages) == ["next.E145"]
+        assert check_ids(messages) == ["next.consent.E003"]
         assert "'SERVER_RENDER'" in messages[0].msg
 
 
 class TestConsentCategories:
-    """A usable category list (`next.E135`) of names the cookie carries (`E146`)."""
+    """A list (`next.consent.E001`) of names the cookie carries (next.consent.E004)."""
 
     @pytest.mark.parametrize(
         ("categories", "fragment"),
@@ -75,13 +77,15 @@ class TestConsentCategories:
             (["necessary", ""], "lists no category"),
         ],
     )
-    def test_an_unusable_list_is_e135(self, categories: object, fragment: str) -> None:
+    def test_an_unusable_list_is_an_error(
+        self, categories: object, fragment: str
+    ) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"CATEGORIES": categories}}):
             messages = check_consent_categories()
-        assert check_ids(messages) == ["next.E135"]
+        assert check_ids(messages) == ["next.consent.E001"]
         assert fragment in messages[0].msg
 
-    def test_a_name_the_cookie_cannot_carry_is_e146(self) -> None:
+    def test_a_name_the_cookie_cannot_carry_is_an_error(self) -> None:
         listed = [
             "necessary",
             "ad_storage",
@@ -95,7 +99,7 @@ class TestConsentCategories:
         ]
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"CATEGORIES": listed}}):
             messages = check_consent_categories()
-        assert check_ids(messages) == ["next.E146"] * 6
+        assert check_ids(messages) == ["next.consent.E004"] * 6
         assert "'a,b'" in messages[0].msg
         assert "'|'" in messages[0].msg
         assert "letters, digits" in messages[0].msg
@@ -112,12 +116,12 @@ class TestConsentCategories:
 class TestConsentCookieSecure:
     """A deploy with a Secure session cookie keeps the consent cookie Secure too."""
 
-    def test_an_explicit_insecure_cookie_is_w119(self) -> None:
+    def test_an_explicit_insecure_cookie_is_a_warning(self) -> None:
         with override_settings(
             SESSION_COOKIE_SECURE=True,
             NEXT_FRAMEWORK={"CONSENT": {"OPTIONS": {"secure": False}}},
         ):
-            assert check_ids(check_consent_cookie_secure()) == ["next.W119"]
+            assert check_ids(check_consent_cookie_secure()) == ["next.consent.W001"]
 
     @pytest.mark.parametrize(
         ("session", "consent"),
@@ -150,16 +154,20 @@ class TestConsentCookieOptions:
             return check_ids(check_consent_cookie_options())
 
     @pytest.mark.parametrize("samesite", ["Lexx", "", 3])
-    def test_an_unknown_samesite_is_e150(self, samesite: object) -> None:
-        assert self._ids({"samesite": samesite}) == ["next.E150"]
+    def test_an_unknown_samesite_is_an_error(self, samesite: object) -> None:
+        assert self._ids({"samesite": samesite}) == ["next.consent.E005"]
 
     @pytest.mark.parametrize("secure", [None, False])
-    def test_samesite_none_without_secure_is_w125(self, secure: object) -> None:
-        assert self._ids({"samesite": "None", "secure": secure}) == ["next.W125"]
+    def test_samesite_none_without_secure_is_a_warning(self, secure: object) -> None:
+        assert self._ids({"samesite": "None", "secure": secure}) == [
+            "next.consent.W002"
+        ]
 
     @pytest.mark.parametrize("max_age", [0, -1, "60", 1.5, True])
-    def test_a_max_age_that_is_no_positive_int_is_e151(self, max_age: object) -> None:
-        assert self._ids({"max_age": max_age}) == ["next.E151"]
+    def test_a_max_age_that_is_no_positive_int_is_an_error(
+        self, max_age: object
+    ) -> None:
+        assert self._ids({"max_age": max_age}) == ["next.consent.E006"]
 
     @pytest.mark.parametrize(
         ("options", "consent"),
@@ -191,7 +199,7 @@ class TestConsentCookieOptions:
 
     def test_the_named_cookie_backend_is_checked(self) -> None:
         backend = {"BACKEND": "next.consent.CookieConsentBackend"}
-        assert self._ids({"max_age": 0}, **backend) == ["next.E151"]
+        assert self._ids({"max_age": 0}, **backend) == ["next.consent.E006"]
 
     def test_no_scope_is_silent(self) -> None:
         with override_settings(NEXT_FRAMEWORK={}):

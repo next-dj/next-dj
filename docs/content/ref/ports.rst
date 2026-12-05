@@ -63,8 +63,8 @@ The shipped providers rank ``release`` 100 for ``$version`` and ``$protocol`` (`
 With none registered a page still renders, its payload holding only the context, ``$csrf`` and ``$chunks``.
 
 ``ActionOwners`` answers the ``page.py`` of every directory whose files declare an ``@action``, the file whose rule such an action answers to.
-The forms area imports ``next.pages``, so the body-source check ``next.E012`` reads ``action_owners_slot`` rather than importing ``next.forms`` back, and a ``page.py`` with no body that serves an action passes.
-The intercept check ``next.E174`` reads the same slot, so a replaced binding moves both checks together, while ``next.E166`` and ``next.W128`` live in the forms area and read its registry directly.
+The forms area imports ``next.pages``, so the body-source check ``next.pages.E005`` reads ``action_owners_slot`` rather than importing ``next.forms`` back, and a ``page.py`` with no body that serves an action passes.
+The intercept check ``next.partial.E013`` reads the same slot, so a replaced binding moves both checks together, while ``next.forms.E022`` and ``next.forms.W012`` live in the forms area and read its registry directly.
 
 ``FormRoutes`` answers the URL patterns of every form backend.
 The forms area imports ``next.pages``, which loads the URL checks, so those checks read ``form_routes_slot`` rather than importing ``next.forms.manager`` back.

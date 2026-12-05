@@ -72,7 +72,7 @@ Run system checks.
    uv run python manage.py check
 
 The output reports no errors.
-Adding a second body source to the same directory reports the ``next.W043`` warning.
+Adding a second body source to the same directory reports the ``next.pages.W003`` warning.
 
 See also
 --------

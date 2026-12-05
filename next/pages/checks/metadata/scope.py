@@ -7,11 +7,19 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, SEO, register
 from next.checks.common import RunMemo, errors_for_unknown_keys, raw_scope
+from next.pages.codes import (
+    E_METADATA_DEFAULTS_INVALID,
+    E_METADATA_RENDERER_INVALID,
+    E_METADATA_TITLE_EMPTY,
+    E_METADATA_TITLE_TEMPLATE_WITHOUT_DEFAULT,
+    W_METADATA_JSONLD_ID_DUPLICATE,
+    W_METADATA_SETTINGS_REPLACE,
+)
 from next.pages.errors import PageMetadataShapeError
 from next.pages.metadata.backends import configured_renderer_class
 from next.pages.metadata.ld import raw_id
@@ -29,7 +37,7 @@ _SCOPE_PREFIX: Final = "NEXT_FRAMEWORK['METADATA']"
 
 
 def raw_metadata_scope() -> dict[str, Any] | None:
-    """Return the raw `METADATA` scope, or `None` where `next.E076` reports it."""
+    """Return the raw `METADATA` scope, or `None` where `next.conf.E002` reports it."""
     return cast("dict[str, Any] | None", raw_scope("METADATA"))
 
 
@@ -39,28 +47,26 @@ _site_defaults: RunMemo[_SiteDefaults] = RunMemo()
 
 
 def site_defaults(scope: dict[str, Any]) -> _SiteDefaults:
-    """Normalise the raw `DEFAULTS` once per check run, or return its `next.E098`."""
+    """Normalise the raw `DEFAULTS` once per check run, or return `next.pages.E019`."""
     return _site_defaults.get(scope, lambda: _normalised_defaults(scope))
 
 
 def _normalised_defaults(scope: dict[str, Any]) -> _SiteDefaults:
     defaults = scope.get("DEFAULTS", {})
     if not isinstance(defaults, Mapping):
-        return None, Error(
+        return None, E_METADATA_DEFAULTS_INVALID.emit(
             f"{SITE_SOURCE} must be a mapping of metadata keys, got "
             f"{type(defaults).__name__!r}. The chain ignores it as written.",
             obj=settings,
-            id="next.E098",
         )
     try:
         return normalize_site_metadata(defaults, source=SITE_SOURCE), None
     except PageMetadataShapeError as exc:
-        return None, Error(
+        return None, E_METADATA_DEFAULTS_INVALID.emit(
             f"{exc}. The keys of DEFAULTS are the lower-case metadata keys a "
             "page.py declares, and the title takes only the template and "
             "default form.",
             obj=settings,
-            id="next.E098",
         )
 
 
@@ -94,16 +100,15 @@ def duplicate_ids(segment: Segment) -> list[str]:
 
 
 def segment_errors(segment: Segment, *, source: str, obj: object) -> list[CheckMessage]:
-    """Return `next.E100`, `next.E105` and `next.W103` for one normalised segment."""
+    """Return `next.pages.E021`, `next.pages.E026`, `next.pages.W010` for a segment."""
     errors: list[CheckMessage] = []
     spec = segment.title
     if spec is not None and spec.template is not None and spec.default is None:
         errors.append(
-            Error(
+            E_METADATA_TITLE_TEMPLATE_WITHOUT_DEFAULT.emit(
                 f"{source} declares a title template without a default, so a page "
                 "without a title of its own renders none. Add title.default.",
                 obj=obj,
-                id="next.E100",
             )
         )
     if spec is not None and any(
@@ -111,29 +116,27 @@ def segment_errors(segment: Segment, *, source: str, obj: object) -> list[CheckM
         for value in (spec.text, spec.default, spec.absolute)
     ):
         errors.append(
-            Error(
+            E_METADATA_TITLE_EMPTY.emit(
                 f"{source} declares an empty title, which renders an empty <title>. "
                 "Give the title text, or drop the key so the chain default applies.",
                 obj=obj,
-                id="next.E105",
             )
         )
     duplicates = duplicate_ids(segment)
     if duplicates:
         errors.append(
-            DjangoWarning(
+            W_METADATA_JSONLD_ID_DUPLICATE.emit(
                 f"{source} declares several JSON-LD objects with the @id "
                 f"{', '.join(map(repr, duplicates))}, and only the last one "
                 "renders. Merge them into one object.",
                 obj=obj,
-                id="next.W103",
             )
         )
     return errors
 
 
 def renderer_errors() -> list[CheckMessage]:
-    """Return `next.E107` when `METADATA["RENDERER"]` names no concrete renderer.
+    """Return `next.pages.E028` when `METADATA["RENDERER"]` names no concrete renderer.
 
     Resolving the path imports its module, and the class is never instantiated.
     """
@@ -141,12 +144,11 @@ def renderer_errors() -> list[CheckMessage]:
         configured_renderer_class()
     except ImproperlyConfigured as exc:
         return [
-            Error(
+            E_METADATA_RENDERER_INVALID.emit(
                 f"{exc} Every page falls back to HtmlMetadataRenderer and logs it. "
                 "Name a concrete subclass of next.pages.MetadataRenderer, or drop "
                 "the key for the default.",
                 obj=settings,
-                id="next.E107",
             )
         ]
     return []
@@ -158,7 +160,7 @@ def check_metadata_settings_scope(
 ) -> list[CheckMessage]:
     """Validate the `METADATA` options, and the `DEFAULTS` tier like a page.
 
-    A `Replace` in `DEFAULTS` has nothing to replace and earns `next.W104`.
+    A `Replace` in `DEFAULTS` has nothing to replace and earns `next.pages.W011`.
     """
     scope = raw_metadata_scope()
     if scope is None:
@@ -173,11 +175,10 @@ def check_metadata_settings_scope(
         if segment.replaced:
             keys = ", ".join(sorted(segment.replaced))
             errors.append(
-                DjangoWarning(
+                W_METADATA_SETTINGS_REPLACE.emit(
                     f"{SITE_SOURCE} wraps {keys} in Replace or RESET, which has no "
                     "inherited value to replace there. Write the value itself.",
                     obj=settings,
-                    id="next.W104",
                 )
             )
     return errors

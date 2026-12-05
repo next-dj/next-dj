@@ -23,7 +23,7 @@ def router_on() -> Iterator[None]:
 
 @pytest.mark.usefixtures("router_on")
 class TestNoStorePages:
-    """`next.W178` names a page whose cache forbids every store."""
+    """`next.router.W003` names a page whose cache forbids every store."""
 
     def test_no_store(self, tmp_path: Path) -> None:
         stored = write_file(tmp_path / "a" / "page.py", "cache = False\n")
@@ -33,7 +33,7 @@ class TestNoStorePages:
             router_checks, "_page_modules", return_value=iter([stored, cached, plain])
         ):
             (message,) = check_no_store_pages()
-        assert message.id == "next.W178"
+        assert message.id == "next.router.W003"
         assert str(stored) in message.msg
 
     def test_the_pages_of_the_trees(self, tmp_path: Path) -> None:
@@ -45,7 +45,7 @@ class TestNoStorePages:
 
 
 class TestDeclarations:
-    """`next.E238` names a `page.router()` call made outside a `page.py`."""
+    """`next.router.E001` names a `page.router()` call made outside a `page.py`."""
 
     @pytest.fixture(autouse=True)
     def _fresh(self) -> Iterator[None]:
@@ -66,5 +66,5 @@ class TestDeclarations:
             )
         )
         (message,) = check_router_declarations()
-        assert message.id == "next.E238"
+        assert message.id == "next.router.E001"
         assert "outside a page.py" in message.msg

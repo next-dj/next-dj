@@ -9,7 +9,7 @@ from tests.support.checks import write_file
 
 @pytest.mark.usefixtures("router_on")
 class TestInlineScripts:
-    """`next.W177` names a template with an inline script without a nonce."""
+    """`next.router.W002` names a template with an inline script without a nonce."""
 
     def test_scripts(self, tmp_path: Path) -> None:
         bare = write_file(tmp_path / "template.djx", "<script>go()</script>")
@@ -26,7 +26,7 @@ class TestInlineScripts:
         ):
             messages = check_inline_scripts()
         assert [message.obj for message in messages] == [str(bare), str(module)]
-        assert {message.id for message in messages} == {"next.W177"}
+        assert {message.id for message in messages} == {"next.router.W002"}
         assert "only when its nonce is the response nonce" in str(messages[0].hint)
         assert 'nonce="{{ csp_nonce }}"' in str(messages[0].hint)
 

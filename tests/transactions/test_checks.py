@@ -35,7 +35,9 @@ class TestTransactionsSettings:
     def test_a_non_dict_scope_is_left_to_the_type_check(self) -> None:
         with written({"TRANSACTIONS": "on"}):
             assert check_transactions_settings() == []
-            assert [m.id for m in check_next_framework_value_types()] == ["next.E076"]
+            assert [m.id for m in check_next_framework_value_types()] == [
+                "next.conf.E002"
+            ]
 
     @pytest.mark.parametrize("aliases", ["all", ["default"], ("default",)])
     def test_silent_on_a_valid_scope(self, aliases: object) -> None:
@@ -48,10 +50,10 @@ class TestTransactionsSettings:
         with _transactions(SAFE="writes", UNSAFE="writes"):
             assert check_transactions_settings() == []
 
-    def test_an_unknown_key_yields_e035(self) -> None:
+    def test_an_unknown_key_yields_an_error(self) -> None:
         with _transactions(SAFE=False, ATOMIC=True):
             (message,) = check_transactions_settings()
-        assert message.id == "next.E035"
+        assert message.id == "next.conf.E001"
         assert message.msg.startswith("NEXT_FRAMEWORK['TRANSACTIONS'] has unknown keys")
         assert "'ATOMIC'" in message.msg
         allowed = ", ".join(sorted(DEFAULTS["TRANSACTIONS"]))
@@ -68,10 +70,10 @@ class TestTransactionsSettings:
         ],
         ids=["safe_str", "unsafe_int", "aliases_str", "aliases_mixed", "rule_int"],
     )
-    def test_a_mistyped_value_yields_e076(self, key: str, value: object) -> None:
+    def test_a_mistyped_value_yields_an_error(self, key: str, value: object) -> None:
         with _transactions(**{key: value}):
             (message,) = check_transactions_settings()
-        assert message.id == "next.E076"
+        assert message.id == "next.conf.E002"
         assert message.msg.startswith(
             f"NEXT_FRAMEWORK['TRANSACTIONS'][{key!r}] must be"
         )
@@ -103,10 +105,10 @@ class TestTransactionsSettings:
         ],
         ids=["missing", "raising", "not_callable"],
     )
-    def test_an_unusable_rule_yields_e219(self, rule: str, said: str) -> None:
+    def test_an_unusable_rule_yields_an_error(self, rule: str, said: str) -> None:
         with _transactions(RULE=rule):
             (message,) = check_transactions_settings()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert message.msg.startswith(
             f"NEXT_FRAMEWORK['TRANSACTIONS']['RULE'] {rule!r} "
         )
@@ -131,10 +133,10 @@ class TestTransactionsAliases:
         with written(next_framework):
             assert check_transactions_aliases() == []
 
-    def test_a_missing_alias_yields_w179_once(self) -> None:
+    def test_a_missing_alias_yields_a_warning_once(self) -> None:
         with _transactions(ALIASES=["default", "replica", "replica"]):
             (message,) = check_transactions_aliases()
-        assert message.id == "next.W179"
+        assert message.id == "next.transactions.W002"
         assert message.msg == (
             "NEXT_FRAMEWORK['TRANSACTIONS']['ALIASES'] names 'replica', which "
             "DATABASES does not declare, so next.dj views open no transaction on it."
@@ -178,20 +180,20 @@ class TestAtomicDeclarations:
         assert check_atomic_declarations() == []
 
     @pytest.mark.parametrize("name", ["component.py", "helpers.py"])
-    def test_a_call_outside_a_page_module_yields_e240_unloaded(
+    def test_a_call_outside_a_page_module_yields_an_error_unloaded(
         self, tmp_path: Path, name: str
     ) -> None:
         source = _atomic_page(tmp_path, "page.transaction(atomic=True)", name=name)
         with mock.patch.object(declarations_module, "load_python_module_memo") as load:
             (message,) = check_atomic_declarations()
         load.assert_not_called()
-        assert message.id == "next.E240"
+        assert message.id == "next.transactions.E001"
         assert message.msg == (
             f"page.transaction() in {source} declares no transaction, since the call sits "
             "outside a page.py and so names no page."
         )
 
-    def test_an_unusable_action_choice_yields_e240(
+    def test_an_unusable_action_choice_yields_an_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
@@ -200,7 +202,7 @@ class TestAtomicDeclarations:
             [("@action 'vote'", "atomic must be True, False or 'writes', got 1")],
         )
         (message,) = check_atomic_declarations()
-        assert message.id == "next.E240"
+        assert message.id == "next.transactions.E001"
         assert message.msg == (
             "@action 'vote' declares no transaction, since atomic must be True, "
             "False or 'writes', got 1. The action follows the method rule instead."
@@ -249,12 +251,12 @@ class TestAtomicRequests:
             ({"SAFE": True, "RULE": "django.utils.timezone.now"}, "SAFE, RULE"),
         ],
     )
-    def test_an_explicit_choice_yields_w154_naming_aliases_and_keys(
+    def test_an_explicit_choice_yields_a_warning_naming_aliases_and_keys(
         self, scope: dict[str, object], keys: str
     ) -> None:
         with _transactions(**scope):
             (message,) = check_atomic_requests()
-        assert message.id == "next.W154"
+        assert message.id == "next.transactions.W001"
         assert message.msg == (
             f"ATOMIC_REQUESTS is set on 'default', 'audit', but "
             f"NEXT_FRAMEWORK['TRANSACTIONS'] sets {keys}, so next.dj views open the "

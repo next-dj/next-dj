@@ -79,7 +79,7 @@ def _family_error(
     family: _Family,
     consequence: str = "no deferred job can run",
 ) -> CheckMessage | None:
-    """Build the `next.E219` error for one family, `None` for a usable path."""
+    """Build the `next.conf.E004` error for one family, `None` for a usable path."""
     dotted = value_at(scope, family.path)
     if not isinstance(dotted, str) or not dotted:
         return None
@@ -97,7 +97,7 @@ def _family_error(
 
 
 def _list_errors(scope: Mapping[str, object], family: _Family) -> list[CheckMessage]:
-    """Build the `next.E219` error for each entry of a list that names no subclass."""
+    """Build `next.conf.E004` for each entry of a list that names no subclass."""
     entries = value_at(scope, family.path)
     if not isinstance(entries, list | tuple):
         return []
@@ -130,7 +130,7 @@ _PROBES: Final[tuple[tuple[tuple[str, ...], Callable[[str], str | None], str], .
 
 
 def _option_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
-    """Build the `next.E219` errors for the token options that name a path."""
+    """Build the `next.conf.E004` errors for the token options that name a path."""
     errors = [_family_error(scope, family, _UNMINTED) for family in _SEAMS]
     for path, probe, hint in _PROBES:
         dotted = value_at(scope, path)
@@ -146,7 +146,7 @@ def _option_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
 
 @register(NEXT)
 def check_defer_backends(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a `DEFER` backend path that names no usable backend (`next.E219`)."""
+    """Report a `DEFER` backend path that names no usable backend (`next.conf.E004`)."""
     scope = raw_scope(SCOPE)
     if scope is None:
         return []

@@ -8,12 +8,13 @@ from __future__ import annotations
 import inspect
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.http import HttpRequest
 
 from next.checks import NEXT, register
 from next.deps import RESERVED_KEYS, ResolutionContext, resolver
 from next.deps.cache import DependencyCache
+from next.pages.codes import W_PAGE_ZONE_CONTEXT_MISSED
 from next.ports import route_access_slot
 
 from .contexts import loaded_page_contexts
@@ -38,7 +39,7 @@ class _BoundProvider(NamedTuple):
 def check_context_reads_foreign_zone(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a `@context` reads a key bound to a zone it misses (`next.W077`).
+    """Warn when a `@context` reads a key bound to a zone it misses (`next.pages.W004`).
 
     A zone request not naming the bound zone skips the provider, the reader gets `None`.
     """
@@ -124,7 +125,7 @@ def _context_parameters(func: Callable[..., Any]) -> list[inspect.Parameter]:
 def _url_parameter_names(url_path: str) -> list[str]:
     """Return the URL kwarg names the route captures, as the router parses them.
 
-    A refused route captures nothing, since `next.E008` or `next.E009` reports it.
+    A refused route captures nothing, `next.pages.E001` or `next.pages.E002` flags it.
     """
     parser = _url_parser()
     try:
@@ -142,10 +143,10 @@ def _url_parser() -> URLPatternParser:
 def _foreign_zone_warning(
     page_path: Path, reader: str, param_name: str, provider: _BoundProvider
 ) -> CheckMessage:
-    """Return the `next.W077` warning naming the reader and the bound provider."""
+    """Return the `next.pages.W004` warning naming the reader and the bound provider."""
     provider_name = provider.name
     joined = ", ".join(repr(zone) for zone in sorted(provider.zones))
-    return DjangoWarning(
+    return W_PAGE_ZONE_CONTEXT_MISSED.emit(
         f"Context callable {reader} in {page_path} takes the parameter "
         f"'{param_name}', which {provider_name} provides under that key while "
         f"bound to zone {joined}. A zone request that names another zone skips "
@@ -153,7 +154,6 @@ def _foreign_zone_warning(
         f"{reader} to the same zone with zone=, or have it handle the None it "
         "receives outside that zone.",
         obj=str(page_path),
-        id="next.W077",
     )
 
 

@@ -261,8 +261,8 @@ The links the router owns stay with the intent prefetch.
 A browser prefetch is a document request with ``Sec-Purpose: prefetch``.
 ``request.next.purpose`` is ``speculation``, and the page is assembled whole, every deferred job included, without a stream.
 
-A string or a mapping that names another eagerness, asks for ``prerender``, or holds another key emits no rules and is reported as ``next.E242``.
-A value that is neither ``None``, a string, nor a mapping is reported as ``next.E076`` and read as ``None``.
+A string or a mapping that names another eagerness, asks for ``prerender``, or holds another key emits no rules and is reported as ``next.router.E003``.
+A value that is neither ``None``, a string, nor a mapping is reported as ``next.conf.E002`` and read as ``None``.
 
 .. seealso::
 

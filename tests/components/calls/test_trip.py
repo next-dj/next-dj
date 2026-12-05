@@ -32,7 +32,7 @@ class TestClientTrip:
 
     def test_children_are_refused(self, site: ComponentSite) -> None:
         site.add("card", "<b>{{ x }}</b>", loading="L", module=TRIP)
-        with pytest.raises(TemplateSyntaxError, match=r"next\.E224"):
+        with pytest.raises(TemplateSyntaxError, match=r"next\.defer\.E004"):
             site.render("{% #component 'card' x=1 %}kid{% /component %}")
 
     def test_without_a_sink_the_call_renders_in_place(

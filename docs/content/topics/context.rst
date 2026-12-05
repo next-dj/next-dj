@@ -135,7 +135,7 @@ A directory that shares a value with the pages below it but serves no page of it
        return ["Accounts", "Orders"]
 
 Such a file routes no URL, so ``/admin/`` answers 404, while ``admin/accounts/template.djx`` renders with ``sidebar`` in its context.
-``next.E012`` leaves it alone, and ``next.W128`` warns when no page sits below it, see :doc:`/content/ref/system-checks`.
+``next.pages.E005`` leaves it alone, and ``next.forms.W012`` warns when no page sits below it, see :doc:`/content/ref/system-checks`.
 
 The zone keyword
 ~~~~~~~~~~~~~~~~
@@ -170,8 +170,8 @@ When the callable must also stay idle on a full render, it checks ``zone_request
 
 A zone declared inside the body of a requested zone counts as requested with it, so its bound callables run when the outer body renders.
 
-A ``zone=`` that names a zone the page does not declare is reported as ``next.E078`` by ``manage.py check``, because no zone request would ever match the callable.
-A callable that takes the key of a zone-bound provider as a parameter receives ``None`` outside that zone, where the provider is skipped, and ``next.W077`` warns about the pair.
+A ``zone=`` that names a zone the page does not declare is reported as ``next.partial.E009`` by ``manage.py check``, because no zone request would ever match the callable.
+A callable that takes the key of a zone-bound provider as a parameter receives ``None`` outside that zone, where the provider is skipped, and ``next.pages.W004`` warns about the pair.
 Bind the reader to the same zone with ``zone=``, or have it handle the ``None``.
 
 Reusing a shared helper
@@ -194,7 +194,7 @@ A helper that lives in a shared module therefore needs a thin wrapper in the pag
 The same rule holds for ``@component.context``.
 Decorating the imported helper directly registers it under the module that declares it, where no render reaches it.
 A function imported from a sibling ``page.py`` lands the same way, on that other page rather than on the one running the decorator.
-``manage.py check`` reports both as ``next.E074`` for a page context and ``next.E075`` for a component one.
+``manage.py check`` reports both as ``next.pages.E015`` for a page context and ``next.components.E010`` for a component one.
 :doc:`/content/topics/forms/actions` covers ``@action`` and what a decorator stacked under it has to preserve.
 
 The decorated object has to carry a declaring file of its own, which a function, a class, or a ``functools.partial`` over either does.
@@ -470,22 +470,22 @@ System checks
 
 The checks below cover the ``@context`` surface this page describes, and they run through ``uv run python manage.py check``.
 
-``check_context_functions`` reports ``next.E029`` for a keyless ``@context`` callable whose return annotation is not a mapping type.
+``check_context_functions`` reports ``next.pages.E010`` for a keyless ``@context`` callable whose return annotation is not a mapping type.
 A keyless callable with no return annotation is accepted by the check, and a non-mapping return then raises ``next.pages.PageContextShapeError`` at render time, a :class:`TypeError` subclass carrying the name of the callable and the path of the page it was building.
 Functions decorated with a key may return any value.
 
-``check_single_keyless_context`` reports ``next.E018`` for a second bare ``@context`` on the same ``page.py``.
+``check_single_keyless_context`` reports ``next.pages.E008`` for a second bare ``@context`` on the same ``page.py``.
 A ``page.py`` holds one keyless slot, so registering a second one replaces the first.
 The slot holds one callable whatever its ``zone=``, so a second bare ``@context`` bound to another zone still displaces the first.
 Give each function a key or merge them.
 
-``check_context_registration_files`` reports ``next.E074`` for a registration no page render ever collects.
+``check_context_registration_files`` reports ``next.pages.E015`` for a registration no page render ever collects.
 ``@context`` keys on the file that declares the callable, so an imported helper decorated in place binds to its own module and a callable imported from a sibling ``page.py`` binds to that other page, as *Reusing a shared helper* above describes.
 
-``check_context_reads_foreign_zone`` reports ``next.W077`` for a callable that reads the key of a provider bound to a zone it does not share.
+``check_context_reads_foreign_zone`` reports ``next.pages.W004`` for a callable that reads the key of a provider bound to a zone it does not share.
 A zone GET that does not name the bound zone skips the provider while the reader still runs and receives ``None``.
 
-``check_context_processor_signature`` reports ``next.E040`` when a processor listed under ``OPTIONS.context_processors`` cannot be called with the request as its one positional argument, which is how Django calls it, so the parameter may be named ``_request`` when the processor does not read it.
+``check_context_processor_signature`` reports ``next.pages.E012`` when a processor listed under ``OPTIONS.context_processors`` cannot be called with the request as its one positional argument, which is how Django calls it, so the parameter may be named ``_request`` when the processor does not read it.
 The check covers ``PAGE_BACKENDS`` entries only, not the Django ``TEMPLATES`` list.
 
 See also

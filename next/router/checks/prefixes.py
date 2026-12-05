@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.urls import (
     LocalePrefixPattern,
     URLPattern,
@@ -16,6 +16,7 @@ from django.urls import (
 
 from next.checks import NEXT, register
 from next.conf.router import router_enabled, router_settings
+from next.router.codes import W_ROUTER_EXCLUDE_PREFIX_UNSERVED
 from next.router.manager import asset_prefixes
 
 from .settings import PREFIX
@@ -87,7 +88,7 @@ def _serves_under(rest: str, heads: Iterable[tuple[str, bool]]) -> bool:
 
 @register(Tags.urls, NEXT)
 def check_exclude_prefixes(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a `ROUTER["EXCLUDE"]` prefix no route serves (`next.W184`).
+    """Warn about a `ROUTER["EXCLUDE"]` prefix no route serves (`next.router.W005`).
 
     A converter or a regex group past the literal start of a route serves anything.
     """
@@ -98,13 +99,12 @@ def check_exclude_prefixes(*args: object, **kwargs: object) -> list[CheckMessage
     assets = asset_prefixes()
     heads = list(_route_heads(get_resolver().url_patterns))
     return [
-        DjangoWarning(
+        W_ROUTER_EXCLUDE_PREFIX_UNSERVED.emit(
             f"{PREFIX}['EXCLUDE'] holds {prefix!r}, which starts no path the URLconf "
             "serves, so it keeps nothing out of the client router.",
             hint="Correct the prefix to the path of a route, or drop it. Silence "
-            "next.W184 for a prefix that a server outside Django answers.",
+            "next.router.W005 for a prefix that a server outside Django answers.",
             obj=settings,
-            id="next.W184",
         )
         for prefix in written
         if prefix.startswith(script)

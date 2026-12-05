@@ -34,16 +34,16 @@ def _run(tmp_path: Path, check, scripts: str, **framework: object):
 
 
 class TestSources:
-    """A `scripts.py` imports and declares an iterable of `Script` (`next.E133`)."""
+    """A `scripts.py` declares an iterable of `Script` (next.scripts.E001)."""
 
-    def test_a_broken_source_is_e133(self, tmp_path: Path) -> None:
+    def test_a_broken_source_is_an_error(self, tmp_path: Path) -> None:
         messages = _run(tmp_path, check_scripts_sources, "raise RuntimeError('x')\n")
-        assert check_ids(messages) == ["next.E133"]
+        assert check_ids(messages) == ["next.scripts.E001"]
         assert "failed to import" in messages[0].msg
 
-    def test_a_stray_value_is_e133(self, tmp_path: Path) -> None:
+    def test_a_stray_value_is_an_error(self, tmp_path: Path) -> None:
         messages = _run(tmp_path, check_scripts_sources, "scripts = 3\n")
-        assert check_ids(messages) == ["next.E133"]
+        assert check_ids(messages) == ["next.scripts.E001"]
         assert "scripts = (Script(...), ...)" in messages[0].msg
 
     def test_a_valid_source_is_silent(self, tmp_path: Path) -> None:
@@ -54,25 +54,27 @@ class TestSources:
 
 
 class TestNames:
-    """A tree names each script once (`next.E134`)."""
+    """A tree names each script once (`next.scripts.E002`)."""
 
-    def test_a_repeated_name_is_e134(self, tmp_path: Path) -> None:
+    def test_a_repeated_name_is_an_error(self, tmp_path: Path) -> None:
         scripts = _scripts("Script('a', init='1')", "Script('a', init='2')")
         messages = _run(tmp_path, check_script_names, scripts)
-        assert check_ids(messages) == ["next.E134"]
+        assert check_ids(messages) == ["next.scripts.E002"]
 
 
 class TestCategories:
-    """The category list holds every script category (`next.E140`)."""
+    """The category list holds every script category (`next.scripts.E005`)."""
 
-    def test_an_unlisted_category_is_e140(self, tmp_path: Path) -> None:
+    def test_an_unlisted_category_is_an_error(self, tmp_path: Path) -> None:
         scripts = _scripts("Script('a', init='1', category='ads')")
         messages = _run(tmp_path, check_script_categories, scripts)
-        assert check_ids(messages) == ["next.E140"]
+        assert check_ids(messages) == ["next.scripts.E005"]
         assert "'ads'" in messages[0].msg
         assert "add 'ads' to the list" in messages[0].msg
 
-    def test_a_list_e135_reports_draws_no_e140(self, tmp_path: Path) -> None:
+    def test_a_list_reported_as_broken_draws_no_unlisted_category(
+        self, tmp_path: Path
+    ) -> None:
         messages = _run(
             tmp_path,
             check_script_categories,
@@ -88,21 +90,41 @@ class TestDeclarations:
     @pytest.mark.parametrize(
         ("declaration", "check_id", "fragment"),
         [
-            ("Script('a')", "next.E136", "carries neither src nor init"),
-            ("Script('a', src='ftp://x.example/a.js')", "next.E141", "a URL"),
-            ("Script('a', src='/abs/a.js')", "next.E141", "not a staticfiles name"),
-            ("Script('a', src='../a.js')", "next.E141", "outside the static root"),
-            ("Script('a', src='missing/a.js')", "next.E141", "no finder answers"),
-            ("Script('a', init='x(\"</script>\")')", "next.E142", "holds </script"),
-            ("Script('a', init='x(\"<!--\")')", "next.E142", "<!-- in its init"),
+            ("Script('a')", "next.scripts.E003", "carries neither src nor init"),
+            ("Script('a', src='ftp://x.example/a.js')", "next.scripts.E006", "a URL"),
+            (
+                "Script('a', src='/abs/a.js')",
+                "next.scripts.E006",
+                "not a staticfiles name",
+            ),
+            (
+                "Script('a', src='../a.js')",
+                "next.scripts.E006",
+                "outside the static root",
+            ),
+            (
+                "Script('a', src='missing/a.js')",
+                "next.scripts.E006",
+                "no finder answers",
+            ),
+            (
+                "Script('a', init='x(\"</script>\")')",
+                "next.scripts.E007",
+                "holds </script",
+            ),
+            (
+                "Script('a', init='x(\"<!--\")')",
+                "next.scripts.E007",
+                "<!-- in its init",
+            ),
             (
                 "Script('a', init='1', attrs={'onload': 'x'})",
-                "next.E143",
+                "next.scripts.E008",
                 "attributes onload",
             ),
             (
                 "Script('a', init='1', strategy='soon')",
-                "next.E144",
+                "next.scripts.E009",
                 "names the strategy 'soon'",
             ),
         ],
@@ -126,9 +148,9 @@ class TestDeclarations:
 
 
 class TestRuntime:
-    """A script only the runtime loads needs the runtime injected (`next.E138`)."""
+    """A script only the runtime loads needs it injected (next.scripts.E004)."""
 
-    def test_a_disabled_runtime_is_e138(self, tmp_path: Path) -> None:
+    def test_a_disabled_runtime_is_an_error(self, tmp_path: Path) -> None:
         scripts = _scripts(
             "Script('a', init='1')",
             "Script('b', init='1', strategy=Strategy.IDLE)",
@@ -140,7 +162,7 @@ class TestRuntime:
             scripts,
             NEXT_JS_OPTIONS={"policy": "disabled"},
         )
-        assert check_ids(messages) == ["next.E138", "next.E138"]
+        assert check_ids(messages) == ["next.scripts.E004", "next.scripts.E004"]
 
     def test_an_injected_runtime_is_silent(self, tmp_path: Path) -> None:
         scripts = _scripts("Script('b', init='1', strategy=Strategy.IDLE)")
@@ -148,14 +170,14 @@ class TestRuntime:
 
 
 class TestGatedBlocking:
-    """A gated blocking script blocks nothing once the runtime renders it (W116)."""
+    """A gated blocking script blocks nothing once rendered (next.scripts.W002)."""
 
-    def test_it_is_w116_and_names_the_fix(self, tmp_path: Path) -> None:
+    def test_it_warns_and_names_the_fix(self, tmp_path: Path) -> None:
         scripts = _scripts(
             "Script('a', init='1', category='marketing', strategy=Strategy.BLOCKING)"
         )
         messages = _run(tmp_path, check_gated_blocking_scripts, scripts)
-        assert check_ids(messages) == ["next.W116"]
+        assert check_ids(messages) == ["next.scripts.W002"]
         assert "Declare it Strategy.ASYNC or Strategy.DEFER" in messages[0].msg
         assert "['SERVER_RENDER'] to True" in messages[0].msg
 
@@ -173,7 +195,7 @@ class TestGatedBlocking:
 
 
 class TestDeploy:
-    """A deploy loads every script over https (W118)."""
+    """A deploy loads every script over https (next.scripts.W003)."""
 
     def test_plain_http_warns(self, tmp_path: Path) -> None:
         scripts = _scripts(
@@ -182,7 +204,7 @@ class TestDeploy:
             "Script('inline', init='1')",
         )
         messages = _run(tmp_path, check_script_deploy, scripts)
-        assert check_ids(messages) == ["next.W118"]
+        assert check_ids(messages) == ["next.scripts.W003"]
         assert "'a'" in messages[0].msg
         assert "Load its src over https://." in messages[0].msg
 
@@ -201,14 +223,16 @@ def _consented_run(root: Path, **framework: object):
 
 @pytest.mark.usefixtures("_fresh_run")
 class TestConsentedNeedsConsent:
-    """`{% #consented %}` without a `CONSENT` entry warns (`next.W123`)."""
+    """`{% #consented %}` without a `CONSENT` entry warns (`next.scripts.W004`)."""
 
-    def test_a_consented_block_without_consent_is_w123(self, tmp_path: Path) -> None:
+    def test_a_consented_block_without_consent_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         root = write_tree(tmp_path / "pages", scripts=None)
         for index in range(4):
             write_page(root, f"p{index}", f"template = {CONSENTED!r}\n")
         [warning] = _consented_run(root)
-        assert warning.id == "next.W123"
+        assert warning.id == "next.scripts.W004"
         assert "and 1 more" in warning.msg
         assert "NEXT_FRAMEWORK['CONSENT']" in warning.msg
 
@@ -241,14 +265,14 @@ MARKETING = {"CATEGORIES": ["necessary", "marketing"]}
 
 @pytest.mark.usefixtures("_fresh_run")
 class TestConsentedCategories:
-    """`{% #consented %}` names a listed category (`next.W091`)."""
+    """`{% #consented %}` names a listed category (`next.scripts.W001`)."""
 
-    def test_an_unlisted_literal_is_w091_once_per_name(self, tmp_path: Path) -> None:
+    def test_an_unlisted_literal_warns_once_per_name(self, tmp_path: Path) -> None:
         root = write_tree(
             tmp_path / "pages", scripts=None, page=f"template = {NESTED!r}\n"
         )
         messages = _categories_run(root, CONSENT=MARKETING)
-        assert check_ids(messages) == ["next.W091", "next.W091"]
+        assert check_ids(messages) == ["next.scripts.W001", "next.scripts.W001"]
         assert "{% #consented 'ads' %}" in messages[0].msg
         assert "'stats'" in messages[1].msg
         assert "page.py" in messages[0].msg
@@ -264,7 +288,7 @@ class TestConsentedCategories:
     @pytest.mark.parametrize(
         "framework",
         [{}, {"CONSENT": {"CATEGORIES": ["marketing"]}}],
-        ids=["unset", "e135"],
+        ids=["unset", "categories_without_necessary"],
     )
     def test_another_check_owns_it(
         self, tmp_path: Path, framework: dict[str, object]

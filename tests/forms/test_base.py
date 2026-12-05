@@ -966,7 +966,7 @@ class TestMetaAtomic:
             (AtomicOverride(atomic=True, aliases="default"), "aliases must be"),
         ],
     )
-    def test_an_unusable_declaration_is_dropped_and_reported_as_e240(
+    def test_an_unusable_declaration_is_dropped_and_reported(
         self, value: object, fragment: str
     ) -> None:
         class BadAtomicForm(Form):
@@ -977,7 +977,7 @@ class TestMetaAtomic:
 
         assert _registered_atomic("bad_atomic_form") is None
         (message,) = check_atomic_declarations()
-        assert message.id == "next.E240"
+        assert message.id == "next.transactions.E001"
         assert message.msg.startswith("Meta.atomic of 'TestMetaAtomic.")
         assert "BadAtomicForm' declares no transaction, since " in message.msg
         assert fragment in message.msg

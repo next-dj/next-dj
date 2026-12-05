@@ -56,7 +56,7 @@ Wildcard segment.
    A directory wrapped in double brackets becomes a ``path`` converter that swallows multiple URL segments.
    ``pages/api/[[suffix]]/page.py`` answers ``/api/<path:suffix>/``.
    A route holds at most one wildcard segment.
-   A second ``[[name]]`` anywhere in the same trail leaves that page unrouted and reports ``next.E028`` at check time, whatever the two names are.
+   A second ``[[name]]`` anywhere in the same trail leaves that page unrouted and reports ``next.urls.E013`` at check time, whatever the two names are.
 
 The following layout shows the four shapes together.
 
@@ -117,8 +117,8 @@ Hyphens in directory names are normalised to underscores in the generated URL pa
 A ``pages/[my-id]/page.py`` route becomes the Django parameter ``<str:my_id>``, the resolver provides it as ``my_id``, and the URL name registers as ``next:page_my_id``.
 Name your directories without hyphens when you want the parameter name and the directory name to match exactly.
 A directory name that is no Python identifier after that normalisation, such as ``[2fa]`` or ``[user.id]``, is refused with ``InvalidURLParameterError``.
-``manage.py check`` reports it twice, as ``next.E008`` from the structural walk that reads the directory name and as ``next.E082`` from the pattern walk that tries to turn the route into a Django path.
-A directory named after a name dependency injection reserves, such as ``[form]``, ``[request]`` or ``[self]``, is refused with ``ReservedURLParameterError`` and reported as ``next.E217``.
+``manage.py check`` reports it twice, as ``next.pages.E001`` from the structural walk that reads the directory name and as ``next.urls.E015`` from the pattern walk that tries to turn the route into a Django path.
+A directory named after a name dependency injection reserves, such as ``[form]``, ``[request]`` or ``[self]``, is refused with ``ReservedURLParameterError`` and reported as ``next.urls.E022``.
 
 The router does not abort on a refused route.
 It logs a warning through the ``next.urls.backends`` logger that names the route and the offending ``page.py``, leaves that one page unrouted so it answers 404, and routes every other page.
@@ -160,7 +160,7 @@ Virtual routes are useful for marketing pages, static content, and quick mockups
 A virtual route can still receive layout wrapping from any ancestor ``layout.djx``.
 
 A directory routes nothing until a page sits in it or below it, a ``page.py`` with a body or a ``template.djx``.
-``manage.py check`` warns with ``next.W128`` about the outermost directory with no page and no action at any depth, one message for ``pages/a/`` however deep its empty subdirectories go.
+``manage.py check`` warns with ``next.forms.W012`` about the outermost directory with no page and no action at any depth, one message for ``pages/a/`` however deep its empty subdirectories go.
 The message names what the branch holds in vain, a ``layout.djx`` that wraps no page or a ``page.py`` without a body whose ``inherit=True`` access guards no page, or opens none for ``public(inherit=True)``, or whose ``inherit_context=True`` context reaches no page.
 A private ``_name/`` directory and the ``COMPONENTS_DIR`` folder hold no pages, so they leave the branch empty.
 
@@ -224,14 +224,14 @@ A third shape covers the project that has neither, and it is described last.
 
 App directories.
    When ``APP_DIRS`` is ``True`` the router scans each installed application for a directory named ``PAGES_DIR``.
-   ``PAGES_DIR`` is required on every ``FilePageBackend`` entry, and the ``next.E024`` system check fails when the key is missing.
-   A backend that is not a file router carries only ``BACKEND``, and any other key on that entry reports ``next.E035``.
+   ``PAGES_DIR`` is required on every ``FilePageBackend`` entry, and the ``next.urls.E010`` system check fails when the key is missing.
+   A backend that is not a file router carries only ``BACKEND``, and any other key on that entry reports ``next.conf.E001``.
    In the tutorial it is set to ``pages``, so the router scans ``notes/pages/``.
    Applications are resolved through Django's application registry, so an ``INSTALLED_APPS`` entry written as an ``AppConfig`` path such as ``notes.apps.NotesConfig`` scans the same ``notes/pages/`` directory as the plain ``notes`` entry, and both are reported as ``App 'notes'``.
    The scanned directory is the one the registry reports for the application, so an ``AppConfig`` that declares its own ``path`` moves the scan with it, and an application shipped as a namespace package is scanned like any other.
    Django's own applications and ``next`` itself are never scanned, so the packages they ship cannot contribute routes.
 
-   A directory reachable both as an application tree and through ``DIRS`` is routed twice, once under each root, which the ``next.E015`` system check reports as a URL pattern conflict.
+   A directory reachable both as an application tree and through ``DIRS`` is routed twice, once under each root, which the ``next.urls.E007`` system check reports as a URL pattern conflict.
    The page checks report each file once, however many roots reach it.
 
 Project directories.
@@ -260,7 +260,7 @@ With this configuration the router serves every page under ``<BASE_DIR>/pages/``
 
 You can use both sources at once.
 URL patterns are built in this order, first from application directories then from each entry in ``DIRS``, and a tree that ``pages()`` places under a prefix leads both, as *Route order across trees* below describes.
-If two routes convert to exactly the same Django path string the system check ``next.E015`` reports the conflict, whether they come from one tree or several.
+If two routes convert to exactly the same Django path string the system check ``next.urls.E007`` reports the conflict, whether they come from one tree or several.
 The comparison is string equality after bracket conversion, so semantic overlap between typed converters stays silent, and ``posts/[int:id]`` next to ``posts/[id]`` is not reported.
 
 .. code-block:: python
@@ -373,7 +373,7 @@ An unknown application raises ``LookupError``, and a subdirectory that is missin
        page.py                     /staff/history/
 
 A converter in the route above ``pages()`` reaches every page of the tree as a URL kwarg, as it does for any :func:`~django.urls.include`, through a plain parameter or ``DUrl``.
-A page directory that captures a name the route already captures, such as ``history/[int:wallet]/`` under ``path("w/<int:wallet>/", pages(...))``, makes one value overwrite the other, and the checks report ``next.E152``, naming the page and the include.
+A page directory that captures a name the route already captures, such as ``history/[int:wallet]/`` under ``path("w/<int:wallet>/", pages(...))``, makes one value overwrite the other, and the checks report ``next.urls.E021``, naming the page and the include.
 
 The pages of a ``pages()`` tree register in a namespace named after the application label, without the outer prefix.
 ``page_reverse("", namespace="audit")`` answers ``/staff/`` and ``{% url "audit:page_log" %}`` answers ``/staff/log/``.
@@ -382,7 +382,7 @@ A layout, a context, an access declaration, or a breadcrumb of one tree never re
 
 One tree may be included twice, each include under a namespace of its own, such as ``pages("audit", namespace="one")`` under ``one/`` and ``pages("audit", namespace="two")`` under ``two/``.
 Its pages then answer under both prefixes, while the sitemap lists the tree as one section, built from the include the URLconf lists first, so only the URLs under ``one/`` appear in it.
-The checks ``next.W126``, ``next.E154``, and ``next.E162`` judge such a tree by that first include alone, its route and the kwargs it captures.
+The checks ``next.deps.W001``, ``next.deps.E002``, and ``next.deps.E007`` judge such a tree by that first include alone, its route and the kwargs it captures.
 
 The router finds every ``pages()`` include by walking the URLconf ``ROOT_URLCONF`` names, nested ``include()`` calls included, so an include in a module that URLconf does not reach takes no tree out of ``next.urls``.
 Under :func:`~django.conf.urls.i18n.i18n_patterns` the walk reads the language prefix in ``LANGUAGE_CODE``, so the routes it records, and the URLs ``manage.py routes`` prints, carry the prefix of that language.
@@ -418,7 +418,7 @@ Route groups
 A directory named with an identifier in parentheses is a route group.
 ``(auth)`` and ``(marketing-site)`` are groups.
 The name starts with a letter or an underscore and continues with letters, digits, underscores, or hyphens.
-Any other parenthesised name reports ``next.E169``, and the router routes it literally, parentheses included, or skips it when it opens with ``(.`` like a malformed intercept.
+Any other parenthesised name reports ``next.pages.E043``, and the router routes it literally, parentheses included, or skips it when it opens with ``(.`` like a malformed intercept.
 
 A group adds nothing to the URL and nothing to the URL name.
 ``pages/(auth)/login/page.py`` answers ``/login/`` and registers as ``next:page_login``, so moving a page into or out of a group changes neither.
@@ -445,7 +445,7 @@ The router flattens a group into the level that holds it.
 The pages of the directory come first, then the pages of its groups in name order with nested groups depth first, then the children.
 The groups share one level with their siblings, so ``(app)/page.py`` serves the URL of ``pages/`` itself.
 A group page with a body that sits beside a page of its parent serves the same URL, and two groups that route one trail do the same.
-Both report ``next.E015``, whose hint explains that a group leaves the URL.
+Both report ``next.urls.E007``, whose hint explains that a group leaves the URL.
 
 What a group scopes follows the file system and not the URL.
 
@@ -468,15 +468,15 @@ A group at the top of a ``pages()`` tree adds nothing to the prefix of the inclu
 
 Breadcrumb and sitemap trails are URL trails, so they hold no group.
 A group ``page.py`` gives no crumb of its own, and its title and other metadata still fold into the pages below.
-A breadcrumb declared in the ``page.py`` of a group reports ``next.W136``, see :doc:`/content/topics/seo/breadcrumbs`.
+A breadcrumb declared in the ``page.py`` of a group reports ``next.pages.W023``, see :doc:`/content/topics/seo/breadcrumbs`.
 ``@sitemap.items`` names the URL trail without the group.
 
 A static logical name keeps the group.
 ``pages/(auth)/login/page.css`` is named with ``(auth)`` in its path, so moving a page into a group renames its assets while the URL stays.
 Two groups can each hold a ``layout.css`` without a collision, see :doc:`/content/topics/static-assets/name-resolution`.
 
-``manage.py check`` reports ``next.W137`` for a group that holds one routed directory and nothing else, since the group changes nothing.
-An empty group reports ``next.W128``, as any empty directory does.
+``manage.py check`` reports ``next.pages.W024`` for a group that holds one routed directory and nothing else, since the group changes nothing.
+An empty group reports ``next.forms.W012``, as any empty directory does.
 :doc:`/content/ref/system-checks` lists every code.
 
 .. _topics-file-router-intercepts:
@@ -489,7 +489,7 @@ It lets a link open the page of another URL, such as a photo, as a modal over th
 
 The directory name is one marker followed by the segment it targets.
 The marker is ``(.)``, ``(..)`` repeated, or ``(...)``, and the kinds never mix.
-A bare marker or a mixed one reports ``next.E169``.
+A bare marker or a mixed one reports ``next.pages.E043``.
 
 The scope of an intercept is the URL trail, without groups, of the directory that holds the intercept directory.
 The marker counts levels from that scope.
@@ -514,7 +514,7 @@ The marker counts levels from that scope.
      - ``feed/(...)photo/``
      - ``photo``
 
-A ``(..)`` that climbs above the tree root reports ``next.E171`` and the router drops the intercept.
+A ``(..)`` that climbs above the tree root reports ``next.pages.E045`` and the router drops the intercept.
 ``(...)`` always starts at the root of the page tree that holds the intercept.
 
 The subtree below an intercept directory walks with the trail seeded to the target.
@@ -535,26 +535,26 @@ The subtree below an intercept directory walks with the trail seeded to the targ
 
 The target must match a routed trail of the same page tree exactly.
 ``[id]`` does not match ``[int:id]``, and a trail from another tree or a ``pages()`` mount does not match either.
-An intercept with no target reports ``next.E170``, and the hint says why.
+An intercept with no target reports ``next.pages.E044``, and the hint says why.
 A group inside an intercept directory flattens as anywhere else, and a group around an intercept leaves the scope.
-An intercept directory inside another intercept directory is never read and reports ``next.E172``.
+An intercept directory inside another intercept directory is never read and reports ``next.pages.E046``.
 
 An intercept is never routed.
-It holds no URL pattern, no URL name, no ``next.E015`` conflict, and no sitemap entry.
+It holds no URL pattern, no URL name, no ``next.urls.E007`` conflict, and no sitemap entry.
 The router imports its ``page.py``, so the context, the metadata, the actions, and the access rules it declares register like those of any page.
 
 An intercept answers a zone request of its target.
 A link such as ``<a href="/feed/photo/7/" data-next-layer="photo-modal">`` asks for the target URL with the zone name, and the server renders the zone of the first intercept that declares it, unless the target declares that zone itself.
-The page of the intercept renders the zone alone, with no layout around it, so a ``layout.djx`` inside an intercept directory reports ``next.W139``.
+The page of the intercept renders the zone alone, with no layout around it, so a ``layout.djx`` inside an intercept directory reports ``next.pages.W026``.
 A full request of the same URL renders the real target page.
 :ref:`topics-partial-rendering-layers` covers the layer that hosts the zone and :doc:`/content/howto/open-a-page-as-a-modal-over-another` walks through a recipe.
 
-An intercept whose template fails to compose is skipped when a zone is requested, and ``next.E072`` reports it.
-Intercept pages are part of discovery, so ``next.E017``, ``next.E072``, and the ``DObject`` checks cover them against the kwargs of the target, and their actions register with the rest.
+An intercept whose template fails to compose is skipped when a zone is requested, and ``next.partial.E007`` reports it.
+Intercept pages are part of discovery, so ``next.pages.E007``, ``next.partial.E007``, and the ``DObject`` checks cover them against the kwargs of the target, and their actions register with the rest.
 The development server restarts when an intercept page is added, removed, or renamed.
 
 The access chains of the target and of the intercept both run on a zone request, and a denial of either is the response.
-:doc:`/content/ref/system-checks` lists the checks of intercepts, ``next.E170`` to ``next.E176`` and ``next.W138`` to ``next.W140``.
+:doc:`/content/ref/system-checks` lists the checks of intercepts, ``next.pages.E044`` to ``next.pages.E048``, ``next.partial.E012``, ``next.partial.E013``, and ``next.pages.W025`` to ``next.pages.W027``.
 
 Multiple backends
 -----------------
@@ -594,7 +594,7 @@ Among siblings of the same kind the more specific one routes first, ``post-[id]`
 A route group flattens into the level that holds it before the ranking, so the children of a group rank with their siblings and ``(app)/[id]/`` does not shadow ``new/``.
 A child of the directory itself stays ahead of a group child of equal rank, and an intercept directory never ranks because it routes nothing.
 Directories of one segment name, in the plain tree and in groups, rank their children together, so ``(admin)/shop/new/`` still wins over ``shop/[slug]/``.
-Inside ``next.urls`` the framework endpoints under ``/_next/`` route ahead of every page, so a root ``[[rest]]`` page of ``next.urls`` cannot swallow them, while a ``pages()`` tree listed above the include can, which ``next.E149`` reports.
+Inside ``next.urls`` the framework endpoints under ``/_next/`` route ahead of every page, so a root ``[[rest]]`` page of ``next.urls`` cannot swallow them, while a ``pages()`` tree listed above the include can, which ``next.urls.E020`` reports.
 See :doc:`/content/internals/url-router` for the complete rule.
 
 Resolution performance
@@ -654,16 +654,16 @@ The router contributes Django system checks that validate the configuration at s
 
 - ``check_next_pages_configuration`` validates the ``NEXT_FRAMEWORK`` structure and each backend entry.
 - ``check_pages_structure`` validates directory naming, captured parameter syntax, and the presence of ``page.py`` or ``template.djx``.
-- ``check_page_functions`` reports ``next.E012`` when a ``page.py`` has no render function, no template attribute, and no loader-backed source, declares no access, passes no ``inherit_context=True`` context down, and serves no action of its directory, a ``layout.djx`` beside or above it counting for none.
-- ``check_url_patterns`` reports two routes that convert to exactly the same Django path string, whether they come from one tree or several (``next.E015``).
+- ``check_page_functions`` reports ``next.pages.E005`` when a ``page.py`` has no render function, no template attribute, and no loader-backed source, declares no access, passes no ``inherit_context=True`` context down, and serves no action of its directory, a ``layout.djx`` beside or above it counting for none.
+- ``check_url_patterns`` reports two routes that convert to exactly the same Django path string, whether they come from one tree or several (``next.urls.E007``).
   It compares full routes, the prefixes of ``pages()`` includes too, so two trees placed onto the same URL are reported as well.
   The comparison is string equality after bracket conversion, so ``posts/[int:id]`` next to ``posts/[id]`` is not reported.
-  While collecting patterns it also reports a route that repeats a captured parameter name (``next.E028``), listing every conflicting name, so parameter duplicates surface from every scanned tree.
-  A page that repeats a name the ``pages()`` prefix of its tree captures reports ``next.E152`` instead.
-- ``check_reverse_name_collisions`` fails when two distinct routes collapse to the same reverse URL name after separator normalisation, such as ``foo-bar`` next to ``foo_bar`` (``next.E039``).
+  While collecting patterns it also reports a route that repeats a captured parameter name (``next.urls.E013``), listing every conflicting name, so parameter duplicates surface from every scanned tree.
+  A page that repeats a name the ``pages()`` prefix of its tree captures reports ``next.urls.E021`` instead.
+- ``check_reverse_name_collisions`` fails when two distinct routes collapse to the same reverse URL name after separator normalisation, such as ``foo-bar`` next to ``foo_bar`` (``next.urls.E014``).
   Names collide only within one namespace, so the pages of a ``pages()`` tree are compared with each other and not with ``next``.
 
-- The group and intercept checks report an unreadable parenthesised name (``next.E169``), a pointless group (``next.W137``), and an intercept with no target, past the root, or nested (``next.E170``, ``next.E171``, ``next.E172``), see `Route groups`_ and `Intercepting routes`_.
+- The group and intercept checks report an unreadable parenthesised name (``next.pages.E043``), a pointless group (``next.pages.W024``), and an intercept with no target, past the root, or nested (``next.pages.E044``, ``next.pages.E045``, ``next.pages.E046``), see `Route groups`_ and `Intercepting routes`_.
 
 Run them through ``uv run python manage.py check``.
 A clean exit confirms that every page resolves and every name is unique.

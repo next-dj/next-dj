@@ -10,6 +10,7 @@ Module summary
 
 Importing ``next.apps`` registers the framework system checks, because the package imports its own ``checks`` and ``config.py`` imports ``next.apps.areas``, whose area manifests import the ``checks`` of every other area.
 ``NextFrameworkConfig.check_modules`` holds that catalogue, ``CHECK_MODULES`` of ``next.apps.areas``, and ``ready()`` leaves the checks alone.
+The codes of those checks live in the codes module each manifest names in its ``codes`` field, ``CODE_MODULES`` of ``next.apps.areas``, see :ref:`ref-system-checks`.
 ``NextFrameworkConfig.ready()`` walks ``MANIFESTS``, the ordered manifest of every area, connecting every signal receiver first, then binding the port slots, running the startup steps such as the resolver setting, and registering the page declarations, the lifecycle participants, and the page script providers of each area, and runs the installers last, see :ref:`internals-adding-an-area-manifest`.
 
 #. ``setting_changed`` receivers connected

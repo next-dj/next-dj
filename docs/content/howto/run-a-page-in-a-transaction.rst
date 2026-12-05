@@ -140,8 +140,8 @@ Change the rule for the project
 
 ``SAFE`` and ``UNSAFE`` take ``True``, ``False``, ``"writes"``, or ``"auto"``, and ``ALIASES`` names the databases, or ``"all"`` for every alias.
 A value outside those shapes raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first request, naming the key, the value, and what it takes.
-An alias ``DATABASES`` does not declare is skipped, so a project without a database opens no transaction, and ``manage.py check`` reports it as ``next.W179``.
-A database alias with ``ATOMIC_REQUESTS`` set under a ``SAFE``, ``UNSAFE``, or ``RULE`` that stops following it is reported as ``next.W154``.
+An alias ``DATABASES`` does not declare is skipped, so a project without a database opens no transaction, and ``manage.py check`` reports it as ``next.transactions.W002``.
+A database alias with ``ATOMIC_REQUESTS`` set under a ``SAFE``, ``UNSAFE``, or ``RULE`` that stops following it is reported as ``next.transactions.W001``.
 
 ``RULE`` replaces ``SAFE``, ``UNSAFE``, and ``ALIASES`` with a callable.
 The callable takes the request and the kind of the view, which is ``page``, ``zone``, ``boundary``, ``navigate``, or ``action``.
@@ -227,7 +227,7 @@ The next test reads the invite page above, and its ``invite`` fixture saves an u
        invite.refresh_from_db()
        assert invite.claimed_at is None
 
-``manage.py check`` reports a ``page.transaction()`` outside a ``page.py`` as ``next.E240``.
+``manage.py check`` reports a ``page.transaction()`` outside a ``page.py`` as ``next.transactions.E001``.
 
 See also
 --------

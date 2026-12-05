@@ -7,13 +7,19 @@ from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.signed_cookies import (
     SessionStore as SignedCookieSessionStore,
 )
-from django.core.checks import CheckMessage, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 
 from next.conf.scopes import scope_value
 from next.identity import TicketBinding, session_store_class
 from next.utils import middleware_listed
 
 from .binding import SessionBinding, SignedCookieBinding, binding_class
+from .codes import (
+    W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE,
+    W_REALTIME_SESSION_BINDING_SIGNED_ENGINE,
+    W_REALTIME_SIGNED_BINDING_SERVER_SESSION,
+    W_REALTIME_TUNNEL_ORIGIN_UNTRUSTED,
+)
 
 
 _SESSION_MIDDLEWARE = "django.contrib.sessions.middleware.SessionMiddleware"
@@ -28,16 +34,15 @@ def websocket_deployment_messages() -> list[CheckMessage]:
     sessions = middleware_listed(settings.MIDDLEWARE, _SESSION_MIDDLEWARE)
     if not sessions and _bound_to(SessionBinding):
         messages.append(
-            DjangoWarning(
+            W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE.emit(
                 "WebSocket tickets require SessionMiddleware on the guarded HTTP "
                 "route.",
                 obj=settings,
-                id="next.W141",
             )
         )
     if _signed_cookie_sessions() and _bound_to(SessionBinding):
         messages.append(
-            DjangoWarning(
+            W_REALTIME_SESSION_BINDING_SIGNED_ENGINE.emit(
                 "WebSocket tickets are bound to the session key, which the "
                 "signed-cookie SESSION_ENGINE has no value for on a first visit and "
                 "re-signs on every session save, so negotiation answers 503 or the "
@@ -49,12 +54,11 @@ def websocket_deployment_messages() -> list[CheckMessage]:
                     "SESSION_COOKIE_AGE."
                 ),
                 obj=settings,
-                id="next.W142",
             )
         )
     if _server_sessions() and _bound_to(SignedCookieBinding):
         messages.append(
-            DjangoWarning(
+            W_REALTIME_SIGNED_BINDING_SERVER_SESSION.emit(
                 "WebSocket tickets are bound by SignedCookieBinding, which reloads a "
                 "signed-in user by pk and auth hash, so a socket outlives logout and "
                 "the expiry of the server-side SESSION_ENGINE.",
@@ -63,7 +67,6 @@ def websocket_deployment_messages() -> list[CheckMessage]:
                     "which rechecks the stored session."
                 ),
                 obj=settings,
-                id="next.W147",
             )
         )
     return messages
@@ -77,13 +80,12 @@ def tunnel_origin_messages(origins: Sequence[str]) -> list[CheckMessage]:
     if not origins:
         return []
     return [
-        DjangoWarning(
+        W_REALTIME_TUNNEL_ORIGIN_UNTRUSTED.emit(
             f"WebSocketApp admits the origins {', '.join(map(repr, origins))}, which "
             "neither CSRF_TRUSTED_ORIGINS nor a host ALLOWED_HOSTS names in full "
             "covers, so a form action tunneled from them may fail the CSRF check.",
             hint="Add them to CSRF_TRUSTED_ORIGINS or set REALTIME['TUNNEL'] to False.",
             obj=settings,
-            id="next.W146",
         )
     ]
 

@@ -87,7 +87,7 @@ def active_tab() -> str:
 
 @pytest.mark.usefixtures("router_on")
 class TestLayoutSlots:
-    """`next.E239` names a placeholder the slot comments cannot wrap."""
+    """`next.router.E002` names a placeholder the slot comments cannot wrap."""
 
     def test_a_title_placeholder(self, tmp_path: Path) -> None:
         bad = write_file(tmp_path / "layout.djx", "<title>{% template %}</title>")
@@ -97,7 +97,7 @@ class TestLayoutSlots:
             router_checks, "layouts", return_value=[bad, good, gone]
         ):
             (message,) = check_layout_slots()
-        assert message.id == "next.E239"
+        assert message.id == "next.router.E002"
         assert "inside a <title>" in message.msg
 
     def test_the_layouts_of_the_trees(self, tmp_path: Path) -> None:
@@ -121,7 +121,7 @@ class TestLayoutSlots:
 
 @pytest.mark.usefixtures("router_on")
 class TestLayoutPageReads:
-    """`next.W183` names a layout chrome reading a key the pages below it set."""
+    """`next.router.W004` names a layout chrome reading a key the pages below it set."""
 
     def _tree(self, root: Path, home: str = _HOME) -> None:
         (root / "layout.djx").write_text(_ROOT_LAYOUT)
@@ -138,7 +138,7 @@ class TestLayoutPageReads:
         with patch_checks_route_manager(pages_directory=tmp_path):
             (message,) = check_layout_page_reads()
 
-        assert message.id == "next.W183"
+        assert message.id == "next.router.W004"
         assert message.obj == str(tmp_path / "layout.djx")
         assert "reads 'active_tab' outside a zone" in message.msg
         assert f"as {tmp_path / 'page.py'} does for 'active_tab'" in message.msg

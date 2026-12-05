@@ -263,7 +263,7 @@ Partial rendering
    ``zone=`` names the list zone, and ``mode=``, ``merge=``, ``margin=``, and ``param=`` tune the link, see :ref:`topics-partial-rendering-reference-more` for the options, their defaults, and the pagers.
    ``prune=<rows>`` drops whole batches from the top of a long list and ``url="replace"`` or ``url="push"`` writes ``?<param>=<token>&_restore=<param>`` into the address bar after each batch, both on a ``next=`` tag only.
    ``prune=`` needs a ``Window``, so with a raw token the tag raises ``TemplateSyntaxError`` at render under ``DEBUG`` or ``STRICT_LOADING`` and renders without pruning otherwise.
-   ``next.E235`` reports ``prune=`` or ``url=`` on a page whose context callables take no ``Annotated[Paging, <pager>]``.
+   ``next.partial.E018`` reports ``prune=`` or ``url=`` on a page whose context callables take no ``Annotated[Paging, <pager>]``.
    An unknown option, a missing ``zone=``, or both or neither of ``next=`` and ``previous=`` raise ``TemplateSyntaxError`` at parse time.
 
 .. describe:: {{ page_obj|next_page }}
@@ -275,8 +275,8 @@ Partial rendering
 
    Returns the number of the page before a Django :class:`~django.core.paginator.Page`, and ``None`` on page 1 or for any other value.
 
-A zone belongs to a page or layout, not a component, ``{% more %}`` included, and may not sit inside a ``{% for %}``, an ``{% if %}``, or a ``{% has_perm %}``, since a standalone render cannot repeat the decision, and a zone inside a ``{% has_perm %}`` is ``next.E161``, refused to a partial request.
-A zone directly inside a ``{% with %}`` draws the ``next.W067`` warning because the bindings are invisible to a standalone zone render.
+A zone belongs to a page or layout, not a component, ``{% more %}`` included, and may not sit inside a ``{% for %}``, an ``{% if %}``, or a ``{% has_perm %}``, since a standalone render cannot repeat the decision, and a zone inside a ``{% has_perm %}`` is ``next.partial.E011``, refused to a partial request.
+A zone directly inside a ``{% with %}`` draws the ``next.partial.W001`` warning because the bindings are invisible to a standalone zone render.
 The :doc:`zone placement checks </content/ref/system-checks>` enforce each rule at ``manage.py check`` time.
 
 Permissions
@@ -290,8 +290,8 @@ Permissions
    Without an object it asks ``user.has_perm(perm)``, the model-level question, which model permissions answer as well as registered predicates.
    The permission is a quoted name or a variable, and one that resolves to nothing or to an empty string renders the ``else`` branch.
    Any argument count other than one or two raises ``TemplateSyntaxError`` at parse time.
-   A literal name nothing grants is ``next.W127`` whenever ``django.contrib.auth`` is installed, with or without access declarations.
-   A ``{% zone %}`` inside the block, or in the body of a component whose template reaches the tag, is ``next.E161``, and a partial request for such a zone is refused as an unknown zone for every user, so the tag belongs inside the zone, see :ref:`topics-permissions-zones`.
+   A literal name nothing grants is ``next.permissions.W001`` whenever ``django.contrib.auth`` is installed, with or without access declarations.
+   A ``{% zone %}`` inside the block, or in the body of a component whose template reaches the tag, is ``next.partial.E011``, and a partial request for such a zone is refused as an unknown zone for every user, so the tag belongs inside the zone, see :ref:`topics-permissions-zones`.
    A template that runs ``{% load rules %}`` gets django-rules' own ``has_perm`` tag in its place, see :doc:`/content/topics/permissions`.
 
 Layouts
@@ -315,13 +315,13 @@ Layouts
    Renders nothing.
    Composition stops at this layout, so no ancestor ``layout.djx``, no layout above the page tree root, and no layout of a later ``DIRS`` root wraps the page.
    The single argument is the word ``root``, and any other argument or none raises ``TemplateSyntaxError`` at parse time.
-   Only ``{% load %}`` tags, ``{% comment %}`` blocks, ``{# #}`` comments, ASCII whitespace, and a leading byte order mark may stand before it, and a marker elsewhere or a second marker is ``next.E168`` and has no effect.
-   The tag works in ``layout.djx`` alone, and in a ``template.djx`` or a component template it does nothing and draws ``next.W134``.
+   Only ``{% load %}`` tags, ``{% comment %}`` blocks, ``{# #}`` comments, ASCII whitespace, and a leading byte order mark may stand before it, and a marker elsewhere or a second marker is ``next.pages.E042`` and has no effect.
+   The tag works in ``layout.djx`` alone, and in a ``template.djx`` or a component template it does nothing and draws ``next.pages.W022``.
    See :ref:`topics-layouts-root`.
 
 Composition fills the first placeholder a layout carries and leaves any later one as a real node that renders its own fallback body.
 Django's own lexer finds them, so a placeholder written inside ``{% verbatim %}`` or ``{% comment %}`` is text rather than a hole and neither composition nor the checks count it.
-A ``layout.djx`` carrying no placeholder reports ``next.W001`` during ``manage.py check`` and one carrying several reports ``next.W078``.
+A ``layout.djx`` carrying no placeholder reports ``next.pages.W001`` during ``manage.py check`` and one carrying several reports ``next.pages.W005``.
 Nested layouts each carry their own placeholder and compose from innermost to outermost.
 
 Metadata
@@ -333,7 +333,7 @@ Metadata
    The values come from the fold of the settings tier and every ``metadata`` dict or ``@page.metadata`` callable along the ancestor chain of the page, and the first read of the tag is what runs the callables.
    Takes no arguments, and an argument raises ``TemplateSyntaxError`` at parse time.
    A template rendered outside a page render, such as an error page or a plain Django view, renders the empty string.
-   A page that declares metadata while nothing its composition renders carries the tag, the layouts, the components they reach, and the templates they include by a literal name, is reported as ``next.W085``.
+   A page that declares metadata while nothing its composition renders carries the tag, the layouts, the components they reach, and the templates they include by a literal name, is reported as ``next.pages.W007``.
    See :doc:`/content/topics/seo/metadata` for the declaration forms.
 
 .. describe:: {% breadcrumbs %}

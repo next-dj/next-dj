@@ -82,7 +82,7 @@ class TestBoundaryDeclarations:
             ),
         ],
     )
-    def test_a_misplaced_declaration_yields_e222(
+    def test_a_misplaced_declaration_yields_an_error(
         self,
         tmp_path: Path,
         write: Callable[..., Path],
@@ -92,7 +92,7 @@ class TestBoundaryDeclarations:
     ) -> None:
         source = write(tmp_path, body, name=name)
         [found] = check_boundary_declarations()
-        assert found.id == "next.E222"
+        assert found.id == "next.defer.E002"
         assert found.msg == message.format(file=source)
         assert found.obj == str(source)
 
@@ -110,7 +110,7 @@ _DEFERRED_PAGE = "from next import page\n\npage.public()\npage.defer(timeout='2s
 
 
 class TestIdlePageDefer:
-    """`next.W190` warns about a `page.defer()` no `loading.djx` puts to use."""
+    """`next.defer.W016` warns about a `page.defer()` no `loading.djx` puts to use."""
 
     @pytest.mark.parametrize(
         ("files", "flagged"),
@@ -139,5 +139,7 @@ class TestIdlePageDefer:
             },
         )
         messages = run_check(check_idle_page_defer, root)
-        expected = [("next.W190", str(root / "home" / "page.py"))] if flagged else []
+        expected = (
+            [("next.defer.W016", str(root / "home" / "page.py"))] if flagged else []
+        )
         assert [(m.id, m.obj) for m in messages] == expected

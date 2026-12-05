@@ -15,12 +15,12 @@ HOLDS = re.compile(r"holds '([^']*)', which")
 def _unmatched(*prefixes: str, enabled: bool = True) -> list[str]:
     with override_next_settings(ROUTER={"ENABLED": enabled, "EXCLUDE": prefixes}):
         messages = check_exclude_prefixes()
-    assert {message.id for message in messages} <= {"next.W184"}
+    assert {message.id for message in messages} <= {"next.router.W005"}
     return [HOLDS.search(message.msg)[1] for message in messages]
 
 
 class TestExcludePrefixes:
-    """`next.W184` names an `EXCLUDE` prefix that starts no path of the URLconf."""
+    """`next.router.W005` names an `EXCLUDE` prefix that starts no URLconf path."""
 
     @pytest.fixture(autouse=True)
     def _urls(self) -> Iterator[None]:
@@ -66,7 +66,7 @@ class TestExcludePrefixes:
             "NEXT_FRAMEWORK['ROUTER']['EXCLUDE'] holds '/legcy/', which starts no "
             "path the URLconf serves, so it keeps nothing out of the client router."
         )
-        assert "Silence next.W184" in str(message.hint)
+        assert "Silence next.router.W005" in str(message.hint)
 
     def test_a_disabled_router_is_silent(self) -> None:
         assert _unmatched("/legcy/", enabled=False) == []

@@ -127,7 +127,7 @@ def _instantiate(path: str) -> JsContextSerializer:
 def _build_serializer(path: str) -> JsContextSerializer:
     """Import and instantiate the serializer `path` names, the default on a failure.
 
-    `next.W079` to `next.W082` report the cause of a failure.
+    `next.static.W007` to `next.static.W010` report the cause of a failure.
     """
     with _failures.guard(
         path,

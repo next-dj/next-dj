@@ -45,7 +45,7 @@ class TestRoutedTrails:
 
 
 class TestInterceptTargets:
-    """next.E170 flags an intercept whose own tree routes no page at its target."""
+    """next.pages.E044 flags an intercept whose tree routes no page at its target."""
 
     @pytest.mark.parametrize("case", TARGET_HINT_CASES, ids=lambda c: c.id)
     def test_an_unrouted_target_is_flagged_with_its_hint(
@@ -55,7 +55,7 @@ class TestInterceptTargets:
 
         [message] = run_check(check_intercept_targets, root)
 
-        assert message.id == "next.E170"
+        assert message.id == "next.pages.E044"
         assert case.hint in message.hint
 
     def test_the_message_names_the_trail_and_the_tree(self, root: Path) -> None:
@@ -120,7 +120,7 @@ class TestInterceptTargets:
 
 
 class TestInterceptScope:
-    """next.E171 flags a (..) intercept that climbs above its tree root."""
+    """next.pages.E045 flags a (..) intercept that climbs above its tree root."""
 
     @pytest.mark.parametrize(
         "trail", ["(..)x", "(g)/(..)x", "feed/(..)(..)x", "(g)/feed/(..)(..)x"]
@@ -131,7 +131,7 @@ class TestInterceptScope:
 
         messages = run_check(check_intercept_scope, root)
 
-        assert located(messages, root) == [("next.E171", trail)]
+        assert located(messages, root) == [("next.pages.E045", trail)]
 
     @pytest.mark.parametrize(
         "trail", ["feed/(..)x", "(.)x", "(...)x", "feed/deep/(..)(..)x", "(g)/(.)x"]
@@ -156,7 +156,7 @@ class TestInterceptScope:
 
 
 class TestNestedIntercepts:
-    """next.E172 flags an intercept directory inside another intercept."""
+    """next.pages.E046 flags an intercept directory inside another intercept."""
 
     def test_an_inner_intercept_is_flagged(self, root: Path) -> None:
         write_page(root, "feed/photo")
@@ -165,7 +165,7 @@ class TestNestedIntercepts:
 
         messages = run_check(check_nested_intercepts, root)
 
-        assert located(messages, root) == [("next.E172", "feed/(.)photo/(.)deep")]
+        assert located(messages, root) == [("next.pages.E046", "feed/(.)photo/(.)deep")]
         assert "feed/(.)photo" in messages[0].msg
 
     def test_an_inner_intercept_below_a_plain_directory_is_flagged(
@@ -176,7 +176,9 @@ class TestNestedIntercepts:
 
         messages = run_check(check_nested_intercepts, root)
 
-        assert located(messages, root) == [("next.E172", "feed/(.)photo/sub/(..)deep")]
+        assert located(messages, root) == [
+            ("next.pages.E046", "feed/(.)photo/sub/(..)deep")
+        ]
 
     def test_sibling_intercepts_are_silent(self, root: Path) -> None:
         write_page(root, "feed/photo")
@@ -194,7 +196,7 @@ class TestNestedIntercepts:
 
 
 class TestInterceptRender:
-    """next.E175 flags an intercept page that defines render()."""
+    """next.pages.E047 flags an intercept page that defines render()."""
 
     def test_a_render_function_is_flagged(self, root: Path) -> None:
         write_page(root, "feed/photo")
@@ -204,7 +206,7 @@ class TestInterceptRender:
 
         messages = run_check(check_intercept_render, root)
 
-        assert located(messages, root) == [("next.E175", "feed/(.)photo/page.py")]
+        assert located(messages, root) == [("next.pages.E047", "feed/(.)photo/page.py")]
 
     def test_an_intercept_without_render_is_silent(self, root: Path) -> None:
         write_page(root, "feed/photo", f"{PAGE_HEAD}def render(request):\n    pass\n")
@@ -229,7 +231,7 @@ class TestInterceptRender:
 
 
 class TestInterceptUrlKwargsMounted:
-    """next.E176 reads the kwargs of a mount prefix as the target captures them."""
+    """next.pages.E048 reads the kwargs of a mount prefix as the target captures."""
 
     def test_a_kwarg_the_mount_captures_is_not_named_as_missing(self, tmp_path) -> None:
         write_app(tmp_path, "blog", {"pages": ()})
@@ -247,7 +249,7 @@ class TestInterceptUrlKwargsMounted:
 
 
 class TestInterceptUrlKwargs:
-    """next.E176 flags a URL kwarg an intercept reads and its target lacks."""
+    """next.pages.E048 flags a URL kwarg an intercept reads and its target lacks."""
 
     def test_a_bracket_directory_the_target_lacks_is_flagged(self, root: Path) -> None:
         write_page(root, "feed/photo")
@@ -256,7 +258,7 @@ class TestInterceptUrlKwargs:
         messages = run_check(check_intercept_url_kwargs, root)
 
         assert located(messages, root) == [
-            ("next.E176", "feed/[int:id]/(..)photo/page.py")
+            ("next.pages.E048", "feed/[int:id]/(..)photo/page.py")
         ]
         assert "bracket directories 'id'" in messages[0].msg
         assert "'feed/photo' does not capture" in messages[0].msg
@@ -334,7 +336,7 @@ class TestInterceptUrlKwargs:
 
 
 class TestInterceptInertDeclarations:
-    """next.W138 warns about what an intercept declares and its zone response drops."""
+    """next.pages.W025 warns of what an intercept declares that its zone drops."""
 
     @pytest.mark.parametrize(
         ("source", "named"),
@@ -365,7 +367,7 @@ class TestInterceptInertDeclarations:
 
         messages = run_check(check_intercept_inert_declarations, root)
 
-        assert located(messages, root) == [("next.W138", "feed/(.)photo/page.py")]
+        assert located(messages, root) == [("next.pages.W025", "feed/(.)photo/page.py")]
         assert f"declares {named}, which never take effect" in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -409,7 +411,7 @@ class TestInterceptInertDeclarations:
 
 
 class TestInterceptLayouts:
-    """next.W139 warns about a layout.djx inside an intercept directory."""
+    """next.pages.W026 warns about a layout.djx inside an intercept directory."""
 
     @pytest.mark.parametrize(
         "layout", ["feed/(.)photo/layout.djx", "feed/(.)photo/sub/layout.djx"]
@@ -423,7 +425,7 @@ class TestInterceptLayouts:
 
         messages = run_check(check_intercept_layouts, root)
 
-        assert located(messages, root) == [("next.W139", layout)]
+        assert located(messages, root) == [("next.pages.W026", layout)]
         assert "feed/(.)photo" in messages[0].msg
 
     def test_a_layout_beside_and_above_the_intercept_is_silent(
@@ -449,7 +451,7 @@ class TestInterceptLayouts:
 
 
 class TestInterceptDefaultLogin:
-    """next.W140 warns about an intercept asking a login over a public target."""
+    """next.pages.W027 warns about an intercept asking a login over a public target."""
 
     @staticmethod
     def _tree(root: Path, target: str, intercept: str) -> None:
@@ -461,7 +463,7 @@ class TestInterceptDefaultLogin:
 
         messages = run_check(check_intercept_default_login, root, LOGIN_REQUIRED=True)
 
-        assert located(messages, root) == [("next.W140", "(.)photo/page.py")]
+        assert located(messages, root) == [("next.pages.W027", "(.)photo/page.py")]
         assert "page.public()" in messages[0].hint
 
     @pytest.mark.parametrize(

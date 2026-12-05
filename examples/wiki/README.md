@@ -84,7 +84,7 @@ The search form carries `data-next-target="search-results"`, `data-next-trigger=
 
 `Article` carries a `locked` boolean. The edit form in `wiki/pages/articles/edit/[slug]/page.py` declares `has_object_permission(self)`, an object-level hook that the framework resolves like `on_valid` and runs after the form binds, so `self.instance` is the loaded target row. The override reads only what it needs from `self.instance` and returns `not self.instance.locked`. A locked article short-circuits to a bare 403 before validation runs, so there is no form re-render. The create form has no such hook and stays open. Both forms write through [`wiki/services.py`](wiki/services.py), `create_article` and `update_article`, which run `full_clean` before they save, and ask `slug_taken` for the uniqueness message.
 
-Nobody signs in to the wiki, so both form pages declare `page.public()`, which says anyone may post to them on purpose, and the lock stays the one rule on an edit. `manage.py check` reports `next.W129` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+Nobody signs in to the wiki, so both form pages declare `page.public()`, which says anyone may post to them on purpose, and the lock stays the one rule on an edit. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 ### 9. Free children in the documentation figure
 

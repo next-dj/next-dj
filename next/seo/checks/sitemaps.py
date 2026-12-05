@@ -6,13 +6,26 @@ from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
 from django.conf.urls.i18n import is_language_prefix_patterns_used
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 
 from next.checks import NEXT, SEO, register
 from next.diagnostics import Capture
 from next.seo.backends import PageTreeSitemapBackend, backend_path
+from next.seo.codes import (
+    E_SITEMAP_ITEMS_TRAIL_UNROUTED,
+    E_SITEMAP_SECTION_COLLISION,
+    E_SITEMAP_TEMPLATES_MISSING,
+    W_SITEMAP_DYNAMIC_ROUTE_UNLISTED,
+    W_SITEMAP_I18N_OPTIONS_INVALID,
+    W_SITEMAP_I18N_WITHOUT_PATTERNS,
+    W_SITEMAP_ITEMS_EXCLUDED,
+    W_SITEMAP_LIMIT_EXCEEDS_ALTERNATES,
+    W_SITEMAP_NOINDEX_ITEMS,
+    W_SITEMAP_SECTION_LABEL_SHARED,
+    W_SITEMAP_SECTIONS_RAISED,
+)
 from next.seo.manager import seo_manager
 from next.seo.sitemaps import (
     SitemapOptions,
@@ -45,18 +58,17 @@ _SITEMAP_TEMPLATES: Final = ("sitemap.xml", "sitemap_index.xml")
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_items_trails(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require every `@sitemap.items` trail to be routed by its tree (`next.E111`)."""
+    """Require every `@sitemap.items` trail to be routed (`next.seo.E002`)."""
     roots = loaded_seo_roots()
     errors: list[CheckMessage] = []
     for root, _module in sitemap_roots(roots):
         source = root.sitemap_path
         errors.extend(
-            Error(
+            E_SITEMAP_ITEMS_TRAIL_UNROUTED.emit(
                 f"@sitemap.items({entry.trail!r}) in {source} names a trail no page "
                 f"under {root.path} routes, so the sitemap raises when built. "
                 "Name the trail of a page.py in the tree, like 'posts/[slug]'.",
                 obj=str(source),
-                id="next.E111",
             )
             for entry in root.items_entries()
             if entry.trail not in root.trails
@@ -76,7 +88,7 @@ def _missing_templates() -> list[str]:
 
 @register(Tags.templates, NEXT, SEO)
 def check_sitemap_templates(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require the sitemap templates to load while a `sitemap.py` exists (`next.E112`).
+    """Require the sitemap templates to load beside a `sitemap.py` (`next.seo.E003`).
 
     The XML comes from `django.contrib.sitemaps`, found only through `APP_DIRS`.
     """
@@ -87,13 +99,12 @@ def check_sitemap_templates(*args: object, **kwargs: object) -> list[CheckMessag
     missing = _missing_templates()
     if missing:
         errors.append(
-            Error(
+            E_SITEMAP_TEMPLATES_MISSING.emit(
                 f"The sitemap templates {', '.join(missing)} do not load, so "
                 "/sitemap.xml fails to render. Add 'django.contrib.sitemaps' to "
                 "INSTALLED_APPS and keep APP_DIRS=True on the Django template "
                 "backend.",
                 obj=settings,
-                id="next.E112",
             )
         )
     return errors
@@ -101,7 +112,7 @@ def check_sitemap_templates(*args: object, **kwargs: object) -> list[CheckMessag
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_section_labels(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when page trees share one sitemap section label (`next.W099`)."""
+    """Warn when page trees share one sitemap section label (`next.seo.W010`)."""
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
     if not declares_sitemap(roots):
@@ -115,13 +126,12 @@ def check_sitemap_section_labels(*args: object, **kwargs: object) -> list[CheckM
         listed = ", ".join(str(root.path) for root in group)
         served = ", ".join(root.section for root in group)
         warnings.append(
-            DjangoWarning(
+            W_SITEMAP_SECTION_LABEL_SHARED.emit(
                 f"Page trees {listed} share the sitemap section label {label!r}, so "
                 f"the trees serve as the numbered sections {served}, in router "
                 "order. Name each tree with section = '<slug>' in its sitemap.py "
                 "for stable section addresses.",
                 obj=str(group[1].path),
-                id="next.W099",
             )
         )
     return warnings
@@ -129,7 +139,7 @@ def check_sitemap_section_labels(*args: object, **kwargs: object) -> list[CheckM
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_dynamic_routes(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a dynamic route the sitemap neither lists nor excludes (`next.W092`).
+    """Warn of a dynamic route the sitemap neither lists nor excludes (`next.seo.W003`).
 
     A route whose static metadata sets noindex is never listed, so it is skipped.
     """
@@ -145,13 +155,12 @@ def check_sitemap_dynamic_routes(*args: object, **kwargs: object) -> list[CheckM
             if is_excluded(trail, globs) or checked_noindex(page_path):
                 continue
             warnings.append(
-                DjangoWarning(
+                W_SITEMAP_DYNAMIC_ROUTE_UNLISTED.emit(
                     f"{page_path} routes the dynamic trail {trail!r}, for which the "
                     f"sitemap of {root.path} lists no URLs. Declare them with "
                     f"@sitemap.items({trail!r}) in {source}, or add a glob covering "
                     "the trail to exclude.",
                     obj=str(page_path),
-                    id="next.W092",
                 )
             )
     return warnings
@@ -159,7 +168,7 @@ def check_sitemap_dynamic_routes(*args: object, **kwargs: object) -> list[CheckM
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_noindex_items(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when `@sitemap.items` lists a trail whose page is noindex (`next.W093`).
+    """Warn when `@sitemap.items` lists a trail whose page is noindex (`next.seo.W004`).
 
     A closed site is skipped, since it serves no sitemap and every page is noindex.
     """
@@ -174,12 +183,11 @@ def check_sitemap_noindex_items(*args: object, **kwargs: object) -> list[CheckMe
             if page_path is None or not checked_noindex(page_path):
                 continue
             warnings.append(
-                DjangoWarning(
+                W_SITEMAP_NOINDEX_ITEMS.emit(
                     f"{page_path} is noindex by its static metadata, but "
                     f"@sitemap.items({trail!r}) in {source} puts its URLs in the "
                     "sitemap. Drop the entries, or let the page be indexed.",
                     obj=str(page_path),
-                    id="next.W093",
                 )
             )
     return warnings
@@ -210,7 +218,7 @@ def _i18n_problems(options: SitemapOptions) -> list[str]:
 
 
 def _limit_warning(source: Path, module: types.ModuleType) -> CheckMessage | None:
-    """Return `next.W086` when a declared `limit` exceeds the limit under alternates."""
+    """Return `next.seo.W001` when a declared `limit` exceeds the alternates one."""
     declared = getattr(module, "limit", None)
     if not is_int(declared) or declared <= 0:
         return None
@@ -221,13 +229,12 @@ def _limit_warning(source: Path, module: types.ModuleType) -> CheckMessage | Non
         return None
     links = len(languages)
     default = " and x-default" if options.x_default else ""
-    return DjangoWarning(
+    return W_SITEMAP_LIMIT_EXCEEDS_ALTERNATES.emit(
         f"{source} sets limit = {declared}, but every URL also links its "
         f"{links} languages{default} under alternates, so a page that long could "
         f"exceed the 50 MB limit of a sitemap, and pages hold {effective} URLs "
         f"instead. Lower limit to {effective} or less, or drop it.",
         obj=str(source),
-        id="next.W086",
     )
 
 
@@ -238,7 +245,7 @@ def _uses_language_prefixes() -> bool:
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_i18n_options(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about i18n options without effect and oversized pages (W100, W101, W086).
+    """Warn about i18n options without effect and oversized pages.
 
     Without `i18n_patterns` every language reverses to one URL, listed once per code.
     """
@@ -248,19 +255,20 @@ def check_sitemap_i18n_options(*args: object, **kwargs: object) -> list[CheckMes
         options = SitemapOptions.read(module)
         source = root.sitemap_path
         warnings.extend(
-            DjangoWarning(f"{source}: {problem}.", obj=str(source), id="next.W100")
+            W_SITEMAP_I18N_OPTIONS_INVALID.emit(
+                f"{source}: {problem}.", obj=str(source)
+            )
             for problem in _i18n_problems(options)
         )
         limit = _limit_warning(source, module)
         warnings.extend(() if limit is None else (limit,))
         if options.i18n and not _uses_language_prefixes():
             warnings.append(
-                DjangoWarning(
+                W_SITEMAP_I18N_WITHOUT_PATTERNS.emit(
                     f"{source} sets i18n = True, but ROOT_URLCONF mounts no "
                     "i18n_patterns(), so every language lists the same URLs again. "
                     "Mount the pages under i18n_patterns() or drop i18n.",
                     obj=str(source),
-                    id="next.W101",
                 )
             )
     return warnings
@@ -268,19 +276,18 @@ def check_sitemap_i18n_options(*args: object, **kwargs: object) -> list[CheckMes
 
 @register(Tags.urls, NEXT, SEO)
 def check_sitemap_excluded_items(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when `@sitemap.items` names a trail `exclude` drops (`next.W102`)."""
+    """Warn when `@sitemap.items` names a trail `exclude` drops (`next.seo.W013`)."""
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
     for root, module in sitemap_roots(roots):
         globs = SitemapOptions.read(module).exclude
         source = root.sitemap_path
         warnings.extend(
-            DjangoWarning(
+            W_SITEMAP_ITEMS_EXCLUDED.emit(
                 f"@sitemap.items({trail!r}) in {source} lists URLs of a trail "
                 "exclude covers, so the sitemap drops all of them. Narrow the "
                 "glob, or drop the declaration.",
                 obj=str(source),
-                id="next.W102",
             )
             for trail in sorted(items_trails(root))
             if is_excluded(trail, globs)
@@ -305,7 +312,7 @@ def _tree_sections(roots: tuple[SeoRoot, ...]) -> Iterator[tuple[str, str]]:
 def _backend_sections() -> tuple[list[tuple[str, str]], list[CheckMessage]]:
     """Return the sections every other backend serves, each with its backend.
 
-    A backend whose `sections(None)` raises is `next.W089` and serves none here.
+    A backend whose `sections(None)` raises is `next.seo.W002` and serves none here.
     """
     pairs: list[tuple[str, str]] = []
     warnings: list[CheckMessage] = []
@@ -319,13 +326,12 @@ def _backend_sections() -> tuple[list[tuple[str, str]], list[CheckMessage]]:
         exc = capture.error
         if exc is not None:
             warnings.append(
-                DjangoWarning(
+                W_SITEMAP_SECTIONS_RAISED.emit(
                     f"{name}.sections(None) raised {type(exc).__name__}: {exc}, so "
                     "the checks cannot compare its sitemap sections with the "
                     "others. Make sections() work without a request, which is None "
                     "in a system check.",
                     obj=name,
-                    id="next.W089",
                 )
             )
             continue
@@ -337,7 +343,7 @@ def _backend_sections() -> tuple[list[tuple[str, str]], list[CheckMessage]]:
 def check_sitemap_section_collisions(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag two sources serving one sitemap section name (`next.E116`, `next.W089`).
+    """Flag two sources serving one sitemap section (`next.seo.E007`, `next.seo.W002`).
 
     The first source keeps the name, so the second one is never listed.
     """
@@ -349,12 +355,11 @@ def check_sitemap_section_collisions(
         if first == source:
             continue
         errors.append(
-            Error(
+            E_SITEMAP_SECTION_COLLISION.emit(
                 f"{source} serves the sitemap section {section!r}, which {first} "
                 "already serves, so only the first one is listed. Give one of them "
                 "another section name.",
                 obj=source,
-                id="next.E116",
             )
         )
     return errors

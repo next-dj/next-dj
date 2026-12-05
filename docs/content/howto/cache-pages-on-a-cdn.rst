@@ -127,7 +127,7 @@ A page whose boundaries are all ``stream`` or ``inline`` mints no token and stay
 
 Every reload still runs the page refusal, the page guards, the access rule of the component, and the recorded permissions for the visitor who sends it, so a replayed token shows its holder only what the holder's own account may see.
 Within ``MAX_AGE`` it opens the boundary for whoever holds it, and the props and the URL it carries reach that holder, see :doc:`/content/security/overview`.
-``next.W186`` reports ``"none"`` in a project that runs ``AuthenticationMiddleware``, and a project that made this choice lists it in ``SILENCED_SYSTEM_CHECKS``.
+``next.defer.W014`` reports ``"none"`` in a project that runs ``AuthenticationMiddleware``, and a project that made this choice lists it in ``SILENCED_SYSTEM_CHECKS``.
 
 Verification
 ------------

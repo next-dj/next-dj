@@ -67,7 +67,7 @@ The request-time fold replays the tail over the prefix.
 A callable source is resolved through the dependency resolver with the request, the URL kwargs, the dependency cache of the render, and the render context, and the mapping it returns is normalised with the callable and its file as the source name, so a shape error names the function rather than the page.
 ``fold_segment`` merges each segment by the strategy its fields declare, deep for a nested block, by name for ``other`` and ``properties``, by ``@id`` for ``jsonld``, and whole for everything else, a ``Replace`` taking its path whole, see :doc:`/content/topics/seo/merge` for the table.
 The top level, a nested block, and ``merge_segments`` all merge field by field through one ``_merge_values``, and the chain builds its prefix and its static fold through ``fold_segments``.
-The ``@id`` a node is merged by passes through ``node_id``, so ``#org`` and ``/#org`` name one node in the fold, in ``next.W103``, and in ``next.E101``.
+The ``@id`` a node is merged by passes through ``node_id``, so ``#org`` and ``/#org`` name one node in the fold, in ``next.pages.W010``, and in ``next.pages.E022``.
 
 ``fold_metadata`` with an ``overlay`` replaces the page's own callable with the given segment, laid over the page's own dict, and refolds from the settings tier.
 An inherited callable of an ancestor runs as it does in the render, against a GET visit of the origin URL and a context the caller's factory builds only at that point, which is how ``Patches.meta`` runs the guard of the origin page and builds its render context on demand.
@@ -101,7 +101,7 @@ JSON-LD values
 ``ld.to_json`` is the one walk from a node or a raw value to its JSON form.
 It renders a nested ``Node`` or ``Ref`` in place, passes every ``@id`` through the ``ids`` map and the strings of a URL property through ``urls``, writes an enum as its value, places a naive datetime in the current time zone, and raises ``ValueError`` for a leaf JSON cannot hold and for a mapping key other than text, a number, a bool, or ``None``.
 ``ld.iter_json`` yields every value of a raw value with its key path, which ``shapes.py`` reads to refuse a bad leaf or key with its path at load time.
-``backends.dump_jsonld`` writes the JSON of one script, ``allow_nan=False`` and the characters that could close it escaped, and ``next.E127`` serialises a declared node through ``to_json`` and ``dump_jsonld`` with the same ``@id`` map, so the check and the renderer cannot disagree.
+``backends.dump_jsonld`` writes the JSON of one script, ``allow_nan=False`` and the characters that could close it escaped, and ``next.pages.E036`` serialises a declared node through ``to_json`` and ``dump_jsonld`` with the same ``@id`` map, so the check and the renderer cannot disagree.
 
 The render
 ~~~~~~~~~~
@@ -121,7 +121,7 @@ The URL name and the parameter names of a crumb's route are memoised per ``trail
 The memo is dropped on ``settings_reloaded``.
 
 ``metadata_renderer`` builds the class ``NEXT_FRAMEWORK["METADATA"]["RENDERER"]`` names once, through ``resolve_setting_class``, and again on ``settings_reloaded``.
-A path that does not resolve, or a constructor that raises, leaves the render on ``HtmlMetadataRenderer`` with one logged error, and ``next.E107`` resolves the same path at check time without building the class.
+A path that does not resolve, or a constructor that raises, leaves the render on ``HtmlMetadataRenderer`` with one logged error, and ``next.pages.E028`` resolves the same path at check time without building the class.
 ``metadata_renderer`` marks the render degraded on that fallback, so the response policy holds the page private.
 ``HtmlMetadataRenderer`` binds the ``render_<name>`` hook of each of its ``sections`` once per instance and joins what each returns, which is the seam a subclass reorders or extends, see :doc:`/content/ref/metadata`.
 ``MetadataNode.render`` contains a ``render`` that raises, leaving the head empty.
@@ -167,7 +167,7 @@ Registry
 ~~~~~~~~
 
 ``sitemap.items(trail)`` reads the file running the decorator through ``registering_file`` and registers a ``SitemapItemsEntry`` of that file, the trail, the callable, and its ``section``, ``kwargs``, and ``lastmod`` options.
-The registry keeps an ordered list and an index keyed by ``(file, trail)``, the later binding of one key replacing the earlier and a repeat within one execution recorded as a conflict for ``next.E128``.
+The registry keeps an ordered list and an index keyed by ``(file, trail)``, the later binding of one key replacing the earlier and a repeat within one execution recorded as a conflict for ``next.seo.E012``.
 
 Manager and backends
 ~~~~~~~~~~~~~~~~~~~~

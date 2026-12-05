@@ -17,7 +17,7 @@ from tests.support.checks import located, run_check
 
 
 class TestParenthesisedDirectoryNames:
-    """next.E169 flags a parenthesised name that is neither a group nor an intercept."""
+    """next.pages.E043 flags a parenthesised name that is no group or intercept."""
 
     @pytest.mark.parametrize("case", DIRECTORY_NAME_CASES, ids=lambda c: c.name)
     def test_a_name_is_flagged_or_silent(
@@ -28,7 +28,7 @@ class TestParenthesisedDirectoryNames:
 
         messages = run_check(check_parenthesised_directory_names, root)
 
-        expected = [("next.E169", case.name)] if case.flagged else []
+        expected = [("next.pages.E043", case.name)] if case.flagged else []
         assert located(messages, root) == expected
 
     @pytest.mark.parametrize(
@@ -52,7 +52,7 @@ class TestParenthesisedDirectoryNames:
 
         messages = run_check(check_parenthesised_directory_names, root)
 
-        assert located(messages, root) == [("next.E169", "(app)/(a b)")]
+        assert located(messages, root) == [("next.pages.E043", "(app)/(a b)")]
 
     def test_a_tree_without_parentheses_is_silent(self, root: Path) -> None:
         write_page(root, "about/team")
@@ -61,7 +61,7 @@ class TestParenthesisedDirectoryNames:
 
 
 class TestPointlessRouteGroups:
-    """next.W137 warns about a group that wraps one directory and adds nothing."""
+    """next.pages.W024 warns about a group that wraps one directory and adds nothing."""
 
     @pytest.mark.parametrize("case", POINTLESS_GROUP_CASES, ids=lambda c: c.id)
     def test_a_group_is_flagged_or_silent(
@@ -74,7 +74,7 @@ class TestPointlessRouteGroups:
 
         messages = run_check(check_pointless_route_groups, root)
 
-        expected = [("next.W137", "(g)")] if case.flagged else []
+        expected = [("next.pages.W024", "(g)")] if case.flagged else []
         assert located(messages, root) == expected
 
     def test_the_message_names_the_lone_child(self, root: Path) -> None:

@@ -32,13 +32,22 @@ from typing import Any, Final, NamedTuple, Protocol, TypeGuard, cast, override
 from weakref import WeakKeyDictionary
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.caches import FORK
 from next.conf.checks import errors_for_unknown_keys
 from next.partial.envelope import Envelope
 from next.realtime.backends import BROKER_OPTIONS, BrokerBackend
+from next.realtime.codes import (
+    E_REALTIME_REDIS_CLIENT_INVALID,
+    E_REALTIME_REDIS_HEALTH_INTERVAL_INVALID,
+    E_REALTIME_REDIS_PACKAGE_MISSING,
+    E_REALTIME_REDIS_PREFIX_INVALID,
+    E_REALTIME_REDIS_SUBSCRIBE_MAX_INVALID,
+    E_REALTIME_REDIS_URL_INVALID,
+    W_REALTIME_REDIS_POOL_UNBOUNDED,
+)
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.lifecycle import apublished, published
 from next.realtime.messages import Message, Position, validate_topic, validate_topics
@@ -324,61 +333,55 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         )
         if importlib.util.find_spec("redis") is None:
             errors.append(
-                Error(
+                E_REALTIME_REDIS_PACKAGE_MISSING.emit(
                     "NEXT_FRAMEWORK['REALTIME'] selects RedisBroker but the redis "
                     "package is not installed.",
                     hint="Install next.dj[broker].",
                     obj=settings,
-                    id="next.E179",
                 )
             )
         if not valid_url(options.get("URL", _DEFAULT_URL)):
             errors.append(
-                Error(
+                E_REALTIME_REDIS_URL_INVALID.emit(
                     f"{BROKER_OPTIONS}['URL'] must be a non-empty Redis URL.",
                     obj=settings,
-                    id="next.E213",
                 )
             )
         if "PREFIX" in options and not valid_prefix(options["PREFIX"]):
             errors.append(
-                Error(
+                E_REALTIME_REDIS_PREFIX_INVALID.emit(
                     f"{BROKER_OPTIONS}['PREFIX'] must be a string with a non-colon "
                     "character and no { or }.",
                     hint="A brace moves the Redis Cluster hash tag off the topic name.",
                     obj=settings,
-                    id="next.E192",
                 )
             )
         if not valid_interval(
             options.get("HEALTH_CHECK_INTERVAL", _DEFAULT_HEALTH_CHECK_INTERVAL)
         ):
             errors.append(
-                Error(
+                E_REALTIME_REDIS_HEALTH_INTERVAL_INVALID.emit(
                     f"{BROKER_OPTIONS}['HEALTH_CHECK_INTERVAL'] must be a non-negative "
                     "number of seconds.",
                     obj=settings,
-                    id="next.E186",
                 )
             )
         if not valid_client(options.get("CLIENT", {})):
             errors.append(
-                Error(
+                E_REALTIME_REDIS_CLIENT_INVALID.emit(
                     f"{BROKER_OPTIONS}['CLIENT'] must be a mapping of keyword names "
                     "that keeps decode_responses on.",
                     obj=settings,
-                    id="next.E187",
                 )
             )
         try:
             _connection_limit(options)
         except ImproperlyConfigured as error:
             errors.append(
-                Error(
+                E_REALTIME_REDIS_SUBSCRIBE_MAX_INVALID.emit(
                     str(error),
                     hint="It caps the Redis connections open streams hold at once.",
                     obj=settings,
-                    id="next.E216",
                 )
             )
         return errors
@@ -386,14 +389,14 @@ class RedisBroker(BrokerBackend, PresenceWindow):
     @classmethod
     @override
     def check_deployment(cls, options: Mapping[str, object]) -> list[CheckMessage]:
-        """Warn when the stream pool is left at the redis-py default (`next.W151`)."""
+        """Warn on the redis-py default stream pool (`next.realtime.W008`)."""
         client = options.get("CLIENT")
         if "SUBSCRIBE_MAX_CONNECTIONS" in options or (
             isinstance(client, Mapping) and "max_connections" in client
         ):
             return []
         return [
-            DjangoWarning(
+            W_REALTIME_REDIS_POOL_UNBOUNDED.emit(
                 f"{cls.__qualname__} sets no connection limit, so each process serves "
                 "at most 100 open streams, the redis-py pool default, and refuses the "
                 "next one.",
@@ -403,7 +406,6 @@ class RedisBroker(BrokerBackend, PresenceWindow):
                     "apart from the command pool."
                 ),
                 obj=settings,
-                id="next.W151",
             )
         ]
 

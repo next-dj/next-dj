@@ -41,7 +41,7 @@ Page declaration
 ``navigate=False`` answers every navigation with a hard load of the URL and refuses every prefetch.
 ``prefetch=False`` answers a prefetch ``204`` with an empty body before any render, and ``snapshot=False`` keeps the page out of the history snapshots.
 The declaration binds its own page alone, the last call of a module wins, and an edited ``page.py`` that drops the call stops applying it once the module loads again.
-A flag that is no bool raises :exc:`~django.core.exceptions.ImproperlyConfigured` and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs, while a call outside a ``page.py`` declares nothing and is reported by ``next.E238``.
+A flag that is no bool raises :exc:`~django.core.exceptions.ImproperlyConfigured` and a call inside a function raises ``DeclarationOutsideModuleError`` when the module runs, while a call outside a ``page.py`` declares nothing and is reported by ``next.router.E001``.
 
 Cut and digest
 --------------

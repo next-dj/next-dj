@@ -9,13 +9,12 @@ import textwrap
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
-from django.core.checks import CheckMessage, Warning as DjangoWarning
-
 from next.checks import NEXT, register
 from next.conf.router import router_enabled
 from next.pages.checks.reads import chrome_contents
 from next.pages.loaders import PAGE_MODULE, layout_chain, template_source
 from next.pages.processors import context_processors
+from next.router.codes import W_ROUTER_ROOT_LAYOUT_READS_OUTSIDE_ZONE
 
 from .layouts import layouts
 
@@ -23,6 +22,8 @@ from .layouts import layouts
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
 
 _PATH_READS: Final = re.compile(r"\brequest\.(?:path|path_info|get_full_path)\b")
@@ -221,7 +222,7 @@ def _path_reads(text: str, keys: frozenset[str]) -> list[str]:
 
 @register(NEXT)
 def check_root_layout_paths(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a root layout whose chrome reads the request path (`next.W176`)."""
+    """Warn about a root layout chrome reading the request path (`next.router.W001`)."""
     if not router_enabled():
         return []
     keys = _path_keys()
@@ -231,13 +232,12 @@ def check_root_layout_paths(*args: object, **kwargs: object) -> list[CheckMessag
         reads = [] if text is None else _path_reads(text, keys)
         if reads:
             warnings.append(
-                DjangoWarning(
+                W_ROUTER_ROOT_LAYOUT_READS_OUTSIDE_ZONE.emit(
                     f"The root layout {layout} reads {', '.join(reads)} outside a "
                     "zone, so its chrome differs on every page and every navigation "
                     "under it morphs the whole body.",
                     hint="Move the value into a {% zone %} or into the page.",
                     obj=str(layout),
-                    id="next.W176",
                 )
             )
     return warnings

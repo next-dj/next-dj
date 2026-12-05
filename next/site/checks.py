@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Final
 
 from django.apps import apps
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
 from django.utils.functional import Promise
 
 from next.checks import NEXT, SEO, register
@@ -14,12 +13,19 @@ from next.checks.common import errors_for_unknown_keys, raw_scope, takes_request
 from next.conf.defaults import AUTO
 from next.introspect import describe_callable
 
+from .codes import (
+    E_SITE_VALUE_INVALID,
+    W_SITE_URL_UNSET,
+    W_SITE_URL_UNSET_WILDCARD_HOSTS,
+)
 from .config import SITE_KEYS, url_rule
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any
+
+    from django.core.checks import CheckMessage
 
 
 _SCOPE: Final = "SITE"
@@ -36,28 +42,26 @@ def _indexable_usable(value: object) -> bool:
 
 
 def _signature_error(key: str, func: Callable[..., Any]) -> CheckMessage:
-    """Return `next.E129` for a callable that cannot take the request alone."""
-    return Error(
+    """Return `next.site.E001` for a callable that cannot take the request alone."""
+    return E_SITE_VALUE_INVALID.emit(
         f"{_PREFIX}[{key!r}] is {describe_callable(func)}, which cannot be called "
         "with the request as its one positional argument, so every call raises. "
         "Give it one parameter for the request, which is None outside a request.",
         obj=settings,
-        id="next.E129",
     )
 
 
 def _site_error(key: str, value: object, expected: str) -> CheckMessage:
-    return Error(
+    return E_SITE_VALUE_INVALID.emit(
         f"{_PREFIX}[{key!r}] is {value!r}, which the site scope cannot use. "
         f"Write {expected}.",
         obj=settings,
-        id="next.E129",
     )
 
 
 @register(NEXT, SEO)
 def check_site_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the `SITE` values (`next.E129`) and its keys (`next.E035`)."""
+    """Validate the `SITE` values (`next.site.E001`) and its keys (`next.conf.E001`)."""
     scope = raw_scope(_SCOPE)
     if scope is None:
         return []
@@ -101,30 +105,28 @@ def _site_row_pinned() -> bool:
 
 @register(NEXT, SEO, deploy=True)
 def check_site_url_for_deploy(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a deployed site builds its absolute URLs from `Host` (W110, W122)."""
+    """Warn when a deployed site builds absolute URLs from `Host`."""
     scope = raw_scope(_SCOPE) or {}
     if scope.get("URL") is not None or _site_row_pinned():
         return []
     if "*" in getattr(settings, "ALLOWED_HOSTS", ()):
         return [
-            DjangoWarning(
+            W_SITE_URL_UNSET_WILDCARD_HOSTS.emit(
                 f"{_PREFIX}['URL'] is not set and ALLOWED_HOSTS holds '*', so any "
                 "client picks the host of the canonical, Open Graph, sitemap and "
                 "robots URLs through the Host header, and a CDN may keep them for "
                 "everyone. Set the origin, like 'https://acme.example', or list the "
                 "real hosts.",
                 obj=settings,
-                id="next.W122",
             )
         ]
     return [
-        DjangoWarning(
+        W_SITE_URL_UNSET.emit(
             f"{_PREFIX}['URL'] is not set, so canonical, Open Graph, sitemap and "
             "robots URLs follow the Host header of each request. Set the origin "
             "crawlers and social cards should see, like 'https://acme.example', or "
             "pin a django.contrib.sites row with SITE_ID.",
             obj=settings,
-            id="next.W110",
         )
     ]
 

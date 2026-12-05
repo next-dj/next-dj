@@ -29,14 +29,14 @@ class TestSeoSettings:
         with override_settings(NEXT_FRAMEWORK="junk"):
             assert check_seo_settings() == []
 
-    def test_an_unknown_key_is_e035(self) -> None:
+    def test_an_unknown_key_is_an_error(self) -> None:
         messages = _check({"SITEMAPS": []})
-        assert check_ids(messages) == ["next.E035"]
+        assert check_ids(messages) == ["next.conf.E001"]
         assert "NEXT_FRAMEWORK['SEO'] has unknown keys 'SITEMAPS'" in messages[0].msg
 
-    def test_a_backend_list_of_the_wrong_type_is_e120(self) -> None:
+    def test_a_backend_list_of_the_wrong_type_is_an_error(self) -> None:
         messages = _check({"SITEMAP_BACKENDS": {"BACKEND": "x"}})
-        assert check_ids(messages) == ["next.E120"]
+        assert check_ids(messages) == ["next.seo.E011"]
         assert "expected a list of backend entries" in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -58,8 +58,8 @@ class TestSeoSettings:
             "options-list",
         ],
     )
-    def test_an_unusable_entry_is_e120(self, entry, phrase) -> None:
+    def test_an_unusable_entry_is_an_error(self, entry, phrase) -> None:
         messages = _check({"SITEMAP_BACKENDS": [DEFAULT, entry]})
-        assert check_ids(messages) == ["next.E120"]
+        assert check_ids(messages) == ["next.seo.E011"]
         assert "NEXT_FRAMEWORK['SEO']['SITEMAP_BACKENDS'][1]" in messages[0].msg
         assert phrase in messages[0].msg

@@ -72,8 +72,10 @@ def test_creating_the_app_logs_deployment_warnings(
     ):
         WebSocketApp()
     messages = [record.getMessage() for record in caplog.records]
-    assert messages[0].startswith("(next.W141) WebSocket tickets require")
-    assert messages[1].startswith("(next.W142) WebSocket tickets are bound to the")
+    assert messages[0].startswith("(next.realtime.W001) WebSocket tickets require")
+    assert messages[1].startswith(
+        "(next.realtime.W002) WebSocket tickets are bound to the"
+    )
     assert "next.realtime.SignedCookieBinding" in messages[1]
 
 

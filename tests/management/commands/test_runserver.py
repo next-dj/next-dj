@@ -256,7 +256,7 @@ class TestWithoutUvicorn:
 
 
 class TestBadDevServer:
-    """A `DEV_SERVER` that names no server is `next.E212`, never a bare traceback."""
+    """A `DEV_SERVER` naming no server is `next.server.E001`, never a traceback."""
 
     @pytest.fixture(autouse=True)
     def _missing_server(self) -> Generator[None, None, None]:
@@ -264,11 +264,13 @@ class TestBadDevServer:
             yield
 
     def test_the_checks_report_it_before_the_server_resolves(self) -> None:
-        with pytest.raises(SystemCheckError, match=r"next\.E212"):
+        with pytest.raises(SystemCheckError, match=r"next\.server\.E001"):
             _run(skip_checks=False)
 
     def test_skipped_checks_leave_a_command_error_naming_it(self) -> None:
-        with pytest.raises(CommandError, match=r"MissingServer.*\(next\.E212\)$"):
+        with pytest.raises(
+            CommandError, match=r"MissingServer.*\(next\.server\.E001\)$"
+        ):
             _run("--skip-checks")
 
 
@@ -295,8 +297,8 @@ class TestMisshapenSettings:
         ):
             _run(skip_checks=False)
         report = str(raised.value)
-        assert f"(next.E076) NEXT_FRAMEWORK{address} must be" in report
-        assert re.findall(r"\(\w+\.E\d+\)", report) == ["(next.E076)"]
+        assert f"(next.conf.E002) NEXT_FRAMEWORK{address} must be" in report
+        assert re.findall(r"\((?:\w+\.)+E\d+\)", report) == ["(next.conf.E002)"]
         assert uvicorn == []
 
 

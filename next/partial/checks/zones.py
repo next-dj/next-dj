@@ -3,11 +3,11 @@
 import re
 from typing import TYPE_CHECKING, Final
 
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template.base import Node
 from django.template.defaulttags import ForNode, IfNode
 
-from next.checks import NEXT, register
+from next.checks import NEXT, CheckCode, register
 from next.components.sources import get_components_manager
 from next.conf import next_framework_settings
 from next.pages import page
@@ -15,14 +15,7 @@ from next.pages.checks.composed import iter_composed_pages
 from next.pages.loaders import PAGE_MODULE, layout_chain
 from next.pages.paths import page_template_path
 from next.pages.skeletons import PAGE_BODY, SKELETON_GLOB, declared_zones, skeleton_zone
-from next.partial.guards import Components, guarded_zones, opaque_zones
-from next.partial.headers import ZONE
-from next.partial.registry import zones_of
-from next.partial.zone import LOADING, zones_under
-from next.permissions.nodes import HasPermNode
-from next.utils import LAYOUT_TEMPLATE
-
-from .codes import (
+from next.partial.codes import (
     E_CONTEXT_ZONE_UNKNOWN,
     E_DUPLICATE_ZONE,
     E_NON_ASCII_ZONE,
@@ -34,6 +27,13 @@ from .codes import (
     W_SKELETON_UNSHOWN,
     W_WITH_OVER_ZONE,
 )
+from next.partial.guards import Components, guarded_zones, opaque_zones
+from next.partial.headers import ZONE
+from next.partial.registry import zones_of
+from next.partial.zone import LOADING, zones_under
+from next.permissions.nodes import HasPermNode
+from next.utils import LAYOUT_TEMPLATE
+
 from .nodes import zone_nodes, zones_directly_in_with
 
 
@@ -75,7 +75,7 @@ _TAG_LABELS: Final[dict[type[Node], str]] = {
 
 @register(Tags.templates, NEXT)
 def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when two zones in one composed page share a name (`next.E060`)."""
+    """Error when two zones in one composed page share a name (`next.partial.E001`)."""
     messages: list[CheckMessage] = []
     for page_path, template in iter_composed_pages():
         counts: dict[str, int] = {}
@@ -85,13 +85,12 @@ def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMes
             if count < _MIN_DUPLICATE_COUNT:
                 continue
             messages.append(
-                Error(
+                E_DUPLICATE_ZONE.emit(
                     f'Zone "{name}" is declared {count} times in the composed '
                     f"page template for {page_path}. Zone names address one node "
                     "each, so they must be unique across the layout chain and "
                     "the page body.",
                     obj=str(page_path),
-                    id=E_DUPLICATE_ZONE,
                 )
             )
     return messages
@@ -99,19 +98,18 @@ def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMes
 
 @register(Tags.templates, NEXT)
 def check_zone_name_is_slug(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a zone name is not an ASCII slug (`next.E061`)."""
+    """Error when a zone name is not an ASCII slug (`next.partial.E002`)."""
     messages: list[CheckMessage] = []
     for page_path, template in iter_composed_pages():
         for node in zone_nodes(template):
             if _ZONE_SLUG.match(node.name):
                 continue
             messages.append(
-                Error(
+                E_NON_ASCII_ZONE.emit(
                     f'Zone name "{node.name}" in {page_path} is not an ASCII '
                     f"slug. Zone names travel in the {ZONE} header, which "
                     "is latin-1. Use letters, digits, hyphens, or underscores.",
                     obj=str(page_path),
-                    id=E_NON_ASCII_ZONE,
                 )
             )
     return messages
@@ -119,10 +117,10 @@ def check_zone_name_is_slug(*args: object, **kwargs: object) -> list[CheckMessag
 
 @register(Tags.templates, NEXT)
 def check_zone_not_in_loop(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a zone sits inside a `{% for %}` loop (`next.E062`)."""
+    """Error when a zone sits inside a `{% for %}` loop (`next.partial.E003`)."""
     return _ancestor_check(
         ancestor=ForNode,
-        check_id=E_ZONE_IN_FOR,
+        code=E_ZONE_IN_FOR,
         reason=(
             "A standalone zone render does not see loop variables, so the zone "
             "cannot be re-rendered on its own. Move the zone out of the loop or "
@@ -133,21 +131,20 @@ def check_zone_not_in_loop(*args: object, **kwargs: object) -> list[CheckMessage
 
 @register(Tags.templates, NEXT)
 def check_zone_not_in_if(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a zone sits in an `{% if %}` or a tag it cannot read (`next.E063`).
+    """Error when a zone sits in `{% if %}` or an unreadable tag (`next.partial.E004`).
 
     A block tag of a module outside `django.` and `next.` may decide in code.
     """
     messages = _ancestor_check(
-        ancestor=IfNode, check_id=E_ZONE_IN_IF, reason=_CONDITION_REASON
+        ancestor=IfNode, code=E_ZONE_IN_IF, reason=_CONDITION_REASON
     )
     for page_path, template in iter_composed_pages():
         messages.extend(
-            Error(
+            E_ZONE_IN_IF.emit(
                 f'Zone "{zone_name}" in {page_path} is nested inside a '
                 f"{_tag_label(tag)} block, whose code the check cannot read. "
                 f"{_CONDITION_REASON}",
                 obj=str(page_path),
-                id=E_ZONE_IN_IF,
             )
             for zone_name, tag in opaque_zones(template.nodelist)
         )
@@ -163,21 +160,19 @@ def _tag_label(node: Node) -> str:
 
 @register(Tags.templates, NEXT)
 def check_zone_not_in_has_perm(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a zone sits in `{% has_perm %}` or a guarding component (`next.E161`).
+    """Error on a zone in `{% has_perm %}` or guarding components (`next.partial.E011`).
 
     The zone registry refuses such a zone, so a partial request for it is a 400.
     """
     manager = get_components_manager()
     messages = _ancestor_check(
-        ancestor=HasPermNode, check_id=E_ZONE_IN_HAS_PERM, reason=_PERMISSION_REASON
+        ancestor=HasPermNode, code=E_ZONE_IN_HAS_PERM, reason=_PERMISSION_REASON
     )
     for page_path, template in iter_composed_pages():
         components = Components(manager, page_path)
         messages.extend(
-            Error(
-                _guard_message(zone_name, component, page_path),
-                obj=str(page_path),
-                id=E_ZONE_IN_HAS_PERM,
+            E_ZONE_IN_HAS_PERM.emit(
+                _guard_message(zone_name, component, page_path), obj=str(page_path)
             )
             for zone_name, component in guarded_zones(template.nodelist, components)
         )
@@ -185,7 +180,7 @@ def check_zone_not_in_has_perm(*args: object, **kwargs: object) -> list[CheckMes
 
 
 def _guard_message(zone_name: str, component: str, page_path: "Path") -> str:
-    """Return the `next.E161` text for a zone in the body of a guarding component."""
+    """Return the `next.partial.E011` text for a zone inside a guarding component."""
     return (
         f'Zone "{zone_name}" in {page_path} sits in the body of the component '
         f'"{component}", which has a component.py, or whose template reaches a '
@@ -195,17 +190,16 @@ def _guard_message(zone_name: str, component: str, page_path: "Path") -> str:
 
 
 def _ancestor_check(
-    *, ancestor: type[Node], check_id: str, reason: str
+    *, ancestor: type[Node], code: CheckCode, reason: str
 ) -> list[CheckMessage]:
     """Return errors for every zone nested under an `ancestor` node type."""
     messages: list[CheckMessage] = []
     for page_path, template in iter_composed_pages():
         messages.extend(
-            Error(
+            code.emit(
                 f'Zone "{zone_name}" in {page_path} is nested inside a '
                 f"{_TAG_LABELS[ancestor]} block. {reason}",
                 obj=str(page_path),
-                id=check_id,
             )
             for zone_name in zones_under(template.nodelist, ancestor)
         )
@@ -216,17 +210,16 @@ def _ancestor_check(
 def check_with_directly_over_zone(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a `{% with %}` wraps a zone directly (`next.W067`)."""
+    """Warn when a `{% with %}` wraps a zone directly (`next.partial.W001`)."""
     messages: list[CheckMessage] = []
     for page_path, template in iter_composed_pages():
         messages.extend(
-            DjangoWarning(
+            W_WITH_OVER_ZONE.emit(
                 f'Zone "{zone_name}" in {page_path} sits directly inside a '
                 "{% with %} block. The with-bindings are not visible to a "
                 "standalone zone render. Move the bindings into a context "
                 "provider or inside the zone body.",
                 obj=str(page_path),
-                id=W_WITH_OVER_ZONE,
             )
             for zone_name in zones_directly_in_with(template.nodelist)
         )
@@ -237,7 +230,7 @@ def check_with_directly_over_zone(
 def check_context_zone_names_exist(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when a `@context(zone=)` names an undeclared zone (`next.E078`).
+    """Error when a `@context(zone=)` names an undeclared zone (`next.partial.E009`).
 
     A full render runs every callable, so a misspelt zone looks healthy there.
     """
@@ -255,13 +248,12 @@ def check_context_zone_names_exist(
             if zone_name in declared:
                 continue
             messages.append(
-                Error(
+                E_CONTEXT_ZONE_UNKNOWN.emit(
                     f"The @context {label} in {page_path} binds to zone "
                     f'"{zone_name}", which the composed page template does not '
                     "declare. No zone request ever matches the callable, so its "
                     f"value is missing from every zone render. {sentence}",
                     obj=str(page_path),
-                    id=E_CONTEXT_ZONE_UNKNOWN,
                 )
             )
     return messages
@@ -296,7 +288,7 @@ def _zone_bound_contexts(
 
 @register(Tags.templates, NEXT)
 def check_no_zone_in_component(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a component template declares a zone, by any tag (`next.E065`)."""
+    """Error when a component template declares a zone (`next.partial.E005`)."""
     messages: list[CheckMessage] = []
     for template_path in _component_templates():
         messages.extend(_component_zone_errors(template_path))
@@ -336,14 +328,13 @@ def _component_zone_errors(template_path: "Path") -> list[CheckMessage]:
     if tag is None:
         return []
     return [
-        Error(
+        E_ZONE_IN_COMPONENT.emit(
             f"Component template {template_path} declares a zone through a "
             f"{{% {tag} %}} tag. A zone is an inline region of a page, so move the tag "
             "into the page or layout template around the component call. A component "
             "that loads later or shows a loading UI is a boundary of its own, through "
             "a loading.djx beside it.",
             obj=str(template_path),
-            id=E_ZONE_IN_COMPONENT,
         )
     ]
 
@@ -352,7 +343,7 @@ def _component_zone_errors(template_path: "Path") -> list[CheckMessage]:
 def check_zone_skeletons_have_zones(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when a `loading.<zone>.djx` has no zone of that name (`next.E232`).
+    """Error when a `loading.<zone>.djx` has no zone of that name (`next.partial.E017`).
 
     The file serves only the templates beside it, never a zone declared elsewhere.
     """
@@ -383,12 +374,11 @@ def _orphan_skeletons(
     for source in sources:
         declared |= declared_zones(source)
     return [
-        Error(
+        E_SKELETON_ZONE_UNKNOWN.emit(
             f'{skeleton} is the reload skeleton of the zone "{zone}", which no '
             "template beside it declares, so the file never renders.",
             hint="Name the file after a zone the template beside it declares.",
             obj=str(skeleton),
-            id=E_SKELETON_ZONE_UNKNOWN,
         )
         for skeleton in sorted(directory.glob(SKELETON_GLOB))
         if (zone := skeleton_zone(skeleton)) is not None and zone not in declared
@@ -397,7 +387,7 @@ def _orphan_skeletons(
 
 @register(Tags.templates, NEXT)
 def check_zone_skeletons_shown(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when no layer and no reload can show a `loading.<zone>.djx` (`next.W187`).
+    """Warn when no layer or reload shows a `loading.<zone>.djx` (`next.partial.W007`).
 
     A layer opens only a zone a partial request renders alone.
     """
@@ -418,7 +408,7 @@ def check_zone_skeletons_shown(*args: object, **kwargs: object) -> list[CheckMes
                     showing = info.standalone or info.options.reload == LOADING
                     shown[skeleton] = shown.get(skeleton, False) or showing
     return [
-        DjangoWarning(
+        W_SKELETON_UNSHOWN.emit(
             f"{skeleton} is the loading UI of a zone that neither opens in a layer "
             'nor reloads with reload="loading", so the file never renders.',
             hint=(
@@ -426,7 +416,6 @@ def check_zone_skeletons_shown(*args: object, **kwargs: object) -> list[CheckMes
                 'rendering it alone, add reload="loading" to it, or delete the file.'
             ),
             obj=str(skeleton),
-            id=W_SKELETON_UNSHOWN,
         )
         for skeleton, showing in sorted(shown.items())
         if not showing

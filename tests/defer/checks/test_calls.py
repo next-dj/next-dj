@@ -70,19 +70,19 @@ def _ids(tmp_path: Path, body: str, **files: str) -> list[str]:
 
 
 class TestShape:
-    """`next.E224` refuses undeclared props, children and slots on a client trip."""
+    """`next.defer.E004` refuses undeclared props, children and slots on a trip."""
 
     def test_a_declared_call_is_silent(self, tmp_path: Path) -> None:
         assert _ids(tmp_path, '{% component "card" sku="a" %}') == []
 
     def test_an_undeclared_prop_errors(self, tmp_path: Path) -> None:
         assert _ids(tmp_path, '{% component "card" sku="a" colour="red" %}') == [
-            "next.E224"
+            "next.defer.E004"
         ]
 
     def test_children_error(self, tmp_path: Path) -> None:
         body = '{% #component "card" sku="a" %}<b>child</b>{% /component %}'
-        assert _ids(tmp_path, body) == ["next.E224"]
+        assert _ids(tmp_path, body) == ["next.defer.E004"]
 
     def test_whitespace_between_the_tags_is_no_child(self, tmp_path: Path) -> None:
         body = '{% #component "card" sku="a" %}  {% /component %}'
@@ -92,7 +92,7 @@ class TestShape:
         self, tmp_path: Path
     ) -> None:
         assert _ids(tmp_path, '{% component "plain" defer="visible" n=1 %}') == [
-            "next.E224"
+            "next.defer.E004"
         ]
 
     def test_an_unknown_component_and_a_stream_call_are_skipped(
@@ -103,7 +103,7 @@ class TestShape:
 
     def test_a_call_inside_a_component_template_is_read(self, tmp_path: Path) -> None:
         files = {"_components/outer/component.djx": '{% component "card" x=1 %}'}
-        assert _ids(tmp_path, '{% component "outer" %}', **files) == ["next.E224"]
+        assert _ids(tmp_path, '{% component "outer" %}', **files) == ["next.defer.E004"]
 
 
 class TestMintsTokens:
@@ -147,11 +147,11 @@ class TestUnreadable:
 
 
 class TestObject:
-    """`next.E225` refuses a client-trip rule whose object is no declared prop."""
+    """`next.defer.E005` refuses a client-trip rule whose object is no declared prop."""
 
     def test_an_object_outside_the_props_errors(self, tmp_path: Path) -> None:
         files = {"_components/card/component.py": _OBJECT}
-        assert _ids(tmp_path, "<p></p>", **files) == ["next.E225"]
+        assert _ids(tmp_path, "<p></p>", **files) == ["next.defer.E005"]
 
     def test_a_url_row_bound_by_the_page_api_errors(self, tmp_path: Path) -> None:
         files = {
@@ -163,7 +163,7 @@ class TestObject:
         }
         root = _tree(tmp_path, "<p></p>", **files)
         messages = run_check(check_client_calls, root, COMPONENT_BACKENDS=COMPONENTS)
-        assert [message.id for message in messages] == ["next.E225"]
+        assert [message.id for message in messages] == ["next.defer.E005"]
         assert "'auth.User'" in messages[0].msg
 
     def test_an_object_among_the_props_is_silent(self, tmp_path: Path) -> None:
@@ -177,7 +177,7 @@ class TestObject:
 
 
 class TestUnguarded:
-    """`next.W159` warns about a guarded client trip without a rule of its own."""
+    """`next.defer.W004` warns about a guarded client trip without a rule of its own."""
 
     @pytest.mark.parametrize(
         "body",
@@ -226,7 +226,7 @@ class TestUnguarded:
             ),
             "_components/keeper/component.djx": "{{ children }}",
         }
-        assert "next.W159" in _ids(tmp_path, body, **files)
+        assert "next.defer.W004" in _ids(tmp_path, body, **files)
 
     def test_a_guarded_call_with_a_rule_is_silent(self, tmp_path: Path) -> None:
         files = {"_components/card/component.py": _RULED}
@@ -274,7 +274,7 @@ class TestUnguarded:
 
 
 class TestDeclaredProps:
-    """`next.W156` warns about a variable a props component is never given."""
+    """`next.defer.W003` warns about a variable a props component is never given."""
 
     def _messages(
         self, tmp_path: Path, module: str, template: str, **files: str
@@ -302,7 +302,7 @@ class TestDeclaredProps:
     def test_an_error_ui_reading_beyond_the_props_warns(self, tmp_path: Path) -> None:
         error = "{{ n }}{{ error.kind }}{{ request.path }}{{ page_title }}"
         (message,) = self._messages(tmp_path, _PROPS, "{{ n }}", **{"error.djx": error})
-        assert message.id == "next.W156"
+        assert message.id == "next.defer.W003"
         assert "its error.djx reads page_title," in message.msg
         assert message.obj.endswith("error.djx")
 
@@ -317,7 +317,7 @@ class TestDeclaredProps:
     def test_a_context_parameter_outside_the_props_warns(self, tmp_path: Path) -> None:
         module = _PROPS.replace("def title(n: str)", "def title(n: str, page: str)")
         (message,) = self._messages(tmp_path, module, "{{ title }}")
-        assert message.id == "next.W156"
+        assert message.id == "next.defer.W003"
         assert "its context functions take page," in message.msg
         assert message.obj.endswith("component.py")
 
@@ -370,7 +370,7 @@ class TestDeclaredProps:
 
     def test_a_stray_variable_warns(self, tmp_path: Path) -> None:
         assert self._ids(tmp_path, _PROPS, "{{ n }}{{ title }}{{ stray }}") == [
-            "next.W156"
+            "next.defer.W003"
         ]
 
     def test_given_variables_are_silent(self, tmp_path: Path) -> None:
@@ -470,7 +470,7 @@ def _typed_messages(tmp_path: Path, body: str, module: str = _TYPED) -> list:
 
 
 class TestPropTypes:
-    """`next.E243` refuses a declared prop that no boundary token carries."""
+    """`next.defer.E011` refuses a declared prop that no boundary token carries."""
 
     def test_constants_of_the_annotated_types_are_silent(self, tmp_path: Path) -> None:
         body = (
@@ -491,7 +491,7 @@ class TestPropTypes:
         self, tmp_path: Path, body: str, named: str
     ) -> None:
         (message,) = _typed_messages(tmp_path, body)
-        assert message.id == "next.E243"
+        assert message.id == "next.defer.E011"
         assert message.msg.startswith("The call of component 'card' in ")
         assert named in message.msg
 
@@ -504,13 +504,13 @@ class TestPropTypes:
     def test_a_non_finite_constant_errors(self, tmp_path: Path) -> None:
         body = '{% component "card" sku=1e999 %}'
         (message,) = _typed_messages(tmp_path, body, _CARD)
-        assert message.id == "next.E243"
+        assert message.id == "next.defer.E011"
         assert "the prop 'sku' holds inf, which is not finite" in message.msg
 
     def test_an_annotation_no_token_carries_errors_once(self, tmp_path: Path) -> None:
         body = '{% component "card" count=1 %}{% component "card" count=2 %}'
         (message,) = _typed_messages(tmp_path, body, _UNION)
-        assert message.id == "next.E243"
+        assert message.id == "next.defer.E011"
         assert message.msg.startswith(
             "Component 'card' cannot mint its token, as the prop 'count' is annotated"
         )

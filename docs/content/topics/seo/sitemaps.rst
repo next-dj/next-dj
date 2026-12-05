@@ -179,7 +179,7 @@ Without ``i18n`` every URL is reversed under ``LANGUAGE_CODE``, so the document 
 
 A sitemap document weighs at most 50 MB, and under ``alternates`` every URL carries a link per language, so a page of 50000 URLs would outgrow it.
 A page then holds ``50000 // (languages + 1)`` URLs, or ``50000 // (languages + 2)`` with ``x_default``, and ``limit`` lowers it further but never raises it.
-Two languages and ``x_default`` make pages of 12500 URLs, and a ``limit`` above that number triggers ``next.W086``.
+Two languages and ``x_default`` make pages of 12500 URLs, and a ``limit`` above that number triggers ``next.seo.W001``.
 
 See also
 --------

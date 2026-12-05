@@ -85,10 +85,10 @@ class TestSettingsShape:
         ):
             assert check_compression_settings() == []
 
-    def test_an_unknown_key_yields_e035(self) -> None:
+    def test_an_unknown_key_yields_the_unknown_keys_error(self) -> None:
         with _compression(LEVEL=6):
             (message,) = check_compression_settings()
-        assert message.id == "next.E035"
+        assert message.id == "next.conf.E001"
         assert "NEXT_FRAMEWORK['COMPRESSION'] has unknown keys 'LEVEL'" in message.msg
 
     @pytest.mark.parametrize(
@@ -104,16 +104,18 @@ class TestSettingsShape:
             pytest.param({"BACKEND": ZSTD}, id="one-dict"),
         ],
     )
-    def test_a_misfit_backend_entry_yields_e076(self, backends) -> None:
+    def test_a_misfit_backend_entry_yields_the_wrong_shape_error(
+        self, backends
+    ) -> None:
         with _compression(BACKENDS=backends):
             (message,) = check_compression_settings()
-        assert message.id == "next.E076"
+        assert message.id == "next.conf.E002"
         assert "NEXT_FRAMEWORK['COMPRESSION']['BACKENDS'] must be" in message.msg
 
-    def test_a_misfit_yields_e076(self) -> None:
+    def test_misfits_of_two_settings_yield_a_wrong_shape_error_each(self) -> None:
         with _compression(MIN_SIZE="1k", STREAMS="proxy"):
             messages = check_compression_settings()
-        assert _ids(messages) == ["next.E076", "next.E076"]
+        assert _ids(messages) == ["next.conf.E002", "next.conf.E002"]
         assert "NEXT_FRAMEWORK['COMPRESSION']['MIN_SIZE'] must be" in messages[0].msg
         assert "'self' or 'middleware'" in messages[1].msg
 
@@ -136,7 +138,7 @@ class TestPaths:
     def test_a_backend_path(self, dotted: str, problem: str) -> None:
         with _compression(BACKENDS=[*GZIP, {"BACKEND": dotted}]):
             (message,) = check_compression_paths()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert "['BACKENDS'][1]['BACKEND']" in message.msg
         assert problem in message.msg
 
@@ -151,7 +153,7 @@ class TestPaths:
     def test_an_exclude_path(self, dotted: str, problem: str) -> None:
         with _compression(EXCLUDE=dotted):
             (message,) = check_compression_paths()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert "['EXCLUDE']" in message.msg
         assert problem in message.msg
 
@@ -180,7 +182,7 @@ class TestCodecs:
     def test_a_named_zstd_without_its_library_is_refused(self, scope) -> None:
         with _compression(**scope):
             (message,) = check_compression_codecs()
-        assert message.id == "next.E228"
+        assert message.id == "next.compression.E002"
         assert "names the 'zstd' codec" in message.msg
         assert "pip install 'next.dj[zstd]'" in message.hint
 
@@ -214,7 +216,7 @@ class TestCodecs:
         install(monkeypatch, zstandard=fake_zstandard(), brotli=fake_brotli())
         with _compression(ORDER=["gzip", "deflate", "deflate"]):
             (message,) = check_compression_codecs()
-        assert message.id == "next.E228"
+        assert message.id == "next.compression.E002"
         assert "['ORDER'] names the coding 'deflate'" in message.msg
         assert "br, gzip, zstd" in message.hint
 
@@ -236,7 +238,7 @@ class TestCodecs:
         ):
             messages = check_compression_codecs()
         texts = [message.msg for message in messages]
-        assert _ids(messages) == ["next.E228"] * 4
+        assert _ids(messages) == ["next.compression.E002"] * 4
         assert "[0]['OPTIONS']['LEVEL'] is 10, outside 1 to 9" in texts[0]
         assert "the 'gzip' codec keeps its level 4" in texts[0]
         assert (
@@ -281,10 +283,10 @@ class TestMiddleware:
         with override_settings(MIDDLEWARE=middleware):
             assert check_compression_middleware() == []
 
-    def test_both_compressors_yield_e227(self) -> None:
+    def test_both_compressors_yield_the_duplicated_middleware_error(self) -> None:
         with override_settings(MIDDLEWARE=[MIDDLEWARE, GZIP_MIDDLEWARE]):
             (message,) = check_compression_middleware()
-        assert message.id == "next.E227"
+        assert message.id == "next.compression.E001"
         assert GZIP_MIDDLEWARE in message.hint
 
     def test_a_missing_middleware_is_silent(self) -> None:
@@ -304,15 +306,17 @@ class TestMiddleware:
             ([FETCH, MIDDLEWARE, COMMON], [FETCH]),
         ],
     )
-    def test_listed_below_a_body_reader_yields_w165(self, middleware, named) -> None:
+    def test_listed_below_a_body_reader_yields_the_middleware_order_warning(
+        self, middleware, named
+    ) -> None:
         with override_settings(MIDDLEWARE=middleware):
             (message,) = check_compression_middleware()
-        assert message.id == "next.W165"
+        assert message.id == "next.compression.W001"
         assert f"below {', '.join(named)}," in message.msg
 
     def test_a_subclass_counts(self) -> None:
         with override_settings(MIDDLEWARE=[f"{__name__}.Subclassed", GZIP_MIDDLEWARE]):
-            assert _ids(check_compression_middleware()) == ["next.E227"]
+            assert _ids(check_compression_middleware()) == ["next.compression.E001"]
 
     def test_entries_that_do_not_import_are_skipped(self) -> None:
         with override_settings(MIDDLEWARE=["missing.Middleware", 42, MIDDLEWARE]):
@@ -322,13 +326,15 @@ class TestMiddleware:
 class TestStreamMiddleware:
     """`check_stream_middleware` warns when streams go to a missing middleware."""
 
-    def test_streams_left_to_a_missing_middleware_yield_w193(self) -> None:
+    def test_streams_left_to_a_missing_middleware_yield_the_no_middleware_warning(
+        self,
+    ) -> None:
         with (
             override_settings(MIDDLEWARE=[SECURITY, GZIP_MIDDLEWARE]),
             _compression(STREAMS="middleware"),
         ):
             (message,) = check_stream_middleware()
-        assert message.id == "next.W193"
+        assert message.id == "next.compression.W003"
         assert "['STREAMS'] is 'middleware'" in message.msg
         assert MIDDLEWARE in message.hint
 
@@ -353,7 +359,7 @@ class TestStreamMiddleware:
 
 
 class TestCookies:
-    """`check_compression_cookies` warns about cross-site cookies (`next.W166`)."""
+    """Cross-site cookies draw next.compression.W002 from the cookies check."""
 
     @pytest.mark.parametrize(
         ("session", "csrf", "named"),
@@ -368,7 +374,7 @@ class TestCookies:
             SESSION_COOKIE_SAMESITE=session, CSRF_COOKIE_SAMESITE=csrf
         ):
             (message,) = check_compression_cookies()
-        assert message.id == "next.W166"
+        assert message.id == "next.compression.W002"
         assert message.msg.startswith(f"{named} is 'None'")
 
     @pytest.mark.parametrize("value", ["Lax", "Strict", False, None])
@@ -387,7 +393,7 @@ class TestCookies:
 
 
 class TestCompressDeclarations:
-    """`next.E245` names a `page.compress()` call made outside a `page.py`."""
+    """`next.compression.E003` names a `page.compress()` call outside a `page.py`."""
 
     @pytest.fixture(autouse=True)
     def _fresh(self) -> Iterator[None]:
@@ -410,7 +416,7 @@ class TestCompressDeclarations:
         )
         load_python_module_memo(helper)
         [found] = check_compress_declarations()
-        assert found.id == "next.E245"
+        assert found.id == "next.compression.E003"
         assert found.msg == (
             f"page.compress() in {helper} declares nothing, since the call sits "
             "outside a page.py and so names no page."
@@ -425,4 +431,9 @@ def test_the_checks_run_under_the_next_tag() -> None:
         found = set(_ids(run_checks(tags=[NEXT])))
     with override_settings(MIDDLEWARE=[]), _compression(STREAMS="middleware"):
         found.update(_ids(run_checks(tags=[NEXT])))
-    assert {"next.E227", "next.E228", "next.W165", "next.W193"} <= found
+    assert {
+        "next.compression.E001",
+        "next.compression.E002",
+        "next.compression.W001",
+        "next.compression.W003",
+    } <= found

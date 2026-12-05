@@ -41,11 +41,11 @@ The ``max_connections`` and ``SUBSCRIBE_MAX_CONNECTIONS`` values are examples to
 
 Run ``manage.py check`` in each deployment environment before serving requests.
 The check validates the configured backend and its options.
-It reports a missing Redis library as ``next.E179`` and a negative, infinite, or non-numeric ``HEALTH_CHECK_INTERVAL`` as ``next.E186``.
-It reports a ``CLIENT`` option that is not a mapping of keyword names, or that turns ``decode_responses`` off, as ``next.E187``.
-It reports an empty or non-string ``URL`` as ``next.E213``.
-It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as ``next.E216``.
-``manage.py check --deploy`` reports a broker with neither ``SUBSCRIBE_MAX_CONNECTIONS`` nor ``CLIENT['max_connections']`` as ``next.W151``.
+It reports a missing Redis library as ``next.realtime.E003`` and a negative, infinite, or non-numeric ``HEALTH_CHECK_INTERVAL`` as ``next.realtime.E010``.
+It reports a ``CLIENT`` option that is not a mapping of keyword names, or that turns ``decode_responses`` off, as ``next.realtime.E011``.
+It reports an empty or non-string ``URL`` as ``next.realtime.E035``.
+It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as ``next.realtime.E036``.
+``manage.py check --deploy`` reports a broker with neither ``SUBSCRIBE_MAX_CONNECTIONS`` nor ``CLIENT['max_connections']`` as ``next.realtime.W008``.
 
 .. _howto-realtime-several-workers:
 
@@ -124,14 +124,16 @@ See :ref:`deployment-capacity` for the Redis pool and connection limits across p
 Check the deployment
 ~~~~~~~~~~~~~~~~~~~~
 
-``manage.py check --deploy`` reports ``next.W149`` while the configured broker is ``MemoryBroker`` or a subclass of it and the project uses realtime, through a ``REALTIME`` mapping, an ``@on`` handler, a routed ticket introspection view, or a ``TopicStream`` in a routed ``page.py``.
+``manage.py check --deploy`` reports ``next.realtime.W007`` while the configured broker is ``MemoryBroker`` or a subclass of it and the project uses realtime, through a ``REALTIME`` mapping, an ``@on`` handler, a routed ticket introspection view, or a ``TopicStream`` in a routed ``page.py``.
 A plain ``manage.py check`` stays quiet, because a development server runs one process.
 A deployment that truly runs one process silences the warning.
 
 .. code-block:: python
    :caption: config/settings.py
 
-   SILENCED_SYSTEM_CHECKS = ["next.W149"]
+   SILENCED_SYSTEM_CHECKS = ["next.realtime.W007"]
+
+Django matches an entry against the exact id and ignores one it does not know, so a mistyped ``next.`` id is reported as :checkcode:`next.apps.W003` rather than left to silence nothing.
 
 A project whose infrastructure offers another shared message system, such as NATS or a database queue, writes a ``BrokerBackend`` for it instead of running Redis, see :doc:`/content/howto/write-a-broker-backend`.
 The warning clears for any broker that is not ``MemoryBroker``.
@@ -141,7 +143,7 @@ Tune the Redis client
 
 ``OPTIONS['CLIENT']`` is a mapping of keyword arguments that the broker passes whole to the Redis ``from_url`` call, for the synchronous and the asynchronous client alike.
 The broker builds the options in three layers.
-``health_check_interval`` from ``HEALTH_CHECK_INTERVAL`` and ``socket_keepalive`` set to ``True`` come first, then ``CLIENT`` overrides them, and ``decode_responses`` stays ``True``, since a ``CLIENT`` that turns it off is refused as ``next.E187``.
+``health_check_interval`` from ``HEALTH_CHECK_INTERVAL`` and ``socket_keepalive`` set to ``True`` come first, then ``CLIENT`` overrides them, and ``decode_responses`` stays ``True``, since a ``CLIENT`` that turns it off is refused as ``next.realtime.E011``.
 Use it for ``max_connections``, timeouts, or TLS settings.
 
 The broker keeps two connection pools per process and per event loop.
@@ -176,7 +178,7 @@ Redis Pub/Sub supplies cross-process fan-out, and one Lua script assigns each to
 The counter and its epoch live in one hash at ``<PREFIX>:seq:{<topic>}``, so an evicted or flushed key restarts the counter with a new epoch and clients resynchronise.
 The same script writes the replay log at ``<PREFIX>:log:{<topic>}``, a list trimmed to ``REPLAY['SIZE']`` entries that expires ``REPLAY['TTL']`` seconds after the last publication.
 The braces are a Cluster hash tag that keeps both keys of a topic in one slot, and the Pub/Sub channel stays ``<PREFIX>:topic:<topic>``.
-A ``PREFIX`` with ``{`` or ``}`` would move that tag off the topic name, so the broker refuses it and ``manage.py check`` reports it as ``next.E192``.
+A ``PREFIX`` with ``{`` or ``}`` would move that tag off the topic name, so the broker refuses it and ``manage.py check`` reports it as ``next.realtime.E016``.
 The script publishes only after it writes the log, so every message a subscriber receives is already in the log.
 A subscription waits until Redis confirms every channel before the stream reads the topic positions and sends ``hello``, and it gives up with ``BrokerConnectionError`` after five seconds without that confirmation.
 

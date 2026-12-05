@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class DirectoryNameCase:
-    """One parenthesised directory name and whether `next.E169` flags it.
+    """One parenthesised directory name and whether `next.pages.E043` flags it.
 
     `reserved` tells the intercept wording from the route group one.
     """
@@ -38,7 +38,7 @@ DIRECTORY_NAME_CASES: tuple[DirectoryNameCase, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class PointlessGroupCase:
-    """One tree under a `(g)` group and whether `next.W137` flags the group.
+    """One tree under a `(g)` group and whether `next.pages.W024` flags the group.
 
     Each entry of `files` is written as an empty file, relative to the tree root.
     """
@@ -73,7 +73,7 @@ POINTLESS_GROUP_CASES: tuple[PointlessGroupCase, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class CrumbCase:
-    """One page directory and metadata source and whether `next.W136` flags the page.
+    """One page directory and metadata source, and whether `next.pages.W023` flags it.
 
     `tree` is the name of the tree root directory.
     """

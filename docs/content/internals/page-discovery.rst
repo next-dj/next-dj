@@ -219,7 +219,7 @@ Body source priority
 --------------------
 
 ``PageBodies.resolve_page_body`` in ``next.pages.manager.bodies`` picks the highest priority body source, a ``render()`` first and otherwise the static body that ``PageBodies._load_static_body`` reads from the ``template`` attribute or the first loader that claims the page.
-See :doc:`/content/topics/pages` for the full priority order and the ``next.W043`` conflict warning.
+See :doc:`/content/topics/pages` for the full priority order and the ``next.pages.W003`` conflict warning.
 
 Context resolution
 ------------------

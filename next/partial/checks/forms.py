@@ -5,16 +5,16 @@ import inspect
 import textwrap
 from typing import Final
 
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.forms.backends import FormActionBackend
 from next.forms.manager import form_action_manager
 from next.pages.checks.composed import iter_composed_pages
+from next.partial.codes import W_FORM_BACKEND_NOT_AWARE, W_FORM_IN_FOR_NO_KEY
 from next.partial.keys import KEY_ATTR, TARGET_ATTR
 
 from .backends import partial_backends_active
-from .codes import W_FORM_BACKEND_NOT_AWARE, W_FORM_IN_FOR_NO_KEY
 from .nodes import forms_in_loop
 
 
@@ -24,7 +24,7 @@ _SHAPER_ATTR: Final = "shaper"
 
 @register(Tags.templates, NEXT)
 def check_repeated_form_has_key(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a looped `{% form %}` has no key or zone (`next.W070`)."""
+    """Warn when a looped `{% form %}` has no key or zone (`next.partial.W004`)."""
     messages: list[CheckMessage] = []
     for page_path, template in iter_composed_pages():
         for node in forms_in_loop(template.nodelist):
@@ -33,14 +33,13 @@ def check_repeated_form_has_key(*args: object, **kwargs: object) -> list[CheckMe
             if node.has_partial_attr(KEY_ATTR):
                 continue
             messages.append(
-                DjangoWarning(
+                W_FORM_IN_FOR_NO_KEY.emit(
                     f"Form {node.action_expr} in {page_path} renders inside a "
                     "{% for %} loop without a key= or a zone=. Every iteration "
                     "shares one action uid, so a partial morph cannot tell the "
                     "instances apart and re-renders the wrong one. Add key= with "
                     "a stable per-row value, or a zone= that wraps the list.",
                     obj=str(page_path),
-                    id=W_FORM_IN_FOR_NO_KEY,
                 )
             )
     return messages
@@ -150,7 +149,7 @@ def _consults_shaper(backend_class: type) -> bool:
 def check_form_backend_partial_aware(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a form backend shapes responses without its shaper (`next.W068`).
+    """Warn when a form backend shapes responses without a shaper (`next.partial.W002`).
 
     An override that never consults `self.shaper` answers a partial request in full.
     """
@@ -166,13 +165,12 @@ def check_form_backend_partial_aware(
         if _consults_shaper(backend_class):
             continue
         messages.append(
-            DjangoWarning(
+            W_FORM_BACKEND_NOT_AWARE.emit(
                 f"Form action backend {backend_class.__name__!r} overrides "
                 "shape_response without consulting self.shaper. Call "
                 "super().shape_response or self.shaper.shape in the override, or "
                 "a partial request receives a full page instead of a patch "
-                "envelope.",
-                id=W_FORM_BACKEND_NOT_AWARE,
+                "envelope."
             )
         )
     return messages

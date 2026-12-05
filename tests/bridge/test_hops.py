@@ -389,7 +389,7 @@ class TestVerdict:
             check_asgiref()
         assert str(raised.value).endswith("Install asgiref 3.12 or later.")
         [error] = check_asgiref_release()
-        assert (error.id, error.msg) == ("next.E244", str(raised.value))
+        assert (error.id, error.msg) == ("next.bridge.E001", str(raised.value))
         assert error.hint == "Install asgiref>=3.12,<3.14."
 
     def test_attributes_of_another_kind_count_as_missing(
@@ -423,7 +423,7 @@ class TestVerdict:
         with pytest.raises(ImproperlyConfigured, match=r"asgiref 3\.11 predates 3\.12"):
             check_asgiref()
         [error] = check_asgiref_release()
-        assert error.id == "next.E244"
+        assert error.id == "next.bridge.E001"
 
     @pytest.mark.parametrize(
         ("version", "named"),
@@ -443,7 +443,7 @@ class TestVerdict:
         [record] = [r for r in caplog.records if r.name == "next.bridge.hops"]
         assert record.getMessage().startswith(f"The installed asgiref {named} is ")
         [warning] = check_asgiref_release()
-        assert (warning.id, warning.msg) == ("next.W188", record.getMessage())
+        assert (warning.id, warning.msg) == ("next.bridge.W001", record.getMessage())
         assert warning.hint == (
             "Pin asgiref>=3.12,<3.14 until next.dj lists the release as tested."
         )

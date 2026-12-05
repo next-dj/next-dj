@@ -235,7 +235,7 @@ class TestSystemChecks:
         config = {"REALTIME": {"BROKER": {"BACKEND": "missing.module.Broker"}}}
         with (
             override_settings(NEXT_FRAMEWORK=config),
-            pytest.raises(SystemCheckError, match=r"next\.E184"),
+            pytest.raises(SystemCheckError, match=r"next\.realtime\.E008"),
         ):
             call_command("realtime", "positions", TOPIC, skip_checks=False)
 

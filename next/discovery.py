@@ -7,8 +7,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
-from django.conf import settings
-from django.core.checks import CheckMessage, Error
 from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import backend_entries
@@ -44,7 +42,7 @@ class _RouteManagerCache:
 
     def __init__(self) -> None:
         """Start with nothing built."""
-        self.held: tuple[RouteManager | None, list[CheckMessage]] | None = None
+        self.held: tuple[RouteManager | None, list[Exception]] | None = None
         self.pages: tuple[RouteManager, list[tuple[str, Path]]] | None = None
 
 
@@ -99,15 +97,15 @@ def _keep_alive(router: PageBackend) -> int:
     return id(router)
 
 
-def get_route_manager() -> tuple[RouteManager | None, list[CheckMessage]]:
-    """Return a per-run cached `RouteManager` or initialisation errors.
+def get_route_manager() -> tuple[RouteManager | None, list[Exception]]:
+    """Return a per-run cached `RouteManager` or the exceptions that stopped it.
 
     Only `settings_reloaded` or `reset_check_caches` drops the cache.
     """
     cached = _route_manager_cache.held
     if cached is not None:
         return cached
-    result: tuple[RouteManager | None, list[CheckMessage]]
+    result: tuple[RouteManager | None, list[Exception]]
     try:
         route_manager = route_access_slot.get().create_manager()
         # A throwaway manager keeps the live URL caches warm.
@@ -116,17 +114,7 @@ def get_route_manager() -> tuple[RouteManager | None, list[CheckMessage]]:
         # The check of that setting names it, so no run caches a manager for it.
         raise
     except (ImproperlyConfigured, ImportError, AttributeError) as e:
-        error = Error(
-            f"The routers NEXT_FRAMEWORK['PAGE_BACKENDS'] lists failed to "
-            f"initialise: {e}",
-            hint=(
-                "Fix the BACKEND path or OPTIONS of the failing entry. Every other "
-                "page, URL and SEO check is skipped until the routers load."
-            ),
-            obj=settings,
-            id="next.E007",
-        )
-        result = (None, [error])
+        result = (None, [e])
     else:
         result = (route_manager, [])
     _route_manager_cache.held = result

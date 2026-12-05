@@ -22,7 +22,7 @@ Declarations
 ``component.props(*names)`` declares the props alone, and naming props through both is an error.
 
 ``page.transaction(*, atomic, aliases=None)`` declares the transaction of a page, see :doc:`pages`, and ``page.compress(*, enabled)`` its compression, see :doc:`compression`.
-A declaration with a value outside its shape raises :exc:`~django.core.exceptions.ImproperlyConfigured` naming the file, the argument and the values it takes, one inside a function raises ``DeclarationOutsideModuleError``, both when the module runs, and one outside its module kind declares nothing and is reported by ``next.E222`` or ``next.E240``.
+A declaration with a value outside its shape raises :exc:`~django.core.exceptions.ImproperlyConfigured` naming the file, the argument and the values it takes, one inside a function raises ``DeclarationOutsideModuleError``, both when the module runs, and one outside its module kind declares nothing and is reported by ``next.defer.E002`` or ``next.transactions.E001``.
 
 Delivery and streams
 --------------------
@@ -171,10 +171,10 @@ Every seal signs or derives its key from ``SECRET_KEY``, and a token minted befo
 Seal and storage hooks
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``available()`` of a seal is a class method that tells whether the library it needs imports, and a seal that answers false mints no token, which ``next.E230`` reports.
+``available()`` of a seal is a class method that tells whether the library it needs imports, and a seal that answers false mints no token, which ``next.defer.E007`` reports.
 ``inline`` of a storage tells that every token carries its claims, so ``MAX_BYTES`` caps a prop rather than ``MAX_STORED_BYTES``.
 ``overflow`` answers the reference of claims whose inline token outgrew ``MAX_BYTES``, as ``SpillStorage`` does with the cache.
-``protects`` of a seal is false for one a client can forge, which ``next.E221`` refuses while ``DEBUG`` is off.
+``protects`` of a seal is false for one a client can forge, which ``next.defer.E001`` refuses while ``DEBUG`` is off.
 
 A storage on a cache turns a failed cache call into a refusal, so a mint renders that boundary without a token and a reload answers ``409`` with ``storage_down``.
 ``next.testing.NoSeal`` seals nothing, so a test reads the claims of its tokens.

@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
 
 from next.checks import NEXT, register
 from next.checks.common import errors_for_unknown_keys, raw_scope
@@ -16,8 +15,22 @@ from next.conf.defaults import AUTO
 from next.utils import is_int
 
 from .backends import ConsentBackend, CookieConsentBackend
+from .codes import (
+    E_CONSENT_BACKEND_INVALID,
+    E_CONSENT_CATEGORIES_INVALID,
+    E_CONSENT_CATEGORY_NAME_UNSAFE,
+    E_CONSENT_MAX_AGE_INVALID,
+    E_CONSENT_SAMESITE_INVALID,
+    E_CONSENT_SERVER_RENDER_INVALID,
+    W_CONSENT_COOKIE_NOT_SECURE,
+    W_CONSENT_SAMESITE_NONE_NOT_SECURE,
+)
 from .manager import CONSENT_KEYS
 from .markers import NECESSARY
+
+
+if TYPE_CHECKING:
+    from django.core.checks import CheckMessage
 
 
 _PREFIX: Final = "NEXT_FRAMEWORK['CONSENT']"
@@ -42,7 +55,7 @@ def _raw_categories() -> object:
 def category_list_problem() -> str | None:
     """Return what makes `CONSENT['CATEGORIES']` unusable, `None` when nothing does.
 
-    Scripts checks reuse it, so a list under `next.E135` adds no `next.E140` per script.
+    Scripts checks reuse it, so `next.consent.E001` adds no `next.scripts.E005`.
     """
     listed = _raw_categories()
     if listed is None:
@@ -64,20 +77,23 @@ def _listed_categories() -> list[CheckMessage]:
     problem = category_list_problem()
     if problem is None:
         return []
-    return [Error(f"{_PREFIX}['CATEGORIES'] {problem}.", obj=settings, id="next.E135")]
+    return [
+        E_CONSENT_CATEGORIES_INVALID.emit(
+            f"{_PREFIX}['CATEGORIES'] {problem}.", obj=settings
+        )
+    ]
 
 
 def _unsafe_categories() -> list[CheckMessage]:
-    """Report a category name the consent cookie cannot carry (`next.E146`)."""
+    """Report a category name the consent cookie cannot carry (`next.consent.E004`)."""
     listed = _raw_categories()
     names = listed if isinstance(listed, list | tuple) else ()
     return [
-        Error(
+        E_CONSENT_CATEGORY_NAME_UNSAFE.emit(
             f"{_PREFIX}['CATEGORIES'] lists {name!r}, which the consent cookie cannot "
             "carry, since it writes the granted names between colons, separated by "
             "'|'. Use only letters, digits, '_', '-' and '.'.",
             obj=settings,
-            id="next.E146",
         )
         for name in names
         if isinstance(name, str) and name and not _CATEGORY_NAME.fullmatch(name)
@@ -102,13 +118,12 @@ def _backend_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
     if problem is None:
         return []
     return [
-        Error(
+        E_CONSENT_BACKEND_INVALID.emit(
             f"{_PREFIX}['BACKEND'] {path!r} {problem}, so every page treats each "
             "visitor as undecided and denies every category but necessary. Name a "
             "next.consent.ConsentBackend subclass by its dotted path, or remove "
             "BACKEND to read the cookie the runtime writes.",
             obj=settings,
-            id="next.E137",
         )
     ]
 
@@ -118,17 +133,16 @@ def _server_render_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
     if isinstance(value, bool) or value == AUTO:
         return []
     return [
-        Error(
+        E_CONSENT_SERVER_RENDER_INVALID.emit(
             f"{_PREFIX}['SERVER_RENDER'] is {value!r}. Write 'auto', True or False.",
             obj=settings,
-            id="next.E145",
         )
     ]
 
 
 @register(NEXT)
 def check_consent_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the keys (E035), the render mode (E145) and the backend (E137)."""
+    """Validate the consent keys, render mode and backend."""
     scope = raw_scope("CONSENT")
     if scope is None:
         return []
@@ -141,14 +155,14 @@ def check_consent_settings(*args: object, **kwargs: object) -> list[CheckMessage
 
 @register(NEXT)
 def check_consent_categories(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report an unusable category list (E135) and a name the cookie cannot carry."""
+    """Report an unusable category list (`next.consent.E001`) or an unsafe name."""
     return _listed_categories() + _unsafe_categories()
 
 
 def _cookie_options(scope: Mapping[str, object]) -> Mapping[str, object] | None:
     """Return the `OPTIONS` of a cookie backend, `None` under any other backend.
 
-    A backend that does not import is reported by `next.E137` alone.
+    A backend that does not import is reported by `next.consent.E002` alone.
     """
     path = scope.get("BACKEND")
     if path is not None:
@@ -164,54 +178,51 @@ def _cookie_options(scope: Mapping[str, object]) -> Mapping[str, object] | None:
 
 
 def _samesite_errors(options: Mapping[str, object]) -> list[CheckMessage]:
-    """Report an unknown `samesite` (E150), or `'None'` without `secure` (W125)."""
+    """Report an unknown `samesite` or `'None'` without `secure`."""
     samesite = options.get("samesite")
     if samesite is None:
         return []
     if not isinstance(samesite, str) or samesite.lower() not in _SAMESITE:
         return [
-            Error(
+            E_CONSENT_SAMESITE_INVALID.emit(
                 f"{_PREFIX}['OPTIONS']['samesite'] is {samesite!r}, which the browser "
                 "ignores, so the consent cookie takes its default SameSite policy. "
                 "Write 'Lax', 'Strict' or 'None', or remove it.",
                 obj=settings,
-                id="next.E150",
             )
         ]
     if samesite.lower() == "none" and options.get("secure") is not True:
         return [
-            DjangoWarning(
+            W_CONSENT_SAMESITE_NONE_NOT_SECURE.emit(
                 f"{_PREFIX}['OPTIONS']['samesite'] is 'None' while 'secure' is not "
                 "True, so a browser rejects the consent cookie on every page that is "
                 "not served over https and the choice is not kept. Set 'secure' to "
                 "True, or write 'Lax'.",
                 obj=settings,
-                id="next.W125",
             )
         ]
     return []
 
 
 def _max_age_errors(options: Mapping[str, object]) -> list[CheckMessage]:
-    """Report a `max_age` that is not a positive number of seconds (E151)."""
+    """Report a non-positive `max_age` (`next.consent.E006`)."""
     max_age = options.get("max_age")
     if max_age is None or (is_int(max_age) and max_age > 0):
         return []
     return [
-        Error(
+        E_CONSENT_MAX_AGE_INVALID.emit(
             f"{_PREFIX}['OPTIONS']['max_age'] is {max_age!r}. A value that is not an "
             "int is replaced by the default age, and a value of zero or less makes "
             "the browser drop the consent cookie at once, so the choice is not kept. "
             "Write a positive number of seconds, or remove it.",
             obj=settings,
-            id="next.E151",
         )
     ]
 
 
 @register(NEXT)
 def check_consent_cookie_options(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the cookie `samesite` (E150, W125) and `max_age` (E151) options."""
+    """Validate the cookie `samesite` and `max_age` options."""
     scope = raw_scope("CONSENT")
     options = None if scope is None else _cookie_options(scope)
     if options is None:
@@ -221,7 +232,7 @@ def check_consent_cookie_options(*args: object, **kwargs: object) -> list[CheckM
 
 @register(NEXT, deploy=True)
 def check_consent_cookie_secure(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when the session cookie is Secure and the consent cookie is not (W119)."""
+    """Warn when only the session cookie is Secure (`next.consent.W001`)."""
     if not getattr(settings, "SESSION_COOKIE_SECURE", False):
         return []
     scope = raw_scope("CONSENT") or {}
@@ -229,12 +240,11 @@ def check_consent_cookie_secure(*args: object, **kwargs: object) -> list[CheckMe
     if not isinstance(options, Mapping) or options.get("secure") is not False:
         return []
     return [
-        DjangoWarning(
+        W_CONSENT_COOKIE_NOT_SECURE.emit(
             f"{_PREFIX}['OPTIONS']['secure'] is False while SESSION_COOKIE_SECURE is "
             "True, so the consent cookie also travels over plain HTTP. Leave it None "
             "to follow the scheme, or set it True.",
             obj=settings,
-            id="next.W119",
         )
     ]
 

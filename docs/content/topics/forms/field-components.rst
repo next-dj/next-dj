@@ -154,9 +154,9 @@ A page-local component placed in the page's own component folder also works when
        ]
    }
 
-The ``next.W054`` system check warns at startup when a ``ComponentWidget`` references a component that does not resolve.
+The ``next.forms.W002`` system check warns at startup when a ``ComponentWidget`` references a component that does not resolve.
 It is a warning rather than an error because the component may come from an app imported later in the boot sequence.
-Both ``next.W054`` and the field-pairing check ``next.W055`` described under `When not to use it`_ walk the registered form-class actions only, so a ``ComponentWidget`` on a wizard step form or on a form marked ``Meta.abstract = True`` is never inspected and surfaces at render time instead.
+Both ``next.forms.W002`` and the field-pairing check ``next.forms.W003`` described under `When not to use it`_ walk the registered form-class actions only, so a ``ComponentWidget`` on a wizard step form or on a form marked ``Meta.abstract = True`` is never inspected and surfaces at render time instead.
 A form built by a ``form_class`` factory is out of reach for the same reason, because the registry holds the callable rather than the class it returns.
 A reference that still fails to resolve at render time raises ``next.forms.UnregisteredComponentError``, a ``LookupError`` subclass whose message names the search anchor and the closest visible component names.
 
@@ -269,7 +269,7 @@ Two field shapes stay unsupported because their value semantics need behaviour t
 - A :class:`~django.forms.MultiValueField` such as a split date and time needs value decompression across several controls.
 - A :class:`~django.forms.SelectMultiple` and a checkbox or boolean field need multi-value or omitted-value handling the widgets do not perform.
 
-The ``next.W055`` system check warns at startup for the file and multi-value pairings, where the mismatch silently loses data.
+The ``next.forms.W003`` system check warns at startup for the file and multi-value pairings, where the mismatch silently loses data.
 It reports a widget without multipart binding on a :class:`~django.forms.FileField`, a multipart widget such as ``ComponentFileWidget`` on a field that is not one, and any ``ComponentWidget`` on a :class:`~django.forms.MultiValueField`.
 A file field takes ``ComponentFileWidget``, see `File fields`_.
 

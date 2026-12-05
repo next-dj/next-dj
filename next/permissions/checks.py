@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template import Template, TemplateSyntaxError
 from django.template.base import NodeList
 
@@ -22,6 +22,13 @@ from next.utils import middleware_listed
 
 from .access import auth_installed, declared, declared_files, login_middleware
 from .backends import ObjectPermissionBackend
+from .codes import (
+    E_PERMISSIONS_BACKEND_MISSING,
+    E_PERMISSIONS_PREDICATE_SIGNATURE,
+    W_PERMISSIONS_LOGIN_REQUIRED_OFF_MIDDLEWARE,
+    W_PERMISSIONS_LOGIN_REQUIRED_WITHOUT_AUTH,
+    W_PERMISSIONS_UNKNOWN_NAME,
+)
 from .manager import listed_backends, permission_manager
 from .markers import signature_problem
 from .nodes import HasPermNode
@@ -36,9 +43,9 @@ _BACKEND: Final = (
 
 @register(NEXT)
 def check_permission_predicates(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a permission whose predicate cannot call its function (`next.E159`)."""
+    """Report a predicate that cannot call its function (`next.permissions.E001`)."""
     return [
-        Error(
+        E_PERMISSIONS_PREDICATE_SIGNATURE.emit(
             f"The permission {name!r} is checked by {rule.name!r}, which {problem}, so "
             "the predicate cannot call it.",
             hint=(
@@ -47,7 +54,6 @@ def check_permission_predicates(*args: object, **kwargs: object) -> list[CheckMe
                 "**kwargs is allowed."
             ),
             obj=name,
-            id="next.E159",
         )
         for name, rule in permission_manager.registry.items()
         if (problem := signature_problem(rule.test)) is not None
@@ -56,11 +62,11 @@ def check_permission_predicates(*args: object, **kwargs: object) -> list[CheckMe
 
 @register(NEXT)
 def check_permission_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report registered permissions no configured backend answers (`next.E160`)."""
+    """Report permissions no configured backend answers (`next.permissions.E002`)."""
     if not permission_manager.registry or _BACKEND in listed_backends():
         return []
     return [
-        Error(
+        E_PERMISSIONS_BACKEND_MISSING.emit(
             "Object permissions are registered with next.permissions, but "
             "AUTHENTICATION_BACKENDS lists no ObjectPermissionBackend, so "
             "user.has_perm() never consults their predicates. Add "
@@ -72,7 +78,6 @@ def check_permission_backend(*args: object, **kwargs: object) -> list[CheckMessa
                 'ModelBackend"). A signup view calling login() without it raises.'
             ),
             obj=settings,
-            id="next.E160",
         )
     ]
 
@@ -157,7 +162,7 @@ def _guard_places() -> dict[tuple[str, _Place], None]:
 
 @register(Tags.templates, NEXT)
 def check_permissions_known(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a permission name nothing grants, wherever written (`next.W127`).
+    """Warn about a permission name nothing grants (`next.permissions.W001`).
 
     An action guard is read only once the project declares access, as it predates it.
     """
@@ -167,7 +172,7 @@ def check_permissions_known(*args: object, **kwargs: object) -> list[CheckMessag
     guard_places = _guard_places() if access_in_use() else {}
     places = {**guard_places, **_template_places(), **declared_places}
     return [
-        DjangoWarning(
+        W_PERMISSIONS_UNKNOWN_NAME.emit(
             f"{where} names the permission {perm!r}, which no installed model "
             "defines and no add_perm() registers, so every user but a superuser "
             "is refused it.",
@@ -176,7 +181,6 @@ def check_permissions_known(*args: object, **kwargs: object) -> list[CheckMessag
                 "next.permissions.add_perm()."
             ),
             obj=obj or settings,
-            id="next.W127",
         )
         for perm, (where, obj) in places
         if not permission_manager.known(perm)
@@ -185,7 +189,7 @@ def check_permissions_known(*args: object, **kwargs: object) -> list[CheckMessag
 
 @register(NEXT)
 def check_login_required_setting(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about `LOGIN_REQUIRED` set false beside the login middleware (`next.W130`).
+    """Warn about `LOGIN_REQUIRED` off with the middleware (`next.permissions.W002`).
 
     The middleware asks the login anyway, so the setting turns nothing off.
     """
@@ -196,7 +200,7 @@ def check_login_required_setting(*args: object, **kwargs: object) -> list[CheckM
     if entry is None:
         return []
     return [
-        DjangoWarning(
+        W_PERMISSIONS_LOGIN_REQUIRED_OFF_MIDDLEWARE.emit(
             f'NEXT_FRAMEWORK["LOGIN_REQUIRED"] is False, yet MIDDLEWARE lists {entry}, '
             "which asks a login of every page and action that declares no access, "
             "so the setting turns nothing off.",
@@ -205,7 +209,6 @@ def check_login_required_setting(*args: object, **kwargs: object) -> list[CheckM
                 "login_required() where a login is meant."
             ),
             obj=settings,
-            id="next.W130",
         )
     ]
 
@@ -221,7 +224,7 @@ def _missing_user() -> str | None:
 
 @register(NEXT)
 def check_login_required_auth(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about `LOGIN_REQUIRED` on without auth or its middleware (`next.W131`).
+    """Warn about `LOGIN_REQUIRED` with no auth or middleware (`next.permissions.W003`).
 
     No request then carries a signed-in user, so the default login refuses everyone.
     """
@@ -231,7 +234,7 @@ def check_login_required_auth(*args: object, **kwargs: object) -> list[CheckMess
     if missing is None:
         return []
     return [
-        DjangoWarning(
+        W_PERMISSIONS_LOGIN_REQUIRED_WITHOUT_AUTH.emit(
             f'NEXT_FRAMEWORK["LOGIN_REQUIRED"] is True, yet {missing}, so no request '
             "carries a signed-in user and every page and action that declares no "
             "access sends each visitor to the login.",
@@ -240,7 +243,6 @@ def check_login_required_auth(*args: object, **kwargs: object) -> list[CheckMess
                 "drop the key and declare login_required() where a login is meant."
             ),
             obj=settings,
-            id="next.W131",
         )
     ]
 

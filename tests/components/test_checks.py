@@ -50,7 +50,7 @@ class TestChecks:
             assert check_duplicate_component_names() == []
 
     def test_backend_failing_at_import_is_reported(self) -> None:
-        """A backend module raising at import becomes next.E032, not a traceback."""
+        """A backend module raising at import becomes next.components.E004."""
         mock_ns = _stand_in(
             COMPONENT_BACKENDS=[
                 {
@@ -68,7 +68,7 @@ class TestChecks:
             ),
         ):
             errors = check_next_components_configuration()
-        assert [e.id for e in errors] == ["next.E032"]
+        assert [e.id for e in errors] == ["next.components.E004"]
         assert "MYAPP_KEY is unset" in errors[0].msg
 
     def test_check_component_py_no_pages_context_empty_when_no_config(self) -> None:
@@ -95,7 +95,7 @@ class TestChecks:
 
         with patch_checks_components_manager(fake_backend):
             errors = check_duplicate_component_names()
-        assert any(e.id == "next.E020" for e in errors)
+        assert any(e.id == "next.components.E001" for e in errors)
 
     def test_check_duplicate_component_names_allows_a_route_scoped_override(
         self, tmp_path: Path, min_component_config: dict
@@ -158,7 +158,7 @@ class TestChecks:
 
         with patch_checks_components_manager(fake_backend):
             errors = check_cross_root_component_name_conflicts()
-        assert [e.id for e in errors] == ["next.E034"]
+        assert [e.id for e in errors] == ["next.components.E006"]
         assert str(first) in errors[0].msg
         assert str(second) in errors[0].msg
 
@@ -232,7 +232,7 @@ class TestChecks:
 
         with patch_checks_components_manager(fake_backend):
             errors = check_cross_root_component_name_conflicts()
-        assert [e.id for e in errors] == ["next.E034"]
+        assert [e.id for e in errors] == ["next.components.E006"]
 
     @pytest.mark.parametrize(
         "source",
@@ -269,7 +269,7 @@ class TestChecks:
 
         with patch_checks_components_manager(fake_backend):
             errors = check_component_py_no_pages_context()
-        assert any(e.id == "next.E021" for e in errors)
+        assert any(e.id == "next.components.E002" for e in errors)
 
     @pytest.mark.parametrize(
         "source",
@@ -302,10 +302,10 @@ class TestChecks:
             errors = check_component_py_no_pages_context()
         assert errors == []
 
-    def test_component_context_on_imported_helper_is_e075(
+    def test_component_context_on_imported_helper_is_an_error(
         self, tmp_path: Path, min_component_config: dict
     ) -> None:
-        """A component context bound to a helper module is reported as E075."""
+        """A context bound to a helper module is reported as next.components.E010."""
         module_path = tmp_path / "component.py"
         module_path.write_text(
             "from next.components import context\n"
@@ -324,12 +324,12 @@ class TestChecks:
         ):
             errors = check_component_context_registration_files()
 
-        assert [e.id for e in errors] == ["next.E075"]
+        assert [e.id for e in errors] == ["next.components.E010"]
         assert "attribution.py" in errors[0].msg
         assert "handler_declared_here" in errors[0].msg
         assert str(module_path) in errors[0].msg
 
-    def test_component_context_from_another_component_py_is_e075(
+    def test_component_context_from_another_component_py_is_an_error(
         self, tmp_path: Path, min_component_config: dict
     ) -> None:
         """A callable imported from a sibling component.py is still reported."""
@@ -358,11 +358,11 @@ class TestChecks:
         ):
             errors = check_component_context_registration_files()
 
-        assert [e.id for e in errors] == ["next.E075"]
+        assert [e.id for e in errors] == ["next.components.E010"]
         assert "donated" in errors[0].msg
         assert str(donor_dir / "component.py") in errors[0].msg
 
-    def test_a_component_py_that_fails_to_import_is_e084(
+    def test_a_component_py_that_fails_to_import_is_an_error(
         self, tmp_path: Path, min_component_config: dict
     ) -> None:
         """A swallowed import failure reaches the browser as a context that never ran."""
@@ -377,7 +377,7 @@ class TestChecks:
         with patch_checks_components_manager(fake_backend):
             errors = check_component_module_imports()
 
-        assert [e.id for e in errors] == ["next.E084"]
+        assert [e.id for e in errors] == ["next.components.E013"]
         assert "nowhere_at_all" in errors[0].msg
 
     def test_a_component_py_that_imports_reports_nothing(
@@ -465,10 +465,12 @@ class TestPageTreeComponentsReachTheChecks:
         ):
             messages = run_checks(tags=[NEXT])
 
-        e075 = [m for m in messages if m.id == "next.E075"]
-        assert len(e075) == 1
-        assert str(pages / "_components" / "card" / "component.py") in e075[0].msg
-        assert "handler_declared_here" in e075[0].msg
+        uncollected = [m for m in messages if m.id == "next.components.E010"]
+        assert len(uncollected) == 1
+        assert (
+            str(pages / "_components" / "card" / "component.py") in uncollected[0].msg
+        )
+        assert "handler_declared_here" in uncollected[0].msg
 
     def test_a_correctly_declared_context_stays_silent(self, tmp_path: Path) -> None:
         pages = self._write_project(tmp_path)
@@ -485,9 +487,9 @@ class TestPageTreeComponentsReachTheChecks:
         ):
             messages = run_checks(tags=[NEXT])
 
-        assert [m for m in messages if m.id == "next.E075"] == []
+        assert [m for m in messages if m.id == "next.components.E010"] == []
 
-    def test_a_zone_in_a_page_tree_component_is_e065(self, tmp_path: Path) -> None:
+    def test_a_zone_in_a_page_tree_component_is_an_error(self, tmp_path: Path) -> None:
         pages = self._write_project(tmp_path)
         template = pages / "_components" / "card" / "component.djx"
         template.write_text('<div>{% zone "inner" %}x{% endzone %}</div>\n')
@@ -498,9 +500,11 @@ class TestPageTreeComponentsReachTheChecks:
         ):
             messages = run_checks(tags=[NEXT])
 
-        assert [m.obj for m in messages if m.id == "next.E065"] == [str(template)]
+        assert [m.obj for m in messages if m.id == "next.partial.E005"] == [
+            str(template)
+        ]
 
-    def test_a_page_tree_component_using_the_page_context_is_e021(
+    def test_a_page_tree_component_using_the_page_context_is_an_error(
         self, tmp_path: Path
     ) -> None:
         pages = self._write_project(tmp_path)
@@ -518,10 +522,12 @@ class TestPageTreeComponentsReachTheChecks:
         ):
             messages = run_checks(tags=[NEXT])
 
-        e021 = [m for m in messages if m.id == "next.E021"]
-        assert [m.obj for m in e021] == [str(module_path)]
+        pages_context = [m for m in messages if m.id == "next.components.E002"]
+        assert [m.obj for m in pages_context] == [str(module_path)]
 
-    def test_a_duplicate_name_under_a_page_tree_is_e020(self, tmp_path: Path) -> None:
+    def test_a_duplicate_name_under_a_page_tree_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
         # `card.djx` and `card/component.djx` share a scope, so order picks the render.
         pages = self._write_project(tmp_path)
         (pages / "_components" / "card.djx").write_text("<p>other card</p>\n")
@@ -532,10 +538,10 @@ class TestPageTreeComponentsReachTheChecks:
         ):
             messages = run_checks(tags=[NEXT])
 
-        e020 = [m for m in messages if m.id == "next.E020"]
-        assert len(e020) == 1
-        assert 'Component name "card"' in e020[0].msg
-        assert [m for m in messages if m.id == "next.E034"] == []
+        duplicates = [m for m in messages if m.id == "next.components.E001"]
+        assert len(duplicates) == 1
+        assert 'Component name "card"' in duplicates[0].msg
+        assert [m for m in messages if m.id == "next.components.E006"] == []
 
     def test_the_store_the_checks_read_claims_the_folder_once(
         self, tmp_path: Path
@@ -574,7 +580,7 @@ class TestPageTreeComponentsReachTheChecks:
 
 
 class TestTemplateLoaderPath:
-    """`next.E219` fires when `COMPONENT_TEMPLATE_LOADER` names no usable loader."""
+    """`next.conf.E004` fires when `COMPONENT_TEMPLATE_LOADER` names no loader."""
 
     @pytest.mark.parametrize(
         ("dotted", "problem"),
@@ -588,7 +594,7 @@ class TestTemplateLoaderPath:
         mock_ns = _stand_in(COMPONENT_TEMPLATE_LOADER=dotted)
         with patch("next.components.checks.next_framework_settings", mock_ns):
             (message,) = check_component_template_loader()
-        assert message.id == "next.E219"
+        assert message.id == "next.conf.E004"
         assert f"NEXT_FRAMEWORK['COMPONENT_TEMPLATE_LOADER'] {dotted!r}" in message.msg
         assert problem in message.msg
 
@@ -599,15 +605,15 @@ class TestTemplateLoaderPath:
 class TestComponentConfigurationCodes:
     """Each `COMPONENT_BACKENDS` mistake carries a code of its own."""
 
-    def test_non_dict_backend_entry_is_e079(self) -> None:
+    def test_non_dict_backend_entry_is_an_error(self) -> None:
         mock_ns = _stand_in(
             COMPONENT_BACKENDS=["next.components.FileComponentsBackend"]
         )
         with patch("next.components.checks.next_framework_settings", mock_ns):
             errors = check_next_components_configuration()
-        assert [e.id for e in errors] == ["next.E079"]
+        assert [e.id for e in errors] == ["next.components.E011"]
 
-    def test_non_string_components_dir_is_e080(self) -> None:
+    def test_non_string_components_dir_is_an_error(self) -> None:
         mock_ns = _stand_in(
             COMPONENT_BACKENDS=[
                 {
@@ -619,16 +625,16 @@ class TestComponentConfigurationCodes:
         )
         with patch("next.components.checks.next_framework_settings", mock_ns):
             errors = check_next_components_configuration()
-        assert [e.id for e in errors] == ["next.E080"]
+        assert [e.id for e in errors] == ["next.components.E012"]
 
     @pytest.mark.parametrize(
         ("backends", "expected"),
         [
-            ([], ["next.E033"]),
-            ([{"DIRS": []}], ["next.E031", "next.E031"]),
+            ([], ["next.components.E005"]),
+            ([{"DIRS": []}], ["next.components.E003", "next.components.E003"]),
             (
                 [{"BACKEND": 1, "DIRS": [], "COMPONENTS_DIR": "_components"}],
-                ["next.E056"],
+                ["next.components.E008"],
             ),
             (
                 [
@@ -638,7 +644,7 @@ class TestComponentConfigurationCodes:
                         "COMPONENTS_DIR": "_components",
                     }
                 ],
-                ["next.E055"],
+                ["next.components.E007"],
             ),
             (
                 [
@@ -648,7 +654,7 @@ class TestComponentConfigurationCodes:
                         "COMPONENTS_DIR": "_components",
                     }
                 ],
-                ["next.E057"],
+                ["next.components.E009"],
             ),
         ],
         ids=["empty", "missing_keys", "non_string", "wrong_class", "dirs"],
@@ -738,7 +744,7 @@ def plain(sku: str) -> str:
 
 
 class TestReservedContextParameters:
-    """`check_component_context_reserved_parameters` warns as next.W158."""
+    """`check_component_context_reserved_parameters` warns as next.components.W002."""
 
     @pytest.fixture()
     def module_path(self, tmp_path: Path) -> Iterator[Path]:
@@ -746,14 +752,17 @@ class TestReservedContextParameters:
         yield path
         component.registry.unregister(path)
 
-    def test_a_reserved_parameter_yields_w158(self, module_path: Path) -> None:
+    def test_a_reserved_parameter_yields_a_warning(self, module_path: Path) -> None:
         component.registry.register(module_path, "stats", stats)
         messages = [
             m
             for m in check_component_context_reserved_parameters()
             if m.obj == str(module_path)
         ]
-        assert [m.id for m in messages] == ["next.W158", "next.W158"]
+        assert [m.id for m in messages] == [
+            "next.components.W002",
+            "next.components.W002",
+        ]
         assert messages[0].msg == (
             f"@component.context stats in {module_path} takes the parameter "
             "'timeout', which the component tag reserves for its boundary options, "
@@ -779,8 +788,8 @@ class TestReservedContextParameters:
         with patch("next.components.checks.next_framework_settings", mock_ns):
             messages = check_component_context_reserved_parameters()
         assert [m.id for m in messages if m.obj == str(module_path)] == [
-            "next.W158",
-            "next.W158",
+            "next.components.W002",
+            "next.components.W002",
         ]
 
 
@@ -812,12 +821,12 @@ class TestErrorSelfReference:
         with patch_checks_components_manager(backend):
             return check_component_error_self_reference()
 
-    def test_a_tag_naming_the_component_is_next_e229(
+    def test_a_tag_naming_the_component_is_an_error(
         self, tmp_path: Path, min_component_config: dict
     ) -> None:
         source = b"{% if x %}{% #component 'box' %}{% component 'card' %}{% /component %}{% endif %}"
         (message,) = self._check(tmp_path, min_component_config, source)
-        assert message.id == "next.E229"
+        assert message.id == "next.components.E014"
         assert message.obj == str(tmp_path / "card" / "error.djx")
         assert "'card'" in message.msg
 
@@ -843,7 +852,7 @@ _INLINE = "from next.components import component\n\ncomponent.defer('inline')\n"
 
 
 class TestDeferredComponents:
-    """A deferred component without a loading UI of its own or by default warns W157."""
+    """A deferred component with no loading UI warns next.components.W001."""
 
     @pytest.fixture(autouse=True)
     def _clean_declarations(self) -> Iterator[None]:
@@ -894,7 +903,7 @@ class TestDeferredComponents:
     ) -> None:
         info = self._info(tmp_path.resolve(), "card", module=_DEFERS)
         (loading,) = self._messages(min_component_config, info)
-        assert loading.id == "next.W157"
+        assert loading.id == "next.components.W001"
         assert loading.obj == str(info.module_path)
         assert loading.msg == (
             "Component 'card' defers its render but has no loading.djx, and "
@@ -960,7 +969,7 @@ def _token_module(max_age: int) -> str:
 
 
 class TestComponentTokenAge:
-    """A deferred component whose token outlives one day warns as W182."""
+    """A deferred component whose token outlives a day warns next.components.W003."""
 
     @pytest.fixture(autouse=True)
     def _clean_declarations(self) -> Iterator[None]:
@@ -988,7 +997,7 @@ class TestComponentTokenAge:
     ) -> None:
         root = tmp_path.resolve()
         (message,) = self._messages(min_component_config, root, _token_module(86401))
-        assert message.id == "next.W182"
+        assert message.id == "next.components.W003"
         assert message.obj == str(root / "card" / "component.py")
         assert message.msg == (
             "Component 'card' declares a token max_age of 86401 seconds, above one "
@@ -1035,7 +1044,7 @@ def keyed():
 
 
 class TestKeylessContextProps:
-    """`check_keyless_context_props` warns as next.W185."""
+    """`check_keyless_context_props` warns as next.components.W004."""
 
     @pytest.fixture()
     def module_path(self, tmp_path: Path) -> Iterator[Path]:
@@ -1048,11 +1057,11 @@ class TestKeylessContextProps:
     def _messages(self, module_path: Path) -> list:
         return [m for m in check_keyless_context_props() if m.obj == str(module_path)]
 
-    def test_a_returned_declared_prop_yields_w185(self, module_path: Path) -> None:
+    def test_a_returned_declared_prop_yields_a_warning(self, module_path: Path) -> None:
         module_path.write_text(_KEYLESS)
         ModuleLoader().load(module_path)
         (message,) = self._messages(module_path)
-        assert message.id == "next.W185"
+        assert message.id == "next.components.W004"
         assert message.msg == (
             f"The keyless @component.context defaults in {module_path} returns 'x', "
             "which the component declares as a prop, so every call that passes it "

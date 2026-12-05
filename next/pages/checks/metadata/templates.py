@@ -7,7 +7,7 @@ from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template import Engine, Template, TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import NodeList
 from django.template.loader_tags import IncludeNode
@@ -16,6 +16,7 @@ from next.checks import NEXT, SEO, register
 from next.components.nodes import ComponentTagNode
 from next.components.sources import get_components_manager
 from next.pages.checks.composed import iter_composed_pages
+from next.pages.codes import W_METADATA_TAG_NOT_RENDERED
 from next.pages.loaders import renders_itself
 from next.pages.metadata.nodes import MetadataNode
 from next.pages.paths import page_template_path
@@ -122,7 +123,7 @@ class TemplateSearch:
 
 @register(Tags.templates, NEXT, SEO)
 def check_metadata_tag_rendered(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a page declares metadata its composition never renders (`next.W085`).
+    """Warn when page metadata is declared but never rendered (`next.pages.W007`).
 
     The composed template and every component and include it reaches are searched.
     """
@@ -139,13 +140,12 @@ def check_metadata_tag_rendered(*args: object, **kwargs: object) -> list[CheckMe
         ):
             continue
         warnings.append(
-            DjangoWarning(
+            W_METADATA_TAG_NOT_RENDERED.emit(
                 f"{page_path} declares metadata, but its composed template "
                 "renders no {% metadata %}, so the title and the head tags never "
                 "reach the page. Add {% metadata %} to the <head> of a layout.djx "
                 "in its chain.",
                 obj=str(page_path),
-                id="next.W085",
             )
         )
     return warnings

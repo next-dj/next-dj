@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags
+from django.core.checks import CheckMessage, Tags
 from django.urls import NoReverseMatch, Resolver404, resolve
 
 from next.caches import FRAMEWORK
@@ -28,6 +28,30 @@ from next.ports import form_routes_slot
 from next.utils import UNMOUNTED, PageRoot, is_route_group
 
 from .backends import FILE_ROUTER_CONFIG_KEYS, FilePageBackend, PageBackend
+from .codes import (
+    E_URLS_APP_DIRS_MISSING,
+    E_URLS_APP_DIRS_NOT_BOOL,
+    E_URLS_BACKEND_ENTRY_NOT_DICT,
+    E_URLS_BACKEND_MISSING,
+    E_URLS_BACKEND_UNKNOWN,
+    E_URLS_CONTEXT_PROCESSORS_NOT_LIST,
+    E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS,
+    E_URLS_DIRS_INVALID,
+    E_URLS_DUPLICATE_PARAMETER,
+    E_URLS_FRAMEWORK_ROUTES_UNREACHABLE,
+    E_URLS_INCLUDE_KWARG_CLASH,
+    E_URLS_NO_ROUTER_BACKEND,
+    E_URLS_OPTIONS_NOT_DICT,
+    E_URLS_OPTIONS_UNKNOWN_KEY,
+    E_URLS_PAGES_DIR_MISSING,
+    E_URLS_PAGES_DIR_NOT_STRING,
+    E_URLS_PATTERN_CONFLICT,
+    E_URLS_PATTERN_PARSE_REFUSED,
+    E_URLS_RESERVED_SEGMENT,
+    E_URLS_REVERSE_NAME_COLLISION,
+    E_URLS_ROUTER_FAILED_TO_START,
+    E_URLS_ROUTER_LISTING_FAILED,
+)
 from .dispatcher import scan_pages_tree
 from .errors import (
     DuplicateURLParameterError,
@@ -78,8 +102,6 @@ _GROUP_CLASH_HINT = (
     "segment of its own."
 )
 
-_RESERVED_SEGMENT_ID = "next.E217"
-
 _RESERVED_SEGMENT_HINT = (
     "Rename the bracket directory. Dependency injection reserves these names: "
     f"{', '.join(sorted(RESERVED_ROUTE_NAMES))}."
@@ -109,22 +131,20 @@ def _validate_config_structure(config: object, index: int) -> list[CheckMessage]
 
     if not isinstance(config, dict):
         errors.append(
-            Error(
+            E_URLS_BACKEND_ENTRY_NOT_DICT.emit(
                 f"NEXT_FRAMEWORK['{_PAGE_BACKEND_SETTINGS_KEY}'][{index}] "
                 "must be a dictionary.",
                 obj=settings,
-                id="next.E002",
             )
         )
         return errors
 
     if "BACKEND" not in config:
         errors.append(
-            Error(
+            E_URLS_BACKEND_MISSING.emit(
                 f"NEXT_FRAMEWORK['{_PAGE_BACKEND_SETTINGS_KEY}'][{index}] "
                 "must specify a BACKEND.",
                 obj=settings,
-                id="next.E003",
             )
         )
 
@@ -158,11 +178,13 @@ def _validate_dirs_field(config: dict[str, Any], prefix: str) -> list[CheckMessa
         return []
     dirs = config["DIRS"]
     if not isinstance(dirs, list):
-        return [Error(f"{prefix}.DIRS must be a list.", obj=settings, id="next.E006")]
+        return [
+            E_URLS_DIRS_INVALID.emit(f"{prefix}.DIRS must be a list.", obj=settings)
+        ]
     bad = [item for item in dirs if not isinstance(item, str | os.PathLike | None)]
     if bad:
         msg = f"{prefix}.DIRS holds {bad!r}, neither a path nor a segment name."
-        return [Error(msg, obj=settings, id="next.E006")]
+        return [E_URLS_DIRS_INVALID.emit(msg, obj=settings)]
     return []
 
 
@@ -172,15 +194,16 @@ def _validate_pages_dir_field(
     """Validate that `PAGES_DIR` is present and a string."""
     if "PAGES_DIR" not in config:
         return [
-            Error(
+            E_URLS_PAGES_DIR_MISSING.emit(
                 f"{prefix} must specify PAGES_DIR when using FilePageBackend.",
                 obj=settings,
-                id="next.E024",
             )
         ]
     if not isinstance(config["PAGES_DIR"], str):
         return [
-            Error(f"{prefix}.PAGES_DIR must be a string.", obj=settings, id="next.E027")
+            E_URLS_PAGES_DIR_NOT_STRING.emit(
+                f"{prefix}.PAGES_DIR must be a string.", obj=settings
+            )
         ]
     return []
 
@@ -189,15 +212,16 @@ def _validate_app_dirs_field(config: dict[str, Any], prefix: str) -> list[CheckM
     """Validate that `APP_DIRS` is present and a boolean."""
     if "APP_DIRS" not in config:
         return [
-            Error(
+            E_URLS_APP_DIRS_MISSING.emit(
                 f"{prefix} must specify APP_DIRS when using FilePageBackend.",
                 obj=settings,
-                id="next.E025",
             )
         ]
     if not isinstance(config["APP_DIRS"], bool):
         return [
-            Error(f"{prefix}.APP_DIRS must be a boolean.", obj=settings, id="next.E005")
+            E_URLS_APP_DIRS_NOT_BOOL.emit(
+                f"{prefix}.APP_DIRS must be a boolean.", obj=settings
+            )
         ]
     return []
 
@@ -208,8 +232,8 @@ def _validate_options_field(config: dict[str, Any], prefix: str) -> list[CheckMe
         return []
     if not isinstance(config["OPTIONS"], dict):
         return [
-            Error(
-                f"{prefix}.OPTIONS must be a dictionary.", obj=settings, id="next.E094"
+            E_URLS_OPTIONS_NOT_DICT.emit(
+                f"{prefix}.OPTIONS must be a dictionary.", obj=settings
             )
         ]
     opts = config["OPTIONS"]
@@ -225,18 +249,15 @@ def _validate_context_processors(
     cp = opts.get("context_processors")
     if cp is not None and not isinstance(cp, list):
         return [
-            Error(
-                f"{prefix}.OPTIONS['context_processors'] must be a list.",
-                obj=settings,
-                id="next.E095",
+            E_URLS_CONTEXT_PROCESSORS_NOT_LIST.emit(
+                f"{prefix}.OPTIONS['context_processors'] must be a list.", obj=settings
             )
         ]
     if isinstance(cp, list) and any(not isinstance(item, str) for item in cp):
         return [
-            Error(
+            E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS.emit(
                 f"{prefix}.OPTIONS['context_processors'] must contain only strings.",
                 obj=settings,
-                id="next.E096",
             )
         ]
     return []
@@ -250,12 +271,11 @@ def _validate_options_unknown_keys(
     if unknown is None:
         return []
     return [
-        Error(
+        E_URLS_OPTIONS_UNKNOWN_KEY.emit(
             f"{prefix}.OPTIONS contains unknown key {unknown!r}. "
             "OPTIONS only supports context_processors. "
             "Use top-level DIRS for extra page roots.",
             obj=settings,
-            id="next.E097",
         )
     ]
 
@@ -271,11 +291,10 @@ def _validate_config_fields(config: dict[str, Any], index: int) -> list[CheckMes
     backend_class = _backend_class(str(backend))
     if backend_class is None:
         errors.append(
-            Error(
+            E_URLS_BACKEND_UNKNOWN.emit(
                 f'NEXT_FRAMEWORK["{_PAGE_BACKEND_SETTINGS_KEY}"][{index}] specifies '
                 f'unknown backend "{backend}".',
                 obj=settings,
-                id="next.E004",
             )
         )
         return errors
@@ -299,16 +318,15 @@ def check_next_pages_configuration(
 ) -> list[CheckMessage]:
     """Validate `PAGE_BACKENDS` inside merged `NEXT_FRAMEWORK`.
 
-    A non-dict `NEXT_FRAMEWORK` is `next.E077` elsewhere, so the defaults are read here.
+    A non-dict `NEXT_FRAMEWORK` is `next.conf.E003` elsewhere, so this reads defaults.
     """
     next_pages = next_framework_settings.PAGE_BACKENDS
     if len(next_pages) == 0:
         return [
-            Error(
+            E_URLS_NO_ROUTER_BACKEND.emit(
                 "NEXT_FRAMEWORK['PAGE_BACKENDS'] must contain at least one "
                 "router entry (configure the file router or another backend).",
                 obj=settings,
-                id="next.E022",
             )
         ]
 
@@ -323,12 +341,23 @@ def check_next_pages_configuration(
 
 @register(Tags.urls, Tags.templates, NEXT, SEO)
 def check_route_manager(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report a router that fails to initialise (`next.E007`), once per check run.
+    """Report a router that fails to initialise (`next.urls.E006`), once per check run.
 
     Router-walking checks skip the failure silently, so this carries every tag they use.
     """
-    _route_manager, init_errors = get_route_manager()
-    return init_errors
+    _route_manager, failures = get_route_manager()
+    return [
+        E_URLS_ROUTER_FAILED_TO_START.emit(
+            f"The routers NEXT_FRAMEWORK['PAGE_BACKENDS'] lists failed to "
+            f"initialise: {failure}",
+            hint=(
+                "Fix the BACKEND path or OPTIONS of the failing entry. Every other "
+                "page, URL and SEO check is skipped until the routers load."
+            ),
+            obj=settings,
+        )
+        for failure in failures
+    ]
 
 
 @register(Tags.urls, NEXT)
@@ -348,7 +377,7 @@ def check_url_patterns(*args: object, **kwargs: object) -> list[CheckMessage]:
 def check_reserved_url_parameters(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Report a bracket segment named after a reserved argument (`next.E217`)."""
+    """Report a bracket segment named after a reserved argument (`next.urls.E022`)."""
     route_manager, _init_errors = get_route_manager()
     if route_manager is None:
         return []
@@ -380,19 +409,18 @@ def check_reverse_name_collisions(
         ).append(source)
 
     for (_namespace, full_name, _signature), routes in grouped.items():
-        # One trail from several trees is an E015 path conflict, not this.
+        # One trail from several trees is a `next.urls.E007` path conflict, not this.
         if len(routes) == 1:
             continue
         sources = ", ".join(
             source for route_sources in routes.values() for source in route_sources
         )
         errors.append(
-            Error(
+            E_URLS_REVERSE_NAME_COLLISION.emit(
                 f'Reverse URL name collision: "{full_name}" is produced by '
                 f"multiple routes: {sources}. reverse() resolves only one of "
                 "them. Rename the conflicting directories.",
                 obj=settings,
-                id="next.E039",
             )
         )
 
@@ -457,7 +485,7 @@ def _answered_by(match: ResolverMatch) -> str:
 def check_framework_routes_reachable(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Report a framework endpoint that a view other than its own answers (`next.E149`).
+    """Report a framework endpoint another view answers (`next.urls.E020`).
 
     It compares views, not URL names, so a project view reusing the name fails.
     """
@@ -475,7 +503,7 @@ def check_framework_routes_reachable(
             continue
         answered = "nothing" if match is None else _answered_by(match)
         errors.append(
-            Error(
+            E_URLS_FRAMEWORK_ROUTES_UNREACHABLE.emit(
                 f"The {label} reverses to {url}, but ROOT_URLCONF resolves that "
                 f"address to {answered}, so the runtime never reaches the endpoint.",
                 hint=(
@@ -483,7 +511,6 @@ def check_framework_routes_reachable(
                     "ROOT_URLCONF, or move the page off that route."
                 ),
                 obj=settings,
-                id="next.E149",
             )
         )
     return errors
@@ -524,11 +551,10 @@ def _collect_all_patterns_uncached(route_manager: RouteManager) -> _Collection:
             _collect_router_patterns(router, all_patterns, errors, reserved, seen)
         except (AttributeError, OSError) as e:
             errors.append(
-                Error(
+                E_URLS_ROUTER_LISTING_FAILED.emit(
                     f"{type(router).__name__} failed to list its URL patterns: {e}",
                     hint=WALK_HINT,
                     obj=settings,
-                    id="next.E016",
                 )
             )
 
@@ -580,12 +606,11 @@ def _check_url_conflicts(
             sources = ", ".join(collected.source for collected in clashing)
             grouped = any(collected.grouped for collected in clashing)
             errors.append(
-                Error(
+                E_URLS_PATTERN_CONFLICT.emit(
                     f'URL pattern conflict: "{pattern}" is defined in '
                     f"multiple locations: {sources}",
                     hint=_GROUP_CLASH_HINT if grouped else None,
                     obj=settings,
-                    id="next.E015",
                 )
             )
 
@@ -642,41 +667,36 @@ def _collect_url_patterns(
     return patterns
 
 
-def _prefix_clash_error(head: str, names: list[str], page_file: Path) -> Error:
+def _prefix_clash_error(head: str, names: list[str], page_file: Path) -> CheckMessage:
     """Report a page parameter that the include over its tree already passes."""
-    return Error(
+    return E_URLS_INCLUDE_KWARG_CLASH.emit(
         f"The page {page_file} captures {names}, which the include {head!r} of its "
         "tree passes already, as a captured or an extra kwarg, so one value would "
         "overwrite the other.",
         hint="Rename the bracket directory, or the kwarg the include passes.",
         obj=str(page_file),
-        id="next.E152",
     )
 
 
 def _parameter_refusal_error(
     exc: URLParameterError, url_path: str, page_file: Path
-) -> Error:
+) -> CheckMessage:
     """Report one parser refusal under the code its own subclass owns."""
     if isinstance(exc, DuplicateURLParameterError):
         # Two wildcards with distinct names raise no duplicate, so use the flagged name.
         names = default_url_parser.duplicate_parameter_names(url_path) or [
             exc.param_name
         ]
-        return Error(
+        return E_URLS_DUPLICATE_PARAMETER.emit(
             f"URL pattern '{url_path}' has duplicate parameter names: {names}. "
             "Each parameter must have a unique name.",
             obj=str(page_file),
-            id="next.E028",
         )
     if isinstance(exc, ReservedURLParameterError):
-        return Error(
-            str(exc),
-            hint=_RESERVED_SEGMENT_HINT,
-            obj=str(page_file),
-            id=_RESERVED_SEGMENT_ID,
+        return E_URLS_RESERVED_SEGMENT.emit(
+            str(exc), hint=_RESERVED_SEGMENT_HINT, obj=str(page_file)
         )
-    return Error(str(exc), obj=str(page_file), id="next.E082")
+    return E_URLS_PATTERN_PARSE_REFUSED.emit(str(exc), obj=str(page_file))
 
 
 FRAMEWORK.attach(reset_collected_patterns_cache)

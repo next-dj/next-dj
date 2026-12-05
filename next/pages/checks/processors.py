@@ -7,11 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags
+from django.core.checks import CheckMessage, Tags
 from django.utils.module_loading import import_string
 
 from next.checks import NEXT, register
 from next.conf import next_framework_settings
+from next.pages.codes import (
+    E_PAGE_PROCESSOR_REQUEST_PARAMETER,
+    E_PAGE_REQUEST_PROCESSOR_MISSING,
+)
 
 
 if TYPE_CHECKING:
@@ -41,7 +45,7 @@ def check_request_in_context(*args: object, **kwargs: object) -> list[CheckMessa
                 "'django.template.context_processors.request' to "
                 "OPTIONS.context_processors."
             )
-            errors.append(Error(msg, obj=settings, id="next.E019"))
+            errors.append(E_PAGE_REQUEST_PROCESSOR_MISSING.emit(msg, obj=settings))
     return errors
 
 
@@ -49,7 +53,7 @@ def check_request_in_context(*args: object, **kwargs: object) -> list[CheckMessa
 def check_context_processor_signature(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Report a context processor that cannot take the request (`next.E040`)."""
+    """Report a context processor that cannot take the request (`next.pages.E012`)."""
     errors: list[CheckMessage] = []
     for backend_index, backend in _iter_page_backend_configs():
         for processor_index, path in enumerate(_processors(backend)):
@@ -109,14 +113,13 @@ def _check_processor_request_parameter(
     try:
         sig.bind(None)
     except TypeError:
-        return Error(
+        return E_PAGE_PROCESSOR_REQUEST_PARAMETER.emit(
             f"{location} points at {processor_path!r}, which cannot be called with "
             "the request as its one positional argument, as Django calls a context "
             "processor.",
             hint="Accept the request as one positional parameter, named `_request` "
             "when the processor does not read it.",
             obj=settings,
-            id="next.E040",
         )
     return None
 

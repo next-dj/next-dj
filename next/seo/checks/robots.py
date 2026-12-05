@@ -5,11 +5,18 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Final
 
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.urls import NoReverseMatch
 from django.urls.converters import get_converters
 
 from next.checks import NEXT, SEO, register
+from next.seo.codes import (
+    E_SEO_TEXT_FILE_MULTIPLE_SOURCES,
+    E_SEO_TEXT_FILE_NOT_UTF8,
+    W_ROBOTS_DISALLOWS_NOINDEX_PAGES,
+    W_ROBOTS_DISALLOWS_SITEMAP_URLS,
+    W_ROBOTS_NO_SITEMAP_LINE,
+)
 from next.seo.robots import declared_rules, robots_candidates, rule_pattern
 from next.seo.sitemaps import SitemapOptions, listed_trails, static_trails
 from next.site.config import indexable_without_request
@@ -42,25 +49,24 @@ _PLACEHOLDERS: Final = ("0", "x", "00000000-0000-0000-0000-000000000000")
 
 
 def _single_source(url: str, paths: Sequence[Path]) -> list[CheckMessage]:
-    """Return `next.E114` naming the source that answers `url` and the ones ignored."""
+    """Return `next.seo.E005` naming the source that answers `url` and those ignored."""
     if len(paths) <= 1:
         return []
     winner, *ignored = paths
     listed = ", ".join(str(path) for path in ignored)
     return [
-        Error(
+        E_SEO_TEXT_FILE_MULTIPLE_SOURCES.emit(
             f"{url} has {len(paths)} sources, and {winner} answers it while "
             f"{listed} is ignored. Keep one source across the page trees, "
             "deleting the ignored ones or merging them into the one that answers.",
             obj=str(winner),
-            id="next.E114",
         )
     ]
 
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_single_sources(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require one `/robots.txt` source across every page tree (`next.E114`)."""
+    """Require one `/robots.txt` source across every page tree (`next.seo.E005`)."""
     roots = loaded_seo_roots()
     errors: list[CheckMessage] = []
     errors.extend(
@@ -70,17 +76,16 @@ def check_seo_single_sources(*args: object, **kwargs: object) -> list[CheckMessa
 
 
 def _file_text(file_path: Path) -> tuple[str | None, CheckMessage | None]:
-    """Decode a static text file, answering `next.E117` when it is not UTF-8."""
+    """Decode a static text file, answering `next.seo.E008` when it is not UTF-8."""
     try:
         text = file_path.read_bytes().decode("utf-8")
     except OSError:
         return None, None
     except UnicodeDecodeError as exc:
-        return None, Error(
+        return None, E_SEO_TEXT_FILE_NOT_UTF8.emit(
             f"{file_path} does not decode as UTF-8 ({exc.reason} at byte "
             f"{exc.start}), so crawlers misread its rules. Save the file as UTF-8.",
             obj=str(file_path),
-            id="next.E117",
         )
     return text, None
 
@@ -92,7 +97,7 @@ def _names_sitemap(text: str) -> bool:
 
 @register(Tags.urls, NEXT, SEO)
 def check_seo_text_files(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate every static `robots.txt` (`next.E117`, `next.W098`).
+    """Validate every static `robots.txt` (`next.seo.E008`, `next.seo.W009`).
 
     The files are served unchanged, so the framework cannot add a `Sitemap:` line.
     """
@@ -107,13 +112,12 @@ def check_seo_text_files(*args: object, **kwargs: object) -> list[CheckMessage]:
         if text is None or not served or _names_sitemap(text):
             continue
         messages.append(
-            DjangoWarning(
+            W_ROBOTS_NO_SITEMAP_LINE.emit(
                 f"{root.robots_file} names no Sitemap: line while the project "
                 "serves /sitemap.xml, and a static file is served as written. Add "
                 "'Sitemap: https://<host>/sitemap.xml', or switch to a robots.py "
                 "that writes the line itself.",
                 obj=str(root.robots_file),
-                id="next.W098",
             )
         )
     return messages
@@ -241,7 +245,7 @@ def _listed_paths(roots: tuple[SeoRoot, ...]) -> set[str]:
 def check_robots_disallow(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Compare the `Disallow` rules of static `*` groups with the listed URLs.
 
-    `next.W095` flags a blocked listed URL, `next.W096` a blocked noindex page.
+    `next.seo.W006` flags a blocked listed URL, `next.seo.W007` a blocked noindex page.
     """
     roots = loaded_seo_roots()
     warnings: list[CheckMessage] = []
@@ -259,25 +263,23 @@ def check_robots_disallow(*args: object, **kwargs: object) -> list[CheckMessage]
         invited = _covered(prefix, listed, allows)
         if invited:
             warnings.append(
-                DjangoWarning(
+                W_ROBOTS_DISALLOWS_SITEMAP_URLS.emit(
                     f"{source} disallows {prefix!r}, which covers "
                     f"{', '.join(invited)}, URLs the sitemap lists for crawlers. "
                     "Narrow the Disallow, or drop the URLs from the sitemap through "
                     "exclude.",
                     obj=str(source),
-                    id="next.W095",
                 )
             )
         hidden = _covered(prefix, noindex, allows)
         if hidden:
             warnings.append(
-                DjangoWarning(
+                W_ROBOTS_DISALLOWS_NOINDEX_PAGES.emit(
                     f"{source} disallows {prefix!r}, which covers the noindex pages "
                     f"{', '.join(hidden)}. A blocked crawler never reads the noindex, "
                     "so links from other sites keep the page indexed. Allow the "
                     "path and keep the noindex.",
                     obj=str(source),
-                    id="next.W096",
                 )
             )
     return warnings

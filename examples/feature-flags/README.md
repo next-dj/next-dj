@@ -240,7 +240,7 @@ The return contract mirrors a Django permission check. `None` or `True` allows. 
 
 A denial emits `next.signals.form_access_denied` with `action_name`, `uid`, `request`, `layer` (`"view"` here), and `reason` (`"raised"` for the `PermissionDenied` path). The `_count_access_denied` receiver in [`flags/signals.py`](flags/signals.py) bumps a counter, and the `/admin/metrics/` page surfaces it as a stat card next to the render counters.
 
-The flag is the one rule on the action. The example signs nobody in, so [`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares `page.public()`, the statement that the action is open to every visitor on purpose, and `manage.py permissions` lists it as `public`. `manage.py check` reports `next.W129` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+The flag is the one rule on the action. The example signs nobody in, so [`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares `page.public()`, the statement that the action is open to every visitor on purpose, and `manage.py permissions` lists it as `public`. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 ### 8. Receivers: `post_save`, `post_delete`, `page_rendered`, `component_rendered`
 
@@ -316,7 +316,7 @@ A dict is inherited by every page below it, so [`admin/metrics/page.py`](flags/p
 
 ### `manage.py check` enforces the "one body source" rule
 
-A page with both `render()` and `template.djx` emits `next.W043`. If a page has none of (render / template attribute / registered loader that matches), `next.E012` fails. Every page in this example declares exactly one body source. The `page.py` modules all ship `template.djx` siblings and no `template` attribute.
+A page with both `render()` and `template.djx` emits `next.pages.W003`. If a page has none of (render / template attribute / registered loader that matches), `next.pages.E005` fails. Every page in this example declares exactly one body source. The `page.py` modules all ship `template.djx` siblings and no `template` attribute.
 
 ### `deps` and `signals` load once the app registry is ready
 

@@ -3,7 +3,7 @@
 from next.manifest import Bind, Manifest
 from next.ports import action_owners_slot, form_routes_slot
 
-from . import checks, signals
+from . import checks, codes, signals
 from .manager import form_action_manager
 from .ports import ActionOwnersImpl
 
@@ -15,6 +15,7 @@ manifest = Manifest(
         Bind(form_routes_slot, form_action_manager),
     ),
     checks=checks,
+    codes=codes,
     signals=signals,
 )
 

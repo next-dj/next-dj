@@ -59,7 +59,7 @@ Which URLs the router owns
 
 ``"all"``
    Every same-origin URL.
-   A URL that answers no envelope costs one request before its document loads, see `Answers that are no envelope`_, and :ref:`ref-system-checks` warns with ``next.W191`` while the URLconf serves routes that are no page.
+   A URL that answers no envelope costs one request before its document loads, see `Answers that are no envelope`_, and :ref:`ref-system-checks` warns with ``next.router.W006`` while the URLconf serves routes that are no page.
 
 ``"opt_in"``
    Only a link inside an element carrying ``data-next-router``.
@@ -83,7 +83,7 @@ The table carries a route exactly when it can, and otherwise errs toward a docum
 - A route with more than two repeats that cross a slash, such as three ``path`` converters, or with more than two repeats within one segment, is not carried, so no table row backtracks for long on a long link.
 
 A route the table cannot carry stands as a route that is no page, for every path under its literal start.
-Its page loads as a document, and so does a page after it under the same start, and :ref:`ref-system-checks` names each such page with ``next.W192`` and the reason.
+Its page loads as a document, and so does a page after it under the same start, and :ref:`ref-system-checks` names each such page with ``next.router.W007`` and the reason.
 A built-in converter, a regex with ASCII classes such as ``[0-9]`` in place of ``\d``, or ``data-next-router`` on the links brings it back.
 
 A converter of its own whose ``to_python()`` raises ``ValueError`` for a value its pattern matched passes the path on to the next route, which the table cannot see, so the router still takes that link.
@@ -166,7 +166,7 @@ A page opts out on the server with ``page.router(...)`` at the top of its ``page
    A page that shows data which must never reappear from memory uses it.
 
 Each flag defaults to ``True``, and a page with no call keeps all three.
-The last call of a module wins, an edited ``page.py`` that drops the call stops applying it once the module loads again, a value that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported as ``next.E238``.
+The last call of a module wins, an edited ``page.py`` that drops the call stops applying it once the module loads again, a value that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported as ``next.router.E001``.
 
 Testing
 -------
@@ -219,7 +219,7 @@ Turning the router off
    }
 
 With the router off, composition writes no slot marker, no document carries the ``$router`` payload entry or the layouts block, the router bundle, or Speculation Rules, every link loads as a plain page, and a request that still carries the navigation headers is answered as a plain page.
-The router-only system checks, ``next.E239``, ``next.W176``, ``next.W177``, and ``next.W178``, stay silent.
+The router-only system checks, ``next.router.E002``, ``next.router.W001``, ``next.router.W002``, and ``next.router.W003``, stay silent.
 Active links keep working, since the server writes them into the HTML, see :doc:`active-links`.
 A settings reload that flips the switch recomposes the page templates, so the slot markers appear or disappear without a restart.
 

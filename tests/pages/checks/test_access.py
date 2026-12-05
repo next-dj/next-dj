@@ -51,22 +51,26 @@ def _ids(messages) -> list[tuple[str, str]]:
 
 
 class TestPublicBesideRequirements:
-    """next.E163 flags a `public()` beside a requirement of the same file."""
+    """next.pages.E040 flags a `public()` beside a requirement of the same file."""
 
     @pytest.mark.parametrize(
         ("guard", "page", "expected"),
         [
             ("", "page.public()\n", []),
-            ("", "page.public()\npage.login_required()\n", [("next.E163", "page.py")]),
+            (
+                "",
+                "page.public()\npage.login_required()\n",
+                [("next.pages.E040", "page.py")],
+            ),
             (
                 "page.public(inherit=True)\n" + _VIEW_INHERIT,
                 "",
-                [("next.E163", "page.py")],
+                [("next.pages.E040", "page.py")],
             ),
             (
                 "page.public()\npage.login_required(inherit=True)\n",
                 "",
-                [("next.E163", "page.py")],
+                [("next.pages.E040", "page.py")],
             ),
             (
                 (
@@ -74,7 +78,7 @@ class TestPublicBesideRequirements:
                     'page.permission_required("auth.view_group")\n'
                 ),
                 "",
-                [("next.E163", "page.py")],
+                [("next.pages.E040", "page.py")],
             ),
             (_LOGIN_INHERIT, "page.public()\n", []),
             (_LOGIN_INHERIT, "page.public(inherit=True)\n", []),
@@ -111,7 +115,7 @@ class TestPassesDown:
 
 
 class TestDeclaringModules:
-    """next.E164 flags a declaration bound to a file no endpoint reads."""
+    """next.pages.E041 flags a declaration bound to a file no endpoint reads."""
 
     def test_a_declaration_through_a_helper_breaks_the_page(self, root) -> None:
         page_path = write_page(
@@ -193,7 +197,7 @@ def _branch_dirs(root: Path, *dirs: Path, **framework: object) -> list[str]:
 
 @pytest.mark.usefixtures("form_registries")
 class TestEmptyBranches:
-    """next.W128 names the outermost directory that holds no page and no action."""
+    """next.forms.W012 names the outermost directory holding no page and no action."""
 
     def test_a_guard_over_a_page_is_silent(self, root) -> None:
         write_guard(root / "a", _LOGIN_INHERIT)
@@ -209,7 +213,7 @@ class TestEmptyBranches:
 
         [(check_id, directory, message)] = _branches(root)
 
-        assert (check_id, directory) == ("next.W128", "pages/empty")
+        assert (check_id, directory) == ("next.forms.W012", "pages/empty")
         assert f"the inherit=True access of {guard} guards no page" in message
 
     @pytest.mark.parametrize(
@@ -335,7 +339,7 @@ class TestEmptyBranches:
         "source", [_LOGIN_INHERIT, _INHERIT_CONTEXT], ids=["access", "context"]
     )
     @pytest.mark.parametrize("trail", ["a", "a/b"], ids=["top", "below"])
-    def test_a_render_that_is_not_callable_is_left_to_e013(
+    def test_a_render_that_is_not_callable_is_left_to_its_own_check(
         self, root, source, trail
     ) -> None:
         write_page(root, "", page_source())
@@ -349,7 +353,7 @@ class TestEmptyBranches:
                 for message in check()
             ]
 
-        assert found == ["next.E013"]
+        assert found == ["next.pages.E006"]
 
     def test_an_unreadable_directory_holds_nothing(self, root, monkeypatch) -> None:
         write_page(root, "", page_source())
@@ -450,11 +454,11 @@ _DECLARATIONS = {
 }
 
 _BODYLESS_CHECKS = {
-    "none": ["next.E012"],
-    "own": ["next.E166"],
-    "own-public": ["next.E166"],
+    "none": ["next.pages.E005"],
+    "own": ["next.forms.E022"],
+    "own-public": ["next.forms.E022"],
     "inherit": [],
-    "mixed": ["next.E166"],
+    "mixed": ["next.forms.E022"],
 }
 
 _SERVED_STATUS = {
@@ -497,7 +501,8 @@ class TestBodylessDeclarations:
                 message.id
                 for check in _BODY_CHECKS
                 for message in check()
-                if message.id in {"next.E012", "next.E166", "next.W128"}
+                if message.id
+                in {"next.pages.E005", "next.forms.E022", "next.forms.W012"}
             ]
 
         assert status == (_SERVED_STATUS[declared] if body else 404)
@@ -509,7 +514,7 @@ class TestBodylessDeclarations:
         with routed(root):
             [error] = check_declarations_without_page()
 
-        assert (error.id, error.obj) == ("next.E166", str(page_path))
+        assert (error.id, error.obj) == ("next.forms.E022", str(page_path))
         assert "protects nothing" in error.msg
         assert "inherit=True" in error.hint
         assert "template" in error.hint
@@ -525,7 +530,7 @@ class TestBodylessDeclarations:
             ]
 
         assert [(message.id, message.obj) for message in found] == [
-            ("next.E163", str(page_path))
+            ("next.pages.E040", str(page_path))
         ]
 
     @pytest.mark.usefixtures("form_registries")
@@ -537,7 +542,7 @@ class TestBodylessDeclarations:
             found = [*check_declarations_without_page(), *check_empty_branches()]
 
         assert [(message.id, message.obj) for message in found] == [
-            ("next.E166", str(lone))
+            ("next.forms.E022", str(lone))
         ]
 
     @pytest.mark.usefixtures("form_registries")
@@ -556,9 +561,11 @@ class TestBodylessDeclarations:
         with routed(root):
             [error] = check_declarations_without_page()
 
-        assert (error.id, error.obj) == ("next.E166", str(lone))
+        assert (error.id, error.obj) == ("next.forms.E022", str(lone))
 
-    def test_a_public_inherit_beside_a_requirement_is_left_to_e163(self, root) -> None:
+    def test_a_public_inherit_beside_a_requirement_is_left_to_its_own_check(
+        self, root
+    ) -> None:
         write_page(root, "a/b", page_source())
         write_guard(
             root / "a", "page.public(inherit=True)\npage.login_required(inherit=True)\n"
@@ -570,7 +577,7 @@ class TestBodylessDeclarations:
                 *check_public_beside_requirements(),
             ]
 
-        assert [message.id for message in found] == ["next.E163"]
+        assert [message.id for message in found] == ["next.pages.E040"]
 
     @pytest.mark.parametrize(
         "source", ["", "raise RuntimeError('boom')\n"], ids=["virtual", "broken"]
@@ -601,7 +608,7 @@ def _open_actions(declared: str = "", guard: str = "") -> str:
 
 @pytest.mark.usefixtures("form_registries")
 class TestPublicActions:
-    """next.W129 warns once per file about the actions nothing guards."""
+    """next.forms.W013 warns once per file about the actions nothing guards."""
 
     @pytest.fixture(autouse=True)
     def _guard_elsewhere(self, root) -> None:
@@ -615,7 +622,7 @@ class TestPublicActions:
         with routed(root):
             [warning] = check_public_actions()
 
-        assert (warning.id, warning.obj) == ("next.W129", str(page_path))
+        assert (warning.id, warning.obj) == ("next.forms.W013", str(page_path))
         assert "'first_open', 'second_open'" in warning.msg
 
     def test_a_meta_guard_leaves_the_other_action(self, root) -> None:
@@ -683,7 +690,7 @@ class TestPublicActions:
 
 @pytest.mark.usefixtures("form_registries")
 class TestPublicActionsBeforeAccess:
-    """next.W129 waits for the project to declare access somewhere."""
+    """next.forms.W013 waits for the project to declare access somewhere."""
 
     def test_open_actions_are_silent(self, root) -> None:
         write_page(root, "a", _open_actions())
@@ -698,7 +705,7 @@ class TestPublicActionsBeforeAccess:
         write_page(root, "a", _open_actions())
         with routed(root, COMPONENT_BACKENDS=COMPONENTS):
             [warning] = check_public_actions()
-        assert warning.id == "next.W129"
+        assert warning.id == "next.forms.W013"
 
 
 _RENDER = "\ndef render(request):\n    return 'ok'\n"
@@ -706,7 +713,7 @@ _RENDER = "\ndef render(request):\n    return 'ok'\n"
 
 @pytest.mark.usefixtures("form_registries")
 class TestRenderGuardedActions:
-    """next.W150 warns about actions whose page guards them only in `render()`."""
+    """next.forms.W015 warns about actions whose page guards them only in `render()`."""
 
     def test_actions_beside_a_render_warn_once_per_file(self, root) -> None:
         page_path = write_page(root, "a", _open_actions() + _RENDER)
@@ -714,7 +721,7 @@ class TestRenderGuardedActions:
         with routed(root):
             [warning] = check_render_guarded_actions()
 
-        assert (warning.id, warning.obj) == ("next.W150", str(page_path))
+        assert (warning.id, warning.obj) == ("next.forms.W015", str(page_path))
         assert "'first_open', 'second_open'" in warning.msg
 
     def test_a_meta_guard_leaves_the_other_action(self, root) -> None:
@@ -744,7 +751,7 @@ class TestRenderGuardedActions:
         with routed(root, LOGIN_REQUIRED=True):
             assert check_render_guarded_actions() == []
 
-    def test_a_shared_action_is_left_to_w129(self, root) -> None:
+    def test_a_shared_action_is_left_to_its_own_check(self, root) -> None:
         source = _open_actions().replace(
             '@action("first_open")', '@action("first_open", scope="shared")'
         )
@@ -761,16 +768,18 @@ class TestRenderGuardedActions:
 
 
 class TestGuardImports:
-    """next.E017 reports a guarding `page.py` that raises while importing."""
+    """next.pages.E007 reports a guarding `page.py` that raises while importing."""
 
-    def test_a_broken_guard_reports_e017(self, root) -> None:
+    def test_a_broken_guard_reports_an_error(self, root) -> None:
         declaring = write_guard(root / "a", "raise RuntimeError('boom')\n")
         write_page(root, "a/b", page_source())
 
         with routed(root):
             messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(declaring))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.pages.E007", str(declaring))
+        ]
         assert "RuntimeError: boom" in messages[0].msg
 
     def test_a_sound_guard_is_silent(self, root) -> None:
@@ -815,7 +824,9 @@ class TestComponentActions:
     def test_an_undeclared_component_leaves_its_action_open(self, root, card) -> None:
         warnings, errors = self._check(root, card, "")
 
-        assert [(item.id, item.obj) for item in warnings] == [("next.W129", str(card))]
+        assert [(item.id, item.obj) for item in warnings] == [
+            ("next.forms.W013", str(card))
+        ]
         assert errors == []
 
     @pytest.mark.parametrize(
@@ -837,7 +848,7 @@ class TestComponentActions:
         warnings, [error] = self._check(root, card, declaration)
 
         assert warnings == []
-        assert (error.id, error.obj) == ("next.E165", str(card))
+        assert (error.id, error.obj) == ("next.forms.E021", str(card))
         assert "'account'" in error.msg
         assert "'card_ping'" in error.msg
 
@@ -857,7 +868,7 @@ def _branch_messages() -> list[str]:
         message.id
         for check in _BODY_CHECKS
         for message in check()
-        if message.id in {"next.E012", "next.E166", "next.W128"}
+        if message.id in {"next.pages.E005", "next.forms.E022", "next.forms.W012"}
     ]
 
 
@@ -926,8 +937,8 @@ class TestSubtreePageModules:
             found = _branch_messages()
             serious = _serious()
 
-        assert found == ["next.E012"]
-        assert serious == ["next.E012"]
+        assert found == ["next.pages.E005"]
+        assert serious == ["next.pages.E005"]
 
 
 @pytest.mark.usefixtures("form_registries")
@@ -968,6 +979,6 @@ class TestActionPages:
         with routed(root):
             [error] = check_page_functions()
 
-        assert error.id == "next.E012"
+        assert error.id == "next.pages.E005"
         assert error.msg.startswith("Root pages: b/page.py has no body source")
         assert "its directory declares an action" in error.hint

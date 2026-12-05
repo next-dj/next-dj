@@ -59,7 +59,7 @@ def nope():
 
 
 class TestItemsTrails:
-    """`@sitemap.items` names a trail the tree routes (`next.E111`)."""
+    """`@sitemap.items` names a trail the tree routes (`next.seo.E002`)."""
 
     def test_an_unrouted_trail_is_an_error(self, tmp_path) -> None:
         root = write_tree(
@@ -67,7 +67,7 @@ class TestItemsTrails:
         )
         with routed(root):
             messages = check_sitemap_items_trails()
-        assert check_ids(messages) == ["next.E111"]
+        assert check_ids(messages) == ["next.seo.E002"]
         assert "@sitemap.items('nope/[slug]')" in messages[0].msg
         assert messages[0].obj == str(root / "sitemap.py")
 
@@ -85,11 +85,11 @@ class TestItemsTrails:
         write_guard(root / "posts" / "[slug]", SUBTREE_RULE)
         with routed(root):
             messages = check_sitemap_items_trails()
-        assert check_ids(messages) == ["next.E111"]
+        assert check_ids(messages) == ["next.seo.E002"]
 
 
 class TestSitemapTemplates:
-    """A served sitemap needs the Django sitemap templates (`next.E112`)."""
+    """A served sitemap needs the Django sitemap templates (`next.seo.E003`)."""
 
     def test_missing_templates_are_an_error_while_a_sitemap_exists(
         self, tmp_path
@@ -97,7 +97,7 @@ class TestSitemapTemplates:
         root = write_tree(tmp_path / "pages", sitemap="")
         with routed(root), override_settings(TEMPLATES=NO_APP_DIRS):
             messages = check_sitemap_templates()
-        assert check_ids(messages) == ["next.E112"]
+        assert check_ids(messages) == ["next.seo.E003"]
         assert "sitemap.xml, sitemap_index.xml" in messages[0].msg
         assert "django.contrib.sitemaps" in messages[0].msg
         assert messages[0].obj is settings
@@ -115,14 +115,14 @@ class TestSitemapTemplates:
 
 
 class TestSectionLabels:
-    """Trees sharing a section label serve numbered sections (`next.W099`)."""
+    """Trees sharing a section label serve numbered sections (`next.seo.W010`)."""
 
     def test_two_trees_with_one_label_warn(self, tmp_path) -> None:
         first = write_tree(tmp_path / "a" / "pages", sitemap="")
         second = write_tree(tmp_path / "b" / "pages")
         with routed(first, second):
             messages = check_sitemap_section_labels()
-        assert check_ids(messages) == ["next.W099"]
+        assert check_ids(messages) == ["next.seo.W010"]
         assert messages[0].level == WARNING
         assert f"{first}, {second} share the sitemap section label 'pages'" in (
             messages[0].msg
@@ -152,13 +152,13 @@ class TestSectionLabels:
 
 
 class TestDynamicRoutes:
-    """A dynamic route the sitemap neither lists nor excludes warns (`next.W092`)."""
+    """A dynamic route the sitemap neither lists nor excludes warns (next.seo.W003)."""
 
     def test_an_unlisted_dynamic_route_warns(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", pages=("", "posts/[slug]"), sitemap="")
         with routed(root):
             messages = check_sitemap_dynamic_routes()
-        assert check_ids(messages) == ["next.W092"]
+        assert check_ids(messages) == ["next.seo.W003"]
         assert "@sitemap.items('posts/[slug]')" in messages[0].msg
         assert messages[0].obj == str(root / "posts" / "[slug]" / "page.py")
 
@@ -211,14 +211,14 @@ class TestDynamicRoutes:
 
 
 class TestNoindexItems:
-    """Items listed for a noindex page warn (`next.W093`)."""
+    """Items listed for a noindex page warn (`next.seo.W004`)."""
 
     def test_items_on_a_noindex_page_warn(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap=POSTS_ITEMS)
         page_path = write_page(root, "posts/[slug]", NOINDEX)
         with routed(root):
             messages = check_sitemap_noindex_items()
-        assert check_ids(messages) == ["next.W093"]
+        assert check_ids(messages) == ["next.seo.W004"]
         assert "is noindex by its static metadata" in messages[0].msg
         assert messages[0].obj == str(page_path)
 
@@ -240,11 +240,11 @@ class TestNoindexItems:
         write_page(root, "posts/[slug]", NOINDEX)
         with routed(root, SITE={"INDEXABLE": refusing_rule}):
             messages = check_sitemap_noindex_items()
-        assert check_ids(messages) == ["next.W093"]
+        assert check_ids(messages) == ["next.seo.W004"]
 
 
 class TestI18nOptions:
-    """i18n options that take no effect warn (`next.W100`, `next.W101`)."""
+    """i18n options that take no effect warn (`next.seo.W011`, `next.seo.W012`)."""
 
     @override_settings(**I18N)
     def test_every_inconsistent_option_is_named(self, tmp_path) -> None:
@@ -253,7 +253,7 @@ class TestI18nOptions:
         )
         with routed(root, urlconf=I18N_URLCONF):
             messages = check_sitemap_i18n_options()
-        assert check_ids(messages) == ["next.W100"] * 3
+        assert check_ids(messages) == ["next.seo.W011"] * 3
         assert "take effect only with i18n = True" in messages[0].msg
         assert "Set i18n = True, or drop alternates and x_default." in messages[0].msg
         assert "only with alternates = True" in messages[1].msg
@@ -265,7 +265,7 @@ class TestI18nOptions:
         root = write_tree(tmp_path / "pages", sitemap="i18n = True\n")
         with routed(root):
             messages = check_sitemap_i18n_options()
-        assert check_ids(messages) == ["next.W101"]
+        assert check_ids(messages) == ["next.seo.W012"]
         assert messages[0].obj == str(root / "sitemap.py")
 
     @override_settings(**I18N)
@@ -279,7 +279,7 @@ class TestI18nOptions:
 
 
 class TestLimitUnderAlternates:
-    """A `limit` a page of alternates would outgrow warns (`next.W086`)."""
+    """A `limit` a page of alternates would outgrow warns (`next.seo.W001`)."""
 
     @pytest.mark.parametrize(
         ("options", "effective"),
@@ -294,7 +294,7 @@ class TestLimitUnderAlternates:
         root = write_tree(tmp_path / "pages", sitemap=sitemap)
         with routed(root, urlconf=I18N_URLCONF):
             messages = check_sitemap_i18n_options()
-        assert check_ids(messages) == ["next.W086"]
+        assert check_ids(messages) == ["next.seo.W001"]
         assert f"pages hold {effective} URLs instead" in messages[0].msg
         assert f"Lower limit to {effective} or less" in messages[0].msg
         assert messages[0].obj == str(root / "sitemap.py")
@@ -317,7 +317,7 @@ class TestLimitUnderAlternates:
 
 
 class TestExcludedItems:
-    """`@sitemap.items` on a trail `exclude` covers lists nothing (`next.W102`)."""
+    """`@sitemap.items` on a trail `exclude` covers lists nothing (`next.seo.W013`)."""
 
     def test_an_excluded_items_trail_warns(self, tmp_path) -> None:
         root = write_tree(
@@ -327,7 +327,7 @@ class TestExcludedItems:
         )
         with routed(root):
             messages = check_sitemap_excluded_items()
-        assert check_ids(messages) == ["next.W102"]
+        assert check_ids(messages) == ["next.seo.W013"]
         assert "@sitemap.items('posts/[slug]')" in messages[0].msg
 
     def test_an_items_trail_outside_exclude_passes(self, tmp_path) -> None:
@@ -357,7 +357,7 @@ class FailingBackend(SitemapBackend):
 
 
 class TestSectionCollisions:
-    """Two sources naming one section is an error (`next.E116`)."""
+    """Two sources naming one section is an error (`next.seo.E007`)."""
 
     def test_an_items_section_taken_by_another_tree_is_an_error(self, tmp_path) -> None:
         first = write_tree(tmp_path / "a", pages=("one",), sitemap="section = 'x'\n")
@@ -370,7 +370,7 @@ class TestSectionCollisions:
         )
         with routed(first, second):
             messages = check_sitemap_section_collisions()
-        assert check_ids(messages) == ["next.E116"]
+        assert check_ids(messages) == ["next.seo.E007"]
         assert f"@sitemap.items(section='x') in {second / 'sitemap.py'}" in (
             messages[0].msg
         )
@@ -385,7 +385,7 @@ class TestSectionCollisions:
         ]
         with routed(root, SEO={"SITEMAP_BACKENDS": backends}):
             messages = check_sitemap_section_collisions()
-        assert check_ids(messages) == ["next.W089", "next.E116"]
+        assert check_ids(messages) == ["next.seo.W002", "next.seo.E007"]
         failing, taken = messages
         assert failing.obj == "tests.seo.checks.test_sitemaps.FailingBackend"
         assert failing.msg.startswith(

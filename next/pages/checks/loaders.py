@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from django.conf import settings
-from django.core.checks import CheckMessage, Error
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
+from next.pages.codes import (
+    E_PAGE_LOADER_ENTRY_NOT_STRING,
+    E_PAGE_LOADER_IMPORT_FAILED,
+    E_PAGE_LOADER_NOT_TEMPLATE_LOADER,
+)
 from next.pages.loaders import TemplateLoader
+
+
+if TYPE_CHECKING:
+    from django.core.checks import CheckMessage
 
 
 @register(NEXT)
@@ -22,11 +32,10 @@ def check_template_loaders(*args: object, **kwargs: object) -> list[CheckMessage
     for index, entry in enumerate(configured):
         if not isinstance(entry, str):
             messages.append(
-                Error(
+                E_PAGE_LOADER_ENTRY_NOT_STRING.emit(
                     f"NEXT_FRAMEWORK['TEMPLATE_LOADERS'][{index}] must be a dotted "
                     f"path string, got {type(entry).__name__!r}.",
                     obj=settings,
-                    id="next.E042",
                 )
             )
             continue
@@ -34,21 +43,19 @@ def check_template_loaders(*args: object, **kwargs: object) -> list[CheckMessage
             cls = import_class_cached(entry)
         except ImportError as exc:
             messages.append(
-                Error(
+                E_PAGE_LOADER_IMPORT_FAILED.emit(
                     f"NEXT_FRAMEWORK['TEMPLATE_LOADERS'][{index}]={entry!r} "
                     f"cannot be imported: {exc}.",
                     obj=settings,
-                    id="next.E043",
                 )
             )
             continue
         if not isinstance(cls, type) or not issubclass(cls, TemplateLoader):
             messages.append(
-                Error(
+                E_PAGE_LOADER_NOT_TEMPLATE_LOADER.emit(
                     f"NEXT_FRAMEWORK['TEMPLATE_LOADERS'][{index}]={entry!r} is "
                     "not a TemplateLoader subclass.",
                     obj=settings,
-                    id="next.E089",
                 )
             )
     return messages

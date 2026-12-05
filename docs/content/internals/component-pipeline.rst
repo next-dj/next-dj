@@ -82,7 +82,7 @@ Modules
    ``ambient_frame`` publishes one for the span of a render, which is how a widget built after its form was bound still finds the anchors of that form.
 
 ``next.components.checks``.
-   The components system checks, including ``next.E020`` and ``next.E034``.
+   The components system checks, including ``next.components.E001`` and ``next.components.E006``.
    They read the per-run manager ``next.components.sources.get_components_manager`` builds, which registers the ``_components`` folders under the page trees itself instead of waiting for the router walk to reach them, so every check sees the same components whatever asked for the manager first.
    The checks enumerate through ``ComponentsBackend.iter_components``, so a custom backend joins the reports by implementing that hook and stays out of them by leaving it alone.
 
@@ -103,8 +103,8 @@ Registration order operates inside a single ``FileComponentsBackend``.
 ``DIRS`` roots are scanned at app ready, before the URL router walk registers page-tree folders, but the origin dimension of the sort key makes the page-tree component win regardless of that order.
 Across backends, the order of entries in ``COMPONENT_BACKENDS`` decides which backend is consulted first.
 
-Two components sharing a name under one ``(scope_root, scope_relative)`` pair are reported by ``next.E020``, because nothing in the sort key above tells them apart.
-``next.E034`` reports one name at the root scope of two roots the same template resolves against with neither taking precedence, for example two ``DIRS`` roots, which are visible everywhere, or one page tree nested inside another.
+Two components sharing a name under one ``(scope_root, scope_relative)`` pair are reported by ``next.components.E001``, because nothing in the sort key above tells them apart.
+``next.components.E006`` reports one name at the root scope of two roots the same template resolves against with neither taking precedence, for example two ``DIRS`` roots, which are visible everywhere, or one page tree nested inside another.
 A page tree and a ``DIRS`` root sharing a name are decided by the origin dimension of the sort key, so that pair is silent.
 
 Filter expression props

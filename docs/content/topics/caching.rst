@@ -129,7 +129,7 @@ The response carries ``SharedCookies`` in place of Django's cookie jar, so the f
 A cookie written through ``update()`` or ``load()`` on the jar makes the response private as well.
 ``public`` and ``Set-Cookie`` never leave the server together, provided ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie.
 
-The 304 that middleware answers copies the cache headers of the page, so a cookie an outer middleware sets afterwards would reach a public response, and ``next.W124`` reports that order.
+The 304 that middleware answers copies the cache headers of the page, so a cookie an outer middleware sets afterwards would reach a public response, and ``next.pages.W020`` reports that order.
 ``next.middleware.SharedCacheGuardMiddleware`` closes that gap and any other one a third-party middleware opens, see `The shared cache guard`_.
 A layout that reads ``request.user`` accesses the session and makes every shared page under it private, which the warning makes visible.
 A response that is made private or ``no-store`` also loses its ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, and ``Surrogate-Control`` headers, since a CDN reads those ahead of ``Cache-Control``.
@@ -144,7 +144,7 @@ Every other directive stays, and the rewrite is logged at the FailureLog rate pe
 
 List it first in ``MIDDLEWARE``, so it sees every cookie the stack sets.
 A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it, never above it, so the copy Django's cache stores is the private one.
-In either position ``next.W124`` stays silent.
+In either position ``next.pages.W020`` stays silent.
 
 .. code-block:: python
    :caption: config/settings.py

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error
 
 from next.caches import IdentityMemo
 from next.conf.checks import error_for_wrong_shape, errors_for_unknown_keys
@@ -37,6 +36,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
+    from django.core.checks import CheckMessage
+
+    from next.checks.codes import CheckCode
+
 
 WALK_HINT = (
     "Every DIRS entry and every app pages folder must be a readable directory, "
@@ -47,7 +50,7 @@ WALK_HINT = (
 def raw_scope(name: str) -> Mapping[str, object] | None:
     """Return the `NEXT_FRAMEWORK[name]` mapping as written, `None` when it is no dict.
 
-    A `NEXT_FRAMEWORK` or a scope that is no dict is reported once, by `next.E076`.
+    A `NEXT_FRAMEWORK` that is no dict is `next.conf.E003`, a scope `next.conf.E002`.
     """
     raw = getattr(settings, USER_SETTING, None)
     if not isinstance(raw, dict):
@@ -97,7 +100,7 @@ class RegistrationSubject:
     decorator: str
     anchor_name: str
     render: str
-    code: str
+    code: CheckCode
 
 
 def registration_file_errors(
@@ -121,7 +124,7 @@ class DeclaringCall:
     """How the errors of one declaring call, as `page.router()`, read."""
 
     call: str
-    code: str
+    code: CheckCode
     module: str
     owner: str
     declares: str = "nothing"
@@ -129,13 +132,12 @@ class DeclaringCall:
 
 def misplaced_error(subject: DeclaringCall, file_path: Path) -> CheckMessage:
     """Build the error of a call made outside the module kind it is for."""
-    return Error(
+    return subject.code.emit(
         f"{subject.call} in {file_path} declares {subject.declares}, since the call "
         f"sits outside a {subject.module} and so names no {subject.owner}.",
         hint=f"Call {subject.call} at the top of the {subject.module} of the "
         f"{subject.owner} it is for.",
         obj=str(file_path),
-        id=subject.code,
     )
 
 
@@ -157,9 +159,11 @@ def async_refusal(error: BaseException | None) -> AsyncCallableError | None:
     return None
 
 
-def async_callable_error(path: Path, refusal: AsyncCallableError) -> CheckMessage:
-    """Build the `next.E218` error for the module at `path` and what it refused."""
-    return Error(f"{path} did not load. {refusal}", obj=str(path), id="next.E218")
+def async_callable_error(
+    code: CheckCode, path: Path, refusal: AsyncCallableError
+) -> CheckMessage:
+    """Build the `code` error for the module at `path` and the callable it refused."""
+    return code.emit(f"{path} did not load. {refusal}", obj=str(path))
 
 
 def _names_by_file(records: list[tuple[Path, Path, str]]) -> dict[Path, set[str]]:
@@ -177,13 +181,12 @@ def _cross_file_errors(
     errors: list[CheckMessage] = []
     for registered_from, declared_in, name in records:
         errors.append(
-            Error(
+            subject.code.emit(
                 f"{registered_from} runs {subject.decorator} on {name}, declared in "
                 f"{declared_in}, so the registration binds to {declared_in} and no "
                 f"{subject.render} of {registered_from} collects it. Declare the "
                 f"callable in {registered_from}, wrapping the shared helper.",
                 obj=str(registered_from),
-                id=subject.code,
             )
         )
     return errors
@@ -209,13 +212,12 @@ def _dead_file_errors(
             continue
         names = ", ".join(sorted(unreported))
         errors.append(
-            Error(
+            subject.code.emit(
                 f"{file_path} registers {subject.decorator} callables ({names}) but "
                 f"is not a {subject.anchor_name}, so no {subject.render} collects "
                 f"them. Declare the callable in the {subject.anchor_name} that "
                 "needs it, wrapping this helper.",
                 obj=str(file_path),
-                id=subject.code,
             )
         )
     return errors

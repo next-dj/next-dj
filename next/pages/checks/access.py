@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from django.core.checks import CheckMessage, Error
-
 from next.checks import NEXT, register
 from next.checks.common import RunMemo
 from next.components.sources import import_component_modules
@@ -19,6 +17,10 @@ from next.discovery import (
     iter_scanned_page_pairs,
 )
 from next.pages.access import page_access
+from next.pages.codes import (
+    E_PAGE_ACCESS_DECLARATION_UNBOUND,
+    E_PAGE_PUBLIC_BESIDE_REQUIREMENT,
+)
 from next.pages.loaders import PAGE_MODULE, in_page_tree
 from next.pages.manager import page
 from next.permissions.access import declarations, declared, declared_files
@@ -28,6 +30,8 @@ from next.permissions.markers import OPEN
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
     from next.pages.access import PageAccess
 
@@ -82,12 +86,12 @@ def access_in_use() -> bool:
 def check_public_beside_requirements(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a `public()` beside a requirement of the same `page.py` (`next.E163`).
+    """Flag a `public()` beside a requirement of the same `page.py` (`next.pages.E040`).
 
     The requirement still binds the page, so the `public()` opens nothing.
     """
     return [
-        Error(
+        E_PAGE_PUBLIC_BESIDE_REQUIREMENT.emit(
             f"public() in {file_path} sits beside its own login_required() or "
             "permission_required(), with or without inherit=True. The requirement "
             "still binds, so the public() opens nothing.",
@@ -96,7 +100,6 @@ def check_public_beside_requirements(
                 "under a guarded directory, declare page.public() in that page alone."
             ),
             obj=str(file_path),
-            id="next.E163",
         )
         for file_path in sorted(entry.page_path for entry in tree_pages())
         if (rule := declared(file_path)).public and rule.requirements
@@ -113,7 +116,7 @@ def passes_down(file_path: Path) -> bool:
 def declares_for_itself(file_path: Path) -> bool:
     """Return whether a `page.py` declares access only a page of its own would take.
 
-    A `public()` beside a requirement of the same file is left to `next.E163`.
+    A `public()` beside a requirement of the same file is left to `next.pages.E040`.
     """
     own, passed = declared(file_path), declarations.inherited(file_path)
     if own.public and own.requirements:
@@ -135,13 +138,13 @@ def _segment_module(file_path: Path) -> bool:
 
 @register(NEXT)
 def check_declaring_modules(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an access declaration bound to a file no endpoint reads (`next.E164`).
+    """Flag an access declaration bound to a file no endpoint reads (`next.pages.E041`).
 
     A loader may run a `page.py` outside every tree, whose declarations guard nothing.
     """
     tree_pages()
     return [
-        Error(
+        E_PAGE_ACCESS_DECLARATION_UNBOUND.emit(
             f"An access declaration binds to {file_path}, which is no page.py of "
             "a page tree and no component.py, so it guards nothing.",
             hint=(
@@ -149,7 +152,6 @@ def check_declaring_modules(*args: object, **kwargs: object) -> list[CheckMessag
                 "A declaration from a helper module raises when the page loads."
             ),
             obj=str(file_path),
-            id="next.E164",
         )
         for file_path in declared_files()
         if not _segment_module(file_path)

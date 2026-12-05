@@ -56,7 +56,7 @@ def _fresh_run():
 
 
 class TestDeclarations:
-    """`next.E131` names a `cache` or `headers` the response cannot carry."""
+    """`next.pages.E037` names a `cache` or `headers` the response cannot carry."""
 
     def test_valid_declarations_are_silent(self, tmp_path) -> None:
         source = (
@@ -79,50 +79,54 @@ class TestDeclarations:
         ],
         ids=["negative", "contradiction", "vary", "cdn", "forbidden", "break"],
     )
-    def test_an_unusable_declaration_is_e131(self, tmp_path, source, fragment) -> None:
+    def test_an_unusable_declaration_is_an_error(
+        self, tmp_path, source, fragment
+    ) -> None:
         with routed(_tree(tmp_path, "template = 'x'\n" + source)):
             [error] = check_page_response_declarations()
-        assert error.id == "next.E131"
+        assert error.id == "next.pages.E037"
         assert fragment in error.msg
         assert ";" not in error.msg
 
 
 class TestCsrfDelivery:
-    """`next.E132` names a `CSRF_DELIVERY` that is no delivery mode."""
+    """`next.pages.E038` names a `CSRF_DELIVERY` that is no delivery mode."""
 
     @pytest.mark.parametrize("value", ["auto", "eager", "lazy", 3])
     def test_a_known_mode_or_another_type_is_silent(self, value) -> None:
         with written({"CSRF_DELIVERY": value}):
             assert check_csrf_delivery() == []
 
-    def test_an_unknown_mode_is_e132(self) -> None:
+    def test_an_unknown_mode_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"CSRF_DELIVERY": "never"}):
             [error] = check_csrf_delivery()
-        assert error.id == "next.E132"
+        assert error.id == "next.pages.E038"
         assert "'auto', 'eager', 'lazy'" in error.msg
 
 
 class TestSharedPages:
-    """`next.W113` and `next.W114` warn about a page a CDN may hold."""
+    """`next.pages.W017` and `next.pages.W018` warn about a page a CDN may hold."""
 
-    def test_a_csrf_token_tag_is_w113(self, tmp_path) -> None:
+    def test_a_csrf_token_tag_is_a_warning(self, tmp_path) -> None:
         source = "template = '{% csrf_token %}'\ncache = {'s_maxage': 60}\n"
         with routed(_tree(tmp_path, source)):
-            assert check_ids(check_shared_page_responses()) == ["next.W113"]
+            assert check_ids(check_shared_page_responses()) == ["next.pages.W017"]
 
     def test_a_callable_cache_counts_as_possibly_shared(self, tmp_path) -> None:
         source = "template = '{% csrf_token %}'\n\ndef cache():\n    return 60\n"
         with routed(_tree(tmp_path, source)):
             [warning] = check_shared_page_responses()
-        assert warning.id == "next.W113"
+        assert warning.id == "next.pages.W017"
         assert "page.py (callable cache) declares" in warning.msg
 
-    def test_locale_middleware_outside_i18n_patterns_is_w114(self, tmp_path) -> None:
+    def test_locale_middleware_outside_i18n_patterns_is_a_warning(
+        self, tmp_path
+    ) -> None:
         with (
             routed(_tree(tmp_path, "template = 'x'\ncache = 60\n")),
             override_settings(**LOCALE),
         ):
-            assert check_ids(check_shared_page_responses()) == ["next.W114"]
+            assert check_ids(check_shared_page_responses()) == ["next.pages.W018"]
 
     def test_prefixed_pages_mix_no_languages(self, tmp_path) -> None:
         with (
@@ -156,7 +160,7 @@ class TestSharedPages:
         manager = MagicMock()
         manager.backends = (RootPagesRouter([root]), RootPagesRouter([root]))
         with patch.object(responses, "get_route_manager", return_value=(manager, [])):
-            assert check_ids(check_page_response_declarations()) == ["next.E131"]
+            assert check_ids(check_page_response_declarations()) == ["next.pages.E037"]
 
 
 def _pages(tmp_path: Path, *sources: str) -> Path:
@@ -168,19 +172,19 @@ def _pages(tmp_path: Path, *sources: str) -> Path:
 
 
 class TestCsrfInSession:
-    """`next.W121` names `CSRF_USE_SESSIONS` taking every shared page private."""
+    """`next.pages.W019` names `CSRF_USE_SESSIONS` taking every shared page private."""
 
     def test_csrf_in_its_cookie_is_silent(self, tmp_path) -> None:
         with routed(_pages(tmp_path, "cache = 60\n")):
             assert check_csrf_in_session() == []
 
-    def test_csrf_in_the_session_is_w121(self, tmp_path) -> None:
+    def test_csrf_in_the_session_is_a_warning(self, tmp_path) -> None:
         with (
             routed(_pages(tmp_path, "cache = {'s_maxage': 60}\n")),
             override_settings(CSRF_USE_SESSIONS=True),
         ):
             [warning] = check_csrf_in_session()
-        assert warning.id == "next.W121"
+        assert warning.id == "next.pages.W019"
         assert "p0" in warning.msg
         assert "CSRF_USE_SESSIONS" in warning.msg
 
@@ -227,7 +231,7 @@ class Conditional(ConditionalGetMiddleware):
 
 
 class TestConditionalGetOrder:
-    """`next.W124` names a cookie-setting middleware wrapping `ConditionalGet`."""
+    """`next.pages.W020` names a cookie-setting middleware wrapping `ConditionalGet`."""
 
     @pytest.mark.parametrize(
         "middleware",
@@ -241,13 +245,13 @@ class TestConditionalGetOrder:
         ):
             assert check_conditional_get_order() == []
 
-    def test_a_cookie_middleware_above_it_is_w124(self, tmp_path) -> None:
+    def test_a_cookie_middleware_above_it_is_a_warning(self, tmp_path) -> None:
         with (
             routed(_pages(tmp_path, "cache = 60\n")),
             override_settings(MIDDLEWARE=[SECURITY, SESSIONS, CONDITIONAL]),
         ):
             [warning] = check_conditional_get_order()
-        assert warning.id == "next.W124"
+        assert warning.id == "next.pages.W020"
         assert warning.msg.startswith(f"settings.MIDDLEWARE lists {SESSIONS} above")
         assert "after the page made its response private" in warning.msg
         assert "p0" in warning.msg
@@ -295,7 +299,7 @@ class TestConditionalGetOrder:
             routed(_pages(tmp_path, "cache = 60\n")),
             override_settings(MIDDLEWARE=middleware),
         ):
-            assert check_ids(check_conditional_get_order()) == ["next.W124"]
+            assert check_ids(check_conditional_get_order()) == ["next.pages.W020"]
 
     def test_no_shared_page_is_silent(self, tmp_path) -> None:
         with (
@@ -327,12 +331,12 @@ class TestConditionalGetOrder:
 
 
 class TestCsrfEndpoint:
-    """`next.E148` names a deferred token whose endpoint ROOT_URLCONF does not route."""
+    """`next.pages.E039` names a deferred token whose endpoint ROOT_URLCONF lacks."""
 
-    def test_lazy_delivery_without_the_endpoint_is_e148(self, tmp_path) -> None:
+    def test_lazy_delivery_without_the_endpoint_is_an_error(self, tmp_path) -> None:
         with routed(_pages(tmp_path), urlconf=FEED_URLCONF, CSRF_DELIVERY="lazy"):
             [error] = check_csrf_endpoint_reversible()
-        assert error.id == "next.E148"
+        assert error.id == "next.pages.E039"
         assert "'lazy'" in error.msg
         assert "include('next.urls')" in error.hint
 
@@ -340,9 +344,9 @@ class TestCsrfEndpoint:
         with routed(_pages(tmp_path, "cache = False\n"), urlconf=FEED_URLCONF):
             assert check_csrf_endpoint_reversible() == []
 
-    def test_auto_delivery_with_a_shared_page_is_e148(self, tmp_path) -> None:
+    def test_auto_delivery_with_a_shared_page_is_an_error(self, tmp_path) -> None:
         with routed(_pages(tmp_path, "cache = 60\n"), urlconf=FEED_URLCONF):
-            assert check_ids(check_csrf_endpoint_reversible()) == ["next.E148"]
+            assert check_ids(check_csrf_endpoint_reversible()) == ["next.pages.E039"]
 
     def test_eager_delivery_needs_no_endpoint(self, tmp_path) -> None:
         with routed(
