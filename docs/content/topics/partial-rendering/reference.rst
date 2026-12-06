@@ -932,6 +932,9 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
    * - ``data-next-accepted``
      - The opening ``<a>``
      - A comma-separated list of zones the runtime re-fetches from the host page in one zone GET once the layer is accepted.
+   * - ``data-next-dismiss``
+     - A control inside a layer
+     - A click dismisses the layer that holds the control, with the value as the reason, or ``dialog`` when it is empty, see :ref:`topics-partial-rendering-layers-closing`.
    * - ``data-next-confirm``
      - Form, link
      - A confirmation prompt before the request.
@@ -956,6 +959,9 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
      - Layer opener, layer zone container
      - Written during a layer open on the opener link and the layer's zone container, alongside ``aria-busy="true"``.
        The submit double-click guard is the per-uid mutation lock, not this attribute.
+   * - ``data-next-pending``
+     - Action ``<form>``, its submit button
+     - Written by the runtime while a submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
    * - ``data-next-dialog``
      - Runtime ``<dialog>``
      - Set by the runtime on every layer dialog, the styling hook for the modal shell.

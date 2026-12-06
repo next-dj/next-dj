@@ -1808,6 +1808,15 @@ describe("focus, announcement and progress", () => {
     expect(target.getAttribute("tabindex")).toBe(tabindex === "-1" ? null : "0");
   });
 
+  it("focuses the new slot from script without a focus ring", async () => {
+    const { router } = setup();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    serve(answer(envelope('<main><h1 id="t">B</h1></main>')));
+    await router.visit("/b/");
+    expect(focus.mock.contexts).toContain(document.getElementById("t"));
+    expect(focus).toHaveBeenCalledWith({ focusVisible: false, preventScroll: true });
+  });
+
   it("announces the title when focus has nowhere to go", async () => {
     const { router } = setup();
     const empty = (href: string): Detail =>

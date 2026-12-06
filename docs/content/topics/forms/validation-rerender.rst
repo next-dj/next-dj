@@ -78,6 +78,7 @@ Every outcome of the pipeline leaves through one funnel.
 The active backend's ``shape_response`` turns the dispatch outcome, a handler return value or a wizard advance or an invalid form, into the ``HttpResponse`` sent to the client.
 For an invalid form the default envelope asks the backend's ``render_invalid_page`` to produce the re-rendered page HTML.
 A custom backend overrides that one method to change how validation errors render, without touching the rest of the pipeline.
+The keyword ``uid`` names the dispatched action, so an action a ``component.py`` declares re-renders the whole page that rendered the component, with the bound form inside it.
 
 The default backend answers an invalid submission with HTTP 200, the full origin page, and the headers ``X-Next-Form: invalid`` and ``X-Next-Action: <uid>``.
 A success re-render of a handler that returned ``None`` carries no such headers, so a client can branch on the headers without scraping the HTML.

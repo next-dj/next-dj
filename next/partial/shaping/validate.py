@@ -58,7 +58,7 @@ def shape_validate(
         patches.morph(zone=zone, overrides=overrides, context=False)
     else:
         html = backend.render_invalid_page(
-            request, action.action_name, form, page_path, url_kwargs
+            request, action.action_name, form, page_path, url_kwargs, uid=uid
         )
         patches.morph_form(uid, html)
     patches.set_form(_form_meta(uid, form))

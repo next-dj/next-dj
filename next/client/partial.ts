@@ -393,6 +393,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       // like any other write.
       history: navigation.asHistory(),
       diagnostics: readDiagnostics,
+      dispatch: deps.dispatch,
       poll: deps.poll,
       forms: deps.forms,
     };

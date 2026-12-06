@@ -20,12 +20,14 @@ import {
   ATTR_KEY,
   ATTR_MARGIN,
   ATTR_MERGE,
+  ATTR_PENDING,
   ATTR_POLL,
   ATTR_TARGET,
   ATTR_TRANSPORT,
   HEADER_MERGE,
   HEADER_ORIGIN,
   currentUrl,
+  fire,
   matching,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
@@ -96,6 +98,8 @@ export interface TriggerDeps {
   // The dev channel that warns on a hand-written value outside its closed set, read
   // through a call so it arrives without rebuilding the listeners and timers.
   diagnostics?: () => Diagnostics | undefined;
+  // The runtime event channel the submit start and end go out on.
+  dispatch?: (event: string, detail: Record<string, unknown>) => void;
 }
 
 /** The triggers handle, installed once and scanned per apply. */
@@ -135,6 +139,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
   const diagnostics = deps.diagnostics ?? ((): undefined => undefined);
+  const dispatch = deps.dispatch ?? ((): undefined => undefined);
+  // The forms whose submit is in flight, a second submit of one dropped at the trigger.
+  const submitting = new WeakSet<HTMLFormElement>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
   const activated = new WeakSet<Element>();
   // Live observer teardowns by element. A reveal drops its own entry once its request
@@ -185,7 +192,30 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // Intercept as a partial mutation under the uid lock. Without the runtime the
     // form posts natively, so this is the enhancement, never the only path.
     event.preventDefault();
-    void deps.fetch(submission(form, submitter));
+    if (!submitting.has(form)) void submit(form, submitter ?? null);
+  }
+
+  // The form and its pressed button carry the pending marks until the request settles,
+  // whatever its outcome, an abort and a network failure included.
+  async function submit(
+    form: HTMLFormElement,
+    submitter: HTMLElement | null,
+  ): Promise<void> {
+    const marked = submitter ? [form, submitter] : [form];
+    const detail = { form, submitter };
+    submitting.add(form);
+    for (const el of marked) el.setAttribute(ATTR_PENDING, "");
+    form.setAttribute("aria-busy", "true");
+    fire(doc, dispatch, "partial:submit-start", detail);
+    let status = "error";
+    try {
+      status = (await deps.fetch(submission(form, submitter)))?.status ?? status;
+    } finally {
+      submitting.delete(form);
+      for (const el of marked) el.removeAttribute(ATTR_PENDING);
+      form.removeAttribute("aria-busy");
+      fire(doc, dispatch, "partial:submit-end", { ...detail, status });
+    }
   }
 
   function submission(

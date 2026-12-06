@@ -34,3 +34,9 @@ export function focusable(el: HTMLElement): HTMLElement {
   }
   return el;
 }
+
+/** Focus an element from script without drawing the ring a keyboard focus shows. */
+export function focusQuietly(el: HTMLElement, preventScroll = false): void {
+  // A browser that ignores focusVisible keeps its own :focus-visible guess.
+  el.focus({ focusVisible: false, preventScroll });
+}

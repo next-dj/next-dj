@@ -122,6 +122,58 @@ Pass each as a ``key="value"`` argument like any other, and the value resolves a
      {{ form.query }}
    {% endform %}
 
+.. _topics-forms-templates-submission-state:
+
+Submission state
+----------------
+
+While the client runtime posts a ``{% form %}`` submission, the ``<form>`` carries ``data-next-pending`` and ``aria-busy="true"``, and the button that submitted it carries ``data-next-pending`` as well.
+The runtime removes the marks once the request settles, whether the answer applied, the form came back invalid, or the request failed, timed out, or was aborted.
+``partial:submit-start`` fires as the marks go on and ``partial:submit-end`` as they come off, the second one with the ``status`` of the ``Outcome``, see :doc:`/content/ref/client`.
+A submit that ``form.requestSubmit(button)`` fires takes the same path with ``button`` as the submitter, while ``Next.partial.submit(form)`` sends its request without the marks.
+
+A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
+Forms that post to the same action, such as the repeated forms of a list, share one lock per action, so a submit of one while another is in flight ends at once with the ``dropped`` status.
+The runtime leaves the button enabled, since disabling the focused button moves the focus away and a keyboard user loses the place.
+
+No framework CSS is applied, so a stylesheet turns the marks into feedback.
+The recipe below fades the pressed button, draws a spinner inside it, and ignores pointer input on the whole form while it is busy.
+A pseudo-element renders inside a ``<button>`` and not inside an ``<input type="submit">``, so the spinner needs a ``<button>``.
+
+.. code-block:: css
+   :caption: static/forms.css
+
+   button[data-next-pending] {
+     opacity: 0.65;
+   }
+   button[data-next-pending]::after {
+     content: "";
+     display: inline-block;
+     width: 1em;
+     height: 1em;
+     margin-inline-start: 0.5em;
+     vertical-align: -0.125em;
+     border: 0.15em solid currentColor;
+     border-inline-end-color: transparent;
+     border-radius: 50%;
+     animation: form-spin 0.75s linear infinite;
+   }
+   form[aria-busy="true"] {
+     pointer-events: none;
+   }
+   @keyframes form-spin {
+     to {
+       transform: rotate(360deg);
+     }
+   }
+   @media (prefers-reduced-motion: reduce) {
+     button[data-next-pending]::after {
+       animation-duration: 2s;
+     }
+   }
+
+``pointer-events: none`` stops clicks only, and the runtime drops a second submit from the keyboard on its own.
+
 Scope resolution
 ----------------
 

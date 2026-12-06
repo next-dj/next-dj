@@ -89,6 +89,7 @@ export const ATTR_ACCEPTED = "data-next-accepted";
 export const ATTR_BATCH = "data-next-batch";
 export const ATTR_RUN = "data-next-run";
 export const ATTR_DIALOG = "data-next-dialog";
+export const ATTR_DISMISS = "data-next-dismiss";
 export const ATTR_KEEP = "data-next-keep";
 export const ATTR_MORPH_EVENTS = "data-next-morph-events";
 export const ATTR_PENDING = "data-next-pending";

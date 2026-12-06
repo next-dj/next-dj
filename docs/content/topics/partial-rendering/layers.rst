@@ -132,6 +132,81 @@ The answer replaces it, the container stays busy until then, and an answer that 
 Under the client router the answer often arrives before the click.
 A layer link is prefetched like a link the router owns, by intent, in view, or at the press of the pointer, and the layer that opens takes that answer and sends nothing, see :doc:`/content/topics/router/prefetch`.
 
+.. _topics-partial-rendering-layers-focus:
+
+Focus inside a layer
+--------------------
+
+The layer moves focus into the dialog as it opens and again once its body lands, unless the user has already moved focus into the body by then.
+A server open that fills its zone later in the same envelope moves focus once the envelope has applied.
+The target is the first match of this order.
+
+#. The element carrying ``autofocus``.
+#. The first heading, an ``<h1>`` to ``<h6>`` or an element with ``role="heading"``, which receives ``tabindex="-1"`` until it loses focus again.
+#. The first control a user can reach, a link or an element with ``href``, an element with ``tabindex``, or an enabled ``<button>``, ``<select>``, ``<textarea>``, or ``<input>`` that is not hidden.
+#. The dialog itself.
+
+The heading comes before the first control, so a screen reader starts with the title of the modal and a close button at the top of the header does not take the focus.
+The element ``aria-labelledby`` names is usually that same heading, and the order does not follow ``aria-labelledby``, since a field inside the body can carry one as well.
+
+Every move passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around the target, and the next Tab draws the ring as usual.
+A browser that ignores the option falls back to its own ``:focus-visible`` heuristic, and a stylesheet hides the ring of the targets that are no Tab stop, the heading with ``tabindex="-1"`` and the dialog.
+
+.. code-block:: css
+   :caption: static/layers.css
+
+   [data-next-dialog]:focus,
+   [data-next-dialog] [tabindex="-1"]:focus {
+     outline: none;
+   }
+
+A layer that closes returns focus to the element that held it before the layer opened.
+
+.. _topics-partial-rendering-layers-closing:
+
+Closing a layer
+---------------
+
+A browser gesture and a control in the markup dismiss a layer through the same path as a server dismiss, and ``partial:layer-dismissed`` carries the reason.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Gesture
+     - Reason
+   * - The Escape key
+     - ``escape``
+   * - A click on the backdrop
+     - ``backdrop``
+   * - A submit of a ``<form method="dialog">`` inside the layer
+     - The ``returnValue`` of the dialog, the value of the pressed button, or ``dialog`` when it is empty.
+   * - A click on an element carrying ``data-next-dismiss`` inside the layer
+     - The value of the attribute, or ``dialog`` when it is empty.
+
+``data-next-dismiss`` closes the layer that holds the control without a ``<form>`` around it.
+CSS frameworks that position the close button as a direct child of the modal header break once a ``<form>`` wraps that button, and the attribute keeps the markup as the framework expects it.
+The click on the control, or on any element inside it, dismisses the layer and cancels the default action of the click, so a ``<button>`` inside a form does not submit it.
+A click that a handler or ``data-next-confirm`` cancelled leaves the layer open.
+
+.. code-block:: jinja
+   :caption: records/templates/record.djx
+
+   {% zone "record" %}
+     <div class="modal-content">
+       <div class="modal-header">
+         <h2 class="modal-title">{{ record.title }}</h2>
+         <button type="button" class="btn-close" aria-label="Close" data-next-dismiss></button>
+       </div>
+       <div class="modal-body">{{ record.body }}</div>
+       <div class="modal-footer">
+         <button type="button" class="btn" data-next-dismiss="cancel">Cancel</button>
+       </div>
+     </div>
+   {% endzone %}
+
+Opened on its own page, outside every layer, the zone renders the controls as plain buttons that do nothing.
+
 Titles under a layer
 --------------------
 

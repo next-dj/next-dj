@@ -1570,6 +1570,22 @@ describe("Next.partial.submit", () => {
     });
   });
 
+  it("announces a submit event's start and end on the bus around the request", async () => {
+    const s = answering(ENVELOPE_OK);
+    const form = document.querySelector("form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await flush();
+    const events = s.dispatched.map((d) => d.event);
+    expect(events[0]).toBe("partial:submit-start");
+    expect(events.at(-1)).toBe("partial:submit-end");
+    expect(s.dispatched.at(-1)!.detail).toEqual({
+      form,
+      submitter: null,
+      status: "ok",
+    });
+    expect(form.hasAttribute("data-next-pending")).toBe(false);
+  });
+
   it("marks the zone a submit targets busy until the reply settles", async () => {
     const s = answering();
     const zone = document.querySelector('[data-next-zone="z"]')!;

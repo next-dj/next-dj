@@ -6,8 +6,9 @@ import pytest
 from django.test import override_settings
 from django.utils import module_loading
 
+from next.caches import FRAMEWORK
 from next.forms import autodiscover
-from next.forms.autodiscover import autodiscover_forms
+from next.forms.autodiscover import autodiscover_forms, declare_every_action
 from next.forms.manager import form_action_manager
 from next.forms.signals import action_registered
 from tests.support import AppFactory, throwaway_apps
@@ -136,3 +137,21 @@ def test_empty_app_list_is_noop(monkeypatch) -> None:
 
     monkeypatch.setattr(module_loading, "import_module", _boom)
     autodiscover_forms()
+
+
+def test_declare_every_action_runs_once_per_configuration(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        autodiscover, "discover_page_registrations", lambda: calls.append("pages")
+    )
+    monkeypatch.setattr(
+        autodiscover, "import_component_modules", lambda: calls.append("components")
+    )
+    declare_every_action.cache_clear()
+
+    declare_every_action()
+    declare_every_action()
+    FRAMEWORK.move()
+    declare_every_action()
+
+    assert calls == ["pages", "components", "pages", "components"]

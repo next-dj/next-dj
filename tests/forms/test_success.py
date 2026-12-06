@@ -391,11 +391,11 @@ class TestSuccessMessageRerenderOrdering:
         original = RegistryFormActionBackend.render_invalid_page
 
         def recording(
-            self, request, action_name, form, page_file_path=None, url_kwargs=None
+            self, request, action_name, form, page_file_path=None, url_kwargs=None, **kw
         ):
             seen.append([m.message for m in get_messages(request)])
             return original(
-                self, request, action_name, form, page_file_path, url_kwargs
+                self, request, action_name, form, page_file_path, url_kwargs, **kw
             )
 
         monkeypatch.setattr(RegistryFormActionBackend, "render_invalid_page", recording)

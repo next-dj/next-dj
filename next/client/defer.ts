@@ -68,8 +68,10 @@ export function createDefer(
   const { partial } = kernel;
   const send = (request: WireRequest): Promise<Outcome> => partial.fetch(request);
   const seen = new WeakMap<Element, string | null>();
+  const queues = new WeakMap<Element, string>();
   const queued: Element[] = [];
   let halted = false;
+  let trips = 0;
 
   // A 409 or an expired token needs a fresh page, reloaded once per session.
   function reloadOnce(): boolean {
@@ -93,6 +95,14 @@ export function createDefer(
     return outcome;
   }
 
+  // An element keeps one queue across the renders that reuse it, so its new trip aborts
+  // the one of the previous render, whose release would put back a stale state.
+  function queueOf(el: Element): string {
+    const queue = queues.get(el) ?? `defer:${++trips}`;
+    queues.set(el, queue);
+    return queue;
+  }
+
   // The token travels where the boundary's carrier says: a header, the query or a body.
   async function boundary(el: Element, token: string, auto: boolean): Promise<Outcome> {
     const [place, field = TOKEN_FIELD] = (el.getAttribute(ATTR_CARRIER) ?? "").split(
@@ -100,7 +110,12 @@ export function createDefer(
     );
     const url = new URL(partial.layers.urlFor(el), location.href);
     const headers: Record<string, string> = { [HEADER_ZONE]: el.id };
-    const sent: WireRequest = { url: "", headers, queue: el.id, boundaries: [el] };
+    const sent: WireRequest = {
+      url: "",
+      headers,
+      queue: queueOf(el),
+      boundaries: [el],
+    };
     if (place === "query") url.searchParams.set(field, token);
     else if (place === "body") {
       sent.method = "POST";
@@ -168,11 +183,13 @@ export function createDefer(
 
   const later = (): void => void setTimeout(incomplete);
 
+  // A navigation that lands twice morphs a boundary in place under the id of the new
+  // render, so the id and the token together name one trip of the element.
   function activate(el: Element): void {
     const mode = el.getAttribute(ATTR_DEFER);
-    const token = el.getAttribute(ATTR_TOKEN);
-    if (seen.get(el) === token) return;
-    seen.set(el, token);
+    const trip = [el.id, el.getAttribute(ATTR_TOKEN)].join(" ");
+    if (seen.get(el) === trip) return;
+    seen.set(el, trip);
     if (mode === "load") load(el);
     if (mode === "visible") kernel.watch(el, () => request(el, true).then(rearm));
   }

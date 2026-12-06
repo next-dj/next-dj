@@ -132,6 +132,80 @@ A pool configured in ``OPTIONS['pool']`` of the alias is checked against the sam
 An alias without one gets the same budget under ``--deploy`` from :checkcode:`next.defer.W015`, which names the number per process.
 The framework cannot see how many processes run, so the multiplication is left to the operator.
 
+.. _deployment-serverless:
+
+Serverless functions
+--------------------
+
+A serverless platform runs the project as a function that serves WSGI or ASGI requests from several instances at once.
+An instance starts cold, stays warm between requests, and is frozen while it idles.
+The practices below fit that model.
+
+Every instance answers on its own
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A request reaches whichever instance is free, so nothing may depend on an earlier request having reached the same one.
+A ``page.py`` or ``component.py`` registers its form actions only when it runs, so an instance may receive a form posted from a page it never rendered.
+A UID missing from the registry makes the form backend run every routed ``page.py`` and every ``component.py`` once and look again.
+The dispatch therefore needs no earlier ``GET`` and no warm-up call, see :doc:`/content/topics/forms/backends`.
+State that must outlive a request belongs in the database or the cache backend, never in a module global of the process.
+
+Cold start
+~~~~~~~~~~
+
+A new instance imports the project before its first response, which covers the settings, the installed apps, and the URL configuration with every page module.
+That import is the cold start, and its cost grows with the number of pages and the weight of what they import.
+Keep heavy third-party imports out of module scope in ``page.py`` files that most requests never reach.
+A warm instance pays the import once, so a project with steady traffic meets it rarely.
+
+Region
+~~~~~~
+
+Each request to the database crosses the distance between the function and the server, and a page with several queries or deferred boundaries crosses it many times.
+Deploy the function to the region of the database through the region setting of the platform.
+
+Connections through a transaction pooler
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A transaction pooler, such as PgBouncer in transaction mode or the pooler of a managed Postgres service, owns the connections to the database server.
+The function holds only a client connection to the pooler, which the pooler assigns to a server connection for the length of one transaction.
+A client connection is cheap for the database, so keeping it open is safe.
+
+Set ``CONN_MAX_AGE`` above ``0`` together with ``CONN_HEALTH_CHECKS``.
+A warm instance then reuses its client connection and skips a new TLS handshake on every request and every deferred block.
+A connection that died while the instance was frozen fails the health check at the start of the next request, and Django opens a fresh one before any query runs.
+``CONN_MAX_AGE`` at ``0`` gives that up and opens a connection per request, and per boundary on a pool thread.
+
+A transaction pooler keeps no session state between transactions, so two more rules follow.
+
+- Set ``DISABLE_SERVER_SIDE_CURSORS`` to ``True``, since a server-side cursor lives in one session.
+- Keep prepared statements off, since a prepared statement lives in one session as well.
+  Django sets ``prepare_threshold`` to ``None`` for psycopg 3 by default, so leave ``OPTIONS["prepare_threshold"]`` unset or set it to ``None`` explicitly.
+
+.. code-block:: python
+   :caption: config/settings/prod.py
+
+   DATABASES = {
+       "default": {
+           "ENGINE": "django.db.backends.postgresql",
+           "NAME": "postgres",
+           "USER": env("DB_USER"),
+           "PASSWORD": env("DB_PASSWORD"),
+           "HOST": env("DB_HOST"),
+           "PORT": env("DB_PORT"),
+           "CONN_MAX_AGE": 300,
+           "CONN_HEALTH_CHECKS": True,
+           "DISABLE_SERVER_SIDE_CURSORS": True,
+           "OPTIONS": {"prepare_threshold": None},
+       },
+   }
+
+Deferred blocks run on the worker threads of the executor, and each thread holds a connection of its own.
+The client connections of one instance therefore reach ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS``, and the pooler limit has to cover that sum for every instance that runs at once.
+Keep ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]`` small on such a host.
+:checkcode:`next.defer.W015` reports the per-process figure under ``manage.py check --deploy`` when the alias has no ``OPTIONS["pool"]``.
+The sizing rules follow in `Sizing the pooler`_, and :doc:`django:ref/databases` describes the Django side.
+
 See also
 --------
 

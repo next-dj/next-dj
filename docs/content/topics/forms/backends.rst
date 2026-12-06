@@ -253,7 +253,7 @@ The pipeline reads ``file_path`` and ``scope`` of every meta to find the owner r
 The bundled backend wraps its dispatch view in ``login_not_required`` and ``require_http_methods(["GET", "POST"])``, because the pipeline applies the page rule and the default login itself, and a from-scratch backend wraps its own view the same way.
 
 ``dispatch`` answers an unknown UID with a 404, either by returning ``HttpResponseNotFound`` or by raising :exc:`~django.http.Http404` with a message.
-The bundled backend raises ``Http404`` explaining that the page which rendered the form may be stale after a rename or restart.
+The bundled backend first runs every module that may declare the action, as `RegistryFormActionBackend`_ describes, and raises ``Http404`` only when none of them declares the UID, which happens to a form rendered before its action was renamed or removed.
 Delegate the validation pipeline to ``FormActionDispatch.dispatch``, which takes the action name and its stored ``ActionMeta``, to reuse form binding, handler invocation, and error re-render.
 Delegating also keeps the authorization of the origin page, which the pipeline performs before any handler runs, so a backend that drives the pipeline by hand answers submissions no page ever approved.
 The declared return type is ``HttpResponseBase``, because a page that refuses the submission answers with its own response, which may be a streaming one.
@@ -263,6 +263,10 @@ RegistryFormActionBackend
 
 ``RegistryFormActionBackend`` is the bundled implementation.
 It keeps an in memory registry, builds dispatch URLs of the form ``/_next/form/<uid>/``, and runs the validation pipeline through ``FormActionDispatch``.
+The route is mounted before any action registers.
+A ``page.py`` registers its actions only when it runs, so a process may receive a form posted from a page it never rendered, which is the rule on a platform that spreads requests over several instances.
+A UID missing from the registry makes the backend run every routed ``page.py`` and every ``component.py`` once per configuration and look again, so any instance answers any form of its deployment, under WSGI and ASGI alike.
+Later misses of the same configuration cost a dictionary lookup, so a flood of unknown UIDs runs nothing.
 
 Subclass it to keep all of that behaviour and add a step of the project's own.
 

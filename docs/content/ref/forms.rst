@@ -305,6 +305,7 @@ Rendering
 
 ``render_form_page_with_errors`` re-renders the origin page template with a bound form in context.
 It is the body of ``FormActionBackend.render_invalid_page`` in the bundled backend and imports from ``next.forms.rendering`` directly.
+Its first argument is the ``ActionMeta`` of the dispatched action, which the bundled backend finds by the ``uid`` keyword of ``render_invalid_page``, and ``None`` renders the bare form instead of the page.
 The rendered HTML flows through the static-assets pipeline, so co-located CSS and JS land in the response.
 ``ErrorRenderParams`` is the frozen bundle it takes for the failed submission, carrying the ``action_name``, the bound ``form`` or formset, the ``url_kwargs`` of the origin page, and the optional context ``overrides``.
 
