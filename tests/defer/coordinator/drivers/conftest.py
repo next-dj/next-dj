@@ -1,10 +1,18 @@
+import threading
 from collections.abc import Callable, Iterator
 
 import pytest
 
-from next.defer.coordinator.drivers import loop
+from next.bridge import deadline
+from next.defer.coordinator import runner
+from next.defer.coordinator.drivers import base, loop, thread
 from next.defer.manager import defer_manager
-from tests.defer.coordinator.drivers.doubles import INSTALLED, CountingPool, install
+from tests.defer.coordinator.drivers.doubles import (
+    INSTALLED,
+    CountingPool,
+    HeldClock,
+    install,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -36,3 +44,15 @@ def pools() -> Iterator[Callable[[int], CountingPool]]:
     yield make
     for executor in made:
         executor.shutdown(5)
+
+
+@pytest.fixture()
+def hold_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[threading.Event], None]:
+    """Stop the clock the coordinator reads until the given event is set."""
+
+    def hold(moving: threading.Event) -> None:
+        clock = HeldClock(moving)
+        for module in (base, deadline, loop, thread, runner):
+            monkeypatch.setattr(module, "time", clock)
+
+    return hold

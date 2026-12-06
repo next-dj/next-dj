@@ -42,6 +42,32 @@ ATOMIC_WSGI = LaneFacts(ServerKind.WSGI_THREADED, atomic=("default",))
 ATOMIC_ASGI = LaneFacts(ServerKind.ASGI, atomic=("default",))
 RUNNING_TIMEOUT = 1.0
 
+
+class HeldClock:
+    """The `time` of the coordinator modules, standing still until `moving` is set.
+
+    A deadline then passes only after the body that sets `moving` started, however late.
+    """
+
+    def __init__(self, moving: threading.Event) -> None:
+        """Stop at the current instant until `moving` is set."""
+        self._moving = moving
+        self._at = time.monotonic()
+        self._since: float | None = None
+        self._lock = threading.Lock()
+
+    def monotonic(self) -> float:
+        if not self._moving.is_set():
+            return self._at
+        with self._lock:
+            if self._since is None:
+                self._since = time.monotonic()
+        return self._at + time.monotonic() - self._since
+
+    def perf_counter_ns(self) -> int:
+        return time.perf_counter_ns()
+
+
 type Body = Callable[[], Rendered]
 
 

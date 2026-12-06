@@ -174,8 +174,8 @@ class Next {
     poll: Next.#modules.poll,
     forms: Next.#modules.forms,
     layers: Next.#modules.layers,
-    load: (name, src) => Next.#modules[name].load(src) as never,
-    module: (name) => Next.#modules[name].get() as never,
+    load: (name, src) => Next.#modules[name].load(src),
+    module: (name) => Next.#modules[name].get(),
     scripts: () => Next.ready("scripts"),
     nonce: NONCE,
   });

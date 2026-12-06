@@ -61,6 +61,9 @@ def local_body() -> Rendered:
     return Rendered(str(getattr(view_local, "value", None)), "")
 
 
+EARLY = 0.2
+
+
 class TestAsyncDriver:
     """Tests for ``Coordinator.arun`` on a server loop."""
 
@@ -297,12 +300,53 @@ class TestAsyncDriver:
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
 
+    def test_a_wake_the_loop_fires_early_is_armed_again(
+        self, pools, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        gated = gated_body(started, release)
+
+        def body() -> Rendered:
+            rendered = gated()
+            done.set()
+            return rendered
+
+        coordinator = coordinator_over(pools())
+
+        async def server() -> tuple[Emit, bool]:
+            running = asyncio.get_running_loop()
+            on_time = running.call_at
+            # A loop may run a timer before the instant the driver asked it for.
+            monkeypatch.setattr(
+                running,
+                "call_at",
+                lambda when, *args, **kwargs: on_time(when - EARLY, *args, **kwargs),
+            )
+            async with ThreadSensitiveContext():
+                session, _ = await sync_to_async(view_session, thread_sensitive=True)(
+                    ATOMIC_ASGI
+                )
+                queue_job(session, body, timeout=RUNNING_TIMEOUT)
+                stream = coordinator.arun(session)
+                try:
+                    settled = await anext(stream)
+                    return settled, done.is_set()
+                finally:
+                    release.set()
+                    await stream.aclose()
+
+        settled, returned = asyncio.run(server())
+        (item,) = settled.items
+        assert item.kind is ErrorKind.TIMEOUT
+        assert not returned
+
     @pytest.mark.parametrize("ending", ["exhausted", "closed", "cancelled"])
     def test_the_stream_ends_only_once_its_running_request_job_returns(
-        self, pools, ending: str
+        self, pools, hold_clock, ending: str
     ) -> None:
         started = threading.Event()
         release = threading.Event()
+        hold_clock(started)
         coordinator = coordinator_over(pools())
 
         async def server() -> tuple[Emit, bool]:
@@ -336,10 +380,11 @@ class TestAsyncDriver:
         assert held
 
     def test_the_stream_ends_only_once_a_sync_batch_call_of_a_job_returns(
-        self, pools
+        self, pools, hold_clock
     ) -> None:
         started = threading.Event()
         release = threading.Event()
+        hold_clock(started)
         calls: list[list[object]] = []
 
         def fetch(keys: Sequence[int]) -> dict[int, int]:

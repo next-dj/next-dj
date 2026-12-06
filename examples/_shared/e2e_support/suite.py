@@ -2,6 +2,7 @@ import importlib.util
 import warnings
 
 import pytest
+from django.conf import settings
 from pytest_django.live_server_helper import LiveServer
 
 from e2e_support.settings import CONTEXT_ARGS
@@ -40,6 +41,14 @@ def ignore_browser_suite(config: pytest.Config) -> bool | None:
     reason = NO_BROWSER_STACK if missing_stack else PLUGIN_NOT_LOADED
     warnings.warn(reason, BrowserSuiteSkipped, stacklevel=2)
     return True
+
+
+@pytest.fixture(scope="session")
+def django_db_modify_db_settings(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Keep the test database in a file, where a server thread waits out a lock."""
+    database = settings.DATABASES["default"]
+    name = tmp_path_factory.mktemp("db") / "e2e.sqlite3"
+    database["TEST"] = {**database.get("TEST", {}), "NAME": str(name)}
 
 
 @pytest.fixture(scope="session")

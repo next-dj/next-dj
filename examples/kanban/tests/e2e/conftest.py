@@ -4,14 +4,19 @@ from collections.abc import Callable, Iterator
 import pytest
 from e2e_support.browser import wait_for_runtime
 from e2e_support.server import serve_realtime
-from e2e_support.suite import base_url, browser_context_args, ignore_browser_suite
+from e2e_support.suite import (
+    base_url,
+    browser_context_args,
+    django_db_modify_db_settings,
+    ignore_browser_suite,
+)
 from kanban.models import Board, Column
 from playwright.sync_api import Page, expect
 
 from next.testing import memory_broker
 
 
-__all__ = ["base_url", "browser_context_args"]
+__all__ = ["base_url", "browser_context_args", "django_db_modify_db_settings"]
 
 SERVER_CARD_LIST = "[data-kanban-cards]"
 SOCKET = re.compile(r"/_next/ws/$")

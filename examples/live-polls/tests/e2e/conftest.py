@@ -2,13 +2,18 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from e2e_support.server import LiveAsgiServer, serve_realtime
-from e2e_support.suite import browser_context_args, call_passed, ignore_browser_suite
+from e2e_support.suite import (
+    browser_context_args,
+    call_passed,
+    django_db_modify_db_settings,
+    ignore_browser_suite,
+)
 from polls.models import Poll
 
 from next.testing import override_websocket_mount
 
 
-__all__ = ["base_url", "browser_context_args"]
+__all__ = ["base_url", "browser_context_args", "django_db_modify_db_settings"]
 
 
 def pytest_ignore_collect(config: pytest.Config) -> bool | None:

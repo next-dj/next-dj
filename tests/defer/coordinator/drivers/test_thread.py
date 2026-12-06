@@ -224,10 +224,13 @@ class TestThreadDriver:
             release.set()
             thread.join(WAIT)
 
-    def test_a_timed_out_job_settles_through_its_error_ui(self, pools) -> None:
+    def test_a_timed_out_job_settles_through_its_error_ui(
+        self, pools, hold_clock
+    ) -> None:
         started = threading.Event()
         release = threading.Event()
         done = threading.Event()
+        hold_clock(started)
         gated = gated_body(started, release)
 
         def slow() -> Rendered:
@@ -537,9 +540,10 @@ class TestThreadDriver:
         assert items_of(batches)[held.id].kind is ErrorKind.TIMEOUT
 
     def test_a_hung_job_frees_the_request_thread_at_the_deadline_and_grace(
-        self, pools
+        self, pools, hold_clock
     ) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
+        hold_clock(started)
         gated = gated_body(started, release)
 
         def hung() -> Rendered:

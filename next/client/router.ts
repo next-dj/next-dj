@@ -811,7 +811,7 @@ export function createRouter(
 
   const boot = (): void => {
     const context = kernel.context();
-    state.cfg = (isRecord(context.$router) ? context.$router : {}) as Settings;
+    state.cfg = isRecord(context.$router) ? context.$router : {};
     state.chain = layoutsOf(doc);
     state.snap = state.cfg.snapshot !== false;
     state.shown = currentPath();
@@ -837,10 +837,9 @@ export function createRouter(
       void loadIntent(kit);
       void loadReader(kit);
     };
-    void (
-      (window as Partial<Window>).requestIdleCallback?.(idle, { timeout: IDLE }) ??
-      setTimeout(idle)
-    );
+    const view = window as Partial<Window>;
+    if (view.requestIdleCallback) view.requestIdleCallback(idle, { timeout: IDLE });
+    else setTimeout(idle);
   };
 
   kernel.serve("slot", (target) => region(kit, target));

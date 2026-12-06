@@ -1116,7 +1116,7 @@ function keyIndex(container: Element, mode: DedupeMode): Map<string, Element> {
 // The human-readable address an op aimed at, for the error detail. A foreign or
 // empty record describes nothing, the same as an absent target.
 function targetOf(patch: { op: string; target?: unknown }): Target | undefined {
-  return isRecord(patch.target) ? (patch.target as Target) : undefined;
+  return isRecord(patch.target) ? patch.target : undefined;
 }
 
 // The addresses a target may carry, in the order #resolveIn reads them, so a
