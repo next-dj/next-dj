@@ -1595,10 +1595,13 @@ describe("the focus a layer takes", () => {
     return document.querySelector("dialog")!;
   }
 
-  it("focuses the autofocus control ahead of the heading", () => {
+  it("focuses the autofocus control ahead of the heading, its ring left to the browser", () => {
     const dialog = dialogWith("<h2>Title</h2><input><button autofocus>go</button>");
+    const control = dialog.querySelector<HTMLElement>("[autofocus]")!;
+    const focus = vi.spyOn(control, "focus");
     focusIn(dialog);
-    expect(document.activeElement).toBe(dialog.querySelector("[autofocus]"));
+    expect(document.activeElement).toBe(control);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: false });
   });
 
   it.each([

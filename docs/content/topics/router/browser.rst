@@ -231,7 +231,8 @@ After a forward navigation the router moves focus into the new content, so a key
 It picks the first element marked ``data-next-focus``, else the first ``<h1>``, else the first element the navigation inserted.
 An element that cannot take focus receives ``tabindex="-1"`` until it loses focus again, and focusing never scrolls.
 
-The move passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around the target, and the next Tab draws the ring as usual.
+A move to a target that is no Tab stop passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around it, and the next Tab draws the ring as usual.
+A ``data-next-focus`` target a keyboard user can Tab to, a field or a button, keeps the browser's own ``:focus-visible`` heuristic, so its ring is never lost.
 A browser that ignores the option falls back to its own ``:focus-visible`` heuristic, which draws the ring when the navigation started from the keyboard, and a stylesheet that outlines ``:focus`` draws it after a click as well.
 A target the router made focusable carries ``tabindex="-1"``, which keeps it out of the Tab order, so its ring marks no stop a keyboard user tabs to and a stylesheet may drop it.
 

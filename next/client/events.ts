@@ -35,8 +35,14 @@ export function focusable(el: HTMLElement): HTMLElement {
   return el;
 }
 
-/** Focus an element from script without drawing the ring a keyboard focus shows. */
+// The Tab stops, skipping a negative tabindex and an SVG href, which take no Tab.
+export const FOCUSABLE =
+  ':is(a,area)[href],[tabindex]:not([tabindex^="-"]),:is(button,select,textarea,input:not([type=hidden])):enabled';
+
+/** Focus an element from script, without a ring unless a keyboard user can Tab to it. */
 export function focusQuietly(el: HTMLElement, preventScroll = false): void {
-  // A browser that ignores focusVisible keeps its own :focus-visible guess.
-  el.focus({ focusVisible: false, preventScroll });
+  // A Tab stop keeps the browser's own :focus-visible guess, so its ring is never lost.
+  el.focus(
+    el.matches(FOCUSABLE) ? { preventScroll } : { focusVisible: false, preventScroll },
+  );
 }

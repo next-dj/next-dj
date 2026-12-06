@@ -149,7 +149,8 @@ The target is the first match of this order.
 The heading comes before the first control, so a screen reader starts with the title of the modal and a close button at the top of the header does not take the focus.
 The element ``aria-labelledby`` names is usually that same heading, and the order does not follow ``aria-labelledby``, since a field inside the body can carry one as well.
 
-Every move into the layer passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around the target, and the next Tab draws the ring as usual.
+A move to a target that is no Tab stop, the heading or the dialog, passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around it, and the next Tab draws the ring as usual.
+A move to a Tab stop, the ``autofocus`` control or the first control, leaves the ring to the browser's own ``:focus-visible`` heuristic, so a keyboard user always sees which field or button holds the focus.
 A browser that ignores the option falls back to its own ``:focus-visible`` heuristic, and a stylesheet hides the ring of the targets that are no Tab stop, the heading with ``tabindex="-1"`` and the dialog.
 
 .. code-block:: css

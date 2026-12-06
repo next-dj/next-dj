@@ -2,7 +2,7 @@
 // Targets resolve top layer down, so a zone inside the modal wins over the same-named
 // page zone underneath. The native modality lives behind an injectable adapter.
 
-import { focusQuietly, focusable } from "./events";
+import { FOCUSABLE, focusQuietly, focusable } from "./events";
 import { readHead, writeHead } from "./head";
 import type { Head, HeadPatch } from "./head";
 import { fireRemoved } from "./morph";
@@ -25,9 +25,6 @@ import type { FetchAdapter } from "./wire";
 
 const ACCEPTED_ATTR = ATTR_ACCEPTED;
 const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
-// The Tab stops, skipping a negative tabindex and an SVG href, which take no Tab.
-const FOCUSABLE =
-  ':is(a,area)[href],[tabindex]:not([tabindex^="-"]),:is(button,select,textarea,input:not([type=hidden])):enabled';
 
 /** Focus the autofocus control of a layer, else its heading, else its first control. */
 export function focusIn(dialog: HTMLDialogElement): void {
