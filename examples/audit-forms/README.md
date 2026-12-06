@@ -174,7 +174,7 @@ The example ships five composite components, each pairing one `.djx` with a `com
 
 - **`audit_row/`: `@component.context` deriving display data.** Lives at `pages/_components/audit_row/` (one scope above the admin and per-request pages so both can use it). Takes an `AuditEntry` from the parent loop and exposes `kind_class`, `source_class`, `summary`, `payload_keys`, `request_link`, and `data_attrs`. The template stays markup-only, and its `<tr>` carries `data-next-key`, the key a batch appended to the log is deduplicated by. The admin log passes `peek="audit-log-peek"`, which turns the request link into a modal opener (section 12), and the per-request trail passes nothing, since every row there links to the page already open.
 
-- **`audit_totals/`: a component that loads when seen.** Lives at `pages/_components/audit_totals/`. Its `component.py` calls `component.defer("visible", props=("kind",))` and counts the rows of each channel in `@component.context("totals")`, so it renders on its own request from the `kind` prop alone. `loading.djx` holds the skeleton blocks of the first paint and `error.djx` the message and the retry shown if the request for the counts fails (section 8).
+- **`audit_totals/`: a component that loads when seen.** Lives at `pages/_components/audit_totals/`. Its `component.py` calls `component.defer("visible", props=("kind",), snapshot=False)` and counts the rows of each channel in `@component.context("totals")`, so it renders on its own request from the `kind` prop alone. `loading.djx` holds the skeleton blocks of the first paint and `error.djx` the message and the retry shown if the request for the counts fails (section 8).
 
 - **`channel_balance/`: a component that loads after the paint and a script that draws it.** Lives at `pages/admin/channels/_components/channel_balance/`, the one page that uses it. Its `component.py` calls `component.defer("load")` and turns the two counts of `audit_totals` into a share per channel. `component.djx` writes each share into a `data-share` attribute and `component.js` sets the bar's width from it (section 14).
 
@@ -251,7 +251,7 @@ The ordering ends in `pk` because `created_at` alone is not unique. Both channel
 The two counts above the table are the one part of the page that still reads the whole log. `audit_totals` in [`access/services.py`](access/services.py) takes both in one `aggregate` with a filtered `Count` per channel, so the cost is one pass over the rows of the kind, and the boundary is about not paying for that pass while the totals are off screen, not about the number of queries. The counts therefore left the page context for a component that loads later. [`access/pages/_components/audit_totals/`](access/pages/_components/audit_totals/) declares the delivery and the one prop the later request renders from:
 
 ```python
-component.defer("visible", props=("kind",))
+component.defer("visible", props=("kind",), snapshot=False)
 
 
 @component.context("totals")
@@ -260,6 +260,8 @@ def totals(kind: str) -> dict[str, int]:
 ```
 
 On the full page render the call `{% component "audit_totals" kind=active_kind %}` renders only the `loading.djx` beside the component, two pulsing placeholder blocks, and no count runs. When the wrapper scrolls into view the browser fetches the component on its own request, which renders `component.djx`, two `stat_card` tiles, from the `kind` it was given. A batch the sentinel fetches therefore costs one bounded query and never a count, and a visitor restored deep into the log does not pay for totals that are off screen. The call sits in `{% zone "audit-totals" %}` because the zone is what the filter form addresses and a zone always renders inline. A filter change morphs the zone, which puts the skeleton back with the new `kind`, and the totals fetch themselves again. The totals arrive on a request of their own, which can fail where the page did not, with a locked SQLite database for instance, so an `error.djx` stands in for the totals alone and offers a `data-next-retry` button that fetches them again, and without the runtime a `<noscript>` link under the skeleton reloads the page with the totals rendered inline.
+
+Counts should be current after Back, so the declaration also passes `snapshot=False`. The server writes `data-next-snapshot="off"` on the wrapper, and when Back restores the log from the router snapshot the totals that were ready fetch themselves again with the token they hold, so the fresh counts morph over the restored copy while the rest of the page comes back with no request. [`tests/e2e/test_totals.py`](tests/e2e/test_totals.py) leaves the log for Home, writes one more row, goes Back, and finds the new count after one boundary request and no page load.
 
 `TestAuditLogWindows` in the integration suite follows the tokens the way the runtime does: the first window, every next token down to the end of the log, a previous token, a restore, five malformed cursors, and the one bounded query a batch costs. [`tests/e2e/test_log.py`](tests/e2e/test_log.py) drives the scroll, the prune and the reload in a browser.
 
@@ -536,7 +538,7 @@ Next.partial.onMount("[data-channel-meter]", (meter) => {
 
 The script reaches the browser with the response that fills the boundary, nonced like every other co-located asset, and `onMount` runs it for each bar the fill inserts. Without the runtime the counts and percentages still read in the text beside each bar.
 
-The router keeps a snapshot of the page a visitor leaves and puts it back on Back while it is younger than `PREFETCH_TTL`. [`tests/e2e/test_channels.py`](tests/e2e/test_channels.py) holds that path to two promises under the policy. A visitor who leaves while the counts are still loading, with the read slowed down by the test, finds them loading again after Back instead of a skeleton that never fills. A visitor who leaves after the bars are drawn gets them back at their width, with no request to the server and no report of a refused style.
+The router keeps a snapshot of the page a visitor leaves and puts it back on Back while it is younger than `PREFETCH_TTL`. [`tests/e2e/test_channels.py`](tests/e2e/test_channels.py) holds that path to three promises under the policy. A visitor who leaves while the counts are still loading, with the read held by the test, finds them loading again after Back instead of a skeleton that never fills. A visitor who leaves after the bars are drawn gets them back at their width, with no request to the server and no report of a refused style. A style attribute the policy refused on the first paint, which the test writes into the page, stays refused after Back. The audit totals opt out of the copy with `snapshot=False` and fetch their counts again on Back (section 8).
 
 ## Further reading
 

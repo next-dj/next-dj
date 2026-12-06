@@ -302,9 +302,13 @@ def _unguarded(call: TemplateCall) -> CheckMessage | None:
     )
 
 
-def _declared_client(info: ComponentInfo) -> bool:
+def _declared(info: ComponentInfo) -> DeferMode | None:
     options = defer_declarations.options(info.module_path)
-    return options is not None and client_mode(options.mode)
+    return None if options is None else options.mode
+
+
+def _declared_client(info: ComponentInfo) -> bool:
+    return client_mode(_declared(info))
 
 
 def mints_tokens() -> bool:
@@ -338,11 +342,18 @@ def check_client_calls(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 
 def _unsnapped(info: ComponentInfo) -> bool:
-    """Whether `info` declares `snapshot=False` with a mode that holds no token."""
+    """Whether `info` declares `snapshot=False`."""
     options = defer_declarations.options(info.module_path)
-    return (
-        options is not None and not options.snapshot and not client_mode(options.mode)
-    )
+    return options is not None and not options.snapshot
+
+
+def _call_modes() -> dict[Path | None, list[DeferMode | None]]:
+    """Return the mode each call of a page or component template resolves to."""
+    modes: dict[Path | None, list[DeferMode | None]] = {}
+    for anchor, template in (*_component_templates(), *iter_composed_pages()):
+        for call in _calls(template, anchor):
+            modes.setdefault(call.info.module_path, []).append(call.mode)
+    return modes
 
 
 @register(Tags.templates, NEXT)
@@ -354,18 +365,18 @@ def check_snapshot_trips(*args: object, **kwargs: object) -> list[CheckMessage]:
     unsnapped = [info for info in _components() if _unsnapped(info)]
     if not unsnapped:
         return []
-    tripped = {call.info.module_path for call in client_calls()}
+    modes = _call_modes()
     return [
         W_DEFER_SNAPSHOT_WITHOUT_TRIP.emit(
-            f"Component {info.name!r} declares snapshot=False, and neither its "
-            "component.defer() nor a call of it loads it on a later request, so it "
-            "holds no token a restored snapshot could fetch it with.",
-            hint="Declare a load, visible or manual mode in component.defer(), or "
-            "remove snapshot=False.",
+            f"Component {info.name!r} declares snapshot=False, and no call of it "
+            "loads it on a later request, so it holds no token a restored snapshot "
+            "could fetch it with.",
+            hint="Declare a load, visible or manual mode in component.defer() or at "
+            "its call sites, or remove snapshot=False.",
             obj=str(info.module_path),
         )
         for info in unsnapped
-        if info.module_path not in tripped
+        if not any(map(client_mode, modes.get(info.module_path) or [_declared(info)]))
     ]
 
 

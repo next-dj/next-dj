@@ -1,5 +1,4 @@
 import threading
-import time
 
 import pytest
 from access.models import AuditEntry, AuditEntryQuerySet
@@ -11,16 +10,16 @@ from e2e_support.browser import (
     request_baseline,
     wait_for_runtime,
 )
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 
 pytestmark = pytest.mark.e2e
 
 BALANCE = "[data-channel-balance]"
 SKELETON = "[data-channel-skeleton]"
+INJECTED = "[data-injected]"
 BACKEND_METER = "[data-channel-meter='backend']"
 SIGNAL_METER = "[data-channel-meter='signal']"
-SLOW_READ_SECONDS = 1.5
 READ_TIMEOUT_SECONDS = 10
 REFETCH_TIMEOUT_MS = 8_000
 
@@ -45,16 +44,35 @@ def split_log() -> None:
 
 @pytest.fixture()
 def slow_read(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
-    finished = threading.Event()
+    released = threading.Event()
     of_kind = AuditEntryQuerySet.of_kind
 
     def slow(self: AuditEntryQuerySet, kind: str) -> AuditEntryQuerySet:
-        time.sleep(SLOW_READ_SECONDS)
-        finished.set()
+        released.wait(READ_TIMEOUT_SECONDS)
         return of_kind(self, kind)
 
     monkeypatch.setattr(AuditEntryQuerySet, "of_kind", slow)
-    return finished
+    return released
+
+
+def inject_style(route: Route) -> None:
+    response = route.fetch()
+    body = response.text().replace(
+        '<div class="space-y-6">',
+        '<div class="space-y-6" data-injected style="outline: 4px solid red">',
+        1,
+    )
+    route.fulfill(response=response, body=body)
+
+
+def outline(page: Page) -> str:
+    return page.locator(INJECTED).evaluate("(el) => getComputedStyle(el).outlineStyle")
+
+
+def take_refusals(probe: PageProbe) -> int:
+    refused = [entry for entry in probe.console if "inline style" in entry]
+    probe.console[:] = [entry for entry in probe.console if entry not in refused]
+    return len(refused)
 
 
 def open_channels(page: Page, base_url: str) -> None:
@@ -100,7 +118,7 @@ def leave_while_loading(
     expect(page.locator(SKELETON)).to_be_visible()
     assert violations(page) == []
     leave_for_home(page, base_url)
-    assert slow_read.wait(READ_TIMEOUT_SECONDS)
+    slow_read.set()
     since = len(probe.responses)
     page.go_back()
     expect(page).to_have_url(f"{base_url}/admin/channels/")
@@ -159,3 +177,25 @@ def test_a_style_the_script_set_survives_back_without_a_violation(
     expect_no_partial_request(page, next_probe, since)
     assert page_loads(next_probe, since.answered) == []
     assert violations(page) == []
+
+
+def test_a_style_the_policy_refused_stays_refused_after_back(
+    page: Page, base_url: str, split_log: None, next_probe: PageProbe
+) -> None:
+    page.route(f"{base_url}/admin/channels/", inject_style)
+    open_channels(page, base_url)
+    expect(page.locator(BACKEND_METER)).to_have_attribute("style", "width: 75%;")
+    assert outline(page) == "none"
+    assert violations(page) == ["style-src-attr"]
+
+    leave_for_home(page, base_url)
+    since = request_baseline(page, next_probe)
+
+    page.go_back()
+
+    expect(page).to_have_url(f"{base_url}/admin/channels/")
+    expect(page.locator(BACKEND_METER)).to_have_attribute("style", "width: 75%;")
+    assert outline(page) == "none"
+    assert_same_document(page)
+    expect_no_partial_request(page, next_probe, since)
+    assert take_refusals(next_probe) == 1

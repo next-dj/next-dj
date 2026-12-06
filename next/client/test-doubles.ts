@@ -137,7 +137,7 @@ export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
     hook: vi.fn<HistoryHost["hook"]>(),
     scripts: vi.fn<HistoryHost["scripts"]>(() => Promise.reject(new Error("none"))),
     nonce: undefined,
-    rest: vi.fn<HistoryHost["rest"]>(),
+    rested: vi.fn<HistoryHost["rested"]>(),
     settings: vi.fn<HistoryHost["settings"]>().mockReturnValue({}),
     context: vi.fn<HistoryHost["context"]>().mockReturnValue({}),
     region: vi.fn<HistoryHost["region"]>(),

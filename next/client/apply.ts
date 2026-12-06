@@ -311,6 +311,7 @@ interface ApplyState {
   owner: string | undefined;
   zones: string[] | undefined;
   isCurrent: ApplyOptions["isCurrent"];
+  styled: boolean;
   touched: Element[];
   // The meta and url ops, held for the commit phase so their order in the envelope
   // cannot decide which history entry receives the title.
@@ -329,6 +330,8 @@ export interface ApplyOptions {
   // The page a meta op belongs to, apart from page so a stream never scopes zones.
   owner?: string | undefined;
   zones?: string[] | undefined;
+  // Nodes a snapshot keeps with the styles the page applied, see MorphOptions.styled.
+  styled?: boolean | undefined;
   response?: Response | undefined;
   // Read the before-apply detail of this apply alone, after the hooks and before the
   // public event, so a caller holds or reads it without a document listener.
@@ -528,6 +531,7 @@ export class Applier {
       owner,
       zones,
       isCurrent,
+      styled: options.styled === true,
       touched: [],
       head: undefined,
       intents: [],
@@ -805,6 +809,7 @@ export class Applier {
       isDirty: state.isDirty,
       isTouched: this.#isTouched,
       keyed: this.#diagnostics()?.keyed,
+      styled: state.styled,
     };
     const html = patch.html ?? "";
     const bounds = this.#bounds(patch.target);

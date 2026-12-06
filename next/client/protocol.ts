@@ -127,14 +127,21 @@ function put(el: Element, name: string, value: string | null): void {
 
 export const isBusy = (el: Element): boolean => holds.has(el);
 
-/** Put on a copy of a busy element the state and error it had before it went busy. */
-export function rest(live: Element, copy: Element): void {
-  const held = holds.get(live);
-  if (held === undefined) return;
+/** The state and error of an element before a request marked it busy. */
+export type Rest = readonly [state: string | null, error: string | null];
+
+/** The resting state of a busy element, none while no request holds it. */
+export function rested(el: Element): Rest | undefined {
+  const held = holds.get(el);
+  return held && [held[1], held[2]];
+}
+
+/** Put a resting state on a copy of a busy element, as the end of its request would. */
+export function rest(copy: Element, [state, error]: Rest): void {
   copy.removeAttribute(ATTR_BUSY);
   copy.removeAttribute("aria-busy");
-  put(copy, ATTR_STATE, held[1]);
-  put(copy, ATTR_ERROR, held[2]);
+  put(copy, ATTR_STATE, state);
+  put(copy, ATTR_ERROR, error);
 }
 
 export function markBusy(
@@ -280,11 +287,10 @@ export function newId(): string {
   return impl?.randomUUID ? impl.randomUUID() : `${Date.now()}-${uid()}`;
 }
 
-/** Match a selector across a subtree, folding in the root when it matches too. */
+/** Match a selector across a subtree in document order, the root first. */
 export function matching(root: ParentNode, selector: string): Element[] {
   const found = Array.from(root.querySelectorAll(selector));
-  if (root instanceof Element && root.matches(selector)) found.push(root);
-  return found;
+  return root instanceof Element && root.matches(selector) ? [root, ...found] : found;
 }
 
 // Add a zone to the per-page batch, one comma-joined GET per owning page.

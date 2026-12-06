@@ -8,6 +8,7 @@ import type { Bounds } from "./morph";
 import {
   ATTR_BOUNDARY,
   ATTR_BUSY,
+  ATTR_RELOAD,
   ATTR_SCROLL_REGION,
   ATTR_SNAPSHOT,
   ATTR_STATE,
@@ -15,7 +16,9 @@ import {
   LOADING,
   blank,
   matching,
+  rest,
 } from "./protocol";
+import type { Rest } from "./protocol";
 import type { HistoryHost, Turn } from "./router";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
 
@@ -23,10 +26,8 @@ import { createSwap, persist, retire, sheets, slice } from "./swap";
 export interface History {
   /** Save the scroll of the entry left and snapshot its slot when target is given. */
   leave(key: string, target?: Target): void;
-  /** Put back the snapshot of entry to on Back, answering when it was taken or 0. */
-  pop(from: string, to: string, keep: boolean, owner: string): number | undefined;
-  /** Fetch again each boundary of the slot put back that a snapshot may not keep. */
-  revive(): void;
+  /** Put back the snapshot of entry to on Back, answering whether it is still fresh. */
+  pop(from: string, to: string, keep: boolean, owner: string): boolean | undefined;
   /** Restore the saved scroll of an entry, false while the page is still too short. */
   place(key: string): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
@@ -56,6 +57,8 @@ interface Snapshot {
   chain: Layout[];
   target: Target;
   content: HTMLTemplateElement;
+  // The resting state of each busy copy in document order, put on a fresh restore only.
+  rests: (Rest | undefined)[];
   title: string;
   sheets: string[];
   context: Record<string, unknown>;
@@ -71,7 +74,11 @@ const FIELDS = "input:not([type=file]),textarea,select";
 const TOGGLES = /^(checkbox|radio)$/;
 
 const BUSY = `[${ATTR_BUSY}]`;
+const STYLED = "[style]";
+const RELOADING = `[${ATTR_RELOAD}=loading][${ATTR_BUSY}]`;
 const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_STATE}=ready]`;
+
+type Styled = Element & Partial<ElementCSSInlineStyle>;
 
 // Each element of the copy matching the selector, paired with its live original.
 function pairs<T extends Element>(
@@ -85,14 +92,28 @@ function pairs<T extends Element>(
     .map((live, index) => [live, copies.item(index)]);
 }
 
-// The copy keeps the page at rest, a busy element in its state before the request the
-// visit aborts, and each field with what was typed, since a clone keeps no selection.
-function freeze(
-  host: HistoryHost,
-  bounds: Bounds,
-  content: HTMLTemplateElement,
-): HTMLTemplateElement {
-  for (const [live, copy] of pairs(bounds, content, BUSY)) host.rest(live, copy);
+// A stream boundary or a zone reload still loading waits for an answer the visit ends.
+function unfilled(host: HistoryHost, bounds: Bounds): boolean {
+  return between(bounds).some(
+    (node) =>
+      matching(node, RELOADING).length > 0 ||
+      matching(node, LOADING).some(
+        (el) => (host.rested(el)?.[0] ?? "loading") === "loading",
+      ),
+  );
+}
+
+// A clone parses a style past the CSP and keeps no selection, so the copy takes the
+// applied style, read before the clone Blink may share it with, and the typed value.
+function freeze(bounds: Bounds): HTMLTemplateElement {
+  const applied = between(bounds)
+    .flatMap((node) => matching(node, STYLED) as Styled[])
+    .map((live) => live.style?.cssText);
+  const content = slice(bounds);
+  content.content.querySelectorAll<HTMLElement>(STYLED).forEach((copy, index) => {
+    const css = applied[index];
+    if (css !== undefined) copy.style.cssText = css;
+  });
   for (const [live, copy] of pairs<Field>(bounds, content, FIELDS)) {
     if (live instanceof HTMLSelectElement)
       [...live.options].forEach((option, at) =>
@@ -115,7 +136,6 @@ export function createHistory(
   const doc = document;
   const snapshots = new Map<string, Snapshot>();
   const plain = new Set<string>();
-  let revived: Element[] = [];
   const bound = (): number => host.settings().snapshots ?? 10;
   const foreign = ((): Set<string> => {
     try {
@@ -163,20 +183,24 @@ export function createHistory(
     const context = Object.entries(host.context()).filter(
       ([name]) => !name.startsWith("$"),
     );
-    const content = freeze(host, bounds, slice(bounds));
+    const content = freeze(bounds);
     snapshots.set(key, {
       chain: host.chain(),
       target,
       content,
+      rests: pairs(bounds, content, BUSY).map(([live]) => host.rested(live)),
       title: doc.title,
       sheets: sheets(),
       context: Object.fromEntries(context),
-      // A boundary its stream left loading has nothing to fill it, so Back revalidates.
-      at: content.content.querySelector(LOADING) === null ? Date.now() : 0,
+      at: unfilled(host, bounds) ? 0 : Date.now(),
     });
     for (const old of snapshots.keys())
       if (snapshots.size > bound()) snapshots.delete(old);
   };
+
+  // The boundaries a fresh restore fetches again, read once it lands behind any apply.
+  const revived = (bounds: Bounds): Element[] =>
+    between(bounds).flatMap((node) => matching(node, REVIVED));
 
   addEventListener("pagehide", () => save(host.key()), listening);
   addEventListener(
@@ -213,12 +237,20 @@ export function createHistory(
       const saved = snapshots.get(to);
       const bounds = saved && host.region(saved.target);
       if (!saved || !bounds) return undefined;
-      const { chain, target, content, title, sheets: kept, context, at } = saved;
+      const { chain, target, content, rests, title, sheets: kept, context, at } = saved;
+      const fresh = Date.now() - at < (host.settings().prefetch_ttl ?? 30) * 1000;
       if (keep) store(from, target, bounds);
       const current = host.chain();
       const depth = (list: Layout[]): number =>
         list.findIndex((layout) => layout[0] === target.slot) + 1;
       const [before, placePersisted] = persist(bounds);
+      // A stale copy stays busy, so it fetches nothing the fresh render replaces.
+      const nodes = content.content.cloneNode(true) as DocumentFragment;
+      if (fresh)
+        nodes.querySelectorAll(BUSY).forEach((copy, index) => {
+          const resting = rests[index];
+          if (resting) rest(copy, resting);
+        });
       doc.title = title;
       partial.apply(
         {
@@ -226,24 +258,28 @@ export function createHistory(
           ops: [
             { op: "context", data: blank({ ...context }, host.context()) },
             // Nodes, as markup would parse a style a script set as one a CSP refuses.
-            {
-              op: "morph",
-              target,
-              content: content.content.cloneNode(true) as DocumentFragment,
-            },
+            { op: "morph", target, content: nodes },
           ],
         },
-        { before, done: placePersisted, owner },
+        {
+          before,
+          owner,
+          styled: true,
+          // Read before the persisted nodes return, as those never left the page.
+          done: ({ ok }) => {
+            const again = fresh && ok ? revived(bounds) : [];
+            placePersisted();
+            const fetch = host.served("fetch");
+            for (const el of again) if (el.isConnected) void fetch?.(el);
+          },
+        },
       );
-      host.chain([...current.slice(0, depth(current)), ...chain.slice(depth(chain))]);
-      revived = between(bounds).flatMap((node) => matching(node, REVIVED));
+      // A stale restore declares no inner layout, so the fresh render redraws the slot.
+      const inner = fresh ? chain.slice(depth(chain)) : [];
+      host.chain([...current.slice(0, depth(current)), ...inner]);
       retire(kept);
       place(to);
-      return at;
-    },
-    revive() {
-      const fetch = host.served("fetch");
-      for (const el of revived.splice(0)) void fetch?.(el);
+      return fresh;
     },
     place,
     top(hash) {

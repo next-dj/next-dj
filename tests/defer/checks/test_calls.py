@@ -138,6 +138,22 @@ class TestSnapshotTrips:
         body = '{% component "card" sku="a" defer="manual" %}'
         assert _snapshot_ids(tmp_path, body, _unsnapped("stream")) == []
 
+    def test_call_sites_that_all_override_the_trip_warn(self, tmp_path: Path) -> None:
+        body = '{% component "card" sku="a" defer="stream" %}'
+        assert _snapshot_ids(tmp_path, body, _unsnapped("load")) == ["next.defer.W017"]
+
+    def test_one_call_site_on_the_client_is_enough(self, tmp_path: Path) -> None:
+        body = (
+            '{% component "card" sku="a" defer="stream" %}'
+            '{% component "card" sku="b" %}'
+        )
+        assert _snapshot_ids(tmp_path, body, _unsnapped("visible")) == []
+
+    def test_an_uncalled_client_trip_declaration_is_silent(
+        self, tmp_path: Path
+    ) -> None:
+        assert _snapshot_ids(tmp_path, "<p></p>", _unsnapped("load")) == []
+
     def test_a_kept_snapshot_is_silent(self, tmp_path: Path) -> None:
         assert _snapshot_ids(tmp_path, '{% component "card" sku="a" %}', _CARD) == []
 

@@ -297,10 +297,10 @@ The call tunes the job of a page boundary only, so it changes nothing there. Add
 W_DEFER_SNAPSHOT_WITHOUT_TRIP: Final = CheckCode("next.defer.W017")
 """A component declares `snapshot=False` while nothing loads it on a later request.
 
-Its `component.defer()` names a mode other than `load`, `visible` or `manual`, and no
-call site in a page or a component template names one of those for it. Such a boundary
-holds no token to fetch with, so a restored snapshot keeps it as it was and the option
-changes nothing. Declaring a client-trip mode or removing `snapshot=False` clears it.
+No call site in a page or a component template resolves to `load`, `visible` or `manual`
+for it, or, with no call site, its `component.defer()` names none of them. Such a
+boundary holds no token to fetch with, so a restored snapshot keeps it as it was and the
+option changes nothing. A client-trip mode or removing `snapshot=False` clears it.
 """
 
 __all__ = [

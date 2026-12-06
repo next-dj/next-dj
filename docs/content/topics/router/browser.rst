@@ -129,16 +129,18 @@ An older one is fetched again, and the fresh render morphs over the snapshot.
 An entry without a snapshot waits for the fetch.
 
 A snapshot keeps the page at rest.
-The navigation ends every request still in flight on the page it leaves, so an element such a request marked busy is kept in the state it had before the request.
-A deferred boundary whose content had not arrived comes back with its loading UI and fetches its content again, with the token it already held.
-A boundary a streamed answer left loading has nothing to fill it after the stream ends, so the snapshot holding it counts as older than ``ROUTER["PREFETCH_TTL"]`` and the page is fetched again.
+The navigation ends every request still in flight on the page it leaves, so an element such a request marked busy comes back from a fresh snapshot in the state it had before the request.
+A deferred boundary whose content had not arrived comes back with its loading UI and the token it already held.
+A ``load`` boundary fetches again at once, a ``visible`` one once it scrolls into view, and a ``manual`` one waits for its control again.
+An older snapshot keeps such an element busy, so nothing in it fetches what the fresh render replaces.
+A boundary a streamed answer left loading, or a ``reload="loading"`` zone that shows its loading UI in place of its content, has nothing to fill it once its request ends, so the snapshot holding it counts as older than ``ROUTER["PREFETCH_TTL"]`` and the page is fetched again.
 
 The restore puts back copies of the nodes, never markup parsed again.
-A style a script set through the CSSOM, the way chart libraries size what they draw, comes back as it was, and a policy without ``'unsafe-inline'`` in ``style-src`` reports nothing, see :doc:`/content/security/csp-and-nonce`.
+Each copy keeps the style the page applied, so a style a script set through the CSSOM, the way chart libraries size what they draw, comes back as it was, a style the policy refused stays refused, and a policy without ``'unsafe-inline'`` in ``style-src`` reports nothing, see :doc:`/content/security/csp-and-nonce`.
 A copy carries no event listener and no state a script keeps in memory, so a widget a script drew comes back as it looked but not as it worked.
 
 A deferred component declared with ``snapshot=False`` asks the snapshot not to keep its content.
-The page still comes back at once, and each such boundary the restore puts back settled fetches its content again with the token it holds, so the fresh content morphs over the copy and its scripts draw it as on the first visit.
+The page still comes back at once, and each such boundary the restore puts back ``ready`` fetches its content again with the token it holds, so the fresh content morphs over the copy and its scripts draw it as on the first visit.
 The option applies to the ``load``, ``visible``, and ``manual`` modes, whose boundaries hold a token.
 
 .. code-block:: python

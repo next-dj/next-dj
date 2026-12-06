@@ -524,6 +524,14 @@ class TestAuditTotals:
         assert "data-audit-skeleton" in body
         assert "data-audit-totals" not in body
 
+    def test_the_wrapper_keeps_the_totals_out_of_the_router_snapshot(
+        self, next_client
+    ) -> None:
+        body = next_client.get(LOG_URL).content.decode()
+        wrapper = re.search(r"<[^>]*data-next-defer=\"visible\"[^>]*>", body)
+        assert wrapper is not None
+        assert 'data-next-snapshot="off"' in wrapper.group()
+
     def test_the_totals_arrive_on_their_own_request(
         self, next_client, demo_data
     ) -> None:

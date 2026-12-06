@@ -899,6 +899,9 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
    * - ``data-next-adopted``
      - The server
      - Marks a wrapper whose attributes sit on the root element of its body, so a fetched body keeps them.
+   * - ``data-next-snapshot``
+     - The server, on a client-trip wrapper
+     - ``off`` for a component declared with ``snapshot=False``, so the router fetches the boundary again when Back restores it ``ready`` from a fresh snapshot.
    * - ``data-next-fetch``
      - Hand-written in a loading UI
      - A click fetches the client-trip boundary around the control.

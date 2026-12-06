@@ -3,7 +3,7 @@ from access.services import audit_totals
 from next import component
 
 
-component.defer("visible", props=("kind",))
+component.defer("visible", props=("kind",), snapshot=False)
 
 
 @component.context("totals")

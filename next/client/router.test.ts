@@ -176,7 +176,7 @@ function fakeHost(): Host {
   return host;
 }
 
-function stubKeeper(hit?: Prefetched, restored?: number) {
+function stubKeeper(hit?: Prefetched, restored?: boolean) {
   const turn = {
     hold: vi.fn<Turn["hold"]>(),
     before: vi.fn<Turn["before"]>(),
@@ -1570,9 +1570,9 @@ describe("history and the pop answer", () => {
     expect(keeper.leave).toHaveBeenCalledTimes(1);
   });
 
-  it("asks nothing for a pop the history chunk restored within the prefetch lifetime", async () => {
-    const keeper = stubKeeper(undefined, Date.now() - 4_000);
-    const { router } = setup({ router: { ...SETTINGS, prefetch_ttl: 5 }, keeper });
+  it("asks nothing for a pop the history chunk restored from a fresh snapshot", async () => {
+    const keeper = stubKeeper(undefined, true);
+    const { router } = setup({ keeper });
     serve(answer(envelope()));
     const home = history.state as Entry;
     await router.visit("/b/");
@@ -1585,8 +1585,8 @@ describe("history and the pop answer", () => {
     expect(keeper.pop).toHaveBeenCalledTimes(1);
   });
 
-  it("revalidates a pop it restored once the snapshot is older than the default lifetime", async () => {
-    const keeper = stubKeeper(undefined, Date.now() - 30_000);
+  it("revalidates a pop the history chunk restored from a stale snapshot", async () => {
+    const keeper = stubKeeper(undefined, false);
     const { router } = setup({ keeper });
     serve(answer(envelope()), answer(envelope("<main><h1>Home</h1></main>", "/")));
     const home = history.state as Entry;

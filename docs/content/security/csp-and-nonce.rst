@@ -82,9 +82,9 @@ Inline styles
 -------------
 
 A policy without ``'unsafe-inline'`` in ``style-src`` refuses every ``style`` attribute the server writes and every one a script sets with ``setAttribute``, while a style set through the CSSOM, such as ``el.style.width``, stays allowed.
-The morph never sets a ``style`` attribute.
-It copies the declaration the browser parsed from the new markup through the CSSOM, so a style the policy refused in the patch stays refused, and the copy itself reports nothing.
-The client router restores a snapshot from copies of its nodes rather than its markup, so the styles a script set on the page come back without a report, see :doc:`/content/topics/router/browser`.
+The morph writes a ``style`` attribute a patch changes as an attribute, so the policy checks it the way it checks the first paint.
+The client router restores a snapshot from copies of its nodes rather than its markup, and each copy carries the style the page applied through the CSSOM.
+The styles a script set come back without a report, and a style the policy refused stays refused, see :doc:`/content/topics/router/browser`.
 
 Cached pages
 ------------

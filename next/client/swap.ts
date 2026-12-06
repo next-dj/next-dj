@@ -64,14 +64,17 @@ export function retire(kept: readonly string[]): void {
     (el.sheet ?? el).disabled = !kept.includes(named(el));
 }
 
-// A copy of what lies between the bounds, the content a snapshot keeps.
+// A copy of what lies between the bounds, the content a snapshot keeps. It is cloned
+// into the inert document of the template, where no custom element upgrades.
 export function slice([parent, start, end]: Bounds): HTMLTemplateElement {
-  const range = parent.ownerDocument.createRange();
-  range.selectNodeContents(parent);
-  if (start) range.setStartAfter(start);
-  if (end) range.setEndBefore(end);
   const box = parent.ownerDocument.createElement("template");
-  box.content.append(range.cloneContents());
+  const inert = box.content.ownerDocument;
+  for (
+    let node = start ? start.nextSibling : parent.firstChild;
+    node && node !== end;
+    node = node.nextSibling
+  )
+    box.content.append(inert.importNode(node, true));
   return box;
 }
 
