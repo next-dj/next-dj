@@ -11,7 +11,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDi
 from django.middleware.csrf import get_token
 from django.template import Context, TemplateSyntaxError
 
-from next.components.sources import import_component_modules
+from next.components.sources import import_live_component_modules
 from next.csrf import defer_token
 from next.diagnostics import degraded, degraded_status, watch_degraded
 from next.forms import (
@@ -1261,7 +1261,7 @@ class TestComponentActionRerender:
         )
         (folder / "component.py").write_text(_CARD_ACTION)
         with routed(root, COMPONENT_BACKENDS=COMPONENTS):
-            import_component_modules()
+            import_live_component_modules()
             return NextClient().post_action("card_save", data, origin="/")
 
     def test_an_invalid_submission_binds_the_form_inside_the_page(

@@ -1618,7 +1618,8 @@ describe("the focus a layer takes", () => {
 
   it("falls back to the first control a user can reach", () => {
     const dialog = dialogWith(
-      '<input type="hidden" name="t"><button disabled>off</button>' +
+      '<svg><use href="#logo"></use></svg><div tabindex="-1">scroll</div>' +
+        '<input type="hidden" name="t"><button disabled>off</button>' +
         '<input id="name"><button>go</button>',
     );
     focusIn(dialog);
@@ -1678,6 +1679,36 @@ describe("a layer moves focus into its body and closes from a dismiss control", 
     );
     await layers.open(null, "/w/", "z");
     expect(document.activeElement).toBe(document.querySelector("dialog input"));
+  });
+
+  it("leaves the focus where the user put it outside the layer", async () => {
+    document.body.innerHTML = '<input id="page">';
+    const layers = stackFilling("<h5>Edit</h5><input>", () =>
+      document.querySelector<HTMLInputElement>("#page")!.focus(),
+    );
+    await layers.open(null, "/w/", "z");
+    expect(document.activeElement).toBe(document.querySelector("#page"));
+  });
+
+  it("keeps the focus in a layer opened above one whose body lands later", async () => {
+    let land: () => void = () => undefined;
+    const layers = createTrackedLayers({
+      dispatch: () => undefined,
+      fetch: (request) => {
+        const root = document.querySelector(`[data-next-zone="${request.zone}"]`)!;
+        const fill = (): void => void (root.innerHTML = `<h2>${request.zone}</h2>`);
+        if (request.zone === "b") return Promise.resolve(fill());
+        return new Promise<void>((resolve) => (land = () => resolve(fill())));
+      },
+      document,
+      dialog: mockDialog().adapter,
+      history: { push: () => undefined, replace: () => undefined },
+    });
+    const below = layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    land();
+    await below;
+    expect(document.activeElement?.textContent).toBe("b");
   });
 
   it("focuses a server-opened zone once the envelope filled it", async () => {

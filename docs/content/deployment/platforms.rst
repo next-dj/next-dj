@@ -146,7 +146,7 @@ Every instance answers on its own
 
 A request reaches whichever instance is free, so nothing may depend on an earlier request having reached the same one.
 A ``page.py`` or ``component.py`` registers its form actions only when it runs, so an instance may receive a form posted from a page it never rendered.
-A UID missing from the registry makes the form backend run every routed ``page.py`` and every ``component.py`` once and look again.
+A UID missing from the registry makes the bundled form backend run every routed ``page.py`` and every ``component.py`` once per configuration and look again, and a custom backend does the same through :func:`next.forms.declare_every_action`.
 The dispatch therefore needs no earlier ``GET`` and no warm-up call, see :doc:`/content/topics/forms/backends`.
 State that must outlive a request belongs in the database or the cache backend, never in a module global of the process.
 
@@ -173,7 +173,7 @@ A client connection is cheap for the database, so keeping it open is safe.
 
 Set ``CONN_MAX_AGE`` above ``0`` together with ``CONN_HEALTH_CHECKS``.
 A warm instance then reuses its client connection and skips a new TLS handshake on every request and every deferred block.
-A connection that died while the instance was frozen fails the health check at the start of the next request, and Django opens a fresh one before any query runs.
+A connection that died while the instance was frozen fails the health check on the first query of the next request, and Django opens a fresh one before that query runs.
 ``CONN_MAX_AGE`` at ``0`` gives that up and opens a connection per request, and per boundary on a pool thread.
 
 A transaction pooler keeps no session state between transactions, so two more rules follow.

@@ -4,17 +4,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.template import Template
+from django.test import override_settings
 
 from next.components import ComponentInfo, FileComponentsBackend, sources
+from next.components.manager import components_manager
 from next.components.renderers import TemplateSource
 from next.components.sources import (
     get_components_manager,
+    import_live_component_modules,
     iter_serialized_component_context_keys,
     reached_components,
     reset_components_manager_cache,
 )
 from next.conf import next_framework_settings
-from tests.support import DummyComponentsBackend
+from tests.support import DummyComponentsBackend, routed
+from tests.support.access import COMPONENTS
+from tests.support.pages import write_page
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +55,32 @@ class TestComponentsManagerCache:
             next_framework_settings.reload()
             get_components_manager()
         assert mock_cls.call_count == 2
+
+
+class TestLiveComponentModules:
+    """`import_live_component_modules` runs each module in the loader a render reads."""
+
+    def test_a_module_the_live_manager_loaded_runs_once(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "", "from next.pages import page\npage.public()\n", body="x")
+        folder = tmp_path / "kit" / "card"
+        folder.mkdir(parents=True)
+        (folder / "component.djx").write_text("card")
+        (folder / "component.py").write_text(
+            "import pathlib\n"
+            "runs = pathlib.Path(__file__).with_name('runs')\n"
+            "runs.write_text(runs.read_text() + 'x' if runs.exists() else 'x')\n"
+        )
+        backends = [{**COMPONENTS[0], "DIRS": [str(tmp_path / "kit")]}]
+        with routed(root, COMPONENT_BACKENDS=backends):
+            components_manager.backends[0].import_component_modules()
+            paths = import_live_component_modules()
+        assert paths == (folder / "component.py",)
+        assert (folder / "runs").read_text() == "x"
+
+    def test_nothing_runs_without_a_listed_backend(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={"COMPONENT_BACKENDS": []}):
+            assert import_live_component_modules() == ()
 
 
 class TestSerializedComponentContextKeys:

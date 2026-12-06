@@ -28,6 +28,7 @@ import {
   HEADER_ORIGIN,
   currentUrl,
   fire,
+  isBusy,
   matching,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
@@ -109,6 +110,12 @@ export interface Triggers {
   // Arm the sentinels and start the polls of a freshly inserted subtree.
   scan(root: ParentNode): void;
   submission(form: HTMLFormElement, submitter?: Element | null): TriggerRequest;
+  /** Carry the pending marks of a form through one send, the submit events around it. */
+  pending<T extends { status: string } | void>(
+    form: HTMLFormElement,
+    submitter: HTMLElement | null,
+    send: () => Promise<T> | T,
+  ): Promise<T>;
   sender(el: Element): Pick<TriggerRequest, "owner" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
@@ -140,8 +147,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const visibility = deps.visibility ?? defaultVisibility();
   const diagnostics = deps.diagnostics ?? ((): undefined => undefined);
   const dispatch = deps.dispatch ?? ((): undefined => undefined);
-  // The forms whose submit is in flight, a second submit of one dropped at the trigger.
-  const submitting = new WeakSet<HTMLFormElement>();
+  // The sends in flight per form, a second press on one dropped at the trigger.
+  const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
   const activated = new WeakSet<Element>();
   // Live observer teardowns by element. A reveal drops its own entry once its request
@@ -192,28 +199,39 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // Intercept as a partial mutation under the uid lock. Without the runtime the
     // form posts natively, so this is the enhancement, never the only path.
     event.preventDefault();
-    if (!submitting.has(form)) void submit(form, submitter ?? null);
+    if (!submitting.has(form))
+      void pending<{ status: string } | void>(form, submitter ?? null, () =>
+        deps.fetch(submission(form, submitter)),
+      );
   }
 
   // The form and its pressed button carry the pending marks until the request settles,
-  // whatever its outcome, an abort and a network failure included.
-  async function submit(
+  // whatever its outcome, an abort and a network failure included. The form keeps its
+  // marks until its last send settles, and its aria-busy while a request holds it.
+  async function pending<T extends { status: string } | void>(
     form: HTMLFormElement,
     submitter: HTMLElement | null,
-  ): Promise<void> {
-    const marked = submitter ? [form, submitter] : [form];
+    send: () => Promise<T> | T,
+  ): Promise<T> {
     const detail = { form, submitter };
-    submitting.add(form);
-    for (const el of marked) el.setAttribute(ATTR_PENDING, "");
+    const sends = submitting.get(form) ?? { count: 0 };
+    submitting.set(form, sends);
+    sends.count += 1;
+    for (const el of [form, submitter]) el?.setAttribute(ATTR_PENDING, "");
     form.setAttribute("aria-busy", "true");
     fire(doc, dispatch, "partial:submit-start", detail);
     let status = "error";
     try {
-      status = (await deps.fetch(submission(form, submitter)))?.status ?? status;
+      const outcome = await send();
+      if (outcome) status = outcome.status;
+      return outcome;
     } finally {
-      submitting.delete(form);
-      for (const el of marked) el.removeAttribute(ATTR_PENDING);
-      form.removeAttribute("aria-busy");
+      submitter?.removeAttribute(ATTR_PENDING);
+      if ((sends.count -= 1) === 0) {
+        submitting.delete(form);
+        form.removeAttribute(ATTR_PENDING);
+        if (!isBusy(form)) form.removeAttribute("aria-busy");
+      }
       fire(doc, dispatch, "partial:submit-end", { ...detail, status });
     }
   }
@@ -392,6 +410,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     install,
     scan,
     submission,
+    pending,
     sender,
     watch,
     sweep() {

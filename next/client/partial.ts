@@ -485,7 +485,9 @@ export function createPartial(deps: PartialDeps): Runtime {
     },
     async submit(target) {
       if (target instanceof HTMLFormElement)
-        return wire.fetch({ ...triggers.submission(target), wait: true });
+        return triggers.pending(target, null, () =>
+          wire.fetch({ ...triggers.submission(target), wait: true }),
+        );
       try {
         const { from, data, ...action } = target;
         const sender = from ? triggers.sender(from) : {};
@@ -573,6 +575,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       triggers.sweep();
       wire.sweep();
     },
+    abort: (key) => wire.abort(key),
     release: (current) => assets.release(current),
     watch: (el, send) => triggers.watch(el, send),
     fallbacks: new WeakMap(),

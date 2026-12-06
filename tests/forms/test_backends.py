@@ -5,11 +5,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from asgiref.sync import async_to_sync
 from django import forms as django_forms
 from django.apps import apps
 from django.core.exceptions import AppRegistryNotReady, ImproperlyConfigured
 from django.http import Http404, HttpRequest, HttpResponse
-from django.test import Client, override_settings
+from django.test import AsyncClient, Client, override_settings
 from django.urls import (
     NoReverseMatch,
     URLPattern,
@@ -580,7 +581,9 @@ class TestRegistryFormActionBackend:
         backend = RegistryFormActionBackend()
         req = HttpRequest()
         req.method = "POST"
-        with pytest.raises(Http404, match="renamed or removed") as excinfo:
+        with pytest.raises(
+            Http404, match="renamed or removed, or the uid was never issued"
+        ) as excinfo:
             backend.dispatch(req, "nonexistent_uid_xyz")
         assert "nonexistent_uid_xyz" in str(excinfo.value)
 
@@ -1807,8 +1810,13 @@ def lazy_save() -> HttpResponse:
 """
 
 
-@pytest.mark.django_db()
-def test_a_cold_process_dispatches_an_action_of_a_lazy_component(tmp_path) -> None:
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "post", [Client().post, async_to_sync(AsyncClient().post)], ids=["wsgi", "asgi"]
+)
+def test_a_cold_process_dispatches_an_action_of_a_lazy_component(
+    tmp_path, post
+) -> None:
     """A process that never rendered the component still finds its action."""
     root = tmp_path / "pages"
     write_page(root, "", "from next.pages import page\npage.public()\n", body="x")
@@ -1820,5 +1828,5 @@ def test_a_cold_process_dispatches_an_action_of_a_lazy_component(tmp_path) -> No
     backends = [{**COMPONENTS[0], "DIRS": [str(tmp_path / "kit")]}]
     uid = _make_uid_for_action(scope_key_for(str(module), "page"), "lazy_save")
     with routed(root, COMPONENT_BACKENDS=backends, LAZY_COMPONENT_MODULES=True):
-        response = Client().post(f"/_next/form/{uid}/", {"_next_form_origin": "/"})
+        response = post(f"/_next/form/{uid}/", {"_next_form_origin": "/"})
     assert response.content == b"saved"

@@ -12,6 +12,7 @@ import { createForms } from "./forms";
 import type { FormsFactory } from "./forms";
 import { createTriggers } from "./triggers";
 import { createDiagnostics } from "./diagnostics";
+import { markBusy } from "./protocol";
 import type { IntersectionAdapter, TriggerDeps, Triggers } from "./triggers";
 import type { Clock } from "./wire";
 
@@ -2097,6 +2098,48 @@ describe("the pending marks of an action form submit", () => {
     submit(button);
     expect(requests).toHaveLength(2);
     expect(button.hasAttribute("data-next-pending")).toBe(true);
+  });
+
+  it("keeps the form marked until the last of overlapping sends settles", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    const ends: (() => void)[] = [];
+    const send = (): Promise<{ status: string }> =>
+      new Promise((resolve) => ends.push(() => resolve({ status: "ok" })));
+    const first = triggers.pending(form, null, send);
+    const second = triggers.pending(form, null, send);
+    ends[0]!();
+    await first;
+    expect(form.hasAttribute("data-next-pending")).toBe(true);
+    ends[1]!();
+    await expect(second).resolves.toEqual({ status: "ok" });
+    expect(form.hasAttribute("data-next-pending")).toBe(false);
+  });
+
+  it("leaves aria-busy to a request that still holds the form", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    const release = markBusy([form]);
+    await triggers.pending(form, null, () => ({ status: "ok" }));
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    release();
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps aria-busy on a form a released hold leaves pending", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    let end: () => void = () => undefined;
+    const sent = triggers.pending(
+      form,
+      null,
+      () => new Promise<void>((resolve) => (end = resolve)),
+    );
+    markBusy([form])();
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    end();
+    await sent;
+    expect(form.hasAttribute("aria-busy")).toBe(false);
   });
 
   it("keeps the marks off the bus when no dispatch is wired", async () => {

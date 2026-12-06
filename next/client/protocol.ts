@@ -169,7 +169,8 @@ export function markBusy(
       if ((held[0] -= 1) > 0) continue;
       holds.delete(el);
       el.removeAttribute(ATTR_BUSY);
-      el.removeAttribute("aria-busy");
+      // A form whose submit is still pending stays busy to assistive technology.
+      if (!el.hasAttribute(ATTR_PENDING)) el.removeAttribute("aria-busy");
       if (fault === undefined) {
         put(el, ATTR_STATE, held[1]);
         put(el, ATTR_ERROR, held[2]);

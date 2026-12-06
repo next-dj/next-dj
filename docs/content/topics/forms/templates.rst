@@ -130,7 +130,8 @@ Submission state
 While the client runtime posts a ``{% form %}`` submission, the ``<form>`` carries ``data-next-pending`` and ``aria-busy="true"``, and the button that submitted it carries ``data-next-pending`` as well.
 The runtime removes the marks once the request settles, whether the answer applied, the form came back invalid, or the request failed, timed out, or was aborted.
 ``partial:submit-start`` fires as the marks go on and ``partial:submit-end`` as they come off, the second one with the ``status`` of the ``Outcome``, see :doc:`/content/ref/client`.
-A submit that ``form.requestSubmit(button)`` fires takes the same path with ``button`` as the submitter, while ``Next.partial.submit(form)`` sends its request without the marks.
+A submit that ``form.requestSubmit(button)`` fires takes the same path with ``button`` as the submitter, and ``Next.partial.submit(form)`` marks the form with no submitter.
+Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
 A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
 Forms that post to the same action, such as the repeated forms of a list, share one lock per action, so a submit of one while another is in flight ends at once with the ``dropped`` status.

@@ -26,6 +26,7 @@ from .config import (
     check_form_action_shapers,
     check_form_anchor_files,
     check_form_wizard_backend,
+    check_render_invalid_page_signature,
 )
 from .csrf import check_shared_page_forms
 from .widgets import (
@@ -64,6 +65,7 @@ __all__ = [
     "check_invalid_form_meta_scope",
     "check_public_actions",
     "check_render_guarded_actions",
+    "check_render_invalid_page_signature",
     "check_shared_action_name_collisions",
     "check_shared_page_forms",
     "check_success_message_framework",

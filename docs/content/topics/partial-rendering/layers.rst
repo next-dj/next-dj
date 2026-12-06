@@ -137,19 +137,19 @@ A layer link is prefetched like a link the router owns, by intent, in view, or a
 Focus inside a layer
 --------------------
 
-The layer moves focus into the dialog as it opens and again once its body lands, unless the user has already moved focus into the body by then.
+The layer moves focus into the dialog as it opens and again once its body lands, unless the user has moved focus anywhere by then or another layer has opened above it.
 A server open that fills its zone later in the same envelope moves focus once the envelope has applied.
 The target is the first match of this order.
 
 #. The element carrying ``autofocus``.
 #. The first heading, an ``<h1>`` to ``<h6>`` or an element with ``role="heading"``, which receives ``tabindex="-1"`` until it loses focus again.
-#. The first control a user can reach, a link or an element with ``href``, an element with ``tabindex``, or an enabled ``<button>``, ``<select>``, ``<textarea>``, or ``<input>`` that is not hidden.
+#. The first Tab stop, an ``<a>`` or ``<area>`` with ``href``, an element whose ``tabindex`` is not negative, or an enabled ``<button>``, ``<select>``, ``<textarea>``, or ``<input>`` that is not hidden.
 #. The dialog itself.
 
 The heading comes before the first control, so a screen reader starts with the title of the modal and a close button at the top of the header does not take the focus.
 The element ``aria-labelledby`` names is usually that same heading, and the order does not follow ``aria-labelledby``, since a field inside the body can carry one as well.
 
-Every move passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around the target, and the next Tab draws the ring as usual.
+Every move into the layer passes ``focusVisible: false`` to ``focus()``, so a browser that reads the option draws no focus ring around the target, and the next Tab draws the ring as usual.
 A browser that ignores the option falls back to its own ``:focus-visible`` heuristic, and a stylesheet hides the ring of the targets that are no Tab stop, the heading with ``tabindex="-1"`` and the dialog.
 
 .. code-block:: css
@@ -187,6 +187,7 @@ A browser gesture and a control in the markup dismiss a layer through the same p
 ``data-next-dismiss`` closes the layer that holds the control without a ``<form>`` around it.
 CSS frameworks that position the close button as a direct child of the modal header break once a ``<form>`` wraps that button, and the attribute keeps the markup as the framework expects it.
 The click on the control, or on any element inside it, dismisses the layer and cancels the default action of the click, so a ``<button>`` inside a form does not submit it.
+The attribute belongs on the control itself, since on a wrapper every click on a link or field inside it would dismiss the layer.
 A click that a handler or ``data-next-confirm`` cancelled leaves the layer open.
 
 .. code-block:: jinja

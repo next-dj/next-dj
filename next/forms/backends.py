@@ -668,9 +668,10 @@ class RegistryFormActionBackend(FormActionBackend):
             key = self._registered_key(uid)
         if key is None:
             msg = (
-                f"No form action is registered for uid {uid!r}, and no page, component "
-                "or forms module of this deployment declares it. The form comes from "
-                "a page rendered before its action was renamed or removed."
+                f"No form action is registered for uid {uid!r}, and no page or "
+                "component module of this deployment declares it. The form comes from "
+                "a page rendered before its action was renamed or removed, or the uid "
+                "was never issued."
             )
             raise Http404(msg)
         meta = self._registry[key]

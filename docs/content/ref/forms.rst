@@ -78,6 +78,10 @@ Autodiscover
 
 .. autofunction:: next.forms.autodiscover_forms
 
+.. autofunction:: next.forms.declare_every_action
+
+The bundled backend calls it on a UID its registry misses, and a from-scratch backend calls it the same way before it answers 404, see :doc:`/content/topics/forms/backends`.
+
 The helper wraps Django's :func:`~django.utils.module_loading.autodiscover_modules`, so re-runs are no-ops while Python caches the imported modules.
 The test isolation helper :func:`next.testing.reset_form_registration_state` clears the registries and the registration diagnostics, see :doc:`/content/ref/testing`.
 

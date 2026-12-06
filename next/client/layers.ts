@@ -25,8 +25,9 @@ import type { FetchAdapter } from "./wire";
 
 const ACCEPTED_ATTR = ATTR_ACCEPTED;
 const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
+// The Tab stops, skipping a negative tabindex and an SVG href, which take no Tab.
 const FOCUSABLE =
-  "[href],[tabindex],:is(button,select,textarea,input:not([type=hidden])):enabled";
+  ':is(a,area)[href],[tabindex]:not([tabindex^="-"]),:is(button,select,textarea,input:not([type=hidden])):enabled';
 
 /** Focus the autofocus control of a layer, else its heading, else its first control. */
 export function focusIn(dialog: HTMLDialogElement): void {
@@ -295,9 +296,13 @@ export function createLayers(deps: LayerDeps): Layers {
       key: `layer:${serial}`,
     };
     stack.push(layer);
-    // Focus moves in at once and again as the body lands, unless the user moved it in.
+    // Focus moves in at once and again as the body lands, only while it sits where the
+    // last move left it and no layer opened above, so a user who moved it keeps it.
+    let placed: Element | null = null;
     const settle = (): void => {
-      if (!root.contains(doc.activeElement)) focusIn(dialog);
+      if (topLayer() !== layer || (placed && doc.activeElement !== placed)) return;
+      focusIn(dialog);
+      placed = doc.activeElement;
     };
     settle();
     // Both ends go busy before the request, and the opener's flag is what the

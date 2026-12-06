@@ -119,6 +119,8 @@ export interface Kernel {
   parse(contentType: string, body: string): unknown;
   /** Stop the requests and observers whose elements left the document. */
   sweep(): void;
+  /** Abort the request in flight on a queue, its late answer dropped. */
+  abort(key: string): void;
   /** Record whether the server speaks this runtime's release, reloading once if not. */
   release(current: boolean): void;
   /** Watch an element into view, sending once per entry as the sentinels do. */

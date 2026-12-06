@@ -21,7 +21,7 @@ from next.discovery import get_route_manager, iter_page_tree_component_folders
 from next.utils import child_nodelists
 
 from .context import component
-from .manager import ComponentsManager
+from .manager import ComponentsManager, components_manager
 from .nodes import ComponentTagNode
 
 
@@ -89,9 +89,25 @@ def import_component_modules() -> tuple[Path, ...]:
     """
     if not components_listed():
         return ()
+    return _imported(get_components_manager())
+
+
+def import_live_component_modules() -> tuple[Path, ...]:
+    """Run every `component.py` through the live manager, whose modules a render reuses.
+
+    The manager of the checks loads modules of its own, so a module would run twice.
+    """
+    if not components_listed():
+        return ()
+    _register_page_tree_component_folders(components_manager)
+    return _imported(components_manager)
+
+
+def _imported(manager: ComponentsManager) -> tuple[Path, ...]:
+    """Run every `component.py` the backends of `manager` hold and answer the paths."""
     return tuple(
         module_path
-        for backend in get_components_manager().backends
+        for backend in manager.backends
         for module_path in backend.import_component_modules()
     )
 
@@ -287,6 +303,7 @@ __all__ = [
     "components_listed",
     "get_components_manager",
     "import_component_modules",
+    "import_live_component_modules",
     "iter_serialized_component_context_keys",
     "reached_components",
     "reset_components_manager_cache",

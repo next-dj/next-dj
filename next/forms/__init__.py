@@ -13,7 +13,7 @@ from django.forms import (
 )
 
 from . import checks, signals
-from .autodiscover import autodiscover_forms
+from .autodiscover import autodiscover_forms, declare_every_action
 from .backends import (
     ActionGuard,
     ActionRegistration,
@@ -204,6 +204,7 @@ __all__ = [
     "autodiscover_forms",
     "checks",
     "cleanup_extra_initial",
+    "declare_every_action",
     "field_spec",
     "form_spec",
     "formset_factory",

@@ -1556,18 +1556,21 @@ describe("Next.partial.submit", () => {
     expect(s.fields(0)).toEqual([["title", "x"]]);
     const events = s.dispatched.map((d) => d.event);
     expect(events).toEqual([
+      "partial:submit-start",
       "partial:before-request",
       "partial:before-apply",
       "partial:applied",
       "partial:settled",
+      "partial:submit-end",
     ]);
-    const applied = s.dispatched[2]!.detail;
+    const applied = s.dispatched[3]!.detail;
     expect(applied).toMatchObject({ envelope: outcome.envelope, ok: true });
-    expect(s.dispatched[3]!.detail).toEqual({
+    expect(s.dispatched[4]!.detail).toEqual({
       zones: ["z"],
       boundaries: [],
       status: "ok",
     });
+    expect(s.dispatched[5]!.detail).toMatchObject({ submitter: null, status: "ok" });
   });
 
   it("announces a submit event's start and end on the bus around the request", async () => {
@@ -1685,7 +1688,7 @@ describe("Next.partial.submit", () => {
     void s.partial.submit(form);
     await flush();
     expect(s.calls).toHaveLength(1);
-    expect(s.dispatched[0]!.detail).toMatchObject({
+    expect(s.dispatched[1]!.detail).toMatchObject({
       intent: { uid: `/plain/` },
     });
   });
@@ -2652,6 +2655,21 @@ describe("the kernel the chunks install against", () => {
     await expect(kernel.scripts()).rejects.toThrow("no scripts");
     await expect(kernel.load("intent")).resolves.toBeUndefined();
     expect(kernel.module("intent")).toBeUndefined();
+  });
+
+  it("aborts the request in flight on a queue", async () => {
+    const { surface, kernel } = lazyLayers();
+    const signals: AbortSignal[] = [];
+    surface._configure({
+      fetch: (_url, init) => {
+        signals.push(init.signal!);
+        return new Promise<Response>(() => undefined);
+      },
+    });
+    void surface.fetch({ url: "/", zone: "z", queue: "q" });
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    kernel.abort("q");
+    expect(signals[0]!.aborted).toBe(true);
   });
 
   it("watches an element into view through the triggers", () => {

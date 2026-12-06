@@ -90,6 +90,7 @@ function harness(
   diagnostics?: Diagnostics,
 ) {
   const requests: WireRequest[] = [];
+  const aborted: string[] = [];
   const watched: [Element, () => Sent][] = [];
   const mounts: [string, (el: Element) => void][] = [];
   const reload = vi.fn();
@@ -121,6 +122,7 @@ function harness(
       hook: (phase, _order, run) => void (hooks[phase] as unknown[]).push(run),
       watch: (target, send) => void watched.push([target, send]),
       diagnostics: () => diagnostics,
+      abort: (key) => void aborted.push(key),
     },
     { signal: controller.signal },
     reload,
@@ -134,6 +136,7 @@ function harness(
   return {
     partial,
     requests,
+    aborted,
     watched,
     reload,
     applier,
@@ -160,7 +163,7 @@ describe("client-trip triggers", () => {
     expect(h.requests[0]).toEqual({
       url: "/list/?q=1",
       headers: { "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" },
-      queue: "defer:1",
+      queue: "b-1",
       boundaries: [byId("b-1")],
     });
     expect(h.requests[1]!.boundaries).toEqual([byId("b-2")]);
@@ -195,10 +198,7 @@ describe("client-trip triggers", () => {
       await drain();
       document.documentElement.removeAttribute("data-next-streamed");
       document.body.removeAttribute("data-next-streamed");
-      expect(h.requests.map((request) => request.queue)).toEqual([
-        "defer:1",
-        "defer:2",
-      ]);
+      expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-2"]);
     },
   );
 
@@ -249,7 +249,7 @@ describe("client-trip triggers", () => {
     ]);
   });
 
-  it("loads a reused wrapper again on its own queue, aborting its stale trip", async () => {
+  it("loads a reused wrapper again, aborting the trip of its previous id", async () => {
     document.body.innerHTML = wrapper("b-1", LOAD);
     const h = harness();
     h.scan();
@@ -261,9 +261,20 @@ describe("client-trip triggers", () => {
     h.scan();
     await drain();
     expect(h.requests.map(({ headers, queue }) => [headers, queue])).toEqual([
-      [{ "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" }, "defer:1"],
-      [{ "X-Next-Zone": "b-2", "X-Next-Boundary": "tok-b-1" }, "defer:1"],
+      [{ "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" }, "b-1"],
+      [{ "X-Next-Zone": "b-2", "X-Next-Boundary": "tok-b-1" }, "b-2"],
     ]);
+    expect(h.aborted).toEqual(["b-1"]);
+  });
+
+  it("aborts the trip of a reused visible wrapper before it comes into view", () => {
+    document.body.innerHTML = wrapper("b-1", 'data-next-defer="visible"');
+    const h = harness();
+    h.scan();
+    byId("b-1").id = "b-2";
+    h.scan();
+    expect(h.watched).toHaveLength(2);
+    expect(h.aborted).toEqual(["b-1"]);
   });
 
   it("loads a manual wrapper from a fetch control inside its loading content", async () => {
@@ -282,7 +293,8 @@ describe("client-trip triggers", () => {
     document.querySelector("a")!.dispatchEvent(follow);
     await drain();
     expect([click.defaultPrevented, follow.defaultPrevented]).toEqual([true, true]);
-    expect(h.requests.map((request) => request.queue)).toEqual(["defer:1", "defer:1"]);
+    expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-1"]);
+    expect(h.aborted).toEqual([]);
   });
 
   it("ignores a fetch control outside a wrapper and clicks on anything else", async () => {
@@ -318,7 +330,7 @@ describe("client-trip triggers", () => {
     await h.fetch({ url: "/other/", zone: "z" });
     const sent = h.requests.map((r) => [r.url, r.zone, r.queue]);
     expect(sent).toEqual([
-      ["/list/?q=1", undefined, "defer:1"],
+      ["/list/?q=1", undefined, "b-1"],
       ["/list/?q=1", "z", undefined],
       ["/other/", "z", undefined],
     ]);
@@ -682,7 +694,7 @@ describe("incomplete boundaries", () => {
     vi.advanceTimersByTime(1);
     await drain();
     expect(h.requests.map((request) => request.queue ?? request.zone)).toEqual([
-      "defer:1",
+      "b-1",
       "z",
     ]);
     settle([]);
@@ -706,7 +718,7 @@ describe("incomplete boundaries", () => {
     vi.advanceTimersByTime(0);
     vi.advanceTimersByTime(1);
     await drain();
-    expect(h.requests.map((request) => request.queue)).toEqual(["defer:1", "defer:2"]);
+    expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-2"]);
   });
 
   it.each([429, 503])("stops re-requesting after a %i", async (status) => {

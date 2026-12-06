@@ -18,6 +18,7 @@ from next.forms.checks import (
     check_form_wizard_steps,
     check_forms_outside_base_dir,
     check_invalid_form_meta_scope,
+    check_render_invalid_page_signature,
     check_shared_action_name_collisions,
     check_wizard_step_actions,
     check_wizard_step_field_collisions,
@@ -322,6 +323,40 @@ def _shaper_errors(*backends: RegistryFormActionBackend) -> list:
     manager.backends = tuple(backends)
     with patch("next.forms.checks.config.form_action_manager", manager):
         return check_form_action_shapers()
+
+
+class _BareRerenderBackend(RegistryFormActionBackend):
+    """Backend overriding `render_invalid_page` with no `uid` parameter."""
+
+    def render_invalid_page(self, request, action_name, form, page_file_path=None):
+        return ""
+
+
+class _KwargsRerenderBackend(RegistryFormActionBackend):
+    """Backend overriding `render_invalid_page` with catch-all keywords."""
+
+    def render_invalid_page(self, request, action_name, form, **kwargs):
+        return ""
+
+
+def _rerender_errors(*backends: RegistryFormActionBackend) -> list:
+    manager = MagicMock(spec=FormActionManager)
+    manager.backends = tuple(backends)
+    with patch("next.forms.checks.config.form_action_manager", manager):
+        return check_render_invalid_page_signature()
+
+
+class TestRenderInvalidPageSignatureCheck:
+    """`next.forms.E025` finds a `render_invalid_page` the dispatch cannot call."""
+
+    def test_the_bundled_and_a_kwargs_override_are_clean(self) -> None:
+        backends = (RegistryFormActionBackend(), _KwargsRerenderBackend())
+        assert _rerender_errors(*backends) == []
+
+    def test_an_override_without_uid_is_an_error(self) -> None:
+        (error,) = _rerender_errors(_BareRerenderBackend())
+        assert error.id == "next.forms.E025"
+        assert "'_BareRerenderBackend'" in error.msg
 
 
 class TestFormActionShapersCheck:

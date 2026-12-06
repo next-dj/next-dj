@@ -1,5 +1,8 @@
 """System checks for the `NEXT_FRAMEWORK` keys the forms subsystem reads."""
 
+import inspect
+from collections.abc import Callable
+
 from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
@@ -15,6 +18,7 @@ from next.forms.codes import (
     E_FORMS_BACKEND_NOT_STRING,
     E_FORMS_BACKEND_WRONG_BASE,
     E_FORMS_BACKENDS_NOT_LIST,
+    E_FORMS_RENDER_INVALID_PAGE_NO_UID,
     E_FORMS_SHAPER_INVALID,
     E_FORMS_WIZARD_BACKEND_NOT_DICT,
     E_FORMS_WIZARD_BACKEND_NOT_IMPORTABLE,
@@ -113,6 +117,32 @@ def check_form_action_shapers(*args: object, **kwargs: object) -> list[CheckMess
                 )
             )
     return errors
+
+
+@register(NEXT)
+def check_render_invalid_page_signature(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Report a `render_invalid_page` that takes no `uid` (`next.forms.E025`)."""
+    return [
+        E_FORMS_RENDER_INVALID_PAGE_NO_UID.emit(
+            f"Form action backend {type(backend).__name__!r} overrides "
+            "render_invalid_page without the keyword-only uid parameter, so every "
+            "invalid submission it re-renders fails with a TypeError.",
+            obj=settings,
+        )
+        for backend in form_action_manager.backends
+        if not _takes_uid(backend.render_invalid_page)
+    ]
+
+
+def _takes_uid(method: Callable[..., object]) -> bool:
+    """Return whether `method` accepts `uid` as a keyword, by name or through kwargs."""
+    return any(
+        parameter.kind is parameter.VAR_KEYWORD
+        or (parameter.name == "uid" and parameter.kind is not parameter.POSITIONAL_ONLY)
+        for parameter in inspect.signature(method).parameters.values()
+    )
 
 
 @register(NEXT)

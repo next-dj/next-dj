@@ -41,7 +41,7 @@ const ZONE = `[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
-  "partial" | "serve" | "hook" | "watch" | "diagnostics"
+  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -71,7 +71,6 @@ export function createDefer(
   const queues = new WeakMap<Element, string>();
   const queued: Element[] = [];
   let halted = false;
-  let trips = 0;
 
   // A 409 or an expired token needs a fresh page, reloaded once per session.
   function reloadOnce(): boolean {
@@ -95,12 +94,13 @@ export function createDefer(
     return outcome;
   }
 
-  // An element keeps one queue across the renders that reuse it, so its new trip aborts
-  // the one of the previous render, whose release would put back a stale state.
-  function queueOf(el: Element): string {
-    const queue = queues.get(el) ?? `defer:${++trips}`;
-    queues.set(el, queue);
-    return queue;
+  // A morph that reuses an element under the id of a new render leaves the trip of the
+  // old id on a queue of its own, whose release would put back a stale state, so the
+  // activation drops it even while a visible boundary waits out of view.
+  function requeue(el: Element): void {
+    const last = queues.get(el);
+    if (last !== undefined && last !== el.id) kernel.abort(last);
+    queues.set(el, el.id);
   }
 
   // The token travels where the boundary's carrier says: a header, the query or a body.
@@ -110,12 +110,7 @@ export function createDefer(
     );
     const url = new URL(partial.layers.urlFor(el), location.href);
     const headers: Record<string, string> = { [HEADER_ZONE]: el.id };
-    const sent: WireRequest = {
-      url: "",
-      headers,
-      queue: queueOf(el),
-      boundaries: [el],
-    };
+    const sent: WireRequest = { url: "", headers, queue: el.id, boundaries: [el] };
     if (place === "query") url.searchParams.set(field, token);
     else if (place === "body") {
       sent.method = "POST";
@@ -190,6 +185,7 @@ export function createDefer(
     const trip = [el.id, el.getAttribute(ATTR_TOKEN)].join(" ");
     if (seen.get(el) === trip) return;
     seen.set(el, trip);
+    requeue(el);
     if (mode === "load") load(el);
     if (mode === "visible") kernel.watch(el, () => request(el, true).then(rearm));
   }

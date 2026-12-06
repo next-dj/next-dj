@@ -133,7 +133,7 @@ Override ``shape_response`` to change the envelope without touching the HTML, fo
 ``ActionOutcomeKind.INVALID`` only ever represents a failed validation.
 A valid submission whose handler returns ``None`` leaves the pipeline as a ``RESULT`` outcome.
 Its default envelope re-renders the origin without re-entering ``shape_response``, so the 422 override never touches successful submissions.
-Override ``render_invalid_page`` instead when only the error HTML changes and the envelope stays as shipped.
+Override ``render_invalid_page`` instead when only the error HTML changes and the envelope stays as shipped, keeping its keyword-only ``uid`` parameter, which every caller passes.
 See :doc:`/content/topics/forms/backends` for the two customisation layers and the ``ActionOutcome`` fields.
 
 .. warning::
