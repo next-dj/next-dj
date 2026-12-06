@@ -1,6 +1,7 @@
 import importlib.util
 import re
 from html import unescape
+from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 
@@ -573,7 +574,24 @@ class TestAuditTotals:
 
 
 _NONCE = re.compile(r"script-src 'strict-dynamic' 'nonce-([^']+)'")
-_SCRIPT_TAG = re.compile(r"<script\b[^>]*>")
+
+
+class _StartTags(HTMLParser):
+    """Collect the name and attributes of every start tag of a document."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+
+def _start_tags(body: str) -> list[tuple[str, dict[str, str | None]]]:
+    parser = _StartTags()
+    parser.feed(body)
+    parser.close()
+    return parser.tags
 
 
 class TestContentSecurityPolicy:
@@ -591,11 +609,11 @@ class TestContentSecurityPolicy:
         assert nonce
         assert f"style-src 'self' 'nonce-{nonce[1]}'" in policy
         assert "unsafe-inline" not in policy
-        body = response.content.decode()
-        scripts = _SCRIPT_TAG.findall(body)
+        tags = _start_tags(response.content.decode())
+        scripts = [attrs for name, attrs in tags if name == "script"]
         assert scripts
-        assert all(f'nonce="{nonce[1]}"' in tag for tag in scripts)
-        assert " style=" not in body
+        assert all(attrs.get("nonce") == nonce[1] for attrs in scripts)
+        assert not [name for name, attrs in tags if "style" in attrs]
 
     def test_the_head_links_the_built_stylesheet_instead_of_the_play_cdn(
         self, next_client

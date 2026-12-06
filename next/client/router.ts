@@ -130,7 +130,15 @@ export interface Turn {
 /** The seams the router hands its history and the intent chunk. */
 export interface HistoryHost extends Pick<
   Kernel,
-  "headers" | "parse" | "serve" | "served" | "hook" | "scripts" | "nonce" | "rested"
+  | "headers"
+  | "parse"
+  | "serve"
+  | "served"
+  | "hook"
+  | "scripts"
+  | "nonce"
+  | "rested"
+  | "rest"
 > {
   partial: Pick<PartialSurface, "apply" | "layers">;
   settings: () => Settings;
@@ -183,6 +191,7 @@ export type RouterKernel = Pick<
   | "parse"
   | "sweep"
   | "rested"
+  | "rest"
 >;
 
 interface How extends VisitOptions {
@@ -746,6 +755,7 @@ export function createRouter(
     scripts: kernel.scripts,
     nonce: kernel.nonce,
     rested: kernel.rested,
+    rest: kernel.rest,
     settings: () => state.cfg,
     context: kernel.context,
     region: (target) => region(kit, target),

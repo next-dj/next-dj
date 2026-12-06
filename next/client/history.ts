@@ -16,7 +16,6 @@ import {
   LOADING,
   blank,
   matching,
-  rest,
 } from "./protocol";
 import type { Rest } from "./protocol";
 import type { HistoryHost, Turn } from "./router";
@@ -249,7 +248,7 @@ export function createHistory(
       if (fresh)
         nodes.querySelectorAll(BUSY).forEach((copy, index) => {
           const resting = rests[index];
-          if (resting) rest(copy, resting);
+          if (resting) host.rest(copy, resting);
         });
       doc.title = title;
       partial.apply(
