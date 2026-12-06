@@ -60,6 +60,7 @@ import {
   matching,
   now,
   requestTimeout,
+  rest,
   stamped,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
@@ -559,6 +560,7 @@ export function createPartial(deps: PartialDeps): Runtime {
     fire: announce(),
     mark: markBusy,
     busy: isBusy,
+    rest,
     stamped,
     now,
     headers: (headers) => wire.headers({ url: "", headers }, "GET"),

@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+from csp.constants import NONCE, NONE, SELF, STRICT_DYNAMIC
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -9,6 +11,8 @@ SECRET_KEY = "django-insecure-audit-forms-replace-me"
 DEBUG = True
 
 ALLOWED_HOSTS: list[str] = ["*"]
+
+SITE_URL = "https://access.example"
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -22,6 +26,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "csp.middleware.CSPMiddleware",
     "next.middleware.CompressionMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -32,6 +37,16 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "config.urls"
+
+CONTENT_SECURITY_POLICY = {
+    "DIRECTIVES": {
+        "script-src": [STRICT_DYNAMIC, NONCE],
+        "style-src": [SELF, NONCE],
+        "img-src": [SELF, SITE_URL],
+        "object-src": [NONE],
+        "base-uri": [NONE],
+    }
+}
 
 TEMPLATES = [
     {
@@ -106,7 +121,7 @@ NEXT_FRAMEWORK = {
         "OPTIONS": {"CACHE_ALIAS": "wizards", "TIMEOUT": 1800},
     },
     "STATIC_VERSION": "v1",
-    "SITE": {"URL": "https://access.example", "NAME": "next.dj audit"},
+    "SITE": {"URL": SITE_URL, "NAME": "next.dj audit"},
     "METADATA": {
         "DEFAULTS": {
             "viewport": "width=device-width, initial-scale=1",

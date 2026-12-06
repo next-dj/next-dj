@@ -564,6 +564,84 @@ class TestAuditTotals:
         assert "data-audit-skeleton" not in body
 
 
+_NONCE = re.compile(r"script-src 'strict-dynamic' 'nonce-([^']+)'")
+_SCRIPT_TAG = re.compile(r"<script\b[^>]*>")
+
+
+class TestContentSecurityPolicy:
+    """Every page runs under a nonce policy that admits no inline style or script."""
+
+    @pytest.mark.parametrize(
+        "path", ["/", "/request/identity/", LOG_URL, "/admin/channels/"]
+    )
+    def test_every_script_carries_the_nonce_and_no_tag_an_inline_style(
+        self, next_client, path: str
+    ) -> None:
+        response = next_client.get(path)
+        policy = response.headers["Content-Security-Policy"]
+        nonce = _NONCE.search(policy)
+        assert nonce
+        assert f"style-src 'self' 'nonce-{nonce[1]}'" in policy
+        assert "unsafe-inline" not in policy
+        body = response.content.decode()
+        scripts = _SCRIPT_TAG.findall(body)
+        assert scripts
+        assert all(f'nonce="{nonce[1]}"' in tag for tag in scripts)
+        assert " style=" not in body
+
+    def test_the_head_links_the_built_stylesheet_instead_of_the_play_cdn(
+        self, next_client
+    ) -> None:
+        body = next_client.get("/").content.decode()
+        assert 'rel="stylesheet" href="/static/access/dist/tailwind.css' in body
+        assert "cdn.tailwindcss.com" not in body
+        assert "tailwind.config" not in body
+
+
+CHANNELS_URL = "/admin/channels/"
+
+
+def _write_rows(*sources: str) -> None:
+    for source in sources:
+        AuditEntry.objects.create(
+            action_name=WIZARD_ACTION,
+            kind=AuditEntry.KIND_DISPATCHED,
+            source=source,
+            response_status=302,
+        )
+
+
+class TestChannelBalance:
+    """The share of each channel loads on its own request once the page has painted."""
+
+    def test_the_full_render_holds_the_skeleton_and_counts_nothing(
+        self, next_client
+    ) -> None:
+        body = next_client.get(CHANNELS_URL).content.decode()
+        assert 'data-next-defer="load"' in body
+        assert "data-channel-skeleton" in body
+        assert "data-channel-balance" not in body
+
+    def test_the_nav_links_the_page(self, next_client) -> None:
+        body = next_client.get("/").content.decode()
+        assert find_anchor(body, href=CHANNELS_URL, text="Channels")
+
+    def test_each_channel_carries_its_share_of_the_log(self, next_client) -> None:
+        _write_rows(*[AuditEntry.SOURCE_BACKEND] * 3, AuditEntry.SOURCE_SIGNAL)
+
+        balance = next_client.get_boundary(CHANNELS_URL, "channel_balance")
+        assert balance.state == "ready"
+        assert 'data-channel-meter="backend" data-share="75"' in balance.html
+        assert 'data-channel-meter="signal" data-share="25"' in balance.html
+        assert "3 rows · 75%" in balance.html
+        assert "style=" not in balance.html
+
+    def test_an_empty_log_gives_every_channel_no_share(self, next_client) -> None:
+        balance = next_client.get_boundary(CHANNELS_URL, "channel_balance")
+        assert 'data-channel-meter="backend" data-share="0"' in balance.html
+        assert 'data-channel-meter="signal" data-share="0"' in balance.html
+
+
 class TestAuditLogWindows:
     """The log pages by a cursor over `(-created_at, -pk)`, one batch per request."""
 
@@ -1054,9 +1132,10 @@ class TestPageMetadata:
             ("/request/identity/", "Request access · next.dj audit", True),
             ("/request/{pk}/audit/", "Request #{pk} · next.dj audit", True),
             ("/admin/audit/", "Audit log · next.dj audit", True),
+            ("/admin/channels/", "Channel balance · next.dj audit", True),
             ("/request/{pk}/receipt/", "Receipt · Request #{pk} · next.dj audit", True),
         ],
-        ids=["landing", "wizard", "request-audit", "audit-log", "receipt"],
+        ids=["landing", "wizard", "request-audit", "audit-log", "channels", "receipt"],
     )
     def test_each_page_carries_its_title_and_robots(
         self,

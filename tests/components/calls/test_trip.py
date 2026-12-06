@@ -56,6 +56,33 @@ class TestClientTrip:
         assert held.session is not None
         assert not held.session.jobs
 
+    def test_a_declaration_without_a_snapshot_marks_the_idle_wrapper(
+        self, site: ComponentSite, request_for
+    ) -> None:
+        module = HEAD + 'component.defer("load", props=("x",), snapshot=False)\n'
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=module)
+        with deferring(request=request_for(AnonymousUser())):
+            shell = site.render("{% component 'card' x='1' %}")
+        assert 'data-next-snapshot="off"' in shell
+
+    def test_a_call_site_that_streams_drops_the_mark(
+        self, site: ComponentSite, request_for
+    ) -> None:
+        module = HEAD + 'component.defer("load", props=("x",), snapshot=False)\n'
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=module)
+        with deferring(request=request_for(AnonymousUser())):
+            shell = site.render("{% component 'card' x='1' defer='stream' %}")
+        assert 'data-next-state="loading"' in shell
+        assert "data-next-snapshot" not in shell
+
+    def test_a_kept_snapshot_writes_no_mark(
+        self, site: ComponentSite, request_for
+    ) -> None:
+        site.add("card", "<b>{{ x }}</b>", loading="L", module=TRIP)
+        with deferring(request=request_for(AnonymousUser())):
+            shell = site.render("{% component 'card' x='1' %}")
+        assert "data-next-snapshot" not in shell
+
     @pytest.mark.parametrize("value", [False, None, 0, 1.5, ["a", 2]])
     def test_an_unannotated_prop_reloads_with_its_inline_value(
         self, site: ComponentSite, value: object, request_for

@@ -4,7 +4,12 @@ Importing the package registers every check.
 """
 
 from .backends import check_defer_backends
-from .calls import check_client_calls, check_declared_props, check_prop_types
+from .calls import (
+    check_client_calls,
+    check_declared_props,
+    check_prop_types,
+    check_snapshot_trips,
+)
 from .connections import (
     check_connection_budget,
     check_connection_sources,
@@ -44,6 +49,7 @@ __all__ = [
     "check_pool_budget",
     "check_pool_timeout",
     "check_prop_types",
+    "check_snapshot_trips",
     "check_stream_nonce",
     "check_thread_sources",
     "check_token_binding",

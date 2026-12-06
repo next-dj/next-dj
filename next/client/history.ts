@@ -5,7 +5,17 @@ import type { MorphPatch, Target } from "./apply";
 import type { Layout } from "./layout";
 import { between } from "./morph";
 import type { Bounds } from "./morph";
-import { ATTR_SCROLL_REGION, blank, matching } from "./protocol";
+import {
+  ATTR_BOUNDARY,
+  ATTR_BUSY,
+  ATTR_SCROLL_REGION,
+  ATTR_SNAPSHOT,
+  ATTR_STATE,
+  ATTR_TOKEN,
+  LOADING,
+  blank,
+  matching,
+} from "./protocol";
 import type { HistoryHost, Turn } from "./router";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
 
@@ -13,8 +23,10 @@ import { createSwap, persist, retire, sheets, slice } from "./swap";
 export interface History {
   /** Save the scroll of the entry left and snapshot its slot when target is given. */
   leave(key: string, target?: Target): void;
-  /** Put back the snapshot of entry to on Back, answering when it was taken. */
+  /** Put back the snapshot of entry to on Back, answering when it was taken or 0. */
   pop(from: string, to: string, keep: boolean, owner: string): number | undefined;
+  /** Fetch again each boundary of the slot put back that a snapshot may not keep. */
+  revive(): void;
   /** Restore the saved scroll of an entry, false while the page is still too short. */
   place(key: string): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
@@ -58,25 +70,40 @@ const FOREIGN = "nx:foreign";
 const FIELDS = "input:not([type=file]),textarea,select";
 const TOGGLES = /^(checkbox|radio)$/;
 
-// A snapshot travels as markup, which keeps no typed value, so each field of the copy
-// takes what the user typed into the attribute the restore reads back. The live fields
-// are read, as a copy keeps no selected option.
-function freeze(bounds: Bounds, content: HTMLTemplateElement): HTMLTemplateElement {
-  const copies = content.content.querySelectorAll<Field>(FIELDS);
-  between(bounds)
-    .flatMap((node) => matching(node, FIELDS) as Field[])
-    .forEach((live, index) => {
-      const copy = copies.item(index);
-      if (live instanceof HTMLSelectElement)
-        [...live.options].forEach((option, at) =>
-          (copy as HTMLSelectElement).options
-            .item(at)
-            ?.toggleAttribute("selected", option.selected),
-        );
-      else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
-      else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
-      else copy.setAttribute("value", live.value);
-    });
+const BUSY = `[${ATTR_BUSY}]`;
+const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_STATE}=ready]`;
+
+// Each element of the copy matching the selector, paired with its live original.
+function pairs<T extends Element>(
+  bounds: Bounds,
+  content: HTMLTemplateElement,
+  selector: string,
+): [live: T, copy: T][] {
+  const copies = content.content.querySelectorAll<T>(selector);
+  return between(bounds)
+    .flatMap((node) => matching(node, selector) as T[])
+    .map((live, index) => [live, copies.item(index)]);
+}
+
+// The copy keeps the page at rest, a busy element in its state before the request the
+// visit aborts, and each field with what was typed, since a clone keeps no selection.
+function freeze(
+  host: HistoryHost,
+  bounds: Bounds,
+  content: HTMLTemplateElement,
+): HTMLTemplateElement {
+  for (const [live, copy] of pairs(bounds, content, BUSY)) host.rest(live, copy);
+  for (const [live, copy] of pairs<Field>(bounds, content, FIELDS)) {
+    if (live instanceof HTMLSelectElement)
+      [...live.options].forEach((option, at) =>
+        (copy as HTMLSelectElement).options
+          .item(at)
+          ?.toggleAttribute("selected", option.selected),
+      );
+    else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
+    else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
+    else copy.setAttribute("value", live.value);
+  }
   return content;
 }
 
@@ -88,6 +115,7 @@ export function createHistory(
   const doc = document;
   const snapshots = new Map<string, Snapshot>();
   const plain = new Set<string>();
+  let revived: Element[] = [];
   const bound = (): number => host.settings().snapshots ?? 10;
   const foreign = ((): Set<string> => {
     try {
@@ -135,14 +163,16 @@ export function createHistory(
     const context = Object.entries(host.context()).filter(
       ([name]) => !name.startsWith("$"),
     );
+    const content = freeze(host, bounds, slice(bounds));
     snapshots.set(key, {
       chain: host.chain(),
       target,
-      content: freeze(bounds, slice(bounds)),
+      content,
       title: doc.title,
       sheets: sheets(),
       context: Object.fromEntries(context),
-      at: Date.now(),
+      // A boundary its stream left loading has nothing to fill it, so Back revalidates.
+      at: content.content.querySelector(LOADING) === null ? Date.now() : 0,
     });
     for (const old of snapshots.keys())
       if (snapshots.size > bound()) snapshots.delete(old);
@@ -195,15 +225,25 @@ export function createHistory(
           version: "",
           ops: [
             { op: "context", data: blank({ ...context }, host.context()) },
-            { op: "morph", target, html: content.innerHTML },
+            // Nodes, as markup would parse a style a script set as one a CSP refuses.
+            {
+              op: "morph",
+              target,
+              content: content.content.cloneNode(true) as DocumentFragment,
+            },
           ],
         },
         { before, done: placePersisted, owner },
       );
       host.chain([...current.slice(0, depth(current)), ...chain.slice(depth(chain))]);
+      revived = between(bounds).flatMap((node) => matching(node, REVIVED));
       retire(kept);
       place(to);
       return at;
+    },
+    revive() {
+      const fetch = host.served("fetch");
+      for (const el of revived.splice(0)) void fetch?.(el);
     },
     place,
     top(hash) {

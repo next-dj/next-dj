@@ -46,6 +46,22 @@ class TestComponentDefer:
             mode=DeferMode.VISIBLE, timeout=2.0, props=("sku",)
         )
 
+    def test_snapshot_false_reaches_the_options(self, tmp_path) -> None:
+        module_path = _module(
+            tmp_path / "card", "component.defer('load', snapshot=False)"
+        )
+        assert defer_declarations.options(module_path) == BoundaryOptions(
+            mode=DeferMode.LOAD, snapshot=False
+        )
+
+    def test_a_snapshot_that_is_no_bool_raises(self, tmp_path) -> None:
+        site = _site(tmp_path / "card" / "component.py")
+        with pytest.raises(
+            ImproperlyConfigured, match="snapshot must be True or False"
+        ):
+            defer_declarations.defer(site, {"mode": "load", "snapshot": "off"})
+        assert defer_declarations.options(site.path) is None
+
     def test_the_defaults_stream(self, tmp_path) -> None:
         module_path = _module(tmp_path / "card", "component.defer()")
         assert defer_declarations.options(module_path) == BoundaryOptions(

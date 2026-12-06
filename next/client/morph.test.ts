@@ -218,6 +218,34 @@ describe("morph attribute sync", () => {
     expect(target.getAttribute("aria-busy")).toBe("false");
   });
 
+  it("syncs a style through the CSSOM and never as an attribute", () => {
+    const target = mount('<div id="x" style="color: red"></div>');
+    const spy = vi.spyOn(target, "setAttribute");
+    morph(target, '<div id="x" style="color: blue"></div>');
+    expect((target as HTMLElement).style.color).toBe("blue");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("leaves a style the new node spells apart but declares alike", () => {
+    const target = mount('<div id="x" style="color: red;"></div>');
+    const changed = vi.fn();
+    target.addEventListener("next:morph-attribute", changed);
+    morph(target, '<div id="x" style="color:red"></div>', { events: true });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("writes the style attribute of an element outside the CSSOM", () => {
+    const item = (style: string): Element => {
+      const el = document.createElementNS("urn:x", "item");
+      el.setAttribute("style", style);
+      return el;
+    };
+    const target = item("a");
+    document.body.append(target);
+    morph(target, item("b"));
+    expect(target.getAttribute("style")).toBe("b");
+  });
+
   it("a cancelled remove keeps the stale attribute", () => {
     const target = mount('<div id="x" data-stale="1"></div>');
     target.addEventListener("next:morph-attribute", (e) => {

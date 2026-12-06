@@ -1,11 +1,12 @@
 <!DOCTYPE html>
 <html lang="en">
-{% component "page_head" %}
+{% component "page_head" stylesheet="access/dist/tailwind.css" %}
 <body class="min-h-screen flex flex-col">
   {% #component "app_shell" brand="next.dj access requests" brand_href="/" brand_icon="🛂" %}
     {% #slot "nav" %}
       {% component "nav_link" url_name="next:page_" label="Home" variant="bar" %}
       {% component "nav_link" url_name="next:page_admin_audit" label="Audit log" variant="bar" %}
+      {% component "nav_link" url_name="next:page_admin_channels" label="Channels" variant="bar" %}
     {% /slot %}
     {% #slot "actions" %}
       {# Same layer opener as the landing page, so both entry points run the wizard as a modal. #}

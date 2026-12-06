@@ -82,6 +82,7 @@ dev = [
     "pytest-randomly==5.1.0",
     "defusedxml==0.7.1",
     "types-defusedxml==0.7.0.20260504",
+    "django-csp>=4.0",
 ]
 compat = [
     "django-crispy-forms>=2.3",
@@ -102,6 +103,7 @@ e2e = [
     "wsproto>=1.2",
     "websockets>=16",
     "playwright==1.65.2",
+    "django-csp>=4.0",
 ]
 docs = [
     "defusedxml==0.7.1",

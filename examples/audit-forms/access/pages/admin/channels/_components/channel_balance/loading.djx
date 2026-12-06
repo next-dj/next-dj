@@ -1,0 +1,5 @@
+<div data-channel-skeleton aria-hidden="true" class="space-y-5">
+  {% for _ in "xx" %}
+    <div class="h-10 animate-pulse rounded-md bg-muted"></div>
+  {% endfor %}
+</div>

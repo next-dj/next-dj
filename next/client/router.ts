@@ -130,7 +130,7 @@ export interface Turn {
 /** The seams the router hands its history and the intent chunk. */
 export interface HistoryHost extends Pick<
   Kernel,
-  "headers" | "parse" | "serve" | "hook" | "scripts" | "nonce"
+  "headers" | "parse" | "serve" | "served" | "hook" | "scripts" | "nonce" | "rest"
 > {
   partial: Pick<PartialSurface, "apply" | "layers">;
   settings: () => Settings;
@@ -182,6 +182,7 @@ export type RouterKernel = Pick<
   | "arm"
   | "parse"
   | "sweep"
+  | "rest"
 >;
 
 interface How extends VisitOptions {
@@ -698,6 +699,7 @@ function popped(kit: Kit): string | undefined {
     if (at !== undefined && Date.now() - at < (state.cfg.prefetch_ttl ?? 30) * 1000) {
       state.active?.abort();
       state.snap = true;
+      history.revive();
     } else
       void navigate(kit, new URL(location.href), {
         pop: true,
@@ -740,9 +742,11 @@ export function createRouter(
     headers: kernel.headers,
     parse: kernel.parse,
     serve: kernel.serve,
+    served: kernel.served,
     hook: kernel.hook,
     scripts: kernel.scripts,
     nonce: kernel.nonce,
+    rest: kernel.rest,
     settings: () => state.cfg,
     context: kernel.context,
     region: (target) => region(kit, target),

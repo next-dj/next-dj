@@ -16,6 +16,7 @@ from next.partial.keys import (
     DETAIL_ATTR,
     DIGEST_ATTR,
     ERROR_ATTR,
+    SNAPSHOT_ATTR,
     SOURCE_ATTR,
     STATE_ATTR,
 )
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 _LOADING: Final = f' {STATE_ATTR}="loading" aria-busy="true"'
 _IDLE: Final = f' {STATE_ATTR}="idle"'
 _ADOPTED: Final = f" {ADOPTED_ATTR}"
+_UNSNAPPED: Final = f' {SNAPSHOT_ATTR}="off"'
 STATE: Final = f' {STATE_ATTR}="'
 _OPENED: Final = re.compile(r"([0-9]+):([A-Za-z][A-Za-z0-9-]*)?-->")
 _CLOSED: Final = re.compile(r"[0-9]+-->")
@@ -156,6 +158,8 @@ def idle(
     """
     tag = call.tag
     attributes = f'{_identity(ident, call)} {DEFER_ATTR}="{mode.value}"{token}'
+    if not call.options.snapshot:
+        attributes += _UNSNAPPED
     if failure is not None:
         return closed(tag, attributes, loading, failure.kind, failure)
     if tag is None:

@@ -8,6 +8,7 @@ from next.defer.checks.calls import (
     check_client_calls,
     check_declared_props,
     check_prop_types,
+    check_snapshot_trips,
     deferred_components,
     mints_tokens,
 )
@@ -104,6 +105,57 @@ class TestShape:
     def test_a_call_inside_a_component_template_is_read(self, tmp_path: Path) -> None:
         files = {"_components/outer/component.djx": '{% component "card" x=1 %}'}
         assert _ids(tmp_path, '{% component "outer" %}', **files) == ["next.defer.E004"]
+
+
+def _snapshot_ids(tmp_path: Path, body: str, module: str) -> list[str]:
+    root = _tree(tmp_path, body, **{"_components/card/component.py": module})
+    messages = run_check(check_snapshot_trips, root, COMPONENT_BACKENDS=COMPONENTS)
+    return [message.id for message in messages]
+
+
+def _unsnapped(mode: str) -> str:
+    return (
+        "from next.components import component\n\n"
+        f'component.defer("{mode}", props=("sku",), snapshot=False)\n'
+    )
+
+
+class TestSnapshotTrips:
+    """`next.defer.W017` reports a `snapshot=False` no client trip can honour."""
+
+    @pytest.mark.parametrize("mode", ["stream", "inline"])
+    def test_a_mode_without_a_token_warns(self, tmp_path: Path, mode: str) -> None:
+        body = '{% component "card" sku="a" %}'
+        assert _snapshot_ids(tmp_path, body, _unsnapped(mode)) == ["next.defer.W017"]
+
+    def test_a_client_trip_declaration_is_silent(self, tmp_path: Path) -> None:
+        body = '{% component "card" sku="a" %}'
+        assert _snapshot_ids(tmp_path, body, _unsnapped("visible")) == []
+
+    def test_a_call_site_that_loads_it_on_the_client_is_silent(
+        self, tmp_path: Path
+    ) -> None:
+        body = '{% component "card" sku="a" defer="manual" %}'
+        assert _snapshot_ids(tmp_path, body, _unsnapped("stream")) == []
+
+    def test_a_kept_snapshot_is_silent(self, tmp_path: Path) -> None:
+        assert _snapshot_ids(tmp_path, '{% component "card" sku="a" %}', _CARD) == []
+
+    def test_the_warning_names_the_component_and_the_way_out(
+        self, tmp_path: Path
+    ) -> None:
+        root = _tree(
+            tmp_path,
+            "<p></p>",
+            **{"_components/card/component.py": _unsnapped("stream")},
+        )
+        (message,) = run_check(
+            check_snapshot_trips, root, COMPONENT_BACKENDS=COMPONENTS
+        )
+        assert "'card' declares snapshot=False" in message.msg
+        assert message.hint is not None
+        assert "load, visible or manual" in message.hint
+        assert message.obj == str(root / "_components/card/component.py")
 
 
 class TestMintsTokens:

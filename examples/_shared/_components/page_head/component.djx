@@ -1,7 +1,7 @@
 <head>
   <meta charset="utf-8">
   {% metadata %}
-  <script src="https://cdn.tailwindcss.com{% if tailwind_plugins %}?plugins={{ tailwind_plugins }}{% endif %}"></script>
+  {% if not stylesheet %}<script src="https://cdn.tailwindcss.com{% if tailwind_plugins %}?plugins={{ tailwind_plugins }}{% endif %}"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -64,9 +64,9 @@
         },
       },
     };
-  </script>
+  </script>{% endif %}
   {% use_style "shared/css/tokens.css" %}
-  {% use_style "shared/css/base.css" %}
+  {% use_style "shared/css/base.css" %}{% if stylesheet %}{% use_style stylesheet %}{% endif %}
   {% use_module "shared/js/base.mjs" %}
   {% collect_styles %}
   {% set_slot "extra" %}

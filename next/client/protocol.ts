@@ -127,6 +127,16 @@ function put(el: Element, name: string, value: string | null): void {
 
 export const isBusy = (el: Element): boolean => holds.has(el);
 
+/** Put on a copy of a busy element the state and error it had before it went busy. */
+export function rest(live: Element, copy: Element): void {
+  const held = holds.get(live);
+  if (held === undefined) return;
+  copy.removeAttribute(ATTR_BUSY);
+  copy.removeAttribute("aria-busy");
+  put(copy, ATTR_STATE, held[1]);
+  put(copy, ATTR_ERROR, held[2]);
+}
+
 export function markBusy(
   elements: readonly (Element | null)[],
   quiet?: boolean,

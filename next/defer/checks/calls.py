@@ -31,6 +31,7 @@ from next.defer.codes import (
     E_DEFER_CALL_PASSES_NON_PROPS,
     E_DEFER_PROP_TOKEN_UNMINTABLE,
     W_DEFER_RELOAD_READS_UNDECLARED,
+    W_DEFER_SNAPSHOT_WITHOUT_TRIP,
     W_DEFER_UNGUARDED_RELOAD,
 )
 from next.defer.errors import BoundaryPropsError
@@ -336,6 +337,38 @@ def check_client_calls(*args: object, **kwargs: object) -> list[CheckMessage]:
     return list(messages.values())
 
 
+def _unsnapped(info: ComponentInfo) -> bool:
+    """Whether `info` declares `snapshot=False` with a mode that holds no token."""
+    options = defer_declarations.options(info.module_path)
+    return (
+        options is not None and not options.snapshot and not client_mode(options.mode)
+    )
+
+
+@register(Tags.templates, NEXT)
+def check_snapshot_trips(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn about a `snapshot=False` that holds no token (`next.defer.W017`).
+
+    Only a client-trip boundary holds a token the router can fetch it with again.
+    """
+    unsnapped = [info for info in _components() if _unsnapped(info)]
+    if not unsnapped:
+        return []
+    tripped = {call.info.module_path for call in client_calls()}
+    return [
+        W_DEFER_SNAPSHOT_WITHOUT_TRIP.emit(
+            f"Component {info.name!r} declares snapshot=False, and neither its "
+            "component.defer() nor a call of it loads it on a later request, so it "
+            "holds no token a restored snapshot could fetch it with.",
+            hint="Declare a load, visible or manual mode in component.defer(), or "
+            "remove snapshot=False.",
+            obj=str(info.module_path),
+        )
+        for info in unsnapped
+        if info.module_path not in tripped
+    ]
+
+
 def _token_calls() -> Iterator[TemplateCall]:
     """Yield every call of a component a token renders, by its mode or its props."""
     sources = (*_component_templates(), *iter_composed_pages())
@@ -576,6 +609,7 @@ __all__ = [
     "check_client_calls",
     "check_declared_props",
     "check_prop_types",
+    "check_snapshot_trips",
     "client_calls",
     "deferred_components",
     "mints_tokens",

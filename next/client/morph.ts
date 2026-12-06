@@ -268,6 +268,17 @@ function isActiveOrDirty(ctx: Ctx, el: Element): boolean {
   return el.ownerDocument.activeElement === el || ctx.isDirty(el);
 }
 
+// A style goes over as the declaration the new node parsed, which the CSP has already
+// vetted, since a strict policy refuses a style attribute a script sets.
+function styles(
+  oldEl: Element,
+  newEl: Element,
+): [CSSStyleDeclaration, CSSStyleDeclaration] | undefined {
+  const old = (oldEl as Partial<ElementCSSInlineStyle>).style;
+  const parsed = (newEl as Partial<ElementCSSInlineStyle>).style;
+  return old && parsed && [old, parsed];
+}
+
 // Three-phase attribute sync: add missing, update changed, remove extra.
 // Matching attributes are left alone so no extra mutation restarts a CSS
 // animation or wakes a MutationObserver. Each change is cancelable.
@@ -275,7 +286,13 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const newAttrs = newEl.attributes;
   for (const attr of Array.from(newAttrs)) {
     if (skipAttribute(ctx, oldEl, attr.name)) continue;
-    if (oldEl.getAttribute(attr.name) === attr.value) continue;
+    const style = attr.name === "style" ? styles(oldEl, newEl) : undefined;
+    if (
+      style
+        ? style[0].cssText === style[1].cssText
+        : oldEl.getAttribute(attr.name) === attr.value
+    )
+      continue;
     if (
       emit(ctx, oldEl, "next:morph-attribute", {
         name: attr.name,
@@ -283,7 +300,8 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
       })
     ) {
       try {
-        oldEl.setAttribute(attr.name, attr.value);
+        if (style) style[0].cssText = style[1].cssText;
+        else oldEl.setAttribute(attr.name, attr.value);
       } catch {
         // Invalid DOM attribute names (@change, :class) are skipped silently.
       }

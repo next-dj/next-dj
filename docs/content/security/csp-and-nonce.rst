@@ -78,6 +78,14 @@ A project running under a nonce policy without ``'unsafe-inline'`` already has i
 A project running without a CSP has one defence left, the template's own auto escaping, which is what keeps an untrusted value from becoming an attribute in the first place.
 Never build patch HTML by string concatenation around a request value, and never ``mark_safe`` a value the request supplied, see :doc:`di-and-untrusted-input`.
 
+Inline styles
+-------------
+
+A policy without ``'unsafe-inline'`` in ``style-src`` refuses every ``style`` attribute the server writes and every one a script sets with ``setAttribute``, while a style set through the CSSOM, such as ``el.style.width``, stays allowed.
+The morph never sets a ``style`` attribute.
+It copies the declaration the browser parsed from the new markup through the CSSOM, so a style the policy refused in the patch stays refused, and the copy itself reports nothing.
+The client router restores a snapshot from copies of its nodes rather than its markup, so the styles a script set on the page come back without a report, see :doc:`/content/topics/router/browser`.
+
 Cached pages
 ------------
 
