@@ -17,8 +17,9 @@ Declarations
 
 ``page.defer(*, timeout=None, parallel=True)`` at the top of a ``page.py`` bounds the job of the page boundary by ``timeout``, and ``parallel=False`` keeps that job on the request thread.
 
-``component.defer(mode="stream", *, timeout=None, props=(), tag=WrapperTag.SITE, parallel=True, tokens=None)`` at the top of a ``component.py`` delivers the component as a boundary in ``mode``.
+``component.defer(mode="stream", *, timeout=None, props=(), tag=WrapperTag.SITE, parallel=True, tokens=None, snapshot=True)`` at the top of a ``component.py`` delivers the component as a boundary in ``mode``.
 ``props`` names the props a reload or a retry renders from, ``tag`` the wrapper element, ``WrapperTag.SITE`` leaving it to the call site and ``None`` adopting the root of the body, and ``tokens`` overrides ``max_age``, ``binding``, or ``max_bytes`` of ``DEFER["TOKENS"]["OPTIONS"]`` for this component.
+``snapshot=False`` marks the idle wrapper of a ``load``, ``visible`` or ``manual`` boundary with ``data-next-snapshot="off"``, so the client router fetches the boundary again when it restores the page from its snapshot on Back.
 ``component.props(*names)`` declares the props alone, and naming props through both is an error.
 
 ``page.transaction(*, atomic, aliases=None)`` declares the transaction of a page, see :doc:`pages`, and ``page.compress(*, enabled)`` its compression, see :doc:`compression`.

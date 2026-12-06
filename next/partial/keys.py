@@ -169,6 +169,9 @@ CARRIER_ATTR: Final = "data-next-carrier"
 ADOPTED_ATTR: Final = "data-next-adopted"
 """The mark of a wrapper the root of its content replaces as it settles."""
 
+SNAPSHOT_ATTR: Final = "data-next-snapshot"
+"""The mark of a client-trip wrapper the router fetches again as it restores a page."""
+
 STREAMED_ATTR: Final = "data-next-streamed"
 """The mark of the root element of a document whose boundaries stream in."""
 
@@ -257,6 +260,7 @@ __all__ = [
     "SERVER_TIME",
     "SHARED",
     "SLOT",
+    "SNAPSHOT_ATTR",
     "SOURCE_ATTR",
     "SSE_END",
     "SSE_HELLO",

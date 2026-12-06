@@ -33,6 +33,8 @@ export interface MorphOptions {
   // Fire the cancelable next:morph-element and next:morph-attribute events. Default
   // false, since a CustomEvent per node and per attribute costs a large patch dearly.
   events?: boolean;
+  // Nodes with the styles the page applied, carried through the CSSOM. Default false.
+  styled?: boolean;
 }
 
 interface Ctx {
@@ -44,6 +46,7 @@ interface Ctx {
   afterNode: (oldNode: Node, newNode: Node) => void;
   onDiscard: (node: Node) => boolean | void;
   events: boolean;
+  styled: boolean;
 }
 
 type Keyed = MorphOptions["keyed"];
@@ -268,6 +271,18 @@ function isActiveOrDirty(ctx: Ctx, el: Element): boolean {
   return el.ownerDocument.activeElement === el || ctx.isDirty(el);
 }
 
+// The declarations to compare and carry, as a refused old style keeps only its text.
+function styles(
+  ctx: Ctx,
+  oldEl: Element,
+  newEl: Element,
+): [CSSStyleDeclaration, CSSStyleDeclaration] | undefined {
+  if (!ctx.styled) return undefined;
+  const old = (oldEl as Partial<ElementCSSInlineStyle>).style;
+  const applied = (newEl as Partial<ElementCSSInlineStyle>).style;
+  return old && applied && [old, applied];
+}
+
 // Three-phase attribute sync: add missing, update changed, remove extra.
 // Matching attributes are left alone so no extra mutation restarts a CSS
 // animation or wakes a MutationObserver. Each change is cancelable.
@@ -275,7 +290,13 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const newAttrs = newEl.attributes;
   for (const attr of Array.from(newAttrs)) {
     if (skipAttribute(ctx, oldEl, attr.name)) continue;
-    if (oldEl.getAttribute(attr.name) === attr.value) continue;
+    const style = attr.name === "style" ? styles(ctx, oldEl, newEl) : undefined;
+    if (
+      style
+        ? style[0].cssText === style[1].cssText
+        : oldEl.getAttribute(attr.name) === attr.value
+    )
+      continue;
     if (
       emit(ctx, oldEl, "next:morph-attribute", {
         name: attr.name,
@@ -283,7 +304,8 @@ function syncAttributes(ctx: Ctx, oldEl: Element, newEl: Element): void {
       })
     ) {
       try {
-        oldEl.setAttribute(attr.name, attr.value);
+        if (style) style[0].cssText = style[1].cssText;
+        else oldEl.setAttribute(attr.name, attr.value);
       } catch {
         // Invalid DOM attribute names (@change, :class) are skipped silently.
       }
@@ -474,6 +496,7 @@ function prepare(
     afterNode: options.afterNode ?? (() => undefined),
     onDiscard: options.onDiscard ?? (() => undefined),
     events: options.events === true,
+    styled: options.styled === true,
   };
   const snap = snapshotFocus(doc);
   body(ctx, persistent);

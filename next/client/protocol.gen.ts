@@ -95,6 +95,7 @@ export const ATTR_ASSET = "data-next-asset";
 export const ATTR_TOKEN = "data-next-token";
 export const ATTR_CARRIER = "data-next-carrier";
 export const ATTR_ADOPTED = "data-next-adopted";
+export const ATTR_SNAPSHOT = "data-next-snapshot";
 export const ATTR_ACTION = "data-next-action";
 export const ATTR_BOUNDARY_KEY = "data-next-boundary-key";
 export const ATTR_DETAIL = "data-next-error-detail";

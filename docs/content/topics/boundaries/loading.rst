@@ -103,10 +103,12 @@ The mode comes from the call site first, then from ``component.defer()``, then f
 ``defer=`` and ``timeout=`` take literals only, and ``reload=`` and ``delay=`` are options of ``{% zone %}`` only, so a component call that writes either raises ``TemplateSyntaxError`` at parse time and a component never receives a prop under any of the four names.
 A ``@component.context`` callable that takes a parameter of one of those names is :checkcode:`next.components.W002`.
 
-``component.defer(mode, *, timeout, props, tag, parallel, tokens)`` declares the boundary.
+``component.defer(mode, *, timeout, props, tag, parallel, tokens, snapshot)`` declares the boundary.
 ``props`` names the props a reload or a retry renders the component from, and ``component.props(*names)`` declares the same list on its own.
 It is the one list of what the token carries to the browser, so nothing reaches the client by a parameter name alone, and ``manage.py check`` holds the call sites and the ``@component.context`` callables to it.
 ``tag`` names the wrapper element, ``parallel=False`` keeps the job on the request thread the way ``page.defer`` does, and ``tokens`` overrides ``max_age``, ``binding``, or ``max_bytes`` of the token settings for this component.
+``snapshot=False`` asks the client router to fetch a settled client-trip boundary again when Back restores the page from its snapshot, so a widget a script drew in it, such as a chart, comes back with its listeners, while the rest of the page keeps its snapshot.
+Only a ``load``, ``visible`` or ``manual`` boundary holds a token to fetch with, so a component that declares ``snapshot=False`` while no call of it in a template resolves to one of those modes, or that no template calls and whose ``component.defer()`` names none of them, is :checkcode:`next.defer.W017`.
 A deferred component without a ``loading.djx`` renders the template ``BOUNDARIES["LOADING_TEMPLATE"]`` names, or nothing, which :checkcode:`next.components.W001` reports.
 
 A ``loading.djx`` renders over the context of the call site, and the props of the call sit at its top level, so it reads a prop by the same name as ``component.djx``, ``{{ title }}`` for ``title="..."``.
@@ -135,6 +137,7 @@ The modes
      - The component renders in place on the first paint, inside the wrapper and the error boundary of a deferred one, so a zone reload can show its loading UI.
 
 A call inside a tag that stores rendered output, such as ``{% cache %}``, and a call inside a loading UI render in place, since a stored loading UI would outlive its job.
+A ``load`` or ``visible`` boundary the visitor left before its content arrived fetches it again when the client router brings the page back on Back or Forward, and a ``manual`` one waits for its control again, see :doc:`/content/topics/router/browser`.
 A deferred call inside a job queues a nested job, up to ``DEFER["MAX_DEPTH"]`` levels, and a deeper one renders in place.
 The first ``MAX_PER_SITE`` calls of one call site run as jobs of their own while the response holds fewer than ``MAX_BOUNDARIES``, later ones run in groups, and every call past ``MAX_INSTANCES`` settles as ``timeout`` without running.
 

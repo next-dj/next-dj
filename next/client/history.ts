@@ -5,7 +5,19 @@ import type { MorphPatch, Target } from "./apply";
 import type { Layout } from "./layout";
 import { between } from "./morph";
 import type { Bounds } from "./morph";
-import { ATTR_SCROLL_REGION, blank, matching } from "./protocol";
+import {
+  ATTR_BOUNDARY,
+  ATTR_BUSY,
+  ATTR_RELOAD,
+  ATTR_SCROLL_REGION,
+  ATTR_SNAPSHOT,
+  ATTR_STATE,
+  ATTR_TOKEN,
+  LOADING,
+  blank,
+  matching,
+} from "./protocol";
+import type { Rest } from "./protocol";
 import type { HistoryHost, Turn } from "./router";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
 
@@ -13,8 +25,8 @@ import { createSwap, persist, retire, sheets, slice } from "./swap";
 export interface History {
   /** Save the scroll of the entry left and snapshot its slot when target is given. */
   leave(key: string, target?: Target): void;
-  /** Put back the snapshot of entry to on Back, answering when it was taken. */
-  pop(from: string, to: string, keep: boolean, owner: string): number | undefined;
+  /** Put back the snapshot of entry to on Back, answering whether it is still fresh. */
+  pop(from: string, to: string, keep: boolean, owner: string): boolean | undefined;
   /** Restore the saved scroll of an entry, false while the page is still too short. */
   place(key: string): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
@@ -44,6 +56,8 @@ interface Snapshot {
   chain: Layout[];
   target: Target;
   content: HTMLTemplateElement;
+  // The resting state of each busy copy in document order, put on a fresh restore only.
+  rests: (Rest | undefined)[];
   title: string;
   sheets: string[];
   context: Record<string, unknown>;
@@ -58,25 +72,58 @@ const FOREIGN = "nx:foreign";
 const FIELDS = "input:not([type=file]),textarea,select";
 const TOGGLES = /^(checkbox|radio)$/;
 
-// A snapshot travels as markup, which keeps no typed value, so each field of the copy
-// takes what the user typed into the attribute the restore reads back. The live fields
-// are read, as a copy keeps no selected option.
-function freeze(bounds: Bounds, content: HTMLTemplateElement): HTMLTemplateElement {
-  const copies = content.content.querySelectorAll<Field>(FIELDS);
-  between(bounds)
-    .flatMap((node) => matching(node, FIELDS) as Field[])
-    .forEach((live, index) => {
-      const copy = copies.item(index);
-      if (live instanceof HTMLSelectElement)
-        [...live.options].forEach((option, at) =>
-          (copy as HTMLSelectElement).options
-            .item(at)
-            ?.toggleAttribute("selected", option.selected),
-        );
-      else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
-      else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
-      else copy.setAttribute("value", live.value);
-    });
+const BUSY = `[${ATTR_BUSY}]`;
+const STYLED = "[style]";
+const RELOADING = `[${ATTR_RELOAD}=loading][${ATTR_BUSY}]`;
+const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_STATE}=ready]`;
+
+type Styled = Element & Partial<ElementCSSInlineStyle>;
+
+// Each element of the copy matching the selector, paired with its live original.
+function pairs<T extends Element>(
+  bounds: Bounds,
+  content: HTMLTemplateElement,
+  selector: string,
+): [live: T, copy: T][] {
+  const copies = content.content.querySelectorAll<T>(selector);
+  return between(bounds)
+    .flatMap((node) => matching(node, selector) as T[])
+    .map((live, index) => [live, copies.item(index)]);
+}
+
+// A stream boundary or a zone reload still loading waits for an answer the visit ends.
+function unfilled(host: HistoryHost, bounds: Bounds): boolean {
+  return between(bounds).some(
+    (node) =>
+      matching(node, RELOADING).length > 0 ||
+      matching(node, LOADING).some(
+        (el) => (host.rested(el)?.[0] ?? "loading") === "loading",
+      ),
+  );
+}
+
+// A clone parses a style past the CSP and keeps no selection, so the copy takes the
+// applied style, read before the clone Blink may share it with, and the typed value.
+function freeze(bounds: Bounds): HTMLTemplateElement {
+  const applied = between(bounds)
+    .flatMap((node) => matching(node, STYLED) as Styled[])
+    .map((live) => live.style?.cssText);
+  const content = slice(bounds);
+  content.content.querySelectorAll<HTMLElement>(STYLED).forEach((copy, index) => {
+    const css = applied[index];
+    if (css !== undefined) copy.style.cssText = css;
+  });
+  for (const [live, copy] of pairs<Field>(bounds, content, FIELDS)) {
+    if (live instanceof HTMLSelectElement)
+      [...live.options].forEach((option, at) =>
+        (copy as HTMLSelectElement).options
+          .item(at)
+          ?.toggleAttribute("selected", option.selected),
+      );
+    else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
+    else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
+    else copy.setAttribute("value", live.value);
+  }
   return content;
 }
 
@@ -135,18 +182,24 @@ export function createHistory(
     const context = Object.entries(host.context()).filter(
       ([name]) => !name.startsWith("$"),
     );
+    const content = freeze(bounds);
     snapshots.set(key, {
       chain: host.chain(),
       target,
-      content: freeze(bounds, slice(bounds)),
+      content,
+      rests: pairs(bounds, content, BUSY).map(([live]) => host.rested(live)),
       title: doc.title,
       sheets: sheets(),
       context: Object.fromEntries(context),
-      at: Date.now(),
+      at: unfilled(host, bounds) ? 0 : Date.now(),
     });
     for (const old of snapshots.keys())
       if (snapshots.size > bound()) snapshots.delete(old);
   };
+
+  // The boundaries a fresh restore fetches again, read once it lands behind any apply.
+  const revived = (bounds: Bounds): Element[] =>
+    between(bounds).flatMap((node) => matching(node, REVIVED));
 
   addEventListener("pagehide", () => save(host.key()), listening);
   addEventListener(
@@ -183,27 +236,49 @@ export function createHistory(
       const saved = snapshots.get(to);
       const bounds = saved && host.region(saved.target);
       if (!saved || !bounds) return undefined;
-      const { chain, target, content, title, sheets: kept, context, at } = saved;
+      const { chain, target, content, rests, title, sheets: kept, context, at } = saved;
+      const fresh = Date.now() - at < (host.settings().prefetch_ttl ?? 30) * 1000;
       if (keep) store(from, target, bounds);
       const current = host.chain();
       const depth = (list: Layout[]): number =>
         list.findIndex((layout) => layout[0] === target.slot) + 1;
       const [before, placePersisted] = persist(bounds);
+      // A stale copy stays busy, so it fetches nothing the fresh render replaces.
+      const nodes = content.content.cloneNode(true) as DocumentFragment;
+      if (fresh)
+        nodes.querySelectorAll(BUSY).forEach((copy, index) => {
+          const resting = rests[index];
+          if (resting) host.rest(copy, resting);
+        });
       doc.title = title;
       partial.apply(
         {
           version: "",
           ops: [
             { op: "context", data: blank({ ...context }, host.context()) },
-            { op: "morph", target, html: content.innerHTML },
+            // Nodes, as markup would parse a style a script set as one a CSP refuses.
+            { op: "morph", target, content: nodes },
           ],
         },
-        { before, done: placePersisted, owner },
+        {
+          before,
+          owner,
+          styled: true,
+          // Read before the persisted nodes return, as those never left the page.
+          done: ({ ok }) => {
+            const again = fresh && ok ? revived(bounds) : [];
+            placePersisted();
+            const fetch = host.served("fetch");
+            for (const el of again) if (el.isConnected) void fetch?.(el);
+          },
+        },
       );
-      host.chain([...current.slice(0, depth(current)), ...chain.slice(depth(chain))]);
+      // A stale restore declares no inner layout, so the fresh render redraws the slot.
+      const inner = fresh ? chain.slice(depth(chain)) : [];
+      host.chain([...current.slice(0, depth(current)), ...inner]);
       retire(kept);
       place(to);
-      return at;
+      return fresh;
     },
     place,
     top(hash) {

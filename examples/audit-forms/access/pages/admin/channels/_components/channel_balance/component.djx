@@ -1,0 +1,13 @@
+<div class="space-y-5" data-channel-balance>
+  {% for channel in channels %}
+    <div class="space-y-2">
+      <div class="flex items-baseline justify-between text-sm">
+        <span class="font-medium capitalize text-foreground">{{ channel.name }} channel</span>
+        <span class="text-muted-foreground">{{ channel.rows }} rows · {{ channel.share }}%</span>
+      </div>
+      <div role="meter" aria-label="{{ channel.name }} share" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ channel.share }}" class="h-2 overflow-hidden rounded-full bg-muted">
+        <div data-channel-meter="{{ channel.name }}" data-share="{{ channel.share }}" class="h-full w-0 rounded-full bg-primary transition-[width] duration-500"></div>
+      </div>
+    </div>
+  {% endfor %}
+</div>

@@ -130,7 +130,15 @@ export interface Turn {
 /** The seams the router hands its history and the intent chunk. */
 export interface HistoryHost extends Pick<
   Kernel,
-  "headers" | "parse" | "serve" | "hook" | "scripts" | "nonce"
+  | "headers"
+  | "parse"
+  | "serve"
+  | "served"
+  | "hook"
+  | "scripts"
+  | "nonce"
+  | "rested"
+  | "rest"
 > {
   partial: Pick<PartialSurface, "apply" | "layers">;
   settings: () => Settings;
@@ -182,6 +190,8 @@ export type RouterKernel = Pick<
   | "arm"
   | "parse"
   | "sweep"
+  | "rested"
+  | "rest"
 >;
 
 interface How extends VisitOptions {
@@ -694,14 +704,14 @@ function popped(kit: Kit): string | undefined {
   const turn = state.turns;
   queueMicrotask(() => {
     if (turn !== state.turns) return;
-    const at = history.pop(from, state.key, state.snap, path);
-    if (at !== undefined && Date.now() - at < (state.cfg.prefetch_ttl ?? 30) * 1000) {
+    const fresh = history.pop(from, state.key, state.snap, path);
+    if (fresh === true) {
       state.active?.abort();
       state.snap = true;
     } else
       void navigate(kit, new URL(location.href), {
         pop: true,
-        scroll: at === undefined,
+        scroll: fresh === undefined,
       });
   });
   return path;
@@ -740,9 +750,12 @@ export function createRouter(
     headers: kernel.headers,
     parse: kernel.parse,
     serve: kernel.serve,
+    served: kernel.served,
     hook: kernel.hook,
     scripts: kernel.scripts,
     nonce: kernel.nonce,
+    rested: kernel.rested,
+    rest: kernel.rest,
     settings: () => state.cfg,
     context: kernel.context,
     region: (target) => region(kit, target),

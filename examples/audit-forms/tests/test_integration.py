@@ -1,6 +1,7 @@
 import importlib.util
 import re
 from html import unescape
+from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 
@@ -524,6 +525,14 @@ class TestAuditTotals:
         assert "data-audit-skeleton" in body
         assert "data-audit-totals" not in body
 
+    def test_the_wrapper_keeps_the_totals_out_of_the_router_snapshot(
+        self, next_client
+    ) -> None:
+        body = next_client.get(LOG_URL).content.decode()
+        wrapper = re.search(r"<[^>]*data-next-defer=\"visible\"[^>]*>", body)
+        assert wrapper is not None
+        assert 'data-next-snapshot="off"' in wrapper.group()
+
     def test_the_totals_arrive_on_their_own_request(
         self, next_client, demo_data
     ) -> None:
@@ -562,6 +571,101 @@ class TestAuditTotals:
         body = next_client.get(f"{LOG_URL}?_nojs=1").content.decode()
         assert "data-audit-totals" in body
         assert "data-audit-skeleton" not in body
+
+
+_NONCE = re.compile(r"script-src 'strict-dynamic' 'nonce-([^']+)'")
+
+
+class _StartTags(HTMLParser):
+    """Collect the name and attributes of every start tag of a document."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+
+def _start_tags(body: str) -> list[tuple[str, dict[str, str | None]]]:
+    parser = _StartTags()
+    parser.feed(body)
+    parser.close()
+    return parser.tags
+
+
+class TestContentSecurityPolicy:
+    """Every page runs under a nonce policy that admits no inline style or script."""
+
+    @pytest.mark.parametrize(
+        "path", ["/", "/request/identity/", LOG_URL, "/admin/channels/"]
+    )
+    def test_every_script_carries_the_nonce_and_no_tag_an_inline_style(
+        self, next_client, path: str
+    ) -> None:
+        response = next_client.get(path)
+        policy = response.headers["Content-Security-Policy"]
+        nonce = _NONCE.search(policy)
+        assert nonce
+        assert f"style-src 'self' 'nonce-{nonce[1]}'" in policy
+        assert "unsafe-inline" not in policy
+        tags = _start_tags(response.content.decode())
+        scripts = [attrs for name, attrs in tags if name == "script"]
+        assert scripts
+        assert all(attrs.get("nonce") == nonce[1] for attrs in scripts)
+        assert not [name for name, attrs in tags if "style" in attrs]
+
+    def test_the_head_links_the_built_stylesheet_instead_of_the_play_cdn(
+        self, next_client
+    ) -> None:
+        body = next_client.get("/").content.decode()
+        assert 'rel="stylesheet" href="/static/access/dist/tailwind.css' in body
+        assert "cdn.tailwindcss.com" not in body
+        assert "tailwind.config" not in body
+
+
+CHANNELS_URL = "/admin/channels/"
+
+
+def _write_rows(*sources: str) -> None:
+    for source in sources:
+        AuditEntry.objects.create(
+            action_name=WIZARD_ACTION,
+            kind=AuditEntry.KIND_DISPATCHED,
+            source=source,
+            response_status=302,
+        )
+
+
+class TestChannelBalance:
+    """The share of each channel loads on its own request once the page has painted."""
+
+    def test_the_full_render_holds_the_skeleton_and_counts_nothing(
+        self, next_client
+    ) -> None:
+        body = next_client.get(CHANNELS_URL).content.decode()
+        assert 'data-next-defer="load"' in body
+        assert "data-channel-skeleton" in body
+        assert "data-channel-balance" not in body
+
+    def test_the_nav_links_the_page(self, next_client) -> None:
+        body = next_client.get("/").content.decode()
+        assert find_anchor(body, href=CHANNELS_URL, text="Channels")
+
+    def test_each_channel_carries_its_share_of_the_log(self, next_client) -> None:
+        _write_rows(*[AuditEntry.SOURCE_BACKEND] * 3, AuditEntry.SOURCE_SIGNAL)
+
+        balance = next_client.get_boundary(CHANNELS_URL, "channel_balance")
+        assert balance.state == "ready"
+        assert 'data-channel-meter="backend" data-share="75"' in balance.html
+        assert 'data-channel-meter="signal" data-share="25"' in balance.html
+        assert "3 rows · 75%" in balance.html
+        assert "style=" not in balance.html
+
+    def test_an_empty_log_gives_every_channel_no_share(self, next_client) -> None:
+        balance = next_client.get_boundary(CHANNELS_URL, "channel_balance")
+        assert 'data-channel-meter="backend" data-share="0"' in balance.html
+        assert 'data-channel-meter="signal" data-share="0"' in balance.html
 
 
 class TestAuditLogWindows:
@@ -1054,9 +1158,10 @@ class TestPageMetadata:
             ("/request/identity/", "Request access · next.dj audit", True),
             ("/request/{pk}/audit/", "Request #{pk} · next.dj audit", True),
             ("/admin/audit/", "Audit log · next.dj audit", True),
+            ("/admin/channels/", "Channel balance · next.dj audit", True),
             ("/request/{pk}/receipt/", "Receipt · Request #{pk} · next.dj audit", True),
         ],
-        ids=["landing", "wizard", "request-audit", "audit-log", "receipt"],
+        ids=["landing", "wizard", "request-audit", "audit-log", "channels", "receipt"],
     )
     def test_each_page_carries_its_title_and_robots(
         self,

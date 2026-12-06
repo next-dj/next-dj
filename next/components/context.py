@@ -281,6 +281,7 @@ class ComponentContextManager:
         tag: str | WrapperTag | None = WrapperTag.SITE,
         parallel: bool = True,
         tokens: Mapping[str, object] | None = None,
+        snapshot: bool = True,
     ) -> None:
         """Deliver this component as a boundary in `mode`, with the options given.
 
@@ -295,6 +296,7 @@ class ComponentContextManager:
                 "tag": tag,
                 "parallel": parallel,
                 "tokens": tokens,
+                "snapshot": snapshot,
             },
         )
 

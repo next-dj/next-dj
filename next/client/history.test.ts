@@ -7,10 +7,11 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { createDefer } from "./defer";
 import { createHistory } from "./history";
 import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
-import { CONTENT_TYPE } from "./protocol";
+import { CONTENT_TYPE, markBusy } from "./protocol";
 import { createRouter } from "./router";
 import type { Entry, RouterHost } from "./router";
 import { chunkModules, historyHost } from "./test-doubles";
@@ -129,12 +130,13 @@ function setup(options: Options = {}) {
     replace: (entry, href) => history.replaceState(entry, "", href),
     assign: () => undefined,
   };
+  const rested = vi.fn(runtime.kernel.rested);
   const router = createRouter(
-    { ...runtime.kernel, onReady: (listener) => listener() },
+    { ...runtime.kernel, rested, onReady: (listener) => listener() },
     host,
     { signal: listening.signal },
   );
-  return { router, context };
+  return { router, context, kernel: runtime.kernel, rested };
 }
 
 function settled(): Promise<void> {
@@ -157,6 +159,10 @@ function back(state: unknown, at = "/"): Promise<void> {
   const done = settled();
   step(state, at);
   return done;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function heading(): string | null {
@@ -225,6 +231,282 @@ describe("snapshots", () => {
     await done;
     expect(heading()).toBe("Fresh");
     expect(calls).toHaveLength(2);
+  });
+
+  it("loads again a boundary whose fetch the visit cut off", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="w" data-next-boundary="w"' +
+      ' data-next-token="tok" data-next-defer="load" data-next-state="idle">' +
+      "<p>skeleton</p></div></main><!--/nx:s L1 S1-->";
+    const { router, kernel } = setup({ page });
+    const tokens: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers);
+        calls.push(headers);
+        if (!headers.has("X-Next-Boundary")) return Promise.resolve(answer(envelope()));
+        tokens.push(headers.get("X-Next-Boundary"));
+        return new Promise((_resolve, reject) =>
+          init.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          ),
+        );
+      }),
+    );
+    createDefer(kernel, { signal: listening.signal });
+    surface.ready();
+    await vi.waitFor(() => expect(tokens).toHaveLength(1));
+    const home = history.state as Entry;
+    expect(document.getElementById("w")!.getAttribute("data-next-state")).toBe(
+      "loading",
+    );
+    await router.visit("/b/");
+    await pop(home);
+    const restored = document.getElementById("w")!;
+    expect(restored.textContent).toBe("skeleton");
+    await vi.waitFor(() => expect(tokens).toEqual(["tok", "tok"]));
+    expect(restored.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("watches again a visible boundary whose fetch the visit cut off", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="v" data-next-boundary="v"' +
+      ' data-next-token="tok" data-next-defer="visible" data-next-state="idle">' +
+      "</div></main><!--/nx:s L1 S1-->";
+    const { router, kernel } = setup({ page });
+    serve(answer(envelope()));
+    const watch = vi.spyOn(kernel, "watch").mockImplementation(() => undefined);
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    markBusy([document.getElementById("v")]);
+    await router.visit("/b/");
+    await pop(home);
+    const restored = document.getElementById("v")!;
+    expect(restored.getAttribute("data-next-state")).toBe("idle");
+    expect(watch).toHaveBeenCalledWith(restored, expect.any(Function));
+  });
+
+  it("restores through the runtime the resting state of what a request held", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="w" data-next-state="error"' +
+      ' data-next-error="incomplete"></div><div id="q" data-next-zone="q"></div>' +
+      '<div id="u" data-next-busy aria-busy="true"></div></main><!--/nx:s L1 S1-->';
+    const { router, rested } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    const held = document.getElementById("w");
+    markBusy([held, document.getElementById("q")], true);
+    await router.visit("/b/");
+    await pop(home);
+    const boundary = document.getElementById("w")!;
+    expect(boundary.getAttribute("data-next-state")).toBe("error");
+    expect(boundary.getAttribute("data-next-error")).toBe("incomplete");
+    const zone = document.getElementById("q")!;
+    expect(zone.hasAttribute("data-next-busy")).toBe(false);
+    expect(zone.hasAttribute("data-next-state")).toBe(false);
+    expect(document.getElementById("u")!.hasAttribute("data-next-busy")).toBe(true);
+    expect(rested).toHaveBeenCalledWith(held);
+  });
+
+  it("revalidates a snapshot its stream left a boundary loading in", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="s" data-next-boundary="s"' +
+      ' data-next-state="loading" aria-busy="true"></div></main><!--/nx:s L1 S1-->';
+    const { router } = setup({ page });
+    serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    const done = back(home);
+    await Promise.resolve();
+    expect(heading()).toBe("Home");
+    await done;
+    expect(heading()).toBe("Fresh");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("restores a style a script set from nodes, never parsing markup", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="chart"></div></main>' +
+      "<!--/nx:s L1 S1-->";
+    const { router } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    document.getElementById("chart")!.style.width = "120px";
+    await router.visit("/b/");
+    const parsed = vi.spyOn(Element.prototype, "innerHTML", "set");
+    const set = vi.spyOn(Element.prototype, "setAttribute");
+    await pop(home);
+    expect(document.getElementById("chart")!.style.width).toBe("120px");
+    expect(parsed).not.toHaveBeenCalled();
+    expect(set.mock.calls.filter(([name]) => name === "style")).toEqual([]);
+  });
+
+  it("fetches again a settled boundary that asks a snapshot not to keep it", async () => {
+    const wrapper = (id: string, extra: string) =>
+      `<div id="${id}" data-next-boundary="${id}" data-next-token="tok-${id}"` +
+      ` data-next-defer="visible" data-next-state="ready"${extra}><p>drawn</p></div>`;
+    const page =
+      "<!--nx:s L1 S1--><main><h1>Home</h1>" +
+      wrapper("chart", ' data-next-snapshot="off"') +
+      wrapper("kept", "") +
+      "</main><!--/nx:s L1 S1-->";
+    const { router, kernel } = setup({ page });
+    serve(answer(envelope()), answer({ version: "", ops: [] }));
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    await pop(home);
+    expect(document.getElementById("chart")!.textContent).toBe("drawn");
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]!.get("X-Next-Boundary")).toBe("tok-chart");
+  });
+
+  it("pairs a busy slot root and the busy boundary inside it with their own states", async () => {
+    const page =
+      '<!--nx:s L1 S1--><div id="q" data-next-zone="q"><div id="w"' +
+      ' data-next-boundary="w" data-next-state="idle"></div></div><!--/nx:s L1 S1-->';
+    const { router } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    markBusy([document.getElementById("q"), document.getElementById("w")], true);
+    await router.visit("/b/");
+    await pop(home);
+    expect(document.getElementById("q")!.hasAttribute("data-next-state")).toBe(false);
+    expect(document.getElementById("w")!.getAttribute("data-next-state")).toBe("idle");
+  });
+
+  it("keeps the style the page applied, never one a clone parses again", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="x" style="color: red"></div>' +
+      "</main><!--/nx:s L1 S1-->";
+    const { router } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    Object.defineProperty(document.getElementById("x")!.style, "cssText", {
+      get: () => "",
+    });
+    await router.visit("/b/");
+    await pop(home);
+    expect(document.getElementById("x")!.style.color).toBe("");
+  });
+
+  it("keeps the style attribute of an element outside the CSSOM as written", async () => {
+    const { router } = setup();
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    const item = document.createElementNS("urn:x", "item");
+    item.setAttribute("style", "raw");
+    document.querySelector("main")!.append(item);
+    await router.visit("/b/");
+    await pop(home);
+    expect(
+      document.querySelector("main")!.lastElementChild!.getAttribute("style"),
+    ).toBe("raw");
+  });
+
+  it("fetches a boundary again once a restore queued behind a held apply lands", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="chart" data-next-boundary="chart"' +
+      ' data-next-token="tok" data-next-defer="visible" data-next-state="ready"' +
+      ' data-next-snapshot="off"></div></main><!--/nx:s L1 S1-->';
+    const { router, kernel } = setup({ page });
+    serve(answer(envelope()), answer({ version: "", ops: [] }));
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    let release = (): void => undefined;
+    document.addEventListener(
+      "partial:before-apply",
+      (event) =>
+        (release = (event as CustomEvent<{ hold: () => () => void }>).detail.hold()),
+      { once: true },
+    );
+    surface.apply({ version: "", ops: [] });
+    await pop(home);
+    expect(heading()).toBe("B");
+    release();
+    expect(heading()).toBe("Home");
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1]!.get("X-Next-Boundary")).toBe("tok");
+  });
+
+  it("revalidates a snapshot taken while a zone showed the loading UI of its reload", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="z" data-next-zone="z"' +
+      ' data-next-reload="loading"><p>skeleton</p></div></main><!--/nx:s L1 S1-->';
+    const { router } = setup({ page });
+    serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    const home = history.state as Entry;
+    markBusy([document.getElementById("z")]);
+    await router.visit("/b/");
+    const done = back(home);
+    await Promise.resolve();
+    expect(document.getElementById("z")!.hasAttribute("data-next-busy")).toBe(true);
+    await done;
+    expect(heading()).toBe("Fresh");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps a stale copy busy, so it fetches nothing the fresh render replaces", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="w" data-next-boundary="w"' +
+      ' data-next-token="tok" data-next-defer="load" data-next-state="idle">' +
+      "</div></main><!--/nx:s L1 S1-->";
+    const { router, kernel } = setup({ page });
+    serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    markBusy([document.getElementById("w")]);
+    await router.visit("/b/");
+    now += 30_000;
+    const done = back(home);
+    await Promise.resolve();
+    expect(document.getElementById("w")!.getAttribute("data-next-state")).toBe(
+      "loading",
+    );
+    await done;
+    expect(heading()).toBe("Fresh");
+    expect(calls.map((headers) => headers.get("X-Next-Boundary"))).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("fetches nothing again for a snapshot older than the prefetch lifetime", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="chart" data-next-boundary="chart"' +
+      ' data-next-token="tok" data-next-defer="visible" data-next-state="ready"' +
+      ' data-next-snapshot="off"></div></main><!--/nx:s L1 S1-->';
+    const { router } = setup({ page, router: { ...SETTINGS, prefetch_ttl: 5 } });
+    serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    now += 5_000;
+    await back(home);
+    expect(heading()).toBe("Fresh");
+    expect(calls.map((headers) => headers.get("X-Next-Boundary"))).toEqual([
+      null,
+      null,
+    ]);
+  });
+
+  it("leaves a boundary to fetch again alone while no chunk serves the fetch", async () => {
+    const page =
+      '<!--nx:s L1 S1--><main><h1>Home</h1><div id="chart" data-next-boundary="chart"' +
+      ' data-next-token="tok" data-next-state="ready" data-next-snapshot="off">' +
+      "</div></main><!--/nx:s L1 S1-->";
+    const { router } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    await pop(home);
+    expect(document.getElementById("chart")).not.toBeNull();
+    expect(calls).toHaveLength(1);
   });
 
   it("restores the context the popped page ran with", async () => {
@@ -416,6 +698,69 @@ describe("snapshots", () => {
     expect(sheet("/b.css").disabled).toBe(true);
     expect(sheet("/site.css").disabled).toBeFalsy();
     document.head.innerHTML = "";
+  });
+
+  it("declares no inner layout of a stale snapshot, so the slot renders whole", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const nested = SLOTTED.replace(
+      "<h1>Home</h1>",
+      "<!--nx:s L2 S2--><h1>Home</h1><!--/nx:s L2 S2-->",
+    );
+    const { router } = setup({
+      page: nested,
+      layouts: [
+        ["L1", "D1", "S1"],
+        ["L2", "D2", "S2"],
+      ],
+    });
+    serve(answer(envelope()), answer(envelope("<main><h1>Fresh</h1></main>", "/")));
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    now += 30_000;
+    await back(home);
+    expect(calls[1]!.get("X-Next-Layouts")).toBe("L1.D1");
+  });
+
+  it("fetches nothing again when the restore is vetoed", async () => {
+    const main =
+      '<main><h1>Home</h1><div id="chart" data-next-boundary="chart"' +
+      ' data-next-token="tok" data-next-defer="visible" data-next-state="ready"' +
+      ' data-next-snapshot="off"></div></main>';
+    const { router, kernel } = setup({
+      page: `<!--nx:s L1 S1-->${main}<!--/nx:s L1 S1-->`,
+    });
+    serve(answer(envelope(main)));
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    document.addEventListener(
+      "partial:before-apply",
+      (event) => event.preventDefault(),
+      {
+        once: true,
+      },
+    );
+    await pop(home);
+    await wait(10);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("fetches no persisted boundary again, as it never left the page", async () => {
+    const chart =
+      '<div data-next-persist="chart" id="chart" data-next-boundary="chart"' +
+      ' data-next-token="tok" data-next-state="ready" data-next-snapshot="off"></div>';
+    const { router, kernel } = setup({
+      page: SLOTTED.replace("<h1>Home</h1>", `<h1>Home</h1>${chart}`),
+    });
+    serve(answer(envelope(`<main><h1>B</h1>${chart}</main>`)));
+    createDefer(kernel, { signal: listening.signal });
+    const home = history.state as Entry;
+    await router.visit("/b/");
+    await pop(home);
+    await wait(10);
+    expect(document.getElementById("chart")).not.toBeNull();
+    expect(calls).toHaveLength(1);
   });
 
   it("keeps a persisted element across the restore of a popped entry", async () => {

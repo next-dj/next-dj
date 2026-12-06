@@ -124,10 +124,10 @@ def _tag(value: object) -> str | None:
     return value
 
 
-def _parallel(value: object) -> bool:
+def _flag(name: str, value: object) -> bool:
     if isinstance(value, bool):
         return value
-    msg = f"parallel must be True or False, got {type(value).__name__!r}"
+    msg = f"{name} must be True or False, got {type(value).__name__!r}"
     raise BoundaryOptionError(msg)
 
 
@@ -174,6 +174,7 @@ class BoundaryOptions:
     tag_declared: bool = False
     parallel: bool = True
     tokens: tuple[tuple[str, object], ...] = ()
+    snapshot: bool = True
 
     @classmethod
     def parse(
@@ -185,6 +186,7 @@ class BoundaryOptions:
         tag: object = WrapperTag.SITE,
         parallel: object = True,
         tokens: object = None,
+        snapshot: object = True,
     ) -> BoundaryOptions:
         """Return the options as written, raising `BoundaryOptionError` on a misfit."""
         return cls(
@@ -193,8 +195,9 @@ class BoundaryOptions:
             props=_props(props),
             tag=_tag(tag),
             tag_declared=tag is not WrapperTag.SITE,
-            parallel=_parallel(parallel),
+            parallel=_flag("parallel", parallel),
             tokens=_tokens(tokens),
+            snapshot=_flag("snapshot", snapshot),
         )
 
 

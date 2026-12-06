@@ -294,6 +294,15 @@ The call tunes the job of a page boundary only, so it changes nothing there. Add
 `loading.djx` or removing the call clears it.
 """
 
+W_DEFER_SNAPSHOT_WITHOUT_TRIP: Final = CheckCode("next.defer.W017")
+"""A component declares `snapshot=False` while nothing loads it on a later request.
+
+No call site in a page or a component template resolves to `load`, `visible` or `manual`
+for it, or, with no call site, its `component.defer()` names none of them. Such a
+boundary holds no token to fetch with, so a restored snapshot keeps it as it was and the
+option changes nothing. A client-trip mode or removing `snapshot=False` clears it.
+"""
+
 __all__ = [
     "E_BOUNDARY_OUTSIDE_MODULE",
     "E_DEFER_ACCESS_OBJECT_NOT_PROP",
@@ -317,6 +326,7 @@ __all__ = [
     "W_DEFER_POOL_BELOW_CONCURRENCY",
     "W_DEFER_POOL_TIMEOUT_PAST_DEADLINE",
     "W_DEFER_RELOAD_READS_UNDECLARED",
+    "W_DEFER_SNAPSHOT_WITHOUT_TRIP",
     "W_DEFER_STREAM_CSP_REFUSES_SCRIPTS",
     "W_DEFER_THREAD_STATE_MISSING",
     "W_DEFER_TOKEN_CACHE_UNPICKLE_RISK",

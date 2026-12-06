@@ -555,6 +555,19 @@ wheels = [
 ]
 
 [[package]]
+name = "django-csp"
+version = "4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+    { name = "packaging" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/52/db/23567744dff2169aadb095f726088074476b24dfff5a759ffcf6389cf401/django_csp-4.0.tar.gz", hash = "sha256:b27010bb702eb20a3dad329178df2b61a2b82d338b70fbdc13c3a3bd28712833", size = 20028, upload-time = "2025-04-02T16:41:46.721Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e1/a4/736ab90ee527a23e194d1ce7358c6bcced66381ced83c28268b4aea236f7/django_csp-4.0-py3-none-any.whl", hash = "sha256:d5a0a05463a6b75a4f1fc1828c58c89af8db9364d09fc6e12f122b4d7f3d00dc", size = 25689, upload-time = "2025-04-02T16:41:45.689Z" },
+]
+
+[[package]]
 name = "django-htmx"
 version = "1.29.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1257,6 +1270,7 @@ dev = [
     { name = "brotli" },
     { name = "build" },
     { name = "defusedxml" },
+    { name = "django-csp" },
     { name = "django-stubs", extra = ["compatible-mypy"] },
     { name = "fakeredis", extra = ["lua"] },
     { name = "markdown" },
@@ -1295,6 +1309,7 @@ docs = [
     { name = "sphinxcontrib-mermaid" },
 ]
 e2e = [
+    { name = "django-csp" },
     { name = "playwright" },
     { name = "pytest-playwright" },
     { name = "uvicorn" },
@@ -1332,6 +1347,7 @@ dev = [
     { name = "brotli", specifier = ">=1.1" },
     { name = "build", specifier = "==1.6.1" },
     { name = "defusedxml", specifier = "==0.7.1" },
+    { name = "django-csp", specifier = ">=4.0" },
     { name = "django-stubs", extras = ["compatible-mypy"], specifier = "==6.1.2" },
     { name = "fakeredis", extras = ["lua"], specifier = ">=2.41" },
     { name = "markdown", specifier = ">=3.7" },
@@ -1370,6 +1386,7 @@ docs = [
     { name = "sphinxcontrib-mermaid", specifier = "==2.1.1" },
 ]
 e2e = [
+    { name = "django-csp", specifier = ">=4.0" },
     { name = "playwright", specifier = "==1.65.2" },
     { name = "pytest-playwright", specifier = "==0.10.0" },
     { name = "uvicorn", specifier = ">=0.38" },

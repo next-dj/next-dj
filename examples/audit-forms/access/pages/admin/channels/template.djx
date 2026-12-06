@@ -1,0 +1,9 @@
+<div class="space-y-6">
+  {% component "page_header" title="Channel balance" description="How the audit log splits between the backend channel and the signal channel, counted on a request of its own once the page has painted." %}
+
+  {% #component "card" title="Rows per channel" description="Each bar is the share of the whole log one channel wrote." %}
+    {% #slot "content" %}
+      {% component "channel_balance" %}
+    {% /slot %}
+  {% /component %}
+</div>

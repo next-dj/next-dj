@@ -218,6 +218,66 @@ describe("morph attribute sync", () => {
     expect(target.getAttribute("aria-busy")).toBe("false");
   });
 
+  it("writes a changed style of parsed markup as an attribute the CSP vets", () => {
+    const target = mount('<div id="x" style="color: red"></div>');
+    const spy = vi.spyOn(target, "setAttribute");
+    morph(target, '<div id="x" style="color:blue"></div>');
+    expect(spy).toHaveBeenCalledWith("style", "color:blue");
+    expect(target.getAttribute("style")).toBe("color:blue");
+  });
+
+  it("syncs a changed style of styled nodes through the CSSOM", () => {
+    const target = mount('<div id="x" style="color: red"></div>');
+    const spy = vi.spyOn(target, "setAttribute");
+    morph(target, '<div id="x" style="color: blue"></div>', { styled: true });
+    expect((target as HTMLElement).style.color).toBe("blue");
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("leaves a style of parsed markup alone whose text has not changed", () => {
+    const target = mount('<div id="x" style="color:red"></div>');
+    const read = vi.spyOn(target as HTMLElement, "style", "get");
+    const changed = vi.fn();
+    target.addEventListener("next:morph-attribute", changed);
+    morph(target, '<div id="x" style="color:red"></div>', { events: true });
+    expect(changed).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("applies a styled declaration over an old style of the same text it lacks", () => {
+    const target = mount('<div id="x" style="color: red;"></div>') as HTMLElement;
+    let applied = "";
+    Object.defineProperty(target.style, "cssText", {
+      get: () => applied,
+      set: (css: string) => (applied = css),
+    });
+    morph(target, '<div id="x" style="color: red;"></div>', { styled: true });
+    expect(applied).toBe("color: red;");
+  });
+
+  it("leaves a styled declaration alone that the old style already applies", () => {
+    const target = mount('<div id="x" style="color: red"></div>');
+    const changed = vi.fn();
+    target.addEventListener("next:morph-attribute", changed);
+    morph(target, '<div id="x" style="color:red"></div>', {
+      events: true,
+      styled: true,
+    });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("writes the style attribute of an element outside the CSSOM", () => {
+    const item = (style: string): Element => {
+      const el = document.createElementNS("urn:x", "item");
+      el.setAttribute("style", style);
+      return el;
+    };
+    const target = item("a");
+    document.body.append(target);
+    morph(target, item("b"), { styled: true });
+    expect(target.getAttribute("style")).toBe("b");
+  });
+
   it("a cancelled remove keeps the stale attribute", () => {
     const target = mount('<div id="x" data-stale="1"></div>');
     target.addEventListener("next:morph-attribute", (e) => {

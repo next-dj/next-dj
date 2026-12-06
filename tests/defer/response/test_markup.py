@@ -2,7 +2,7 @@ import pytest
 from django.test import override_settings
 
 from next.boundaries.failures import BoundaryFailure, DebugBoundaryFailure, ErrorKind
-from next.boundaries.options import DeferMode
+from next.boundaries.options import BoundaryOptions, DeferMode
 from next.defer.assembly.inline import assemble
 from next.defer.markers import Delta, Rendered
 from next.defer.response import idle, in_place, shell, strip, wrappers
@@ -134,6 +134,26 @@ class TestIdle:
         assert html == (
             '<li id="b-1-0" data-next-boundary="b-1-0" data-next-boundary-key="k" '
             'data-next-defer="manual" data-next-token="t" data-next-adopted '
+            'data-next-state="idle">L</li>'
+        )
+
+    def test_a_wrapper_without_a_snapshot_asks_to_be_fetched_again(self) -> None:
+        call = make_call(options=BoundaryOptions(DeferMode.LOAD, snapshot=False))
+        html = idle("b-1-0", call, "L", mode=DeferMode.LOAD, token=self._TOKEN)
+        assert html == (
+            '<div id="b-1-0" data-next-boundary="b-1-0" data-next-boundary-key="k" '
+            'data-next-defer="load" data-next-token="t" data-next-snapshot="off" '
+            'data-next-state="idle">L</div>'
+        )
+
+    def test_an_adopted_root_without_a_snapshot_carries_the_mark(self) -> None:
+        call = make_call(
+            None, options=BoundaryOptions(DeferMode.MANUAL, snapshot=False)
+        )
+        html = idle("b-1-0", call, "<li>L</li>", mode=DeferMode.MANUAL, token="")
+        assert html == (
+            '<li id="b-1-0" data-next-boundary="b-1-0" data-next-boundary-key="k" '
+            'data-next-defer="manual" data-next-snapshot="off" data-next-adopted '
             'data-next-state="idle">L</li>'
         )
 

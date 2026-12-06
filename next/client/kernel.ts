@@ -10,7 +10,15 @@ import type { LayersFactory } from "./layers";
 import type { Bounds } from "./morph";
 import type { PartialSurface } from "./partial";
 import type { PollFactory } from "./poll";
-import type { Diagnostics, isBusy, markBusy, now, stamped } from "./protocol";
+import type {
+  Diagnostics,
+  isBusy,
+  markBusy,
+  now,
+  rest,
+  rested,
+  stamped,
+} from "./protocol";
 import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
 import type { Watch } from "./triggers";
@@ -99,6 +107,8 @@ export interface Kernel {
   /** The busy marks, kept by the runtime since a chunk's copy would hold other state. */
   mark: typeof markBusy;
   busy: typeof isBusy;
+  rested: typeof rested;
+  rest: typeof rest;
   stamped: typeof stamped;
   now: typeof now;
   /** The headers a partial request of the runtime sends, the given ones on top. */

@@ -77,6 +77,7 @@ class TestBoundaryOptions:
             tag=None,
             parallel=False,
             tokens={"max_age": 60, "binding": "user", "max_bytes": 1},
+            snapshot=False,
         )
         assert options == BoundaryOptions(
             mode=DeferMode.VISIBLE,
@@ -86,7 +87,14 @@ class TestBoundaryOptions:
             tag_declared=True,
             parallel=False,
             tokens=(("binding", "user"), ("max_age", 60), ("max_bytes", 1)),
+            snapshot=False,
         )
+
+    def test_a_boundary_keeps_its_snapshot_by_default(self) -> None:
+        assert BoundaryOptions.parse("load").snapshot is True
+
+    def test_snapshot_false_is_held(self) -> None:
+        assert BoundaryOptions.parse("load", snapshot=False).snapshot is False
 
     def test_no_mode_declares_props_alone(self) -> None:
         assert BoundaryOptions.parse(None, props=("sku",)).mode is None
@@ -113,6 +121,8 @@ class TestBoundaryOptions:
             ({"tag": 3}, "tag names an HTML element"),
             ({"parallel": 1}, "parallel must be True or False"),
             ({"parallel": None}, "parallel must be True or False"),
+            ({"snapshot": 0}, "snapshot must be True or False"),
+            ({"snapshot": "off"}, "snapshot must be True or False"),
             ({"tokens": [("max_age", 1)]}, "tokens takes a mapping"),
             ({"tokens": {"epoch": 1}}, "tokens takes the keys"),
             ({"tokens": {"binding": ""}}, "unusable value"),

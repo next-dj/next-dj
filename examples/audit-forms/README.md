@@ -15,6 +15,7 @@ The example focuses on the form-action subsystem of next-dj: a custom backend wi
 | `/request/<id>/audit/` | Per-request audit trail, opened on submit with a "✅ Submitted" banner. Once the filing is recorded, "View the receipt" opens the receipt as a modal. |
 | `/request/<id>/receipt/` | The receipt of a filed request, a page whose body comes from `render()`. `?format=txt` downloads it as plain text. The first opening writes one `receipt_issued` row to the log (section 13). |
 | `/admin/audit/` | Global audit log, newest first. The table pages by cursor: it grows as you scroll, drops old batches from the top, and a reload restores the window the address names. The per-channel totals load once they scroll into view, behind a skeleton. Filter by `kind` via `?kind=…` (`access_denied` included). Backend rows linked to a request open a summary of that request as a modal over the log. |
+| `/admin/channels/` | Channel balance: the share of the log each audit channel wrote, one bar per channel. The counts load on a request of their own once the page has painted, and a small co-located script draws the bars (section 14). |
 
 The user flow:
 
@@ -30,6 +31,7 @@ With the client runtime loaded, the same three steps run inside a modal layer ov
 
 ```bash
 cd examples/audit-forms
+npm ci && npm run build                # the Tailwind stylesheet, once
 uv run python manage.py migrate        # schema only
 uv run python manage.py seed_demo      # eight requests and their audit log
 uv run python manage.py runserver      # http://127.0.0.1:8000/
@@ -38,7 +40,7 @@ uv run pytest
 
 `seed_demo` fills an empty audit log from [`access/demo.py`](access/demo.py). Eight requesters walk the wizard a minute apart, every third one fails validation once and every fourth one is denied once, which leaves a few dozen rows across both channels, enough to page through, and the command reports how many it wrote. The rows one POST leaves share a stamp. Migrations carry schema only, and the command adds nothing to a log that already has rows.
 
-Tailwind loads via the Play CDN in [`portal/layout.djx`](portal/layout.djx). No Node, no build step. The wizard threads step data across requests through `FORM_WIZARD_BACKEND`, configured in [`config/settings.py`](config/settings.py) as `CacheFormWizardBackend` over a dedicated cache alias (section 7). Keep `SessionMiddleware` in `MIDDLEWARE`: the draft bucket is keyed by session key, and `done` hands the new request id to the audit backend through the session.
+Unlike the other examples, this one does not load Tailwind from the Play CDN. The strict policy of section 14 would refuse the `<style>` the CDN writes, so `npm run build` compiles the stylesheet ahead of time into `access/static/access/dist/tailwind.css`, which is gitignored, and `make build-examples` runs the same build. The pages still render without it, unstyled, and the test suite needs it only for the browser tests. The wizard threads step data across requests through `FORM_WIZARD_BACKEND`, configured in [`config/settings.py`](config/settings.py) as `CacheFormWizardBackend` over a dedicated cache alias (section 7). Keep `SessionMiddleware` in `MIDDLEWARE`: the draft bucket is keyed by session key, and `done` hands the new request id to the audit backend through the session.
 
 ## Walking the code
 
@@ -162,9 +164,9 @@ Each step is a bare `django.forms.ModelForm` (or `Form`). The wizard owns dispat
 
 The wizard binds the current step's form to the POST, validates only that step's fields, and saves the cleaned data through the wizard backend. On a non-final step it 302-redirects to the next step's URL, computed by swapping the `[step]` segment of the origin path. On the final step it calls `done(request, cleaned_data)` with the merged dict of every step, so one `create_access_request` call in [`access/services.py`](access/services.py) builds the row once, past the acknowledgement control field every step carries. No per-step `.save()`, no hidden id fields, no hand-written routing.
 
-### 5. Three composite components, two patterns
+### 5. Composite components, one job each
 
-The example ships three composite components, each pairing one `.djx` with a `component.py` that contributes only context:
+The example ships five composite components, each pairing one `.djx` with a `component.py` that contributes only context:
 
 - **`progress_bar/`: synthesised state from wizard truth.** Lives at `pages/request/[step]/_components/progress_bar/`. Its `@component.context` functions take the `wizard` instance (pushed into the template context by the `{% form %}` tag) and read `current_step()`, `step_names()`, and `completed_steps()`. A step is `current` when it is the active step, `saved` when it has stored data, otherwise `pending`. No page-level step context is needed, because all step knowledge lives in the wizard.
 
@@ -172,7 +174,9 @@ The example ships three composite components, each pairing one `.djx` with a `co
 
 - **`audit_row/`: `@component.context` deriving display data.** Lives at `pages/_components/audit_row/` (one scope above the admin and per-request pages so both can use it). Takes an `AuditEntry` from the parent loop and exposes `kind_class`, `source_class`, `summary`, `payload_keys`, `request_link`, and `data_attrs`. The template stays markup-only, and its `<tr>` carries `data-next-key`, the key a batch appended to the log is deduplicated by. The admin log passes `peek="audit-log-peek"`, which turns the request link into a modal opener (section 12), and the per-request trail passes nothing, since every row there links to the page already open.
 
-- **`audit_totals/`: a component that loads when seen.** Lives at `pages/_components/audit_totals/`. Its `component.py` calls `component.defer("visible", props=("kind",))` and counts the rows of each channel in `@component.context("totals")`, so it renders on its own request from the `kind` prop alone. `loading.djx` holds the skeleton blocks of the first paint and `error.djx` the message and the retry shown if the request for the counts fails (section 8).
+- **`audit_totals/`: a component that loads when seen.** Lives at `pages/_components/audit_totals/`. Its `component.py` calls `component.defer("visible", props=("kind",), snapshot=False)` and counts the rows of each channel in `@component.context("totals")`, so it renders on its own request from the `kind` prop alone. `loading.djx` holds the skeleton blocks of the first paint and `error.djx` the message and the retry shown if the request for the counts fails (section 8).
+
+- **`channel_balance/`: a component that loads after the paint and a script that draws it.** Lives at `pages/admin/channels/_components/channel_balance/`, the one page that uses it. Its `component.py` calls `component.defer("load")` and turns the two counts of `audit_totals` into a share per channel. `component.djx` writes each share into a `data-share` attribute and `component.js` sets the bar's width from it (section 14).
 
 ### 6. Per-request audit trail (`AuditEntry.request` FK)
 
@@ -247,7 +251,7 @@ The ordering ends in `pk` because `created_at` alone is not unique. Both channel
 The two counts above the table are the one part of the page that still reads the whole log. `audit_totals` in [`access/services.py`](access/services.py) takes both in one `aggregate` with a filtered `Count` per channel, so the cost is one pass over the rows of the kind, and the boundary is about not paying for that pass while the totals are off screen, not about the number of queries. The counts therefore left the page context for a component that loads later. [`access/pages/_components/audit_totals/`](access/pages/_components/audit_totals/) declares the delivery and the one prop the later request renders from:
 
 ```python
-component.defer("visible", props=("kind",))
+component.defer("visible", props=("kind",), snapshot=False)
 
 
 @component.context("totals")
@@ -255,7 +259,9 @@ def totals(kind: str) -> dict[str, int]:
     return audit_totals(kind=kind)
 ```
 
-On the full page render the call `{% component "audit_totals" kind=active_kind %}` renders only the `loading.djx` beside the component, two `skeleton` blocks, and no count runs. When the wrapper scrolls into view the browser fetches the component on its own request, which renders `component.djx`, two `stat_card` tiles, from the `kind` it was given. A batch the sentinel fetches therefore costs one bounded query and never a count, and a visitor restored deep into the log does not pay for totals that are off screen. The call sits in `{% zone "audit-totals" %}` because the zone is what the filter form addresses and a zone always renders inline. A filter change morphs the zone, which puts the skeleton back with the new `kind`, and the totals fetch themselves again. The totals arrive on a request of their own, which can fail where the page did not, with a locked SQLite database for instance, so an `error.djx` stands in for the totals alone and offers a `data-next-retry` button that fetches them again, and without the runtime a `<noscript>` link under the skeleton reloads the page with the totals rendered inline.
+On the full page render the call `{% component "audit_totals" kind=active_kind %}` renders only the `loading.djx` beside the component, two pulsing placeholder blocks, and no count runs. When the wrapper scrolls into view the browser fetches the component on its own request, which renders `component.djx`, two `stat_card` tiles, from the `kind` it was given. A batch the sentinel fetches therefore costs one bounded query and never a count, and a visitor restored deep into the log does not pay for totals that are off screen. The call sits in `{% zone "audit-totals" %}` because the zone is what the filter form addresses and a zone always renders inline. A filter change morphs the zone, which puts the skeleton back with the new `kind`, and the totals fetch themselves again. The totals arrive on a request of their own, which can fail where the page did not, with a locked SQLite database for instance, so an `error.djx` stands in for the totals alone and offers a `data-next-retry` button that fetches them again, and without the runtime a `<noscript>` link under the skeleton reloads the page with the totals rendered inline.
+
+Counts should be current after Back, so the declaration also passes `snapshot=False`. The server writes `data-next-snapshot="off"` on the wrapper, and when Back restores the log from the router snapshot the totals that were ready fetch themselves again with the token they hold, so the fresh counts morph over the restored copy while the rest of the page comes back with no request. [`tests/e2e/test_totals.py`](tests/e2e/test_totals.py) leaves the log for Home, writes one more row, goes Back, and finds the new count after one boundary request and no page load.
 
 `TestAuditLogWindows` in the integration suite follows the tokens the way the runtime does: the first window, every next token down to the end of the log, a previous token, a restore, five malformed cursors, and the one bounded query a batch costs. [`tests/e2e/test_log.py`](tests/e2e/test_log.py) drives the scroll, the prune and the reload in a browser.
 
@@ -495,6 +501,44 @@ page.transaction(atomic="writes")
 ```
 
 The mode opens the transaction right before the first write, never on entry. A second opening finds the row and writes nothing, an unfiled request answers `404` before the service runs, and none of those opens a transaction. The first opening, the `?format=txt` download included, writes inside a transaction, so an exception after the write takes the row back with it. `page.transaction(atomic=True)` would wrap every request of the page, reads included, and `page.transaction(atomic=False)` would leave the write alone in autocommit. The declaration binds this page only. The wizard action keeps its own `Meta.atomic = False` from section 3a. `TestReceipt` pins one row across two openings, no row for a `404`, and the rollback when `receipt_text()` raises. The row shows in the log under `?kind=receipt_issued`.
+
+### 14. A strict Content Security Policy, and a meter a script draws
+
+The whole portal runs under a nonce policy from [django-csp](https://django-csp.readthedocs.io/). [`config/settings.py`](config/settings.py) puts `csp.middleware.CSPMiddleware` right after `SecurityMiddleware` and declares the policy:
+
+```python
+CONTENT_SECURITY_POLICY = {
+    "DIRECTIVES": {
+        "script-src": [STRICT_DYNAMIC, NONCE],
+        "style-src": [SELF, NONCE],
+        "img-src": [SELF, SITE_URL],
+        "object-src": [NONE],
+        "base-uri": [NONE],
+    }
+}
+```
+
+No directive carries `'unsafe-inline'`, so the browser runs a script or applies a `<style>` only when it carries the nonce of the response, and refuses every `style` attribute the server writes. The framework reads `request.csp_nonce` and writes it onto every tag it renders, the runtime, its chunks, the init payload and the co-located assets alike, see [CSP and nonce](../../docs/content/security/csp-and-nonce.rst). `img-src` adds `SITE_URL` because the metadata writes the icon as an absolute URL on the canonical origin, and `default-src` stays at the `'self'` django-csp sets.
+
+The tags written by hand follow the same rule, and the stylesheet is the one that cannot. The Tailwind Play CDN writes the CSS it generates into a `<style>` element it creates without a nonce, so a strict `style-src` refuses it. [`portal/layout.djx`](portal/layout.djx) therefore passes the shared `page_head` a stylesheet built ahead of time:
+
+```django
+{% component "page_head" stylesheet="access/dist/tailwind.css" %}
+```
+
+With `stylesheet` set, `page_head` registers that file through `{% use_style %}` after the shared `tokens.css` and `base.css` and writes neither the Play CDN script nor the inline `tailwind.config`. The other examples pass no `stylesheet` and keep the CDN. The file comes from the Tailwind CLI, pinned in [`package.json`](package.json) at 3.4.17, the version the Play CDN serves, so the shared kit renders exactly as it does elsewhere. [`tailwind.config.mjs`](tailwind.config.mjs) carries the theme extension of the inline `tailwind.config` unchanged and scans the templates and Python of the portal, the app and the shared kit. Its `safelist` names the classes `nav_link` composes from a variant prefix and a token at runtime, which no scan of the source can find. The stylesheet is served from `'self'`, so it needs no nonce. The totals skeleton of section 8 draws its blocks with Tailwind classes instead of the shared `skeleton` component, whose `style` attribute the policy would refuse. `TestContentSecurityPolicy` in the integration suite pins the header, the nonce on every `<script>`, the absence of any `style` attribute on four pages, and a head that links the built stylesheet and nothing from the CDN. The browser suite fails any test on a console error, the report of a refused script or style included.
+
+`/admin/channels/` shows how a page draws under that policy. The deferred `channel_balance` component renders each share as data, and [`component.js`](access/pages/admin/channels/_components/channel_balance/component.js) sizes the bar through the CSSOM, which the policy allows where a `style` attribute in the markup is refused:
+
+```javascript
+Next.partial.onMount("[data-channel-meter]", (meter) => {
+  meter.style.width = `${meter.dataset.share}%`;
+});
+```
+
+The script reaches the browser with the response that fills the boundary, nonced like every other co-located asset, and `onMount` runs it for each bar the fill inserts. Without the runtime the counts and percentages still read in the text beside each bar.
+
+The router keeps a snapshot of the page a visitor leaves and puts it back on Back while it is younger than `PREFETCH_TTL`. [`tests/e2e/test_channels.py`](tests/e2e/test_channels.py) holds that path to three promises under the policy. A visitor who leaves while the counts are still loading, with the read held by the test, finds them loading again after Back instead of a skeleton that never fills. A visitor who leaves after the bars are drawn gets them back at their width, with no request to the server and no report of a refused style. A style attribute the policy refused on the first paint, which the test writes into the page, stays refused after Back. The audit totals opt out of the copy with `snapshot=False` and fetch their counts again on Back (section 8).
 
 ## Further reading
 
