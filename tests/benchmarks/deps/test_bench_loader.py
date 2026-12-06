@@ -70,6 +70,7 @@ class TestBenchLoaderBatching:
     The window is an hour, so a batch closes on its jobs alone and no timer is waited.
     """
 
+    @pytest.mark.walltime()
     @_JOBS
     @pytest.mark.benchmark(group="deps.loader")
     def test_jobs_resolved_by_one_batch(
@@ -85,6 +86,7 @@ class TestBenchLoaderBatching:
         assert [jobs] == prices.settled()
         benchmark(serve)
 
+    @pytest.mark.walltime()
     @_JOBS
     @pytest.mark.benchmark(group="deps.loader")
     def test_jobs_closing_full_batches(
@@ -101,6 +103,7 @@ class TestBenchLoaderBatching:
         assert [5] * (jobs // 5) == prices.settled()
         benchmark(serve)
 
+    @pytest.mark.walltime()
     @pytest.mark.benchmark(group="deps.loader")
     def test_jobs_sharing_one_key(
         self, loop: asyncio.AbstractEventLoop, benchmark

@@ -138,6 +138,7 @@ def test_poll_deadline_uses_the_stream_clock_and_disables_votes(
 ) -> None:
     tabs_or_spaces.closes_at = timezone.now() + timedelta(hours=1)
     tabs_or_spaces.save(update_fields=("closes_at",))
+    page.clock.install()
 
     open_poll(page, base_url, tabs_or_spaces)
 
@@ -149,9 +150,16 @@ def test_poll_deadline_uses_the_stream_clock_and_disables_votes(
     expect(status).to_have_text("Voting is open")
     expect(page.get_by_role("button", name="Tabs", exact=True)).to_be_enabled()
 
-    tabs_or_spaces.closes_at = timezone.now() + timedelta(seconds=2)
+    tabs_or_spaces.closes_at = timezone.now() + timedelta(seconds=30)
     tabs_or_spaces.save(update_fields=("closes_at",))
     publish_phase(tabs_or_spaces, on_commit=False)
+
+    deadline = str(int(tabs_or_spaces.closes_at.timestamp() * 1000))
+    expect(page.locator("[data-poll-chart]")).to_have_attribute(
+        "data-poll-deadline", deadline
+    )
+    expect(status).to_have_text("Voting is open")
+    page.clock.fast_forward("00:45")
 
     expect(status).to_have_text("Voting is closed")
     expect(countdown).to_have_text("")

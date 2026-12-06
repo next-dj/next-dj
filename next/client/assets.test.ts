@@ -452,8 +452,8 @@ describe("assets registry and delta", () => {
   it("skips a kind whose renderer left no verb on the wire", () => {
     const { assets, loaded } = makeAssets();
     const done = vi.fn();
-    assets.loadCss([{ kind: "wasm", url: "http://x/lib.wasm" } as Asset], done);
-    assets.loadJs([{ kind: "wasm", url: "http://x/lib.wasm" } as Asset]);
+    assets.loadCss([{ kind: "wasm", url: "http://x/lib.wasm" }], done);
+    assets.loadJs([{ kind: "wasm", url: "http://x/lib.wasm" }]);
     expect(loaded).toEqual([]);
     expect(document.head.querySelectorAll("script")).toHaveLength(0);
     expect(done).toHaveBeenCalledTimes(1);

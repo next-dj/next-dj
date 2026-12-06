@@ -1029,8 +1029,7 @@ describe("Wire abortable validation", () => {
 
   it("abort cancels the in-flight zone request and drops its late answer", async () => {
     let resolveFirst!: (r: Response) => void;
-    const h = makeWire((_url, init) => {
-      void init;
+    const h = makeWire(() => {
       return new Promise<Response>((r) => (resolveFirst = r));
     });
     const inflight = h.wire.fetch({

@@ -453,7 +453,7 @@ describe("boundary tokens", () => {
       },
       ok: true,
       nodes: [],
-    } as unknown as Applied);
+    });
     const read = (id: string) =>
       ["data-next-error", "data-next-token"].map((name) => byId(id).getAttribute(name));
     expect(read("b-1")).toEqual(["timeout", "n1"]);

@@ -56,6 +56,9 @@ class TestBenchResponse:
         """About 20 KB of HTML, compressed in one shot and marked encoded."""
         _available(coding)
         request = _request(coding)
+        # A fresh context sized by this body alone, so no earlier bench resizes it.
+        compression_manager.reset()
+        compress_response(request, HttpResponse(_LARGE))
 
         def setup() -> tuple[tuple[HttpRequest, HttpResponse], dict[str, object]]:
             return (request, HttpResponse(_LARGE)), {}

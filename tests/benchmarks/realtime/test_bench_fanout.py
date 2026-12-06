@@ -86,6 +86,7 @@ class TestBenchAsyncFanout:
         finally:
             bench_loop.run_until_complete(_closed(stack, streams))
 
+    @pytest.mark.walltime()
     @pytest.mark.parametrize("subscribers", [1, 100, 1000])
     @pytest.mark.benchmark(group="realtime.fanout")
     def test_coalesced_wakeup(

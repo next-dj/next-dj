@@ -65,6 +65,7 @@ class AsyncDriver(Driver):
         self._queue: asyncio.Queue[Message] = asyncio.Queue()
         self._loop_thread: int | None = None
         self._timer: asyncio.TimerHandle | None = None
+        self._wake_at = float("-inf")
         self._batches: set[asyncio.Task[None]] = set()
         self._hopping: set[asyncio.Task[None]] = set()
         self._dispatched: set[asyncio.Task[None]] = set()
@@ -312,9 +313,18 @@ class AsyncDriver(Driver):
     def _wake(self, at: float) -> None:
         if self._timer is not None:
             self._timer.cancel()
+        self._wake_at = at
         loop = self._loop
         when = loop.time() + max(0.0, at - time.monotonic())
         self._timer = loop.call_at(when, self._post, TICK)
+
+    @override
+    def _tick(self) -> None:
+        """Tick past the wake instant, arming again a timer the loop ran early."""
+        if time.monotonic() < self._wake_at:
+            self._wake(self._wake_at)
+            return
+        super()._tick()
 
     @override
     def _release(self) -> None:

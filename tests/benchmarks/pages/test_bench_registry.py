@@ -30,14 +30,19 @@ class TestBenchPageContextRegistry:
 
     @pytest.mark.benchmark(group="pages.registry")
     def test_context_decorator(self, benchmark) -> None:
-        """Import-time cost of `@context`, which attributes each callable to a file."""
+        """Import-time cost of `@context`, which attributes each callable to a file.
 
-        def run() -> None:
-            page = Page()
+        A new page joins the process-wide `PageCache` set, so setup builds it.
+        """
+
+        def fresh() -> tuple[tuple[Page], dict[str, object]]:
+            return (Page(),), {}
+
+        def run(page: Page) -> None:
             for i in range(20):
                 page.context(f"k_{i}")(_context_func)
 
-        benchmark(run)
+        benchmark.pedantic(run, setup=fresh, rounds=200, warmup_rounds=5)
 
     @pytest.mark.benchmark(group="pages.registry")
     def test_collect_context_single(self, tmp_path: Path, benchmark) -> None:

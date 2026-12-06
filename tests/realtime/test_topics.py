@@ -806,9 +806,14 @@ def test_async_topic_stream_denial_closes_before_subscribing(
         stream = TopicStream(
             request, "poll:1", authorize=lambda _u, _t: False, heartbeat_seconds=1
         )
-        chunks = [chunk async for chunk in stream.streaming_content]
-        assert len(chunks) == 2
-        assert chunks[1] == _END_FRAME
+        # The verdict runs on the thread pool, so a slow one is bridged by heartbeats.
+        with capture_signals(stream_subscribed) as subscribed:
+            chunks = [
+                chunk async for chunk in stream.streaming_content if chunk != _HEARTBEAT
+            ]
+        assert chunks[0].startswith(b"retry: ")
+        assert chunks[1:] == [_END_FRAME]
+        assert subscribed.events == []
         assert streams.live() == 0
 
     asyncio.run(scenario())

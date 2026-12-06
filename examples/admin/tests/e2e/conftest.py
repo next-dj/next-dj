@@ -4,10 +4,15 @@ import pytest
 from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.sessions.backends.db import SessionStore
-from e2e_support.suite import base_url, browser_context_args, ignore_browser_suite
+from e2e_support.suite import (
+    base_url,
+    browser_context_args,
+    django_db_modify_db_settings,
+    ignore_browser_suite,
+)
 
 
-__all__ = ["base_url", "browser_context_args"]
+__all__ = ["base_url", "browser_context_args", "django_db_modify_db_settings"]
 
 
 def pytest_ignore_collect(config: pytest.Config) -> bool | None:
