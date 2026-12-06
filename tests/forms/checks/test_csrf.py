@@ -170,16 +170,16 @@ def _fresh_run():
 
 @pytest.mark.usefixtures("_fresh_run")
 class TestSharedPageForms:
-    """`next.W112` and `next.W115` warn about the forms of a page a CDN may hold."""
+    """`next.forms.W010` and `next.forms.W011` warn about forms on a CDN-held page."""
 
     def test_a_private_page_is_silent(self, tmp_path) -> None:
         source = FORM_PAGE.replace("cache = 60\n", "")
         with routed(_tree(tmp_path, source, RUNTIME), CSRF_DELIVERY="eager"):
             assert check_shared_page_forms() == []
 
-    def test_a_shared_form_without_js_is_w115(self, tmp_path) -> None:
+    def test_a_shared_form_without_js_is_a_warning(self, tmp_path) -> None:
         with routed(_tree(tmp_path, FORM_PAGE)):
-            assert check_ids(check_shared_page_forms()) == ["next.W115"]
+            assert check_ids(check_shared_page_forms()) == ["next.forms.W011"]
 
     @pytest.mark.parametrize(
         "source",
@@ -192,7 +192,7 @@ class TestSharedPageForms:
         with override_settings(BASE_DIR=tmp_path), routed(_tree(tmp_path, source)):
             assert check_shared_page_forms() == []
 
-    def test_one_form_that_may_post_bare_keeps_w115(self, tmp_path) -> None:
+    def test_one_form_that_may_post_bare_keeps_the_warning(self, tmp_path) -> None:
         source = (
             RUNTIME_FORM_PAGE.replace(
                 "{% endform %}'", '{% endform %}{% form "pong" %}{% endform %}\''
@@ -201,7 +201,7 @@ class TestSharedPageForms:
         )
         with routed(_tree(tmp_path, source)):
             [warning] = check_shared_page_forms()
-        assert warning.id == "next.W115"
+        assert warning.id == "next.forms.W011"
         assert "declare requires_runtime on the action" in warning.msg
 
     @pytest.mark.parametrize(
@@ -209,17 +209,17 @@ class TestSharedPageForms:
         [(FORM_PAGE, "{% template %}"), ("template = 'x'\ncache = 60\n", RUNTIME)],
         ids=["form", "runtime"],
     )
-    def test_eager_delivery_on_a_shared_page_is_w112(
+    def test_eager_delivery_on_a_shared_page_is_a_warning(
         self, tmp_path, source, layout
     ) -> None:
         with routed(_tree(tmp_path, source, layout), CSRF_DELIVERY="eager"):
-            assert check_ids(check_shared_page_forms()) == ["next.W112"]
+            assert check_ids(check_shared_page_forms()) == ["next.forms.W010"]
 
     def test_lazy_delivery_warns_on_a_private_form_page(self, tmp_path) -> None:
         source = FORM_PAGE.replace("cache = 60\n", "")
         with routed(_tree(tmp_path, source), CSRF_DELIVERY="lazy"):
             [warning] = check_shared_page_forms()
-        assert warning.id == "next.W115"
+        assert warning.id == "next.forms.W011"
         assert "renders under CSRF_DELIVERY 'lazy'" in warning.msg
 
     def test_lazy_delivery_names_a_shared_page_once(self, tmp_path) -> None:

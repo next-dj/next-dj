@@ -3,10 +3,11 @@ from collections.abc import Iterator
 from operator import attrgetter
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
-from django.core.checks import Error
+from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 from django.test import override_settings
 from django.urls import NoReverseMatch, include, path, re_path
@@ -44,6 +45,10 @@ from tests.support import (
 from tests.support.access import PAGE_HEAD, page_source
 from tests.support.cases.groupnames import CLASH_CASES, ClashCase
 from tests.support.cases.routers import PAGE_BACKEND_CASES, PageBackendCase
+
+
+if TYPE_CHECKING:
+    from django.core.checks import Error
 
 
 def _write_virtual_page(tree: Path, route: str) -> Path:
@@ -109,7 +114,7 @@ class _BrokenRouter(PageBackend):
 class TestDoublyMountedTree:
     """A tree mounted as an app and through `DIRS` really is routed twice."""
 
-    def test_app_tree_also_in_dirs_reports_e015(self, tmp_path, settings) -> None:
+    def test_app_tree_also_in_dirs_reports_an_error(self, tmp_path, settings) -> None:
         """The duplicate route is named, because the router does register it twice."""
         app = tmp_path / "shop"
         (app / "__init__.py").parent.mkdir(parents=True)
@@ -124,14 +129,14 @@ class TestDoublyMountedTree:
             routes = [str(pattern.pattern) for pattern in router.generate_urls()]
 
         assert routes == ["hello/", "hello/"]
-        e015 = [m for m in messages if m.id == "next.E015"]
-        assert len(e015) == 1
-        assert "App 'shop'" in e015[0].msg
-        assert "Root" in e015[0].msg
+        conflicts = [m for m in messages if m.id == "next.urls.E007"]
+        assert len(conflicts) == 1
+        assert "App 'shop'" in conflicts[0].msg
+        assert "Root" in conflicts[0].msg
 
 
 class TestUrlConflictHint:
-    """next.E015 carries a hint only where a clash passes through a route group."""
+    """next.urls.E007 carries a hint only where a clash passes through a route group."""
 
     @pytest.mark.parametrize("case", CLASH_CASES, ids=lambda case: case.id)
     def test_the_hint_follows_the_route_groups(self, tmp_path, case: ClashCase) -> None:
@@ -147,7 +152,7 @@ class TestUrlConflictHint:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        [error] = [m for m in messages if m.id == "next.E015"]
+        [error] = [m for m in messages if m.id == "next.urls.E007"]
         if case.hinted:
             assert "A route group leaves the URL" in error.hint
         else:
@@ -157,7 +162,9 @@ class TestUrlConflictHint:
 class TestCheckUrlPatterns:
     """`check_url_patterns` compares Django path strings across all trees."""
 
-    def test_e015_for_equivalent_brackets_across_trees(self, tmp_path) -> None:
+    def test_route_conflict_for_equivalent_brackets_across_trees(
+        self, tmp_path
+    ) -> None:
         """`[id]` and `[str:id]` from an app tree and a root tree conflict."""
         app_tree = tmp_path / "app_pages"
         root_tree = tmp_path / "root_pages"
@@ -168,13 +175,13 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e015 = [m for m in messages if m.id == "next.E015"]
-        assert len(e015) == 1
-        assert '"things/<str:id>/"' in e015[0].msg
-        assert "App 'shop'" in e015[0].msg
-        assert "Root" in e015[0].msg
+        conflicts = [m for m in messages if m.id == "next.urls.E007"]
+        assert len(conflicts) == 1
+        assert '"things/<str:id>/"' in conflicts[0].msg
+        assert "App 'shop'" in conflicts[0].msg
+        assert "Root" in conflicts[0].msg
 
-    def test_virtual_template_page_joins_e015_conflict(self, tmp_path) -> None:
+    def test_virtual_template_page_joins_route_conflict(self, tmp_path) -> None:
         """A `template.djx`-only page collides with a real page from another tree."""
         app_tree = tmp_path / "app_pages"
         root_tree = tmp_path / "root_pages"
@@ -185,11 +192,13 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e015 = [m for m in messages if m.id == "next.E015"]
-        assert len(e015) == 1
-        assert '"about/"' in e015[0].msg
+        conflicts = [m for m in messages if m.id == "next.urls.E007"]
+        assert len(conflicts) == 1
+        assert '"about/"' in conflicts[0].msg
 
-    def test_identical_route_from_two_trees_is_e015_not_e039(self, tmp_path) -> None:
+    def test_identical_route_from_two_trees_is_a_route_conflict_not_a_name_clash(
+        self, tmp_path
+    ) -> None:
         """The same route trail in two trees is a path conflict, not a name one."""
         tree_a = tmp_path / "tree_a"
         tree_b = tmp_path / "tree_b"
@@ -201,10 +210,12 @@ class TestCheckUrlPatterns:
             path_messages = check_url_patterns(None)
             name_messages = check_reverse_name_collisions(None)
 
-        assert [m.id for m in path_messages] == ["next.E015"]
+        assert [m.id for m in path_messages] == ["next.urls.E007"]
         assert name_messages == []
 
-    def test_e028_for_normalised_duplicate_in_one_route(self, tmp_path) -> None:
+    def test_repeated_param_for_normalised_duplicate_in_one_route(
+        self, tmp_path
+    ) -> None:
         """`[a-b]/[a_b]` collapses to one parameter name and reports the page file."""
         page_file = write_page(tmp_path, "[a-b]/[a_b]")
         router = _TreeRouter(root_trees=[tmp_path])
@@ -212,13 +223,13 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e028 = [m for m in messages if m.id == "next.E028"]
-        assert len(e028) == 1
-        assert "duplicate parameter" in e028[0].msg
-        assert "'a_b'" in e028[0].msg
-        assert e028[0].obj == str(page_file)
+        duplicated = [m for m in messages if m.id == "next.urls.E013"]
+        assert len(duplicated) == 1
+        assert "duplicate parameter" in duplicated[0].msg
+        assert "'a_b'" in duplicated[0].msg
+        assert duplicated[0].obj == str(page_file)
 
-    def test_no_e028_for_distinct_parameter_names(self, tmp_path) -> None:
+    def test_no_repeated_param_for_distinct_parameter_names(self, tmp_path) -> None:
         """Unique parameter names in one route pass the check."""
         write_page(tmp_path, "user/[id]/post/[slug]")
         router = _TreeRouter(root_trees=[tmp_path])
@@ -228,21 +239,21 @@ class TestCheckUrlPatterns:
 
         assert [m.id for m in messages] == []
 
-    def test_e028_for_repeated_param_reports_page_file(self, tmp_path) -> None:
-        """A plain repeated bracket name yields one E028 naming the page file."""
+    def test_repeated_param_reports_page_file(self, tmp_path) -> None:
+        """A repeated bracket name yields one next.urls.E013 naming the page file."""
         page_file = write_page(tmp_path, "user/[id]/[id]")
         router = _TreeRouter(root_trees=[tmp_path])
 
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e028 = [m for m in messages if m.id == "next.E028"]
-        assert len(e028) == 1
-        assert "duplicate parameter" in e028[0].msg
-        assert "'id'" in e028[0].msg
-        assert e028[0].obj == str(page_file)
+        duplicated = [m for m in messages if m.id == "next.urls.E013"]
+        assert len(duplicated) == 1
+        assert "duplicate parameter" in duplicated[0].msg
+        assert "'id'" in duplicated[0].msg
+        assert duplicated[0].obj == str(page_file)
 
-    def test_e028_message_lists_every_duplicate_name(self, tmp_path) -> None:
+    def test_repeated_param_message_lists_every_duplicate_name(self, tmp_path) -> None:
         """Two independent duplicates in one route both appear in the message."""
         page_file = write_page(tmp_path, "a/[id]/[int:id]/[slug]/[slug]")
         router = _TreeRouter(root_trees=[tmp_path])
@@ -250,12 +261,12 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e028 = [m for m in messages if m.id == "next.E028"]
-        assert len(e028) == 1
-        assert "['id', 'slug']" in e028[0].msg
-        assert e028[0].obj == str(page_file)
+        duplicated = [m for m in messages if m.id == "next.urls.E013"]
+        assert len(duplicated) == 1
+        assert "['id', 'slug']" in duplicated[0].msg
+        assert duplicated[0].obj == str(page_file)
 
-    def test_e028_falls_back_to_parser_name_for_distinct_wildcards(
+    def test_repeated_param_falls_back_to_parser_name_for_distinct_wildcards(
         self, tmp_path
     ) -> None:
         """Two wildcards with distinct names still fail and name the second one."""
@@ -265,20 +276,22 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e028 = [m for m in messages if m.id == "next.E028"]
-        assert len(e028) == 1
-        assert "['b']" in e028[0].msg
-        assert e028[0].obj == str(page_file)
+        duplicated = [m for m in messages if m.id == "next.urls.E013"]
+        assert len(duplicated) == 1
+        assert "['b']" in duplicated[0].msg
+        assert duplicated[0].obj == str(page_file)
 
-    def test_e028_reported_once_across_both_url_checks(self, tmp_path) -> None:
-        """A duplicate route yields exactly one E028 over the whole check run."""
+    def test_repeated_param_reported_once_across_both_url_checks(
+        self, tmp_path
+    ) -> None:
+        """A duplicate route yields exactly one next.urls.E013 over the whole run."""
         write_page(tmp_path, "user/[id]/[id]")
         router = _TreeRouter(root_trees=[tmp_path])
 
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = [*check_url_patterns(None), *check_reverse_name_collisions(None)]
 
-        assert [m.id for m in messages] == ["next.E028"]
+        assert [m.id for m in messages] == ["next.urls.E013"]
 
     def test_the_components_folder_a_backend_names_is_skipped(self, tmp_path) -> None:
         """The folder a backend names through the contract leaves the collection."""
@@ -289,7 +302,7 @@ class TestCheckUrlPatterns:
 
         unskipped = _TreeRouter(root_trees=[tree_a, tree_b])
         with patch_checks_route_manager_with_routers(routers=[unskipped]):
-            assert any(m.id == "next.E015" for m in check_url_patterns(None))
+            assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
         reset_check_caches()
         skipped = _TreeRouter(root_trees=[tree_a, tree_b], components_folder="widgets")
@@ -307,7 +320,7 @@ class TestCheckUrlPatterns:
         router = _TreeRouter(root_trees=[tree_a, tree_b])
 
         with patch_checks_route_manager_with_routers(routers=[router]):
-            assert any(m.id == "next.E015" for m in check_url_patterns(None))
+            assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
         reset_check_caches()
         skipping = _TreeRouter(
@@ -320,7 +333,7 @@ class TestCheckUrlPatterns:
 class TestCheckReverseNameCollisions:
     """`check_reverse_name_collisions` flags routes sharing one reverse name."""
 
-    def test_e039_lists_both_paths_once(self, tmp_path) -> None:
+    def test_name_clash_lists_both_paths_once(self, tmp_path) -> None:
         """`foo-bar` and `foo_bar` collapse to one name and yield a single error."""
         write_page(tmp_path, "foo-bar")
         write_page(tmp_path, "foo_bar")
@@ -330,12 +343,12 @@ class TestCheckReverseNameCollisions:
             messages = check_reverse_name_collisions(None)
 
         assert len(messages) == 1
-        assert messages[0].id == "next.E039"
+        assert messages[0].id == "next.urls.E014"
         assert '"page_foo_bar"' in messages[0].msg
         assert "foo-bar/page.py" in messages[0].msg
         assert "foo_bar/page.py" in messages[0].msg
 
-    def test_e039_ignores_routes_with_distinct_signatures(self, tmp_path) -> None:
+    def test_name_clash_ignores_routes_with_distinct_signatures(self, tmp_path) -> None:
         """`[year]/[month]` and literal `year/month` share a name, not a signature."""
         write_page(tmp_path, "[year]/[month]")
         write_page(tmp_path, "year/month")
@@ -346,7 +359,7 @@ class TestCheckReverseNameCollisions:
 
         assert messages == []
 
-    def test_e039_flags_routes_sharing_name_and_signature(self, tmp_path) -> None:
+    def test_name_clash_flags_routes_sharing_name_and_signature(self, tmp_path) -> None:
         """`a/[x]` and `a-[x]` share both the reverse name and the `x` parameter."""
         write_page(tmp_path, "a/[x]")
         write_page(tmp_path, "a-[x]")
@@ -356,10 +369,10 @@ class TestCheckReverseNameCollisions:
             messages = check_reverse_name_collisions(None)
 
         assert len(messages) == 1
-        assert messages[0].id == "next.E039"
+        assert messages[0].id == "next.urls.E014"
         assert '"page_a_x"' in messages[0].msg
 
-    def test_e039_name_uses_custom_url_name_template(self, tmp_path) -> None:
+    def test_name_clash_name_uses_custom_url_name_template(self, tmp_path) -> None:
         """The reported name honours `URL_NAME_TEMPLATE` instead of `page_`."""
         write_page(tmp_path, "foo-bar")
         write_page(tmp_path, "foo_bar")
@@ -371,27 +384,34 @@ class TestCheckReverseNameCollisions:
         ):
             messages = check_reverse_name_collisions(None)
 
-        assert len(messages) == 1
+        assert [m.id for m in messages] == ["next.urls.E014"]
         assert '"next-foo_bar"' in messages[0].msg
         assert "page_foo_bar" not in messages[0].msg
 
     def test_init_errors_are_left_to_the_router_check(self) -> None:
-        """A failed manager initialisation skips quietly, `next.E007` reports it."""
-        init_error = Error("route manager unavailable", id="next.E007")
+        """A failed manager initialisation skips quietly, next.urls.E006 reports it."""
+        failure = "route manager unavailable"
 
         with patch(
-            "next.urls.checks.get_route_manager", return_value=(None, [init_error])
+            "next.urls.checks.get_route_manager", return_value=(None, [failure])
         ):
             messages = check_reverse_name_collisions(None)
             owned = check_route_manager(None)
 
         assert messages == []
-        assert owned == [init_error]
+        [error] = owned
+        assert error.id == "next.urls.E006"
+        assert error.msg == (
+            "The routers NEXT_FRAMEWORK['PAGE_BACKENDS'] lists failed to "
+            "initialise: route manager unavailable"
+        )
+        assert "Fix the BACKEND path or OPTIONS" in error.hint
+        assert error.obj is settings
 
     def test_a_failing_tree_listing_leaves_the_url_checks_silent(self) -> None:
         """A router that cannot list its trees contributes none, and raises nothing.
 
-        `next.E030` from the pages structure check names it, so it reports once.
+        `next.pages.E011` from the pages structure check names it, so it reports once.
         """
         with patch_checks_route_manager_with_routers(routers=[_BrokenRouter()]):
             path_messages = check_url_patterns(None)
@@ -405,7 +425,7 @@ class TestReservedUrlParameters:
     """A segment named after an injected argument is reported and left unrouted."""
 
     @pytest.mark.parametrize("name", sorted(RESERVED_KEYS | RECEIVER_NAMES))
-    def test_the_check_reports_e217_and_the_router_skips_the_route(
+    def test_the_check_reports_the_route_and_the_router_skips_it(
         self, tmp_path, name
     ) -> None:
         write_page(tmp_path, f"items/[{name}]")
@@ -418,7 +438,7 @@ class TestReservedUrlParameters:
         routes = [str(pattern.pattern) for pattern in router.generate_urls()]
 
         [error] = reserved
-        assert error.id == "next.E217"
+        assert error.id == "next.urls.E022"
         assert f"'{name}'" in error.msg
         assert "Rename the bracket directory" in error.hint
         assert "file_path" not in error.hint
@@ -449,7 +469,7 @@ class TestCollectUrlPatterns:
         ):
             _collect_url_patterns(tmp_path, "Root", [], reserved=[])
 
-    def test_a_refused_parameter_name_is_reported_as_e082(self, tmp_path) -> None:
+    def test_a_refused_parameter_name_is_reported(self, tmp_path) -> None:
         """A bracket name Django refuses leaves the map under a code of its own."""
         write_page(tmp_path, "[2fa]")
         errors: list[Error] = []
@@ -457,7 +477,7 @@ class TestCollectUrlPatterns:
         patterns = _collect_url_patterns(tmp_path, "Root", errors, reserved=[])
 
         assert patterns == []
-        assert [error.id for error in errors] == ["next.E082"]
+        assert [error.id for error in errors] == ["next.urls.E015"]
         assert "no valid Python identifier" in errors[0].msg
 
     def test_a_group_is_read_from_the_page_path_whatever_the_tree_label(
@@ -483,7 +503,7 @@ class TestCollectUrlPatterns:
 class TestCollectionFailures:
     """A tree walk that raises is reported instead of crashing the run."""
 
-    def test_a_tree_that_fails_to_walk_is_e016(self, tmp_path) -> None:
+    def test_a_tree_that_fails_to_walk_is_an_error(self, tmp_path) -> None:
         write_page(tmp_path, "about")
         with (
             patch_checks_route_manager_with_routers(
@@ -492,7 +512,7 @@ class TestCollectionFailures:
             patch("next.urls.checks.scan_pages_tree", side_effect=OSError("denied")),
         ):
             messages = check_url_patterns(None)
-        assert check_ids(messages) == ["next.E016"]
+        assert check_ids(messages) == ["next.urls.E008"]
         assert "denied" in messages[0].msg
 
 
@@ -500,28 +520,30 @@ class TestPagesConfigurationCodes:
     """Each `PAGE_BACKENDS` mistake carries a code of its own."""
 
     def test_non_dict_next_framework_is_left_to_the_conf_check(self) -> None:
-        """The type of the whole mapping is reported once, as next.E077."""
+        """The type of the whole mapping is reported once, as next.conf.E003."""
         with override_settings(NEXT_FRAMEWORK=["not a dict"]):
             errors = check_next_pages_configuration()
         assert errors == []
 
-    def test_non_dict_page_backend_entry_is_e002(self) -> None:
+    def test_non_dict_page_backend_entry_is_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"PAGE_BACKENDS": ["next.urls.FilePageBackend"]}
         ):
             errors = check_next_pages_configuration()
-        assert [e.id for e in errors] == ["next.E002"]
+        assert [e.id for e in errors] == ["next.urls.E001"]
 
     @pytest.mark.parametrize(
         ("dirs", "fragment"),
         [("pages", "must be a list"), ([5], "neither a path nor a segment name")],
         ids=["not_a_list", "item_of_another_type"],
     )
-    def test_a_dirs_value_the_router_cannot_read_is_e006(self, dirs, fragment) -> None:
+    def test_a_dirs_value_the_router_cannot_read_is_an_error(
+        self, dirs, fragment
+    ) -> None:
         entry = {**file_router_config_entry(), "DIRS": dirs}
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [entry]}):
             errors = check_next_pages_configuration()
-        assert [e.id for e in errors] == ["next.E006"]
+        assert [e.id for e in errors] == ["next.urls.E005"]
         assert fragment in errors[0].msg
 
     def test_paths_strings_and_none_in_dirs_pass(self, tmp_path) -> None:
@@ -540,11 +562,11 @@ class TestPagesConfigurationCodes:
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [case.entry]}):
             assert tuple(check_ids(check_next_pages_configuration())) == case.expected
 
-    def test_an_empty_page_backends_list_is_e022(self) -> None:
+    def test_an_empty_page_backends_list_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": []}):
-            assert check_ids(check_next_pages_configuration()) == ["next.E022"]
+            assert check_ids(check_next_pages_configuration()) == ["next.urls.E009"]
 
-    def test_non_string_pages_dir_is_e027(self) -> None:
+    def test_non_string_pages_dir_is_an_error(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={
                 "PAGE_BACKENDS": [
@@ -559,7 +581,7 @@ class TestPagesConfigurationCodes:
             }
         ):
             errors = check_next_pages_configuration()
-        assert [e.id for e in errors] == ["next.E027"]
+        assert [e.id for e in errors] == ["next.urls.E012"]
 
 
 def _urlconf(name: str, *patterns: object) -> str:
@@ -632,7 +654,7 @@ def tenant_backend(monkeypatch) -> Iterator[TenantFormActionBackend]:
 
 
 class TestFrameworkRoutesBeforeDiscovery:
-    """`next.E149` run first discovers the pages that register the form actions."""
+    """`next.urls.E020` run first discovers the pages that register the form actions."""
 
     def test_a_custom_backend_dispatch_is_recognised(
         self, tmp_path, tenant_backend: TenantFormActionBackend
@@ -644,7 +666,7 @@ class TestFrameworkRoutesBeforeDiscovery:
             "tenant_ping"
         ]
 
-    def test_a_pattern_above_the_include_is_still_e149(
+    def test_a_pattern_above_the_include_is_still_an_error(
         self, tmp_path, tenant_backend: TenantFormActionBackend
     ) -> None:
         urlconf = _urlconf(
@@ -652,12 +674,12 @@ class TestFrameworkRoutesBeforeDiscovery:
         )
         with routed(_tenant_tree(tmp_path)), override_settings(ROOT_URLCONF=urlconf):
             errors = check_framework_routes_reachable()
-        assert [error.id for error in errors] == ["next.E149", "next.E149"]
+        assert [error.id for error in errors] == ["next.urls.E020", "next.urls.E020"]
         assert "form action endpoint" in errors[1].msg
 
 
 class TestFrameworkRoutesReachable:
-    """`next.E149` names the pattern answering a framework endpoint first."""
+    """`next.urls.E020` names the pattern answering a framework endpoint first."""
 
     def test_framework_routes_lead_a_root_catch_all_page(self, tmp_path) -> None:
         root = tmp_path / "pages"
@@ -665,13 +687,13 @@ class TestFrameworkRoutesReachable:
         with routed(root):
             assert check_framework_routes_reachable() == []
 
-    def test_a_pattern_above_the_include_is_e149(self) -> None:
+    def test_a_pattern_above_the_include_is_an_error(self) -> None:
         urlconf = _urlconf(
             "catch_all", re_path(r"^.*$", _mine), path("", include("next.urls"))
         )
         with override_settings(ROOT_URLCONF=urlconf):
             errors = check_framework_routes_reachable()
-        assert [error.id for error in errors] == ["next.E149", "next.E149"]
+        assert [error.id for error in errors] == ["next.urls.E020", "next.urls.E020"]
         assert "CSRF token endpoint reverses to /_next/csrf/" in errors[0].msg
         assert f"{__name__}._mine (route '^.*$')" in errors[0].msg
         assert "form action endpoint" in errors[1].msg
@@ -689,7 +711,7 @@ class TestFrameworkRoutesReachable:
             error.msg
         )
 
-    def test_an_address_nothing_answers_is_e149(self) -> None:
+    def test_an_address_nothing_answers_is_an_error(self) -> None:
         with (
             override_settings(ROOT_URLCONF=_urlconf("bare", path("", _mine))),
             patch("next.urls.checks.csrf_url", return_value="/elsewhere/"),
@@ -704,7 +726,7 @@ class TestFrameworkRoutesReachable:
             assert reverse_form_action("probe") == "/_next/form/probe/"
             assert check_framework_routes_reachable() == []
 
-    def test_a_project_view_reusing_the_csrf_name_is_e149(self) -> None:
+    def test_a_project_view_reusing_the_csrf_name_is_an_error(self) -> None:
         urlconf = _urlconf(
             "named_csrf",
             path("_next/csrf/", _mine, name="csrf"),
@@ -712,10 +734,10 @@ class TestFrameworkRoutesReachable:
         )
         with override_settings(ROOT_URLCONF=urlconf):
             errors = check_framework_routes_reachable()
-        assert [error.id for error in errors] == ["next.E149"]
+        assert [error.id for error in errors] == ["next.urls.E020"]
         assert f"{__name__}._mine (route '_next/csrf/')" in errors[0].msg
 
-    def test_a_project_view_reusing_the_form_action_name_is_e149(self) -> None:
+    def test_a_project_view_reusing_the_form_action_name_is_an_error(self) -> None:
         urlconf = _urlconf(
             "named_action",
             path("_next/form/<str:uid>/", _mine, name="form_action"),
@@ -782,16 +804,16 @@ class TestPagesTreeUrlChecks:
         ],
         ids=["deep", "top", "extra-kwargs", "regex", "nested"],
     )
-    def test_e152_for_a_segment_repeating_an_include_kwarg(
+    def test_prefix_kwarg_clash_for_a_segment_repeating_an_include_kwarg(
         self, tmp_path, entry, head, trail
     ) -> None:
         write_app(tmp_path, "wallets", {"pages": ("", trail)})
-        urlconf = write_urlconf(tmp_path, "e152_urls", entry)
+        urlconf = write_urlconf(tmp_path, "prefix_kwarg_urls", entry)
 
         messages = _url_messages(tmp_path, "wallets", urlconf=urlconf)
 
         page_file = tmp_path / "wallets" / "pages" / trail / "page.py"
-        assert check_ids(messages) == ["next.E152"]
+        assert check_ids(messages) == ["next.urls.E021"]
         assert messages[0].obj == str(page_file)
         assert messages[0].msg == (
             f"The page {page_file} captures ['wallet'], which the include {head!r} "
@@ -799,40 +821,46 @@ class TestPagesTreeUrlChecks:
             "value would overwrite the other."
         )
 
-    def test_e152_for_a_segment_repeating_a_kwarg_of_the_next_urls_include(
+    def test_prefix_kwarg_clash_for_a_segment_repeating_a_kwarg_of_the_next_urls_include(
         self, tmp_path
     ) -> None:
         write_app(tmp_path, "wallets", {"pages": ("", "[wallet]")})
         urlconf = write_urlconf(
-            tmp_path, "e152_auto_urls", 'path("<int:wallet>/", include("next.urls"))'
+            tmp_path,
+            "prefix_kwarg_auto_urls",
+            'path("<int:wallet>/", include("next.urls"))',
         )
 
         messages = _url_messages(tmp_path, "wallets", urlconf=urlconf)
 
-        assert check_ids(messages) == ["next.E152"]
+        assert check_ids(messages) == ["next.urls.E021"]
         assert "the include '<int:wallet>/' of its tree" in messages[0].msg
 
-    def test_e028_inside_a_prefixed_tree(self, tmp_path) -> None:
+    def test_repeated_param_inside_a_prefixed_tree(self, tmp_path) -> None:
         write_app(tmp_path, "shop", {"pages": ("", "item/[id]/[id]")})
-        urlconf = write_urlconf(tmp_path, "e028_urls", 'path("s/", pages("shop"))')
+        urlconf = write_urlconf(
+            tmp_path, "repeated_param_urls", 'path("s/", pages("shop"))'
+        )
 
         messages = _url_messages(tmp_path, "shop", urlconf=urlconf)
 
-        assert check_ids(messages) == ["next.E028"]
+        assert check_ids(messages) == ["next.urls.E013"]
 
-    def test_e015_for_a_pages_include_onto_a_routed_url(self, tmp_path) -> None:
+    def test_route_conflict_for_a_pages_include_onto_a_routed_url(
+        self, tmp_path
+    ) -> None:
         write_app(tmp_path, "audit", {"pages": ("log",)})
         write_app(tmp_path, "blog", {"pages": ("audit/log",)})
         urlconf = write_urlconf(
             tmp_path,
-            "e015_urls",
+            "route_conflict_urls",
             'path("audit/", pages("audit"))',
             'path("", include("next.urls"))',
         )
 
         messages = _url_messages(tmp_path, "audit", "blog", urlconf=urlconf)
 
-        assert check_ids(messages) == ["next.E015"]
+        assert check_ids(messages) == ["next.urls.E007"]
         assert '"audit/log/"' in messages[0].msg
 
     def test_a_tree_two_routers_report_is_no_conflict(self, tmp_path) -> None:
@@ -871,19 +899,19 @@ class TestPagesTreeUrlChecks:
 
         assert _url_messages(tmp_path, "audit", urlconf=urlconf) == []
 
-    def test_e039_compares_names_within_one_namespace(self, tmp_path) -> None:
+    def test_name_clash_compares_names_within_one_namespace(self, tmp_path) -> None:
         write_app(tmp_path, "audit", {"pages": ("foo-bar",)})
         write_app(tmp_path, "blog", {"pages": ("foo_bar", "foo-bar")})
         urlconf = write_urlconf(
             tmp_path,
-            "e039_urls",
+            "name_clash_urls",
             'path("audit/", pages("audit"))',
             'path("", include("next.urls"))',
         )
 
         messages = _url_messages(tmp_path, "audit", "blog", urlconf=urlconf)
 
-        assert check_ids(messages) == ["next.E039"]
+        assert check_ids(messages) == ["next.urls.E014"]
         assert "blog" in messages[0].msg
         assert "audit" not in messages[0].msg
 
@@ -911,7 +939,7 @@ class TestDeclarativePageUrlChecks:
         ("source", "expected"),
         [
             (f"{PAGE_HEAD}{_SUBTREE_RULE}", []),
-            (page_source(_SUBTREE_RULE), ["next.E015"]),
+            (page_source(_SUBTREE_RULE), ["next.urls.E007"]),
         ],
         ids=["declarative", "page"],
     )
@@ -931,7 +959,7 @@ class TestDeclarativePageUrlChecks:
 class TestRouteGroupConflict:
     """Two groups serving one URL are the same path conflict as two trees."""
 
-    def test_pages_from_two_groups_on_one_url_report_e015(self, tmp_path) -> None:
+    def test_pages_from_two_groups_on_one_url_report_an_error(self, tmp_path) -> None:
         write_page(tmp_path, "(auth)/login")
         write_page(tmp_path, "(public)/login")
         router = _TreeRouter(root_trees=[tmp_path])
@@ -939,8 +967,8 @@ class TestRouteGroupConflict:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_url_patterns(None)
 
-        e015 = [m for m in messages if m.id == "next.E015"]
-        assert len(e015) == 1
-        assert '"login/"' in e015[0].msg
-        assert "(auth)/login/page.py" in e015[0].msg
-        assert "(public)/login/page.py" in e015[0].msg
+        conflicts = [m for m in messages if m.id == "next.urls.E007"]
+        assert len(conflicts) == 1
+        assert '"login/"' in conflicts[0].msg
+        assert "(auth)/login/page.py" in conflicts[0].msg
+        assert "(public)/login/page.py" in conflicts[0].msg

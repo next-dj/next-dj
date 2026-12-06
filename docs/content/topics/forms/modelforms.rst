@@ -76,7 +76,7 @@ Here the route captures ``id`` and the form loads the ``Note`` whose ``pk`` is t
 The dict key is the URL kwarg name and the value is the model field used in the lookup.
 
 The value may also traverse a relation with the usual double-underscore lookup, so ``{"author_slug": "author__slug"}`` finds the row through its related model.
-The ``next.E048`` check resolves only the first segment of such a value against the model, and the literal ``"pk"`` is accepted without being checked against the model fields at all.
+The :checkcode:`next.forms.E006` check resolves only the first segment of such a value against the model, and the literal ``"pk"`` is accepted without being checked against the model fields at all.
 
 Lookup behaviour
 ~~~~~~~~~~~~~~~~
@@ -248,7 +248,7 @@ Override it only when the redirect target differs or extra logic must run after 
 
 .. warning::
 
-   An action answers to the access of its page, the ``inherit=True`` declarations of every ``page.py`` above included, and an action nothing guards lets any visitor who can POST to it reach ``on_valid`` and ``self.save()``, which ``next.W129`` reports in a project that declares access, see :doc:`/content/security/actions`.
+   An action answers to the access of its page, the ``inherit=True`` declarations of every ``page.py`` above included, and an action nothing guards lets any visitor who can POST to it reach ``on_valid`` and ``self.save()``, which :checkcode:`next.forms.W013` reports in a project that declares access, see :doc:`/content/security/actions`.
    Check the row's ownership before saving, especially when ``instance_from_url`` loads the instance unscoped from a user-controlled value.
    The ``has_object_permission`` hook is the first-class place for that check, since it runs after binding with ``self.instance`` set to the loaded row, see :ref:`topics-forms-actions-dynamic-guards` and the :ref:`howto-enforce-object-level-permissions` recipe.
    See :doc:`/content/security/overview` for access control and :doc:`/content/howto/require-login-on-pages` for a project-wide login requirement.
@@ -319,10 +319,10 @@ System checks
 Two checks guard ``Meta.instance_from_url``.
 Both run statically when the class is declared, so ``uv run python manage.py check`` surfaces them before a request ever arrives.
 
-``next.E048`` fires when ``instance_from_url`` names a field that does not exist on the model.
+:checkcode:`next.forms.E006` fires when ``instance_from_url`` names a field that does not exist on the model.
 Correct the field name, or use the dict form to map the URL kwarg to the real model field.
 
-``next.E049`` fires when ``instance_from_url`` is set on a class that is not a ModelForm.
+:checkcode:`next.forms.E007` fires when ``instance_from_url`` is set on a class that is not a ModelForm.
 The key only loads model instances, so move the declaration onto a ``next.forms.ModelForm`` subclass.
 
 See also

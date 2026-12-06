@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.checks.common import (
@@ -18,6 +18,14 @@ from next.checks.common import (
     page_tree_skip_names,
 )
 from next.pages.checks.access import declares_for_itself, passes_down
+from next.pages.codes import (
+    E_PAGE_ASYNC_CALLABLE,
+    E_PAGE_BODY_SOURCE_MISSING,
+    E_PAGE_FUNCTIONS_WALK_FAILED,
+    E_PAGE_MODULE_IMPORT_FAILED,
+    E_PAGE_RENDER_NOT_CALLABLE,
+    W_PAGE_BODY_SOURCES_CONFLICT,
+)
 from next.pages.loaders import build_registered_loaders, load_page_module, serves
 from next.pages.scan import iter_existing_scanned_pages
 from next.permissions.access import declared
@@ -56,7 +64,7 @@ def load_page(file_path: Path) -> LoadedPage:
 def serves_nothing(file_path: Path, loaded: LoadedPage) -> bool:
     """Return whether an imported `page.py` has no body and declares and passes nothing.
 
-    An action of its directory still answers to it, so `next.E012` weighs that apart.
+    Its directory's action still answers to it, so `next.pages.E005` weighs that apart.
     """
     return (
         loaded.bodyless
@@ -67,7 +75,7 @@ def serves_nothing(file_path: Path, loaded: LoadedPage) -> bool:
 
 
 def render_broken(loaded: LoadedPage) -> bool:
-    """Return whether a `page.py` sets a `render` that is not callable (`next.E013`)."""
+    """Return whether a `page.py` sets a non-callable `render` (`next.pages.E006`)."""
     render = getattr(loaded.module, "render", None)
     return render is not None and not callable(render)
 
@@ -78,9 +86,9 @@ def declares_without_page(file_path: Path, loaded: LoadedPage) -> bool:
 
 
 def faulty(file_path: Path, loaded: LoadedPage) -> bool:
-    """Return whether `next.E012`, `next.E013` or `next.E166` names a `page.py`.
+    """Return whether `next.pages.E005`, `next.pages.E006` or `next.forms.E022` hit it.
 
-    It leaves actions out, which clear `next.E012` and `next.E166` for their directory.
+    Actions are left out, as they clear `next.pages.E005` and `next.forms.E022`.
     """
     return (
         serves_nothing(file_path, loaded)
@@ -113,12 +121,11 @@ def check_page_functions(*args: object, **kwargs: object) -> list[CheckMessage]:
                 warnings.extend(root_warnings)
         except (AttributeError, OSError) as e:
             errors.append(
-                Error(
+                E_PAGE_FUNCTIONS_WALK_FAILED.emit(
                     f"{type(router).__name__} page trees could not be walked to "
                     f"check page.py functions: {e}",
                     hint=WALK_HINT,
                     obj=settings,
-                    id="next.E011",
                 )
             )
 
@@ -148,11 +155,11 @@ def _check_page_functions_in_directory(
             continue
         loaded = load_page(page_file)
         if loaded.module is None:
-            # A broken import surfaces once through next.E017, so these checks skip it.
+            # A broken import is reported once by `next.pages.E007`, so checks skip it.
             continue
         if serves_nothing(page_file, loaded) and page_file not in owners:
             errors.append(
-                Error(
+                E_PAGE_BODY_SOURCE_MISSING.emit(
                     f"{context} pages: {page_file.relative_to(pages_path)} "
                     "has no body source, passes nothing to the pages below, and no "
                     "action of its directory answers to it. Add a render function, a "
@@ -165,16 +172,14 @@ def _check_page_functions_in_directory(
                         "to the pages below, or when its directory declares an action."
                     ),
                     obj=settings,
-                    id="next.E012",
                 )
             )
         elif render_broken(loaded):
             errors.append(
-                Error(
+                E_PAGE_RENDER_NOT_CALLABLE.emit(
                     f"{context} pages: {page_file.relative_to(pages_path)} "
                     f"render attribute is not callable.",
                     obj=settings,
-                    id="next.E013",
                 )
             )
         elif shadow := _check_body_source_conflicts(page_file, loaded.module):
@@ -201,23 +206,22 @@ def _active_body_sources(page_file: Path, module: types.ModuleType) -> list[str]
 def _check_body_source_conflicts(
     page_file: Path, module: types.ModuleType
 ) -> CheckMessage | None:
-    """Warn (`next.W043`) when more than one body source is declared for `page_file`."""
+    """Warn (`next.pages.W003`) when `page_file` declares more than one body source."""
     sources = _active_body_sources(page_file, module)
     if len(sources) < _MIN_CONFLICTING_BODY_SOURCES:
         return None
     winner = sources[0]
     shadowed = ", ".join(sources[1:])
-    return DjangoWarning(
+    return W_PAGE_BODY_SOURCES_CONFLICT.emit(
         f"{page_file} declares multiple body sources: {', '.join(sources)}. "
         f"{winner} takes priority and {shadowed} will not be used. "
         "Priority order: render() > template > registered TEMPLATE_LOADERS.",
         obj=str(page_file),
-        id="next.W043",
     )
 
 
 def _page_import_error_message(page_path: Path, error: BaseException | None) -> str:
-    """Compose the `next.E017` text, naming the recorded failure when known."""
+    """Compose the `next.pages.E007` text, naming the recorded failure when known."""
     if error is None:
         return (
             f"{page_path.name} at {page_path} could not be imported. Fix the syntax "
@@ -234,9 +238,9 @@ def _page_import_error_message(page_path: Path, error: BaseException | None) -> 
 
 @register(Tags.templates, NEXT)
 def check_page_module_imports(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report each `page.py` that raises while importing (`next.E017`).
+    """Report each `page.py` that raises while importing (`next.pages.E007`).
 
-    An async callable refused at import reports as `next.E218`, which names it.
+    An async callable refused at import reports as `next.pages.E049`, which names it.
     """
     route_manager, _init_errors = get_route_manager()
     if route_manager is None:
@@ -248,10 +252,10 @@ def check_page_module_imports(*args: object, **kwargs: object) -> list[CheckMess
             continue
         refusal = async_refusal(error)
         if refusal is not None:
-            errors.append(async_callable_error(path, refusal))
+            errors.append(async_callable_error(E_PAGE_ASYNC_CALLABLE, path, refusal))
         else:
             message = _page_import_error_message(path, error)
-            errors.append(Error(message, obj=str(path), id="next.E017"))
+            errors.append(E_PAGE_MODULE_IMPORT_FAILED.emit(message, obj=str(path)))
     return errors
 
 

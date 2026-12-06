@@ -119,7 +119,7 @@ A page, a zone answer, and an appended page of rows all carry it, and the reload
 
 The layer shows the template in its container once ``data-next-delay`` on the link passes, 150 milliseconds when it is absent, so an answer that comes sooner never flashes it.
 The answer replaces it, the container stays busy until then, and an answer that fails leaves the container empty again.
-``next.W187`` reports a ``loading.<zone>.djx`` whose zone neither opens in a layer nor reloads to its loading UI.
+:checkcode:`next.partial.W007` reports a ``loading.<zone>.djx`` whose zone neither opens in a layer nor reloads to its loading UI.
 
 .. code-block:: jinja
    :caption: gallery/pages/feed/(..)photo/[int:photo]/loading.photo-modal.djx

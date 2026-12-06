@@ -84,8 +84,8 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 OBS_METRICS_TOKEN = os.environ.get("OBS_METRICS_TOKEN", "")
 
-# The custom `jsx` kind has no insertion verb, so next.W074 fires.
-SILENCED_SYSTEM_CHECKS = ["next.W074"]
+# The custom `jsx` kind has no insertion verb, so next.static.W004 fires.
+SILENCED_SYSTEM_CHECKS = ["next.static.W004"]
 
 # Custom components backend, dedup policy and serializer feed the dashboard counters.
 NEXT_FRAMEWORK = {

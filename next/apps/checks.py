@@ -6,12 +6,18 @@ import pkgutil
 from importlib import import_module
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.template import Library
 
 import next.templatetags
-from next.checks import NEXT, register
+from next.checks import NEXT, CheckCode, declared_codes, register
 
+from .areas import CODE_MODULES
+from .codes import (
+    W_APPS_BUILTIN_TAG_LIBRARY_UNLISTED,
+    W_APPS_DJANGO_TEMPLATES_MISSING,
+    W_APPS_SILENCED_CHECK_UNKNOWN,
+)
 from .templates import _BUILTIN_MODULES, _DJANGO_BACKEND
 
 
@@ -24,11 +30,10 @@ def check_django_templates_backend_present(
     if any(engine.get("BACKEND") == _DJANGO_BACKEND for engine in engines):
         return []
     return [
-        DjangoWarning(
+        W_APPS_DJANGO_TEMPLATES_MISSING.emit(
             "next-dj template tags require a DjangoTemplates backend. "
             "None is configured, so the {% %} tags will be unavailable.",
             obj=settings,
-            id="next.W062",
         )
     ]
 
@@ -55,25 +60,52 @@ def _iter_tag_library_modules() -> list[str]:
 def check_builtin_tag_libraries_complete(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a tag library is not registered as a builtin (`next.W063`).
+    """Warn when a tag library is not registered as a builtin (`next.apps.W002`).
 
     A module left out of `_BUILTIN_MODULES` installs into no engine, so its tags fail.
     """
     builtins = set(_BUILTIN_MODULES)
     return [
-        DjangoWarning(
+        W_APPS_BUILTIN_TAG_LIBRARY_UNLISTED.emit(
             f"Tag library {dotted!r} exposes a Library but is not listed in "
             "next.apps.templates._BUILTIN_MODULES, so it never installs as a "
             "template builtin. Add it to the tuple to register its tags.",
             obj=dotted,
-            id="next.W063",
         )
         for dotted in _iter_tag_library_modules()
         if dotted not in builtins
     ]
 
 
+def _silences_nothing(entry: str) -> CheckMessage:
+    """Build the warning for a `SILENCED_SYSTEM_CHECKS` entry that silences nothing."""
+    return W_APPS_SILENCED_CHECK_UNKNOWN.emit(
+        f"SILENCED_SYSTEM_CHECKS lists {entry!r}, which is no check id of "
+        "next-dj, so it silences nothing.",
+        hint="Correct the entry or remove it. `manage.py check` prints the id "
+        "of every message, and the system checks reference lists them all.",
+        obj=settings,
+    )
+
+
+@register(NEXT)
+def check_silenced_checks_known(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn on a `SILENCED_SYSTEM_CHECKS` entry that names no declared `next.` id."""
+    known = {
+        code.id for module in CODE_MODULES for code in declared_codes(module).values()
+    }
+    unknown = dict.fromkeys(
+        str(entry)
+        for entry in getattr(settings, "SILENCED_SYSTEM_CHECKS", [])
+        if isinstance(entry, str | CheckCode)
+        and str(entry).startswith("next.")
+        and str(entry) not in known
+    )
+    return [_silences_nothing(entry) for entry in unknown]
+
+
 __all__ = [
     "check_builtin_tag_libraries_complete",
     "check_django_templates_backend_present",
+    "check_silenced_checks_known",
 ]

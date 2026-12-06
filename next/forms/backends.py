@@ -338,7 +338,7 @@ class FormActionBackend(ABC):
     def generate_urls(self) -> "list[URLPattern]":
         """Return URLconf entries for this backend.
 
-        Each call returns the same view objects, as `next.E149` compares identity.
+        Each call returns the same view objects, as `next.urls.E020` compares identity.
         """
 
     @abstractmethod

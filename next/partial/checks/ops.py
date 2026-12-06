@@ -2,12 +2,11 @@
 
 import re
 
-from django.core.checks import CheckMessage, Error, Tags
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
+from next.partial.codes import E_OP_BAD_NAME
 from next.partial.registry import patch_op_registry
-
-from .codes import E_OP_BAD_NAME
 
 
 _OP_TOKEN = re.compile(r"\A[A-Za-z0-9_.-]+\Z")
@@ -22,11 +21,10 @@ def check_custom_patch_ops_well_formed(
     `register_patch_op` already refuses a built-in, so only the token shape is left.
     """
     return [
-        Error(
+        E_OP_BAD_NAME.emit(
             f'Custom patch op "{name}" is not a valid verb token. A patch verb '
             "travels in the JSON envelope, so use letters, digits, dots, hyphens, "
-            "or underscores.",
-            id=E_OP_BAD_NAME,
+            "or underscores."
         )
         for name in sorted(patch_op_registry.custom_names())
         if not _OP_TOKEN.match(name)

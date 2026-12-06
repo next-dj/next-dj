@@ -25,7 +25,7 @@ Mount the socket
 
 The socket rechecks its session on the server while it stays open, so ``SESSION_ENGINE`` should store sessions on the server.
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines work.
-The signed-cookie engine breaks the default ticket binding, and ``WebSocketApp`` logs that as ``next.W142`` when it is created, while ``manage.py check`` reports it only once ``REALTIME['TRANSPORTS']`` lists ``"ws"``, see :ref:`topics-realtime-signed-cookie`.
+The signed-cookie engine breaks the default ticket binding, and ``WebSocketApp`` logs that as :checkcode:`next.realtime.W002` when it is created, while ``manage.py check`` reports it only once ``REALTIME['TRANSPORTS']`` lists ``"ws"``, see :ref:`topics-realtime-signed-cookie`.
 
 Wrap Django's HTTP ASGI application with ``next.realtime.application``.
 The helper serves the socket at ``REALTIME['WS_PATH']``, loads the Django session from the cookie, and validates the WebSocket Origin the way Django's CSRF check does.
@@ -358,7 +358,7 @@ Include its URLs and set a bearer token that only the gateway knows.
        },
    }
 
-A routed endpoint with no token refuses every caller, and ``manage.py check`` reports it as ``next.E188``.
+A routed endpoint with no token refuses every caller, and ``manage.py check`` reports it as :checkcode:`next.realtime.E012`.
 Keep the endpoint on an internal network, because only the gateway calls it.
 
 The gateway follows these steps for each connection.

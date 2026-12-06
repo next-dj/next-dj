@@ -30,7 +30,7 @@ _DEFAULT_BACKEND_PATH = "next.partial.JsonPartialProtocolBackend"
 _STORAGE_SETTINGS = frozenset({"STORAGES", "STATIC_ROOT"})
 
 
-# PARTIAL_BACKENDS is a list, but one protocol is active (next.W071).
+# PARTIAL_BACKENDS is a list, but one protocol is active (`next.partial.W005`).
 partial_backend_manager = SingleBackendManager(
     PARTIAL_BACKENDS_KEY,
     base=PartialProtocolBackend,

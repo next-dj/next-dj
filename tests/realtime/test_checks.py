@@ -60,7 +60,7 @@ def test_check_custom_broker_own_options_report_nothing() -> None:
 def test_check_rejects_abstract_or_invalid_backend(backend) -> None:
     config = {"REALTIME": {"BROKER": {"BACKEND": backend}}}
     with override_settings(NEXT_FRAMEWORK=config):
-        assert {item.id for item in check_realtime_settings()} == {"next.E184"}
+        assert {item.id for item in check_realtime_settings()} == {"next.realtime.E008"}
 
 
 def test_check_builtin_backend_path_bad_options_report_errors() -> None:
@@ -74,8 +74,8 @@ def test_check_builtin_backend_path_bad_options_report_errors() -> None:
     }
     with override_settings(NEXT_FRAMEWORK=config):
         assert {item.id for item in check_realtime_settings()} == {
-            "next.E035",
-            "next.E178",
+            "next.conf.E001",
+            "next.realtime.E002",
         }
 
 
@@ -98,14 +98,14 @@ def test_check_reports_unknown_realtime_and_broker_keys() -> None:
     with override_settings(NEXT_FRAMEWORK=config):
         messages = check_realtime_settings()
     assert len(messages) == 3
-    assert {message.id for message in messages} == {"next.E035"}
+    assert {message.id for message in messages} == {"next.conf.E001"}
 
 
 def test_check_reports_unknown_realtime_keys_without_broker() -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"UNKNOWN": True}}):
         messages = check_realtime_settings()
     assert len(messages) == 1
-    assert messages[0].id == "next.E035"
+    assert messages[0].id == "next.conf.E001"
 
 
 def test_check_reports_broker_options_and_queue_size_errors() -> None:
@@ -121,35 +121,43 @@ def test_check_reports_broker_options_and_queue_size_errors() -> None:
         messages = check_realtime_settings()
     assert len(messages) == 1
     assert isinstance(messages[0], Error)
-    assert messages[0].id == "next.E178"
+    assert messages[0].id == "next.realtime.E002"
 
 
 def test_check_reports_invalid_broker_and_options_shapes() -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"BROKER": "invalid"}}):
-        assert {message.id for message in check_realtime_settings()} == {"next.E177"}
+        assert {message.id for message in check_realtime_settings()} == {
+            "next.realtime.E001"
+        }
     config = {"REALTIME": {"BROKER": {"OPTIONS": "invalid"}}}
     with override_settings(NEXT_FRAMEWORK=config):
-        assert {message.id for message in check_realtime_settings()} == {"next.E180"}
+        assert {message.id for message in check_realtime_settings()} == {
+            "next.realtime.E004"
+        }
 
 
 def test_check_reports_missing_redis_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
     config = {"REALTIME": {"BROKER": {"BACKEND": "next.realtime.RedisBroker"}}}
     with override_settings(NEXT_FRAMEWORK=config):
-        assert {message.id for message in check_realtime_settings()} == {"next.E179"}
+        assert {message.id for message in check_realtime_settings()} == {
+            "next.realtime.E003"
+        }
 
 
 def test_check_reports_non_backend_path() -> None:
     config = {"REALTIME": {"BROKER": {"BACKEND": "django.http.HttpRequest"}}}
     with override_settings(NEXT_FRAMEWORK=config):
-        assert {message.id for message in check_realtime_settings()} == {"next.E184"}
+        assert {message.id for message in check_realtime_settings()} == {
+            "next.realtime.E008"
+        }
 
 
 def test_check_reports_unimportable_backend() -> None:
     config = {"REALTIME": {"BROKER": {"BACKEND": "not.installed.Backend"}}}
     with override_settings(NEXT_FRAMEWORK=config):
         messages = check_realtime_settings()
-    assert {message.id for message in messages} == {"next.E184"}
+    assert {message.id for message in messages} == {"next.realtime.E008"}
 
 
 def test_check_valid_realtime_settings_report_nothing() -> None:
@@ -185,23 +193,29 @@ def _redis(**options: object) -> dict[str, object]:
 @pytest.mark.parametrize("transports", [[], ["sse", "sse"], ["sse", "smoke"], "ws"])
 def test_check_rejects_invalid_transport_lists(transports: object) -> None:
     assert _ids(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": transports}}) == {
-        "next.E181"
+        "next.realtime.E005"
     }
 
 
 @pytest.mark.parametrize("age", [0, 601, True, "60"])
 def test_check_rejects_ticket_age_outside_bounds(age: object) -> None:
-    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"TICKET_MAX_AGE": age}}) == {"next.E182"}
+    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"TICKET_MAX_AGE": age}}) == {
+        "next.realtime.E006"
+    }
 
 
 @pytest.mark.parametrize("path", ["ws/", "/ws/?x=1", "/ws/#x", 5])
 def test_check_rejects_unusable_ws_path(path: object) -> None:
-    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"WS_PATH": path}}) == {"next.E183"}
+    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"WS_PATH": path}}) == {
+        "next.realtime.E007"
+    }
 
 
 @pytest.mark.parametrize("heartbeat", [0, -1, math.inf, math.nan, True, "25", 10**400])
 def test_check_rejects_invalid_heartbeat(heartbeat: object) -> None:
-    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": heartbeat}}) == {"next.E185"}
+    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": heartbeat}}) == {
+        "next.realtime.E009"
+    }
 
 
 @pytest.mark.parametrize("heartbeat", [1, 0.5, 25.0])
@@ -215,21 +229,21 @@ def test_check_accepts_a_positive_heartbeat(heartbeat: object) -> None:
         ({"SIZE": 0, "TTL": 1}, set()),
         ({"SIZE": 500}, set()),
         ({"TTL": 0.5}, set()),
-        (None, {"next.E191"}),
-        ({"SIZE": -1}, {"next.E189"}),
-        ({"SIZE": 1.5}, {"next.E189"}),
-        ({"SIZE": True}, {"next.E189"}),
-        ({"SIZE": MAX_SIZE + 1}, {"next.E189"}),
+        (None, {"next.realtime.E015"}),
+        ({"SIZE": -1}, {"next.realtime.E013"}),
+        ({"SIZE": 1.5}, {"next.realtime.E013"}),
+        ({"SIZE": True}, {"next.realtime.E013"}),
+        ({"SIZE": MAX_SIZE + 1}, {"next.realtime.E013"}),
         ({"SIZE": MAX_SIZE}, set()),
-        ({"TTL": 0}, {"next.E190"}),
-        ({"TTL": math.inf}, {"next.E190"}),
-        ({"TTL": "300"}, {"next.E190"}),
-        ({"TTL": 1e300}, {"next.E190"}),
-        ({"TTL": MAX_TTL + 0.5}, {"next.E190"}),
+        ({"TTL": 0}, {"next.realtime.E014"}),
+        ({"TTL": math.inf}, {"next.realtime.E014"}),
+        ({"TTL": "300"}, {"next.realtime.E014"}),
+        ({"TTL": 1e300}, {"next.realtime.E014"}),
+        ({"TTL": MAX_TTL + 0.5}, {"next.realtime.E014"}),
         ({"TTL": MAX_TTL}, set()),
-        ({"SIZE": -1, "TTL": 0}, {"next.E189", "next.E190"}),
-        ({"LIMIT": 1}, {"next.E035"}),
-        ([100, 300], {"next.E191"}),
+        ({"SIZE": -1, "TTL": 0}, {"next.realtime.E013", "next.realtime.E014"}),
+        ({"LIMIT": 1}, {"next.conf.E001"}),
+        ([100, 300], {"next.realtime.E015"}),
     ],
 )
 def test_check_validates_the_replay_log(replay: object, expected: set[str]) -> None:
@@ -241,24 +255,26 @@ def test_check_explicit_ws_accepts_a_configured_deployment() -> None:
 
 
 def test_check_warns_ws_without_session_middleware() -> None:
-    assert _ids(NEXT_FRAMEWORK=_WS, MIDDLEWARE=[]) == {"next.W141"}
+    assert _ids(NEXT_FRAMEWORK=_WS, MIDDLEWARE=[]) == {"next.realtime.W001"}
 
 
 def test_check_warns_a_ws_tuple_without_session_middleware() -> None:
     config = {"REALTIME": {"TRANSPORTS": ("ws",)}}
-    assert _ids(NEXT_FRAMEWORK=config, MIDDLEWARE=[]) == {"next.W141"}
+    assert _ids(NEXT_FRAMEWORK=config, MIDDLEWARE=[]) == {"next.realtime.W001"}
 
 
 @pytest.mark.parametrize(
     ("binding", "expected"),
     [
-        ("next.realtime.SessionBinding", {"next.W141"}),
-        ("tests.realtime.test_checks.SessionKeyBinding", {"next.W141"}),
-        ("next.realtime.SignedCookieBinding", {"next.W147"}),
+        ("next.realtime.SessionBinding", {"next.realtime.W001"}),
+        ("tests.realtime.test_checks.SessionKeyBinding", {"next.realtime.W001"}),
+        ("next.realtime.SignedCookieBinding", {"next.realtime.W006"}),
         ("tests.realtime.test_binding.DeviceBinding", set()),
     ],
 )
-def test_check_w141_follows_the_ticket_binding(binding: str, expected: set) -> None:
+def test_ticket_binding_check_follows_the_ticket_binding(
+    binding: str, expected: set
+) -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": binding}}
     assert _ids(NEXT_FRAMEWORK=config, MIDDLEWARE=[]) == expected
 
@@ -266,7 +282,7 @@ def test_check_w141_follows_the_ticket_binding(binding: str, expected: set) -> N
 def test_check_warns_ws_with_signed_cookie_sessions() -> None:
     with override_settings(NEXT_FRAMEWORK=_WS, SESSION_ENGINE=_SIGNED):
         (warning,) = check_realtime_settings()
-    assert warning.id == "next.W142"
+    assert warning.id == "next.realtime.W002"
     assert "re-signs on every session save" in warning.msg
     assert "4401" in warning.msg
     assert "outlives logout" in warning.hint
@@ -280,7 +296,7 @@ class AbstractBinding(TicketBinding):
     pass
 
 
-def test_check_w142_points_at_the_signed_cookie_binding() -> None:
+def test_cookie_binding_check_points_at_the_signed_cookie_binding() -> None:
     with override_settings(NEXT_FRAMEWORK=_WS, SESSION_ENGINE=_SIGNED):
         (warning,) = check_realtime_settings()
     assert "next.realtime.SignedCookieBinding" in warning.hint
@@ -291,11 +307,13 @@ def test_check_w142_points_at_the_signed_cookie_binding() -> None:
     [
         ("next.realtime.SignedCookieBinding", set()),
         ("tests.realtime.test_binding.DeviceBinding", set()),
-        ("tests.realtime.test_checks.SessionKeyBinding", {"next.W142"}),
-        ("next.realtime.SessionBinding", {"next.W142"}),
+        ("tests.realtime.test_checks.SessionKeyBinding", {"next.realtime.W002"}),
+        ("next.realtime.SessionBinding", {"next.realtime.W002"}),
     ],
 )
-def test_check_w142_follows_the_ticket_binding(binding: str, expected: set) -> None:
+def test_cookie_binding_check_follows_the_ticket_binding(
+    binding: str, expected: set
+) -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": binding}}
     assert _ids(NEXT_FRAMEWORK=config, SESSION_ENGINE=_SIGNED) == expected
 
@@ -307,13 +325,13 @@ class VisitorBinding(SignedCookieBinding):
 @pytest.mark.parametrize(
     ("binding", "engine", "expected"),
     [
-        ("next.realtime.SignedCookieBinding", "db", {"next.W147"}),
-        ("tests.realtime.test_checks.VisitorBinding", "cache", {"next.W147"}),
+        ("next.realtime.SignedCookieBinding", "db", {"next.realtime.W006"}),
+        ("tests.realtime.test_checks.VisitorBinding", "cache", {"next.realtime.W006"}),
         ("next.realtime.SignedCookieBinding", "signed_cookies", set()),
         ("next.realtime.SessionBinding", "db", set()),
     ],
 )
-def test_check_w147_flags_a_signed_cookie_binding_on_server_sessions(
+def test_server_session_check_flags_a_signed_cookie_binding_on_server_sessions(
     binding: str, engine: str, expected: set[str]
 ) -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": binding}}
@@ -321,16 +339,16 @@ def test_check_w147_flags_a_signed_cookie_binding_on_server_sessions(
     assert _ids(NEXT_FRAMEWORK=config, SESSION_ENGINE=session_engine) == expected
 
 
-def test_check_w147_names_logout_and_the_session_binding() -> None:
+def test_server_session_check_names_logout_and_the_session_binding() -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": _SIGNED_BINDING}}
     with override_settings(NEXT_FRAMEWORK=config):
         (warning,) = check_realtime_settings()
-    assert warning.id == "next.W147"
+    assert warning.id == "next.realtime.W006"
     assert "outlives logout" in warning.msg
     assert "next.realtime.SessionBinding" in warning.hint
 
 
-def test_check_w147_ignores_an_unimportable_session_engine() -> None:
+def test_server_session_check_ignores_an_unimportable_session_engine() -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": _SIGNED_BINDING}}
     assert _ids(NEXT_FRAMEWORK=config, SESSION_ENGINE="missing") == set()
 
@@ -347,7 +365,7 @@ def test_check_w147_ignores_an_unimportable_session_engine() -> None:
 )
 def test_check_rejects_an_unusable_ticket_binding(binding: object) -> None:
     config = {"REALTIME": {**_WS["REALTIME"], "TICKET_BINDING": binding}}
-    assert _ids(NEXT_FRAMEWORK=config, SESSION_ENGINE=_SIGNED) == {"next.E211"}
+    assert _ids(NEXT_FRAMEWORK=config, SESSION_ENGINE=_SIGNED) == {"next.realtime.E034"}
 
 
 def test_check_accepts_a_custom_ticket_binding() -> None:
@@ -365,7 +383,7 @@ def test_check_warns_a_replay_log_on_a_broker_without_replay(replay: dict) -> No
     config = {"REALTIME": {"BROKER": {"BACKEND": _PLAIN}, **replay}}
     with override_settings(NEXT_FRAMEWORK=config):
         (warning,) = check_realtime_settings()
-    assert warning.id == "next.W143"
+    assert warning.id == "next.realtime.W003"
     assert "PlainBroker keeps no replay log" in warning.msg
     assert "replay() and areplay()" in warning.hint
 
@@ -384,7 +402,7 @@ def test_check_replay_warning_stays_quiet_when_replay_is_served_or_off(
     backend: str, replay: object
 ) -> None:
     config = {"REALTIME": {"BROKER": {"BACKEND": backend}, "REPLAY": replay}}
-    assert "next.W143" not in _ids(NEXT_FRAMEWORK=config)
+    assert "next.realtime.W003" not in _ids(NEXT_FRAMEWORK=config)
 
 
 @pytest.mark.parametrize("engine", ["django.contrib.sessions.backends.db", "missing"])
@@ -407,7 +425,9 @@ def test_check_skips_ws_warnings_when_ws_is_disabled() -> None:
 
 @pytest.mark.parametrize("interval", [-1, math.inf, True, "10"])
 def test_check_rejects_an_invalid_redis_health_check_interval(interval: object) -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(HEALTH_CHECK_INTERVAL=interval)) == {"next.E186"}
+    assert _ids(NEXT_FRAMEWORK=_redis(HEALTH_CHECK_INTERVAL=interval)) == {
+        "next.realtime.E010"
+    }
 
 
 @pytest.mark.parametrize("interval", [0, 2.5])
@@ -417,7 +437,7 @@ def test_check_accepts_a_redis_health_check_interval(interval: object) -> None:
 
 @pytest.mark.parametrize("prefix", ["", ":::", "{tenant}", "app{x", "a}b", 7])
 def test_check_rejects_a_redis_prefix_that_breaks_the_hash_tag(prefix: object) -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(PREFIX=prefix)) == {"next.E192"}
+    assert _ids(NEXT_FRAMEWORK=_redis(PREFIX=prefix)) == {"next.realtime.E016"}
 
 
 @pytest.mark.parametrize("prefix", ["next", "app:realtime:"])
@@ -427,7 +447,7 @@ def test_check_accepts_a_redis_prefix(prefix: object) -> None:
 
 @pytest.mark.parametrize("url", ["", None, 6379])
 def test_check_rejects_a_redis_url_the_broker_refuses(url: object) -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(URL=url)) == {"next.E213"}
+    assert _ids(NEXT_FRAMEWORK=_redis(URL=url)) == {"next.realtime.E035"}
 
 
 def test_check_accepts_a_redis_url() -> None:
@@ -439,7 +459,7 @@ def test_check_accepts_a_transport_tuple_as_the_runtime_does(
     transports: tuple[str, ...],
 ) -> None:
     config = {"REALTIME": {"TRANSPORTS": transports}}
-    assert "next.E181" not in _ids(NEXT_FRAMEWORK=config)
+    assert "next.realtime.E005" not in _ids(NEXT_FRAMEWORK=config)
     with override_settings(NEXT_FRAMEWORK=config):
         assert active_transports()[0] == transports[0]
 
@@ -454,7 +474,7 @@ def test_check_accepts_a_transport_tuple_as_the_runtime_does(
     ],
 )
 def test_check_rejects_an_unusable_redis_client_option(client: object) -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(CLIENT=client)) == {"next.E187"}
+    assert _ids(NEXT_FRAMEWORK=_redis(CLIENT=client)) == {"next.realtime.E011"}
 
 
 @pytest.mark.parametrize(
@@ -469,7 +489,7 @@ def test_check_defaults_stay_quiet() -> None:
 
 
 def test_check_reports_a_null_broker_the_manager_refuses() -> None:
-    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"BROKER": None}}) == {"next.E177"}
+    assert _ids(NEXT_FRAMEWORK={"REALTIME": {"BROKER": None}}) == {"next.realtime.E001"}
     with (
         override_settings(NEXT_FRAMEWORK={"REALTIME": {"BROKER": None}}),
         pytest.raises(ImproperlyConfigured, match="must be a mapping"),
@@ -479,7 +499,7 @@ def test_check_reports_a_null_broker_the_manager_refuses() -> None:
 
 def test_check_skips_options_of_an_unresolvable_backend() -> None:
     config = {"REALTIME": {"BROKER": {"BACKEND": "x.Y", "OPTIONS": {"ANY": 1}}}}
-    assert _ids(NEXT_FRAMEWORK=config) == {"next.E184"}
+    assert _ids(NEXT_FRAMEWORK=config) == {"next.realtime.E008"}
 
 
 def _shared_broker_ids(backend: object) -> set[str]:
@@ -488,14 +508,14 @@ def _shared_broker_ids(backend: object) -> set[str]:
         return {message.id for message in check_shared_broker()}
 
 
-def test_check_w149_is_a_deployment_check() -> None:
+def test_memory_broker_check_is_a_deployment_check() -> None:
     assert check_shared_broker in check_registry.get_checks(
         include_deployment_checks=True
     )
     assert check_shared_broker not in check_registry.get_checks()
 
 
-def test_check_w149_warns_a_memory_broker_subclass() -> None:
+def test_memory_broker_check_warns_a_memory_broker_subclass() -> None:
     backend = "tests.realtime.test_checks.CustomBroker"
     with override_settings(
         NEXT_FRAMEWORK={"REALTIME": {"BROKER": {"BACKEND": backend}}}
@@ -507,11 +527,11 @@ def test_check_w149_warns_a_memory_broker_subclass() -> None:
 @pytest.mark.parametrize(
     "backend", ["next.realtime.RedisBroker", "next.realtime.BrokerBackend", "x.Y"]
 )
-def test_check_w149_stays_quiet_without_a_memory_broker(backend: str) -> None:
+def test_memory_broker_check_stays_quiet_without_a_memory_broker(backend: str) -> None:
     assert _shared_broker_ids(backend) == set()
 
 
-def test_check_w149_leaves_a_non_mapping_broker_to_e177() -> None:
+def test_memory_broker_check_leaves_a_non_mapping_broker_to_the_shape_check() -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"BROKER": None}}):
         assert check_shared_broker() == []
 
@@ -528,7 +548,9 @@ class GatedBroker(MemoryBroker):
 
 @pytest.mark.parametrize("limit", INVALID_CONNECTION_LIMITS)
 def test_check_rejects_an_unusable_stream_connection_limit(limit: object) -> None:
-    assert _ids(NEXT_FRAMEWORK=_redis(SUBSCRIBE_MAX_CONNECTIONS=limit)) == {"next.E216"}
+    assert _ids(NEXT_FRAMEWORK=_redis(SUBSCRIBE_MAX_CONNECTIONS=limit)) == {
+        "next.realtime.E036"
+    }
 
 
 def test_check_accepts_a_stream_connection_limit() -> None:
@@ -540,17 +562,17 @@ def _connection_limit_ids(broker: object) -> set[str]:
         return {message.id for message in check_broker_deployment()}
 
 
-def test_check_w151_is_a_deployment_check() -> None:
+def test_redis_limit_check_is_a_deployment_check() -> None:
     assert check_broker_deployment in check_registry.get_checks(
         include_deployment_checks=True
     )
     assert check_broker_deployment not in check_registry.get_checks()
 
 
-def test_check_w151_warns_a_redis_broker_without_a_connection_limit() -> None:
+def test_redis_limit_check_warns_a_redis_broker_without_a_connection_limit() -> None:
     with override_settings(NEXT_FRAMEWORK=_redis(CLIENT={"ssl": True})):
         [warning] = check_broker_deployment()
-    assert warning.id == "next.W151"
+    assert warning.id == "next.realtime.W008"
     assert warning.msg.startswith("RedisBroker sets no connection limit")
     assert "SUBSCRIBE_MAX_CONNECTIONS" in str(warning.hint)
 
@@ -564,8 +586,8 @@ def test_check_w151_warns_a_redis_broker_without_a_connection_limit() -> None:
         {"BACKEND": "tests.realtime.test_checks.SentinelBroker"},
     ],
 )
-def test_check_w151_warns_every_unlimited_redis_broker(broker: object) -> None:
-    assert _connection_limit_ids(broker) == {"next.W151"}
+def test_redis_limit_check_warns_every_unlimited_redis_broker(broker: object) -> None:
+    assert _connection_limit_ids(broker) == {"next.realtime.W008"}
 
 
 @pytest.mark.parametrize(
@@ -584,7 +606,9 @@ def test_check_w151_warns_every_unlimited_redis_broker(broker: object) -> None:
         None,
     ],
 )
-def test_check_w151_stays_quiet_with_a_limit_or_another_broker(broker: object) -> None:
+def test_redis_limit_check_stays_quiet_with_a_limit_or_another_broker(
+    broker: object,
+) -> None:
     assert _connection_limit_ids(broker) == set()
 
 
@@ -621,12 +645,12 @@ def _introspection_ids(urlconf: object, token: object = None) -> set[str]:
 
 @pytest.mark.parametrize("token", [None, "", 42])
 def test_check_refuses_a_routed_endpoint_without_a_token(token: object) -> None:
-    assert _introspection_ids(_INCLUDED, token) == {"next.E188"}
+    assert _introspection_ids(_INCLUDED, token) == {"next.realtime.E012"}
 
 
 def test_check_finds_a_directly_routed_endpoint() -> None:
     urlconf = _urlconf(path("ticket/", TicketIntrospectionView.as_view()))
-    assert _introspection_ids(urlconf) == {"next.E188"}
+    assert _introspection_ids(urlconf) == {"next.realtime.E012"}
 
 
 def test_check_accepts_a_routed_endpoint_with_a_token() -> None:
@@ -672,21 +696,21 @@ def test_check_accepts_the_gateway_token_key() -> None:
         ),
         ({"TUNNEL": False}, []),
         ({"TUNNEL": {"CONCURRENCY": 8, "TIMEOUT": 1, "MAX_REPLY_BYTES": 10}}, []),
-        ({"UPSTREAM": None}, ["next.E201"]),
-        ({"UPSTREAM": {"RATE": True}}, ["next.E202"]),
-        ({"UPSTREAM": {"RATE": 1001}}, ["next.E202"]),
-        ({"UPSTREAM": {"BURST": 0}}, ["next.E203"]),
-        ({"UPSTREAM": {"MAX_BYTES": 65537}}, ["next.E204"]),
-        ({"UPSTREAM": {"CONCURRENCY": 0}}, ["next.E209"]),
-        ({"UPSTREAM": {"CONCURRENCY": True}}, ["next.E209"]),
-        ({"UPSTREAM": {"SIZE": 1}}, ["next.E035"]),
-        ({"UPSTREAM": {"TIMEOUT": 0}}, ["next.E210"]),
-        ({"UPSTREAM": {"TIMEOUT": 601}}, ["next.E210"]),
-        ({"TUNNEL": True}, ["next.E205"]),
-        ({"TUNNEL": {"CONCURRENCY": 65}}, ["next.E206"]),
-        ({"TUNNEL": {"TIMEOUT": math.nan}}, ["next.E207"]),
-        ({"TUNNEL": {"MAX_REPLY_BYTES": "1"}}, ["next.E208"]),
-        ({"TUNNEL": {"RATE": 1}}, ["next.E035"]),
+        ({"UPSTREAM": None}, ["next.realtime.E024"]),
+        ({"UPSTREAM": {"RATE": True}}, ["next.realtime.E025"]),
+        ({"UPSTREAM": {"RATE": 1001}}, ["next.realtime.E025"]),
+        ({"UPSTREAM": {"BURST": 0}}, ["next.realtime.E026"]),
+        ({"UPSTREAM": {"MAX_BYTES": 65537}}, ["next.realtime.E027"]),
+        ({"UPSTREAM": {"CONCURRENCY": 0}}, ["next.realtime.E032"]),
+        ({"UPSTREAM": {"CONCURRENCY": True}}, ["next.realtime.E032"]),
+        ({"UPSTREAM": {"SIZE": 1}}, ["next.conf.E001"]),
+        ({"UPSTREAM": {"TIMEOUT": 0}}, ["next.realtime.E033"]),
+        ({"UPSTREAM": {"TIMEOUT": 601}}, ["next.realtime.E033"]),
+        ({"TUNNEL": True}, ["next.realtime.E028"]),
+        ({"TUNNEL": {"CONCURRENCY": 65}}, ["next.realtime.E029"]),
+        ({"TUNNEL": {"TIMEOUT": math.nan}}, ["next.realtime.E030"]),
+        ({"TUNNEL": {"MAX_REPLY_BYTES": "1"}}, ["next.realtime.E031"]),
+        ({"TUNNEL": {"RATE": 1}}, ["next.conf.E001"]),
     ],
 )
 def test_check_reports_upstream_and_tunnel_limits(
@@ -721,12 +745,12 @@ def _page(tmp_path: Path, source: str) -> Path:
     return page_file
 
 
-def test_check_w149_stays_quiet_for_a_project_without_realtime() -> None:
+def test_memory_broker_check_stays_quiet_for_a_project_without_realtime() -> None:
     with _unused_realtime():
         assert check_shared_broker() == []
 
 
-def test_check_w149_stays_quiet_without_a_route_manager() -> None:
+def test_memory_broker_check_stays_quiet_without_a_route_manager() -> None:
     with (
         _unused_realtime(),
         patch.object(checks, "get_route_manager", return_value=(None, [])),
@@ -734,44 +758,56 @@ def test_check_w149_stays_quiet_without_a_route_manager() -> None:
         assert check_shared_broker() == []
 
 
-def test_check_w149_warns_the_default_memory_broker_of_an_upstream_handler() -> None:
+def test_memory_broker_check_warns_the_default_memory_broker_of_an_upstream_handler() -> (
+    None
+):
     with _unused_realtime():
         checks.handler_registry.add(Route.bind("room:{id}", "typing", _typing))
         [warning] = check_shared_broker()
-    assert warning.id == "next.W149"
+    assert warning.id == "next.realtime.W007"
     assert "MemoryBroker keeps topics inside one process" in warning.msg
     assert "next.realtime.RedisBroker" in str(warning.hint)
     assert "SILENCED_SYSTEM_CHECKS" in str(warning.hint)
 
 
-def test_check_w149_warns_a_project_that_configures_realtime() -> None:
+def test_memory_broker_check_warns_a_project_that_configures_realtime() -> None:
     with (
         _unused_realtime(),
         override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": 10}}),
     ):
-        assert {message.id for message in check_shared_broker()} == {"next.W149"}
+        assert {message.id for message in check_shared_broker()} == {
+            "next.realtime.W007"
+        }
 
 
-def test_check_w149_warns_a_project_that_routes_tickets() -> None:
+def test_memory_broker_check_warns_a_project_that_routes_tickets() -> None:
     with _unused_realtime(_INCLUDED):
-        assert {message.id for message in check_shared_broker()} == {"next.W149"}
+        assert {message.id for message in check_shared_broker()} == {
+            "next.realtime.W007"
+        }
 
 
 @pytest.mark.parametrize(
     "urlconf", ["tests.realtime.absent_urls", _urlconf(path("ping/", View.as_view()))]
 )
-def test_check_w149_stays_quiet_for_urls_without_tickets(urlconf: object) -> None:
+def test_memory_broker_check_stays_quiet_for_urls_without_tickets(
+    urlconf: object,
+) -> None:
     with _unused_realtime(urlconf):
         assert check_shared_broker() == []
 
 
-def test_check_w149_warns_a_page_that_streams_topics(tmp_path: Path) -> None:
+def test_memory_broker_check_warns_a_page_that_streams_topics(tmp_path: Path) -> None:
     page_file = _page(tmp_path, "from next.realtime import TopicStream\n")
     with _unused_realtime(pages=(tmp_path / "missing.py", page_file)):
-        assert {message.id for message in check_shared_broker()} == {"next.W149"}
+        assert {message.id for message in check_shared_broker()} == {
+            "next.realtime.W007"
+        }
 
 
-def test_check_w149_stays_quiet_for_pages_without_topics(tmp_path: Path) -> None:
+def test_memory_broker_check_stays_quiet_for_pages_without_topics(
+    tmp_path: Path,
+) -> None:
     page_file = _page(tmp_path, "from next.realtime import MemoryBroker\nVALUE = 1\n")
     with _unused_realtime(pages=(page_file,)):
         assert check_shared_broker() == []

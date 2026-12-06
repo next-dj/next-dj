@@ -92,7 +92,7 @@ A registered name that is also a model permission, such as ``notes.change_note``
 ``ModelBackend`` answers nothing once an object is given, so on a row the predicate is the only authority, and a grant through a group or a user permission counts only on the model-level question, where its holder passes whatever the predicate says.
 
 The ``next`` application imports the ``permissions.py`` of every installed application at startup, after every ``deps.py`` and before any ``forms.py``, the way Django's admin imports every ``admin.py``.
-A callable outside the three signatures still imports, and ``manage.py check`` reports it as ``next.E159`` with the permission it guards and the reason.
+A callable outside the three signatures still imports, and ``manage.py check`` reports it as :checkcode:`next.permissions.E001` with the permission it guards and the reason.
 
 A predicate is synchronous and may query the database.
 It reads nothing but the user and the object, so a decision that needs the request, the tenant, or a captured URL kwarg belongs to a form hook, see `Forms`_.
@@ -127,7 +127,7 @@ With two entries listed, Django no longer picks the backend for a user that :fun
 ``has_module_perms(user, app_label)`` answers whether the user holds any registered permission of the application on the model-level question, which ``{% if perms.notes %}`` asks.
 ``ahas_perm``, ``aget_all_permissions``, and ``ahas_module_perms`` are the async twins Django's async user methods reach, and they run the predicates in a thread, since a predicate may query.
 
-A project that registers a permission while no listed backend is ``ObjectPermissionBackend`` or a subclass of it fails ``manage.py check`` with ``next.E160``, because ``user.has_perm()`` would never consult a predicate.
+A project that registers a permission while no listed backend is ``ObjectPermissionBackend`` or a subclass of it fails ``manage.py check`` with :checkcode:`next.permissions.E002`, because ``user.has_perm()`` would never consult a predicate.
 The hint of the message names the ``backend`` argument ``login()`` needs once the second entry is in.
 
 ``next.permissions.has_perm(user, perm, obj)`` answers from the registered predicates alone.
@@ -155,7 +155,7 @@ The check follows the order of ``AccessMixin`` and ``PermissionRequiredMixin``.
 The check runs before ``render()``, the zone branch, and the page context, so a refused request runs no application code but the ``scope`` dependency the third step needs.
 A row the scope does not see answers 404 before the permission on that row is asked, so a refused user never tells a hidden row from a missing one, see :ref:`topics-di-dobject`.
 The ``obj`` of a component names a prop or a ``@component.context`` value, and a named object that is ``None`` refuses without asking ``has_perm``, so a missing row never turns into the model-level question.
-A route that does not capture the kwarg of the model is a configuration mistake rather than a refusal, so it raises ``UnboundObjectError``, which ``next.E162`` reports ahead of any request.
+A route that does not capture the kwarg of the model is a configuration mistake rather than a refusal, so it raises ``UnboundObjectError``, which :checkcode:`next.deps.E007` reports ahead of any request.
 
 The declarations, inheritance, and where a rule applies are described in :ref:`topics-access` and :doc:`/content/security/actions`.
 ``manage.py permissions`` prints the rule of every endpoint, see :doc:`/content/ref/management`.
@@ -181,7 +181,7 @@ With an object it asks ``user.has_perm(perm, obj)``.
 An object that resolves to ``None`` or to nothing renders the ``else`` branch without asking, so a missing row never turns into the model-level question.
 Without an object it asks ``user.has_perm(perm)``, which model permissions answer as well as predicates.
 The permission is a quoted name or a variable that resolves to one, and a variable that resolves to nothing renders the ``else`` branch.
-``manage.py check`` warns with ``next.W127`` about a literal name that no installed model defines and no ``add_perm()`` registers, in a page template or a component template, since such a block renders its ``else`` branch for every user but a superuser.
+``manage.py check`` warns with :checkcode:`next.permissions.W001` about a literal name that no installed model defines and no ``add_perm()`` registers, in a page template or a component template, since such a block renders its ``else`` branch for every user but a superuser.
 
 .. _topics-permissions-zones:
 
@@ -214,7 +214,7 @@ A reference it cannot follow is a component that does not resolve, a template na
 
 A marked zone counts as undeclared for every user, so its partial request answers 400 ``unknown zone`` in production and in development alike, and ``Patches.morph_zone`` raises ``UnknownZoneError``.
 A form whose zone is marked still posts, and its re-render answers with a morph of the form extracted from a full render of the page, which runs every decision.
-``manage.py check`` reports such a zone as ``next.E161`` under a ``{% has_perm %}`` or in a deciding component, as ``next.E063`` under an ``{% if %}`` or an unread tag, and as ``next.E062`` under a ``{% for %}``.
+``manage.py check`` reports such a zone as :checkcode:`next.partial.E011` under a ``{% has_perm %}`` or in a deciding component, as :checkcode:`next.partial.E004` under an ``{% if %}`` or an unread tag, and as :checkcode:`next.partial.E003` under a ``{% for %}``.
 
 .. code-block:: jinja
    :caption: a zone the framework refuses
@@ -269,9 +269,9 @@ An overridden ``has_object_permission`` runs afterwards in addition, so it stays
 A ``FormWizard`` and a handler-only ``@action`` bind no form at the guard, so they check every listed permission before anything binds, registered ones included, with ``obj`` set to ``None``.
 
 A denial on the bound row answers HTTP 403 and sends ``form_access_denied`` with ``layer="object"`` and ``reason="denied"``, see :ref:`topics-forms-signals-form-access-denied`.
-``manage.py check`` warns with ``next.W127`` about a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, since such a guard refuses every user but a superuser, in a project that declares access, see :doc:`/content/ref/system-checks`.
+``manage.py check`` warns with :checkcode:`next.permissions.W001` about a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, since such a guard refuses every user but a superuser, in a project that declares access, see :doc:`/content/ref/system-checks`.
 
-``next.W127`` reads the model permissions off the model classes, the ``default_permissions`` and the ``Meta.permissions`` of every installed model, beside the registered names.
+:checkcode:`next.permissions.W001` reads the model permissions off the model classes, the ``default_permissions`` and the ``Meta.permissions`` of every installed model, beside the registered names.
 A ``Permission`` row that exists only in the database, created by a data migration or through the admin, is unknown to them and draws the warning.
 Declare such a permission in ``Meta.permissions`` of its model, or list the code in ``SILENCED_SYSTEM_CHECKS``.
 
@@ -282,7 +282,7 @@ next.dj does not depend on django-rules, and the two sit side by side.
 Both backends can be listed in ``AUTHENTICATION_BACKENDS``, and ``user.has_perm()`` asks each of them, so a permission declared in either one answers the same call.
 ``rules.py`` belongs to django-rules and ``permissions.py`` to next.dj, and a project can keep both.
 Only a name registered with ``next.permissions`` waits for the bound form, so a django-rules permission named in ``Meta.permission_required`` is checked by the static guard before the form binds, with ``obj`` set to ``None``.
-When ``rules.permissions.ObjectPermissionBackend`` is listed, ``next.W127`` counts a permission django-rules registers as known.
+When ``rules.permissions.ObjectPermissionBackend`` is listed, :checkcode:`next.permissions.W001` counts a permission django-rules registers as known.
 A template that runs ``{% load rules %}`` gets django-rules' own ``has_perm`` tag in that template, which replaces the builtin there.
 
 The tag library of ``{% has_perm %}`` is the module ``next.templatetags.permissions``, so its library name is ``permissions``.
@@ -300,4 +300,4 @@ See also
    :doc:`/content/howto/require-login-on-pages` for a login on every page.
    :doc:`application-layout` for where a predicate sits beside ``visible_to(scope)`` and the services.
    :doc:`/content/security/actions` for the access an action owes to the tree it is declared in.
-   :doc:`/content/ref/system-checks` for ``next.E159`` to ``next.E166`` and ``next.W127`` to ``next.W131``.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.partial.E011`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.

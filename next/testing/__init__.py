@@ -33,6 +33,7 @@ from .html import (
     hidden_fields,
     init_payload,
 )
+from .ids import code_problems
 from .isolation import (
     reset_check_caches,
     reset_component_templates,
@@ -114,6 +115,7 @@ __all__ = [
     "capture_published",
     "capture_signals",
     "clear_loaded_dirs",
+    "code_problems",
     "declared_layouts",
     "eager_load_components",
     "eager_load_pages",

@@ -332,7 +332,7 @@ class TestNextFrameworkChecksUnknownKeys:
             }
         ):
             errors = check_next_framework_unknown_top_level_keys()
-        assert any(e.id == "next.E035" for e in errors)
+        assert any(e.id == "next.conf.E001" for e in errors)
 
     def test_file_router_entry_unknown_key(self) -> None:
         """FilePageBackend dicts only allow documented top-level keys."""
@@ -351,7 +351,7 @@ class TestNextFrameworkChecksUnknownKeys:
             }
         ):
             errors = check_next_pages_configuration()
-        assert any(e.id == "next.E035" for e in errors)
+        assert any(e.id == "next.conf.E001" for e in errors)
 
     def test_file_router_rejects_components_dir_key(self) -> None:
         """``COMPONENTS_DIR`` belongs on component backends, not page router dicts."""
@@ -370,7 +370,7 @@ class TestNextFrameworkChecksUnknownKeys:
             }
         ):
             errors = check_next_pages_configuration()
-        assert any(e.id == "next.E035" for e in errors)
+        assert any(e.id == "next.conf.E001" for e in errors)
 
     def test_component_backend_unknown_key(self) -> None:
         """Component backend dicts only allow BACKEND, DIRS, and COMPONENTS_DIR."""
@@ -387,7 +387,7 @@ class TestNextFrameworkChecksUnknownKeys:
             }
         ):
             errors = check_next_components_configuration()
-        assert any(e.id == "next.E035" for e in errors)
+        assert any(e.id == "next.conf.E001" for e in errors)
 
     def test_non_file_router_entry_only_backend_key(self) -> None:
         """Non-file router entries must not carry extra configuration keys."""
@@ -400,7 +400,7 @@ class TestNextFrameworkChecksUnknownKeys:
         ):
             errors = check_next_pages_configuration()
 
-        assert any(e.id == "next.E035" for e in errors)
+        assert any(e.id == "next.conf.E001" for e in errors)
 
 
 class TestStrictLoadingSetting:

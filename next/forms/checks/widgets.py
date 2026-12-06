@@ -3,11 +3,15 @@
 from pathlib import Path
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Warning as DjangoWarning
+from django.core.checks import CheckMessage
 from django.forms import FileField, MultiValueField
 
 from next.checks import NEXT, register
 from next.components.facade import get_component
+from next.forms.codes import (
+    W_FORMS_WIDGET_COMPONENT_UNREGISTERED,
+    W_FORMS_WIDGET_FIELD_TYPE,
+)
 from next.forms.widgets import ComponentWidget
 
 from .sources import iter_registered_actions
@@ -39,10 +43,9 @@ def check_component_widget_components(
             if get_component(name, Path(anchor)) is None:
                 seen.add(name)
                 messages.append(
-                    DjangoWarning(
+                    W_FORMS_WIDGET_COMPONENT_UNREGISTERED.emit(
                         f"ComponentWidget references component {name!r} that "
-                        "is not registered.",
-                        id="next.W054",
+                        "is not registered."
                     )
                 )
     return messages
@@ -72,12 +75,11 @@ def check_component_widget_field_types(
             field_label = f"{form_class.__name__}.{field_name}"
             field_type = type(field).__name__
             messages.append(
-                DjangoWarning(
+                W_FORMS_WIDGET_FIELD_TYPE.emit(
                     f"{type(widget).__name__} is attached to {field_label} which "
                     f"is a {field_type}. ComponentWidget supports single-value "
                     "text-like fields, a FileField takes ComponentFileWidget, "
-                    "and MultiValueField is not supported.",
-                    id="next.W055",
+                    "and MultiValueField is not supported."
                 )
             )
     return messages

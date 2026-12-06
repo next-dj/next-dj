@@ -114,10 +114,12 @@ class TestSiteSettings:
             "number",
         ],
     )
-    def test_an_unusable_value_is_e129(self, site: dict[str, object], key: str) -> None:
+    def test_an_unusable_value_is_an_error(
+        self, site: dict[str, object], key: str
+    ) -> None:
         with site_settings(**site):
             messages = check_site_settings()
-        assert check_ids(messages) == ["next.E129"]
+        assert check_ids(messages) == ["next.site.E001"]
         assert f"NEXT_FRAMEWORK['SITE'][{key!r}]" in messages[0].msg
 
     @pytest.mark.parametrize("key", ["URL", "INDEXABLE"])
@@ -126,12 +128,12 @@ class TestSiteSettings:
         [no_parameter, two_parameters, keyword_only],
         ids=["none", "two", "keyword_only"],
     )
-    def test_a_callable_that_cannot_take_the_request_is_e129(
+    def test_a_callable_that_cannot_take_the_request_is_an_error(
         self, key: str, rule: object
     ) -> None:
         with site_settings(**{key: rule}):
             messages = check_site_settings()
-        assert check_ids(messages) == ["next.E129"]
+        assert check_ids(messages) == ["next.site.E001"]
         assert f"NEXT_FRAMEWORK['SITE'][{key!r}] is \"{rule.__name__}\"" in (
             messages[0].msg
         )
@@ -139,17 +141,17 @@ class TestSiteSettings:
 
     def test_a_dotted_url_callable_is_read_for_its_signature(self) -> None:
         with site_settings(URL=f"{__name__}.no_parameter"):
-            assert check_ids(check_site_settings()) == ["next.E129"]
+            assert check_ids(check_site_settings()) == ["next.site.E001"]
 
     @pytest.mark.parametrize("rule", [len, raising_rule], ids=["builtin", "raising"])
     def test_a_callable_is_never_called(self, rule: object) -> None:
         with site_settings(URL=rule, INDEXABLE=rule):
             assert check_site_settings() == []
 
-    def test_an_unknown_key_is_e035(self) -> None:
+    def test_an_unknown_key_is_an_error(self) -> None:
         with site_settings(HOST="acme.example"):
             messages = check_site_settings()
-        assert check_ids(messages) == ["next.E035"]
+        assert check_ids(messages) == ["next.conf.E001"]
         assert "'HOST'" in messages[0].msg
 
 
@@ -157,15 +159,15 @@ class TestSiteSettings:
 class TestDeployWarnings:
     """The deploy check warns about a missing site URL."""
 
-    def test_no_url_is_w110(self) -> None:
-        assert check_ids(check_site_url_for_deploy()) == ["next.W110"]
+    def test_no_url_is_a_warning(self) -> None:
+        assert check_ids(check_site_url_for_deploy()) == ["next.site.W001"]
         with override_settings(NEXT_FRAMEWORK={}):
-            assert check_ids(check_site_url_for_deploy()) == ["next.W110"]
+            assert check_ids(check_site_url_for_deploy()) == ["next.site.W001"]
 
-    def test_debug_does_not_silence_w110(self) -> None:
+    def test_debug_does_not_silence_the_missing_url_warning(self) -> None:
         """A deploy run states production intent, whatever DEBUG reads."""
         with override_settings(DEBUG=True):
-            assert check_ids(check_site_url_for_deploy()) == ["next.W110"]
+            assert check_ids(check_site_url_for_deploy()) == ["next.site.W001"]
 
     def test_a_url_is_silent(self) -> None:
         with site_settings(URL="https://acme.example"):
@@ -177,14 +179,14 @@ class TestDeployWarnings:
 
     def test_the_sites_app_without_a_site_id_still_warns(self) -> None:
         with override_settings(INSTALLED_APPS=SITES_APPS):
-            assert check_ids(check_site_url_for_deploy()) == ["next.W110"]
+            assert check_ids(check_site_url_for_deploy()) == ["next.site.W001"]
         with override_settings(SITE_ID=1):
-            assert check_ids(check_site_url_for_deploy()) == ["next.W110"]
+            assert check_ids(check_site_url_for_deploy()) == ["next.site.W001"]
 
-    def test_any_host_allowed_escalates_to_w122(self) -> None:
+    def test_any_host_allowed_escalates_the_warning(self) -> None:
         with override_settings(ALLOWED_HOSTS=["acme.example", "*"]):
             [warning] = check_site_url_for_deploy()
-        assert warning.id == "next.W122"
+        assert warning.id == "next.site.W002"
         assert "ALLOWED_HOSTS holds '*'" in warning.msg
         with override_settings(ALLOWED_HOSTS=["*"]), site_settings(URL=ORIGIN):
             assert check_site_url_for_deploy() == []

@@ -145,7 +145,7 @@ Realtime
    }
 
 Set ``BROKER`` to ``RedisBroker``, because the default ``MemoryBroker`` reaches subscribers of one process only.
-Until it does, ``manage.py check --deploy`` reports ``next.W149`` for a project that uses realtime.
+Until it does, ``manage.py check --deploy`` reports :checkcode:`next.realtime.W007` for a project that uses realtime.
 The ``max_connections`` and ``SUBSCRIBE_MAX_CONNECTIONS`` values are placeholders.
 The subscription pool needs one connection per open stream of the process, and the command pool one per Redis call the process runs at once, see :doc:`/content/howto/fan-out-across-processes-with-redis` and :ref:`deployment-capacity`.
 
@@ -252,7 +252,7 @@ Site, CSRF, and consent
 
 Production names its origin in ``SITE["URL"]`` and keeps ``SITE["INDEXABLE"]`` at ``"auto"``, and a staging deployment sharing the settings answers ``INDEXABLE`` through a callable that names the production hosts, see :doc:`/content/topics/seo/site`.
 ``CSRF_DELIVERY`` stays at ``"auto"`` behind a CDN, so a shared page carries no token, see :doc:`/content/howto/cache-pages-on-a-cdn`.
-``CONSENT["OPTIONS"]["secure"]`` stays ``None`` or ``True`` under HTTPS, which ``next.W119`` checks.
+``CONSENT["OPTIONS"]["secure"]`` stays ``None`` or ``True`` under HTTPS, which :checkcode:`next.consent.W001` checks.
 
 Template and asset staleness
 ----------------------------

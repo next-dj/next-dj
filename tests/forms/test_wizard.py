@@ -168,7 +168,7 @@ class TestWizardRegistration:
         )
 
     def test_empty_steps_records_wizard_without_steps(self) -> None:
-        """A wizard with empty Meta.steps is flagged for the E050 check."""
+        """A wizard with empty Meta.steps is flagged for the next.forms.E008 check."""
 
         class SteplessWizard(FormWizard):
             class Meta:
@@ -228,7 +228,7 @@ class TestWizardRegistration:
         assert form_action_manager.default_backend.get_meta("empty_path_wizard") is None
 
     def test_outside_base_dir_records_warning(self, settings, tmp_path) -> None:
-        """A wizard outside BASE_DIR is flagged for W046 and not registered."""
+        """A wizard outside BASE_DIR is flagged by next.forms.W001, not registered."""
         settings.BASE_DIR = tmp_path / "project_root"
         outside = tmp_path / "outside"
         outside.mkdir()

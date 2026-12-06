@@ -658,14 +658,15 @@ class ComponentNode(ComponentTagNode):
         if undeclared:
             msg = (
                 f"{site} passes the undeclared props {', '.join(undeclared)} to a "
-                "client-trip component (next.E224). Declare them with "
+                "client-trip component (next.defer.E004). Declare them with "
                 "component.defer(..., props=(...))."
             )
             raise template.TemplateSyntaxError(msg)
         if self.has_slots or any(map(significant, self.nodelist)):
             msg = (
                 f"{site} gives children or slots to a client-trip component, "
-                "which renders on a later request from its props alone (next.E224)."
+                "which renders on a later request from its props alone "
+                "(next.defer.E004)."
             )
             raise template.TemplateSyntaxError(msg)
 

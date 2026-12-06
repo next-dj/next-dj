@@ -65,8 +65,8 @@ The asgiref surface
 
 ``next.bridge.hops`` holds every access to the private surface of asgiref the runtime depends on, the executor a context routes thread-sensitive calls to, the loop markers of a ``sync_to_async`` thread, the executor classes asgiref leaves alone, and the hop that hands a pool unit over as a ``StealableTask``.
 Its contract tests pin the asgiref releases the runtime is known to work on.
-``next.E244`` reports an installed asgiref the hops cannot use, and ``next.W188`` one the contract tests have not run on, both from ``next.bridge.checks``, see :doc:`system-checks`.
-The first ``drive`` of a process raises the error of ``next.E244`` and logs the warning of ``next.W188`` to ``next.bridge.hops``, since a server such as gunicorn or uvicorn runs no system check.
+:checkcode:`next.bridge.E001` reports an installed asgiref the hops cannot use, and :checkcode:`next.bridge.W001` one the contract tests have not run on, both from ``next.bridge.checks``, see :doc:`system-checks`.
+The first ``drive`` of a process raises the error of :checkcode:`next.bridge.E001` and logs the warning of :checkcode:`next.bridge.W001` to ``next.bridge.hops``, since a server such as gunicorn or uvicorn runs no system check.
 The background loop reports a failure of its own tasks and callbacks to the ``next.bridge`` logger.
 
 See also

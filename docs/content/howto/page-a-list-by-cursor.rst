@@ -184,7 +184,7 @@ Run the system checks.
 
    uv run python manage.py check
 
-``next.E235`` reports a ``{% more %}`` with ``prune=`` or ``url=`` on a page whose context callables take no pager, and ``next.E236`` reports two pagers of one page that read the same query parameter, which a ``param=`` of its own on each pager clears.
+:checkcode:`next.partial.E018` reports a ``{% more %}`` with ``prune=`` or ``url=`` on a page whose context callables take no pager, and :checkcode:`next.partial.E019` reports two pagers of one page that read the same query parameter, which a ``param=`` of its own on each pager clears.
 
 Open the feed and read the link below the list, whose ``href`` is ``?cursor=`` followed by a token.
 Scroll until two batches have loaded, and the address bar shows ``?cursor=<token>&_restore=cursor``.

@@ -21,7 +21,7 @@ The bridge is ``next.bridge``, the async runtime of the kernel, so an async page
 
 Within one render the callables form a graph by the keys they read.
 Async callables that do not read each other run concurrently, and a sync callable runs on the request thread when its inputs are ready.
-A sync callable that reads the key of an async one waits for it on the request thread, so nothing after it overlaps the async work, which ``next.W163`` reports.
+A sync callable that reads the key of an async one waits for it on the request thread, so nothing after it overlaps the async work, which :checkcode:`next.pages.W029` reports.
 A sync resolve that meets an async dependency runs it through the same bridge, and ``DEBUG`` logs each such site once.
 An async generator is refused wherever an async callable is allowed, and an ``@action`` handler and a form hook stay sync, see :ref:`topics-pages-sync-callables`.
 
@@ -109,9 +109,9 @@ A job goes to the request lane when a request-lane rule holds, checked in this o
    The rule holds for a job whose callables never touch the database too, so on SQLite the waits of ``async def`` callables in different jobs add up, and a file database set to ``"parallel"`` overlaps them on the pool.
    Under ``DEBUG`` the first page whose boundaries this rule kept serial logs a warning to ``next.defer`` once per process, naming the setting and the lock a second write waits for.
 ``connection_state``
-   The framework detected per-connection state, such as a tenant middleware that sets a schema, that no ``ConnectionState`` backend of ``DEFER["CONNECTION_STATE"]`` replays, ``next.W155``.
+   The framework detected per-connection state, such as a tenant middleware that sets a schema, that no ``ConnectionState`` backend of ``DEFER["CONNECTION_STATE"]`` replays, :checkcode:`next.defer.W002`.
 ``thread_local``
-   The framework detected request state kept on the thread, such as django-crum or a middleware listed in ``EXECUTOR["THREAD_LOCAL_MIDDLEWARE"]``, that no ``ThreadState`` backend of ``DEFER["THREAD_STATE"]`` replays, ``next.W171``.
+   The framework detected request state kept on the thread, such as django-crum or a middleware listed in ``EXECUTOR["THREAD_LOCAL_MIDDLEWARE"]``, that no ``ThreadState`` backend of ``DEFER["THREAD_STATE"]`` replays, :checkcode:`next.defer.W008`.
 ``opt_out``
    ``EXECUTOR["PARALLEL"]`` is ``False``, or the boundary declares ``parallel=False``.
 
@@ -138,7 +138,7 @@ The default ``"always"`` sets it in a transaction opened for it before the first
 A request-lane job gets the same timeout under ``"always"`` on a connection outside a transaction, while a connection inside the transaction of the request, or waiting for its first write to open one, stays untouched.
 
 The replay and the timeout wait for the first statement an execute wrapper sees, so ``cursor.callproc`` and the raw driver connection run without them, and a job reaches a stored procedure through ``cursor.execute("CALL ...")`` instead.
-A replay runs inside a transaction, so a ``durable=True`` atomic block in code a deferred job runs raises, ``next.W173``.
+A replay runs inside a transaction, so a ``durable=True`` atomic block in code a deferred job runs raises, :checkcode:`next.defer.W010`.
 A pool thread that leaves its connection inside a transaction has it rolled back and closed before its next job.
 
 A stream writes its chunks after the view returned, so the jobs of a streamed page run after the view's own transaction ended.

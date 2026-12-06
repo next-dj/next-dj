@@ -32,7 +32,7 @@ from tests.support.guards import GUARDED_CHILDREN, wrap
 
 
 class TestInterceptZonesUnique:
-    """next.E173 flags an intercept zone its target or a sibling intercept declares."""
+    """next.partial.E012 flags an intercept zone its target or a sibling declares."""
 
     @pytest.mark.parametrize("case", SHARED_ZONE_CASES, ids=lambda c: c.id)
     def test_the_later_declaration_is_flagged(
@@ -47,7 +47,7 @@ class TestInterceptZonesUnique:
         messages = run_check(check_intercept_zones_unique, root)
 
         assert located(messages, root) == [
-            ("next.E173", f"{trail}/page.py") for trail in case.flagged
+            ("next.partial.E012", f"{trail}/page.py") for trail in case.flagged
         ]
 
     def test_the_target_message_names_the_zones_and_the_target(
@@ -119,7 +119,7 @@ class TestInterceptZonesUnique:
 
 
 class TestInterceptBodies:
-    """next.E174 flags an intercept with no template or no standalone zone."""
+    """next.partial.E013 flags an intercept with no template or no standalone zone."""
 
     @pytest.mark.parametrize("case", BODY_CASES, ids=lambda c: c.id)
     def test_a_body_is_flagged_or_silent(self, root: Path, case: BodyCase) -> None:
@@ -128,7 +128,7 @@ class TestInterceptBodies:
 
         messages = run_check(check_intercept_bodies, root)
 
-        expected = [("next.E174", "(.)photo/page.py")] if case.flagged else []
+        expected = [("next.partial.E013", "(.)photo/page.py")] if case.flagged else []
         assert located(messages, root) == expected
         assert all(case.wording in message.msg for message in messages)
 
@@ -157,7 +157,7 @@ class TestInterceptBodies:
 
         messages = run_check(check_intercept_bodies, root)
 
-        assert located(messages, root) == [("next.E174", "(.)photo/page.py")]
+        assert located(messages, root) == [("next.partial.E013", "(.)photo/page.py")]
 
 
 _CARRIER = (
@@ -272,7 +272,7 @@ class TestOwnZones:
 
 
 class TestCarrierOwnerOrder:
-    """next.E174 reads the action owners after the intercept modules ran."""
+    """next.partial.E013 reads the action owners after the intercept modules ran."""
 
     def test_an_action_only_carrier_is_silent_on_a_cold_start(self, root: Path) -> None:
         action = (

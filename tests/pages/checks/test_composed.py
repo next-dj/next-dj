@@ -1,7 +1,6 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from django.core.checks import Error
 from django.template import Context
 from django.test import override_settings
 
@@ -72,7 +71,7 @@ class TestIterComposedPages:
         assert len(paths) == len(set(paths)) == 2
 
     def test_no_route_manager_yields_nothing(self) -> None:
-        error = Error("boom", id="next.E007")
+        error = "boom"
         with patch.object(composed, "get_route_manager", return_value=(None, [error])):
             assert list(iter_composed_pages()) == []
 

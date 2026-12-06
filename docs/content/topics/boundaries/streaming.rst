@@ -162,7 +162,7 @@ Cookies
    The cure is to write in the view or a guard of the page, or to render the component inline with ``defer="inline"`` at the call site.
 Middleware
    ``process_response`` sees the response before any job ran, and the response has no ``content``, so a middleware that reads or rewrites the body has to handle ``streaming_content``.
-   A middleware that buffers a stream holds every chunk until the end, which is why the ``gzip`` row exists, and ``manage.py check`` warns about Django's ``GZipMiddleware`` as ``next.W153``.
+   A middleware that buffers a stream holds every chunk until the end, which is why the ``gzip`` row exists, and ``manage.py check`` warns about Django's ``GZipMiddleware`` as :checkcode:`next.defer.W001`.
 
 A job past its deadline settles as ``timeout``.
 Each job has the earlier of its own ``timeout`` and ``DEFER["DEADLINE"]``, ten seconds after the response opened, and synchronous code cannot be interrupted, so the late result of a sync job is dropped when it returns.
@@ -180,7 +180,7 @@ A streamed page compresses itself, padded, compressed, and flushed once per writ
 ``CompressionMiddleware`` passes such a response through and compresses every other one, see :doc:`/content/topics/compression`.
 Outcomes that settle within ``COMPRESSION["COALESCE"]`` of each other share one write.
 A page that sets ``no-transform``, or calls ``page.compress(enabled=False)``, streams uncompressed.
-Under ``COMPRESSION["STREAMS"] = "middleware"`` the middleware compresses the stream instead, and ``next.W193`` reports a ``MIDDLEWARE`` that lacks it.
+Under ``COMPRESSION["STREAMS"] = "middleware"`` the middleware compresses the stream instead, and :checkcode:`next.compression.W003` reports a ``MIDDLEWARE`` that lacks it.
 
 Partial responses
 -----------------
@@ -248,16 +248,16 @@ WSGI, one request per worker
 WSGI, threaded workers
    Pages stream, and ``MAX_STREAMS`` of ``"auto"`` allows half the request threads of the process, at least one.
    The process counts the live request threads that served a page with deferred boundaries, so ``gunicorn --threads 8`` reaches four streams once its threads have served such pages, and ``DEFER["REQUEST_CONCURRENCY"]`` is the floor of that count before they have.
-   Set ``REQUEST_CONCURRENCY`` to the threads of one worker anyway, since it also sizes the database connections ``next.W162`` compares a pool against.
+   Set ``REQUEST_CONCURRENCY`` to the threads of one worker anyway, since it also sizes the database connections :checkcode:`next.defer.W006` compares a pool against.
 ASGI
    Pages stream with an async body, and ``"auto"`` allows four streams per pool worker, ``EXECUTOR["OPTIONS"]["MAX_WORKERS"]``.
 
 A proxy in front of a streaming project passes each write on.
 nginx reads ``X-Accel-Buffering: no`` from the response, and another proxy or a CDN needs response buffering turned off for the page routes, or ``SERVER["OPTIONS"]["INCREMENTAL"]`` set to ``False``.
 Its idle read timeout stays at or above ``DEFER["DEADLINE"]``, since a job on the request thread keeps a WSGI stream quiet while it runs, see :doc:`/content/intro/limitations`.
-A CSP middleware needs ``CSP_NONCE`` on and the nonce in its ``script-src``, or the browser refuses every chunk, which ``next.W160`` reports.
+A CSP middleware needs ``CSP_NONCE`` on and the nonce in its ``script-src``, or the browser refuses every chunk, which :checkcode:`next.defer.W005` reports.
 
-A PostgreSQL connection pool holds at least ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS`` connections, ``next.W162``, and waits no longer than the deadline for one, ``next.W172``.
+A PostgreSQL connection pool holds at least ``REQUEST_CONCURRENCY`` plus ``MAX_WORKERS`` connections, :checkcode:`next.defer.W006`, and waits no longer than the deadline for one, :checkcode:`next.defer.W009`.
 ``REQUEST_CONCURRENCY`` counts the requests one process serves at once, the threads of a WSGI worker or the concurrency limit of an ASGI one, such as ``uvicorn --limit-concurrency``.
 :doc:`/content/deployment/wsgi-asgi` covers the server setup and the capacity estimate.
 

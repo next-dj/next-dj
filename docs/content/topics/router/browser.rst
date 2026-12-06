@@ -212,7 +212,7 @@ The page renders once more for that load, and a script inside a zone of the kept
 
 Under ``DEBUG`` the envelope names the script and the page or layout template whose source holds it in its ``dropped`` field, the router writes both to the console, and ``X-Next-Navigate`` reads ``visit script``.
 A plain ``text/html`` answer read under ``ROUTER["FOREIGN"] = "extract"`` loads as a page on the same rule, as it names no nonce.
-``next.W177`` reports an inline script without a nonce in a page or layout template while the router is on, a page the router then always loads whole.
+:checkcode:`next.router.W002` reports an inline script without a nonce in a page or layout template while the router is on, a page the router then always loads whole.
 
 The scripts of the page arrive through the asset operations of the envelope instead, and code that should run on every page lives in a co-located script, whose mount hooks run for the inserted content, see :doc:`/content/topics/partial-rendering/co-located-js`.
 A script a ``{% use_script %}`` or ``{% use_module %}`` declares runs after the swap, once the new markup is in place, and the runtime inserts it with ``async`` off, so the scripts one navigation brings run in the order the server lists them.

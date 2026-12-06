@@ -144,7 +144,7 @@ class TestDeclaration:
 
 
 class TestUnknownValue:
-    """An unknown value registers the action for HTTP and feeds `next.E200`."""
+    """An unknown value registers the action for HTTP and feeds `next.forms.E023`."""
 
     def test_an_action_kwarg_falls_back_to_http(self) -> None:
         @action("odd_vote", transport=cast("Transport", "ws"))
@@ -173,7 +173,7 @@ class TestUnknownValue:
             return HttpResponse("ok")
 
         messages = check_invalid_action_transport()
-        assert check_ids(messages) == ["next.E200"]
+        assert check_ids(messages) == ["next.forms.E023"]
         assert "'always'" in messages[0].msg
 
     def test_the_check_is_quiet_without_unknown_values(self) -> None:
@@ -278,7 +278,7 @@ class TestCookieMessagesCheck:
     def test_cookie_storage_warns(self, storage: str) -> None:
         with override_settings(MESSAGE_STORAGE=storage):
             messages = check_tunneled_cookie_messages()
-        assert check_ids(messages) == ["next.W145"]
+        assert check_ids(messages) == ["next.forms.W014"]
         assert "'socket_vote'" in messages[0].msg
 
     @pytest.mark.parametrize(

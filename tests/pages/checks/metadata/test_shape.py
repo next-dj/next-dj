@@ -92,26 +92,26 @@ class TestPageShape:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_page_metadata_shape() == []
 
-    def test_a_dict_beside_a_callable_is_e102(self, tmp_path: Path) -> None:
+    def test_a_dict_beside_a_callable_is_an_error(self, tmp_path: Path) -> None:
         page_file = templated_page(tmp_path, DICT_AND_CALLABLE)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert check_ids(messages) == ["next.E102"]
+        assert check_ids(messages) == ["next.pages.E023"]
         assert messages[0].obj == str(page_file)
 
-    def test_a_callable_named_metadata_is_e102(self, tmp_path: Path) -> None:
+    def test_a_callable_named_metadata_is_an_error(self, tmp_path: Path) -> None:
         page_file = templated_page(tmp_path, NAMED_CALLABLE)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert check_ids(messages) == ["next.E102"]
+        assert check_ids(messages) == ["next.pages.E023"]
         assert "Rename the callable" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
-    def test_a_non_mapping_is_e103(self, tmp_path: Path) -> None:
+    def test_a_non_mapping_is_an_error(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '"Home"')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert check_ids(messages) == ["next.E103"]
+        assert check_ids(messages) == ["next.pages.E024"]
         assert "'str'" in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -144,13 +144,13 @@ class TestPageShape:
             "jsonld_nan",
         ],
     )
-    def test_a_refused_dict_is_e104(
+    def test_a_refused_dict_is_an_error(
         self, tmp_path: Path, metadata: str, fragment: str
     ) -> None:
         page_file = metadata_page(tmp_path, metadata)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert check_ids(messages) == ["next.E104"]
+        assert check_ids(messages) == ["next.pages.E025"]
         assert fragment in messages[0].msg
         assert messages[0].obj == str(page_file)
 
@@ -159,21 +159,21 @@ class TestPageShape:
         ['{"title": ""}', '{"title": {"default": ""}}', '{"title": {"absolute": ""}}'],
         ids=["text", "default", "absolute"],
     )
-    def test_an_empty_title_is_e105(self, tmp_path: Path, metadata: str) -> None:
+    def test_an_empty_title_is_an_error(self, tmp_path: Path, metadata: str) -> None:
         metadata_page(tmp_path, metadata)
         with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_ids(check_page_metadata_shape()) == ["next.E105"]
+            assert check_ids(check_page_metadata_shape()) == ["next.pages.E026"]
 
-    def test_a_page_template_without_default_is_e100(self, tmp_path: Path) -> None:
+    def test_a_page_template_without_default_is_an_error(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '{"title": {"template": "{title} · X"}}')
         with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_ids(check_page_metadata_shape()) == ["next.E100"]
+            assert check_ids(check_page_metadata_shape()) == ["next.pages.E021"]
 
-    def test_two_jsonld_objects_with_one_id_is_w103(self, tmp_path: Path) -> None:
+    def test_two_jsonld_objects_with_one_id_is_a_warning(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '{"jsonld": [{"@id": "#p"}, {"@id": "#p"}]}')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert check_ids(messages) == ["next.W103"]
+        assert check_ids(messages) == ["next.pages.W010"]
         assert "'/#p'" in messages[0].msg
 
     def test_an_ancestor_error_is_reported_on_the_ancestor_only(
@@ -183,7 +183,7 @@ class TestPageShape:
         metadata_page(tmp_path / "child", '{"title": "Child"}')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_metadata_shape()
-        assert [(m.id, m.obj) for m in messages] == [("next.E104", str(parent))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E025", str(parent))]
 
 
 class TestRegistrationFiles:
@@ -200,7 +200,9 @@ class TestRegistrationFiles:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_metadata_registration_files() == []
 
-    def test_a_callable_imported_from_a_helper_is_e106(self, tmp_path: Path) -> None:
+    def test_a_callable_imported_from_a_helper_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
         donor = tmp_path / "donor"
         donor.mkdir()
         (donor / "__init__.py").write_text("")
@@ -212,13 +214,13 @@ class TestRegistrationFiles:
             importable_dir(tmp_path),
         ):
             messages = check_metadata_registration_files()
-        assert check_ids(messages) == ["next.E106"]
+        assert check_ids(messages) == ["next.pages.E027"]
         assert "@page.metadata" in messages[0].msg
         assert "donated" in messages[0].msg
         assert str(helper) in messages[0].msg
         assert messages[0].obj == str(page_file)
 
-    def test_a_decorator_run_outside_a_page_is_e106(self, tmp_path: Path) -> None:
+    def test_a_decorator_run_outside_a_page_is_an_error(self, tmp_path: Path) -> None:
         donor = tmp_path / "donor"
         donor.mkdir()
         (donor / "__init__.py").write_text("")
@@ -235,7 +237,7 @@ class TestRegistrationFiles:
             importable_dir(tmp_path),
         ):
             messages = check_metadata_registration_files()
-        assert check_ids(messages) == ["next.E106"]
+        assert check_ids(messages) == ["next.pages.E027"]
         assert "is not a page.py" in messages[0].msg
         assert messages[0].obj == str(helper)
 
@@ -262,7 +264,7 @@ class TestCallableReturnsMapping:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_metadata_callable_returns_mapping() == []
 
-    def test_a_non_mapping_annotation_is_e108(self, tmp_path: Path) -> None:
+    def test_a_non_mapping_annotation_is_an_error(self, tmp_path: Path) -> None:
         page_file = templated_page(
             tmp_path,
             "from next.pages import page\n\n"
@@ -272,7 +274,7 @@ class TestCallableReturnsMapping:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_callable_returns_mapping()
-        assert check_ids(messages) == ["next.E108"]
+        assert check_ids(messages) == ["next.pages.E029"]
         assert "meta" in messages[0].msg
         assert "str" in messages[0].msg
         assert messages[0].obj == str(page_file)
@@ -284,11 +286,13 @@ class TestParentParameter:
     @pytest.mark.parametrize(
         "source", [PARENT_PARAMETER, QUOTED_PARENT_PARAMETER], ids=["class", "quoted"]
     )
-    def test_a_metadata_parameter_is_e121(self, tmp_path: Path, source: str) -> None:
+    def test_a_metadata_parameter_is_an_error(
+        self, tmp_path: Path, source: str
+    ) -> None:
         page_file = templated_page(tmp_path, source)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_parent_parameter()
-        assert check_ids(messages) == ["next.E121"]
+        assert check_ids(messages) == ["next.pages.E030"]
         assert "'parent'" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
@@ -325,7 +329,7 @@ class TestUrlSchemes:
     def test_a_foreign_scheme_is_a_shape_error(self, tmp_path: Path) -> None:
         metadata_page(tmp_path, '{"canonical": "javascript:alert(1)"}')
         with patch_checks_route_manager(pages_directory=tmp_path):
-            assert check_ids(check_page_metadata_shape()) == ["next.E104"]
+            assert check_ids(check_page_metadata_shape()) == ["next.pages.E025"]
 
     def test_a_lazy_url_is_left_to_the_render_that_forces_it(
         self, tmp_path: Path
@@ -339,13 +343,13 @@ class TestUrlSchemes:
 class TestHreflangPatterns:
     """`check_metadata_hreflang_patterns` requires `i18n_patterns()` for `True`."""
 
-    def test_languages_true_without_prefix_patterns_is_w087(
+    def test_languages_true_without_prefix_patterns_is_a_warning(
         self, tmp_path: Path
     ) -> None:
         page_file = metadata_page(tmp_path, '{"alternates": {"languages": True}}')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_hreflang_patterns()
-        assert check_ids(messages) == ["next.W087"]
+        assert check_ids(messages) == ["next.pages.W008"]
         assert "'next.urls'" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
@@ -382,7 +386,7 @@ class TestNoindexCanonical:
         ids=["flags", "none_token"],
     )
     @pytest.mark.parametrize("site", [None, BASE], ids=["no_site", "other_site"])
-    def test_noindex_with_a_foreign_canonical_is_w088(
+    def test_noindex_with_a_foreign_canonical_is_a_warning(
         self, tmp_path: Path, metadata: str, site: str | None
     ) -> None:
         page_file = metadata_page(tmp_path, metadata)
@@ -391,7 +395,7 @@ class TestNoindexCanonical:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_noindex_canonical()
-        assert check_ids(messages) == ["next.W088"]
+        assert check_ids(messages) == ["next.pages.W009"]
         assert "https://other.example/x/" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
@@ -414,13 +418,15 @@ class TestNoindexCanonical:
         ):
             assert check_metadata_noindex_canonical() == []
 
-    def test_a_closed_site_makes_an_indexed_page_w088(self, tmp_path: Path) -> None:
+    def test_a_closed_site_makes_an_indexed_page_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         metadata_page(tmp_path, '{"canonical": "https://other.example/x/"}')
         with (
             override_next_settings(SITE={"URL": BASE, "INDEXABLE": False}),
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
-            assert check_ids(check_metadata_noindex_canonical()) == ["next.W088"]
+            assert check_ids(check_metadata_noindex_canonical()) == ["next.pages.W009"]
 
     def test_a_callable_indexable_is_never_called(self, tmp_path: Path) -> None:
         metadata_page(
@@ -432,7 +438,7 @@ class TestNoindexCanonical:
             override_next_settings(SITE={"URL": BASE, "INDEXABLE": rule}),
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
-            assert check_ids(check_metadata_noindex_canonical()) == ["next.W088"]
+            assert check_ids(check_metadata_noindex_canonical()) == ["next.pages.W009"]
         rule.assert_not_called()
 
     def test_a_callable_url_is_silent_and_never_called(self, tmp_path: Path) -> None:
@@ -477,13 +483,13 @@ class TestEnumValues:
         ],
         ids=["determiner", "viewport_fit", "interactive_widget", "scheme", "player"],
     )
-    def test_a_value_outside_its_set_is_e104(
+    def test_a_value_outside_its_set_is_an_error(
         self, tmp_path: Path, metadata: str, fragment: str
     ) -> None:
         metadata_page(tmp_path, metadata)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_enum_values()
-        assert check_ids(messages) == ["next.E104"]
+        assert check_ids(messages) == ["next.pages.E025"]
         assert fragment in messages[0].msg
 
     def test_a_string_viewport_is_not_read_for_enums(self, tmp_path: Path) -> None:
@@ -495,4 +501,4 @@ class TestEnumValues:
         framework = {"METADATA": {"DEFAULTS": {"og": {"determiner": "x"}}}}
         with override_settings(NEXT_FRAMEWORK=framework):
             messages = check_metadata_enum_values()
-        assert check_ids(messages) == ["next.E104"]
+        assert check_ids(messages) == ["next.pages.E025"]

@@ -78,7 +78,7 @@ def _note_divergence(page_path: Path, cut: Cut) -> None:
     logger.info(
         "The chrome of the layout %s differs on the navigation to %s, so the client "
         "router cannot keep it (%s). Wrap the part the pages set differently in a "
-        "{%% zone %%} or move it into the page slot, as next.W183 names.",
+        "{%% zone %%} or move it into the page slot, as next.router.W004 names.",
         _layout_file(page_path, ident) or ident,
         page_path,
         describe(cut),

@@ -40,7 +40,7 @@ Canonical semantics for each key live in :doc:`/content/ref/settings`.
 Page metadata
 -------------
 
-- ``NEXT_FRAMEWORK["SITE"]["URL"]`` names the public origin, so the canonical links, the social images, the sitemap locations, and the ``Sitemap:`` line of the robots file stop following the request host, and ``next.W110`` reports it missing.
+- ``NEXT_FRAMEWORK["SITE"]["URL"]`` names the public origin, so the canonical links, the social images, the sitemap locations, and the ``Sitemap:`` line of the robots file stop following the request host, and :checkcode:`next.site.W001` reports it missing.
 - ``SITE["INDEXABLE"]`` keeps its ``"auto"`` default in production, where ``DEBUG`` is off, and a staging or preview deployment that shares the production settings answers through a callable that names the production hosts, see :doc:`/content/topics/seo/site`.
 - Add ``next.site.middleware.RobotsHeaderMiddleware`` when the form dispatch, the streams, the admin, an API, or the media files must carry ``noindex`` on a closed host too.
 - Run ``uv run python manage.py check --deploy --tag seo`` and resolve every warning, and keep a test per key page that pins its head with ``assert_metadata``.
@@ -52,14 +52,14 @@ Sitemap and robots
 
 Review these when a page root carries a ``sitemap.py``, a ``robots.py``, or a ``robots.txt``.
 
-- ``django.contrib.sitemaps`` is in ``INSTALLED_APPS`` and the Django template backend keeps ``APP_DIRS``, otherwise ``next.E112`` reports the missing templates.
+- ``django.contrib.sitemaps`` is in ``INSTALLED_APPS`` and the Django template backend keeps ``APP_DIRS``, otherwise :checkcode:`next.seo.E003` reports the missing templates.
 - ``SITE["URL"]`` is set on every deployment that installs ``django.contrib.sites``, because without it the canonical links, the sitemap, and the robots file all take their origin from the ``Site`` row, and the row ships as ``example.com``.
-- ``include("next.seo.urls")`` sits at the root of the URLconf when ``include("next.urls")`` is under a prefix or inside ``i18n_patterns``, otherwise ``next.W094`` reports the unreachable routes.
+- ``include("next.seo.urls")`` sits at the root of the URLconf when ``include("next.urls")`` is under a prefix or inside ``i18n_patterns``, otherwise :checkcode:`next.seo.W005` reports the unreachable routes.
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
 - A page a CDN caches declares ``cache`` with ``public`` or ``s_maxage``, and the CDN bypasses requests that carry ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
-- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, or else ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie, which ``next.W124`` reports, see :doc:`/content/topics/caching`.
-- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which ``next.W121`` and ``next.W120`` report.
+- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, or else ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie, which :checkcode:`next.pages.W020` reports, see :doc:`/content/topics/caching`.
+- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.static.W013` report.
 
 See :doc:`/content/topics/seo/sitemaps` and :doc:`/content/topics/seo/robots` for the two files.
 
@@ -95,7 +95,7 @@ Review these when the project serves partial responses.
 - Set ``STATIC_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
 - Confirm the version a deployed response stamps changes between releases, because a version that never moves leaves the guard silent.
 
-A client on the old assets answers HTTP 409 and does one full visit, and a version that never moves leaves the guard silent, which ``manage.py check --deploy`` reports as ``next.W083``.
+A client on the old assets answers HTTP 409 and does one full visit, and a version that never moves leaves the guard silent, which ``manage.py check --deploy`` reports as :checkcode:`next.partial.W006`.
 
 See :doc:`/content/topics/partial-rendering/reference` for the header, the status codes, and the ``VERSION`` option.
 
@@ -105,13 +105,13 @@ Realtime streams
 Review these when the project publishes ``TopicStream`` updates.
 
 - Use a shared broker across workers and hosts, see :ref:`howto-realtime-several-workers`.
-  ``next.W149`` reports ``MemoryBroker``, and a deployment that truly runs one process lists it in ``SILENCED_SYSTEM_CHECKS``.
+  :checkcode:`next.realtime.W007` reports ``MemoryBroker``, and a deployment that truly runs one process lists it in ``SILENCED_SYSTEM_CHECKS``.
 - Under ASGI, keep the proxy upgrade enabled and set read and send timeouts above the intended connection lifetime, see :doc:`wsgi-asgi`.
 - Keep both heartbeats below the shortest idle timeout of the proxy, see :doc:`/content/ref/realtime`.
 - Keep SSE available as the fallback transport and verify a route through the production proxy.
 - Keep authorization on the guarded stream page and provide a stable topic authorizer for WebSocket subscriptions, see :doc:`/content/howto/stream-over-websockets`.
 - Keep ``ALLOWED_HOSTS``, ``CSRF_TRUSTED_ORIGINS`` and ``SECURE_PROXY_SSL_HEADER`` accurate, because the WebSocket Origin check follows Django's CSRF rule.
-- Store sessions on the server, because ``next.W142``, logged by ``WebSocketApp`` at startup, reports the signed-cookie engine under the default ticket binding, see :ref:`topics-realtime-signed-cookie`.
+- Store sessions on the server, because :checkcode:`next.realtime.W002`, logged by ``WebSocketApp`` at startup, reports the signed-cookie engine under the default ticket binding, see :ref:`topics-realtime-signed-cookie`.
 - Set ``REALTIME['GATEWAY_TOKEN']`` from the environment when a gateway outside Python calls the ticket introspection endpoint.
 - Run a load test against the shared broker before launch, see :ref:`deployment-capacity`.
 - Treat topic delivery as best-effort notification and send an event that must not be lost through an outbox table, see :doc:`/content/howto/deliver-events-durably`.
@@ -124,7 +124,7 @@ Database
 - Apply every migration before starting the new process.
 - Run ``uv run python manage.py migrate --plan`` to confirm the migration set.
 - Take a snapshot before applying destructive or high-risk schema changes.
-- Budget the PostgreSQL connections against ``max_connections``, as ``next.W189`` states under ``--deploy``.
+- Budget the PostgreSQL connections against ``max_connections``, as :checkcode:`next.defer.W015` states under ``--deploy``.
   One process may hold ``DEFER["REQUEST_CONCURRENCY"]`` plus ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]``, multiplied by the worker processes of every host.
 - Put a transaction pooler such as PgBouncer in front of the database, set ``OPTIONS['pool']``, or lower ``MAX_WORKERS`` when the sum does not fit, see :ref:`deployment-pooler`.
 - Raise ``CONN_MAX_AGE`` above ``0`` or pool the connections, since at ``0`` each boundary a pool thread runs opens a connection of its own.
@@ -140,7 +140,7 @@ Read :doc:`boundaries` for the topologies, the connection formula, the proxy set
 - Share ``SECRET_KEY`` and ``DEFER["TOKENS"]["OPTIONS"]["EPOCH"]`` between every process of a rolling release, and rotate the key through ``SECRET_KEY_FALLBACKS`` in two releases, see :doc:`boundaries`.
 - Set the worker timeout above the slowest expected handler.
 - Let one layer compress responses, the application through ``CompressionMiddleware`` or the proxy with ``COMPRESSION["ENABLED"]`` set to ``False``, see :ref:`deployment-compression`.
-- Keep ``next.middleware.CompressionMiddleware`` listed while ``COMPRESSION["STREAMS"]`` is ``"middleware"``, which ``next.W193`` checks.
+- Keep ``next.middleware.CompressionMiddleware`` listed while ``COMPRESSION["STREAMS"]`` is ``"middleware"``, which :checkcode:`next.compression.W003` checks.
 - Check that a page with deferred boundaries streams behind the proxy, with ``curl -N``, see :doc:`platforms`.
 - Set the proxy ``send_timeout`` to a few seconds above ``DEFER["DEADLINE"]``, since a streamed page asks nginx not to buffer it and a client that stops reading holds the stream slot, the worker thread under WSGI, and its connections, see :ref:`deployment-slow-clients`.
 
@@ -180,21 +180,21 @@ Run the framework system checks as part of CI and as part of the deployment scri
 A clean exit is required for the deployment to proceed.
 
 The ``--deploy`` flag is what matters here, because the framework registers its deployment checks for that flag alone and a plain ``check`` never runs them.
-A plain ``check`` already reports ``next.E017`` for a ``page.py`` that raises on import, ``next.E084`` for a ``component.py`` that does, and ``next.E072`` for a composed page template that does not compile, and the deployment run repeats them.
+A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py`` that raises on import, :checkcode:`next.components.E013` for a ``component.py`` that does, and :checkcode:`next.partial.E007` for a composed page template that does not compile, and the deployment run repeats them.
 ``manage.py check --deploy`` adds these framework messages.
 
-- ``next.E223`` reports a boundary token storage whose ``CACHE_ALIAS`` names a ``LocMemCache``.
-- ``next.W083`` reports an asset version that never moves.
-- ``next.W090`` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
-- ``next.W110`` reports a missing ``SITE["URL"]``.
-- ``next.W122`` reports a missing ``SITE["URL"]`` while ``ALLOWED_HOSTS`` holds ``'*'``.
-- ``next.W111`` reports a closed site that still publishes crawler documents.
-- ``next.W118`` reports a script over plain HTTP.
-- ``next.W119`` reports an insecure consent cookie.
-- ``next.W149`` reports a process-local realtime broker in a project that uses realtime.
-- ``next.W151`` reports a Redis subscription pool left at the redis-py default of 100 connections.
-- ``next.W189`` reports the connections one process may hold on a PostgreSQL alias without ``OPTIONS['pool']``, to be multiplied by the worker processes.
-- ``next.W186``, which every ``check`` runs, reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
+- :checkcode:`next.defer.E003` reports a boundary token storage whose ``CACHE_ALIAS`` names a ``LocMemCache``.
+- :checkcode:`next.partial.W006` reports an asset version that never moves.
+- :checkcode:`next.static.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
+- :checkcode:`next.site.W001` reports a missing ``SITE["URL"]``.
+- :checkcode:`next.site.W002` reports a missing ``SITE["URL"]`` while ``ALLOWED_HOSTS`` holds ``'*'``.
+- :checkcode:`next.seo.W014` reports a closed site that still publishes crawler documents.
+- :checkcode:`next.scripts.W003` reports a script over plain HTTP.
+- :checkcode:`next.consent.W001` reports an insecure consent cookie.
+- :checkcode:`next.realtime.W007` reports a process-local realtime broker in a project that uses realtime.
+- :checkcode:`next.realtime.W008` reports a Redis subscription pool left at the redis-py default of 100 connections.
+- :checkcode:`next.defer.W015` reports the connections one process may hold on a PostgreSQL alias without ``OPTIONS['pool']``, to be multiplied by the worker processes.
+- :checkcode:`next.defer.W014`, which every ``check`` runs, reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
 
 See :ref:`ref-system-checks` for the full catalog.
 

@@ -105,7 +105,7 @@ Bootstrap
 Django calls ``NextFrameworkConfig.ready()`` once per process after all applications load.
 Every area declares what it wires at startup in a ``Manifest`` of its ``manifest`` module, and ``next.apps.areas`` lists the manifests in one explicit order that matters.
 A signal reaches the receivers of an earlier area first, and the lifecycle participants of the page view open their blocks in that order.
-The framework system checks are registered by then, since ``next.apps.areas`` imports every area's manifest and each manifest names its checks module.
+The framework system checks are registered by then, since ``next.apps.areas`` imports every area's manifest and each manifest names its checks module and its codes module.
 
 ``ready()`` runs two passes over the manifests and then the installers.
 
@@ -365,12 +365,13 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
    * - ``next.discovery``
      - A single flat module holding the per-run route manager, the walk of the page trees it routes, and the page roots and layout files the autoreloader watches, read by the system checks, the component sources, the static finders, and the page scan alike.
    * - ``next.checks``
-     - ``__init__`` holds the shared ``NEXT`` and ``SEO`` tags and imports nothing of the framework, and ``common`` provides shared helpers used by individual ``checks`` modules.
-       Each area names its own ``checks`` module in its manifest, and ``next.apps.areas`` collects them.
+     - ``__init__`` holds the shared ``NEXT`` and ``SEO`` tags, ``CHECKING``, and ``register``, and imports nothing of the framework beyond ``next.errors``, and ``common`` provides shared helpers used by individual ``checks`` modules.
+       ``CheckCode`` and ``declared_codes`` are re-exported from ``next.checks.codes``, the one place that builds a check message.
+       Each area names its own ``checks`` module and its ``codes`` module in its manifest, and ``next.apps.areas`` collects them as ``CHECK_MODULES`` and ``CODE_MODULES``.
    * - ``next.lifecycle``
      - A single flat module holding the participants of a page request, their points, and the registry the page view reads, see :ref:`internals-request-lifecycle-participants`.
    * - ``next.manifest``
-     - A single flat module holding ``Manifest`` and ``Bind``, what one area wires at startup, which ``next.apps.areas`` lists in the order ``ready`` applies.
+     - A single flat module holding ``Manifest`` and ``Bind``, what one area wires at startup including its checks and codes modules, which ``next.apps.areas`` lists in the order ``ready`` applies.
    * - ``next.marks``
      - A single flat module holding the active-link pass a rendered fragment runs and the container node that marks its own links, see :doc:`router-pipeline`.
    * - ``next.wire``

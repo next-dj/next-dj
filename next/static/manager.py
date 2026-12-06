@@ -271,7 +271,7 @@ class StaticManager(BackendListManager[StaticBackend]):
     def chunk_url(self, name: str) -> str | None:
         """Return the URL of the lazy bundle `name`, resolved once per storage.
 
-        A missing bundle is a deploy error `next.W090` reports, never a degraded render.
+        A missing bundle logs a warning here and is the deploy check `next.static.W011`.
         """
         path = CHUNK_STATIC_PATHS[name]
         if name not in self._chunk_urls:

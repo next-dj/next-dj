@@ -50,7 +50,7 @@ def _reject_unknown(options: Mapping[str, object]) -> None:
 
 
 def _record_class_misuse(cls: type) -> None:
-    """Buffer an @action-on-class mistake for the next.E053 system check."""
+    """Buffer an @action-on-class mistake for the `next.forms.E011` system check."""
     # Recording surfaces the mistake in manage.py check, not by aborting django.setup().
     registration_diagnostics.action_applied_to_class.append(cls.__qualname__)
 

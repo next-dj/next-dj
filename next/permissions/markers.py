@@ -85,7 +85,7 @@ def _arity(test: Test) -> int:
 def predicate(test: Test) -> Predicate:
     """Return a predicate over `test`, which takes `()`, `(user)` or `(user, obj)`.
 
-    The arity is counted here once, and a signature outside the rule is `next.E159`.
+    The arity is counted once, and any other signature is `next.permissions.E001`.
     """
     if isinstance(test, Predicate):
         return test

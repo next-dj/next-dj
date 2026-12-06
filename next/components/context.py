@@ -94,7 +94,7 @@ class ComponentContextRegistry:
     ) -> None:
         """Record a `@component.context` declared outside the running file.
 
-        The registration binds to `declared_in`, so the pair feeds `next.E075`.
+        It binds to `declared_in`, so the pair feeds `next.components.E010`.
         """
         self._misattributions.record(registered_from, declared_in, func)
 
@@ -284,7 +284,7 @@ class ComponentContextManager:
     ) -> None:
         """Deliver this component as a boundary in `mode`, with the options given.
 
-        `next.E222` reports a call outside a `component.py`, and a bad option raises.
+        `next.defer.E002` reports a call outside `component.py`, a bad option raises.
         """
         defer_declarations.defer(
             registering_site(),

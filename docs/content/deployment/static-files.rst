@@ -47,7 +47,7 @@ Project ``static/`` directories and any directory listed in ``STATICFILES_DIRS``
 
 The framework's ``next/static`` directory is the ``next.static`` Python package rather than an application static directory, and ``NextAppDirectoriesFinder`` keeps it out of the app-directories scan, so ``collectstatic`` copies no framework module and no bytecode cache.
 A ``STATIC_ROOT`` holding Python sources at its top level is a leftover from a collect that ran under a finder which published them, and ``collectstatic --clear`` empties the directory before it collects the current set.
-A project-written ``AppDirectoriesFinder`` subclass that reintroduces the problem is refused as ``next.E083``.
+A project-written ``AppDirectoriesFinder`` subclass that reintroduces the problem is refused as :checkcode:`next.static.E004`.
 
 Hashed URLs
 -----------
@@ -71,7 +71,7 @@ Manifest storage
 
 For projects that use Django ``ManifestStaticFilesStorage`` the framework cooperates without extra configuration.
 ``collectstatic`` writes the manifest, the framework reads it at runtime, and the rendered HTML uses the manifested filenames.
-When the manifest lacks a runtime bundle, the page still renders, without the runtime or without that chunk, and ``manage.py check --deploy`` reports it as ``next.W090``.
+When the manifest lacks a runtime bundle, the page still renders, without the runtime or without that chunk, and ``manage.py check --deploy`` reports it as :checkcode:`next.static.W011`.
 A missing chunk leaves the page HTML complete, so the render stays shareable.
 
 The shipped ``next.min.js`` carries no ``sourceMappingURL`` comment, so manifest post-processing finds no reference to rewrite and no map a wheel install leaves out.
@@ -108,7 +108,7 @@ The key defaults to ``None``, which leaves every URL untouched.
 A global version invalidates every asset at once, including a vendor bundle nobody changed, so the two mechanisms are redundant together and a project on the manifest leaves the key unset.
 
 Either mechanism also feeds the asset version a partial response stamps, so a deploy that moves the URLs moves the guard that asks an open tab to reload with them.
-A project that runs neither stamps the same version on every deploy, and ``manage.py check --deploy`` reports that as ``next.W083``.
+A project that runs neither stamps the same version on every deploy, and ``manage.py check --deploy`` reports that as :checkcode:`next.partial.W006`.
 
 .. warning::
 
@@ -161,7 +161,7 @@ System checks
 Run ``uv run python manage.py check --deploy`` before shipping.
 
 The framework static checks validate the backend chain, the registered asset kinds, the inline asset bodies, the JS context serializer, and the finder wiring on every ``manage.py check``, so the build catches a malformed backend long before the deploy step.
-``--deploy`` adds Django's own hardening pass over ``STATIC_ROOT`` and ``STATIC_URL`` and the framework deployment checks, among them ``next.W090`` for a runtime bundle the storage cannot serve, see :doc:`checklist`.
+``--deploy`` adds Django's own hardening pass over ``STATIC_ROOT`` and ``STATIC_URL`` and the framework deployment checks, among them :checkcode:`next.static.W011` for a runtime bundle the storage cannot serve, see :doc:`checklist`.
 
 See also
 --------

@@ -48,13 +48,13 @@ See :doc:`settings` for the complete default, the ``HEARTBEAT`` interval, and th
 ``REALTIME.BROKER.BACKEND`` names the backend class.
 ``MemoryBroker`` accepts ``OPTIONS.QUEUE_SIZE``, a positive integer that bounds each subscriber queue.
 ``RedisBroker`` accepts ``OPTIONS.URL``, ``OPTIONS.PREFIX``, ``OPTIONS.HEALTH_CHECK_INTERVAL``, and ``OPTIONS.CLIENT`` and requires the Redis optional dependency from the ``broker`` extra, ``redis`` 8 or newer.
-Without it, selecting the backend is reported by ``manage.py check`` as ``next.E179``.
+Without it, selecting the backend is reported by ``manage.py check`` as :checkcode:`next.realtime.E003`.
 ``REALTIME.REPLAY`` sizes the replay log of both brokers, see `Replay`_.
 ``REALTIME.PRESENCE`` limits the attendance snapshots of both brokers, see `Presence`_.
 
 The in-memory backend is process-local.
 A multi-process production deployment must use a shared backend such as Redis, because the framework does not infer process count from the server configuration.
-``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as ``next.W149`` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, the URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
+``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, the URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
 A project that never touches realtime gets no warning, and a single-process deployment silences the code.
 
 ``OPTIONS.CLIENT`` is a mapping of keyword arguments passed whole to the Redis ``from_url`` call, for the synchronous and the asynchronous client.
@@ -86,7 +86,7 @@ The braces are a Redis Cluster hash tag that puts the keys of a topic in one slo
 The publish script, the replay transaction, and the presence scripts touch those keys together.
 An override keeps that property and returns a distinct key for each ``kind``.
 ``PREFIX`` therefore needs a non-colon character and no ``{`` or ``}``, because a brace in it would move the hash tag off the topic name.
-The broker raises ``ImproperlyConfigured`` for any other value, which ``manage.py check`` reports earlier as ``next.E192``.
+The broker raises ``ImproperlyConfigured`` for any other value, which ``manage.py check`` reports earlier as :checkcode:`next.realtime.E016`.
 The Pub/Sub channel stays ``<PREFIX>:topic:<topic>``.
 
 Broker contract
@@ -229,11 +229,11 @@ The storage calls are left to the project, and ``self.store`` stands for whateve
 
 ``listen`` returns only after the queue confirms the subscription, which is what makes the subscription live on entry.
 ``Message.from_dict`` rejects wrong wire types with ``TypeError`` or ``ValueError``, so a backend that reads from an untrusted channel logs and skips such a payload.
-``manage.py check`` reports a class that is not an importable concrete ``BrokerBackend`` subclass as ``next.E184`` and passes the ``OPTIONS`` mapping to the ``BrokerBackend.check_options`` classmethod of the configured class.
+``manage.py check`` reports a class that is not an importable concrete ``BrokerBackend`` subclass as :checkcode:`next.realtime.E008` and passes the ``OPTIONS`` mapping to the ``BrokerBackend.check_options`` classmethod of the configured class.
 ``check_options`` returns the system check messages for the options a backend reads, and the base implementation returns none.
 ``manage.py check --deploy`` passes the same mapping to the ``check_deployment`` classmethod through ``check_broker_deployment``, which returns the warnings a production deployment needs and none by default.
-``RedisBroker`` implements it to report a stream pool left at the redis-py default as ``next.W151``.
-The skeleton keeps no replay log, so with a nonzero ``REPLAY['SIZE']`` the check warns with ``next.W143``.
+``RedisBroker`` implements it to report a stream pool left at the redis-py default as :checkcode:`next.realtime.W008`.
+The skeleton keeps no replay log, so with a nonzero ``REPLAY['SIZE']`` the check warns with :checkcode:`next.realtime.W003`.
 :doc:`/content/howto/write-a-broker-backend` adds the log and walks through a ``RedisBroker`` subclass.
 
 Replay
@@ -255,7 +255,7 @@ A broker reads the window once when it is created, so a settings reload rebuilds
 A ``replay`` keyword on either broker constructor takes the same mapping and wins over the setting, so a process without Django settings can build a broker.
 A window that is not a mapping, carries another key, or holds an invalid value raises ``ImproperlyConfigured`` when the broker is created.
 ``manage.py check`` reports it earlier.
-A value that is not a mapping is ``next.E191``, another key is ``next.E035``, and an invalid ``SIZE`` or ``TTL`` is ``next.E189`` or ``next.E190``.
+A value that is not a mapping is :checkcode:`next.realtime.E015`, another key is :checkcode:`next.conf.E001`, and an invalid ``SIZE`` or ``TTL`` is :checkcode:`next.realtime.E013` or :checkcode:`next.realtime.E014`.
 
 ``MemoryBroker`` keeps the newest ``SIZE`` messages of each topic in the process and drops the whole log once ``TTL`` seconds pass without a publication on the topic.
 A publication on a topic whose log has already expired starts a new log, as ``PEXPIRE`` does on Redis, and the first publication a ``TTL`` after the last sweep drops the expired logs of every topic.
@@ -547,9 +547,9 @@ The limits
 The defaults are ``1.0``, ``100``, and ``512``.
 ``WINDOW`` is a positive number of seconds up to ``60``, ``SIZE`` an integer from ``0`` to ``1000``, and ``MEMBER_BYTES`` an integer from ``1`` to ``4096``.
 A mapping with another key or an invalid value raises ``ImproperlyConfigured`` when the broker is created.
-``manage.py check`` reports a value that is not a mapping as ``next.E193`` and another key as ``next.E035``.
-An invalid ``WINDOW``, ``SIZE``, or ``MEMBER_BYTES`` is ``next.E194``, ``next.E195``, or ``next.E196``.
-An explicit ``PRESENCE`` with a broker that is no ``PresenceBroker`` is ``next.W144``.
+``manage.py check`` reports a value that is not a mapping as :checkcode:`next.realtime.E017` and another key as :checkcode:`next.conf.E001`.
+An invalid ``WINDOW``, ``SIZE``, or ``MEMBER_BYTES`` is :checkcode:`next.realtime.E018`, :checkcode:`next.realtime.E019`, or :checkcode:`next.realtime.E020`.
+An explicit ``PRESENCE`` with a broker that is no ``PresenceBroker`` is :checkcode:`next.realtime.W004`.
 
 Public API
 ----------
@@ -1016,7 +1016,7 @@ Such a request keeps its ``TUNNEL['CONCURRENCY']`` slot until the view returns, 
 A request takes its slot before its path is resolved, so a burst of frames during a cold URLconf import counts against the limit too.
 ``WebSocketApp(http_app=...)`` runs the requests through another application, and a subclass that overrides ``WebSocketApp.tunnel(scope)`` returns its own ``Tunnel``, an object whose ``async __call__(request, *, connection)`` returns a ``Reply`` or a ``Refusal`` and whose ``hints()`` returns the ``TunnelHints`` of the ``hello`` frame.
 ``DjangoTunnel`` keeps its header lists in class attributes, so a subclass extends them without copying the class, and ``hello`` reports the extended lists.
-With messages kept in a cookie, ``next.W145`` warns that a flashed message turns a tunneled reply into ``http_only``.
+With messages kept in a cookie, :checkcode:`next.forms.W014` warns that a flashed message turns a tunneled reply into ``http_only``.
 
 Origin and session
 ~~~~~~~~~~~~~~~~~~
@@ -1035,7 +1035,7 @@ The load is read-only.
 A session whose hash only matches a ``SECRET_KEY_FALLBACKS`` entry keeps working.
 Rotating the key belongs to the next HTTP request, and the socket has no response to carry a new cookie.
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines work.
-The signed-cookie engine breaks the default binding, which ``next.W142`` reports, see :ref:`topics-realtime-signed-cookie`.
+The signed-cookie engine breaks the default binding, which :checkcode:`next.realtime.W002` reports, see :ref:`topics-realtime-signed-cookie`.
 ``SignedCookieBinding`` removes that limit and needs no server-side session engine, see `Ticket binding`_.
 The ``file`` engine replaces an expired session with a new file when it loads one, and the socket turns that write into a no-op.
 Under the default binding the socket loads the session at the handshake and on each recheck, so a cache-backed store that evicts live sessions closes sockets with ``4401``.
@@ -1091,7 +1091,7 @@ Responses carry never-cache headers, and the view is exempt from CSRF and from t
 A subclass overrides ``authorize(request)`` for a caller check of its own, such as a client certificate header, and ``grant(claims, user, expires_in)`` to change the body.
 ``grant_transformed(claims, user, expires_in)`` answers a ticket with a transform, and a subclass returns a body for a gateway that applies the transform itself.
 It returns ``None`` by default, which keeps the ``403``.
-A routed endpoint with the stock ``authorize`` and no ``GATEWAY_TOKEN`` is reported as ``next.E188``.
+A routed endpoint with the stock ``authorize`` and no ``GATEWAY_TOKEN`` is reported as :checkcode:`next.realtime.E012`.
 
 .. autoclass:: next.realtime.views.TicketIntrospectionView
    :members:
@@ -1165,7 +1165,7 @@ A password change or an inactive user closes the socket, while a logout in anoth
 ``live`` for a credential it does not recognise returns ``None``.
 A subclass changes ``cookie_name`` or ``salt``.
 The binding works under any ``SESSION_ENGINE``.
-``next.W147`` warns when a server-side engine runs next to it, because ``SessionBinding`` would recheck the stored session there.
+:checkcode:`next.realtime.W006` warns when a server-side engine runs next to it, because ``SessionBinding`` would recheck the stored session there.
 
 .. autoclass:: next.identity.TicketBinding
    :members:
@@ -1205,7 +1205,7 @@ An application that fails or returns before sending a lifespan event, such as a 
 Shutdown waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and then closes the broker.
 A broker that fails to close is logged and reported as ``lifespan.shutdown.failed``.
 Creating a ``WebSocketApp`` marks the process as serving ``ws``, which switches the default ``TRANSPORTS`` to ``["ws", "sse"]``.
-It also logs the session warnings of ``manage.py check`` as ``WARNING`` records on the ``next.realtime.asgi`` logger, and ``next.W146`` when the tunnel is on and an explicit ``origins`` entry is one the CSRF check would refuse.
+It also logs the session warnings of ``manage.py check`` as ``WARNING`` records on the ``next.realtime.asgi`` logger, and :checkcode:`next.realtime.W005` when the tunnel is on and an explicit ``origins`` entry is one the CSRF check would refuse.
 An explicit ``TRANSPORTS`` that lists ``ws`` in a process that creates no ``WebSocketApp`` logs one warning on the ``next.realtime.transports`` logger at the first ticket negotiation.
 It reads ``UPSTREAM`` and ``TUNNEL`` once, so a bad value raises ``ImproperlyConfigured`` when the application is built rather than on every connection, and ``WebSocketApp.limits`` holds the result.
 ``WebSocketApp.limits`` is a ``SocketLimits`` of an ``UpstreamLimits`` and an optional ``TunnelLimits``, which is ``None`` while the tunnel is disabled.
@@ -1315,7 +1315,7 @@ A ``WebSocketApp`` logs the session warnings itself when it is created, since ``
 An error flags a routed ticket introspection endpoint that has no ``GATEWAY_TOKEN``.
 The checks run against the defaults when ``NEXT_FRAMEWORK`` has no ``REALTIME`` key.
 Errors flag invalid ``UPSTREAM`` and ``TUNNEL`` limits and upstream handlers that can never match.
-See :doc:`system-checks` for the ids ``next.E177`` to ``next.E199``, ``next.E201`` to ``next.E211``, ``next.E213``, ``next.E216``, and ``next.W141`` to ``next.W144``, ``next.W146``, ``next.W147``, ``next.W149``, and ``next.W151``.
+See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E036` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W008`.
 
 See also
 --------

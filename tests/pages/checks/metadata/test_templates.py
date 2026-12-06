@@ -50,21 +50,21 @@ class TestTagRendered:
         with override_settings(NEXT_FRAMEWORK=framework(pages)):
             assert check_metadata_tag_rendered() == []
 
-    def test_no_tag_anywhere_is_w085(self, tmp_path: Path) -> None:
+    def test_no_tag_anywhere_is_a_warning(self, tmp_path: Path) -> None:
         pages, page_file = self._project(
             tmp_path, '<html>{% component "head" %}{% template %}</html>'
         )
         self._component(pages, "head", '<head><meta charset="utf-8"></head>')
         with override_settings(NEXT_FRAMEWORK=framework(pages)):
             messages = check_metadata_tag_rendered()
-        assert check_ids(messages) == ["next.W085"]
+        assert check_ids(messages) == ["next.pages.W007"]
         assert "{% metadata %}" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
-    def test_no_tag_and_no_component_is_w085(self, tmp_path: Path) -> None:
+    def test_no_tag_and_no_component_is_a_warning(self, tmp_path: Path) -> None:
         pages, _page_file = self._project(tmp_path, "<html>{% template %}</html>")
         with patch_checks_route_manager(pages_directory=pages):
-            assert check_ids(check_metadata_tag_rendered()) == ["next.W085"]
+            assert check_ids(check_metadata_tag_rendered()) == ["next.pages.W007"]
 
     def test_a_page_without_metadata_is_silent(self, tmp_path: Path) -> None:
         pages = tmp_path / "pages"
@@ -182,7 +182,9 @@ class TestTagRenderedThroughIncludes:
         ):
             assert check_metadata_tag_rendered() == []
 
-    def test_an_included_head_without_the_tag_is_w085(self, tmp_path: Path) -> None:
+    def test_an_included_head_without_the_tag_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         pages, templates = self._project(
             tmp_path, '{% include "head.html" %}', {"head.html": "<title>x</title>"}
         )
@@ -190,7 +192,7 @@ class TestTagRenderedThroughIncludes:
             override_settings(**templates),
             patch_checks_route_manager(pages_directory=pages),
         ):
-            assert check_ids(check_metadata_tag_rendered()) == ["next.W085"]
+            assert check_ids(check_metadata_tag_rendered()) == ["next.pages.W007"]
 
     @pytest.mark.parametrize(
         ("head", "partials"),

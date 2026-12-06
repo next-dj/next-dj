@@ -17,7 +17,7 @@ Predicates
 
 A predicate is a plain function that takes ``()``, ``(user)``, or ``(user, obj)``, at most two positional parameters with defaults counted, ``**kwargs`` allowed, and no ``*args`` or keyword-only parameter without a default.
 ``add_perm`` counts the positional parameters once, when it registers the function, and a check passes the function exactly that many of ``user`` and ``obj``, so a one-parameter function always receives the user.
-It refuses no signature, so a module whose function breaks the rule still imports and ``next.E159`` reports it.
+It refuses no signature, so a module whose function breaks the rule still imports and :checkcode:`next.permissions.E001` reports it.
 
 .. code-block:: python
    :caption: the three signatures
@@ -68,7 +68,7 @@ Access declarations
 Every page view, the action dispatcher, and a zone request check the declared rule before any application code but the ``scope`` dependency runs, a login first, then every permission without an object, then each permission on the object, the order of ``AccessMixin`` and ``PermissionRequiredMixin``.
 A refused login redirects to the login page and a refused permission raises :exc:`~django.core.exceptions.PermissionDenied`.
 A refused component renders nothing, and an object it names that is ``None`` refuses without asking ``has_perm``, as ``{% has_perm %}`` does.
-An ``@action`` of a ``component.py`` answers to what the component declares as well, and under a permission on a context it refuses every user, which ``next.E165`` reports.
+An ``@action`` of a ``component.py`` answers to what the component declares as well, and under a permission on a context it refuses every user, which :checkcode:`next.forms.E021` reports.
 A file executed again drops what it declared before, so a reload never keeps a stale requirement.
 ``manage.py permissions`` prints the rule every endpoint answers to, see :doc:`management`.
 
@@ -90,7 +90,7 @@ Errors
 ``DeclarationOutsideModuleError`` is a ``RuntimeError`` raised when ``login_required()``, ``permission_required()`` or ``public()`` runs inside a function rather than at the top level of the module it binds to, such as in ``render()`` or in a helper a page calls, and it carries that ``source`` file.
 
 ``UnknownAccessObjectError`` is a ``LookupError`` raised when the ``obj=`` of a component names no prop and no context the component produces, and it carries the context ``name`` and the ``endpoint`` file.
-An ``obj=DObject[Model]`` of a ``page.py`` whose route lacks the kwarg raises ``UnboundObjectError`` from ``next.deps`` instead, see ``next.E162``.
+An ``obj=DObject[Model]`` of a ``page.py`` whose route lacks the kwarg raises ``UnboundObjectError`` from ``next.deps`` instead, see :checkcode:`next.deps.E007`.
 
 .. automodule:: next.permissions.errors
 
@@ -108,10 +108,10 @@ Management command
 System checks
 -------------
 
-``next.permissions.checks`` owns ``next.E159``, ``next.E160``, ``next.W127``, ``next.W130``, and ``next.W131``.
-``next.W128``, ``next.W129``, ``next.E165``, and ``next.E166`` live with the forms checks, ``next.E161`` with the zone checks, ``next.E162`` with the ``DObject`` checks, and ``next.E163`` and ``next.E164`` with the page checks, see :doc:`system-checks`.
-``next.W127`` for a form guard runs only in a project that declares access.
-``next.W129`` adds the condition that the default login is off.
+``next.permissions.checks`` owns :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.
+:checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.forms.E021`, and :checkcode:`next.forms.E022` live with the forms checks, :checkcode:`next.partial.E011` with the zone checks, :checkcode:`next.deps.E007` with the ``DObject`` checks, and :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041` with the page checks, see :doc:`system-checks`.
+:checkcode:`next.permissions.W001` for a form guard runs only in a project that declares access.
+:checkcode:`next.forms.W013` adds the condition that the default login is off.
 
 See also
 --------

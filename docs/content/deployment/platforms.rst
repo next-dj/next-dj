@@ -128,8 +128,8 @@ A ``ConnectionState`` replays its state with transaction-local statements, which
 Checks of the budget
 ~~~~~~~~~~~~~~~~~~~~
 
-A pool configured in ``OPTIONS['pool']`` of the alias is checked against the same budget by ``next.W162`` and against the deadline by ``next.W172``.
-An alias without one gets the same budget under ``--deploy`` from ``next.W189``, which names the number per process.
+A pool configured in ``OPTIONS['pool']`` of the alias is checked against the same budget by :checkcode:`next.defer.W006` and against the deadline by :checkcode:`next.defer.W009`.
+An alias without one gets the same budget under ``--deploy`` from :checkcode:`next.defer.W015`, which names the number per process.
 The framework cannot see how many processes run, so the multiplication is left to the operator.
 
 See also

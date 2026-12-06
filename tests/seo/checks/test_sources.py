@@ -81,13 +81,13 @@ def rules(request: HttpRequest) -> list[RobotsRule]:
 
 
 class TestModuleImports:
-    """A source that fails to import is `next.E110`, deferred annotations `E119`."""
+    """A source failing to import is next.seo.E001, deferred ones next.seo.E010."""
 
     def test_a_sitemap_that_raises_is_reported_with_its_cause(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap='raise RuntimeError("boom")\n')
         with routed(root):
             messages = check_seo_module_imports()
-        assert check_ids(messages) == ["next.E110"]
+        assert check_ids(messages) == ["next.seo.E001"]
         assert "RuntimeError: boom" in messages[0].msg
         assert messages[0].obj == str(root / "sitemap.py")
 
@@ -103,7 +103,7 @@ class TestModuleImports:
         with routed(root):
             assert check_seo_module_imports() == []
             messages = check_seo_module_annotations()
-        assert check_ids(messages) == ["next.E119", "next.E119"]
+        assert check_ids(messages) == ["next.seo.E010", "next.seo.E010"]
         assert [m.obj for m in messages] == [
             str(root / "sitemap.py"),
             str(root / "robots.py"),
@@ -118,14 +118,14 @@ class TestModuleImports:
         )
         with routed(root):
             [error] = check_seo_module_imports()
-        assert error.id == "next.E110"
+        assert error.id == "next.seo.E001"
         assert "RobotsRuleError: RobotsRule.disallow is" in error.msg
 
     def test_a_robots_py_that_raises_is_reported(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", robots='raise RuntimeError("boom")\n')
         with routed(root):
             [error] = check_seo_module_imports()
-        assert error.id == "next.E110"
+        assert error.id == "next.seo.E001"
         assert error.obj == str(root / "robots.py")
 
     @pytest.mark.parametrize(
@@ -151,13 +151,13 @@ class TestModuleImports:
 
 
 class TestModuleAttributes:
-    """Every module attribute of the wrong shape is named (`next.E113`)."""
+    """Every module attribute of the wrong shape is named (`next.seo.E004`)."""
 
     def test_every_wrong_shape_is_named(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap=BAD_SITEMAP, robots=BAD_ROBOTS)
         with routed(root):
             messages = check_seo_module_attributes()
-        assert check_ids(messages) == ["next.E113"] * 13
+        assert check_ids(messages) == ["next.seo.E004"] * 13
         named = [m.msg.split(" declares ")[1].split(" = ")[0] for m in messages]
         assert named == [
             "changefreq",
@@ -182,7 +182,7 @@ class TestModuleAttributes:
         root = write_tree(tmp_path / "pages", sitemap="cache = True\n")
         with routed(root):
             [error] = check_seo_module_attributes()
-        assert error.id == "next.E113"
+        assert error.id == "next.seo.E004"
         assert (
             "cache = True, expected seconds as an int, False, or a valid" in error.msg
         )
@@ -204,13 +204,13 @@ class TestModuleAttributes:
         ["{'public': True, 'no_store': True}", "{'maxage': 60}", "lambda: 60"],
         ids=["contradiction", "unknown-key", "callable"],
     )
-    def test_a_cache_the_route_cannot_read_is_e113(self, tmp_path, cache) -> None:
+    def test_a_cache_the_route_cannot_read_is_an_error(self, tmp_path, cache) -> None:
         root = write_tree(tmp_path / "pages", robots=f"cache = {cache}\n")
         with routed(root):
             [error] = check_seo_module_attributes()
-        assert error.id == "next.E113"
+        assert error.id == "next.seo.E004"
 
-    def test_two_items_callables_on_one_trail_are_e128(self, tmp_path) -> None:
+    def test_two_items_callables_on_one_trail_are_an_error(self, tmp_path) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("posts/[slug]",),
@@ -224,7 +224,7 @@ class TestModuleAttributes:
         )
         with routed(root):
             [error] = check_seo_module_attributes()
-        assert error.id == "next.E128"
+        assert error.id == "next.seo.E012"
         assert "on drafts and then on published" in error.msg
         assert error.obj == str(root / "sitemap.py")
 
@@ -240,7 +240,7 @@ class TestModuleAttributes:
 
 
 class TestSourcesBelowRoot:
-    """A source below the top of its tree is never served (`next.W097`)."""
+    """A source below the top of its tree is never served (`next.seo.W008`)."""
 
     def test_a_source_below_the_top_warns(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", pages=("", "blog"))
@@ -248,7 +248,7 @@ class TestSourcesBelowRoot:
         (root / "blog" / "robots.txt").write_bytes(b"")
         with routed(root):
             messages = check_seo_sources_below_root()
-        assert check_ids(messages) == ["next.W097"] * 2
+        assert check_ids(messages) == ["next.seo.W008"] * 2
         assert [m.obj for m in messages] == [
             str(root / "blog" / "sitemap.py"),
             str(root / "blog" / "robots.txt"),
@@ -262,7 +262,7 @@ class TestSourcesBelowRoot:
 
 
 class TestItemsFiles:
-    """`@sitemap.items` run outside the root `sitemap.py` is an error (`next.E118`)."""
+    """`@sitemap.items` outside the root `sitemap.py` is an error (next.seo.E009)."""
 
     def test_the_sitemap_py_of_a_root_is_silent(self, tmp_path) -> None:
         root = write_tree(
@@ -279,7 +279,7 @@ class TestItemsFiles:
         )
         with routed(root):
             [error] = check_sitemap_items_files()
-        assert error.id == "next.E118"
+        assert error.id == "next.seo.E009"
         assert error.obj == str(nested)
         assert "runs @sitemap.items on listed_elsewhere" in error.msg
         assert "only the sitemap.py at the top of a routed page tree" in error.msg
@@ -324,7 +324,7 @@ def production() -> Iterator[None]:
 
 @pytest.mark.usefixtures("production")
 class TestSourcesOnAClosedSite:
-    """`next.W111` warns when a site closed to search publishes for crawlers."""
+    """`next.seo.W014` warns when a site closed to search publishes for crawlers."""
 
     @pytest.mark.parametrize(
         ("sources", "named"),
@@ -335,13 +335,13 @@ class TestSourcesOnAClosedSite:
         ],
         ids=["sitemap", "robots-txt", "robots-py"],
     )
-    def test_a_closed_site_publishing_for_crawlers_is_w111(
+    def test_a_closed_site_publishing_for_crawlers_is_a_warning(
         self, tmp_path, sources: dict[str, object], named: str
     ) -> None:
         root = write_tree(tmp_path / "pages", **sources)
         with routed(root, SITE={"INDEXABLE": False}):
             messages = check_seo_sources_on_closed_site()
-        assert check_ids(messages) == ["next.W111"]
+        assert check_ids(messages) == ["next.seo.W014"]
         assert f"publishes {named} for crawlers" in messages[0].msg
 
     def test_a_sitemap_backend_of_its_own_is_a_source(self, tmp_path) -> None:
@@ -354,10 +354,10 @@ class TestSourcesOnAClosedSite:
             [message] = check_seo_sources_on_closed_site()
         assert "publishes a sitemap for crawlers" in message.msg
 
-    def test_debug_does_not_silence_w111(self, tmp_path) -> None:
+    def test_debug_does_not_silence_the_crawler_warning(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
         with routed(root, SITE={"INDEXABLE": False}), override_settings(DEBUG=True):
-            assert check_ids(check_seo_sources_on_closed_site()) == ["next.W111"]
+            assert check_ids(check_seo_sources_on_closed_site()) == ["next.seo.W014"]
 
     def test_a_private_site_without_sources_is_silent(self, tmp_path) -> None:
         with routed(write_tree(tmp_path / "pages"), SITE={"INDEXABLE": False}):

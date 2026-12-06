@@ -49,7 +49,7 @@ class TestTitleTemplates:
         ],
         ids=["unknown", "spec", "conversion", "attribute", "index", "unbalanced"],
     )
-    def test_a_settings_template_the_parser_refuses_is_e099(
+    def test_a_settings_template_the_parser_refuses_is_an_error(
         self, tmp_path: Path, template: str, fragment: str
     ) -> None:
         defaults = {"title": {"template": template, "default": "Acme"}}
@@ -58,18 +58,20 @@ class TestTitleTemplates:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.E099"]
+        assert check_ids(messages) == ["next.pages.E020"]
         assert fragment in messages[0].msg
         assert SITE_SOURCE in messages[0].msg
         assert "under the language" not in messages[0].msg
 
-    def test_a_page_template_the_parser_refuses_is_e099(self, tmp_path: Path) -> None:
+    def test_a_page_template_the_parser_refuses_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
         page_file = metadata_page(
             tmp_path, '{"title": {"template": "{nope}", "default": "X"}}'
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.E099"]
+        assert check_ids(messages) == ["next.pages.E020"]
         assert str(page_file) in messages[0].msg
         assert messages[0].obj == str(page_file)
 
@@ -82,7 +84,7 @@ class TestTitleTemplates:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.E099"]
+        assert check_ids(messages) == ["next.pages.E020"]
         assert "under the language 'de'" in messages[0].msg
         assert "'{nope} · Seite'" in messages[0].msg
         assert "'en'" not in messages[0].msg
@@ -106,7 +108,7 @@ class TestTitleTemplates:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.E099"]
+        assert check_ids(messages) == ["next.pages.E020"]
         assert "under the language" not in messages[0].msg
 
     def test_a_finding_under_some_languages_names_them(self, tmp_path: Path) -> None:
@@ -117,28 +119,30 @@ class TestTitleTemplates:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.E099"]
+        assert check_ids(messages) == ["next.pages.E020"]
         assert "under the languages 'de', 'de-at'" in messages[0].msg
 
-    def test_a_settings_template_without_title_is_w084(self, tmp_path: Path) -> None:
+    def test_a_settings_template_without_title_is_a_warning(
+        self, tmp_path: Path
+    ) -> None:
         defaults = {"title": {"template": "Acme", "default": "Acme"}}
         with (
             override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)),
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.W084"]
+        assert check_ids(messages) == ["next.pages.W006"]
         assert messages[0].hint == (
             "Write {title}, the %s placeholder of Next.js is not substituted here."
         )
 
-    def test_a_page_template_without_title_is_w084(self, tmp_path: Path) -> None:
+    def test_a_page_template_without_title_is_a_warning(self, tmp_path: Path) -> None:
         page_file = metadata_page(
             tmp_path, '{"title": {"template": "%s · Site", "default": "Site"}}'
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_metadata_title_templates()
-        assert check_ids(messages) == ["next.W084"]
+        assert check_ids(messages) == ["next.pages.W006"]
         assert messages[0].obj == str(page_file)
 
     def test_a_refused_defaults_tier_contributes_no_template(

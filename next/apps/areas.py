@@ -31,7 +31,7 @@ from next.transactions.manifest import manifest as transactions
 from next.urls.manifest import manifest as urls
 from next.views.manifest import manifest as views
 
-from . import staticfiles, templates
+from . import codes, staticfiles, templates
 
 
 ROOT: Final = Manifest("next")
@@ -40,8 +40,9 @@ ROOT: Final = Manifest("next")
 APPS: Final = Manifest(
     "apps",
     setting_changed=(staticfiles.reinstall_finders, templates.reinstall_builtins),
+    codes=codes,
 )
-"""The hooks of the app itself, reinstalled last once a setting they read changes."""
+"""The hooks of the app itself, reinstalled last, and the codes of its checks."""
 
 MANIFESTS: Final[tuple[Manifest, ...]] = (
     conf,
@@ -78,5 +79,10 @@ CHECK_MODULES: Final[tuple[ModuleType, ...]] = tuple(
 `next.apps.checks` is not among them, as `next.apps` imports it itself.
 """
 
+CODE_MODULES: Final[tuple[ModuleType, ...]] = tuple(
+    manifest.codes for manifest in MANIFESTS if manifest.codes is not None
+)
+"""Every codes module of the framework, `next.apps.codes` among them."""
 
-__all__ = ["APPS", "CHECK_MODULES", "MANIFESTS", "ROOT"]
+
+__all__ = ["APPS", "CHECK_MODULES", "CODE_MODULES", "MANIFESTS", "ROOT"]

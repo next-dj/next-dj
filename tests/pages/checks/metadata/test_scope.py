@@ -34,10 +34,10 @@ class TestSettingsScope:
         with written(framework):
             assert check_metadata_settings_scope() == []
 
-    def test_an_unknown_option_is_e035(self) -> None:
+    def test_an_unknown_option_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(BOGUS=1)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E035"]
+        assert check_ids(messages) == ["next.conf.E001"]
         assert "NEXT_FRAMEWORK['METADATA']" in messages[0].msg
         assert "'BOGUS'" in messages[0].msg
         assert ", ".join(sorted(METADATA_KEYS)) in messages[0].msg
@@ -54,12 +54,12 @@ class TestSettingsScope:
         ],
         ids=["import", "family", "abstract"],
     )
-    def test_a_renderer_that_cannot_render_is_e107(
+    def test_a_renderer_that_cannot_render_is_an_error(
         self, dotted: str, fragment: str
     ) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(RENDERER=dotted)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E107"]
+        assert check_ids(messages) == ["next.pages.E028"]
         assert fragment in messages[0].msg
         assert "falls back to HtmlMetadataRenderer" in messages[0].msg
 
@@ -74,18 +74,18 @@ class TestSettingsScope:
         ],
         ids=["non_dict", "bare_title", "absolute", "unknown_key", "nested_type"],
     )
-    def test_a_refused_defaults_tier_is_e098(self, defaults, fragment) -> None:
+    def test_a_refused_defaults_tier_is_an_error(self, defaults, fragment) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E098"]
+        assert check_ids(messages) == ["next.pages.E019"]
         assert fragment in messages[0].msg
         assert SITE_SOURCE in messages[0].msg
 
-    def test_a_template_without_default_is_e100(self) -> None:
+    def test_a_template_without_default_is_an_error(self) -> None:
         defaults = {"title": {"template": "{title} · Acme"}}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E100"]
+        assert check_ids(messages) == ["next.pages.E021"]
         assert SITE_SOURCE in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -93,29 +93,29 @@ class TestSettingsScope:
         [{"description": RESET}, {"og": {"images": Replace(["/a.png"])}}],
         ids=["reset", "nested_replace"],
     )
-    def test_a_replace_in_the_defaults_is_w104(
+    def test_a_replace_in_the_defaults_is_a_warning(
         self, defaults: dict[str, object]
     ) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.W104"]
+        assert check_ids(messages) == ["next.pages.W011"]
 
-    def test_two_jsonld_objects_with_one_id_is_w103(self) -> None:
+    def test_two_jsonld_objects_with_one_id_is_a_warning(self) -> None:
         defaults = {"jsonld": [{"@id": "#org"}, {"@id": "#org"}, {"@id": "#site"}]}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.W103"]
+        assert check_ids(messages) == ["next.pages.W010"]
         assert "'/#org'" in messages[0].msg
         assert "'#site'" not in messages[0].msg
 
-    def test_an_empty_default_title_is_e105(self) -> None:
+    def test_an_empty_default_title_is_an_error(self) -> None:
         defaults = {"title": {"default": ""}}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E105"]
+        assert check_ids(messages) == ["next.pages.E026"]
 
     def test_every_settings_finding_is_reported_together(self) -> None:
         defaults = {"title": {"template": "{title}"}}
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults, NOPE=1)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.E035", "next.E100"]
+        assert check_ids(messages) == ["next.conf.E001", "next.pages.E021"]

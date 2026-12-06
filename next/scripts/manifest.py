@@ -2,12 +2,16 @@
 
 from next.manifest import Manifest
 
-from . import checks, signals
+from . import checks, codes, signals
 from .ports import PageScriptsImpl
 
 
 manifest = Manifest(
-    "scripts", providers=(PageScriptsImpl(),), checks=checks, signals=signals
+    "scripts",
+    providers=(PageScriptsImpl(),),
+    checks=checks,
+    codes=codes,
+    signals=signals,
 )
 
 

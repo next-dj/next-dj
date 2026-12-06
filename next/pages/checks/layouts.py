@@ -4,11 +4,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.checks.common import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.components.sources import get_components_manager
+from next.pages.codes import (
+    E_LAYOUT_ROOT_MARKER_MISPLACED,
+    W_LAYOUT_DOCUMENT_NESTED,
+    W_LAYOUT_MARKER_STRAY,
+    W_LAYOUT_PLACEHOLDER_MISSING,
+    W_LAYOUT_PLACEHOLDER_REPEATED,
+)
 from next.pages.loaders import layout_chain, layout_root_scan, template_source
 from next.pages.placeholder import (
     PLACEHOLDER,
@@ -28,62 +35,59 @@ if TYPE_CHECKING:
 
 
 def _missing_placeholder_warning(layout_file: Path) -> CheckMessage:
-    """Build the `next.W001` report for a layout that holds no placeholder."""
-    return DjangoWarning(
+    """Build the `next.pages.W001` report for a layout that holds no placeholder."""
+    return W_LAYOUT_PLACEHOLDER_MISSING.emit(
         f"Layout file {layout_file} carries no {PLACEHOLDER} placeholder, so "
         "composition drops the layout and the pages under it render without its "
         f"markup. Add {PLACEHOLDER} where the page body belongs, or the paired "
         f"{PLACEHOLDER_OPEN} form whose body is the fallback.",
         obj=str(layout_file),
-        id="next.W001",
     )
 
 
 def _repeated_placeholder_warning(layout_file: Path, found: int) -> CheckMessage:
-    """Build the `next.W078` report for a layout that holds several placeholders."""
-    return DjangoWarning(
+    """Build `next.pages.W005` for a layout that holds several placeholders."""
+    return W_LAYOUT_PLACEHOLDER_REPEATED.emit(
         f"Layout file {layout_file} carries {found} {PLACEHOLDER} placeholders. "
         "Composition fills the first one and every other renders its own fallback "
         "instead of the page, so keep exactly one.",
         obj=str(layout_file),
-        id="next.W078",
     )
 
 
 def _misplaced_marker_error(layout_file: Path) -> CheckMessage:
-    """Build the `next.E168` report for a root marker the layout does not honor."""
-    return Error(
+    """Build `next.pages.E042` for a root marker the layout does not honor."""
+    return E_LAYOUT_ROOT_MARKER_MISPLACED.emit(
         f"Layout file {layout_file} carries a {ROOT_MARKER} marker that is not the "
         "first tag after the optional load tags and comments, or is repeated. "
         "Composition ignores it, so the layout is no root. Keep one marker and "
         "move it to the top of the file.",
         obj=str(layout_file),
-        id="next.E168",
     )
 
 
 def _nested_document_warning(layout_file: Path, *, misplaced: bool) -> CheckMessage:
-    """Build the `next.W133` report for a layout shell nested in an outer layout."""
+    """Build `next.pages.W021` for a layout shell nested in an outer layout."""
     reason = (
-        f" Its {ROOT_MARKER} marker is ignored, see next.E168." if misplaced else ""
+        f" Its {ROOT_MARKER} marker is ignored, see next.pages.E042."
+        if misplaced
+        else ""
     )
-    return DjangoWarning(
+    return W_LAYOUT_DOCUMENT_NESTED.emit(
         f"Layout file {layout_file} writes an <html> element while a layout further "
         "out wraps it, so the page renders two documents. Open the layout with "
         f"{ROOT_MARKER} to make it the root of its chain.{reason}",
         obj=str(layout_file),
-        id="next.W133",
     )
 
 
 def _stray_marker_warning(source: Path, kind: str) -> CheckMessage:
-    """Build the `next.W134` report for a marker outside any `layout.djx`."""
-    return DjangoWarning(
+    """Build the `next.pages.W022` report for a marker outside any `layout.djx`."""
+    return W_LAYOUT_MARKER_STRAY.emit(
         f"{kind} {source} carries a {ROOT_MARKER} marker, which only a layout.djx "
         "reads, so it has no effect. Move it to the layout that owns the document "
         "shell.",
         obj=str(source),
-        id="next.W134",
     )
 
 
@@ -163,7 +167,7 @@ def _stray_markers(route_manager: RouteManager) -> Iterator[CheckMessage]:
 
 
 def _stray_marker_report(source: Path, kind: str) -> Iterator[CheckMessage]:
-    """Yield the `next.W134` report when `source` holds a root marker anywhere."""
+    """Yield the `next.pages.W022` report when `source` holds a root marker anywhere."""
     content = template_source(source)
     if content is not None and scan_root(content).markers:
         yield _stray_marker_warning(source, kind)

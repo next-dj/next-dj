@@ -2,10 +2,10 @@
 
 from next.manifest import Manifest
 
-from . import checks
+from . import checks, codes
 
 
-manifest = Manifest("permissions", checks=checks)
+manifest = Manifest("permissions", checks=checks, codes=codes)
 
 
 __all__ = ["manifest"]

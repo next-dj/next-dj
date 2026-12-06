@@ -52,7 +52,7 @@ A zstd stream flushes with ``FLUSH_BLOCK`` and ends with ``FLUSH_FRAME``.
 A buffered zstd body reuses one compression context per thread and level.
 
 Every zstd frame, streamed or buffered, uses a window of at most ``windowLog`` 23, 8 MB, the most the ``zstd`` content coding asks a browser to decode.
-A high level never raises it, and a ``WINDOW`` above it is reported as ``next.E228``.
+A high level never raises it, and a ``WINDOW`` above it is reported as :checkcode:`next.compression.E002`.
 Each backend also answers ``decoder()``, a function that decodes one of its streams write by write, which tests and tools read responses with.
 ``deflate`` is not offered.
 
@@ -116,7 +116,7 @@ The middleware never decodes a request ``Content-Encoding``, so a request body c
 
 Django's ``GZipMiddleware`` skips a response that already carries ``Content-Encoding``, and on Django below 6.1 it buffers a stream rather than flushing each chunk.
 ``next.compression.manager.FLUSHING_GZIP`` holds that Django version, ``(6, 1)``.
-``manage.py check`` refuses both middleware listed together as ``next.E227``, so a project uses one or the other.
+``manage.py check`` refuses both middleware listed together as :checkcode:`next.compression.E001`, so a project uses one or the other.
 
 Streams that compress themselves
 --------------------------------
@@ -155,7 +155,7 @@ A stream the middleware wraps gets the gzip header noise alone, with no filler a
 
 Realtime topic streams stay uncompressed by default, since one stream interleaves content other users wrote with the subscriber's own.
 A page or view that renders a secret beside reflected input opts out of compression, see the next section, or through ``EXCLUDE``.
-``manage.py check`` warns with ``next.W166`` when ``SESSION_COOKIE_SAMESITE`` or ``CSRF_COOKIE_SAMESITE`` is ``'None'`` while compression is on, as another site can then drive credentialed requests.
+``manage.py check`` warns with :checkcode:`next.compression.W002` when ``SESSION_COOKIE_SAMESITE`` or ``CSRF_COOKIE_SAMESITE`` is ``'None'`` while compression is on, as another site can then drive credentialed requests.
 
 WebSocket ``permessage-deflate`` is negotiated by the ASGI server, outside this area.
 
@@ -163,7 +163,7 @@ Opting out
 ----------
 
 ``page.compress(enabled=False)`` at the top of a ``page.py`` keeps every response of its page plain, the full page, its stream, and its zone answers alike, and ``page.compress(enabled=True)`` states the default.
-The call binds its own page alone, the last call of a module wins, a value that is no bool, a flag passed by position, or a call inside a function raises when the module runs, and a call outside a ``page.py`` applies nothing and is reported as ``next.E245``.
+The call binds its own page alone, the last call of a module wins, a value that is no bool, a flag passed by position, or a call inside a function raises when the module runs, and a call outside a ``page.py`` applies nothing and is reported as :checkcode:`next.compression.E003`.
 It reaches the response through the ``compress`` field of the page's ``ResponsePolicy``, which marks the response with ``next_compress = False`` before the stream negotiates and before the middleware runs.
 
 .. code-block:: python
@@ -196,9 +196,9 @@ A proxy or a CDN in front of the application has to keep ``Accept-Encoding`` in 
 Checks and signals
 ------------------
 
-``next.compression.checks`` reports the ``COMPRESSION`` shape as ``next.E035`` and ``next.E076``, unusable paths as ``next.E219``, and codec problems as ``next.E228``, see :doc:`system-checks`.
-It reports both compressing middleware listed together as ``next.E227``, the middleware listed too low as ``next.W165``, and ``STREAMS`` of ``"middleware"`` without the middleware as ``next.W193``.
-Cross-site cookies while compression is on draw ``next.W166``.
+``next.compression.checks`` reports the ``COMPRESSION`` shape as :checkcode:`next.conf.E001` and :checkcode:`next.conf.E002`, unusable paths as :checkcode:`next.conf.E004`, and codec problems as :checkcode:`next.compression.E002`, see :doc:`system-checks`.
+It reports both compressing middleware listed together as :checkcode:`next.compression.E001`, the middleware listed too low as :checkcode:`next.compression.W001`, and ``STREAMS`` of ``"middleware"`` without the middleware as :checkcode:`next.compression.W003`.
+Cross-site cookies while compression is on draw :checkcode:`next.compression.W002`.
 ``compression_backend_loaded`` is sent once per backend the manager builds, with the backend class as the sender, the ``BACKENDS`` entry as ``config``, and the backend as ``instance``.
 
 See also

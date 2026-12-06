@@ -19,6 +19,7 @@ from django.db import OperationalError
 from django.http import HttpRequest
 
 from next.forms import FormActionNotFoundError
+from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.forms.signals import (
     action_dispatched,
     form_access_denied,
@@ -1095,7 +1096,9 @@ class TestOpenActions:
         )
 
     def test_the_declared_access_leaves_no_action_unguarded(self) -> None:
-        assert "next.W129" not in {message.id for message in run_checks()}
+        assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
+            message.id for message in run_checks()
+        }
 
 
 def _unfiled_request() -> AccessRequest:

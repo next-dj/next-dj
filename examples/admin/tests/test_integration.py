@@ -282,8 +282,17 @@ PROTECTED_PATHS = (
 DASHBOARD_PANELS = "dashboard-panels"
 
 PERMISSION_CHECKS = frozenset(
-    [f"next.E{number}" for number in range(159, 165)]
-    + [f"next.W{number}" for number in range(127, 130)]
+    {
+        "next.permissions.E001",
+        "next.permissions.E002",
+        "next.permissions.W001",
+        "next.partial.E011",
+        "next.deps.E007",
+        "next.pages.E040",
+        "next.pages.E041",
+        "next.forms.W012",
+        "next.forms.W013",
+    }
 )
 
 ACTIVITY_ACCESS = (
@@ -2532,8 +2541,21 @@ HISTORY_PEEK = "history-peek"
 MANUSCRIPT_PEEK = "manuscript-peek"
 CHANGELIST = "changelist"
 INTERCEPT_CHECKS = frozenset(
-    [f"next.E{number}" for number in range(169, 177)]
-    + [f"next.W{number}" for number in range(136, 141)]
+    {
+        "next.pages.E043",
+        "next.pages.E044",
+        "next.pages.E045",
+        "next.pages.E046",
+        "next.pages.E047",
+        "next.pages.E048",
+        "next.pages.W023",
+        "next.pages.W024",
+        "next.pages.W025",
+        "next.pages.W026",
+        "next.pages.W027",
+        "next.partial.E012",
+        "next.partial.E013",
+    }
 )
 REQUIRED = "This field is required."
 

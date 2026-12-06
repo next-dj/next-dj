@@ -147,7 +147,7 @@ def _permissions_of(models: Iterable[type[Model]]) -> frozenset[str]:
 def _class_paths(path: str) -> frozenset[str]:
     """Return the dotted path of the backend at `path` and of every class it inherits.
 
-    A backend that fails to import inherits nothing, which `next.E160` reports.
+    A backend failing to import inherits nothing, which `next.permissions.E002` flags.
     """
     try:
         backend = import_string(path)

@@ -212,7 +212,7 @@ class TestWatchedRootsFollowThePageRoots:
     def test_unrouted_working_directory_pages_are_neither_routed_nor_watched(
         self, tmp_path, monkeypatch
     ) -> None:
-        """A tree beside the process is nobody's page root, `next.W002` names it."""
+        """A tree beside the process is no page root, `next.pages.W002` names it."""
         (tmp_path / "pages").mkdir()
         monkeypatch.chdir(tmp_path)
         entry = file_router_config_entry()

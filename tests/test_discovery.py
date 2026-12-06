@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.core.checks import Error, run_checks
+from django.core.checks import run_checks
 from django.test import override_settings
 
 from next import discovery
@@ -206,8 +206,8 @@ class TestRouteManagerCache:
             manager, errors = get_route_manager()
 
         assert manager is None
-        assert [error.id for error in errors] == ["next.E007"]
-        assert "unbound" in errors[0].msg
+        assert len(errors) == 1
+        assert "unbound" in errors[0]
 
     def test_init_error_result_is_cached(self) -> None:
         with _counting_route_access(ImportError("boom")) as access:
@@ -216,7 +216,7 @@ class TestRouteManagerCache:
         assert manager is None
         assert second_manager is None
         assert errors is second_errors
-        assert errors[0].id == "next.E007"
+        assert errors == ["boom"]
         assert access.built == 1
 
     def test_a_full_check_run_reports_one_failure_once(self) -> None:
@@ -225,7 +225,7 @@ class TestRouteManagerCache:
         with _counting_route_access(ImportError("boom")):
             messages = run_checks(include_deployment_checks=True)
 
-        assert [m.id for m in messages].count("next.E007") == 1
+        assert [m.id for m in messages].count("next.urls.E006") == 1
 
 
 @contextmanager
@@ -351,10 +351,7 @@ class TestPageRegistrationDiscovery:
 
     def test_an_uninitialised_manager_imports_nothing(self) -> None:
         with (
-            patch(
-                "next.discovery.get_route_manager",
-                return_value=(None, [Error("boom", id="next.E007")]),
-            ),
+            patch("next.discovery.get_route_manager", return_value=(None, ["boom"])),
             _counting_page_scan() as scan,
         ):
             loaded = discover_page_registrations()
@@ -515,7 +512,7 @@ class TestScannedInterceptPages:
         with routed(tmp_path):
             messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(zone))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E007", str(zone))]
 
 
 class TestEveryPagesRootIsScanned:
@@ -581,7 +578,7 @@ class TestPageRootsAreTheRoutersOwn:
     def test_a_router_that_routes_nothing_reports_no_tree(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        # A `pages` beside the process is no page root. `next.W002` names it.
+        # A `pages` beside the process is no page root. `next.pages.W002` names it.
         write_page(tmp_path / "pages", "hello")
         monkeypatch.chdir(tmp_path)
 

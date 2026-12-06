@@ -19,7 +19,7 @@ Walkthrough
 -----------
 
 Implement ``TemplateLoader`` with a distinct ``source_name`` class attribute.
-That string names the loader in the ``next.W043`` body-source warning, which fires whenever one page declares more than one body source.
+That string names the loader in the :checkcode:`next.pages.W003` body-source warning, which fires whenever one page declares more than one body source.
 Two loaders matching the same directory is one way to reach it, and a single loader alongside a ``template`` attribute on ``page.py`` or a ``render`` function is another.
 A loader whose ``source_name`` is empty is left out of that report.
 
@@ -90,7 +90,7 @@ Entries the framework cannot use are skipped at build time with a debug-level lo
 - A class already present in the chain is dropped, because the chain deduplicates by class and the same dotted path listed twice yields one instance.
 
 A skipped entry leaves the chain shorter than the list suggests and pages fall through to the next loader or to an empty body.
-``manage.py check`` is the loud report for the same misconfigurations, ``next.E042`` for a non-string entry, ``next.E043`` for a dotted path that cannot be imported, and ``next.E089`` for a path that imports to something other than a ``TemplateLoader`` subclass.
+``manage.py check`` is the loud report for the same misconfigurations, :checkcode:`next.pages.E013` for a non-string entry, :checkcode:`next.pages.E014` for a dotted path that cannot be imported, and :checkcode:`next.pages.E018` for a path that imports to something other than a ``TemplateLoader`` subclass.
 A duplicate entry is not reported by a check, so read the list itself when a loader you registered never runs.
 
 Verification

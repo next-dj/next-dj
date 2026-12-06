@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
 from django.db import connections
 
 from next.checks import NEXT, register
@@ -23,11 +22,18 @@ from next.forms.checks.sources import diagnostics
 from next.pages.loaders import PAGE_MODULE
 from next.pages.transactions import transaction_declaration
 
+from .codes import (
+    E_TRANSACTION_DECLARES_NOTHING,
+    W_ALIAS_UNDECLARED,
+    W_ATOMIC_REQUESTS_IGNORED,
+)
 from .policy import atomic_requests
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from django.core.checks import CheckMessage
 
 
 _PREFIX: Final = f"NEXT_FRAMEWORK[{SCOPE!r}]"
@@ -77,18 +83,21 @@ def check_transactions_aliases(*args: object, **kwargs: object) -> list[CheckMes
         return []
     names = ", ".join(repr(alias) for alias in missing)
     return [
-        DjangoWarning(
+        W_ALIAS_UNDECLARED.emit(
             f"{_PREFIX}['ALIASES'] names {names}, which DATABASES does not declare, "
             "so next.dj views open no transaction on it.",
             hint="Add the alias to DATABASES or remove it from ALIASES.",
             obj=settings,
-            id="next.W179",
         )
     ]
 
 
 _TRANSACTION_CALL: Final = DeclaringCall(
-    "page.transaction()", "next.E240", PAGE_MODULE, "page", declares="no transaction"
+    "page.transaction()",
+    E_TRANSACTION_DECLARES_NOTHING,
+    PAGE_MODULE,
+    "page",
+    declares="no transaction",
 )
 
 
@@ -97,13 +106,12 @@ def check_atomic_declarations(*args: object, **kwargs: object) -> list[CheckMess
     """Report a misplaced `page.transaction()` or a no-op action `atomic`."""
     errors = misplaced_errors(_TRANSACTION_CALL, transaction_declaration.outside())
     errors.extend(
-        Error(
+        E_TRANSACTION_DECLARES_NOTHING.emit(
             f"{owner} declares no transaction, since {problem}. The action follows "
             "the method rule instead.",
             hint="Use True, False, 'writes' or an AtomicOverride for "
             "@action(atomic=...) or the Meta.atomic of a form class.",
             obj=settings,
-            id="next.E240",
         )
         for owner, problem in diagnostics().invalid_atomic
     )
@@ -129,14 +137,13 @@ def check_atomic_requests(*args: object, **kwargs: object) -> list[CheckMessage]
     names = ", ".join(repr(alias) for alias in aliases)
     keys = ", ".join(replaced)
     return [
-        DjangoWarning(
+        W_ATOMIC_REQUESTS_IGNORED.emit(
             f"ATOMIC_REQUESTS is set on {names}, but {_PREFIX} sets {keys}, so next.dj "
             "views open the transactions it asks for, while other Django views keep "
             "ATOMIC_REQUESTS.",
             hint="Leave SAFE and UNSAFE at 'auto' and RULE at None to follow "
             "ATOMIC_REQUESTS, or drop ATOMIC_REQUESTS.",
             obj=settings,
-            id="next.W154",
         )
     ]
 

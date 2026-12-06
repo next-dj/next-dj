@@ -46,7 +46,7 @@ def _component(root: Path, name: str, source: str | None) -> ComponentInfo:
 
 
 class TestDurableJobs:
-    """next.W173 flags `durable=True` in code a deferred job runs with connection state."""
+    """next.defer.W010 flags `durable=True` in code a deferred job runs on a DB."""
 
     def _messages(self, *infos: ComponentInfo) -> list[object]:
         with (
@@ -59,7 +59,7 @@ class TestDurableJobs:
     def test_a_component_passing_durable_is_flagged(self, tmp_path: Path) -> None:
         info = _component(tmp_path, "card", "atomic(durable=True)\n")
         [message] = self._messages(info)
-        assert message.id == "next.W173"
+        assert message.id == "next.defer.W010"
         assert info.module_path is not None
         assert message.obj == str(info.module_path.resolve())
         assert "CONNECTION_STATE" in message.msg
@@ -107,7 +107,9 @@ class TestDurableJobs:
             override_next_settings(DEFER=_STATE),
         ):
             messages = check_durable_jobs()
-        assert [(m.id, m.obj) for m in messages] == [("next.W173", str(shop.resolve()))]
+        assert [(m.id, m.obj) for m in messages] == [
+            ("next.defer.W010", str(shop.resolve()))
+        ]
 
     def test_a_job_callable_without_code_adds_no_source(
         self, tmp_path: Path, shop: Path

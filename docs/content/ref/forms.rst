@@ -92,7 +92,7 @@ Without it a ``POST`` runs inside a transaction by the default rule, with or wit
 The dispatch view is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias, runs the access checks of the action before it opens the transaction, and closes it once the response object exists, so a refused request opens none, an exception rolls back, and a returned response commits whatever its status.
 The checks on the bound row run inside the transaction, and their refusal sends ``form_access_denied`` once it has rolled back.
 A tunneled action refused for rotating the session rolls its transaction back.
-Any other ``atomic=`` value, or an ``AtomicOverride`` holding a value of the wrong shape, applies nothing and is reported as ``next.E240``.
+Any other ``atomic=`` value, or an ``AtomicOverride`` holding a value of the wrong shape, applies nothing and is reported as :checkcode:`next.transactions.E001`.
 A ``Form``, ``ModelForm``, or ``FormWizard`` registered through its own ``Meta`` declares the same choice as ``Meta.atomic``, read once at registration into the ``atomic`` field of its ``ActionRegistration`` and checked by the same rule.
 ``Meta.atomic`` is inherited like the other ``Meta`` options, and an ``@action(form_class=F)`` without ``atomic=`` takes ``F.Meta.atomic``, while an ``atomic=`` on the decorator wins over it.
 A :func:`~django.db.transaction.on_commit` hook registered inside the action fires when the action's transaction commits, not when it is registered.
@@ -274,7 +274,7 @@ It is stored under the ``guard`` key of ``ActionMeta`` and enforced by the dispa
 ``scope_key_for`` derives the key the action uid and wizard storage hash from a declaration file path and a scope, tree-relative for a page inside an installed app or ``BASE_DIR``.
 A file outside both keeps its absolute path.
 ``build_action_guard`` builds an ``ActionGuard`` from the declared ``login_required`` and ``permission_required`` values, or ``None`` when both are unset.
-``record_possible_collision`` files a name collision into the registration diagnostics when a name is re-registered with a distinct handler, feeding the ``next.E041`` check.
+``record_possible_collision`` files a name collision into the registration diagnostics when a name is re-registered with a distinct handler, feeding the :checkcode:`next.forms.E001` check.
 It takes the declaring file of each handler as ``old_file`` and ``new_file`` and tells handlers apart by file and qualname, so a page module that runs under a second module name, as when a test imports it by its dotted path, is no collision.
 ``declaring_files`` lists the files whose registered action carries a given name across the configured backends.
 ``ActionMeta``, ``file_to_dotted_module``, ``scope_key_for``, ``build_action_guard``, ``record_possible_collision``, and ``declaring_files`` all import from ``next.forms.backends`` directly.
@@ -284,7 +284,7 @@ A custom backend stores ``transport`` under the same key of ``ActionMeta``, beca
 A ``None`` from either leaves the request to the default pipeline, ``FormActionDispatch.shape_response`` for ``shape`` and the full submission for ``validate``.
 ``FormActionBackend.shaper`` holds the instance of the class the entry's ``OPTIONS["SHAPER"]`` names, resolved once on first use, and the default ``next.partial.FormShaper`` answers partial requests with patch envelopes.
 ``next.forms`` never imports ``next.partial``, the dotted path is the only link between them.
-A backend that overrides ``shape_response`` keeps partial shaping by calling ``super().shape_response`` or ``self.shaper.shape``, which ``next.W068`` checks.
+A backend that overrides ``shape_response`` keeps partial shaping by calling ``super().shape_response`` or ``self.shaper.shape``, which :checkcode:`next.partial.W002` checks.
 
 .. automodule:: next.forms.backends
    :members:

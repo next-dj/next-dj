@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
-
 from next.checks import NEXT, register
+from next.pages.codes import E_PARENTHESISED_NAME_UNREADABLE, W_ROUTE_GROUP_POINTLESS
 from next.utils import (
     is_intercept_name,
     is_route_group,
@@ -20,6 +19,8 @@ from .walk import tree_walk
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from django.core.checks import CheckMessage
 
     from .walk import TreeDirectory
 
@@ -41,24 +42,22 @@ def _is_parenthesised(name: str) -> bool:
 
 
 def _name_error(directory: TreeDirectory) -> CheckMessage:
-    """Return the `next.E169` error for one directory name the router cannot read."""
+    """Return `next.pages.E043` for a directory name the router cannot read."""
     name = directory.path.name
     if is_intercept_name(name):
-        return Error(
+        return E_PARENTHESISED_NAME_UNREADABLE.emit(
             f"The directory {directory.path} is named {name!r}. The (.), (..) and "
             "(...) prefixes are reserved for intercepting routes, and this name "
             "parses as none, so the router skips the directory and every page in it.",
             hint=_INTERCEPT_HINT,
             obj=str(directory.path),
-            id="next.E169",
         )
-    return Error(
+    return E_PARENTHESISED_NAME_UNREADABLE.emit(
         f"The directory {directory.path} is named {name!r}, which is neither a "
         "route group nor an intercept, so the router routes it literally, "
         "parentheses and all.",
         hint=_GROUP_HINT,
         obj=str(directory.path),
-        id="next.E169",
     )
 
 
@@ -66,7 +65,7 @@ def _name_error(directory: TreeDirectory) -> CheckMessage:
 def check_parenthesised_directory_names(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a parenthesised directory name the router cannot read (`next.E169`).
+    """Flag a parenthesised directory name the router cannot read (`next.pages.E043`).
 
     A name is a route group `(identifier)` or a valid intercept, nothing in between.
     """
@@ -98,7 +97,7 @@ def _lone_child(directory: TreeDirectory) -> Path | None:
 
 @register(NEXT)
 def check_pointless_route_groups(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about a route group that wraps one directory and adds nothing (`next.W137`).
+    """Warn about a route group that wraps one directory only (`next.pages.W024`).
 
     The group leaves the URL, so without a layout, page or components it does nothing.
     """
@@ -110,7 +109,7 @@ def check_pointless_route_groups(*args: object, **kwargs: object) -> list[CheckM
         if child is None:
             continue
         warnings.append(
-            DjangoWarning(
+            W_ROUTE_GROUP_POINTLESS.emit(
                 f"The route group {directory.path} holds only {child.name!r} and "
                 "adds no layout, page, components or other file, and a group leaves "
                 "the URL, so it changes nothing for the pages below it.",
@@ -119,7 +118,6 @@ def check_pointless_route_groups(*args: object, **kwargs: object) -> list[CheckM
                     "the group the layout.djx or page.py its pages share."
                 ),
                 obj=str(directory.path),
-                id="next.W137",
             )
         )
     return warnings

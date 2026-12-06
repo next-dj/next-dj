@@ -146,7 +146,7 @@ Surface actions to the system checks
 
 The forms system checks collect action metadata from every configured backend through ``iter_actions()``, which yields one ``ActionMeta`` per stored action.
 A subclass of ``RegistryFormActionBackend`` inherits a working implementation.
-A from-scratch backend overrides the hook so its actions participate in checks such as ``next.W054`` and ``next.W060``.
+A from-scratch backend overrides the hook so its actions participate in checks such as :checkcode:`next.forms.W002` and :checkcode:`next.forms.W008`.
 
 .. code-block:: python
    :caption: notes/backends.py
@@ -211,11 +211,11 @@ Run the system checks.
 
    uv run python manage.py check
 
-A ``FORM_ACTION_BACKENDS`` value that is not a list fires ``next.E044``.
-An entry that is not a dict fires ``next.E058``, and an entry whose ``BACKEND`` is not a string fires ``next.E059``.
-A dotted path that cannot be imported fires ``next.E068``.
-A backend class outside the ``FormActionBackend`` family fires ``next.E045``.
-An ``OPTIONS["SHAPER"]`` that names no buildable ``ResponseShaper`` class fires ``next.E241``.
+A ``FORM_ACTION_BACKENDS`` value that is not a list fires :checkcode:`next.forms.E002`.
+An entry that is not a dict fires :checkcode:`next.forms.E013`, and an entry whose ``BACKEND`` is not a string fires :checkcode:`next.forms.E014`.
+A dotted path that cannot be imported fires :checkcode:`next.forms.E015`.
+A backend class outside the ``FormActionBackend`` family fires :checkcode:`next.forms.E003`.
+An ``OPTIONS["SHAPER"]`` that names no buildable ``ResponseShaper`` class fires :checkcode:`next.forms.E024`.
 
 See also
 --------

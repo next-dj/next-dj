@@ -123,7 +123,7 @@ Wrap the texts in :func:`~django.utils.translation.gettext_lazy`, the settings t
        "alternates": {"languages": True},
    }
 
-``alternates.languages`` set to ``True`` walks ``LANGUAGES`` and translates the canonical URL through :func:`~django.urls.translate_url`, which is why the router include has to sit inside ``i18n_patterns`` and ``next.W087`` warns when it does not.
+``alternates.languages`` set to ``True`` walks ``LANGUAGES`` and translates the canonical URL through :func:`~django.urls.translate_url`, which is why the router include has to sit inside ``i18n_patterns`` and :checkcode:`next.pages.W008` warns when it does not.
 The page renders one ``<link rel="alternate" hreflang="...">`` per language and an ``x-default`` pointing at the ``LANGUAGE_CODE`` variant.
 See :doc:`/content/topics/seo/social-and-canonical` for the mapping form and the ``x_default`` override.
 

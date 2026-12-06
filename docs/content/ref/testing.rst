@@ -6,7 +6,7 @@ Testing reference
 Module summary
 --------------
 
-``next.testing`` exposes a test client, partial envelope decoding, signal recorder, registry isolation, action helpers, HTML utilities, rendering helpers, loaders, patching helpers, dependency context builders, metadata and sitemap assertions, and realtime helpers for the broker, the SSE stream, and the WebSocket.
+``next.testing`` exposes a test client, partial envelope decoding, signal recorder, registry isolation, action helpers, HTML utilities, rendering helpers, loaders, patching helpers, dependency context builders, metadata and sitemap assertions, a check on the numbering of an application's check codes, and realtime helpers for the broker, the SSE stream, and the WebSocket.
 ``next.testing.plugin`` sits apart from that surface as an opt-in pytest plugin and is the only module in the package that imports pytest.
 The package imports ``defusedxml`` for ``parse_sitemap``, so it needs the ``testing`` extra, ``next.dj[testing]``.
 
@@ -124,6 +124,15 @@ Isolation
 ``reset_check_caches`` drops every per-run system-check cache, for a test that runs checks after rewriting the page or component tree in place, see :doc:`system-checks`.
 
 .. automodule:: next.testing.isolation
+   :members:
+
+Check codes
+~~~~~~~~~~~
+
+``code_problems`` lists the faults of a module of ``CheckCode`` constants, for a project to assert in its own suite that its codes keep one label and a numbering without gaps, see :doc:`/content/howto/declare-your-own-check-codes`.
+It lives in ``next.testing.ids`` and, like the rest of the package, needs the ``testing`` extra.
+
+.. automodule:: next.testing.ids
    :members:
 
 Actions
@@ -419,7 +428,7 @@ A test that checks state between the shell and the chunks reads ``streaming_cont
 ``issue_boundary_token(request, claims, *, tokens=(), at=None)`` mints the token the configured backend issues for ``claims``, at the Unix second ``at`` when one is given.
 ``expire_boundary_token(request, claims, *, tokens=())`` mints one whose lifetime ended a second before now, or at the epoch for a backend other than the shipped stack.
 ``freeze_token_clock(at)`` holds the clock every token reads at the Unix second ``at`` inside the block and yields the ``FrozenClock``.
-``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and ``next.E221`` refuses it while ``DEBUG`` is off.
+``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and :checkcode:`next.defer.E001` refuses it while ``DEBUG`` is off.
 ``reset_failure_logs``, under `Isolation`_, makes a repeated failure log again.
 
 ``gated(name)`` holds every job of the component ``name`` inside the block and yields the ``ComponentGate`` that ``boundary_gate(component=name)`` yields, with its ``wait()`` and ``release()``.

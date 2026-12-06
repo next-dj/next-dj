@@ -70,7 +70,7 @@ def _survey(
 ) -> _Survey:
     """Survey one directory and its subtree for pages, actions, and what fills neither.
 
-    A pageless `[param]` is `next.E010` and a `faulty` page.py has its own error.
+    A pageless `[param]` is `next.pages.E003` and a `faulty` page.py has its own error.
     """
     listing = list_page_dir(directory)
     page_file = directory / PAGE_MODULE

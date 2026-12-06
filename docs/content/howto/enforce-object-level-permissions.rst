@@ -53,7 +53,7 @@ List the backend
        "next.permissions.ObjectPermissionBackend",
    ]
 
-A project that registers a permission without the backend fails ``manage.py check`` with ``next.E160``.
+A project that registers a permission without the backend fails ``manage.py check`` with :checkcode:`next.permissions.E002`.
 With two backends listed, a view that logs in a user :func:`~django.contrib.auth.authenticate` did not return, such as a fresh signup, passes ``backend="django.contrib.auth.backends.ModelBackend"`` to :func:`~django.contrib.auth.login`, which raises ``ValueError`` without it.
 
 Guard the form

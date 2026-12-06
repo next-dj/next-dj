@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from django.core.checks import CheckMessage, Error, Warning as DjangoWarning
-
 from next.checks import NEXT, register
 from next.checks.common import (
     RunMemo,
@@ -32,6 +30,16 @@ from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.manager import page
 from next.urls.routes import page_route
 
+from .codes import (
+    E_DEPS_DECLARATION_KWARG_UNBOUND,
+    E_DEPS_OBJECT_COMPONENT_URL_KWARG,
+    E_DEPS_OBJECT_FORM_PARENT,
+    E_DEPS_OBJECT_HINTS_UNRESOLVED,
+    E_DEPS_OBJECT_MODEL_UNSCOPED,
+    E_DEPS_OBJECT_PARENT_UNPROVIDED,
+    E_DEPS_OBJECT_SCOPE_UNREGISTERED,
+    W_DEPS_OBJECT_ROUTE_KWARG_MISSING,
+)
 from .introspect import HINT_ERRORS, cached_signature, cached_type_hints
 from .objects import (
     HINT_ADVICE,
@@ -49,6 +57,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
 
+    from django.core.checks import CheckMessage
     from django.db.models import Model
 
     from next.pages.registry import PageContextEntry
@@ -140,7 +149,7 @@ def _params_of(funcs: Iterable[Callable[..., Any]]) -> tuple[_ObjectParam, ...]:
 def _metadata_callables(page_path: Path) -> tuple[Callable[..., Any], ...]:
     """Return the `@page.metadata` callables a render of `page_path` folds, root first.
 
-    A refused chain runs none of them, and `next.E102` and its neighbours report it.
+    A refused chain runs none of them, and `next.pages.E023` and its kin report it.
     """
     try:
         chain = page.metadata_chain(page_path)
@@ -244,7 +253,7 @@ _sites: RunMemo[_ObjectSites] = RunMemo()
 def object_sites() -> _ObjectSites | None:
     """Return the `DObject` sites of the project, or None when the routers failed.
 
-    A router that fails to build is reported once by `next.E007`.
+    A router that fails to build is reported once by `next.urls.E006`.
     """
     route_manager, _errors = get_route_manager()
     if route_manager is None:
@@ -320,7 +329,7 @@ def _model_sites(sites: _ObjectSites) -> Iterator[tuple[type[Model], str]]:
 
 @register(NEXT)
 def check_object_managers(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `DObject` model whose manager defines no `visible_to` (`next.E153`)."""
+    """Flag a `DObject` model whose manager lacks `visible_to` (`next.deps.E001`)."""
     sites = object_sites()
     if sites is None:
         return []
@@ -328,10 +337,8 @@ def check_object_managers(*args: object, **kwargs: object) -> list[CheckMessage]
     for model, site in _model_sites(sites):
         first_site.setdefault(model, site)
     return [
-        Error(
-            f"{site} loads its row through {unscoped_reason(model)}",
-            obj=model,
-            id="next.E153",
+        E_DEPS_OBJECT_MODEL_UNSCOPED.emit(
+            f"{site} loads its row through {unscoped_reason(model)}", obj=model
         )
         for model, site in first_site.items()
         if scoped_query(model) is None
@@ -353,32 +360,30 @@ def _provides(
     return held is None or (zones is not None and zones <= held)
 
 
-def _route_warning(run: _PageRun, param: _ObjectParam) -> DjangoWarning:
+def _route_warning(run: _PageRun, param: _ObjectParam) -> CheckMessage:
     """Warn about a page context `DObject` whose route captures no kwarg of its name.
 
     A warning, because the walk of the URLconf reads no include a lazy sequence hides.
     """
     captured = ", ".join(sorted(run.route_kwargs or ())) or "none"
-    return DjangoWarning(
+    return W_DEPS_OBJECT_ROUTE_KWARG_MISSING.emit(
         f"{_marker(param)} on {_site(param)} looks its row up by the URL kwarg "
         f'"{param.name}", but the route "{run.route}" of {run.page_path} '
         f"captures {captured}. Rename the parameter after a captured kwarg, add "
         f"a [{param.name}] directory to the page path, or capture it in the "
         "include that mounts the tree.",
         obj=str(run.page_path),
-        id="next.W126",
     )
 
 
-def _parent_error(run: _PageRun, param: _ObjectParam) -> Error:
+def _parent_error(run: _PageRun, param: _ObjectParam) -> CheckMessage:
     """Report a page context `DObject` whose parent no earlier context provides."""
-    return Error(
+    return E_DEPS_OBJECT_PARENT_UNPROVIDED.emit(
         f"{_marker(param)} on {_site(param)} filters by the context value "
         f'"{param.parent}", which no context callable running before it on the '
         f'"{run.route}" route provides. Declare it with '
         f'@context("{param.parent}", inherit_context=True) in an ancestor page.py.',
         obj=str(run.page_path),
-        id="next.E154",
     )
 
 
@@ -423,7 +428,7 @@ def _page_run_messages(run: _PageRun) -> Iterator[CheckMessage]:
 
 @register(NEXT)
 def check_object_page_bindings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a page `DObject` with no route kwarg (`next.W126`) or parent (`next.E154`).
+    """Flag a page `DObject` with no route kwarg or parent.
 
     Each page is walked in its own render order, inherited ancestor callables first.
     """
@@ -437,7 +442,7 @@ def check_object_page_bindings(*args: object, **kwargs: object) -> list[CheckMes
 
 @register(NEXT)
 def check_object_form_parents(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a parent `DObject` on a form handler or hook (`next.E155`).
+    """Flag a parent `DObject` on a form handler or hook (`next.deps.E003`).
 
     Form dispatch resolves with no page context, so the parent is never there.
     """
@@ -445,13 +450,12 @@ def check_object_form_parents(*args: object, **kwargs: object) -> list[CheckMess
     if sites is None:
         return []
     return _unique(
-        Error(
+        E_DEPS_OBJECT_FORM_PARENT.emit(
             f"{_marker(param)} on {_site(param)} filters by the context value "
             f'"{param.parent}", but a form handler or hook resolves with no page '
             "context. Drop the parent and look the row up by its own URL kwarg, "
             "or load it in a page context and read it there.",
             obj=describe_callable(param.func),
-            id="next.E155",
         )
         for param in _params_of(sites.forms)
         if param.parent is not None
@@ -462,7 +466,7 @@ def check_object_form_parents(*args: object, **kwargs: object) -> list[CheckMess
 def check_object_component_contexts(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Flag a `DObject` on a `@component.context` callable (`next.E156`).
+    """Flag a `DObject` on a `@component.context` callable (`next.deps.E004`).
 
     A component resolves with no URL kwargs, so the lookup never finds its pk.
     """
@@ -470,12 +474,11 @@ def check_object_component_contexts(
     if sites is None:
         return []
     return _unique(
-        Error(
+        E_DEPS_OBJECT_COMPONENT_URL_KWARG.emit(
             f"{_marker(param)} on {_site(param)} looks its row up by a URL "
             "kwarg, which a component context never receives. Load the row in "
             "a page context and read it from the template context by name.",
             obj=describe_callable(param.func),
-            id="next.E156",
         )
         for param in _params_of(sites.components)
     )
@@ -483,7 +486,7 @@ def check_object_component_contexts(
 
 @register(NEXT)
 def check_object_scope(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag `DObject` parameters with no `scope` dependency registered (`next.E157`).
+    """Flag `DObject` parameters with no `scope` dependency (`next.deps.E005`).
 
     A project that declares no `DObject` needs no scope, so the check stays silent.
     """
@@ -496,22 +499,23 @@ def check_object_scope(*args: object, **kwargs: object) -> list[CheckMessage]:
     if first is None:
         return []
     return [
-        Error(
+        E_DEPS_OBJECT_SCOPE_UNREGISTERED.emit(
             f'{first[1]} passes the "{SCOPE_DEPENDENCY}" dependency to '
             "visible_to, and nothing registers it, so every DObject lookup fails. "
             "Register it in the deps.py of an app with "
             f'@resolver.dependency("{SCOPE_DEPENDENCY}"), returning the user, the '
-            "tenant, or whatever visible_to accepts.",
-            id="next.E157",
+            "tenant, or whatever visible_to accepts."
         )
     ]
 
 
-def _unbound_declaration(run: _PageRun, declaration: _ObjectDeclaration) -> Error:
+def _unbound_declaration(
+    run: _PageRun, declaration: _ObjectDeclaration
+) -> CheckMessage:
     """Report an `obj=` whose model names a kwarg the route of a page lacks."""
     kwarg = object_kwarg(declaration.model)
     captured = ", ".join(sorted(run.route_kwargs or ())) or "none"
-    return Error(
+    return E_DEPS_DECLARATION_KWARG_UNBOUND.emit(
         f'{_declared_site(declaration)} loads its row by the URL kwarg "{kwarg}", '
         f'but the route "{run.route}" of {run.page_path} under it captures '
         f"{captured}, so every request to that page raises UnboundObjectError.",
@@ -520,13 +524,12 @@ def _unbound_declaration(run: _PageRun, declaration: _ObjectDeclaration) -> Erro
             "the URLconf include over the tree."
         ),
         obj=str(declaration.requirement.source),
-        id="next.E162",
     )
 
 
 @register(NEXT)
 def check_object_declarations(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag an `obj=DObject[...]` whose kwarg a page under it lacks (`next.E162`).
+    """Flag an `obj=DObject[...]` whose kwarg a page under it lacks (`next.deps.E007`).
 
     The kwarg is the `model_name` of the model, read like a `DObject` parameter's name.
     """
@@ -544,7 +547,7 @@ def check_object_declarations(*args: object, **kwargs: object) -> list[CheckMess
 
 @register(NEXT)
 def check_object_hints(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Flag a `DObject` whose callable's type hints do not resolve (`next.E158`).
+    """Flag a `DObject` whose callable's type hints do not resolve (`next.deps.E006`).
 
     The resolver refuses such a parameter on every call, so the check names it first.
     """
@@ -552,12 +555,11 @@ def check_object_hints(*args: object, **kwargs: object) -> list[CheckMessage]:
     if sites is None:
         return []
     return [
-        Error(
+        E_DEPS_OBJECT_HINTS_UNRESOLVED.emit(
             f'Parameter "{name}" of {describe_callable(func)} names DObject, but '
             "the type hints of that callable do not resolve, so every resolve "
             f"raises TypeError. {HINT_ADVICE}",
             obj=describe_callable(func),
-            id="next.E158",
         )
         for func in _all_callables(sites)
         for name in _unresolved_params(func)

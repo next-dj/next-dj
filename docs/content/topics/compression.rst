@@ -79,7 +79,7 @@ A page that renders a secret beside reflected input opts out.
 ``page.compress(enabled=False)`` keeps every response of the page plain, the full page, its stream, and its zone answers.
 ``page.compress(enabled=True)`` states the default.
 The call binds its own page alone, and the last call of a module wins.
-A value that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported as ``next.E245``.
+A value that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported as :checkcode:`next.compression.E003`.
 A plain Django view takes the ``no_compress`` decorator, and the ``EXCLUDE`` setting names a callable that keeps a response plain by its request.
 
 The ``COMPRESSION`` scope

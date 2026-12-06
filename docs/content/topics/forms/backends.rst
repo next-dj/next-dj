@@ -93,7 +93,7 @@ A backend subclasses ``next.forms.FormActionBackend``, an abstract base class wi
 
 ``generate_urls()``.
    Returns the URLconf entries for every registered action.
-   It returns the same view objects on each call, because ``next.E149`` identifies the form action endpoint by its view.
+   It returns the same view objects on each call, because :checkcode:`next.urls.E020` identifies the form action endpoint by its view.
    The bundled backend contributes a single catch-all route and returns an empty list while it holds no actions, so a project whose declaring modules never imported has no ``/_next/form/`` route at all and answers a submission with a bare 404 rather than ``FormActionNotFoundError``.
    The ``registry_empty`` hint on that exception, described in :doc:`/content/ref/forms`, names the same cause when the registry is reachable but empty.
 
@@ -137,7 +137,7 @@ A backend that defers entirely to ``RegistryFormActionBackend`` need not overrid
 
 ``iter_actions()`` yields the ``ActionMeta`` of every action the backend owns.
 The base implementation yields nothing, and ``RegistryFormActionBackend`` yields its registry entries in registration order.
-The forms system checks that inspect registered actions, the wizard checks including ``next.E054``, the component-widget checks, the guard check, and the message check, walk every configured backend through this hook, so a backend that stores its own actions should implement it, or those actions stay invisible to ``manage.py check``.
+The forms system checks that inspect registered actions, the wizard checks including :checkcode:`next.forms.E012`, the component-widget checks, the guard check, and the message check, walk every configured backend through this hook, so a backend that stores its own actions should implement it, or those actions stay invisible to ``manage.py check``.
 A subclass of ``RegistryFormActionBackend`` inherits a working implementation.
 
 ``clear_registry`` and test isolation
@@ -181,7 +181,7 @@ The dataclass may grow fields over time, so construct an ``ActionOutcome`` with 
 
 The base implementation hands the outcome to ``self.shaper``, the ``ResponseShaper`` the entry's ``OPTIONS["SHAPER"]`` names, and the default ``next.partial.FormShaper`` answers a partial request with a patch envelope.
 Only an outcome the shaper declines with ``None`` reaches ``FormActionDispatch.shape_response``, the default full-page envelope.
-An override that calls neither ``super().shape_response`` nor ``self.shaper.shape`` therefore disables the partial envelopes for every action the backend dispatches, which ``next.W068`` warns about, see :doc:`/content/topics/partial-rendering/how-it-works`.
+An override that calls neither ``super().shape_response`` nor ``self.shaper.shape`` therefore disables the partial envelopes for every action the backend dispatches, which :checkcode:`next.partial.W002` warns about, see :doc:`/content/topics/partial-rendering/how-it-works`.
 On the default full-page path an invalid submission re-renders the origin page with HTTP 200, the ``X-Next-Form: invalid`` header, and the ``X-Next-Action`` header when the outcome carries a ``uid``.
 A wizard advance redirects with HTTP 302.
 Both are behaviour of the default backend, not a guarantee of the endpoint.
@@ -376,12 +376,12 @@ System checks
 
 The framework validates the backend configuration at startup.
 
-- ``next.E044`` reports a ``FORM_ACTION_BACKENDS`` value that is not a list.
-- ``next.E058`` reports an entry that is not a dict.
-- ``next.E059`` reports an entry whose ``BACKEND`` is not a string.
-- ``next.E068`` reports a ``BACKEND`` dotted path that cannot be imported.
-- ``next.E045`` reports a backend class outside the ``FormActionBackend`` family.
-- ``next.E241`` reports an ``OPTIONS["SHAPER"]`` that names no buildable ``ResponseShaper`` class.
+- :checkcode:`next.forms.E002` reports a ``FORM_ACTION_BACKENDS`` value that is not a list.
+- :checkcode:`next.forms.E013` reports an entry that is not a dict.
+- :checkcode:`next.forms.E014` reports an entry whose ``BACKEND`` is not a string.
+- :checkcode:`next.forms.E015` reports a ``BACKEND`` dotted path that cannot be imported.
+- :checkcode:`next.forms.E003` reports a backend class outside the ``FormActionBackend`` family.
+- :checkcode:`next.forms.E024` reports an ``OPTIONS["SHAPER"]`` that names no buildable ``ResponseShaper`` class.
 
 Run ``uv run python manage.py check`` after editing the backend list.
 

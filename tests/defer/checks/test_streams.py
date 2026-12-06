@@ -34,7 +34,7 @@ def no_tokens():
 
 @pytest.mark.usefixtures("no_tokens")
 class TestBundlesHaveARuntime:
-    """next.W181 flags a `disabled` policy on a project whose pages need a bundle."""
+    """next.defer.W013 flags a `disabled` policy on a project that needs a bundle."""
 
     def test_a_loading_zone_is_flagged(self, root: Path) -> None:
         write_page(root, "list", PAGE_HEAD, body=LOADING_ZONE)
@@ -43,7 +43,7 @@ class TestBundlesHaveARuntime:
             check_bundles_have_a_runtime, root, NEXT_JS_OPTIONS=DISABLED
         )
 
-        assert message.id == "next.W181"
+        assert message.id == "next.defer.W013"
         assert 'the zone "rows" of ' in message.msg
         assert "reloads to its loading UI" in message.msg
         assert "'auto'" in message.hint
@@ -115,7 +115,7 @@ _DJANGO_60 = (6, 0, 0, "final", 0)
 
 
 class TestBufferingGzip:
-    """next.W153 flags Django's GZipMiddleware holding page streams back below 6.1."""
+    """next.defer.W001 flags Django's GZipMiddleware holding page streams below 6.1."""
 
     def test_an_old_django_with_gzip_and_no_compression_is_flagged(self) -> None:
         with (
@@ -124,7 +124,7 @@ class TestBufferingGzip:
             override_next_settings(COMPRESSION={"ENABLED": False}),
         ):
             [message] = check_buffering_gzip()
-        assert message.id == "next.W153"
+        assert message.id == "next.defer.W001"
         assert "assembled inline rather than streamed" in message.msg
 
     @pytest.mark.parametrize(
@@ -152,7 +152,7 @@ class TestBufferingGzip:
             override_next_settings(COMPRESSION={"STREAMS": "middleware"}),
         ):
             [message] = check_buffering_gzip()
-        assert message.id == "next.W153"
+        assert message.id == "next.defer.W001"
 
     @pytest.mark.parametrize(
         ("middleware", "streams"),
@@ -173,7 +173,7 @@ class TestBufferingGzip:
 
 
 class TestStreamNonce:
-    """next.W160 flags a CSP that refuses the inline scripts of a page stream."""
+    """next.defer.W005 flags a CSP that refuses the inline scripts of a page stream."""
 
     @pytest.mark.parametrize(
         ("policy", "nonce", "reason"),
@@ -207,7 +207,7 @@ class TestStreamNonce:
             override_next_settings(CSP_NONCE=nonce),
         ):
             [message] = check_stream_nonce()
-        assert message.id == "next.W160"
+        assert message.id == "next.defer.W005"
         assert reason in message.msg
 
     @pytest.mark.parametrize(

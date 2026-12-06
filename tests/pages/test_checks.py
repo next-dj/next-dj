@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from django.core.checks import ERROR, WARNING
 from django.test import override_settings
 from django.urls.converters import get_converters
 
@@ -49,7 +50,7 @@ from tests.support.checks import written
 
 
 class TestRequestInContextCheck:
-    """`next.E019` follows the framework app under either `INSTALLED_APPS` spelling."""
+    """`next.pages.E009` follows the framework app under either app spelling."""
 
     def _templates_without_request(self) -> list[dict]:
         """Return a TEMPLATES list whose only engine omits the request processor."""
@@ -66,13 +67,15 @@ class TestRequestInContextCheck:
         """Drop every spelling of the framework app from an INSTALLED_APPS list."""
         return [app for app in installed if not app.startswith("next")]
 
-    def test_plain_entry_reports_e019(self, settings) -> None:
+    def test_plain_entry_reports_the_missing_request_processor(self, settings) -> None:
         """The long-standing spelling keeps the report."""
         settings.TEMPLATES = self._templates_without_request()
 
-        assert [m.id for m in check_request_in_context()] == ["next.E019"]
+        assert [m.id for m in check_request_in_context()] == ["next.pages.E009"]
 
-    def test_app_config_entry_reports_e019(self, settings) -> None:
+    def test_app_config_entry_reports_the_missing_request_processor(
+        self, settings
+    ) -> None:
         """The `AppConfig` spelling installs the same app, so the check still fires."""
         settings.INSTALLED_APPS = [
             *self._without_framework(settings.INSTALLED_APPS),
@@ -80,7 +83,7 @@ class TestRequestInContextCheck:
         ]
         settings.TEMPLATES = self._templates_without_request()
 
-        assert [m.id for m in check_request_in_context()] == ["next.E019"]
+        assert [m.id for m in check_request_in_context()] == ["next.pages.E009"]
 
     def test_a_non_dict_engine_entry_is_skipped(self) -> None:
         # Assigning TEMPLATES fires the engine rebuild, which a non-dict entry breaks.
@@ -107,27 +110,27 @@ class TestLayoutChecks:
             ("<html>{% #template %}<p>none</p>{% /template %}</html>", None, None),
             (
                 "<html><body>No placeholder</body></html>",
-                "next.W001",
+                "next.pages.W001",
                 "carries no {% template %} placeholder",
             ),
             (
                 "<html>{% template %}<hr>{% template %}</html>",
-                "next.W078",
+                "next.pages.W005",
                 "carries 2 {% template %} placeholders",
             ),
             (
                 "<html>{% template %}{% #template %}<p>x</p>{% /template %}</html>",
-                "next.W078",
+                "next.pages.W005",
                 "Composition fills the first one",
             ),
             (
                 "<html>{% verbatim %}{% template %}{% endverbatim %}</html>",
-                "next.W001",
+                "next.pages.W001",
                 "carries no {% template %} placeholder",
             ),
             (
                 "<html>{% comment %}{% template %}{% endcomment %}</html>",
-                "next.W001",
+                "next.pages.W001",
                 "carries no {% template %} placeholder",
             ),
             (
@@ -180,11 +183,11 @@ class TestLayoutChecks:
         with patch_checks_route_manager_with_routers(routers=[router]):
             warnings = check_layout_templates(None)
 
-        assert [w.id for w in warnings] == ["next.W001"]
+        assert [w.id for w in warnings] == ["next.pages.W001"]
 
 
 class TestMissingPageContentChecks:
-    """``check_page_functions`` raises E012 and E013 for invalid page modules."""
+    """`check_page_functions` raises next.pages.E005 and next.pages.E006."""
 
     @pytest.mark.parametrize("case", PAGE_CONTENT_CASES, ids=lambda case: case.id)
     def test_check_page_functions_content_scenarios(
@@ -200,14 +203,14 @@ class TestMissingPageContentChecks:
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
 
-        assert len([m for m in messages if m.id.startswith("next.E")]) == case.errors
-        assert len([m for m in messages if m.id.startswith("next.W")]) == case.warnings
+        assert len([m for m in messages if m.level == ERROR]) == case.errors
+        assert len([m for m in messages if m.level == WARNING]) == case.warnings
 
 
 class TestMemoAndBrokenPages:
-    """Memo reuse and the E017-only reporting of broken `page.py` files."""
+    """Memo reuse and the next.pages.E007-only reporting of broken `page.py` files."""
 
-    def test_a_tree_that_fails_to_walk_is_e011(self, tmp_path) -> None:
+    def test_a_tree_that_fails_to_walk_reports_the_walk_failure(self, tmp_path) -> None:
         with (
             patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]),
             patch(
@@ -216,7 +219,7 @@ class TestMemoAndBrokenPages:
             ),
         ):
             messages = check_page_functions(None)
-        assert [m.id for m in messages] == ["next.E011"]
+        assert [m.id for m in messages] == ["next.pages.E004"]
         assert "denied" in messages[0].msg
 
     def test_a_missing_tree_is_skipped(self, tmp_path) -> None:
@@ -225,35 +228,37 @@ class TestMemoAndBrokenPages:
         ):
             assert check_page_functions(None) == []
 
-    def test_broken_page_reports_no_e012(self, tmp_path) -> None:
-        """A syntactically invalid page.py surfaces as E017 only, never E012."""
+    def test_broken_page_reports_no_body_error(self, tmp_path) -> None:
+        """A broken page.py surfaces as next.pages.E007 only, never next.pages.E005."""
         page_file = tmp_path / "page.py"
         page_file.write_text("def render( invalid syntax {\n")
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert e012 == []
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert bodiless == []
 
-    def test_valid_body_page_has_no_e012(self, tmp_path) -> None:
-        """A page.py with a real render body raises no E012."""
+    def test_valid_body_page_has_no_body_error(self, tmp_path) -> None:
+        """A page.py with a real render body raises no next.pages.E005."""
         page_file = tmp_path / "page.py"
         page_file.write_text('def render(request, **kwargs):\n    return "x"\n')
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert e012 == []
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert bodiless == []
 
-    def test_empty_page_still_reports_e012(self, tmp_path) -> None:
-        """A valid but bodyless page.py keeps the genuine no-body-source E012."""
+    def test_empty_page_still_reports_the_missing_body_source_error(
+        self, tmp_path
+    ) -> None:
+        """A valid but bodyless page.py keeps the genuine next.pages.E005."""
         page_file = tmp_path / "page.py"
         page_file.write_text("")
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert len(e012) == 1
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert len(bodiless) == 1
 
     @pytest.mark.parametrize(
         ("declarations", "expected"),
@@ -272,7 +277,7 @@ class TestMemoAndBrokenPages:
     def test_a_page_module_declaring_access_is_left_to_the_access_checks(
         self, tmp_path, declarations, expected
     ) -> None:
-        """A page.py without a body that declares access answers to E166, not E012."""
+        """A bodyless access page answers to next.forms.E022, not next.pages.E005."""
         (tmp_path / "page.py").write_text(f"{PAGE_HEAD}{declarations}")
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
@@ -282,13 +287,13 @@ class TestMemoAndBrokenPages:
 
     @pytest.mark.parametrize(
         ("inherit", "expected"),
-        [(True, []), (False, ["next.E012"])],
+        [(True, []), (False, ["next.pages.E005"])],
         ids=["inherit-context", "own-context"],
     )
     def test_a_page_module_passing_context_below_needs_no_body(
         self, tmp_path, inherit, expected
     ) -> None:
-        """A page.py without a body that passes context below it is no E012."""
+        """A bodyless page.py that passes context below it is no next.pages.E005."""
         (tmp_path / "page.py").write_text(
             "from next.pages import context\n\n"
             f'@context("sidebar", inherit_context={inherit})\n'
@@ -345,43 +350,43 @@ class TestCheckTemplateLoaders:
         assert self._run() == []
 
     @override_settings(NEXT_FRAMEWORK={"TEMPLATE_LOADERS": [123]})
-    def test_non_string_entry_is_e042(self) -> None:
+    def test_non_string_entry_is_an_error(self) -> None:
 
         self._reset_loader_cache()
         msgs = self._run()
         assert len(msgs) == 1
-        assert msgs[0].id == "next.E042"
+        assert msgs[0].id == "next.pages.E013"
         assert "dotted path string" in msgs[0].msg
 
     @override_settings(NEXT_FRAMEWORK={"TEMPLATE_LOADERS": ["does.not.exist.Loader"]})
-    def test_unimportable_entry_is_e043(self) -> None:
+    def test_unimportable_entry_is_an_error(self) -> None:
 
         self._reset_loader_cache()
         msgs = self._run()
         assert len(msgs) == 1
-        assert msgs[0].id == "next.E043"
+        assert msgs[0].id == "next.pages.E014"
         assert "cannot be imported" in msgs[0].msg
 
     @override_settings(
         NEXT_FRAMEWORK={"TEMPLATE_LOADERS": ["next.pages.registry.PageContextRegistry"]}
     )
-    def test_non_subclass_entry_is_e089(self) -> None:
+    def test_non_subclass_entry_is_an_error(self) -> None:
 
         self._reset_loader_cache()
         msgs = self._run()
         assert len(msgs) == 1
-        assert msgs[0].id == "next.E089"
+        assert msgs[0].id == "next.pages.E018"
         assert "not a TemplateLoader subclass" in msgs[0].msg
 
 
 class TestBodySourceConflicts:
-    """`check_page_functions` emits `next.W043` when two or more body sources coexist."""
+    """`check_page_functions` emits `next.pages.W003` when body sources coexist."""
 
     @pytest.mark.parametrize("case", PAGE_BODY_SOURCE_CASES, ids=lambda case: case.id)
-    def test_w043_triggers_when_multiple_sources(
+    def test_conflict_warning_triggers_when_multiple_sources(
         self, tmp_path, case: PageBodySourceCase
     ) -> None:
-        """Exercise the priority ordering and W043 payload."""
+        """Exercise the priority ordering and next.pages.W003 payload."""
         (tmp_path / "page.py").write_text(case.page_content)
         if case.template_djx:
             (tmp_path / "template.djx").write_text("<h1>body</h1>")
@@ -389,11 +394,11 @@ class TestBodySourceConflicts:
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
 
-        w043 = [m for m in messages if m.id == "next.W043"]
-        assert len(w043) == case.warnings
+        conflicting = [m for m in messages if m.id == "next.pages.W003"]
+        assert len(conflicting) == case.warnings
         if case.winner is not None:
-            assert f"{case.winner} takes priority" in w043[0].msg
-            assert case.shadowed in w043[0].msg
+            assert f"{case.winner} takes priority" in conflicting[0].msg
+            assert case.shadowed in conflicting[0].msg
 
 
 class TestContextFunctionsChecks:
@@ -437,7 +442,7 @@ def get_context_data() -> str:
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             errors = check_context_functions(None)
-            assert len(errors) == 1
+            assert [e.id for e in errors] == ["next.pages.E010"]
             assert "must return a dictionary" in errors[0].msg
             assert "str" in errors[0].msg
 
@@ -510,10 +515,12 @@ def get_context_data():
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             errors = check_context_functions(None)
-        assert [error.id for error in errors] == ["next.E029"]
+        assert [error.id for error in errors] == ["next.pages.E010"]
 
-    def test_e029_on_page_context_attribute_form(self, tmp_path) -> None:
-        """E029 fires on the canonical `@page.context` keyless form."""
+    def test_keyless_context_error_on_page_context_attribute_form(
+        self, tmp_path
+    ) -> None:
+        """next.pages.E010 fires on the canonical `@page.context` keyless form."""
         page_file = tmp_path / "page.py"
         page_file.write_text("""
 from next.pages import page
@@ -526,7 +533,7 @@ def get_context_data() -> str:
         with patch_checks_route_manager(pages_directory=tmp_path):
             errors = check_context_functions(None)
         assert len(errors) == 1
-        assert errors[0].id == "next.E029"
+        assert errors[0].id == "next.pages.E010"
 
     def test_async_keyless_context_reads_its_awaited_annotation(self, tmp_path) -> None:
         """An `async def` keyless `@context` loads, and its result type must be a dict."""
@@ -539,10 +546,12 @@ async def get_context_data() -> str:
         """)
 
         with patch_checks_route_manager(pages_directory=tmp_path):
-            assert [m.id for m in check_context_functions(None)] == ["next.E029"]
+            assert [m.id for m in check_context_functions(None)] == ["next.pages.E010"]
 
-    def test_async_generator_keyless_context_is_e218_not_e029(self, tmp_path) -> None:
-        """An async generator keyless `@context` stops the import, so E218 names it."""
+    def test_async_generator_keyless_context_is_an_import_error_not_a_keyless_one(
+        self, tmp_path
+    ) -> None:
+        """An async generator keyless `@context` stops the import as next.pages.E049."""
         page_file = tmp_path / "page.py"
         page_file.write_text("""
 from next.pages import context
@@ -557,10 +566,10 @@ async def get_context_data() -> str:
             refused = [
                 m for m in check_page_module_imports(None) if m.obj == str(page_file)
             ]
-        assert [m.id for m in refused] == ["next.E218"]
+        assert [m.id for m in refused] == ["next.pages.E049"]
 
-    def test_e029_on_aliased_context_decorator(self, tmp_path) -> None:
-        """E029 fires when the decorator is imported under an alias."""
+    def test_keyless_context_error_on_aliased_context_decorator(self, tmp_path) -> None:
+        """next.pages.E010 fires when the decorator is imported under an alias."""
         page_file = tmp_path / "page.py"
         page_file.write_text("""
 from next.pages import context as ctx
@@ -573,10 +582,12 @@ def get_context_data() -> str:
         with patch_checks_route_manager(pages_directory=tmp_path):
             errors = check_context_functions(None)
         assert len(errors) == 1
-        assert errors[0].id == "next.E029"
+        assert errors[0].id == "next.pages.E010"
 
-    def test_e029_clears_after_context_decorator_removed(self, tmp_path) -> None:
-        """Removing the keyless `@context` stops E029 once caches are reset."""
+    def test_keyless_context_error_clears_after_context_decorator_removed(
+        self, tmp_path
+    ) -> None:
+        """Removing the keyless `@context` ends next.pages.E010 once caches reset."""
         page_file = tmp_path / "page.py"
         page_file.write_text("""
 from next.pages import page
@@ -588,7 +599,7 @@ def get_context_data() -> str:
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             first = check_context_functions(None)
-            assert [error.id for error in first] == ["next.E029"]
+            assert [error.id for error in first] == ["next.pages.E010"]
 
             page_file.write_text("""
 def get_context_data():
@@ -709,7 +720,7 @@ class TestContextProcessorSignature:
     def test_processor_without_request_triggers_error(self) -> None:
         errors = check_context_processor_signature()
         assert len(errors) == 1
-        assert errors[0].id == "next.E040"
+        assert errors[0].id == "next.pages.E012"
         assert "request" in errors[0].msg
 
     @override_settings(
@@ -781,7 +792,7 @@ class TestContextProcessorSignature:
             }
         ]
         with override_settings(TEMPLATES=templates):
-            assert [e.id for e in check_request_in_context()] == ["next.E019"]
+            assert [e.id for e in check_request_in_context()] == ["next.pages.E009"]
 
     def test_bad_settings_shape_is_tolerated(self) -> None:
         with written({"PAGE_BACKENDS": "not a list"}):
@@ -831,8 +842,8 @@ class TestContextProcessorSignature:
             ("_processor_with_any_name", []),
             ("_processor_with_varargs", []),
             ("_processor_with_an_optional_extra", []),
-            ("_processor_keyword_only", ["next.E040"]),
-            ("_processor_with_two_required", ["next.E040"]),
+            ("_processor_keyword_only", ["next.pages.E012"]),
+            ("_processor_with_two_required", ["next.pages.E012"]),
         ],
     )
     def test_django_calls_the_processor_positionally(
@@ -871,24 +882,26 @@ class _MultiRootRouter(PageBackend):
 
 
 class TestPageModuleImports:
-    """next.E017 flags a page.py that raises while importing."""
+    """next.pages.E007 flags a page.py that raises while importing."""
 
-    def test_broken_page_reports_e017(self, tmp_path) -> None:
+    def test_broken_page_reports_the_module_import_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text("def render( invalid syntax {\n")
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_module_imports(None)
-        assert [m.id for m in messages] == ["next.E017"]
+        assert [m.id for m in messages] == ["next.pages.E007"]
 
-    def test_valid_page_reports_no_e017(self, tmp_path) -> None:
+    def test_valid_page_reports_no_import_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text('template = "ok"\n')
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_module_imports(None)
         assert messages == []
 
-    def test_broken_page_in_a_later_root_reports_e017(self, tmp_path) -> None:
-        # The body-source checks stay silent on a broken import, leaving only E017.
+    def test_broken_page_in_a_later_root_reports_the_module_import_error(
+        self, tmp_path
+    ) -> None:
+        # The body checks stay silent on a broken import, leaving only next.pages.E007.
         first_root = tmp_path / "first"
         second_root = tmp_path / "second"
         healthy = first_root / "ok" / "page.py"
@@ -902,7 +915,7 @@ class TestPageModuleImports:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(broken))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E007", str(broken))]
 
     def test_symlinked_root_does_not_double_report_one_page(self, tmp_path) -> None:
         # Only the resolved spelling shows a second walk would report the file twice.
@@ -917,7 +930,7 @@ class TestPageModuleImports:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(broken))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E007", str(broken))]
 
     def test_symlink_inside_one_tree_does_not_double_report(self, tmp_path) -> None:
         # One walk reaches a file under two spellings, so identity is the resolved path.
@@ -930,7 +943,7 @@ class TestPageModuleImports:
         with patch_checks_route_manager_with_routers(routers=[router]):
             messages = check_page_module_imports(None)
 
-        assert [m.id for m in messages] == ["next.E017"]
+        assert [m.id for m in messages] == ["next.pages.E007"]
 
     def test_virtual_page_without_file_is_skipped(self, tmp_path) -> None:
         # A `template.djx` with no `page.py` routes as a virtual page with no real path.
@@ -941,7 +954,7 @@ class TestPageModuleImports:
             messages = check_page_module_imports(None)
         assert messages == []
 
-    def test_broken_page_beside_template_djx_is_caught_by_e017_not_e012(
+    def test_broken_page_beside_template_djx_is_caught_as_an_import_error_not_a_body_error(
         self, tmp_path
     ) -> None:
         page_file = tmp_path / "page.py"
@@ -950,15 +963,17 @@ class TestPageModuleImports:
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             body = check_page_functions(None)
-        assert [m for m in body if m.id == "next.E012"] == []
+        assert [m for m in body if m.id == "next.pages.E005"] == []
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             imports = check_page_module_imports(None)
-        assert [m.id for m in imports] == ["next.E017"]
+        assert [m.id for m in imports] == ["next.pages.E007"]
 
     @override_settings(DEBUG=False)
-    def test_broken_page_reports_e017_with_cause_in_ci_mode(self, tmp_path) -> None:
-        """Both flags off (typical CI) still yields the enriched E017, no raise."""
+    def test_broken_page_reports_the_import_error_with_cause_in_ci_mode(
+        self, tmp_path
+    ) -> None:
+        """Both flags off (typical CI) still yields the enriched next.pages.E007."""
         s.reload()
         assert s.STRICT_LOADING is False
         page_file = tmp_path / "page.py"
@@ -967,7 +982,7 @@ class TestPageModuleImports:
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_module_imports(None)
 
-        assert [m.id for m in messages] == ["next.E017"]
+        assert [m.id for m in messages] == ["next.pages.E007"]
         error = loaders_module.last_load_error(page_file)
         assert error is not None
         expected = (
@@ -979,18 +994,20 @@ class TestPageModuleImports:
         )
         assert messages[0].msg == expected
 
-    def test_import_error_page_reports_e017_not_e012(self, tmp_path) -> None:
-        """A failing import in the page body is named ImportError, not no-body E012."""
+    def test_import_error_page_reports_the_import_error_not_a_body_error(
+        self, tmp_path
+    ) -> None:
+        """A failing import in the page body is an ImportError, not next.pages.E005."""
         page_file = tmp_path / "page.py"
         page_file.write_text("import missing_dep_xyz\n")
 
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             body = check_page_functions(None)
-        assert [m for m in body if m.id == "next.E012"] == []
+        assert [m for m in body if m.id == "next.pages.E005"] == []
 
         with patch_checks_route_manager(pages_directory=tmp_path):
             imports = check_page_module_imports(None)
-        assert [m.id for m in imports] == ["next.E017"]
+        assert [m.id for m in imports] == ["next.pages.E007"]
         assert "ModuleNotFoundError" in imports[0].msg
         assert "missing_dep_xyz" in imports[0].msg
 
@@ -1005,14 +1022,14 @@ class TestPageModuleImports:
         ],
         ids=["syntax_error", "module_not_found"],
     )
-    def test_e017_message_distinguishes_causes(
+    def test_the_import_error_message_distinguishes_causes(
         self, tmp_path, page_body, cause_marker
     ) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(page_body)
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_page_module_imports(None)
-        assert [m.id for m in messages] == ["next.E017"]
+        assert [m.id for m in messages] == ["next.pages.E007"]
         assert cause_marker in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -1021,10 +1038,10 @@ class TestPageModuleImports:
             'template = "x"\nimport missing_dep_xyz\n',
             "render = 42\nimport missing_dep_xyz\n",
         ],
-        ids=["would_be_w043", "would_be_e013"],
+        ids=["would_be_a_source_conflict", "would_be_a_bad_render"],
     )
     def test_broken_import_skips_body_source_checks(self, tmp_path, page_body) -> None:
-        """E012, E013, and W043 stay silent when the import itself failed."""
+        """A failed import silences the body-source checks."""
         page_file = tmp_path / "page.py"
         page_file.write_text(page_body)
         (tmp_path / "template.djx").write_text("<p>ok</p>\n")
@@ -1032,12 +1049,14 @@ class TestPageModuleImports:
         with patch_checks_route_manager_with_routers(routers=[AppRootRouter(tmp_path)]):
             messages = check_page_functions(None)
         assert [
-            m for m in messages if m.id in {"next.E012", "next.E013", "next.W043"}
+            m
+            for m in messages
+            if m.id in {"next.pages.E005", "next.pages.E006", "next.pages.W003"}
         ] == []
 
 
 class TestContextReadsForeignZone:
-    """next.W077 warns when a @context reads a key bound to a zone it misses."""
+    """next.pages.W004 warns when a @context reads a key bound to a zone it misses."""
 
     def _write_page(
         self,
@@ -1058,7 +1077,7 @@ class TestContextReadsForeignZone:
             f"{reader}"
         )
 
-    def test_zone_less_reader_reports_w077(self, tmp_path) -> None:
+    def test_zone_less_reader_reports_a_warning(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1066,13 +1085,13 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.W077"]
+        assert [m.id for m in messages] == ["next.pages.W004"]
         assert "count" in messages[0].msg
         assert "entries" in messages[0].msg
         assert "'table'" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
-    def test_reader_bound_to_another_zone_reports_w077(self, tmp_path) -> None:
+    def test_reader_bound_to_another_zone_reports_a_warning(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1082,7 +1101,7 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.W077"]
+        assert [m.id for m in messages] == ["next.pages.W004"]
 
     def test_reader_bound_to_the_same_zone_is_silent(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
@@ -1127,7 +1146,7 @@ class TestContextReadsForeignZone:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_context_reads_foreign_zone(None) == []
 
-    def test_a_registered_provider_silences_w077(self, tmp_path) -> None:
+    def test_a_registered_provider_silences_the_warning(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1183,13 +1202,13 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.W077"]
+        assert [m.id for m in messages] == ["next.pages.W004"]
 
 
 class TestSingleKeylessContext:
-    """next.E018 flags a page.py with more than one keyless @context."""
+    """next.pages.E008 flags a page.py with more than one keyless @context."""
 
-    def test_two_keyless_contexts_report_e018(self, tmp_path) -> None:
+    def test_two_keyless_contexts_report_an_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "from next.pages import page\n\n"
@@ -1202,7 +1221,7 @@ class TestSingleKeylessContext:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_single_keyless_context(None)
-        assert [m.id for m in messages] == ["next.E018"]
+        assert [m.id for m in messages] == ["next.pages.E008"]
         assert "first" in messages[0].msg
         assert "second" in messages[0].msg
 
@@ -1222,7 +1241,7 @@ class TestSingleKeylessContext:
 class TestContextChecksDeduplicate:
     """Checks report a page surfaced by several routers once, not per router."""
 
-    def test_e029_reported_once_across_routers(self, tmp_path) -> None:
+    def test_keyless_context_error_reported_once_across_routers(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "from next.pages import page\n\n"
@@ -1233,9 +1252,11 @@ class TestContextChecksDeduplicate:
         routers = [_MultiRootRouter([tmp_path]), _MultiRootRouter([tmp_path])]
         with patch_checks_route_manager_with_routers(routers=routers):
             messages = check_context_functions(None)
-        assert [m.id for m in messages] == ["next.E029"]
+        assert [m.id for m in messages] == ["next.pages.E010"]
 
-    def test_e029_reported_once_for_a_symlinked_spelling(self, tmp_path) -> None:
+    def test_keyless_context_error_reported_once_for_a_symlinked_spelling(
+        self, tmp_path
+    ) -> None:
         # The registry keys on the loaded spelling, so dedupe resolved, look up walked.
         real = tmp_path / "real"
         real.mkdir()
@@ -1253,7 +1274,7 @@ class TestContextChecksDeduplicate:
             messages = check_context_functions(None)
 
         root = tmp_path.resolve()
-        assert [m.id for m in messages] == ["next.E029"]
+        assert [m.id for m in messages] == ["next.pages.E010"]
         assert messages[0].obj in {
             str(root / "real" / "page.py"),
             str(root / "link" / "page.py"),
@@ -1263,7 +1284,7 @@ class TestContextChecksDeduplicate:
 class TestContextRegistrationFileCheck:
     """`check_context_registration_files` catches a context bound to another file."""
 
-    def test_context_on_imported_helper_is_e074(self, tmp_path) -> None:
+    def test_context_on_imported_helper_is_an_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "from next.pages import context\n"
@@ -1275,12 +1296,12 @@ class TestContextRegistrationFileCheck:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_context_registration_files(None)
-        assert [m.id for m in messages] == ["next.E074"]
+        assert [m.id for m in messages] == ["next.pages.E015"]
         assert "attribution.py" in messages[0].msg
         assert "handler_declared_here" in messages[0].msg
         assert str(page_file) in messages[0].msg
 
-    def test_context_from_another_page_py_is_e074(self, tmp_path) -> None:
+    def test_context_from_another_page_py_is_an_error(self, tmp_path) -> None:
         donor_dir = tmp_path / "donor"
         donor_dir.mkdir()
         (donor_dir / "__init__.py").write_text("")
@@ -1297,11 +1318,13 @@ class TestContextRegistrationFileCheck:
             importable_dir(tmp_path),
         ):
             messages = check_context_registration_files(None)
-        assert [m.id for m in messages] == ["next.E074"]
+        assert [m.id for m in messages] == ["next.pages.E015"]
         assert "donated" in messages[0].msg
         assert str(donor_dir / "page.py") in messages[0].msg
 
-    def test_e074_names_the_function_behind_a_partial(self, tmp_path) -> None:
+    def test_helper_context_error_names_the_function_behind_a_partial(
+        self, tmp_path
+    ) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "import functools\n\n"
@@ -1314,7 +1337,7 @@ class TestContextRegistrationFileCheck:
             patch_checks_route_manager(pages_directory=tmp_path),
         ):
             messages = check_context_registration_files(None)
-        assert [m.id for m in messages] == ["next.E074"]
+        assert [m.id for m in messages] == ["next.pages.E015"]
         assert "handler_declared_here" in messages[0].msg
 
     def test_context_declared_in_the_page_file_reports_nothing(self, tmp_path) -> None:
@@ -1336,11 +1359,11 @@ class TestContextRegistrationFileCheck:
 class TestRouterFailureIsReportedNotRaised:
     """A third-party router that cannot list its trees is a message, not a crash."""
 
-    def test_a_raising_tree_listing_is_one_e030(self) -> None:
+    def test_a_raising_tree_listing_is_one_error(self) -> None:
         with patch_checks_route_manager_with_routers(routers=[RaisingRootsRouter()]):
             messages = check_pages_structure(None)
 
-        assert [m.id for m in messages] == ["next.E030"]
+        assert [m.id for m in messages] == ["next.pages.E011"]
         assert "database is down" in messages[0].msg
         assert "RaisingRootsRouter" in messages[0].msg
 
@@ -1361,16 +1384,16 @@ class TestRouterFailureIsReportedNotRaised:
             structure = check_pages_structure(None)
             functions = check_page_functions(None)
 
-        assert [m.id for m in structure] == ["next.E030"]
-        assert [m.id for m in functions] == ["next.E012"]
+        assert [m.id for m in structure] == ["next.pages.E011"]
+        assert [m.id for m in functions] == ["next.pages.E005"]
 
-    def test_a_wrong_tree_shape_is_one_e030_without_a_cause(self, tmp_path) -> None:
+    def test_a_wrong_tree_shape_is_one_error_without_a_cause(self, tmp_path) -> None:
         with patch_checks_route_manager_with_routers(
             routers=[MalformedRootsRouter([tmp_path])]
         ):
             messages = check_pages_structure(None)
 
-        assert [m.id for m in messages] == ["next.E030"]
+        assert [m.id for m in messages] == ["next.pages.E011"]
         assert "MalformedRootsRouter" in messages[0].msg
         assert "None" not in messages[0].msg
 
@@ -1409,8 +1432,8 @@ class TestRealFilePageBackend:
             with patch_checks_route_manager_with_routers(routers=[router]):
                 messages = check_page_functions(None)
 
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert [m.msg.split(" has no body source")[0] for m in e012] == [
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert [m.msg.split(" has no body source")[0] for m in bodiless] == [
             "App 'shop_app' pages: hollow/page.py",
             "Root pages: bare/page.py",
         ]
@@ -1428,8 +1451,8 @@ class TestRealFilePageBackend:
             with patch_checks_route_manager_with_routers(routers=[router]):
                 messages = check_page_functions(None)
 
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert [m.msg.split(" has no body source")[0] for m in e012] == [
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert [m.msg.split(" has no body source")[0] for m in bodiless] == [
             "App 'shop_app' pages: hollow/page.py"
         ]
 
@@ -1444,8 +1467,8 @@ class TestRealFilePageBackend:
             with patch_checks_route_manager_with_routers(routers=[router]):
                 messages = check_page_functions(None)
 
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert [m.msg.split(" has no body source")[0] for m in e012] == [
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert [m.msg.split(" has no body source")[0] for m in bodiless] == [
             "App 'shop_app' pages: hollow/page.py"
         ]
 
@@ -1463,8 +1486,8 @@ class TestRealFilePageBackend:
             with patch_checks_route_manager_with_routers(routers=[router]):
                 messages = check_pages_structure(None)
 
-        e010 = [m for m in messages if m.id == "next.E010"]
-        assert [m.msg for m in e010] == [
+        unserved = [m for m in messages if m.id == "next.pages.E003"]
+        assert [m.msg for m in unserved] == [
             (
                 "App 'shop_app' pages: Parameter directory \"items/[id]\" "
                 "serves no page. Add a page.py with a body or a template.djx in it "
@@ -1482,12 +1505,14 @@ class TestRealFilePageBackend:
         ):
             messages = check_page_functions(None)
 
-        e012 = [m for m in messages if m.id == "next.E012"]
-        assert [m.msg.split(" has no body source")[0] for m in e012] == [
+        bodiless = [m for m in messages if m.id == "next.pages.E005"]
+        assert [m.msg.split(" has no body source")[0] for m in bodiless] == [
             "Root pages: bare/page.py"
         ]
 
-    def test_broken_page_in_the_app_tree_reports_e017(self, tmp_path, settings) -> None:
+    def test_broken_page_in_the_app_tree_reports_an_error(
+        self, tmp_path, settings
+    ) -> None:
         """The real discovery of an app tree still surfaces a raising import."""
         dirs_root = self._build_project(tmp_path)
         broken = tmp_path / "shop_app" / "pages" / "broken" / "page.py"
@@ -1498,7 +1523,7 @@ class TestRealFilePageBackend:
             with patch_checks_route_manager_with_routers(routers=[router]):
                 messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(broken))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E007", str(broken))]
 
 
 class TestSkippedDirectoriesLeaveThePageChecks:
@@ -1543,7 +1568,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
-            assert [m.id for m in check_page_functions(None)] == ["next.E012"]
+            assert [m.id for m in check_page_functions(None)] == ["next.pages.E005"]
 
     def test_a_skip_name_the_router_declares_leaves_the_structure_check(
         self, tmp_path
@@ -1560,9 +1585,9 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
-            assert [m.id for m in check_pages_structure(None)] == ["next.E010"]
+            assert [m.id for m in check_pages_structure(None)] == ["next.pages.E003"]
 
-    def test_a_child_route_under_a_skip_name_does_not_answer_for_e010(
+    def test_a_child_route_under_a_skip_name_does_not_answer_for_the_skip(
         self, tmp_path
     ) -> None:
         """A page under a refused name is no child route, so the parameter dir is bare."""
@@ -1573,7 +1598,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
             routers=[SkippingRouter([tmp_path], frozenset({"drafts"}))]
         ):
             messages = check_pages_structure(None)
-        assert [m.id for m in messages] == ["next.E010"]
+        assert [m.id for m in messages] == ["next.pages.E003"]
         assert 'Parameter directory "items/[id]"' in messages[0].msg
 
         reset_check_caches()
@@ -1594,7 +1619,7 @@ class TestThirdPartyBackendReachesEverySeam:
         return broken / "page.py"
 
     def test_the_import_check_sees_its_pages(self, tmp_path) -> None:
-        # next.E017 reaches the pairs through the framework's walk, not the backend's.
+        # next.pages.E007 reaches the pairs by the framework's walk, not the backend's.
         broken = self._write_project(tmp_path)
 
         with patch_checks_route_manager_with_routers(
@@ -1602,7 +1627,7 @@ class TestThirdPartyBackendReachesEverySeam:
         ):
             messages = check_page_module_imports(None)
 
-        assert [(m.id, m.obj) for m in messages] == [("next.E017", str(broken))]
+        assert [(m.id, m.obj) for m in messages] == [("next.pages.E007", str(broken))]
 
     def test_the_layout_check_sees_its_layouts(self, tmp_path) -> None:
         self._write_project(tmp_path)
@@ -1612,7 +1637,7 @@ class TestThirdPartyBackendReachesEverySeam:
         ):
             warnings = check_layout_templates(None)
 
-        assert [w.id for w in warnings] == ["next.W001"]
+        assert [w.id for w in warnings] == ["next.pages.W001"]
 
     def test_the_keyless_context_checks_see_its_pages(self, tmp_path) -> None:
         page_file = tmp_path / "hello" / "page.py"
@@ -1633,8 +1658,8 @@ class TestThirdPartyBackendReachesEverySeam:
             annotations = check_context_functions(None)
             keyless = check_single_keyless_context(None)
 
-        assert [m.id for m in annotations] == ["next.E029"]
-        assert [m.id for m in keyless] == ["next.E018"]
+        assert [m.id for m in annotations] == ["next.pages.E010"]
+        assert [m.id for m in keyless] == ["next.pages.E008"]
 
     def test_the_registration_file_check_sees_its_pages(self, tmp_path) -> None:
         page_file = tmp_path / "hello" / "page.py"
@@ -1653,11 +1678,11 @@ class TestThirdPartyBackendReachesEverySeam:
         ):
             messages = check_context_registration_files(None)
 
-        assert [m.id for m in messages] == ["next.E074"]
+        assert [m.id for m in messages] == ["next.pages.E015"]
 
 
 class TestUnroutedWorkingDirectoryPages:
-    """`next.W002` names a pages tree beside the process that nobody routes."""
+    """`next.pages.W002` names a pages tree beside the process that nobody routes."""
 
     def _write_unrouted_tree(self, root: Path) -> Path:
         pages = root / "pages" / "hello"
@@ -1675,7 +1700,7 @@ class TestUnroutedWorkingDirectoryPages:
                 messages = check_unrouted_working_directory_pages(None)
 
         assert [(m.id, m.obj) for m in messages] == [
-            ("next.W002", str(directory.resolve()))
+            ("next.pages.W002", str(directory.resolve()))
         ]
         assert "no configured router routes" in messages[0].msg
         assert "BASE_DIR" in messages[0].msg
@@ -1684,7 +1709,7 @@ class TestUnroutedWorkingDirectoryPages:
     def test_the_page_checks_leave_the_unrouted_tree_alone(
         self, tmp_path, monkeypatch
     ) -> None:
-        # The tree is not walked, so one warning stands for E012 and E017 hits.
+        # The tree is not walked, so one warning stands for the body and import hits.
         self._write_unrouted_tree(tmp_path)
         (tmp_path / "pages" / "bare").mkdir()
         (tmp_path / "pages" / "bare" / "page.py").write_text("")
@@ -1759,7 +1784,7 @@ class TestUnroutedWorkingDirectoryPages:
 
         with patch(
             "next.pages.checks.structure.get_route_manager",
-            return_value=(None, [Mock()]),
+            return_value=(None, [ImportError("boom")]),
         ):
             assert check_unrouted_working_directory_pages(None) == []
 
@@ -1799,7 +1824,7 @@ class TestPagesStructureWalk:
         ):
             assert check_pages_structure(None) == []
 
-    def test_a_tree_that_fails_to_walk_is_e088(self, tmp_path) -> None:
+    def test_a_tree_that_fails_to_walk_reports_the_walk_failure(self, tmp_path) -> None:
         with (
             patch_checks_route_manager_with_routers(
                 routers=[RootPagesRouter([tmp_path])]
@@ -1810,7 +1835,7 @@ class TestPagesStructureWalk:
             ),
         ):
             messages = check_pages_structure(None)
-        assert [m.id for m in messages] == ["next.E088"]
+        assert [m.id for m in messages] == ["next.pages.E017"]
         assert "denied" in messages[0].msg
 
 
@@ -1847,12 +1872,12 @@ class TestBracketDirectoryNamesDjangoRefuses:
             "two_converters",
         ],
     )
-    def test_a_parameter_directory_django_refuses_reports_e008(
+    def test_a_parameter_directory_django_refuses_reports_an_error(
         self, tmp_path, name, fragment
     ) -> None:
         """Each refusal carries the reason that names the offending half."""
         messages = self._messages(tmp_path, name)
-        assert [m.id for m in messages] == ["next.E008"]
+        assert [m.id for m in messages] == ["next.pages.E001"]
         assert fragment in messages[0].msg
 
     @pytest.mark.parametrize(
@@ -1879,21 +1904,21 @@ class TestBracketDirectoryNamesDjangoRefuses:
         ],
         ids=["whitespace_in_the_name", "converter_in_a_wildcard", "blank_name"],
     )
-    def test_a_wildcard_directory_django_refuses_reports_e009(
+    def test_a_wildcard_directory_django_refuses_reports_an_error(
         self, tmp_path, name, fragment
     ) -> None:
         """The wildcard form captures its name whole, so no trimming saves it."""
         messages = self._messages(tmp_path, name)
-        assert [m.id for m in messages] == ["next.E009"]
+        assert [m.id for m in messages] == ["next.pages.E002"]
         assert fragment in messages[0].msg
 
     @pytest.mark.parametrize("name", ["[args", "[[args"], ids=["one", "two"])
-    def test_a_directory_that_never_closes_its_bracket_reports_e087(
+    def test_a_directory_that_never_closes_its_bracket_reports_an_error(
         self, tmp_path, name
     ) -> None:
         """An unclosed bracket is neither form, so it carries a code of its own."""
         messages = self._messages(tmp_path, name)
-        assert [m.id for m in messages] == ["next.E087"]
+        assert [m.id for m in messages] == ["next.pages.E016"]
         assert "Incomplete args syntax" in messages[0].msg
         assert "Use [[args]] format." in messages[0].msg
 
@@ -1960,5 +1985,5 @@ class TestParameterDirectoryServesAPage:
             routers=[RootPagesRouter([tmp_path])]
         ):
             messages = check_pages_structure(None)
-        assert [m.id for m in messages] == ["next.E010"]
+        assert [m.id for m in messages] == ["next.pages.E003"]
         assert f'Parameter directory "{reported}"' in messages[0].msg

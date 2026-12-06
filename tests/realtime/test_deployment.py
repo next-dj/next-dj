@@ -16,7 +16,10 @@ _SIGNED_BINDING = {"TICKET_BINDING": "next.realtime.SignedCookieBinding"}
 def test_websocket_deployment_messages_report_both_session_problems() -> None:
     with override_settings(MIDDLEWARE=[], SESSION_ENGINE=_SIGNED):
         messages = websocket_deployment_messages()
-    assert [message.id for message in messages] == ["next.W141", "next.W142"]
+    assert [message.id for message in messages] == [
+        "next.realtime.W001",
+        "next.realtime.W002",
+    ]
 
 
 def test_websocket_deployment_messages_stay_quiet_for_a_sound_deployment() -> None:
@@ -24,7 +27,8 @@ def test_websocket_deployment_messages_stay_quiet_for_a_sound_deployment() -> No
 
 
 @pytest.mark.parametrize(
-    ("engine", "expected"), [(_DB, ["next.W147"]), (_SIGNED, []), ("missing", [])]
+    ("engine", "expected"),
+    [(_DB, ["next.realtime.W006"]), (_SIGNED, []), ("missing", [])],
 )
 def test_signed_cookie_binding_warns_only_over_server_sessions(
     engine: str, expected: list[str]
@@ -39,7 +43,7 @@ def test_signed_cookie_binding_warns_only_over_server_sessions(
 
 def test_tunnel_origin_messages_name_every_untrusted_origin() -> None:
     [warning] = tunnel_origin_messages(["https://a.test", "https://b.test"])
-    assert warning.id == "next.W146"
+    assert warning.id == "next.realtime.W005"
     assert "'https://a.test', 'https://b.test'" in warning.msg
 
 

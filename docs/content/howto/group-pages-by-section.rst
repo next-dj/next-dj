@@ -94,8 +94,8 @@ Know what a group does not hide
 
 Moving a page into or out of a group changes neither its URL nor its URL name.
 Static files stay co-located, so ``(auth)/login/page.css`` is named with ``(auth)`` in its path and a move renames the asset.
-A page of a group beside a page of its parent that serves the same URL reports ``next.E015``.
-A breadcrumb declared in the ``page.py`` of a group reports ``next.W136``, since a trail holds URL segments only.
+A page of a group beside a page of its parent that serves the same URL reports :checkcode:`next.urls.E007`.
+A breadcrumb declared in the ``page.py`` of a group reports :checkcode:`next.pages.W023`, since a trail holds URL segments only.
 
 Verification
 ------------
@@ -114,7 +114,7 @@ List the routes and read the access column.
 
    uv run python manage.py check
 
-``next.W137`` names a group that holds one routed directory and nothing else, since such a group changes nothing.
+:checkcode:`next.pages.W024` names a group that holds one routed directory and nothing else, since such a group changes nothing.
 
 See also
 --------
@@ -124,4 +124,4 @@ See also
    :doc:`/content/topics/file-router` for the ranking and flattening rules of a group.
    :doc:`/content/topics/access` for inherited access rules.
    :doc:`/content/topics/layouts` for root layouts.
-   :doc:`/content/ref/system-checks` for ``next.E015``, ``next.W136``, and ``next.W137``.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.urls.E007`, :checkcode:`next.pages.W023`, and :checkcode:`next.pages.W024`.

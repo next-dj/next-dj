@@ -56,41 +56,41 @@ class TestCheckDeferTokens:
     def test_the_defaults_report_nothing(self) -> None:
         assert check_defer_tokens() == []
 
-    def test_no_seal_outside_debug_reports_e221(self, settings) -> None:
+    def test_no_seal_outside_debug_reports_an_error(self, settings) -> None:
         settings.DEBUG = False
-        assert _token_ids(SEAL="next.testing.NoSeal") == ["next.E221"]
+        assert _token_ids(SEAL="next.testing.NoSeal") == ["next.defer.E001"]
         settings.DEBUG = True
         assert _token_ids(SEAL="next.testing.NoSeal") == []
 
-    def test_a_session_binding_without_sessions_reports_e226(
+    def test_a_session_binding_without_sessions_reports_an_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         assert _token_ids(BINDING="next.defer.tokens.binding.SessionBinding") == []
         monkeypatch.setattr(apps, "is_installed", lambda *args: False)
-        assert _token_ids(BINDING="session") == ["next.E226"]
+        assert _token_ids(BINDING="session") == ["next.defer.E006"]
 
     @pytest.mark.parametrize(
         "binding", ["next.realtime.SessionBinding", "next.realtime.SignedCookieBinding"]
     )
-    def test_any_binding_that_reads_the_session_reports_e226(
+    def test_any_binding_that_reads_the_session_reports_an_error(
         self, monkeypatch: pytest.MonkeyPatch, binding: str
     ) -> None:
         monkeypatch.setattr(apps, "is_installed", lambda *args: False)
         with override_next_settings(DEFER=_tokens(BINDING=binding)):
             (message,) = check_defer_tokens()
-        assert message.id == "next.E226"
+        assert message.id == "next.defer.E006"
         assert binding.rsplit(".", 1)[1] in message.msg
 
     @pytest.mark.parametrize(
         "binding", ["user", "none", f"{__name__}.tenant", "builtins.object"]
     )
-    def test_a_binding_that_reads_no_session_reports_no_e226(
+    def test_a_binding_that_reads_no_session_reports_no_error(
         self, monkeypatch: pytest.MonkeyPatch, binding: str
     ) -> None:
         monkeypatch.setattr(apps, "is_installed", lambda *args: False)
         assert _token_ids(BINDING=binding) == []
 
-    def test_an_encrypted_seal_without_its_library_reports_e230(
+    def test_an_encrypted_seal_without_its_library_reports_an_error(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install_crypto(monkeypatch)
@@ -98,12 +98,12 @@ class TestCheckDeferTokens:
         install_crypto(monkeypatch, present=False)
         with override_next_settings(DEFER=_tokens(SEAL="next.defer.EncryptedSeal")):
             (message,) = check_defer_tokens()
-        assert message.id == "next.E230"
+        assert message.id == "next.defer.E007"
         assert "names EncryptedSeal, whose library does not import" in message.msg
         assert "next-dj[crypto]" in (message.hint or "")
 
     def test_a_seal_of_the_project_answers_through_available(self) -> None:
-        assert _token_ids(SEAL=f"{__name__}.Unavailable") == ["next.E230"]
+        assert _token_ids(SEAL=f"{__name__}.Unavailable") == ["next.defer.E007"]
 
     @pytest.mark.parametrize(
         "engine",
@@ -112,20 +112,24 @@ class TestCheckDeferTokens:
             "django.contrib.sessions.backends.cached_db",
         ],
     )
-    def test_a_cache_shared_with_sessions_reports_e234(self, settings, engine) -> None:
+    def test_a_cache_shared_with_sessions_reports_an_error(
+        self, settings, engine
+    ) -> None:
         settings.SESSION_ENGINE = engine
         settings.SESSION_CACHE_ALIAS = "default"
         storage = _CACHE_STORAGE
-        assert _token_ids(STORAGE=storage) == ["next.E234", "next.W180"]
+        assert _token_ids(STORAGE=storage) == ["next.defer.E010", "next.defer.W012"]
         assert _token_ids(STORAGE="next.defer.SpillStorage") == [
-            "next.E234",
-            "next.W180",
+            "next.defer.E010",
+            "next.defer.W012",
         ]
-        assert _token_ids(STORAGE=storage, CACHE_ALIAS="default") == ["next.E234"]
+        assert _token_ids(STORAGE=storage, CACHE_ALIAS="default") == ["next.defer.E010"]
         assert _token_ids(STORAGE=storage, CACHE_ALIAS="tokens") == []
         assert _token_ids(STORAGE="next.defer.InlineStorage") == []
 
-    def test_a_database_session_engine_reports_no_e234(self, settings) -> None:
+    def test_a_database_session_engine_reports_no_shared_cache_error(
+        self, settings
+    ) -> None:
         settings.SESSION_ENGINE = "django.contrib.sessions.backends.db"
         assert _token_ids(STORAGE=_CACHE_STORAGE, CACHE_ALIAS="default") == []
 
@@ -162,7 +166,7 @@ class TestCheckDeferTokens:
             (None, {"BACKEND": _LOCMEM}, False),
         ],
     )
-    def test_two_aliases_on_one_store_report_e234(
+    def test_two_aliases_on_one_store_report_an_error(
         self, settings, tokens, sessions, shared
     ) -> None:
         caches = {"default": sessions}
@@ -172,20 +176,22 @@ class TestCheckDeferTokens:
         settings.SESSION_ENGINE = "django.contrib.sessions.backends.cache"
         settings.SESSION_CACHE_ALIAS = "default"
         found = _token_ids(STORAGE=_CACHE_STORAGE, CACHE_ALIAS="tokens")
-        assert found == (["next.E234"] if shared else [])
+        assert found == (["next.defer.E010"] if shared else [])
 
-    def test_claims_in_a_cache_nobody_chose_warn_w180(self, settings) -> None:
+    def test_claims_in_a_cache_nobody_chose_warn(self, settings) -> None:
         settings.SESSION_ENGINE = "django.contrib.sessions.backends.db"
         with override_next_settings(DEFER=_tokens(STORAGE=_CACHE_STORAGE)):
             (message,) = check_defer_tokens()
-        assert message.id == "next.W180"
+        assert message.id == "next.defer.W012"
         assert "unpickles" in message.msg
         assert "session cache" in (message.hint or "")
-        assert _token_ids(STORAGE="next.defer.SpillStorage") == ["next.W180"]
+        assert _token_ids(STORAGE="next.defer.SpillStorage") == ["next.defer.W012"]
         assert _token_ids(STORAGE=_CACHE_STORAGE, CACHE_ALIAS="tokens") == []
         assert _token_ids(STORAGE="next.defer.InlineStorage") == []
 
-    def test_a_seal_path_that_does_not_import_is_left_to_e219(self) -> None:
+    def test_a_seal_path_that_does_not_import_is_left_to_the_backend_check(
+        self,
+    ) -> None:
         assert _token_ids(SEAL="nowhere.Seal") == []
 
     def test_a_foreign_backend_is_not_read(self) -> None:
@@ -193,7 +199,7 @@ class TestCheckDeferTokens:
         with override_next_settings(DEFER=defer):
             assert check_defer_tokens() == []
 
-    def test_a_shell_cached_past_the_token_lifetime_warns_w167(
+    def test_a_shell_cached_past_the_token_lifetime_warns(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         pages = [Path("/pages/long/page.py"), Path("/pages/short/page.py")]
@@ -206,7 +212,7 @@ class TestCheckDeferTokens:
         )
         with override_next_settings(DEFER=_tokens(MAX_AGE=500)):
             (message,) = check_defer_tokens()
-        assert message.id == "next.W167"
+        assert message.id == "next.defer.W007"
         assert "/pages/long/page.py" in message.msg
         assert "/pages/short/page.py" not in message.msg
         assert _token_ids(MAX_AGE=600) == []
@@ -236,13 +242,13 @@ class TestCheckTokenKeys:
     @pytest.mark.parametrize(
         ("secret", "fallbacks"), [("s" * 31, []), (_LONG, ["a"]), (_LONG, [_LONG, 7])]
     )
-    def test_a_short_project_secret_reports_e233(
+    def test_a_short_project_secret_reports_an_error(
         self, secret: str, fallbacks: list[object], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(tokens_module, "mints_tokens", lambda: True)
         with override_settings(SECRET_KEY=secret, SECRET_KEY_FALLBACKS=fallbacks):
             (message,) = check_token_keys()
-        assert message.id == "next.E231"
+        assert message.id == "next.defer.E008"
         assert "forge" in message.msg
         assert secret not in message.msg
 
@@ -272,10 +278,10 @@ class TestCheckTokenKeys:
 class TestCheckTokenCache:
     """``check_token_cache`` refuses a process-local token cache on deploy."""
 
-    def test_a_locmem_token_cache_reports_e223(self, settings) -> None:
+    def test_a_locmem_token_cache_reports_an_error(self, settings) -> None:
         settings.CACHES = {"default": {"BACKEND": _LOCMEM}}
         with override_next_settings(DEFER=_tokens(STORAGE="next.defer.CacheStorage")):
-            assert check_ids(check_token_cache()) == ["next.E223"]
+            assert check_ids(check_token_cache()) == ["next.defer.E003"]
 
     @pytest.mark.parametrize(
         "caches",
@@ -313,12 +319,12 @@ class TestCheckTokenBinding:
 
     @pytest.mark.usefixtures("minting")
     @pytest.mark.parametrize("binding", ["none", "next.defer.tokens.binding.NoBinding"])
-    def test_a_binding_turned_off_beside_accounts_reports_w186(
+    def test_a_binding_turned_off_beside_accounts_reports_a_warning(
         self, binding: str
     ) -> None:
         with override_next_settings(DEFER=_tokens(BINDING=binding)):
             (message,) = check_token_binding()
-        assert message.id == "next.W186"
+        assert message.id == "next.defer.W014"
         assert message.msg == (
             f"NEXT_FRAMEWORK['DEFER']['TOKENS']['OPTIONS']['BINDING'] {binding!r} "
             "binds nobody, in a project running AuthenticationMiddleware, so a "

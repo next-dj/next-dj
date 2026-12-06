@@ -5,15 +5,14 @@ Compiling the whole tree makes it a deployment check.
 
 from typing import TYPE_CHECKING
 
-from django.core.checks import CheckMessage, Error, Tags
+from django.core.checks import CheckMessage, Tags
 from django.template import TemplateDoesNotExist, TemplateSyntaxError
 
 from next.checks import NEXT, register
 from next.checks.common import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.pages import page
 from next.pages.checks.composed import is_templated
-
-from .codes import E_COMPOSED_TEMPLATE_SYNTAX
+from next.partial.codes import E_COMPOSED_TEMPLATE_SYNTAX
 
 
 if TYPE_CHECKING:
@@ -24,7 +23,7 @@ if TYPE_CHECKING:
 def check_composed_templates_compile(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when a composed page template fails to compile (`next.E072`).
+    """Error when a composed page template fails to compile (`next.partial.E007`).
 
     The zone checks skip such a page, so the error would otherwise surface as a 500.
     """
@@ -41,11 +40,10 @@ def check_composed_templates_compile(
                 page.composed_template_for(page_path)
             except TemplateSyntaxError as error:
                 messages.append(
-                    Error(
+                    E_COMPOSED_TEMPLATE_SYNTAX.emit(
                         f"The composed page template for {page_path} does not "
                         f"compile. {error}",
                         obj=str(page_path),
-                        id=E_COMPOSED_TEMPLATE_SYNTAX,
                     )
                 )
             except (TemplateDoesNotExist, OSError, ValueError):

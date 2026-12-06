@@ -90,7 +90,7 @@ class TestFormActionCollisions:
         )
         errors = check_form_action_collisions()
         assert len(errors) == 1
-        assert errors[0].id == "next.E041"
+        assert errors[0].id == "next.forms.E001"
         assert "dup" in errors[0].msg
         assert "move one to a different scope" in errors[0].msg
 
@@ -148,7 +148,7 @@ class TestFormActionCollisions:
 
 
 class TestSharedActionNameCollisions:
-    """E046 fires when one shared action name is declared in several modules."""
+    """next.forms.E004 fires when one shared action name is declared in many modules."""
 
     @staticmethod
     def _app_forms_file(tmp_path, app: str) -> str:
@@ -169,8 +169,8 @@ class TestSharedActionNameCollisions:
             )
         )
 
-    def test_same_shared_name_in_two_modules_is_e046(self, tmp_path) -> None:
-        """Two shared-scope declarations of one name produce a single E046."""
+    def test_same_shared_name_in_two_modules_is_an_error(self, tmp_path) -> None:
+        """Two shared-scope declarations of a name produce one next.forms.E004."""
         backend = RegistryFormActionBackend()
         self._register(
             backend, "contact_form", self._app_forms_file(tmp_path, "app_a"), "shared"
@@ -180,14 +180,14 @@ class TestSharedActionNameCollisions:
         )
         errors = check_shared_action_name_collisions()
         assert len(errors) == 1
-        assert errors[0].id == "next.E046"
+        assert errors[0].id == "next.forms.E004"
         assert "'contact_form'" in errors[0].msg
         assert "app_a.forms" in errors[0].msg
         assert "app_b.forms" in errors[0].msg
         assert "Meta.scope" in errors[0].msg
 
     def test_third_module_joins_the_same_error(self, tmp_path) -> None:
-        """A third declaring module folds into the existing E046 entry."""
+        """A third declaring module folds into the existing next.forms.E004 entry."""
         backend = RegistryFormActionBackend()
         for app in ("app_a", "app_b", "app_c"):
             self._register(
@@ -239,42 +239,42 @@ class TestFormActionBackendsConfigurationCheck:
         settings.NEXT_FRAMEWORK = "garbage"
         assert check_form_action_backends_configuration() == []
 
-    def test_non_list_setting_is_e044(self, settings) -> None:
+    def test_non_list_setting_is_an_error(self, settings) -> None:
         """Top-level value must be a list."""
         with written({"FORM_ACTION_BACKENDS": "x"}):
             errors = check_form_action_backends_configuration()
         assert len(errors) == 1
-        assert errors[0].id == "next.E044"
+        assert errors[0].id == "next.forms.E002"
 
-    def test_non_dict_entry_is_e058(self, settings) -> None:
+    def test_non_dict_entry_is_an_error(self, settings) -> None:
         """Each entry must be a dict."""
         settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": ["nope"]}
         errors = check_form_action_backends_configuration()
-        assert any(e.id == "next.E058" for e in errors)
+        assert any(e.id == "next.forms.E013" for e in errors)
 
-    def test_non_string_backend_is_e059(self, settings) -> None:
+    def test_non_string_backend_is_an_error(self, settings) -> None:
         """`BACKEND` must be a string."""
         settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": [{"BACKEND": 7}]}
         errors = check_form_action_backends_configuration()
-        assert any(e.id == "next.E059" for e in errors)
+        assert any(e.id == "next.forms.E014" for e in errors)
 
-    def test_unimportable_backend_is_e068(self, settings) -> None:
+    def test_unimportable_backend_is_an_error(self, settings) -> None:
         """A path that fails to import surfaces the original error."""
         settings.NEXT_FRAMEWORK = {
             "FORM_ACTION_BACKENDS": [{"BACKEND": "no.such.Module"}]
         }
         errors = check_form_action_backends_configuration()
         assert any(
-            e.id == "next.E068" and "cannot be imported" in e.msg for e in errors
+            e.id == "next.forms.E015" and "cannot be imported" in e.msg for e in errors
         )
 
-    def test_wrong_type_backend_is_e045(self, settings) -> None:
-        """A class that is not a `FormActionBackend` subclass triggers E045."""
+    def test_wrong_type_backend_is_an_error(self, settings) -> None:
+        """A class not subclassing `FormActionBackend` triggers next.forms.E003."""
         settings.NEXT_FRAMEWORK = {
             "FORM_ACTION_BACKENDS": [{"BACKEND": "django.http.HttpResponse"}]
         }
         errors = check_form_action_backends_configuration()
-        assert any(e.id == "next.E045" for e in errors)
+        assert any(e.id == "next.forms.E003" for e in errors)
 
     def test_valid_default_backend_is_clean(self, settings) -> None:
         """Default backend path passes the check without errors."""
@@ -325,7 +325,7 @@ def _shaper_errors(*backends: RegistryFormActionBackend) -> list:
 
 
 class TestFormActionShapersCheck:
-    """`next.E241` resolves the response shaper of every loaded backend."""
+    """`next.forms.E024` resolves the response shaper of every loaded backend."""
 
     def test_the_default_shaper_is_clean(self) -> None:
         assert _shaper_errors(RegistryFormActionBackend()) == []
@@ -354,9 +354,9 @@ class TestFormActionShapersCheck:
             pytest.param(42, "by dotted path", id="no-string"),
         ],
     )
-    def test_a_bad_shaper_is_e241(self, dotted: object, message: str) -> None:
+    def test_a_bad_shaper_is_an_error(self, dotted: object, message: str) -> None:
         (error,) = _shaper_errors(_shaper_backend(dotted))
-        assert error.id == "next.E241"
+        assert error.id == "next.forms.E024"
         assert message in error.msg
 
     def test_the_message_names_the_dotted_path(self) -> None:
@@ -364,9 +364,9 @@ class TestFormActionShapersCheck:
         (error,) = _shaper_errors(_shaper_backend(dotted))
         assert repr(dotted) in error.msg
 
-    def test_a_shaper_property_answering_no_shaper_is_e241(self) -> None:
+    def test_a_shaper_property_answering_no_shaper_is_an_error(self) -> None:
         (error,) = _shaper_errors(_ForeignShaperBackend())
-        assert error.id == "next.E241"
+        assert error.id == "next.forms.E024"
         assert "'_ForeignShaperBackend'" in error.msg
 
     def test_every_backend_is_resolved(self) -> None:
@@ -375,11 +375,11 @@ class TestFormActionShapersCheck:
             RegistryFormActionBackend(),
             _shaper_backend(f"{_CHECK_SHAPERS}._NoSuchShaper"),
         )
-        assert [error.id for error in errors] == ["next.E241", "next.E241"]
+        assert [error.id for error in errors] == ["next.forms.E024", "next.forms.E024"]
 
 
 class TestCheckFormsOutsideBaseDir:
-    """W046 warns when a form is declared outside BASE_DIR."""
+    """next.forms.W001 warns when a form is declared outside BASE_DIR."""
 
     def test_no_outside_classes_returns_empty(self) -> None:
         """No warnings when no forms are outside BASE_DIR."""
@@ -387,14 +387,14 @@ class TestCheckFormsOutsideBaseDir:
         assert check_forms_outside_base_dir() == []
 
     def test_outside_class_triggers_warning(self) -> None:
-        """A form class outside BASE_DIR produces a W046 warning."""
+        """A form class outside BASE_DIR produces a next.forms.W001 warning."""
         registration_diagnostics.outside_base_dir.clear()
         registration_diagnostics.outside_base_dir.append(
             ("OutsideForm", "/outside/dir/forms.py")
         )
         warnings = check_forms_outside_base_dir()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W046"
+        assert warnings[0].id == "next.forms.W001"
         assert "OutsideForm" in warnings[0].msg
         registration_diagnostics.outside_base_dir.clear()
 
@@ -406,12 +406,12 @@ class TestCheckFormsOutsideBaseDir:
         warnings = check_forms_outside_base_dir()
         assert len(warnings) == 2
         ids = {w.id for w in warnings}
-        assert ids == {"next.W046"}
+        assert ids == {"next.forms.W001"}
         registration_diagnostics.outside_base_dir.clear()
 
 
 class TestCheckInvalidFormMetaScope:
-    """E047 fires for a form Meta.scope and E085 for an @action scope."""
+    """next.forms.E005 fires for a form scope, next.forms.E019 for an @action scope."""
 
     def test_no_invalid_classes_returns_empty(self) -> None:
         """No errors when all forms have valid Meta.scope."""
@@ -419,32 +419,32 @@ class TestCheckInvalidFormMetaScope:
         assert check_invalid_form_meta_scope() == []
 
     def test_invalid_meta_scope_triggers_error(self) -> None:
-        """A form with invalid Meta.scope produces an E047 error."""
+        """A form with invalid Meta.scope produces an next.forms.E005 error."""
         registration_diagnostics.invalid_meta_scope.clear()
         registration_diagnostics.invalid_meta_scope.append(("BadScopeForm", "global"))
         errors = check_invalid_form_meta_scope()
         assert len(errors) == 1
-        assert errors[0].id == "next.E047"
+        assert errors[0].id == "next.forms.E005"
         assert "BadScopeForm" in errors[0].msg
         assert "global" in errors[0].msg
         registration_diagnostics.invalid_meta_scope.clear()
 
     def test_invalid_action_scope_triggers_error(self) -> None:
-        """An @action with an invalid scope produces an E085 error."""
+        """An @action with an invalid scope produces an next.forms.E019 error."""
         registration_diagnostics.invalid_action_scope.clear()
         registration_diagnostics.invalid_action_scope.append(
             ("bad_scope_handler", "global")
         )
         errors = check_invalid_form_meta_scope()
         assert len(errors) == 1
-        assert errors[0].id == "next.E085"
+        assert errors[0].id == "next.forms.E019"
         assert "Action 'bad_scope_handler'" in errors[0].msg
         assert "global" in errors[0].msg
         registration_diagnostics.invalid_action_scope.clear()
 
 
 class TestCheckActionAppliedToClass:
-    """E053 fires when @action was applied to a class."""
+    """next.forms.E011 fires when @action was applied to a class."""
 
     def test_no_class_applications_returns_empty(self) -> None:
         """No errors when @action was never applied to a class."""
@@ -452,17 +452,17 @@ class TestCheckActionAppliedToClass:
         assert check_action_applied_to_class() == []
 
     def test_class_application_triggers_error(self) -> None:
-        """Using @action on a class produces an E053 error."""
+        """Using @action on a class produces an next.forms.E011 error."""
         registration_diagnostics.action_applied_to_class.clear()
         registration_diagnostics.action_applied_to_class.append("MyBadClass")
         errors = check_action_applied_to_class()
         assert len(errors) == 1
-        assert errors[0].id == "next.E053"
+        assert errors[0].id == "next.forms.E011"
         assert "MyBadClass" in errors[0].msg
         registration_diagnostics.action_applied_to_class.clear()
 
     def test_applying_action_to_class_surfaces_through_check(self) -> None:
-        """@action on a class returns it untouched and the E053 check fires."""
+        """@action on a class returns it untouched and next.forms.E011 fires."""
         registration_diagnostics.action_applied_to_class.clear()
 
         @action("bad_class")
@@ -472,13 +472,13 @@ class TestCheckActionAppliedToClass:
         assert isinstance(BadTargetClass, type)
         errors = check_action_applied_to_class()
         assert len(errors) == 1
-        assert errors[0].id == "next.E053"
+        assert errors[0].id == "next.forms.E011"
         assert "BadTargetClass" in errors[0].msg
         registration_diagnostics.action_applied_to_class.clear()
 
 
 class TestCheckFormWizardSteps:
-    """E050 fires when a wizard declares no steps."""
+    """next.forms.E008 fires when a wizard declares no steps."""
 
     def test_no_stepless_wizards_returns_empty(self) -> None:
         """No errors when every wizard declares steps."""
@@ -486,18 +486,18 @@ class TestCheckFormWizardSteps:
         assert check_form_wizard_steps() == []
 
     def test_stepless_wizard_triggers_error(self) -> None:
-        """A wizard with empty Meta.steps produces an E050 error."""
+        """A wizard with empty Meta.steps produces an next.forms.E008 error."""
         registration_diagnostics.wizard_without_steps.clear()
         registration_diagnostics.wizard_without_steps.append("EmptyWizard")
         errors = check_form_wizard_steps()
         assert len(errors) == 1
-        assert errors[0].id == "next.E050"
+        assert errors[0].id == "next.forms.E008"
         assert "EmptyWizard" in errors[0].msg
         registration_diagnostics.wizard_without_steps.clear()
 
 
 class TestCheckFormWizardBackend:
-    """E051 and E069 to E071 fire for a malformed FORM_WIZARD_BACKEND."""
+    """The wizard backend checks fire for a malformed FORM_WIZARD_BACKEND."""
 
     def test_no_setting_yields_no_errors(self, settings) -> None:
         """An absent key returns an empty list."""
@@ -521,27 +521,27 @@ class TestCheckFormWizardBackend:
         """The default cache backend config passes the check."""
         assert check_form_wizard_backend() == []
 
-    def test_non_dict_config_is_e051(self) -> None:
-        """A non-dict config triggers E051."""
+    def test_non_dict_config_is_an_error(self) -> None:
+        """A non-dict config triggers next.forms.E009."""
         with written({"FORM_WIZARD_BACKEND": ["not", "a", "dict"]}):
             errors = check_form_wizard_backend()
         assert len(errors) == 1
-        assert errors[0].id == "next.E051"
+        assert errors[0].id == "next.forms.E009"
 
     @override_settings(NEXT_FRAMEWORK={"FORM_WIZARD_BACKEND": {"BACKEND": 7}})
-    def test_non_string_backend_is_e069(self) -> None:
+    def test_non_string_backend_is_an_error(self) -> None:
         """`BACKEND` must be a string."""
         errors = check_form_wizard_backend()
-        assert any(e.id == "next.E069" for e in errors)
+        assert any(e.id == "next.forms.E016" for e in errors)
 
     @override_settings(
         NEXT_FRAMEWORK={"FORM_WIZARD_BACKEND": {"BACKEND": "no.such.Module"}}
     )
-    def test_unimportable_backend_is_e070(self) -> None:
-        """A path that fails to import surfaces an E070 error."""
+    def test_unimportable_backend_is_an_error(self) -> None:
+        """A path that fails to import surfaces an next.forms.E017 error."""
         errors = check_form_wizard_backend()
         assert any(
-            e.id == "next.E070" and "cannot be imported" in e.msg for e in errors
+            e.id == "next.forms.E017" and "cannot be imported" in e.msg for e in errors
         )
 
     @override_settings(
@@ -549,11 +549,11 @@ class TestCheckFormWizardBackend:
             "FORM_WIZARD_BACKEND": {"BACKEND": "next.forms.RegistryFormActionBackend"}
         }
     )
-    def test_non_wizard_backend_class_is_e071(self) -> None:
-        """A real class that is not a FormWizardBackend triggers E071."""
+    def test_non_wizard_backend_class_is_an_error(self) -> None:
+        """A real class that is not a FormWizardBackend triggers next.forms.E018."""
         errors = check_form_wizard_backend()
         assert len(errors) == 1
-        assert errors[0].id == "next.E071"
+        assert errors[0].id == "next.forms.E018"
         assert "FormWizardBackend" in errors[0].msg
 
 
@@ -562,7 +562,7 @@ def _without_sessions(installed_apps: list[str]) -> list[str]:
 
 
 class TestCheckFormWizardSessions:
-    """W056 warns about session-bound storage without django.contrib.sessions."""
+    """next.forms.W004 warns of session storage without django.contrib.sessions."""
 
     def _register_wizard(self) -> None:
         form_action_manager.register_action(
@@ -588,14 +588,14 @@ class TestCheckFormWizardSessions:
         assert check_form_wizard_sessions() == []
 
     def test_non_string_backend_is_clean(self, settings) -> None:
-        """A malformed BACKEND value is E051 territory, not W056."""
+        """A malformed BACKEND is next.forms.E009 territory, not next.forms.W004."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         settings.NEXT_FRAMEWORK = {"FORM_WIZARD_BACKEND": {"BACKEND": 7}}
         self._register_wizard()
         assert check_form_wizard_sessions() == []
 
     def test_unimportable_backend_is_clean(self, settings) -> None:
-        """An unimportable BACKEND path is E051 territory, not W056."""
+        """An unimportable BACKEND is next.forms.E009 territory, not next.forms.W004."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         settings.NEXT_FRAMEWORK = {"FORM_WIZARD_BACKEND": {"BACKEND": "no.such.Module"}}
         self._register_wizard()
@@ -610,15 +610,15 @@ class TestCheckFormWizardSessions:
         self._register_wizard()
         assert check_form_wizard_sessions() == []
 
-    def test_default_backend_without_sessions_is_w056(self, settings) -> None:
-        """The default session backend without sessions produces W056."""
+    def test_default_backend_without_sessions_is_a_warning(self, settings) -> None:
+        """The default session backend without sessions produces next.forms.W004."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         self._register_wizard()
         warnings = check_form_wizard_sessions()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W056"
+        assert warnings[0].id == "next.forms.W004"
 
-    def test_cache_backend_without_sessions_is_w056(self, settings) -> None:
+    def test_cache_backend_without_sessions_is_a_warning(self, settings) -> None:
         """The cache backend keys by session and warns without sessions too."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         settings.NEXT_FRAMEWORK = {
@@ -630,10 +630,10 @@ class TestCheckFormWizardSessions:
         self._register_wizard()
         warnings = check_form_wizard_sessions()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W056"
+        assert warnings[0].id == "next.forms.W004"
 
     def test_second_backend_wizard_is_visible(self, settings, monkeypatch) -> None:
-        """A wizard owned by a non-default backend still triggers W056."""
+        """A wizard owned by a non-default backend still triggers next.forms.W004."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         first = RegistryFormActionBackend()
         second = RegistryFormActionBackend()
@@ -647,27 +647,27 @@ class TestCheckFormWizardSessions:
         )
         monkeypatch.setattr(form_action_manager, "_backends", [first, second])
         warnings = check_form_wizard_sessions()
-        assert [w.id for w in warnings] == ["next.W056"]
+        assert [w.id for w in warnings] == ["next.forms.W004"]
 
 
-class _W057StepForm(django_forms.Form):
+class _StepActionForm(django_forms.Form):
     """Plain step form registered manually as a standalone action in tests."""
 
     name = django_forms.CharField()
 
 
-class _W057Wizard(FormWizard):
+class _StepActionWizard(FormWizard):
     """Wizard kept out of auto-registration and registered manually in tests."""
 
     class Meta:
         """One static step pointing at the shared test form."""
 
         abstract = True
-        steps: ClassVar = [("identity", _W057StepForm)]
+        steps: ClassVar = [("identity", _StepActionForm)]
 
 
 class TestCheckWizardStepActions:
-    """W057 warns when a step doubles as a standalone action."""
+    """next.forms.W005 warns when a step doubles as a standalone action."""
 
     def _isolated_backend(self, monkeypatch) -> RegistryFormActionBackend:
         backend = RegistryFormActionBackend()
@@ -680,30 +680,30 @@ class TestCheckWizardStepActions:
         if with_step_action:
             backend.register_action(
                 ActionRegistration(
-                    name="w057_step_form",
+                    name="step_form_as_action",
                     file_path=_FAKE_FILE,
                     scope="shared",
-                    form_class=_W057StepForm,
+                    form_class=_StepActionForm,
                 )
             )
         backend.register_action(
             ActionRegistration(
-                name="w057_wizard",
+                name="wizard_with_step_action",
                 file_path=_FAKE_FILE,
                 scope="shared",
-                wizard_class=_W057Wizard,
+                wizard_class=_StepActionWizard,
             )
         )
 
-    def test_step_registered_as_action_is_w057(self, monkeypatch) -> None:
-        """A step class living in the action registry produces W057."""
+    def test_step_registered_as_action_is_a_warning(self, monkeypatch) -> None:
+        """A step class living in the action registry produces next.forms.W005."""
         backend = self._isolated_backend(monkeypatch)
         self._register(backend, with_step_action=True)
         warnings = check_wizard_step_actions()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W057"
-        assert "_W057StepForm" in warnings[0].msg
-        assert "w057_step_form" in warnings[0].msg
+        assert warnings[0].id == "next.forms.W005"
+        assert "_StepActionForm" in warnings[0].msg
+        assert "step_form_as_action" in warnings[0].msg
 
     def test_unregistered_step_is_clean(self, monkeypatch) -> None:
         """A step class absent from the action registry yields no warning."""
@@ -716,11 +716,11 @@ class TestCheckWizardStepActions:
         backend = self._isolated_backend(monkeypatch)
         backend.register_action(
             ActionRegistration(
-                name="w057_factory",
+                name="step_action_factory",
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=lambda: None,
-                form_class=lambda: _W057StepForm,
+                form_class=lambda: _StepActionForm,
             )
         )
         self._register(backend, with_step_action=False)
@@ -786,15 +786,15 @@ def _wizard_registration(name: str, wizard_class: type) -> ActionRegistration:
 
 
 class TestCheckWizardStepFileFields:
-    """W058 warns about a FileField inside static steps."""
+    """next.forms.W006 warns about a FileField inside static steps."""
 
     def test_file_and_image_steps_each_warn(self, monkeypatch) -> None:
-        """FileField and ImageField steps each produce one W058 warning."""
+        """FileField and ImageField steps each produce one next.forms.W006 warning."""
         _isolated_backend_with(
             monkeypatch, _wizard_registration("file_wizard", _FileStepsWizard)
         )
         warnings = check_wizard_step_file_fields()
-        assert [w.id for w in warnings] == ["next.W058", "next.W058"]
+        assert [w.id for w in warnings] == ["next.forms.W006", "next.forms.W006"]
         assert "'docs'" in warnings[0].msg
         assert "'photo'" in warnings[1].msg
         assert "_FileStepsWizard" in warnings[0].msg
@@ -861,16 +861,16 @@ class _DisjointWizard(FormWizard):
 
 
 class TestCheckWizardStepFieldCollisions:
-    """W059 warns about field names shared across steps."""
+    """next.forms.W007 warns about field names shared across steps."""
 
     def test_colliding_field_warns_with_step_names(self, monkeypatch) -> None:
-        """A field declared by two steps produces one W059 naming both."""
+        """A field declared by two steps produces one next.forms.W007 naming both."""
         _isolated_backend_with(
             monkeypatch, _wizard_registration("colliding_wizard", _CollidingWizard)
         )
         warnings = check_wizard_step_field_collisions()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.W059"
+        assert warnings[0].id == "next.forms.W007"
         assert "_CollidingWizard" in warnings[0].msg
         assert "'email'" in warnings[0].msg
         assert "'identity', 'scope'" in warnings[0].msg
@@ -922,7 +922,7 @@ def _page_wizard_registration(
 
 
 class TestCheckWizardUrlParamRoute:
-    """E054 fires when a page-scoped wizard page path lacks the url_param segment."""
+    """next.forms.E012 fires when a page-scoped wizard path lacks the url_param."""
 
     def test_page_path_with_segment_is_clean(self, monkeypatch) -> None:
         """A page path carrying the [step] directory passes the check."""
@@ -934,8 +934,8 @@ class TestCheckWizardUrlParamRoute:
         )
         assert check_wizard_url_param_route() == []
 
-    def test_page_path_without_segment_is_e054(self, monkeypatch) -> None:
-        """A page path without the [step] directory produces E054."""
+    def test_page_path_without_segment_is_an_error(self, monkeypatch) -> None:
+        """A page path without the [step] directory produces next.forms.E012."""
         _isolated_backend_with(
             monkeypatch,
             _page_wizard_registration(
@@ -944,7 +944,7 @@ class TestCheckWizardUrlParamRoute:
         )
         errors = check_wizard_url_param_route()
         assert len(errors) == 1
-        assert errors[0].id == "next.E054"
+        assert errors[0].id == "next.forms.E012"
         assert "_CleanStepsWizard" in errors[0].msg
         assert "[step]" in errors[0].msg
 
@@ -958,7 +958,7 @@ class TestCheckWizardUrlParamRoute:
         )
         assert check_wizard_url_param_route() == []
 
-    def test_custom_url_param_mismatch_is_e054(self, monkeypatch) -> None:
+    def test_custom_url_param_mismatch_is_an_error(self, monkeypatch) -> None:
         """A [step] directory does not satisfy a wizard reading `stage`."""
         _isolated_backend_with(
             monkeypatch,
@@ -967,7 +967,7 @@ class TestCheckWizardUrlParamRoute:
             ),
         )
         errors = check_wizard_url_param_route()
-        assert [error.id for error in errors] == ["next.E054"]
+        assert [error.id for error in errors] == ["next.forms.E012"]
         assert "[stage]" in errors[0].msg
 
     @pytest.mark.parametrize(
@@ -1009,7 +1009,7 @@ class TestCheckWizardUrlParamRoute:
 
 
 class TestCheckFormAnchorFiles:
-    """E052 and E086 fire for a malformed FORM_ANCHOR_FILES setting."""
+    """next.forms.E010 and next.forms.E020 fire for a malformed FORM_ANCHOR_FILES."""
 
     def test_settings_not_dict_yields_no_errors(self, settings) -> None:
         """`NEXT_FRAMEWORK` not being a dict short-circuits cleanly."""
@@ -1040,18 +1040,18 @@ class TestCheckFormAnchorFiles:
             pytest.param(7, id="non-collection"),
         ],
     )
-    def test_non_list_value_is_e052(self, value: object) -> None:
+    def test_non_list_value_is_an_error(self, value: object) -> None:
         """Only a list round-trips the settings merge, anything else is rejected."""
         with written({"FORM_ANCHOR_FILES": value}):
             errors = check_form_anchor_files()
         assert len(errors) == 1
-        assert errors[0].id == "next.E052"
+        assert errors[0].id == "next.forms.E010"
         assert "list of strings" in errors[0].msg
 
     @override_settings(NEXT_FRAMEWORK={"FORM_ANCHOR_FILES": ["page.py", 7]})
-    def test_non_string_member_is_e086(self) -> None:
+    def test_non_string_member_is_an_error(self) -> None:
         """A collection with a non-string member is rejected."""
         errors = check_form_anchor_files()
         assert len(errors) == 1
-        assert errors[0].id == "next.E086"
+        assert errors[0].id == "next.forms.E020"
         assert "only strings" in errors[0].msg

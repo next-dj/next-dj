@@ -5,10 +5,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from django.conf import settings
-from django.core.checks import CheckMessage, Error, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 from django.utils import translation
 
 from next.checks import NEXT, SEO, register
+from next.pages.codes import (
+    E_METADATA_TITLE_TEMPLATE_INVALID,
+    W_METADATA_TITLE_TEMPLATE_WITHOUT_TITLE,
+)
 from next.pages.errors import PageMetadataTemplateError
 from next.pages.metadata.scope import SITE_SOURCE
 from next.pages.metadata.titles import template_has_title
@@ -118,19 +122,17 @@ def _template_message(
     item = finding.item
     where = _under_languages(codes)
     if finding.detail is not None:
-        return Error(
+        return E_METADATA_TITLE_TEMPLATE_INVALID.emit(
             f"{item.source} declares the title template {finding.text!r}{where}, "
             f"which {finding.detail}. Only {{title}} and {{site_name}} are "
             "substituted, as bare placeholders.",
             obj=item.obj,
-            id="next.E099",
         )
-    return DjangoWarning(
+    return W_METADATA_TITLE_TEMPLATE_WITHOUT_TITLE.emit(
         f"{item.source} declares the title template {finding.text!r}{where}, which "
         "never names {title}, so every page under it renders the same title.",
         hint=_TEMPLATE_HINT,
         obj=item.obj,
-        id="next.W084",
     )
 
 
@@ -138,7 +140,7 @@ def _template_message(
 def check_metadata_title_templates(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Parse every title template under every language (`next.E099`, `next.W084`).
+    """Parse each title template per language (`next.pages.E020`, `next.pages.W006`).
 
     The settings tier and each page's own dict are read, one finding per template.
     """

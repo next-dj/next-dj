@@ -78,7 +78,7 @@ class Command(StaticfilesRunserverCommand):
     def inner_run(self, *args: Any, **options: Any) -> None:
         """Check the project as Django does, then serve it over ASGI when it can.
 
-        The checks run before the server resolves, so a bad `DEV_SERVER` is `E212`.
+        A bad `DEV_SERVER` is `next.server.E001`, since checks run before it resolves.
         """
         if options.get("use_wsgi"):
             super().inner_run(*args, **options)
@@ -123,11 +123,11 @@ class Command(StaticfilesRunserverCommand):
 
 
 def _configured_server() -> ASGIServer | None:
-    """Return the development server, a bad `DEV_SERVER` as the error naming `E212`."""
+    """Return the development server, a bad `DEV_SERVER` as `next.server.E001`."""
     try:
         return asgi_server()
     except ImproperlyConfigured as exc:
-        msg = f"{exc} (next.E212)"
+        msg = f"{exc} (next.server.E001)"
         raise CommandError(msg) from exc
 
 

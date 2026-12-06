@@ -159,7 +159,7 @@ class PollsConfig(AppConfig):
         default_stems.register("template", "page")
 ```
 
-The `vue` kind binds the `.vue` extension to the `scripts` slot and reuses the framework built-in `render_module_tag`. Reusing a built-in renderer is what earns the kind a client insertion verb: every asset in a patch envelope carries a `load` field, and the `.vue` files ride out as `load: "module"` while the co-located `component.css` rides as `load: "link"`. A kind registered with a renderer of your own carries no verb and its assets reach the browser only on a full render, which the framework reports as `next.W074`. Nothing else lives in `ready()`. The framework imports the `deps.py` and `signals.py` of every installed app at startup, so [`polls/deps.py`](polls/deps.py) registers the `DPoll` provider and [`polls/signals.py`](polls/signals.py) wires the Vite dev-asset injector and the `action_dispatched` listener that publishes through the framework realtime API.
+The `vue` kind binds the `.vue` extension to the `scripts` slot and reuses the framework built-in `render_module_tag`. Reusing a built-in renderer is what earns the kind a client insertion verb: every asset in a patch envelope carries a `load` field, and the `.vue` files ride out as `load: "module"` while the co-located `component.css` rides as `load: "link"`. A kind registered with a renderer of your own carries no verb and its assets reach the browser only on a full render, which the framework reports as `next.static.W004`. Nothing else lives in `ready()`. The framework imports the `deps.py` and `signals.py` of every installed app at startup, so [`polls/deps.py`](polls/deps.py) registers the `DPoll` provider and [`polls/signals.py`](polls/signals.py) wires the Vite dev-asset injector and the `action_dispatched` listener that publishes through the framework realtime API.
 
 ### 3. The authorized topic stream
 
@@ -218,7 +218,7 @@ Two serialize providers feed one JS object here, the component-level `results` a
 
 ### 7. Inherit context across the layout chain
 
-`polls/page.py` declares `active_polls_count` with `inherit_context=True` so descendant pages, including the detail page and its child stream endpoint, share the same value without a second query. Both index callables ask [`polls/services.py`](polls/services.py), `poll_index()` over the `with_totals()` method of `PollQuerySet` and `poll_count()`, since a poll has no owner to narrow it by and a page tree reads only through `visible_to(...)` or a function of `services.py`. The root layout reads it for the header badge inside the `open-polls` zone, so the client router keeps the layout across a navigation and re-renders only the badge beside the new page, which is what `next.W183` asks of a layout that reads a page key. The `[int:id]/page.py` adds `poll` with `inherit_context=True`. The nested `[int:id]/layout.djx` and the inner template both consume `poll` directly, demonstrating context flow without a context processor.
+`polls/page.py` declares `active_polls_count` with `inherit_context=True` so descendant pages, including the detail page and its child stream endpoint, share the same value without a second query. Both index callables ask [`polls/services.py`](polls/services.py), `poll_index()` over the `with_totals()` method of `PollQuerySet` and `poll_count()`, since a poll has no owner to narrow it by and a page tree reads only through `visible_to(...)` or a function of `services.py`. The root layout reads it for the header badge inside the `open-polls` zone, so the client router keeps the layout across a navigation and re-renders only the badge beside the new page, which is what `next.router.W004` asks of a layout that reads a page key. The `[int:id]/page.py` adds `poll` with `inherit_context=True`. The nested `[int:id]/layout.djx` and the inner template both consume `poll` directly, demonstrating context flow without a context processor.
 
 ### 8. DI through `DPoll[Poll]`
 
@@ -322,5 +322,5 @@ Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and
 - [`next/static/signals.py`](../../next/static/signals.py): `collector_finalized` signal that drives the Vite dev preamble.
 - [`next/components/context.py`](../../next/components/context.py): `@component.context` and the `serialize=True` flag.
 - [`next/pages/metadata/`](../../next/pages/metadata/): the metadata chain behind the index dict and the `@page.metadata` callable of section 10.
-- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.W074` for a kind with no insertion verb.
+- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.static.W004` for a kind with no insertion verb.
 - [`next/intercept.py`](../../next/intercept.py) and [`next/partial/intercept.py`](../../next/partial/intercept.py): the intercept table and the zone selection of section 12.

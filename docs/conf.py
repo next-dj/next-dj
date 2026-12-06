@@ -5,6 +5,7 @@ from pathlib import Path
 # add the project root to the Python path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
 # configure Django settings for documentation
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'django.conf.global_settings')
@@ -63,6 +64,7 @@ extensions = [
     "sphinx_copybutton",
     "sphinxcontrib.mermaid",
     "sphinx_reredirects",
+    "checkcodes",
 ]
 
 # mermaid configuration

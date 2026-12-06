@@ -95,16 +95,16 @@ Every step form subclasses ``django.forms`` directly.
 A step is not a standalone action, so a plain Django form has nothing to register and nothing to suppress.
 The wizard never runs ``get_initial`` or ``on_valid`` on a step, so a plain Django form is the canonical base, see `How step forms differ from standalone forms`_.
 A ``next.forms`` base can still serve as a step, but then it must set ``Meta.abstract = True``.
-Without the flag ``__init_subclass__`` registers the step as its own form action, and the ``next.W057`` system check warns about the double role.
+Without the flag ``__init_subclass__`` registers the step as its own form action, and the :checkcode:`next.forms.W005` system check warns about the double role.
 The registered step stays a live POST endpoint beside the wizard whatever its base, and a ``ModelForm`` step adds to that a default ``on_valid`` that saves a partial row.
 See :ref:`Preventing registration <topics-forms-actions-abstract>` for the ``Meta.abstract`` semantics.
 
 ``Meta.steps`` is required.
-An empty or missing list triggers the ``next.E050`` system check and the wizard is not usable.
+An empty or missing list triggers the :checkcode:`next.forms.E008` system check and the wizard is not usable.
 
 Keep ``FileField`` and ``ImageField`` out of step forms.
 Wizard storage persists each step's ``cleaned_data`` between requests, and an uploaded file does not survive that round trip.
-The ``next.W058`` check flags a file field in a static step.
+The :checkcode:`next.forms.W006` check flags a file field in a static step.
 Collect the upload in a standalone form action instead.
 
 ``Meta.url_param`` names the URL kwarg that carries the active step.
@@ -137,7 +137,7 @@ It returns that step's stored dict, or ``None`` when the step has not been submi
 The base implementation raises ``NotImplementedError``, so every wizard subclass must override it.
 Return any ``HttpResponse``, most often a redirect away from the wizard.
 
-A field declared by two steps is statically flagged by the ``next.W059`` check, since the merge silently keeps the last value.
+A field declared by two steps is statically flagged by the :checkcode:`next.forms.W007` check, since the merge silently keeps the last value.
 ``Meta.success_message`` works on a wizard too.
 The message is flashed once, after ``done`` succeeds, interpolated over the merged step data, with ``get_success_message`` as the dynamic override.
 ``Meta.success_url`` has no effect on a wizard, because ``done`` returns the response itself and no default ``on_valid`` runs to read the key.
@@ -338,7 +338,7 @@ Routing and back-navigation
 
 The wizard lives on a route that captures the step segment, such as ``request/[step]/``.
 The captured kwarg name matches ``Meta.url_param``.
-A route that captures kwargs but not the ``Meta.url_param`` name raises :exc:`~django.core.exceptions.ImproperlyConfigured` at request time instead of silently pinning the wizard to its first step, which also covers shared wizards the static ``next.E054`` check cannot see.
+A route that captures kwargs but not the ``Meta.url_param`` name raises :exc:`~django.core.exceptions.ImproperlyConfigured` at request time instead of silently pinning the wizard to its first step, which also covers shared wizards the static :checkcode:`next.forms.E012` check cannot see.
 
 On a valid non-final step the dispatcher saves the step data and redirects to the next step's URL.
 The redirect reuses the current page path and swaps the step segment, so ``request/identity/`` becomes ``request/scope/``.
@@ -414,13 +414,13 @@ See :doc:`signals` for the payloads and the receiver-wiring pattern.
 System checks
 -------------
 
-``next.E050`` guards the steps declaration, and ``next.E051`` with ``next.E069`` through ``next.E071`` guard the wizard backend configuration.
-``next.E054`` errors when a page-scoped wizard's page path has no ``[url_param]`` directory, so the route never captures the step kwarg and the wizard cannot advance past its first step.
+:checkcode:`next.forms.E008` guards the steps declaration, and :checkcode:`next.forms.E009` with :checkcode:`next.forms.E016` to :checkcode:`next.forms.E018` guard the wizard backend configuration.
+:checkcode:`next.forms.E012` errors when a page-scoped wizard's page path has no ``[url_param]`` directory, so the route never captures the step kwarg and the wizard cannot advance past its first step.
 Add a ``[step]`` route segment or point ``Meta.url_param`` at the captured kwarg.
-``next.W056`` warns when wizards are registered and the configured backend needs Django sessions while ``django.contrib.sessions`` is not installed.
-``next.W057`` warns when a static ``Meta.steps`` form class is also registered as a standalone action, which the plain-Django-form step pattern avoids.
-``next.W058`` warns when a static step declares a ``FileField`` or ``ImageField``, whose uploads do not survive the draft round trip.
-``next.W059`` warns when two static steps declare the same field name, where ``get_all_cleaned_data()`` keeps the last value and ``get_cleaned_data_for_step`` gives per-step access.
+:checkcode:`next.forms.W004` warns when wizards are registered and the configured backend needs Django sessions while ``django.contrib.sessions`` is not installed.
+:checkcode:`next.forms.W005` warns when a static ``Meta.steps`` form class is also registered as a standalone action, which the plain-Django-form step pattern avoids.
+:checkcode:`next.forms.W006` warns when a static step declares a ``FileField`` or ``ImageField``, whose uploads do not survive the draft round trip.
+:checkcode:`next.forms.W007` warns when two static steps declare the same field name, where ``get_all_cleaned_data()`` keeps the last value and ``get_cleaned_data_for_step`` gives per-step access.
 The static-step checks read ``static_steps()``, so a ``get_steps`` override is not visible to them.
 See :doc:`/content/ref/system-checks` for their conditions, and run ``uv run python manage.py check`` after editing a wizard or its backend.
 

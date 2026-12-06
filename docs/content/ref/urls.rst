@@ -43,7 +43,7 @@ Backends
      - The include route of a ``pages()`` tree as a trail, ``[name]`` for each named group, and ``None`` for a tree of ``next.urls``.
    * - ``key``
      - The name the co-located ``layout`` and ``template`` assets of the tree are published under, such as ``blog/pages``.
-       ``None`` serves none of them and draws ``next.W132``, see :ref:`topics-static-name-resolution-colocated`.
+       ``None`` serves none of them and draws :checkcode:`next.static.W014`, see :ref:`topics-static-name-resolution-colocated`.
 
 ``prefix``, ``namespace``, ``trail``, and ``key`` default, so ``PageRoot(path=..., label=...)`` from a custom backend reports a tree of ``next.urls``.
 ``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by, prefix included, read from ``trail`` when it is set and from ``prefix`` otherwise.
@@ -291,57 +291,57 @@ Checks
 
       * - Error
         - Condition
-      * - ``next.E022``
+      * - :checkcode:`next.urls.E009`
         - ``PAGE_BACKENDS`` is an empty list.
-      * - ``next.E002``
+      * - :checkcode:`next.urls.E001`
         - An entry in ``PAGE_BACKENDS`` is not a dictionary.
-      * - ``next.E003``
+      * - :checkcode:`next.urls.E002`
         - An entry carries no ``BACKEND`` key.
-      * - ``next.E004``
+      * - :checkcode:`next.urls.E003`
         - ``BACKEND`` names a path that is neither registered nor importable as a ``PageBackend`` subclass.
-      * - ``next.E024``
+      * - :checkcode:`next.urls.E010`
         - A ``FilePageBackend`` entry carries no ``PAGES_DIR``.
-      * - ``next.E027``
+      * - :checkcode:`next.urls.E012`
         - ``PAGES_DIR`` is not a string.
-      * - ``next.E025``
+      * - :checkcode:`next.urls.E011`
         - A ``FilePageBackend`` entry carries no ``APP_DIRS``.
-      * - ``next.E005``
+      * - :checkcode:`next.urls.E004`
         - ``APP_DIRS`` is not a boolean.
-      * - ``next.E006``
+      * - :checkcode:`next.urls.E005`
         - ``DIRS`` is not a list.
-      * - ``next.E094``
+      * - :checkcode:`next.urls.E016`
         - ``OPTIONS`` is not a dictionary.
-      * - ``next.E095``
+      * - :checkcode:`next.urls.E017`
         - ``OPTIONS['context_processors']`` is not a list.
-      * - ``next.E096``
+      * - :checkcode:`next.urls.E018`
         - ``OPTIONS['context_processors']`` holds an entry that is not a string.
-      * - ``next.E097``
+      * - :checkcode:`next.urls.E019`
         - ``OPTIONS`` names a key other than ``context_processors``.
-      * - ``next.E035``
+      * - :checkcode:`next.conf.E001`
         - An entry carries a key outside its allowed set, ``BACKEND``, ``APP_DIRS``, ``DIRS``, ``OPTIONS``, and ``PAGES_DIR`` for a file router, ``BACKEND`` alone otherwise.
 
 ``check_route_manager``.
-   Reports ``next.E007`` once per run for a router that cannot be built, since every check that walks the routers skips that failure silently.
+   Reports :checkcode:`next.urls.E006` once per run for a router that cannot be built, since every check that walks the routers skips that failure silently.
 
 ``check_url_patterns``.
    Collects patterns from every configured tree, application pages and root ``DIRS`` alike.
-   Fails with ``next.E015`` when two file routes convert to exactly the same Django path string.
+   Fails with :checkcode:`next.urls.E007` when two file routes convert to exactly the same Django path string.
    Routes are compared from the URLconf root, the prefixes of ``pages()`` includes too, so two trees placed onto one URL conflict as well.
-   Fails with ``next.E028`` when a route repeats a captured parameter name, listing every conflicting name.
-   Fails with ``next.E152`` when a page captures a name the ``pages()`` prefix of its tree captures already, naming the page and the prefix.
-   Fails with ``next.E082`` for any other refusal the parser raises for a bracket segment, so a page the router left unrouted for a name the route compiler would reject is named at check time.
-   Reports ``next.E016`` when pattern collection from a router raises.
+   Fails with :checkcode:`next.urls.E013` when a route repeats a captured parameter name, listing every conflicting name.
+   Fails with :checkcode:`next.urls.E021` when a page captures a name the ``pages()`` prefix of its tree captures already, naming the page and the prefix.
+   Fails with :checkcode:`next.urls.E015` for any other refusal the parser raises for a bracket segment, so a page the router left unrouted for a name the route compiler would reject is named at check time.
+   Reports :checkcode:`next.urls.E008` when pattern collection from a router raises.
 
 ``check_reserved_url_parameters``.
-   Fails with ``next.E217`` when a bracket segment takes a name dependency injection reserves, such as ``form``, ``request`` or ``self``.
+   Fails with :checkcode:`next.urls.E022` when a bracket segment takes a name dependency injection reserves, such as ``form``, ``request`` or ``self``.
    ``check_url_patterns`` leaves that refusal to this check, so it surfaces once.
 
 ``check_reverse_name_collisions``.
-   Fails with ``next.E039`` when two distinct routes collapse to the same reverse URL name within one namespace.
-   It reuses the same pattern collection but leaves collection errors to ``check_url_patterns``, so ``next.E016`` surfaces only once.
+   Fails with :checkcode:`next.urls.E014` when two distinct routes collapse to the same reverse URL name within one namespace.
+   It reuses the same pattern collection but leaves collection errors to ``check_url_patterns``, so :checkcode:`next.urls.E008` surfaces only once.
 
 ``check_framework_routes_reachable``.
-   Fails with ``next.E149`` when ``ROOT_URLCONF`` resolves a framework endpoint such as ``_next/csrf/`` to another view.
+   Fails with :checkcode:`next.urls.E020` when ``ROOT_URLCONF`` resolves a framework endpoint such as ``_next/csrf/`` to another view.
 
 .. automodule:: next.urls.checks
    :members:

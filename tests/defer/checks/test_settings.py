@@ -24,7 +24,7 @@ class TestCheckDeferSettings:
         [
             pytest.param(
                 {"DELIVERY": {"OPTIONS": {"SYNC_WORKERS": "thread"}}},
-                "next.E076",
+                "next.conf.E002",
                 "NEXT_FRAMEWORK['DEFER']['DELIVERY']['OPTIONS']['SYNC_WORKERS'] must be "
                 "'inline' or 'stream', got 'thread'. The first read of the scope "
                 "raises ImproperlyConfigured for it.",
@@ -32,7 +32,7 @@ class TestCheckDeferSettings:
             ),
             pytest.param(
                 {"MORE": {"MAX_RESTORE": 3}},
-                "next.E035",
+                "next.conf.E001",
                 "NEXT_FRAMEWORK['DEFER'] has unknown keys 'MORE'. Allowed keys are "
                 "ADMISSION, CONNECTION_STATE, DEADLINE, DEADLINE_TO_DB, DELIVERY, "
                 "EXECUTOR, MAX_BOUNDARIES, MAX_DEPTH, MAX_INSTANCES, MAX_PER_SITE, "
@@ -42,7 +42,7 @@ class TestCheckDeferSettings:
             ),
             pytest.param(
                 {"EXECUTOR": {"MAX_WORKERS": 4}},
-                "next.E035",
+                "next.conf.E001",
                 "NEXT_FRAMEWORK['DEFER']['EXECUTOR'] has unknown keys 'MAX_WORKERS'. "
                 "Allowed keys are BACKEND, MAX_REQUEST_JOBS, OPTIONS, PARALLEL, "
                 "PER_REQUEST, QUEUE_TIMEOUT, SHED_DELAY, SQLITE, "
@@ -58,12 +58,12 @@ class TestCheckDeferSettings:
             [message] = check_defer_settings()
         assert (message.id, message.msg) == (check_id, text)
 
-    def test_a_foreign_backend_option_the_framework_reads_yields_e076(self) -> None:
+    def test_a_foreign_backend_option_the_framework_reads_yields_an_error(self) -> None:
         options = {"STREAM": "x", "OWN": "kept"}
         scope = {"DELIVERY": {"BACKEND": "myapp.Policy", "OPTIONS": options}}
         with override_settings(NEXT_FRAMEWORK={"DEFER": scope}):
             [message] = check_defer_settings()
-        assert message.id == "next.E076"
+        assert message.id == "next.conf.E002"
         assert "['DELIVERY']['OPTIONS']['STREAM']" in message.msg
 
     def test_a_foreign_executor_keeps_its_own_options(self) -> None:
@@ -76,13 +76,13 @@ class TestCheckDeferSettings:
         [
             pytest.param(
                 {"BACKEND": "next.defer.QueueDelay", "OPTIONS": {"LIMIT": 3}},
-                "next.E035",
+                "next.conf.E001",
                 "['ADMISSION']['OPTIONS'] has unknown keys 'LIMIT'",
                 id="option",
             ),
             pytest.param(
                 "next.defer.QueueDelay",
-                "next.E076",
+                "next.conf.E002",
                 "['ADMISSION'] must be a dict",
                 id="path",
             ),
@@ -102,15 +102,15 @@ class TestCheckDeferSettings:
             NEXT_FRAMEWORK={"DEFER": {"TOKENS": {"OPTIONS": {key: None}}}}
         ):
             [message] = check_defer_settings()
-        assert message.id == "next.E035"
+        assert message.id == "next.conf.E001"
 
     @pytest.mark.parametrize("age", [-1, 0])
-    def test_a_max_age_below_one_yields_e233(self, age: int) -> None:
+    def test_a_max_age_below_one_yields_an_error(self, age: int) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"DEFER": {"TOKENS": {"OPTIONS": {"MAX_AGE": age}}}}
         ):
             [message] = check_defer_settings()
-        assert message.id == "next.E233"
+        assert message.id == "next.defer.E009"
         assert "an integer from 1 or a dotted path" in message.msg
         assert "born expired" in message.msg
         assert "Keep MAX_AGE an integer from 1" in (message.hint or "")
@@ -120,7 +120,7 @@ class TestCheckDeferSettings:
             NEXT_FRAMEWORK={"DEFER": {"TOKENS": {"OPTIONS": {"SPILL_BYTES": 128}}}}
         ):
             [message] = check_defer_settings()
-        assert message.id == "next.E035"
+        assert message.id == "next.conf.E001"
 
     def test_a_dotted_max_age_passes(self) -> None:
         with override_settings(
@@ -130,12 +130,12 @@ class TestCheckDeferSettings:
         ):
             assert check_defer_settings() == []
 
-    def test_a_max_age_above_a_day_yields_w175(self) -> None:
+    def test_a_max_age_above_a_day_yields_a_warning(self) -> None:
         with override_settings(
             NEXT_FRAMEWORK={"DEFER": {"TOKENS": {"OPTIONS": {"MAX_AGE": 172_800}}}}
         ):
             [message] = check_defer_settings()
-        assert message.id == "next.W175"
+        assert message.id == "next.defer.W011"
         assert message.msg == (
             "NEXT_FRAMEWORK['DEFER']['TOKENS']['OPTIONS']['MAX_AGE'] is 172800 "
             "seconds, above one day. A leaked reload token stays usable that long."

@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group, Permission
-from django.core.checks import CheckMessage, Error
+from django.core.checks import CheckMessage
 
 from next.components.context import component
 from next.deps import DObject
@@ -198,7 +198,7 @@ class TestFailedRouters:
         ],
     )
     def test_no_route_manager_draws_no_message(self, check: CheckFunction) -> None:
-        failure = Error("broken", id="next.E007")
+        failure = "broken"
         with patch(
             "next.deps.checks.get_route_manager", return_value=(None, [failure])
         ):
@@ -207,7 +207,7 @@ class TestFailedRouters:
 
 
 class TestManagers:
-    """A `DObject` model needs `visible_to` on its default manager (`next.E153`)."""
+    """A `DObject` model needs `visible_to` on its manager (`next.deps.E001`)."""
 
     def test_a_missing_hook_is_reported_once_per_model(self, tmp_path: Path) -> None:
         twice = GROUP_CONTEXT + (
@@ -215,7 +215,7 @@ class TestManagers:
             "    return group\n"
         )
         messages = _run(tmp_path / "pages", check_object_managers, (GROUP_ROUTE, twice))
-        assert check_ids(messages) == ["next.E153"]
+        assert check_ids(messages) == ["next.deps.E001"]
         assert messages[0].obj is Group
         assert 'DObject[auth.Group] on parameter "group" of ' in messages[0].msg
         assert "auth.Group._default_manager.visible_to(scope)" in messages[0].msg
@@ -227,7 +227,7 @@ class TestManagers:
             ("[int:permission]", PERMISSION_ANCESTOR),
             (CHAIN_ROUTE, ROSTER_CHILD),
         )
-        assert check_ids(messages) == ["next.E153", "next.E153"]
+        assert check_ids(messages) == ["next.deps.E001", "next.deps.E001"]
         assert 'DObject[auth.Group, "permissions"]' in messages[1].msg
 
     def test_a_hooked_manager_is_silent(self, tmp_path: Path, scoped_models) -> None:
@@ -245,7 +245,7 @@ class TestManagers:
         messages = _run(
             tmp_path / "pages", check_object_managers, (GROUP_ROUTE, GROUP_CONTEXT)
         )
-        assert check_ids(messages) == ["next.E153"]
+        assert check_ids(messages) == ["next.deps.E001"]
 
     def test_a_named_dependency_is_read_too(self, tmp_path: Path) -> None:
         def owner(permission: DObject[Permission]) -> Permission:
@@ -253,7 +253,7 @@ class TestManagers:
 
         with bound_dependency("owner", owner):
             messages = _run(tmp_path / "pages", check_object_managers)
-        assert check_ids(messages) == ["next.E153"]
+        assert check_ids(messages) == ["next.deps.E001"]
         assert messages[0].obj is Permission
 
     def test_a_returned_marker_and_a_broken_hint_are_skipped(
@@ -268,7 +268,7 @@ class TestManagers:
 
 
 class TestRouteKwargs:
-    """A page `DObject` names a kwarg its route captures (`next.W126`)."""
+    """A page `DObject` names a kwarg its route captures (`next.deps.W001`)."""
 
     def test_a_captured_kwarg_is_silent(self, tmp_path: Path) -> None:
         messages = _run(
@@ -287,7 +287,7 @@ class TestRouteKwargs:
         messages = _run(
             tmp_path / "pages", check_object_page_bindings, (trail, GROUP_CONTEXT)
         )
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
         assert captured in messages[0].msg
         assert 'by the URL kwarg "group"' in messages[0].msg
         assert messages[0].obj == str(tmp_path / "pages" / trail / "page.py")
@@ -311,7 +311,7 @@ class TestRouteKwargs:
         self, tmp_path: Path, entry: str, route: str
     ) -> None:
         messages = _run_mounted(tmp_path, "account", entry)
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
         assert f'the route "{route}" of ' in messages[0].msg
         assert "captures wallet." in messages[0].msg
 
@@ -321,11 +321,11 @@ class TestRouteKwargs:
             "def both(group: DObject[Group]) -> Group:\n    return group\n"
         )
         messages = _run(tmp_path / "pages", check_object_page_bindings, ("", body))
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
 
 
 class TestParents:
-    """A page parent comes from a context running before the marker (`next.E154`)."""
+    """A page parent comes from a context running before it (`next.deps.E002`)."""
 
     def test_an_inherited_ancestor_value_binds_the_parent(self, tmp_path: Path) -> None:
         messages = _run(
@@ -343,7 +343,7 @@ class TestParents:
             ("[int:permission]", PERMISSION_LOCAL),
             (CHAIN_ROUTE, ROSTER_CHILD),
         )
-        assert check_ids(messages) == ["next.E154"]
+        assert check_ids(messages) == ["next.deps.E002"]
         assert '"permissions"' in messages[0].msg
         assert '"/<int:permission>/<int:group>/" route' in messages[0].msg
         assert '@context("permissions", inherit_context=True)' in messages[0].msg
@@ -351,7 +351,7 @@ class TestParents:
 
     @pytest.mark.parametrize(
         ("child_key", "expected"),
-        [("roster", []), ("group", ["next.E154"])],
+        [("roster", []), ("group", ["next.deps.E002"])],
         ids=["parent_runs_first", "child_runs_first"],
     )
     def test_the_merge_order_of_the_page_decides(
@@ -367,7 +367,7 @@ class TestParents:
 
     @pytest.mark.parametrize(
         ("decoration", "expected"),
-        [('"roster"', []), ('"roster", inherit_context=True', ["next.E154"])],
+        [('"roster"', []), ('"roster", inherit_context=True', ["next.deps.E002"])],
         ids=["keyed_after_keyless", "inherited_before_keyless"],
     )
     def test_a_keyless_context_leaves_later_parents_unjudged(
@@ -387,8 +387,8 @@ class TestParents:
         [
             (None, "side", []),
             ("side", "side", []),
-            ("side", None, ["next.E154"]),
-            ("side", "main", ["next.E154"]),
+            ("side", None, ["next.deps.E002"]),
+            ("side", "main", ["next.deps.E002"]),
         ],
         ids=["unbound_parent", "same_zone", "unbound_child", "other_zone"],
     )
@@ -412,12 +412,12 @@ class TestParents:
 
 
 class TestFormParents:
-    """A form handler or hook declares no parent `DObject` (`next.E155`)."""
+    """A form handler or hook declares no parent `DObject` (`next.deps.E003`)."""
 
     def test_a_handler_parent_is_reported(self, tmp_path: Path, forms_isolated) -> None:
         _registered(handler=_member)
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
         assert messages[0].obj == describe_callable(_member)
         assert "a form handler or hook resolves with no page context" in (
             messages[0].msg
@@ -429,7 +429,7 @@ class TestFormParents:
         _registered(handler=_member, name="first_member_action")
         _registered(handler=_member, name="second_member_action")
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
 
     def test_a_parentless_handler_is_silent(
         self, tmp_path: Path, forms_isolated
@@ -446,7 +446,7 @@ class TestFormParents:
                 return {}
 
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
         assert messages[0].obj == describe_callable(MemberForm.get_initial)
 
     def test_an_object_permission_parent_is_reported(
@@ -457,7 +457,7 @@ class TestFormParents:
                 return True
 
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
         assert messages[0].obj == describe_callable(GuardedForm.has_object_permission)
 
     @pytest.mark.parametrize("site", ["check_permissions", "done", "step"])
@@ -491,7 +491,7 @@ class TestFormParents:
             "step": StepForm.has_object_permission,
         }[site]
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
         assert messages[0].obj == describe_callable(expected)
 
     def test_a_form_factory_parent_is_reported(
@@ -502,7 +502,7 @@ class TestFormParents:
 
         _registered(handler=_rows, form_class=factory)
         messages = _run(tmp_path / "pages", check_object_form_parents)
-        assert check_ids(messages) == ["next.E155"]
+        assert check_ids(messages) == ["next.deps.E003"]
         assert messages[0].obj == describe_callable(factory)
 
     def test_a_plain_form_without_hooks_is_silent(
@@ -516,7 +516,7 @@ class TestFormParents:
 
 
 class TestComponentContexts:
-    """A `@component.context` callable declares no `DObject` (`next.E156`)."""
+    """A `@component.context` callable declares no `DObject` (`next.deps.E004`)."""
 
     @pytest.mark.parametrize("location", ["page_tree", "project_root"])
     def test_a_component_marker_is_reported(
@@ -538,7 +538,7 @@ class TestComponentContexts:
             ("", ""),
             COMPONENT_BACKENDS=[backend],
         )
-        assert check_ids(messages) == ["next.E156"]
+        assert check_ids(messages) == ["next.deps.E004"]
         assert "a component context never receives" in messages[0].msg
 
     def test_a_callable_under_two_keys_is_reported_once(
@@ -554,7 +554,7 @@ class TestComponentContexts:
             ("", ""),
             COMPONENT_BACKENDS=[backend],
         )
-        assert check_ids(messages) == ["next.E156"]
+        assert check_ids(messages) == ["next.deps.E004"]
 
     def test_no_component_backend_reads_no_component(
         self, tmp_path: Path, component_registrations
@@ -566,7 +566,7 @@ class TestComponentContexts:
 
 
 class TestHints:
-    """A `DObject` sits on a callable whose hints resolve (`next.E158`)."""
+    """A `DObject` sits on a callable whose hints resolve (`next.deps.E006`)."""
 
     def test_an_unresolved_page_hint_is_reported(self, tmp_path: Path) -> None:
         body = (
@@ -574,13 +574,13 @@ class TestHints:
             '    return ""\n'
         )
         messages = _run(tmp_path / "pages", check_object_hints, ("", body))
-        assert check_ids(messages) == ["next.E158"]
+        assert check_ids(messages) == ["next.deps.E006"]
         assert 'Parameter "group" of "roster"' in messages[0].msg
 
     def test_an_unresolved_dependency_hint_is_reported(self, tmp_path: Path) -> None:
         with bound_dependency("later", _unresolved):
             messages = _run(tmp_path / "pages", check_object_hints)
-        assert check_ids(messages) == ["next.E158"]
+        assert check_ids(messages) == ["next.deps.E006"]
         assert messages[0].obj == describe_callable(_unresolved)
 
     @pytest.mark.parametrize(
@@ -601,13 +601,13 @@ class TestHints:
 
 
 class TestScope:
-    """A project with a `DObject` registers the `scope` dependency (`next.E157`)."""
+    """A project with a `DObject` registers `scope` (`next.deps.E005`)."""
 
     def test_a_marker_without_scope_is_reported(self, tmp_path: Path) -> None:
         messages = _run(
             tmp_path / "pages", check_object_scope, (GROUP_ROUTE, GROUP_CONTEXT)
         )
-        assert check_ids(messages) == ["next.E157"]
+        assert check_ids(messages) == ["next.deps.E005"]
         assert 'DObject[auth.Group] on parameter "group"' in messages[0].msg
         assert '@resolver.dependency("scope")' in messages[0].msg
 
@@ -655,7 +655,7 @@ class TestMetadataCallables:
 
     @pytest.mark.parametrize(
         ("trail", "expected"),
-        [(GROUP_ROUTE, []), ("", ["next.W126"])],
+        [(GROUP_ROUTE, []), ("", ["next.deps.W001"])],
         ids=["captured", "uncaptured"],
     )
     def test_route_kwargs(self, tmp_path: Path, trail: str, expected) -> None:
@@ -667,11 +667,11 @@ class TestMetadataCallables:
     @pytest.mark.parametrize(
         ("before", "expected"),
         [
-            pytest.param("", ["next.E154"], id="no-parent"),
+            pytest.param("", ["next.deps.E002"], id="no-parent"),
             pytest.param(PERMISSION_LOCAL, [], id="parent-context"),
             pytest.param(
                 PERMISSION_LOCAL.replace('"permissions"', '"permissions", zone="side"'),
-                ["next.E154"],
+                ["next.deps.E002"],
                 id="zone-bound-parent",
             ),
             pytest.param(
@@ -710,7 +710,7 @@ class TestMetadataCallables:
             ("[int:permission]", INHERITED_METADATA),
             (CHAIN_ROUTE, ""),
         )
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
         assert messages[0].obj == str(root / "[int:permission]" / "page.py")
 
     def test_a_refused_chain_is_not_judged(self, tmp_path: Path) -> None:
@@ -721,8 +721,8 @@ class TestMetadataCallables:
     @pytest.mark.parametrize(
         ("check", "expected"),
         [
-            pytest.param(check_object_managers, ["next.E153"], id="managers"),
-            pytest.param(check_object_scope, ["next.E157"], id="scope"),
+            pytest.param(check_object_managers, ["next.deps.E001"], id="managers"),
+            pytest.param(check_object_scope, ["next.deps.E005"], id="scope"),
         ],
     )
     def test_the_project_checks(self, tmp_path: Path, check, expected) -> None:
@@ -735,7 +735,7 @@ class TestMetadataCallables:
             'def meta(group: "DObject[Missing]") -> dict:\n    return {}\n'
         )
         messages = _run(tmp_path / "pages", check_object_hints, ("", body))
-        assert check_ids(messages) == ["next.E158"]
+        assert check_ids(messages) == ["next.deps.E006"]
 
     def test_a_page_that_failed_to_load_is_not_judged(self, tmp_path: Path) -> None:
         broken = METADATA_GROUP + '\nraise RuntimeError("broken page")\n'
@@ -745,7 +745,7 @@ class TestMetadataCallables:
             ("", broken),
             ("[int:team]", METADATA_GROUP),
         )
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
         assert messages[0].obj == str(tmp_path / "pages" / "[int:team]" / "page.py")
 
 
@@ -757,11 +757,11 @@ page.permission_required("auth.view_group", obj=DObject[Group])
 
 
 class TestObjectDeclarations:
-    """An `obj=DObject[...]` reads the URL kwarg named after its model (`next.E162`)."""
+    """An `obj=DObject[...]` reads the kwarg named for its model (`next.deps.E007`)."""
 
     @pytest.mark.parametrize(
         ("trail", "expected"),
-        [(GROUP_ROUTE, []), ("[int:team]", ["next.E162"])],
+        [(GROUP_ROUTE, []), ("[int:team]", ["next.deps.E007"])],
         ids=["captured", "uncaptured"],
     )
     def test_the_page_route(self, tmp_path: Path, trail: str, expected) -> None:
@@ -785,7 +785,7 @@ class TestObjectDeclarations:
         messages = _run(
             root, check_object_declarations, (GROUP_ROUTE, ""), ("[int:team]", "")
         )
-        assert check_ids(messages) == ["next.E162"]
+        assert check_ids(messages) == ["next.deps.E007"]
         assert messages[0].obj == str(declaring)
         assert (
             "permission_required('auth.view_group', obj=DObject[auth.Group]) in "
@@ -814,8 +814,8 @@ class TestObjectDeclarations:
     @pytest.mark.parametrize(
         ("check", "expected"),
         [
-            pytest.param(check_object_managers, ["next.E153"], id="managers"),
-            pytest.param(check_object_scope, ["next.E157"], id="scope"),
+            pytest.param(check_object_managers, ["next.deps.E001"], id="managers"),
+            pytest.param(check_object_scope, ["next.deps.E005"], id="scope"),
         ],
     )
     def test_the_project_checks(self, tmp_path: Path, check, expected) -> None:
@@ -838,7 +838,7 @@ class TestObjectDeclarations:
         messages = _run(
             root, check_object_managers, (GROUP_ROUTE, ""), (f"{GROUP_ROUTE}/more", "")
         )
-        assert check_ids(messages) == ["next.E153"]
+        assert check_ids(messages) == ["next.deps.E001"]
 
 
 class TestInterceptPages:
@@ -860,7 +860,7 @@ class TestInterceptPages:
         self._site(tmp_path / "pages", GROUP_CONTEXT)
         with routed(tmp_path / "pages"):
             messages = check_object_page_bindings()
-        assert check_ids(messages) == ["next.W126"]
+        assert check_ids(messages) == ["next.deps.W001"]
         assert "captures pk." in messages[0].msg
 
     def test_an_object_permission_the_target_lacks_is_unbound(
@@ -869,7 +869,7 @@ class TestInterceptPages:
         self._site(tmp_path / "pages", DECLARES_GROUP)
         with routed(tmp_path / "pages"):
             messages = check_object_declarations()
-        assert check_ids(messages) == ["next.E162"]
+        assert check_ids(messages) == ["next.deps.E007"]
         assert 'route "/photo/<int:pk>/"' in messages[0].msg
 
     def test_a_kwarg_the_include_captures_is_silent(self, tmp_path: Path) -> None:
@@ -894,7 +894,7 @@ class TestLoaderSettings:
     def test_unknown_keys_and_misfits_are_named(self) -> None:
         with written({"LOADER": {"BATCH": 1, "WINDOW": -1}}):
             unknown, misfit = check_loader_settings()
-        assert unknown.id == "next.E035"
+        assert unknown.id == "next.conf.E001"
         assert unknown.msg.startswith("NEXT_FRAMEWORK['LOADER'] has unknown keys")
-        assert misfit.id == "next.E076"
+        assert misfit.id == "next.conf.E002"
         assert misfit.msg.startswith("NEXT_FRAMEWORK['LOADER']['WINDOW'] must be")

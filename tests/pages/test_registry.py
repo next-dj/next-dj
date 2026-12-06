@@ -408,7 +408,7 @@ class TestZoneBindings:
 
 
 class TestKeylessConflicts:
-    """`_keyless_conflicts` records overwritten keyless callables for next.E018."""
+    """`_keyless_conflicts` records overwritten keyless callables (next.pages.E008)."""
 
     def test_single_keyless_records_no_conflict(
         self, context_manager, test_file_path

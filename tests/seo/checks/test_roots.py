@@ -2,7 +2,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from django.core.checks import Error, run_checks
+from django.core.checks import run_checks
 from django.test import Client
 
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
@@ -81,7 +81,7 @@ class TestLoadedSeoRoots:
             assert loaded_seo_roots() is not first
 
     def test_a_router_that_fails_to_start_reads_no_tree(self, tmp_path) -> None:
-        failed = (None, [Error("router down", id="next.E007")])
+        failed = (None, ["router down"])
         root = write_tree(tmp_path / "pages", sitemap="")
         with (
             routed(root),

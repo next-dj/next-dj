@@ -29,7 +29,7 @@ The constructor receives the whole ``BROKER`` entry and exposes its ``OPTIONS`` 
 ``check_options(options)`` receives the ``OPTIONS`` mapping and returns a list of Django system check messages, empty by default.
 A third-party broker overrides it to report a bad or missing option as an error before the first request.
 ``check_deployment(options)`` takes the same mapping under ``manage.py check --deploy`` alone and returns the warnings for a setting that works in development but not in production, empty by default.
-``RedisBroker`` overrides it to report ``next.W151`` for a stream pool left at the redis-py default.
+``RedisBroker`` overrides it to report :checkcode:`next.realtime.W008` for a stream pool left at the redis-py default.
 One instance serves the process, so every method runs from many threads and event loops at once.
 
 The rules that matter most are these.
@@ -91,7 +91,7 @@ Keep at most ``replay_size`` entries per topic, expire the log ``replay_ttl`` se
 Read the counter and the log in one atomic read too, so the current position and the log describe the same moment.
 A replay that fails on the transport raises ``BrokerConnectionError``, and the stream then skips replay for that topic.
 
-Without these methods and with a nonzero ``REPLAY['SIZE']``, ``manage.py check`` warns with ``next.W143`` that every reconnect resynchronises.
+Without these methods and with a nonzero ``REPLAY['SIZE']``, ``manage.py check`` warns with :checkcode:`next.realtime.W003` that every reconnect resynchronises.
 
 Add presence
 ~~~~~~~~~~~~
@@ -216,7 +216,7 @@ An override of ``announce_presence`` observes or reroutes the snapshots the sche
 An override of ``topic_key`` has to return a distinct key for the kinds ``presence``, ``members``, ``window``, ``identified``, ``attendees``, ``holders``, ``state``, and ``order`` too, all under one hash tag, since the scripts touch them together.
 
 Without these methods a stream that passes ``presence`` fails to start with ``ImproperlyConfigured``, and ``presence()`` and ``apresence()`` raise it too.
-With an explicit ``REALTIME['PRESENCE']`` setting, ``manage.py check`` warns with ``next.W144`` that the broker keeps no presence.
+With an explicit ``REALTIME['PRESENCE']`` setting, ``manage.py check`` warns with :checkcode:`next.realtime.W004` that the broker keeps no presence.
 
 Reach Redis another way
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -300,7 +300,7 @@ A publisher outside Django passes ``replay={"SIZE": 100, "TTL": 300}`` to the co
 Verification
 ------------
 
-Run ``uv run python manage.py check`` and confirm it reports neither ``next.E184`` for the class, nor ``next.W143`` for the replay window, nor ``next.W144`` for the presence limits.
+Run ``uv run python manage.py check`` and confirm it reports neither :checkcode:`next.realtime.E008` for the class, nor :checkcode:`next.realtime.W003` for the replay window, nor :checkcode:`next.realtime.W004` for the presence limits.
 
 Open a single-topic stream page with an old cursor in ``Last-Event-ID``, for example with ``curl -N -H "Last-Event-ID: <epoch>:<seq>"`` and the session cookie of a signed-in user.
 The messages after that cursor arrive with their ``id:`` lines before ``next-hello``, and a cursor the log cannot cover yields ``next-hello`` alone.

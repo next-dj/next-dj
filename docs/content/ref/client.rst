@@ -69,7 +69,7 @@ The server renders a script tag for each one a page needs, right after the runti
        A navigation never waits for it.
 
 Every chunk installs through one handshake as it evaluates, whether the runtime fetched it or the server declared its tag, and a second copy of a bundle installs nothing.
-The load attributes of each tag are listed under ``NEXT_JS_OPTIONS`` in :doc:`settings`, and the ``disabled`` script policy renders none, which ``next.W181`` reports.
+The load attributes of each tag are listed under ``NEXT_JS_OPTIONS`` in :doc:`settings`, and the ``disabled`` script policy renders none, which :checkcode:`next.defer.W013` reports.
 
 A chunk that fails to load, or has not loaded within 15 seconds, fires ``partial:error`` of kind ``asset`` once and is fetched again on its next need, three attempts in all, so a stalled request holds no ``Next.ready``, form submit, or stream for good.
 The ``intent`` and ``boundaries`` bundles the router fetches by URL fail the same way.

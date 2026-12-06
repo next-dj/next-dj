@@ -17,7 +17,7 @@ from tests.support import (
 
 
 class TestRouteCollisions:
-    """A page on a served SEO address is an error (`next.E115`)."""
+    """A page on a served SEO address is an error (`next.seo.E006`)."""
 
     def test_a_page_on_a_served_address_is_an_error(self, tmp_path) -> None:
         root = write_tree(
@@ -28,7 +28,7 @@ class TestRouteCollisions:
         )
         with routed(root):
             messages = check_seo_route_collisions()
-        assert check_ids(messages) == ["next.E115"] * 3
+        assert check_ids(messages) == ["next.seo.E006"] * 3
         assert {m.obj for m in messages} == {
             str(root / "sitemap.xml" / "page.py"),
             str(root / "sitemap-a.xml" / "page.py"),
@@ -61,13 +61,13 @@ class TestRouteCollisions:
 
 
 class TestRoutesAtHostRoot:
-    """The SEO routes resolve to the framework at the host root or warn (W094)."""
+    """The SEO routes resolve at the host root or warn (next.seo.W005)."""
 
     def test_routes_under_a_prefix_warn(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="", robots="")
         with routed(root, urlconf=PREFIX_ONLY_URLCONF):
             messages = check_seo_routes_at_host_root()
-        assert check_ids(messages) == ["next.W094", "next.W094"]
+        assert check_ids(messages) == ["next.seo.W005", "next.seo.W005"]
         assert messages[0].msg.startswith("/sitemap.xml does not resolve")
         assert messages[1].msg.startswith("/robots.txt does not resolve")
         assert "include('next.seo.urls')" in messages[0].msg
@@ -77,7 +77,7 @@ class TestRoutesAtHostRoot:
         root = write_tree(tmp_path / "pages", sitemap="", robots="")
         with routed(root, urlconf=SHADOWED_URLCONF):
             messages = check_seo_routes_at_host_root()
-        assert check_ids(messages) == ["next.W094", "next.W094"]
+        assert check_ids(messages) == ["next.seo.W005", "next.seo.W005"]
         assert "/sitemap.xml resolves to tests.support.sites.mine" in messages[0].msg
         assert "/robots.txt resolves to tests.support.sites.mine" in messages[1].msg
 
@@ -116,4 +116,4 @@ class TestMountedTreeRouteCollisions:
         with installed_apps(tmp_path, "shop", urlconf=urlconf):
             messages = check_seo_route_collisions()
 
-        assert check_ids(messages) == (["next.E115"] if collides else [])
+        assert check_ids(messages) == (["next.seo.E006"] if collides else [])

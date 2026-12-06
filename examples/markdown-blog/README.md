@@ -138,11 +138,11 @@ Three methods, three responsibilities:
 - **`load_template`**: reads the file and returns the rendered body string inside a `prose` article, since Markdown carries no classes of its own. Returning `None` on a read error lets the chain fall through to the next loader instead of raising mid-request.
 - **`source_path`**: points at the on-disk file for the stale-cache detector, so editing a `.md` file recomposes the template on the next request without a server restart.
 
-`source_name = "template.md"` is the label the framework prints in `next.W043` when a page declares this source alongside a higher-priority one. A loader fits a page whose body is one file of its own. It is the wrong tool for the posts, since a loader sees the `page.py` path and never the URL, so a dynamic route reads its content in a `@context` instead.
+`source_name = "template.md"` is the label the framework prints in `next.pages.W003` when a page declares this source alongside a higher-priority one. A loader fits a page whose body is one file of its own. It is the wrong tool for the posts, since a loader sees the `page.py` path and never the URL, so a dynamic route reads its content in a `@context` instead.
 
 ### 4. Nested layout, breadcrumbs and the meta bar
 
-[`pages/posts/layout.djx`](blog/pages/posts/layout.djx) wraps every post. It renders the breadcrumb trail, the title, the publication date, the reading time and the share button, and a `prose` container that receives the article HTML through `{% template %}`. The outer [`site/layout.djx`](site/layout.djx) wraps that article in turn, which makes the post pages a two-level layout composition across two page roots. The trail and the header read the `article` of the post page below, so they sit in the `post-header` zone. The client router then keeps both layouts on a navigation from one post to another and re-renders that zone beside the new article, which is what `next.W183` asks of a layout that reads a page key.
+[`pages/posts/layout.djx`](blog/pages/posts/layout.djx) wraps every post. It renders the breadcrumb trail, the title, the publication date, the reading time and the share button, and a `prose` container that receives the article HTML through `{% template %}`. The outer [`site/layout.djx`](site/layout.djx) wraps that article in turn, which makes the post pages a two-level layout composition across two page roots. The trail and the header read the `article` of the post page below, so they sit in the `post-header` zone. The client router then keeps both layouts on a navigation from one post to another and re-renders that zone beside the new article, which is what `next.router.W004` asks of a layout that reads a page key.
 
 The trail is not spelled by hand:
 
@@ -168,7 +168,7 @@ next.dj resolves the page body in this order:
 2. A `template = "..."` module attribute on the page.
 3. The first registered `TemplateLoader` whose `can_load(page)` returns `True`.
 
-Only step 3 is used here, and both loaders take part. `MarkdownTemplateLoader` backs `/about/`, `DjxTemplateLoader` backs the index (`pages/page.py` beside `pages/template.djx`) and the post route. The highest-priority present source wins, and a page declaring more than one gets [`next.W043`](../../docs/content/ref/system-checks.rst) at `manage.py check` time naming the winner. A `TEMPLATE_LOADERS` entry that is not a string surfaces as `next.E042`, one that cannot be imported as `next.E043`, and one that resolves to a class that is no `TemplateLoader` as `next.E089`.
+Only step 3 is used here, and both loaders take part. `MarkdownTemplateLoader` backs `/about/`, `DjxTemplateLoader` backs the index (`pages/page.py` beside `pages/template.djx`) and the post route. The highest-priority present source wins, and a page declaring more than one gets [`next.pages.W003`](../../docs/content/ref/system-checks.rst) at `manage.py check` time naming the winner. A `TEMPLATE_LOADERS` entry that is not a string surfaces as `next.pages.E013`, one that cannot be imported as `next.pages.E014`, and one that resolves to a class that is no `TemplateLoader` as `next.pages.E018`.
 
 ### 6. Tracing which loader won through `template_loaded`
 
@@ -273,7 +273,7 @@ The integration tests read the head back through `next.testing.assert_metadata`,
 
 ### 11. Context processor for site-wide chrome
 
-[`blog/context_processors.py`](blog/context_processors.py) returns `site_tagline`, `site_year`, and `site_path` for every template rendered through the router. `site_path` is read straight off `request.path` and rendered by the footer, so the processor uses the argument the `next.E040` check requires it to accept instead of ignoring it. A processor that reads the path changes the chrome on every page, and `next.W176` counts every key it returns as such a value, so [`site/layout.djx`](site/layout.djx) renders the tagline in the `tagline` zone and the footer in the `site-footer` zone, which the router re-renders on each navigation while the shell stays.
+[`blog/context_processors.py`](blog/context_processors.py) returns `site_tagline`, `site_year`, and `site_path` for every template rendered through the router. `site_path` is read straight off `request.path` and rendered by the footer, so the processor uses the argument the `next.pages.E012` check requires it to accept instead of ignoring it. A value that reads the path changes the chrome on every page, and `next.router.W001` counts each key whose value reads it, here `site_path`, so [`site/layout.djx`](site/layout.djx) renders the footer in the `site-footer` zone, which the router re-renders on each navigation while the shell stays. The constant tagline needs no zone, and the layout keeps it in the `tagline` zone by choice.
 
 ### 12. URL names from the file router
 
@@ -338,7 +338,7 @@ A post reads `request.next` for one thing, a note for a reader who comes from ou
 
 ### A page needs a body source, and a layout is none
 
-`next.E012` fails when a `page.py` has none of a `render()` function, a `template` attribute, or a loader that can load it. A `layout.djx` beside or above the file does not satisfy it, since a layout only wraps a body, and such a file routes no URL. `/about/` passes through its `template.md`, the post route through its `template.djx`.
+`next.pages.E005` fails when a `page.py` has none of a `render()` function, a `template` attribute, or a loader that can load it. A `layout.djx` beside or above the file does not satisfy it, since a layout only wraps a body, and such a file routes no URL. `/about/` passes through its `template.md`, the post route through its `template.djx`.
 
 ### The nav links are marked by the framework
 
@@ -361,4 +361,4 @@ The example sets `STATIC_VERSION` and the partial asset version derives from it,
 - [`next/seo/`](../../next/seo/): the sitemap and robots of section 13 and `RobotsRule`.
 - [`next/static/serializers.py`](../../next/static/serializers.py): how `@context(serialize=True)` values reach `window.Next.context`.
 - [`docs/content/topics/pages.rst`](../../docs/content/topics/pages.rst): the "Custom template loaders" section this example anchors.
-- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.E012`, `next.E040`, `next.E042`, `next.E043`, `next.E089`, and `next.W043`.
+- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.pages.E005`, `next.pages.E012`, `next.pages.E013`, `next.pages.E014`, `next.pages.E018`, and `next.pages.W003`.

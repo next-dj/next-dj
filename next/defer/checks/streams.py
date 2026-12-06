@@ -5,13 +5,18 @@ from typing import Final, cast
 
 import django
 from django.conf import settings
-from django.core.checks import CheckMessage, Tags, Warning as DjangoWarning
+from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.compression.manager import FLUSHING_GZIP, GZIP_MIDDLEWARE, encodes_documents
 from next.conf import next_framework_settings
 from next.conf.compression import compression_settings
 from next.conf.defer import defer_option
+from next.defer.codes import (
+    W_DEFER_BUNDLE_RUNTIME_DISABLED,
+    W_DEFER_GZIP_BUFFERS_STREAM,
+    W_DEFER_STREAM_CSP_REFUSES_SCRIPTS,
+)
 from next.pages.checks.composed import iter_composed_pages
 from next.partial.checks.nodes import zone_nodes
 from next.partial.more import MoreNode
@@ -68,7 +73,7 @@ def _first_need() -> str | None:
 
 @register(Tags.templates, NEXT)
 def check_bundles_have_a_runtime(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when the `disabled` script policy drops a bundle a page needs (`next.W181`).
+    """Warn when the `disabled` script policy drops a page bundle (`next.defer.W013`).
 
     Each bundle registers with the runtime, so without it no bundle tag renders.
     """
@@ -78,7 +83,7 @@ def check_bundles_have_a_runtime(*args: object, **kwargs: object) -> list[CheckM
     if need is None:
         return []
     return [
-        DjangoWarning(
+        W_DEFER_BUNDLE_RUNTIME_DISABLED.emit(
             f"NEXT_JS_OPTIONS['policy'] is 'disabled' while {need}. The browser code "
             "of that markup is a bundle that registers with the runtime, so no page "
             "loads it and the markup stays inert.",
@@ -87,7 +92,6 @@ def check_bundles_have_a_runtime(*args: object, **kwargs: object) -> list[CheckM
                 "emits the runtime before {% collect_scripts %}."
             ),
             obj=settings,
-            id="next.W181",
         )
     ]
 
@@ -99,7 +103,7 @@ def _streams() -> bool:
 
 @register(NEXT)
 def check_buffering_gzip(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn that Django's `GZipMiddleware` holds every page stream back (`next.W153`).
+    """Warn that Django's `GZipMiddleware` holds page streams back (`next.defer.W001`).
 
     Below Django 6.1 it compresses a stream without flushing, so the policy inlines it.
     """
@@ -111,7 +115,7 @@ def check_buffering_gzip(*args: object, **kwargs: object) -> list[CheckMessage]:
     ):
         return []
     return [
-        DjangoWarning(
+        W_DEFER_GZIP_BUFFERS_STREAM.emit(
             f"{GZIP_MIDDLEWARE} is listed while next.dj encodes no page stream, and "
             "below Django 6.1 it compresses a stream without flushing, so every page "
             "a gzip client asks for is assembled inline rather than streamed.",
@@ -120,7 +124,6 @@ def check_buffering_gzip(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "NEXT_FRAMEWORK['COMPRESSION']['ENABLED'] on, or upgrade to Django 6.1."
             ),
             obj=settings,
-            id="next.W153",
         )
     ]
 
@@ -171,7 +174,7 @@ def _refused_scripts() -> str | None:
 
 @register(NEXT)
 def check_stream_nonce(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn that the CSP refuses the inline scripts a page stream writes (`next.W160`).
+    """Warn that the CSP refuses a page stream's inline scripts (`next.defer.W005`).
 
     Each chunk is an inline script, so a policy that refuses it keeps the loading UI.
     """
@@ -181,7 +184,7 @@ def check_stream_nonce(*args: object, **kwargs: object) -> list[CheckMessage]:
     if reason is None:
         return []
     return [
-        DjangoWarning(
+        W_DEFER_STREAM_CSP_REFUSES_SCRIPTS.emit(
             "A streamed page writes each deferred boundary as an inline script, and "
             f"a CSP middleware is listed while {reason}, so the browser refuses "
             "those scripts and every boundary keeps its loading UI.",
@@ -191,7 +194,6 @@ def check_stream_nonce(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "DEFER['DELIVERY']['OPTIONS']['STREAM'] to False."
             ),
             obj=settings,
-            id="next.W160",
         )
     ]
 

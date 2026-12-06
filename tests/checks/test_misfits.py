@@ -20,9 +20,16 @@ from next.conf.shapes import Section, Shape
 
 
 SHAPE_CODES = frozenset(
-    {"next.E035", "next.E044", "next.E051", "next.E052", "next.E067", "next.E076"}
+    {
+        "next.conf.E001",
+        "next.forms.E002",
+        "next.forms.E009",
+        "next.forms.E010",
+        "next.partial.E006",
+        "next.conf.E002",
+    }
 )
-TOKEN_LIFETIME_CODE = "next.E233"
+TOKEN_LIFETIME_CODE = "next.defer.E009"
 
 # One probe per kind, so every leaf meets a wrong number, a wrong text and a wrong type.
 PROBES: tuple[tuple[object, ...], ...] = (

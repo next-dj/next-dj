@@ -24,7 +24,9 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
         {"BoundaryOptionError", "ErrorKind", "boundary_failed", "contain"}
     ),
     "next.bridge": frozenset({"drive"}),
-    "next.checks": frozenset({"NEXT", "SEO", "register"}),
+    "next.checks": frozenset(
+        {"NEXT", "SEO", "CheckCode", "declared_codes", "register"}
+    ),
     "next.components": frozenset(
         {
             "CachedComponentTemplateLoader",
@@ -476,6 +478,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "capture_published",
             "capture_signals",
             "clear_loaded_dirs",
+            "code_problems",
             "declared_layouts",
             "eager_load_components",
             "eager_load_pages",

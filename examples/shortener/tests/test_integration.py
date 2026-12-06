@@ -12,6 +12,7 @@ from django.core.management import call_command
 from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
 from shortener.models import Link
 
+from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import assert_metadata, envelope_of, find_anchor
 
 
@@ -528,4 +529,6 @@ class TestOpenActions:
         )
 
     def test_the_declared_access_leaves_no_action_unguarded(self) -> None:
-        assert "next.W129" not in {message.id for message in run_checks()}
+        assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
+            message.id for message in run_checks()
+        }

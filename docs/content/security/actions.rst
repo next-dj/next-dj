@@ -70,7 +70,7 @@ When the ``page.py`` that declares a page-scoped action has a ``render()``, the 
 An origin that resolves to a route with no page, such as a hand-written Django view, lies outside every page directory and gets the same 403 and the same ``form_access_denied`` with ``reason="denied"``.
 A ``scope="shared"`` action posts from any page, so no owner ``render()`` guards it.
 An origin below that directory runs the owner ``render()`` with the URL kwargs of the origin, and a response it returns answers the POST.
-``manage.py check`` reports such an action with ``next.W150`` while the page declares no access, because a declaration holds for every origin.
+``manage.py check`` reports such an action with :checkcode:`next.forms.W015` while the page declares no access, because a declaration holds for every origin.
 
 The owner rule binds only an action declared inside a page tree.
 An action declared elsewhere, such as a shared form in an ``app/forms.py``, has no owner and answers to the rule of its origin page alone, so without the default login a client that names a public page as the origin reaches it.
@@ -88,7 +88,7 @@ An action declared outside any page tree has no public page to stand on, so it r
 The public action warning
 -------------------------
 
-``manage.py check`` warns with ``next.W129`` about a file of a page tree whose actions nothing guards, no declaration of its page, no ``inherit=True`` declaration of a ``page.py`` above it, no ``Meta`` guard, and no default login.
+``manage.py check`` warns with :checkcode:`next.forms.W013` about a file of a page tree whose actions nothing guards, no declaration of its page, no ``inherit=True`` declaration of a ``page.py`` above it, no ``Meta`` guard, and no default login.
 One message covers every such action of the file, and its hint names the declarations that close them.
 The warning runs only in a project that declares access and keeps the default login off, because a project without any access declaration keeps every action open by design.
 A project declares access once it holds a ``login_required()``, ``permission_required()``, or ``public()`` in a ``page.py`` or a ``component.py``, or a permission registered through ``add_perm``.
