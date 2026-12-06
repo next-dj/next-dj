@@ -115,7 +115,10 @@ def _normalize_handler_response(
 
 
 def _origin_rerender_response(
-    backend: "FormActionBackend", request: "HttpRequest", action_name: str
+    backend: "FormActionBackend",
+    request: "HttpRequest",
+    action_name: str,
+    uid: str | None,
 ) -> HttpResponse:
     """Re-render the origin page after a valid submission's handler returned None.
 
@@ -132,6 +135,7 @@ def _origin_rerender_response(
         None,
         origin_match.page_path,
         dict(origin_match.url_kwargs),
+        uid=uid,
     )
     return HttpResponse(html)
 
@@ -141,13 +145,14 @@ def ensure_http_response(
     request: "HttpRequest | None" = None,
     action_name: str | None = None,
     backend: "FormActionBackend | None" = None,
+    uid: str | None = None,
 ) -> HttpResponse:
     """Coerce `None`, `str`, or `HttpResponse` into an `HttpResponse`."""
     response = _normalize_handler_response(response)
 
     if response is None:
         if request and action_name and backend:
-            return _origin_rerender_response(backend, request, action_name)
+            return _origin_rerender_response(backend, request, action_name, uid)
         return HttpResponse(status=204)
     if isinstance(response, HttpResponse):
         return response

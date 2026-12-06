@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HistoryAdapter } from "./apply";
-import { createLayers, nativeDialog } from "./layers";
+import { createLayers, focusIn, nativeDialog } from "./layers";
 import type { DialogAdapter, LayerDeps, PopStateAdapter } from "./layers";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
@@ -1518,20 +1518,12 @@ describe("the native dialog adapter", () => {
     document.body.innerHTML = "";
   });
 
-  it("opens modally and focuses the autofocus child", () => {
+  it("opens modally and leaves the focus to the layer stack", () => {
     const dialog = stagedDialog();
-    dialog.innerHTML = "<button>plain</button><button autofocus>go</button>";
-    nativeDialog().open(dialog, () => undefined);
-    expect(dialog.open).toBe(true);
-    expect(document.activeElement).toBe(dialog.querySelector("[autofocus]"));
-  });
-
-  it("focuses the dialog itself when nothing claims autofocus", () => {
-    const dialog = stagedDialog();
-    // jsdom leaves a <dialog> unfocusable, so the call is the observable part.
     const focus = vi.spyOn(dialog, "focus");
     nativeDialog().open(dialog, () => undefined);
-    expect(focus).toHaveBeenCalledTimes(1);
+    expect(dialog.open).toBe(true);
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it("reports Escape as a dismiss and keeps the dialog for the runtime to close", () => {
@@ -1594,6 +1586,183 @@ describe("the native dialog adapter", () => {
     control();
     expect(reasons).toEqual(["saved"]);
     expect(dialog.open).toBe(false);
+  });
+});
+
+describe("the focus a layer takes", () => {
+  function dialogWith(html: string): HTMLDialogElement {
+    document.body.innerHTML = `<dialog>${html}</dialog>`;
+    return document.querySelector("dialog")!;
+  }
+
+  it("focuses the autofocus control ahead of the heading, its ring left to the browser", () => {
+    const dialog = dialogWith("<h2>Title</h2><input><button autofocus>go</button>");
+    const control = dialog.querySelector<HTMLElement>("[autofocus]")!;
+    const focus = vi.spyOn(control, "focus");
+    focusIn(dialog);
+    expect(document.activeElement).toBe(control);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: false });
+  });
+
+  it.each([
+    ["<p>text</p><h3>Title</h3><button>go</button>", "h3"],
+    ['<div role="heading" aria-level="2">Title</div><button>go</button>', "div"],
+  ])("focuses the heading of %s without a ring", (html, tag) => {
+    const dialog = dialogWith(html);
+    const heading = dialog.querySelector<HTMLElement>(tag)!;
+    const focus = vi.spyOn(heading, "focus");
+    focusIn(dialog);
+    expect(document.activeElement).toBe(heading);
+    expect(focus).toHaveBeenCalledWith({ focusVisible: false, preventScroll: false });
+    expect(heading.getAttribute("tabindex")).toBe("-1");
+    heading.blur();
+    expect(heading.hasAttribute("tabindex")).toBe(false);
+  });
+
+  it("falls back to the first control a user can reach", () => {
+    const dialog = dialogWith(
+      '<svg><use href="#logo"></use></svg><div tabindex="-1">scroll</div>' +
+        '<input type="hidden" name="t"><button disabled>off</button>' +
+        '<input id="name"><button>go</button>',
+    );
+    focusIn(dialog);
+    expect(document.activeElement).toBe(dialog.querySelector("#name"));
+  });
+
+  it("focuses the dialog itself when it holds nothing to focus", () => {
+    const dialog = dialogWith("<p>text</p>");
+    // jsdom leaves a <dialog> unfocusable, so the call is the observable part.
+    const focus = vi.spyOn(dialog, "focus");
+    focusIn(dialog);
+    expect(focus).toHaveBeenCalledWith({ focusVisible: false, preventScroll: false });
+  });
+});
+
+describe("a layer moves focus into its body and closes from a dismiss control", () => {
+  let dispatched: Dispatched[];
+
+  // A stack whose body fetch fills the layer zone and then runs during, so a case can
+  // move focus inside the body before the body fetch resolves.
+  function stackFilling(body: string, during?: () => void): Stack {
+    dispatched = [];
+    const dispatch = (event: string, detail: Record<string, unknown>): void => {
+      dispatched.push({ event, detail });
+    };
+    return createTrackedLayers({
+      dispatch,
+      fetch: async (request) => {
+        const root = document.querySelector(`[data-next-zone="${request.zone}"]`)!;
+        root.innerHTML = body;
+        during?.();
+      },
+      document,
+      dialog: mockDialog().adapter,
+      history: { push: () => undefined, replace: () => undefined },
+    });
+  }
+
+  const dismissals = (): unknown[] =>
+    dispatched
+      .filter((d) => d.event === "partial:layer-dismissed")
+      .map((d) => d.detail.reason);
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("focuses the heading of the body once it lands", async () => {
+    const layers = stackFilling("<h5>Edit</h5><input>");
+    await layers.open(null, "/w/", "z");
+    expect(document.activeElement).toBe(document.querySelector("dialog h5"));
+  });
+
+  it("leaves the focus where the user put it inside the body", async () => {
+    const layers = stackFilling("<h5>Edit</h5><input>", () =>
+      document.querySelector<HTMLInputElement>("dialog input")!.focus(),
+    );
+    await layers.open(null, "/w/", "z");
+    expect(document.activeElement).toBe(document.querySelector("dialog input"));
+  });
+
+  it("leaves the focus where the user put it outside the layer", async () => {
+    document.body.innerHTML = '<input id="page">';
+    const layers = stackFilling("<h5>Edit</h5><input>", () =>
+      document.querySelector<HTMLInputElement>("#page")!.focus(),
+    );
+    await layers.open(null, "/w/", "z");
+    expect(document.activeElement).toBe(document.querySelector("#page"));
+  });
+
+  it("keeps the focus in a layer opened above one whose body lands later", async () => {
+    let land: () => void = () => undefined;
+    const layers = createTrackedLayers({
+      dispatch: () => undefined,
+      fetch: (request) => {
+        const root = document.querySelector(`[data-next-zone="${request.zone}"]`)!;
+        const fill = (): void => void (root.innerHTML = `<h2>${request.zone}</h2>`);
+        if (request.zone === "b") return Promise.resolve(fill());
+        return new Promise<void>((resolve) => (land = () => resolve(fill())));
+      },
+      document,
+      dialog: mockDialog().adapter,
+      history: { push: () => undefined, replace: () => undefined },
+    });
+    const below = layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    land();
+    await below;
+    expect(document.activeElement?.textContent).toBe("b");
+  });
+
+  it("focuses a server-opened zone once the envelope filled it", async () => {
+    const layers = stackFilling("");
+    const opened = layers.open(null, undefined, "cart");
+    document.querySelector('[data-next-zone="cart"]')!.innerHTML = "<h2>Cart</h2>";
+    await opened;
+    await Promise.resolve();
+    expect(document.activeElement).toBe(document.querySelector("dialog h2"));
+  });
+
+  it.each([
+    ["<button data-next-dismiss>x</button>", "dialog"],
+    ['<button data-next-dismiss="cancel"><span>x</span></button>', "cancel"],
+  ])("dismisses the layer from %s", async (control, reason) => {
+    const layers = stackFilling(`<div class="modal-header">${control}</div>`);
+    await layers.open(null, "/w/", "z");
+    const button = document.querySelector("[data-next-dismiss]")!;
+    const target = button.querySelector("span") ?? button;
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    target.dispatchEvent(click);
+    expect(layers.size()).toBe(0);
+    expect(click.defaultPrevented).toBe(true);
+    expect(dismissals()).toEqual([reason]);
+  });
+
+  it("keeps the layer for a click a handler cancelled or that hits no control", async () => {
+    const layers = stackFilling("<p>body</p><button data-next-dismiss>x</button>");
+    await layers.open(null, "/w/", "z");
+    const button = document.querySelector("[data-next-dismiss]")!;
+    button.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    document
+      .querySelector("dialog p")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.querySelector("dialog")!.dispatchEvent(new Event("click"));
+    // A synthetic click may target a text node, which has no closest to walk.
+    const text = document.querySelector("dialog p")!.firstChild!;
+    text.dispatchEvent(new Event("click", { bubbles: true }));
+    expect(layers.size()).toBe(1);
+    expect(dismissals()).toEqual([]);
+  });
+
+  it("closes the layer the control sits in, not the one above it", async () => {
+    const layers = stackFilling("<button data-next-dismiss>x</button>");
+    await layers.open(null, "/a/", "a");
+    await layers.open(null, "/b/", "b");
+    const lower = document.querySelector('[data-next-zone="a"] [data-next-dismiss]')!;
+    lower.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(layers.size()).toBe(1);
+    expect(document.querySelector('[data-next-zone="b"]')).not.toBeNull();
   });
 });
 

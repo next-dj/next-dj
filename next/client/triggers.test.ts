@@ -12,6 +12,7 @@ import { createForms } from "./forms";
 import type { FormsFactory } from "./forms";
 import { createTriggers } from "./triggers";
 import { createDiagnostics } from "./diagnostics";
+import { markBusy } from "./protocol";
 import type { IntersectionAdapter, TriggerDeps, Triggers } from "./triggers";
 import type { Clock } from "./wire";
 
@@ -2004,5 +2005,154 @@ describe("the forms chunk", () => {
     document.querySelector("input")!.dispatchEvent(new Event("blur"));
     expect(requests).toEqual([]);
     triggers._reset();
+  });
+});
+
+describe("the pending marks of an action form submit", () => {
+  const FORM =
+    '<form action="/_next/form/u/" data-next-action="u">' +
+    '<input name="title" value="x"><button type="submit">Save</button>' +
+    '<button type="submit" name="draft">Draft</button></form>';
+  let detach: () => void;
+
+  beforeEach(() => {
+    document.body.innerHTML = FORM;
+  });
+
+  afterEach(() => {
+    detach?.();
+  });
+
+  function submit(submitter: Element | null): void {
+    const event = new Event("submit", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "submitter", { value: submitter });
+    document.querySelector("form")!.dispatchEvent(event);
+  }
+
+  // A fetch held open until the case settles it with the outcome it chooses.
+  function held() {
+    const requests: Request[] = [];
+    const settles: ((outcome?: { status: string }) => void)[] = [];
+    const bus: { event: string; detail: Record<string, unknown> }[] = [];
+    const { triggers } = makeTriggers({
+      fetch: (request) => {
+        requests.push(request);
+        return new Promise((resolve) => settles.push(resolve as never));
+      },
+      dispatch: (event, detail) => bus.push({ event, detail }),
+    });
+    detach = triggers.install(document);
+    return { requests, settles, bus };
+  }
+
+  it("marks the form and the pressed button until the answer lands", async () => {
+    const { settles, bus } = held();
+    const form = document.querySelector("form")!;
+    const [save, draft] = document.querySelectorAll("button");
+    const started: Event[] = [];
+    document.addEventListener("partial:submit-start", (e) => started.push(e), {
+      once: true,
+    });
+    submit(draft!);
+    expect(form.hasAttribute("data-next-pending")).toBe(true);
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    expect(draft!.hasAttribute("data-next-pending")).toBe(true);
+    expect(save!.hasAttribute("data-next-pending")).toBe(false);
+    expect((started[0] as CustomEvent).detail).toEqual({ form, submitter: draft });
+    settles[0]!({ status: "ok" });
+    await vi.waitFor(() => expect(bus).toHaveLength(2));
+    expect(form.hasAttribute("data-next-pending")).toBe(false);
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+    expect(draft!.hasAttribute("data-next-pending")).toBe(false);
+    expect(bus).toEqual([
+      { event: "partial:submit-start", detail: { form, submitter: draft } },
+      { event: "partial:submit-end", detail: { form, submitter: draft, status: "ok" } },
+    ]);
+  });
+
+  it.each([
+    [{ status: "error" }, "error"],
+    [{ status: "invalid" }, "invalid"],
+    [undefined, "error"],
+  ])("clears the marks of a submit that settles as %o", async (outcome, status) => {
+    const { settles, bus } = held();
+    submit(null);
+    const form = document.querySelector("form")!;
+    expect(form.hasAttribute("data-next-pending")).toBe(true);
+    settles[0]!(outcome);
+    await vi.waitFor(() => expect(bus).toHaveLength(2));
+    expect(form.hasAttribute("data-next-pending")).toBe(false);
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+    expect(bus[1]!.detail).toEqual({ form, submitter: null, status });
+  });
+
+  it("drops a second submit of the form while the first is in flight", async () => {
+    const { requests, settles, bus } = held();
+    const button = document.querySelector("button")!;
+    submit(button);
+    submit(button);
+    expect(requests).toHaveLength(1);
+    expect(bus).toHaveLength(1);
+    settles[0]!({ status: "ok" });
+    await vi.waitFor(() => expect(bus).toHaveLength(2));
+    submit(button);
+    expect(requests).toHaveLength(2);
+    expect(button.hasAttribute("data-next-pending")).toBe(true);
+  });
+
+  it("keeps the form marked until the last of overlapping sends settles", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    const ends: (() => void)[] = [];
+    const send = (): Promise<{ status: string }> =>
+      new Promise((resolve) => ends.push(() => resolve({ status: "ok" })));
+    const first = triggers.pending(form, null, send);
+    const second = triggers.pending(form, null, send);
+    ends[0]!();
+    await first;
+    expect(form.hasAttribute("data-next-pending")).toBe(true);
+    ends[1]!();
+    await expect(second).resolves.toEqual({ status: "ok" });
+    expect(form.hasAttribute("data-next-pending")).toBe(false);
+  });
+
+  it("leaves aria-busy to a request that still holds the form", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    const release = markBusy([form]);
+    await triggers.pending(form, null, () => ({ status: "ok" }));
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    release();
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps aria-busy on a form a released hold leaves pending", async () => {
+    const { triggers } = makeTriggers();
+    const form = document.querySelector("form")!;
+    let end: () => void = () => undefined;
+    const sent = triggers.pending(
+      form,
+      null,
+      () => new Promise<void>((resolve) => (end = resolve)),
+    );
+    markBusy([form])();
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    end();
+    await sent;
+    expect(form.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("keeps the marks off the bus when no dispatch is wired", async () => {
+    const { triggers } = makeTriggers();
+    detach = triggers.install(document);
+    const ended: Event[] = [];
+    document.addEventListener("partial:submit-end", (e) => ended.push(e), {
+      once: true,
+    });
+    submit(null);
+    await vi.waitFor(() => expect(ended).toHaveLength(1));
+    expect(document.querySelector("form")!.hasAttribute("data-next-pending")).toBe(
+      false,
+    );
   });
 });

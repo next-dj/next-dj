@@ -2,6 +2,7 @@
 // Targets resolve top layer down, so a zone inside the modal wins over the same-named
 // page zone underneath. The native modality lives behind an injectable adapter.
 
+import { FOCUSABLE, focusQuietly, focusable } from "./events";
 import { readHead, writeHead } from "./head";
 import type { Head, HeadPatch } from "./head";
 import { fireRemoved } from "./morph";
@@ -10,6 +11,7 @@ import {
   ATTR_ACCEPTED,
   ATTR_BUSY,
   ATTR_DIALOG,
+  ATTR_DISMISS,
   ATTR_ZONE,
   HEADER_ORIGIN,
   HEADER_ZONE,
@@ -22,6 +24,17 @@ import type { markBusy } from "./protocol";
 import type { FetchAdapter } from "./wire";
 
 const ACCEPTED_ATTR = ATTR_ACCEPTED;
+const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
+
+/** Focus the autofocus control of a layer, else its heading, else its first control. */
+export function focusIn(dialog: HTMLDialogElement): void {
+  const pick = (selector: string): HTMLElement | null =>
+    dialog.querySelector<HTMLElement>(selector);
+  const heading = pick(HEADING);
+  focusQuietly(
+    pick("[autofocus]") ?? (heading && focusable(heading)) ?? pick(FOCUSABLE) ?? dialog,
+  );
+}
 
 /** The detail passed to close, an accept result or a dismiss reason. */
 export interface LayerCloseEvent {
@@ -254,6 +267,17 @@ export function createLayers(deps: LayerDeps): Layers {
     // A browser dismiss gesture (Esc, backdrop, dialog form) reaches the same
     // close path as a server dismiss, so the reason flows through one channel.
     const close = dialogAdapter.open(dialog, (reason) => dismissFrom(dialog, reason));
+    // A dismiss control needs no <form method="dialog">, so a close button keeps the
+    // place a UI kit positions it in, a direct child of the modal header.
+    dialog.addEventListener("click", (event) => {
+      const reason =
+        event.target instanceof Element
+          ? event.target.closest(`[${ATTR_DISMISS}]`)?.getAttribute(ATTR_DISMISS)
+          : null;
+      if (typeof reason !== "string" || event.defaultPrevented) return;
+      event.preventDefault();
+      dismissFrom(dialog, reason === "" ? "dialog" : reason);
+    });
     serial += 1;
     const layer: Layer = {
       dialog,
@@ -269,6 +293,15 @@ export function createLayers(deps: LayerDeps): Layers {
       key: `layer:${serial}`,
     };
     stack.push(layer);
+    // Focus moves in at once and again as the body lands, only while it sits where the
+    // last move left it and no layer opened above, so a user who moved it keeps it.
+    let placed: Element | null = null;
+    const settle = (): void => {
+      if (topLayer() !== layer || (placed && doc.activeElement !== placed)) return;
+      focusIn(dialog);
+      placed = doc.activeElement;
+    };
+    settle();
     // Both ends go busy before the request, and the opener's flag is what the
     // double-click guard above reads. Nothing awaits before this line.
     const release = deps.mark([opener, root]);
@@ -286,7 +319,9 @@ export function createLayers(deps: LayerDeps): Layers {
           );
       }
       emit("partial:layer-opened", { opener, root });
-      if (seed !== undefined) {
+      // A server open fills its zone later in the envelope, whose ops end this task.
+      if (seed === undefined) queueMicrotask(settle);
+      else {
         await deps.fetch({
           url: seed.href,
           zone: seed.zone,
@@ -295,6 +330,7 @@ export function createLayers(deps: LayerDeps): Layers {
           send,
         });
         if (sharesOwner) layer.committed = true;
+        settle();
       }
     } catch (e) {
       remove(layer);
@@ -467,7 +503,6 @@ function openNativeDialog(
     { signal },
   );
   dialog.showModal();
-  (dialog.querySelector<HTMLElement>("[autofocus]") ?? dialog).focus();
   return (): void => {
     controller.abort();
     if (dialog.open) dialog.close();

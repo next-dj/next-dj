@@ -11,6 +11,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDi
 from django.middleware.csrf import get_token
 from django.template import Context, TemplateSyntaxError
 
+from next.components.sources import import_live_component_modules
 from next.csrf import defer_token
 from next.diagnostics import degraded, degraded_status, watch_degraded
 from next.forms import (
@@ -26,7 +27,10 @@ from next.forms.nodes import FormNode
 from next.forms.rendering import ErrorRenderParams, render_form_page_with_errors
 from next.forms.wizard import FormWizard
 from next.partial.keys import KEY_ATTR, TARGET_ATTR
+from next.testing import NextClient
 from tests.forms.actions import SimpleForm
+from tests.support import routed, write_page
+from tests.support.access import COMPONENTS
 
 
 PAGE_MODULE_FOR_FORM_TESTS = (
@@ -109,10 +113,9 @@ class TestRenderInvalidPage:
     def test_unknown_action_with_form_renders_fallback(self, mock_http_request) -> None:
         """An unknown action with a bound form falls back to the form's own render."""
         request = mock_http_request(method="GET")
-        backend = form_action_manager.default_backend
         form = SimpleForm(initial={"name": "fallback"})
         html = render_form_page_with_errors(
-            backend,
+            None,
             request,
             ErrorRenderParams(
                 action_name="unknown_action_xyz", form=form, url_kwargs={}
@@ -124,9 +127,8 @@ class TestRenderInvalidPage:
     def test_unknown_action_without_form_returns_empty(self, mock_http_request) -> None:
         """An unknown action with no form falls back to an empty string."""
         request = mock_http_request(method="GET")
-        backend = form_action_manager.default_backend
         html = render_form_page_with_errors(
-            backend,
+            None,
             request,
             ErrorRenderParams(
                 action_name="unknown_action_xyz", form=None, url_kwargs={}
@@ -1220,3 +1222,55 @@ class TestFormTagPartialParams:
             '{% form "simple_form" validate="blur" class="stack" %}x{% endform %}',
         )
         assert html.index('data-next-validate="blur"') < html.index('class="stack"')
+
+
+_CARD_ACTION = """
+from django import forms
+from django.http import HttpResponse
+
+from next.forms import Form, action
+
+
+class CardForm(Form):
+    name = forms.CharField()
+
+
+@action("card_save", form_class=CardForm)
+def card_save(form: CardForm) -> HttpResponse | None:
+    return None if form.cleaned_data["name"] == "stay" else HttpResponse("saved")
+"""
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("form_registries")
+class TestComponentActionRerender:
+    """An action a `component.py` declares re-renders the whole origin page."""
+
+    def _post(self, tmp_path: Path, data: dict[str, str]) -> HttpResponse:
+        root = tmp_path / "pages"
+        write_page(
+            root,
+            "",
+            "from next.pages import page\npage.public()\n",
+            body='<main>page {% component "card" %}</main>',
+        )
+        folder = root / "_components" / "card"
+        folder.mkdir(parents=True)
+        (folder / "component.djx").write_text(
+            '{% form "card_save" %}{{ form.name }}{{ form.name.errors }}{% endform %}'
+        )
+        (folder / "component.py").write_text(_CARD_ACTION)
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+            import_live_component_modules()
+            return NextClient().post_action("card_save", data, origin="/")
+
+    def test_an_invalid_submission_binds_the_form_inside_the_page(
+        self, tmp_path: Path
+    ) -> None:
+        html = self._post(tmp_path, {}).content.decode()
+        assert html.startswith("<main>page <form")
+        assert "This field is required." in html
+
+    def test_a_handler_returning_none_renders_the_page(self, tmp_path: Path) -> None:
+        html = self._post(tmp_path, {"name": "stay"}).content.decode()
+        assert html.startswith("<main>page <form")

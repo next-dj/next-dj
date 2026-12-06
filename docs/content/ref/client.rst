@@ -209,7 +209,11 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``partial:layer-accepted``
      - ``{result}``, the accept result the closing side passed, or ``undefined`` for a close without one.
    * - ``partial:layer-dismissed``
-     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``dismissed``, the ``returnValue`` of a ``<form method="dialog">`` close or ``dialog`` when it is empty, or the text a server dismiss carried.
+     - ``{reason}``, one of ``escape``, ``backdrop``, ``popstate``, ``navigate`` for a layer a router navigation closes, ``dismissed``, the ``returnValue`` of a ``<form method="dialog">`` close or the value of a ``data-next-dismiss`` control, ``dialog`` when either is empty, or the text a server dismiss carried.
+   * - ``partial:submit-start``
+     - ``{form, submitter}``, as the runtime takes over the submit of a ``data-next-action`` form and marks it pending, ``submitter`` being the button that submitted it or ``null``.
+   * - ``partial:submit-end``
+     - ``{form, submitter, status}``, once that request settled and the marks came off, ``status`` being the ``status`` of its ``Outcome``.
    * - ``next:stream-state``
      - ``{url, transport, state, code?}``, on every change of a stream connection, see `Connection state events`_.
    * - ``next:stream-gap``
@@ -294,7 +298,11 @@ A cancelable event is the only kind whose ``preventDefault()`` changes what the 
    * - ``partial:layer-dismissed``
      - The document
      - No
-     - The layer stack, on a browser gesture or a server dismiss.
+     - The layer stack, on a browser gesture, a ``data-next-dismiss`` control, or a server dismiss.
+   * - ``partial:submit-start``, ``partial:submit-end``
+     - The document
+     - No
+     - The triggers, around the request of an intercepted action form submit.
 
 ``next:navigated``, ``next:consent``, ``next:script-loaded``, and ``next:script-error`` fire on the document as well, as the channel rule of `Runtime events`_ states, see :doc:`client-extras`.
 
@@ -612,6 +620,7 @@ Router attributes
    * - ``data-next-pending``
      - The runtime
      - On the link or form that started a navigation, until it commits or ends.
+       The runtime also writes it on an action form and its submit button while their submission is in flight, see `The attribute contract`_.
    * - ``data-next-navigating``
      - The runtime
      - On ``<html>`` once a navigation outlasts ``ROUTER["PROGRESS_DELAY"]``, beside ``aria-busy="true"`` on the element around the slot that will change.
@@ -732,11 +741,11 @@ An inline validation mutates nothing, so in each of these cases it resends over 
 The attribute contract
 ~~~~~~~~~~~~~~~~~~~~~~
 
-The runtime reads one attribute namespace, ``data-next-*``, and thirty-three names make up the contract of zones, forms, pagination, layers, and streams.
+The runtime reads one attribute namespace, ``data-next-*``, and thirty-five names make up the contract of zones, forms, pagination, layers, and streams.
 The attributes of deferred boundaries follow in `Boundary attributes`_.
 They fall into authorship groups, and a reader needs the split to know which are theirs to write.
 The server writes fifteen of them alone, seven from ``{% zone %}`` and ``{% form %}``, six from ``{% more %}``, one from ``{% #consented %}``, and one on every script tag it renders from ``scripts.py``.
-The runtime writes six as styling, state, and bookkeeping hooks, and six are hand-authored on plain markup.
+The runtime writes seven as styling, state, and bookkeeping hooks, and seven are hand-authored on plain markup.
 The remaining six carry both authors, written by a ``{% form %}`` parameter, by ``{% more %}``, or on a boundary wrapper, and by hand on the element that drives the same behaviour without one.
 ``{% form %}`` reserves the ``data-next-`` prefix and raises a template syntax error on a hand-written one, so a hand-authored attribute goes on a wrapper, a link, or a submit control rather than on the tag.
 
@@ -835,6 +844,9 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
    * - ``data-next-accepted``
      - Hand-written on the opening ``<a>``
      - The layer stack, which re-fetches the named zone of the host page once the layer closes by accept, with or without a result.
+   * - ``data-next-dismiss``
+     - Hand-written on a control inside a layer
+     - The layer stack, which dismisses the layer holding the control on a click, with the value as the reason, see :ref:`topics-partial-rendering-layers-closing`.
    * - ``data-next-consented``
      - ``{% #consented %}``
      - The scripts chunk, which swaps the inert ``<template>`` carrying it for its body once the named category is granted.
@@ -845,6 +857,10 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
      - The runtime
      - The runtime writes it for the span of a request on every zone the request reloads, on every boundary wrapper it fetches, and on the opener of a layer, alongside ``aria-busy="true"`` except for a background poll.
        The layer stack reads it back as the double-click guard, and the morph engine leaves both attributes alone while the element is busy.
+   * - ``data-next-pending``
+     - The runtime
+     - Nothing in the runtime reads it.
+       The triggers write it on a ``data-next-action`` form and on the button that submitted it while the submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
    * - ``data-next-dialog``
      - The runtime
      - Nothing in the runtime reads it.
@@ -957,6 +973,12 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
      "partial:layer-opened": { opener: HTMLElement | null; root: HTMLElement };
      "partial:layer-accepted": { result: unknown };
      "partial:layer-dismissed": { reason: string };
+     "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };
+     "partial:submit-end": {
+       form: HTMLFormElement;
+       submitter: HTMLElement | null;
+       status: string;
+     };
      "next:stream-gap": { topic: string; from: number; to: number };
      "next:stream-state": {
        url: string;

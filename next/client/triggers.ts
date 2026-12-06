@@ -20,12 +20,15 @@ import {
   ATTR_KEY,
   ATTR_MARGIN,
   ATTR_MERGE,
+  ATTR_PENDING,
   ATTR_POLL,
   ATTR_TARGET,
   ATTR_TRANSPORT,
   HEADER_MERGE,
   HEADER_ORIGIN,
   currentUrl,
+  fire,
+  isBusy,
   matching,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
@@ -96,6 +99,8 @@ export interface TriggerDeps {
   // The dev channel that warns on a hand-written value outside its closed set, read
   // through a call so it arrives without rebuilding the listeners and timers.
   diagnostics?: () => Diagnostics | undefined;
+  // The runtime event channel the submit start and end go out on.
+  dispatch?: (event: string, detail: Record<string, unknown>) => void;
 }
 
 /** The triggers handle, installed once and scanned per apply. */
@@ -105,6 +110,12 @@ export interface Triggers {
   // Arm the sentinels and start the polls of a freshly inserted subtree.
   scan(root: ParentNode): void;
   submission(form: HTMLFormElement, submitter?: Element | null): TriggerRequest;
+  /** Carry the pending marks of a form through one send, the submit events around it. */
+  pending<T extends { status: string } | void>(
+    form: HTMLFormElement,
+    submitter: HTMLElement | null,
+    send: () => Promise<T> | T,
+  ): Promise<T>;
   sender(el: Element): Pick<TriggerRequest, "owner" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
@@ -135,6 +146,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const confirm = deps.confirm ?? defaultConfirm();
   const visibility = deps.visibility ?? defaultVisibility();
   const diagnostics = deps.diagnostics ?? ((): undefined => undefined);
+  const dispatch = deps.dispatch ?? ((): undefined => undefined);
+  // The sends in flight per form, a second press on one dropped at the trigger.
+  const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
   const activated = new WeakSet<Element>();
   // Live observer teardowns by element. A reveal drops its own entry once its request
@@ -185,7 +199,41 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     // Intercept as a partial mutation under the uid lock. Without the runtime the
     // form posts natively, so this is the enhancement, never the only path.
     event.preventDefault();
-    void deps.fetch(submission(form, submitter));
+    if (!submitting.has(form))
+      void pending<{ status: string } | void>(form, submitter ?? null, () =>
+        deps.fetch(submission(form, submitter)),
+      );
+  }
+
+  // The form and its pressed button carry the pending marks until the request settles,
+  // whatever its outcome, an abort and a network failure included. The form keeps its
+  // marks until its last send settles, and its aria-busy while a request holds it.
+  async function pending<T extends { status: string } | void>(
+    form: HTMLFormElement,
+    submitter: HTMLElement | null,
+    send: () => Promise<T> | T,
+  ): Promise<T> {
+    const detail = { form, submitter };
+    const sends = submitting.get(form) ?? { count: 0 };
+    submitting.set(form, sends);
+    sends.count += 1;
+    for (const el of [form, submitter]) el?.setAttribute(ATTR_PENDING, "");
+    form.setAttribute("aria-busy", "true");
+    fire(doc, dispatch, "partial:submit-start", detail);
+    let status = "error";
+    try {
+      const outcome = await send();
+      if (outcome) status = outcome.status;
+      return outcome;
+    } finally {
+      submitter?.removeAttribute(ATTR_PENDING);
+      if ((sends.count -= 1) === 0) {
+        submitting.delete(form);
+        form.removeAttribute(ATTR_PENDING);
+        if (!isBusy(form)) form.removeAttribute("aria-busy");
+      }
+      fire(doc, dispatch, "partial:submit-end", { ...detail, status });
+    }
   }
 
   function submission(
@@ -362,6 +410,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     install,
     scan,
     submission,
+    pending,
     sender,
     watch,
     sweep() {

@@ -1149,6 +1149,7 @@ LAZY_COMPONENT_MODULES
 Controls bulk import of ``component.py`` modules in configured component roots during ``next.apps.components.install``.
 When ``True``, each ``component.py`` is imported on demand the first time ``get_component`` resolves it.
 Components discovered through ``_components`` directories beside page files are imported by the file router as it walks the page tree, regardless of this flag.
+A form action posted to a process that has not imported its ``component.py`` yet still dispatches, since the form backend imports every component module on a miss, see :doc:`/content/topics/forms/backends`.
 
 Default value ``False``.
 See :doc:`/content/deployment/settings` for production defaults and :doc:`/content/topics/testing` for the ``eager_load_components`` helper.

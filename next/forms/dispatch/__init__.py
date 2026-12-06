@@ -503,6 +503,7 @@ class FormActionDispatch:
                 outcome.form,
                 outcome.page_path,
                 outcome.url_kwargs,
+                uid=outcome.uid,
             )
             response = HttpResponse(html)
             response[RESPONSE_FORM] = "invalid"
@@ -518,6 +519,7 @@ class FormActionDispatch:
             request=request,
             action_name=outcome.action_name,
             backend=backend,
+            uid=outcome.uid,
         )
 
 

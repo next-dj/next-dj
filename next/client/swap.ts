@@ -6,7 +6,7 @@ import { defaultMove } from "./adapters";
 import type { Asset } from "./apply";
 import type { ScriptsChunk, ScriptsModule } from "./chunks";
 import type { History } from "./history";
-import { focusable } from "./events";
+import { focusQuietly, focusable } from "./events";
 import { layoutsOf, markers } from "./layout";
 import type { Layout } from "./layout";
 import { between, fireRemoved } from "./morph";
@@ -127,7 +127,7 @@ export function createSwap(
         nodes.flatMap((node) => matching(node, selector))[0];
       const target = pick(`[${ATTR_FOCUS}]`) ?? pick("h1") ?? nodes[0];
       if (!(target instanceof HTMLElement)) return false;
-      focusable(target).focus({ preventScroll: true });
+      focusQuietly(focusable(target), true);
       return doc.activeElement === target;
     },
     announce: (text) => {

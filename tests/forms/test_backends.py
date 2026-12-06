@@ -5,11 +5,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from asgiref.sync import async_to_sync
 from django import forms as django_forms
 from django.apps import apps
 from django.core.exceptions import AppRegistryNotReady, ImproperlyConfigured
 from django.http import Http404, HttpRequest, HttpResponse
-from django.test import override_settings
+from django.test import AsyncClient, Client, override_settings
 from django.urls import (
     NoReverseMatch,
     URLPattern,
@@ -29,6 +30,7 @@ from next.forms import (
 )
 from next.forms.backends import (
     RegistryBackendSnapshot,
+    _make_uid_for_action,
     file_to_dotted_module,
     scope_key_for,
 )
@@ -38,11 +40,13 @@ from next.forms.manager import (
     resolve_component_anchor,
 )
 from next.forms.registration import registration_diagnostics
+from next.forms.uid import URL_NAME_FORM_ACTION
 from next.pages.loaders import load_page_module
 from next.partial import FormShaper
 from next.partial.headers import partial_intent
 from next.partial.shaping import shaper as partial_shaper
-from tests.support import isolated_form_registries
+from tests.support import isolated_form_registries, routed
+from tests.support.access import COMPONENTS
 from tests.support.apps import fake_app_configs
 from tests.support.forms import DECLINING_SHAPER, DecliningShaper
 from tests.support.pages import write_page
@@ -343,10 +347,10 @@ class TestRegistryFormActionBackend:
             None,
         )
 
-    def test_generate_urls_empty_when_no_actions(self) -> None:
-        """Empty backend yields no URL patterns."""
-        empty_backend = RegistryFormActionBackend()
-        assert empty_backend.generate_urls() == []
+    def test_generate_urls_mounts_the_route_before_any_action(self) -> None:
+        """An empty backend still routes, since a miss may load the declaring page."""
+        [pattern] = RegistryFormActionBackend().generate_urls()
+        assert pattern.name == URL_NAME_FORM_ACTION
 
     def test_generate_urls_hands_out_one_view(self) -> None:
         """Every URL build routes to one view object, which next.urls.E020 compares."""
@@ -577,9 +581,36 @@ class TestRegistryFormActionBackend:
         backend = RegistryFormActionBackend()
         req = HttpRequest()
         req.method = "POST"
-        with pytest.raises(Http404, match="may be stale") as excinfo:
+        with pytest.raises(
+            Http404, match="renamed or removed, or the uid was never issued"
+        ) as excinfo:
             backend.dispatch(req, "nonexistent_uid_xyz")
         assert "nonexistent_uid_xyz" in str(excinfo.value)
+
+    def test_a_miss_dispatches_what_declaring_every_action_registered(self) -> None:
+        """A uid missing from the registry is looked up again once every module ran."""
+        registration = ActionRegistration(
+            name="late", file_path=_FAKE_FILE, scope="shared", handler=lambda: None
+        )
+        probe = RegistryFormActionBackend()
+        probe.register_action(registration)
+        uid = probe.get_meta("late")["uid"]
+        backend = RegistryFormActionBackend()
+        req = HttpRequest()
+        req.method = "POST"
+        with (
+            patch(
+                "next.forms.backends.declare_every_action",
+                side_effect=lambda: backend.register_action(registration),
+            ),
+            patch(
+                "next.forms.backends.FormActionDispatch.dispatch",
+                return_value=HttpResponse("dispatched"),
+            ) as dispatched,
+        ):
+            response = backend.dispatch(req, uid)
+        assert response.content == b"dispatched"
+        assert dispatched.call_args.args[2] == "late"
 
     def test_clear_registry_empties_all_state(self) -> None:
         """clear_registry drops all registrations and UID mapping."""
@@ -1765,3 +1796,37 @@ class TestPlainSubmissionNeverShapes:
     def test_the_intent_is_read(self, client_no_csrf, refused_shaping) -> None:
         _post_simple(client_no_csrf, name="")
         assert refused_shaping.call_count > 0
+
+
+_LAZY_COMPONENT_ACTION = """
+from django.http import HttpResponse
+
+from next.forms import action
+
+
+@action("lazy_save")
+def lazy_save() -> HttpResponse:
+    return HttpResponse("saved")
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "post", [Client().post, async_to_sync(AsyncClient().post)], ids=["wsgi", "asgi"]
+)
+def test_a_cold_process_dispatches_an_action_of_a_lazy_component(
+    tmp_path, post
+) -> None:
+    """A process that never rendered the component still finds its action."""
+    root = tmp_path / "pages"
+    write_page(root, "", "from next.pages import page\npage.public()\n", body="x")
+    folder = tmp_path / "kit" / "card"
+    folder.mkdir(parents=True)
+    (folder / "component.djx").write_text("card")
+    module = folder / "component.py"
+    module.write_text(_LAZY_COMPONENT_ACTION)
+    backends = [{**COMPONENTS[0], "DIRS": [str(tmp_path / "kit")]}]
+    uid = _make_uid_for_action(scope_key_for(str(module), "page"), "lazy_save")
+    with routed(root, COMPONENT_BACKENDS=backends, LAZY_COMPONENT_MODULES=True):
+        response = post(f"/_next/form/{uid}/", {"_next_form_origin": "/"})
+    assert response.content == b"saved"

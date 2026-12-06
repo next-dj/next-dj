@@ -41,7 +41,7 @@ const ZONE = `[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
-  "partial" | "serve" | "hook" | "watch" | "diagnostics"
+  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -68,6 +68,7 @@ export function createDefer(
   const { partial } = kernel;
   const send = (request: WireRequest): Promise<Outcome> => partial.fetch(request);
   const seen = new WeakMap<Element, string | null>();
+  const queues = new WeakMap<Element, string>();
   const queued: Element[] = [];
   let halted = false;
 
@@ -91,6 +92,15 @@ export function createDefer(
     const target = doc.getElementById(el.id) ?? (el as HTMLElement);
     if (inside !== null && !inside.isConnected) focusable(target).focus();
     return outcome;
+  }
+
+  // A morph that reuses an element under the id of a new render leaves the trip of the
+  // old id on a queue of its own, whose release would put back a stale state, so the
+  // activation drops it even while a visible boundary waits out of view.
+  function requeue(el: Element): void {
+    const last = queues.get(el);
+    if (last !== undefined && last !== el.id) kernel.abort(last);
+    queues.set(el, el.id);
   }
 
   // The token travels where the boundary's carrier says: a header, the query or a body.
@@ -168,11 +178,14 @@ export function createDefer(
 
   const later = (): void => void setTimeout(incomplete);
 
+  // A navigation that lands twice morphs a boundary in place under the id of the new
+  // render, so the id and the token together name one trip of the element.
   function activate(el: Element): void {
     const mode = el.getAttribute(ATTR_DEFER);
-    const token = el.getAttribute(ATTR_TOKEN);
-    if (seen.get(el) === token) return;
-    seen.set(el, token);
+    const trip = [el.id, el.getAttribute(ATTR_TOKEN)].join(" ");
+    if (seen.get(el) === trip) return;
+    seen.set(el, trip);
+    requeue(el);
     if (mode === "load") load(el);
     if (mode === "visible") kernel.watch(el, () => request(el, true).then(rearm));
   }

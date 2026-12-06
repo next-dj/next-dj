@@ -129,6 +129,13 @@ with no such object. A path the backend cannot resolve raises the same message a
 `ImproperlyConfigured` on every form POST it shapes, so the check reports it first.
 """
 
+E_FORMS_RENDER_INVALID_PAGE_NO_UID: Final = CheckCode("next.forms.E025")
+"""A loaded form action backend overrides `render_invalid_page` without a `uid` keyword.
+
+The dispatch passes `uid` by keyword on every re-render, so an override that declares
+neither a `uid` parameter nor `**kwargs` raises `TypeError` on each invalid submission.
+"""
+
 W_FORMS_OUTSIDE_BASE_DIR: Final = CheckCode("next.forms.W001")
 """A form class is declared in a file outside `BASE_DIR`.
 
@@ -261,6 +268,7 @@ __all__ = [
     "E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM",
     "E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD",
     "E_FORMS_META_SCOPE_INVALID",
+    "E_FORMS_RENDER_INVALID_PAGE_NO_UID",
     "E_FORMS_SHAPER_INVALID",
     "E_FORMS_SHARED_ACTION_COLLISION",
     "E_FORMS_TRANSPORT_INVALID",

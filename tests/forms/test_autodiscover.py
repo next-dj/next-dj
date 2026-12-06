@@ -1,4 +1,5 @@
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from django.test import override_settings
 from django.utils import module_loading
 
 from next.forms import autodiscover
-from next.forms.autodiscover import autodiscover_forms
+from next.forms.autodiscover import autodiscover_forms, declare_every_action
 from next.forms.manager import form_action_manager
 from next.forms.signals import action_registered
 from tests.support import AppFactory, throwaway_apps
@@ -136,3 +137,50 @@ def test_empty_app_list_is_noop(monkeypatch) -> None:
 
     monkeypatch.setattr(module_loading, "import_module", _boom)
     autodiscover_forms()
+
+
+@pytest.fixture()
+def declared(monkeypatch) -> Iterator[list[str]]:
+    """Record each walk the declaration runs, its memo empty before and after."""
+    calls: list[str] = []
+    monkeypatch.setattr(
+        autodiscover, "discover_page_registrations", lambda: calls.append("pages")
+    )
+    monkeypatch.setattr(
+        autodiscover,
+        "import_live_component_modules",
+        lambda: calls.append("components"),
+    )
+    autodiscover._declare.cache_clear()
+    yield calls
+    autodiscover._declare.cache_clear()
+
+
+def test_declare_every_action_runs_once_per_configuration(declared) -> None:
+    declare_every_action()
+    declare_every_action()
+    with override_settings(NEXT_FRAMEWORK={}):
+        declare_every_action()
+
+    assert declared == ["pages", "components", "pages", "components"]
+
+
+def test_misses_at_once_walk_the_trees_once(declared, monkeypatch) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow() -> None:
+        declared.append("pages")
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(autodiscover, "discover_page_registrations", slow)
+    threads = [threading.Thread(target=declare_every_action) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    entered.wait(5)
+    release.set()
+    for thread in threads:
+        thread.join(5)
+
+    assert declared == ["pages", "components"]

@@ -94,8 +94,8 @@ A backend subclasses ``next.forms.FormActionBackend``, an abstract base class wi
 ``generate_urls()``.
    Returns the URLconf entries for every registered action.
    It returns the same view objects on each call, because :checkcode:`next.urls.E020` identifies the form action endpoint by its view.
-   The bundled backend contributes a single catch-all route and returns an empty list while it holds no actions, so a project whose declaring modules never imported has no ``/_next/form/`` route at all and answers a submission with a bare 404 rather than ``FormActionNotFoundError``.
-   The ``registry_empty`` hint on that exception, described in :doc:`/content/ref/forms`, names the same cause when the registry is reachable but empty.
+   The bundled backend contributes a single catch-all route even while it holds no actions, so a submission reaches its ``dispatch`` before the declaring module has run.
+   The ``registry_empty`` hint of ``FormActionNotFoundError``, described in :doc:`/content/ref/forms`, names an empty registry on a lookup by name.
 
 ``dispatch(request, uid)``.
    Runs the handler for the given action UID and returns an ``HttpResponse``.
@@ -253,7 +253,8 @@ The pipeline reads ``file_path`` and ``scope`` of every meta to find the owner r
 The bundled backend wraps its dispatch view in ``login_not_required`` and ``require_http_methods(["GET", "POST"])``, because the pipeline applies the page rule and the default login itself, and a from-scratch backend wraps its own view the same way.
 
 ``dispatch`` answers an unknown UID with a 404, either by returning ``HttpResponseNotFound`` or by raising :exc:`~django.http.Http404` with a message.
-The bundled backend raises ``Http404`` explaining that the page which rendered the form may be stale after a rename or restart.
+The bundled backend first runs every module that may declare the action, as `RegistryFormActionBackend`_ describes, and raises ``Http404`` only when none of them declares the UID, which happens to a form rendered before its action was renamed or removed and to a UID that was never issued.
+A from-scratch backend calls :func:`next.forms.declare_every_action` on a miss and looks again before it answers 404, so a process that never rendered the declaring page dispatches its forms as well.
 Delegate the validation pipeline to ``FormActionDispatch.dispatch``, which takes the action name and its stored ``ActionMeta``, to reuse form binding, handler invocation, and error re-render.
 Delegating also keeps the authorization of the origin page, which the pipeline performs before any handler runs, so a backend that drives the pipeline by hand answers submissions no page ever approved.
 The declared return type is ``HttpResponseBase``, because a page that refuses the submission answers with its own response, which may be a streaming one.
@@ -263,6 +264,10 @@ RegistryFormActionBackend
 
 ``RegistryFormActionBackend`` is the bundled implementation.
 It keeps an in memory registry, builds dispatch URLs of the form ``/_next/form/<uid>/``, and runs the validation pipeline through ``FormActionDispatch``.
+The route is mounted before any action registers.
+A ``page.py`` registers its actions only when it runs, so a process may receive a form posted from a page it never rendered, which is the rule on a platform that spreads requests over several instances.
+A UID missing from the registry makes the backend run every routed ``page.py`` and every ``component.py`` once per configuration and look again, so any instance answers any form of its deployment, under WSGI and ASGI alike.
+Misses that arrive together wait for that one pass, and later misses of the same configuration cost a dictionary lookup, so a flood of unknown UIDs runs nothing more.
 
 Subclass it to keep all of that behaviour and add a step of the project's own.
 
@@ -327,9 +332,10 @@ Override the validation pipeline itself only when subclassing ``RegistryFormActi
 
 A custom ``dispatch`` that drives the pipeline by hand reuses one static helper on ``FormActionDispatch``.
 
-``ensure_http_response(response, request=None, action_name=None, backend=None)``.
+``ensure_http_response(response, request=None, action_name=None, backend=None, uid=None)``.
    Coerces a handler return value into an ``HttpResponse``.
    An ``HttpResponse`` passes through, a string becomes a 200 body, a model instance with ``get_absolute_url`` becomes a redirect to it, any other object with a truthy ``url`` becomes a redirect, and ``None`` re-renders the origin page when ``request``, ``action_name``, and ``backend`` are all passed, otherwise it returns a 204.
+   Pass the ``uid`` of the dispatched action as well, or the re-render of an action a ``component.py`` declares finds no meta and falls back to the bare form.
    Any other return type emits a ``RuntimeWarning`` and is treated as ``None``.
    The ``None`` re-render follows the behaviour under `Shaping the response`_, through ``backend.render_invalid_page`` and never re-entering ``shape_response``.
 
@@ -403,7 +409,9 @@ Custom invalid-page HTML
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Override ``render_invalid_page`` to return custom HTML for the validation error path.
-The override signature is ``render_invalid_page(request, action_name, form, page_file_path=None, url_kwargs=None, overrides=None)``.
+The override signature is ``render_invalid_page(request, action_name, form, page_file_path=None, url_kwargs=None, overrides=None, *, uid=None)``.
+Every caller in the pipeline passes ``uid`` as a keyword, so an override declares it even when it ignores the value.
+``uid`` names the dispatched action, which tells apart an action a ``component.py`` declares from a page action of the same name.
 The dispatcher passes the page source path and the URL kwargs it resolved from the posted origin, so the hook never parses the request itself.
 ``overrides`` carries context overrides that merge into the re-render context last, such as the wizard binding a partial step advance supplies.
 The same hook renders the success re-render of a handler that returns ``None``, where ``form`` is ``None``, so an override must tolerate the missing form.

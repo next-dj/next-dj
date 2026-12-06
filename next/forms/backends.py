@@ -30,6 +30,7 @@ from next.conf.merge import FROZEN_DEFAULTS
 from next.transactions import AtomicOverride, skip_atomic_requests
 from next.utils import app_holding, resolve_base_dir
 
+from .autodiscover import declare_every_action
 from .dispatch import FormActionDispatch
 from .dispatch.responses import ActionOutcome
 from .errors import FormActionNotFoundError
@@ -388,9 +389,14 @@ class FormActionBackend(ABC):
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,
+        *,
+        uid: str | None = None,
     ) -> str:
-        """Return the full origin-page HTML for a failed validation."""
-        del request, action_name, form, page_file_path, url_kwargs, overrides
+        """Return the full origin-page HTML for a failed validation.
+
+        The `uid` names the dispatched action, which a component may declare.
+        """
+        del request, action_name, form, page_file_path, url_kwargs, overrides, uid
         return ""
 
     def shape_response(
@@ -622,9 +628,10 @@ class RegistryFormActionBackend(FormActionBackend):
 
     @override
     def generate_urls(self) -> "list[URLPattern]":
-        """Return one catch-all route when at least one action is registered."""
-        if not self._registry:
-            return []
+        """Return the one catch-all route, mounted before any action registers.
+
+        A miss in dispatch may still run the module that declares the posted action.
+        """
         return [
             path("_next/form/<str:uid>/", self._action_view, name=URL_NAME_FORM_ACTION)
         ]
@@ -641,17 +648,30 @@ class RegistryFormActionBackend(FormActionBackend):
 
     def action_name(self, uid: str) -> str | None:
         """Return the name of the action registered under `uid`, `None` for none."""
+        key = self._registered_key(uid)
+        return None if key is None else key[1]
+
+    def _registered_key(self, uid: str) -> tuple[str, str] | None:
+        """Return the registry key of the action under `uid`, `None` for none."""
         key = self._uid_to_name.get(uid)
-        return key[1] if key is not None and key in self._registry else None
+        return key if key is not None and key in self._registry else None
 
     @override
     def dispatch(self, request: "HttpRequest", uid: str) -> "HttpResponseBase":
-        """Forward a POST request to `FormActionDispatch.dispatch`."""
-        key = self._uid_to_name.get(uid)
-        if key is None or key not in self._registry:
+        """Forward a POST request to `FormActionDispatch.dispatch`.
+
+        A miss runs every module that may declare an action, then looks again.
+        """
+        key = self._registered_key(uid)
+        if key is None:
+            declare_every_action()
+            key = self._registered_key(uid)
+        if key is None:
             msg = (
-                f"No form action is registered for uid {uid!r}. The page that "
-                "rendered this form may be stale after a rename or restart."
+                f"No form action is registered for uid {uid!r}, and no page or "
+                "component module of this deployment declares it. The form comes from "
+                "a page rendered before its action was renamed or removed, or the uid "
+                "was never issued."
             )
             raise Http404(msg)
         meta = self._registry[key]
@@ -684,17 +704,28 @@ class RegistryFormActionBackend(FormActionBackend):
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,
+        *,
+        uid: str | None = None,
     ) -> str:
-        """Render validation-error HTML for a page module path."""
+        """Render validation-error HTML for a page module path.
+
+        The `uid` finds an action a component of the page declares, keyed by its file.
+        """
         if page_file_path is None:
             return ""
+        key = None if uid is None else self._registered_key(uid)
+        meta = (
+            self.get_meta(action_name, str(page_file_path))
+            if key is None
+            else self._registry[key]
+        )
         params = ErrorRenderParams(
             action_name=action_name,
             form=form,
             url_kwargs=url_kwargs if url_kwargs is not None else {},
             overrides=overrides,
         )
-        return render_form_page_with_errors(self, request, params, page_file_path)
+        return render_form_page_with_errors(meta, request, params, page_file_path)
 
 
 __all__ = [

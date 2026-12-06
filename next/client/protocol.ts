@@ -89,6 +89,7 @@ export const ATTR_ACCEPTED = "data-next-accepted";
 export const ATTR_BATCH = "data-next-batch";
 export const ATTR_RUN = "data-next-run";
 export const ATTR_DIALOG = "data-next-dialog";
+export const ATTR_DISMISS = "data-next-dismiss";
 export const ATTR_KEEP = "data-next-keep";
 export const ATTR_MORPH_EVENTS = "data-next-morph-events";
 export const ATTR_PENDING = "data-next-pending";
@@ -168,7 +169,8 @@ export function markBusy(
       if ((held[0] -= 1) > 0) continue;
       holds.delete(el);
       el.removeAttribute(ATTR_BUSY);
-      el.removeAttribute("aria-busy");
+      // A form whose submit is still pending stays busy to assistive technology.
+      if (!el.hasAttribute(ATTR_PENDING)) el.removeAttribute("aria-busy");
       if (fault === undefined) {
         put(el, ATTR_STATE, held[1]);
         put(el, ATTR_ERROR, held[2]);

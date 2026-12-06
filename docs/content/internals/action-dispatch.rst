@@ -16,6 +16,7 @@ The dispatcher runs at ``/_next/form/<uid>/`` where the UID is the first 16 hex 
 The dispatcher loads the action handler, enforces the access rule of the page tree, the declared access guard, and the authorization of the origin page, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
 A verb outside GET and POST is refused with HTTP 405 before the UID is looked up.
 A GET reaches the lookup, so an unknown UID answers HTTP 404 and a registered one answers HTTP 405.
+An unknown UID first runs every module that may declare an action and answers 404 only if none does, see :doc:`/content/topics/forms/backends`.
 The UID is an address rather than a secret, derived from public inputs and rendered into every page that carries the form, so knowing one grants nothing and the guards described below are the whole access boundary, see :doc:`/content/security/overview`.
 
 Pipeline
@@ -27,7 +28,9 @@ Pipeline
        Template["form tag in template"] --> Endpoint["form dispatch endpoint"]
        Endpoint -- "not GET or POST" --> NotAllowed["HTTP 405"]
        Endpoint --> Lookup["Resolve action by UID"]
-       Lookup -- unknown UID --> NotFound["HTTP 404"]
+       Lookup -- unknown UID --> Declare["Run every page.py and component.py once"]
+       Declare -- "still unknown" --> NotFound["HTTP 404"]
+       Declare -- found --> Lookup
        Lookup -- "found, non-POST" --> NotAllowed
        Lookup -- "found, POST" --> Origin0{"Origin resolves"}
        Origin0 -- no --> BadRequest["HTTP 400"]

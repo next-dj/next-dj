@@ -104,6 +104,26 @@ Its value is a list of tokens separated by spaces, and a value on a link replace
      <a href="?tab=activity">Activity</a>
    </nav>
 
+Tabs with nested pages
+~~~~~~~~~~~~~~~~~~~~~~
+
+The attribute is read from the link itself first and from its nearest ancestor that carries one otherwise.
+Without any, no token applies, so the default is the ancestor rule of `The rule`_ with the query ignored.
+A tab whose page has nested pages keeps that default, so it stays active below its own URL.
+Only the root tab needs ``exact``, since its path is a prefix of every other tab and would otherwise stay active on all of them.
+Put the attribute on that one link and leave the container without one.
+
+.. code-block:: jinja
+
+   <nav>
+     <a href="/account/" data-next-match="exact">Overview</a>
+     <a href="/account/orders/">Orders</a>
+     <a href="/account/settings/">Settings</a>
+   </nav>
+
+On ``/account/orders/42/`` the Orders tab carries ``data-next-current="ancestor"`` and the Overview tab carries no mark.
+``data-next-match="exact"`` on the ``<nav>`` would apply to every tab, and Orders would lose its mark on the nested page.
+
 ``data-next-current="off"`` on a link or a container leaves its links exactly as written, marks included, for a menu that sets its own state.
 
 .. code-block:: jinja

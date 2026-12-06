@@ -97,7 +97,12 @@ def _shape_invalid(
         patches.morph(zone=zone, overrides=overrides)
     else:
         html = backend.render_invalid_page(
-            request, outcome.action_name, form, page_path, outcome.url_kwargs
+            request,
+            outcome.action_name,
+            form,
+            page_path,
+            outcome.url_kwargs,
+            uid=outcome.uid,
         )
         patches.morph_form(uid, html)
     if form is not None:
@@ -156,6 +161,7 @@ def _shape_advance(
             page_path,
             url_kwargs,
             overrides=overrides,
+            uid=outcome.uid,
         )
         patches.morph_form(outcome.uid or "", html)
     if _should_push_steps(wizard):
@@ -266,7 +272,7 @@ def _success_funnel(
         patches.morph(zone=zone)
     else:
         html = backend.render_invalid_page(
-            request, outcome.action_name, None, page_path, url_kwargs
+            request, outcome.action_name, None, page_path, url_kwargs, uid=outcome.uid
         )
         patches.morph_form(uid, html)
     drain_messages(request, patches)

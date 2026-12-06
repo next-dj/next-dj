@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from django.forms import BaseForm, BaseFormSet
     from django.http import HttpRequest
 
-    from .backends import FormActionBackend
+    from .backends import ActionMeta
     from .wizard import FormWizard
 
 
@@ -40,7 +40,7 @@ class ErrorRenderParams:
 
 
 def render_form_page_with_errors(
-    backend: "FormActionBackend",
+    meta: "ActionMeta | None",
     request: "HttpRequest",
     params: ErrorRenderParams,
     page_file_path: "Path",
@@ -51,9 +51,7 @@ def render_form_page_with_errors(
     A failure a page boundary contains renders its error UI, at the form flow's status.
     """
     file_path = page_file_path
-    action_name = params.action_name
     form = params.form
-    meta = backend.get_meta(action_name, str(file_path))
     if not meta:
         return _form_fallback_html(form)
 

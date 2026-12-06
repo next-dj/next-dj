@@ -14,7 +14,6 @@ from next.caches import FRAMEWORK
 from next.checks import NEXT, SEO, register
 from next.checks.common import (
     WALK_HINT,
-    discover_page_registrations,
     errors_for_unknown_keys,
     get_page_roots,
     get_route_manager,
@@ -449,11 +448,7 @@ _PROBE_UID = "probe"
 
 
 def _framework_routes() -> tuple[tuple[str, Callable[[], str], frozenset[Any]], ...]:
-    """Return the label, reverse call and serving views of each framework endpoint.
-
-    A `page.py` registers its actions as it runs, so the page tree is discovered first.
-    """
-    discover_page_registrations()
+    """Return the label, reverse call and serving views of each framework endpoint."""
     action_views = frozenset(
         pattern.callback
         for pattern in form_routes_slot.get()
