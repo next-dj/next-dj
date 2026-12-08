@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 _DJANGO_BACKEND = "django.template.backends.django.DjangoTemplates"
 _NEXT_BACKEND = "next.templates.NextTemplates"
-_JINJA_BACKEND = "django.template.backends.jinja2.Jinja2"
+_STRINGS_BACKEND = "django.template.backends.dummy.TemplateStrings"
 _UNKNOWN_SHAPED = "next.apps.W999"
 _UNKNOWN_OTHER = "next.W999"
 _UNKNOWN_FREE = "next.nowhere"
@@ -57,7 +57,7 @@ class TestTemplatesBackendCheck:
     @pytest.mark.parametrize(
         "engines",
         [
-            pytest.param([{"BACKEND": _JINJA_BACKEND}], id="jinja-only"),
+            pytest.param([{"BACKEND": _STRINGS_BACKEND}], id="strings-only"),
             pytest.param([], id="none"),
             pytest.param([{"BACKEND": _DJANGO_BACKEND}], id="stock-django-only"),
         ],
@@ -74,12 +74,18 @@ class TestTemplatesBackendCheck:
     def test_a_framework_backend_beside_others_passes(self) -> None:
         with override_settings(
             TEMPLATES=[
-                {"BACKEND": _JINJA_BACKEND, "OPTIONS": {}},
+                {"BACKEND": _STRINGS_BACKEND},
                 {"BACKEND": _DJANGO_BACKEND},
                 {"BACKEND": _NEXT_BACKEND},
             ]
         ):
             assert check_templates_backend(app_configs=None) == []
+
+    def test_a_foreign_engine_is_never_built(self) -> None:
+        broken = {"BACKEND": _STRINGS_BACKEND, "OPTIONS": {"unknown": True}}
+        with override_settings(TEMPLATES=[broken, {"BACKEND": _NEXT_BACKEND}]):
+            assert check_templates_backend(app_configs=None) == []
+            assert check_templates_loaders(app_configs=None) == []
 
 
 class TestTemplatesLoadersCheck:

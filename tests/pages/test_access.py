@@ -2,16 +2,16 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import PermissionDenied
 from django.db import connection
-from django.http import Http404
+from django.http import Http404, HttpRequest, HttpResponseRedirect
 from django.test import Client, RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 
-from next.deps import DObject, UnboundObjectError
+from next.deps import Depends, DObject, UnboundObjectError, UnknownDependencyError
 from next.deps.objects import SCOPE_DEPENDENCY
-from next.pages import page
+from next.pages import access as pages_access, page
 from next.pages.access import (
     AccessGate,
     enforce,
@@ -23,6 +23,7 @@ from next.pages.access import (
 )
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import load_python_module_memo
+from next.pages.visits import visit_request
 from next.permissions import add_perm
 from next.permissions.access import declarations
 from next.permissions.markers import OPEN, AccessRule, Requirement
@@ -862,3 +863,142 @@ class TestOwnerAccess:
     def test_a_file_outside_every_tree_has_no_owner(self, root, tmp_path) -> None:
         with routed(root):
             assert owner_access(tmp_path / "elsewhere" / "forms.py") is None
+
+
+_OBJECT_RULE = (
+    "from django.contrib.auth.models import Group\n\n"
+    "from next.deps import DObject\n"
+    "from next.pages import page\n\n"
+    'page.permission_required("auth.edit_group", obj=DObject[Group])\n\n'
+    'template = "x"\n'
+)
+
+
+class _Unsigned:
+    """A scope binding whose signature `inspect.signature` refuses to read."""
+
+    __signature__ = "unreadable"
+
+    def __call__(self) -> str:
+        return "t"
+
+
+def _get_only(request: HttpRequest) -> str:
+    return "t" if request.method == "GET" else "post"
+
+
+@pytest.fixture()
+def visits(monkeypatch: pytest.MonkeyPatch) -> list[HttpRequest]:
+    """Return every visit an admission builds, in order."""
+    built: list[HttpRequest] = []
+
+    def visit(live: HttpRequest, url: str | None) -> HttpRequest:
+        made = visit_request(live, url)
+        built.append(made)
+        return made
+
+    monkeypatch.setattr(pages_access, "visit_request", visit)
+    return built
+
+
+@pytest.mark.usefixtures("scoped_models")
+class TestObjectRuleVisit:
+    """An object rule asks a visit only while its row lookup may read the request."""
+
+    @pytest.fixture()
+    def owned(self, root) -> Path:
+        return write_page(root, "edit/[int:group]", _OBJECT_RULE)
+
+    @pytest.fixture()
+    def group(self) -> Group:
+        return Group.objects.create(name="t:ada")
+
+    def _admit(self, owned: Path, group: Group, rf: RequestFactory, user) -> object:
+        request = rf.post("/_next/form/x/", {"note": "hi"})
+        request.user = user
+        with routed(owned.parents[2]):
+            return page.admission(
+                owned, request, {"group": group.pk}, {}, visit_url="/edit/?q=1"
+            )
+
+    @pytest.mark.parametrize(
+        "scope",
+        [
+            pytest.param(lambda: "t", id="bare"),
+            pytest.param(_Unsigned(), id="unsigned"),
+        ],
+    )
+    def test_a_scope_reading_nothing_builds_no_visit(
+        self, owned, group, rf, visits, scope
+    ) -> None:
+        holder = PermissionHolder("auth.edit_group")
+
+        with bound_dependency(SCOPE_DEPENDENCY, scope):
+            assert self._admit(owned, group, rf, holder) is None
+            with pytest.raises(PermissionDenied):
+                self._admit(owned, group, rf, PermissionHolder())
+
+        assert holder.asked == [("auth.edit_group", group)]
+        assert visits == []
+
+    def test_a_scope_reading_the_request_asks_the_visit(
+        self, owned, group, rf, visits
+    ) -> None:
+        seen: list[tuple[str | None, dict[str, str]]] = []
+
+        def scope(request: HttpRequest) -> str:
+            seen.append((request.method, request.GET.dict()))
+            return "t"
+
+        with bound_dependency(SCOPE_DEPENDENCY, scope):
+            holder = PermissionHolder("auth.edit_group")
+            assert self._admit(owned, group, rf, holder) is None
+            with pytest.raises(PermissionDenied):
+                self._admit(owned, group, rf, PermissionHolder())
+
+        assert len(visits) == 2
+        assert seen == [("GET", {"q": "1"}), ("GET", {"q": "1"})]
+
+    def test_a_scope_depending_on_the_request_asks_the_visit(
+        self, owned, group, rf, visits
+    ) -> None:
+        def scope(tenant: str = Depends("tenant")) -> str:
+            return tenant
+
+        with (
+            bound_dependency("tenant", _get_only),
+            bound_dependency(SCOPE_DEPENDENCY, scope),
+        ):
+            holder = PermissionHolder("auth.edit_group")
+            assert self._admit(owned, group, rf, holder) is None
+
+        assert len(visits) == 1
+
+    def test_an_unbound_scope_asks_the_visit(self, owned, group, rf, visits) -> None:
+        holder = PermissionHolder("auth.edit_group")
+
+        with pytest.raises(UnknownDependencyError):
+            self._admit(owned, group, rf, holder)
+
+        assert len(visits) == 1
+
+    def test_a_rebound_scope_is_decided_again(self, owned, group, rf, visits) -> None:
+        holder = PermissionHolder("auth.edit_group")
+
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            assert self._admit(owned, group, rf, holder) is None
+            with bound_dependency(SCOPE_DEPENDENCY, _get_only):
+                assert self._admit(owned, group, rf, holder) is None
+            assert self._admit(owned, group, rf, holder) is None
+
+        assert len(visits) == 1
+
+    def test_an_anonymous_request_asks_the_visit_for_its_login_return(
+        self, owned, group, rf, visits
+    ) -> None:
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            denial = self._admit(owned, group, rf, AnonymousUser())
+
+        assert len(visits) == 1
+        assert isinstance(denial, HttpResponseRedirect)
+        assert "next=/edit/%3Fq%3D1" in denial.url

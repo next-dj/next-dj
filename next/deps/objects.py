@@ -28,12 +28,12 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db.models import Model
 from django.http import Http404
 
-from next.caches import ROUTES
+from next.caches import FRAMEWORK, ROUTES, KeyedMemo
 
 from .cache import _CACHE_MISS, DependencyCache, render_dep_cache
 from .context import ResolutionContext
 from .errors import MissingKeyError, UnboundObjectError
-from .introspect import union_arms
+from .introspect import cached_signature, union_arms
 from .loader import Loader
 from .markers import DDependencyBase, unwrap_annotated
 from .providers import READS_NOTHING, ContextReads, RegisteredParameterProvider
@@ -465,6 +465,30 @@ def url_row(
     )
     resolver = current_resolver()
     return _pk_row(_rows(model), meta.pk.to_python, raw, resolver, context, None)
+
+
+_SCOPE_READS: Final[KeyedMemo[int, bool]] = KeyedMemo(depends=(FRAMEWORK,))
+
+
+def _scope_reads(resolver: DependencyResolver) -> bool:
+    """Return whether resolving the `scope` binding of `resolver` may read the request.
+
+    A binding whose every parameter `skips` drops compiles an empty plan, reading none.
+    """
+    bound = resolver.get_dependency(SCOPE_DEPENDENCY)
+    if bound is None:
+        return True
+    try:
+        signature = cached_signature(bound)
+    except (ValueError, TypeError):
+        return False
+    return not all(map(resolver.skips, signature.parameters.values()))
+
+
+def row_reads_request() -> bool:
+    """Return whether `url_row` may read more of its request than the user."""
+    resolver = current_resolver()
+    return _SCOPE_READS.get(resolver.version, lambda _version: _scope_reads(resolver))
 
 
 def scoped_row(

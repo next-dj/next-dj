@@ -197,7 +197,12 @@ class UrlByAnnotationProvider(RegisteredParameterProvider):
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
         """URL value for the parameter, read as the type the annotation names."""
-        return self.compile_resolve(param)(context)
+        key, hint = _url_parts(param)
+        raw = context.url_kwargs.get(key)
+        if raw is None or hint in _ANY_VALUE:
+            return raw
+        refusal = None if readable(hint) else _refusal(DUrl, param, hint)
+        return _read_segment(raw, hint, key, param.name, refusal, context)
 
     @override
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller:

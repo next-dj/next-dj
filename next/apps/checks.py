@@ -7,7 +7,6 @@ from typing import Final
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
-from django.template import engines
 
 from next.checks import NEXT, CheckCode, declared_codes, register
 from next.csrf import csrf_header_name, token_contract
@@ -18,6 +17,7 @@ from next.djx import (
     Backend,
     DialectLoader,
     backend,
+    backends,
 )
 from next.pages.checks.responses import shared_page_paths
 from next.pages.responses import SHARED_CACHE_GUARD
@@ -78,8 +78,8 @@ def check_templates_loaders(*args: object, **kwargs: object) -> list[CheckMessag
             hint=_LOADER_HINT,
             obj=settings,
         )
-        for configured in engines.all()
-        if isinstance(configured, Backend) and (foreign := _foreign_loaders(configured))
+        for configured in backends()
+        if (foreign := _foreign_loaders(configured))
     ]
 
 

@@ -22,6 +22,7 @@ from django.template.loaders import (
     cached,
     filesystem,
 )
+from django.utils.module_loading import import_string
 
 from next.caches import SETTINGS, Lazy, memo
 from next.errors import SettingError
@@ -142,11 +143,21 @@ class Backend(DjangoTemplates):
         return Wrapped(Template(template_code, engine=self.engine), self)
 
 
+def backends() -> Iterator[Backend]:
+    """Yield the configured backends of the dialect, building no other engine."""
+    built = (
+        engines[alias]
+        for alias, entry in engines.templates.items()
+        if issubclass(import_string(entry["BACKEND"]), Backend)
+    )
+    return (engine for engine in built if isinstance(engine, Backend))
+
+
 def _framework() -> Backend:
     """Return the first configured backend that compiles the dialect."""
-    for configured in engines.all():
-        if isinstance(configured, Backend):
-            return configured
+    found = next(backends(), None)
+    if found is not None:
+        return found
     msg = (
         "No TEMPLATES entry names the next.dj template backend. Replace the BACKEND "
         f"of the DjangoTemplates entry with {_NAME!r}, keeping its OPTIONS, or add "
@@ -280,6 +291,7 @@ __all__ = [
     "Lexer",
     "Template",
     "backend",
+    "backends",
     "engine",
     "pattern_of",
     "tag_pattern",

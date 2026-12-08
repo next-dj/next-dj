@@ -93,7 +93,7 @@ class Cautious(SharedCacheGuardMiddleware):
 def _foreign(cache_control: str) -> HttpResponse:
     response = HttpResponse("x")
     response["Cache-Control"] = cache_control
-    response.set_cookie("sessionid", "abc")
+    response.set_cookie("sessionid", "abc", secure=True, httponly=True)
     return response
 
 

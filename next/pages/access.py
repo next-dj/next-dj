@@ -15,7 +15,7 @@ from django.http import Http404
 
 from next.caches import FRAMEWORK, PageCache
 from next.conf.sentinels import UNSET
-from next.deps.objects import object_target, url_row
+from next.deps.objects import object_target, row_reads_request, url_row
 from next.introspect import registering_site
 from next.permissions.access import (
     answer,
@@ -332,11 +332,11 @@ def _visit(
 ) -> HttpRequest | None:
     """Return the GET visit of `visit_url` an admission asks, `None` to ask `request`.
 
-    A signed-in user of a rule reading no row gets the same answer with no visit built.
+    A signed-in user gets the same answer with no visit when the rule reads no request.
     """
-    if graph is None and access.broken is None and access.rowless:
+    if graph is None and access.broken is None:
         user = getattr(request, "user", None)
-        if signed_in(user):
+        if signed_in(user) and (access.rowless or not row_reads_request()):
             return None
     return visit_request(request, visit_url)
 
