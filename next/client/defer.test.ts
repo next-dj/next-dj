@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Applier } from "./apply";
 import type { Applied, BeforeApply } from "./apply";
+import { createGuard } from "./assets";
+import type { SessionStore } from "./assets";
 import { createDefer } from "./defer";
 import type { DeferHost } from "./defer";
 import type { Handlers } from "./kernel";
@@ -17,7 +19,7 @@ const NETWORK: Outcome = {
   applied: false,
   error: { kind: "network", error: new Error("offline") },
 };
-const FLAG = "next:partial:navigated";
+const LEFT = "next:left";
 const LOAD = 'data-next-defer="load"';
 const MANUAL = 'data-next-defer="manual"';
 const FETCH = "<button data-next-fetch>Load</button>";
@@ -85,9 +87,20 @@ function incomplete(id: string, token?: string): string {
   );
 }
 
+function memorySession(): SessionStore {
+  const store = new Map<string, string>();
+  return {
+    get: (key) => store.get(key) ?? null,
+    set: (key, value) => void store.set(key, value),
+    remove: (key) => void store.delete(key),
+  };
+}
+
+// A harness is one page, and a second one over the same session is the page after it.
 function harness(
   answer: (request: WireRequest) => Outcome = () => OK,
   diagnostics?: Diagnostics,
+  session: SessionStore = memorySession(),
 ) {
   const requests: WireRequest[] = [];
   const aborted: string[] = [];
@@ -97,6 +110,7 @@ function harness(
   const served: Partial<Handlers> = {};
   const hooks = {
     before: [] as ((detail: BeforeApply) => void)[],
+    ops: [] as ((targets: readonly Element[]) => void)[],
     applied: [] as ((applied: Applied) => void)[],
   };
   const layers = {
@@ -115,7 +129,8 @@ function harness(
       return () => undefined;
     },
   } as unknown as DeferHost["partial"];
-  createDefer(
+  const guard = createGuard(session);
+  const left = createDefer(
     {
       partial,
       serve: (name, handler) => void Object.assign(served, { [name]: handler }),
@@ -123,6 +138,7 @@ function harness(
       watch: (target, send) => void watched.push([target, send]),
       diagnostics: () => diagnostics,
       abort: (key) => void aborted.push(key),
+      leave: (cause, go) => guard.leave(cause, go),
     },
     { signal: controller.signal },
     reload,
@@ -134,6 +150,7 @@ function harness(
     hooks,
   });
   return {
+    left,
     partial,
     requests,
     aborted,
@@ -157,7 +174,6 @@ describe("client-trip triggers", () => {
     document.body.innerHTML = wrapper("b-1", LOAD) + wrapper("b-2", LOAD);
     const h = harness();
     h.scan();
-    expect(h.requests).toEqual([]);
     await drain();
     expect(h.requests).toHaveLength(2);
     expect(h.requests[0]).toEqual({
@@ -351,6 +367,14 @@ describe("boundary tokens", () => {
     },
   );
 
+  it("drops a boundary whose page address parses as no URL", async () => {
+    document.body.innerHTML = wrapper("b-1");
+    const h = harness();
+    Object.assign(h.partial.layers, { urlFor: () => "https://[::1" });
+    await expect(h.fetch(byId("b-1"))).resolves.toEqual(DROPPED);
+    expect(h.requests).toEqual([]);
+  });
+
   it("posts the token as a form field for the body carrier", async () => {
     document.body.innerHTML = wrapper("b-1", 'data-next-carrier="body:_nb"');
     const h = harness();
@@ -361,15 +385,13 @@ describe("boundary tokens", () => {
     expect((sent!.body as URLSearchParams).toString()).toBe("_nb=tok-b-1");
   });
 
-  it("reloads nothing on an expired token when the session store refuses the flag", async () => {
-    vi.spyOn(
-      Object.getPrototypeOf(sessionStorage) as Storage,
-      "getItem",
-    ).mockImplementation(() => {
-      throw new Error("denied");
-    });
+  it("reloads nothing on an expired token when the session store keeps nothing", async () => {
     document.body.innerHTML = wrapper("b-1");
-    const h = harness(() => failure(409));
+    const h = harness(() => failure(409), undefined, {
+      get: () => null,
+      set: () => undefined,
+      remove: () => undefined,
+    });
     await h.fetch(byId("b-1"));
     expect(h.reload).not.toHaveBeenCalled();
     expect(h.requests).toHaveLength(1);
@@ -380,11 +402,15 @@ describe("boundary tokens", () => {
     ["a query token", "query:_nb", "/list/?q=1&_nb=tok-b-1"],
   ])("reloads the page itself once on a 409 to %s", async (_name, carrier, url) => {
     document.body.innerHTML = wrapper("b-1", `data-next-carrier="${carrier}"`);
-    const h = harness(() => failure(409));
-    await h.fetch(byId("b-1"));
+    const session = memorySession();
+    const h = harness(() => failure(409), undefined, session);
     await h.fetch(byId("b-1"));
     expect(h.requests[0]!.url).toBe(url);
     expect(h.reload).toHaveBeenCalledTimes(1);
+    expect(session.get(LEFT)).toBe(`1\n${location.href}`);
+    const reloaded = harness(() => failure(409), undefined, session);
+    await reloaded.fetch(byId("b-1"));
+    expect(reloaded.reload).not.toHaveBeenCalled();
     expect(location.pathname + location.search).toBe("/list/?q=1");
   });
 
@@ -400,17 +426,33 @@ describe("boundary tokens", () => {
   });
 
   it("reloads the page once for a refused automatic load, then shows the refusal", async () => {
-    document.body.innerHTML =
-      wrapper("b-1", LOAD) + wrapper("b-2", 'data-next-defer="visible"');
-    const h = harness(() => failure(403));
+    const page = wrapper("b-1", LOAD) + wrapper("b-2", 'data-next-defer="visible"');
+    document.body.innerHTML = page;
+    const session = memorySession();
+    const h = harness(() => failure(403), undefined, session);
     h.scan();
     await drain();
     expect(h.reload).toHaveBeenCalledTimes(1);
-    expect(sessionStorage.getItem(FLAG)).toBe("1");
     expect(byId("b-1").hasAttribute("data-next-error")).toBe(false);
-    await h.watched[0]![1]();
+    document.body.innerHTML = page;
+    const reloaded = harness(() => failure(403), undefined, session);
+    reloaded.scan();
+    await drain();
+    await reloaded.watched[0]![1]();
+    expect(reloaded.reload).not.toHaveBeenCalled();
+    for (const id of ["b-1", "b-2"])
+      expect(byId(id).getAttribute("data-next-error")).toBe("forbidden");
+  });
+
+  it("reloads for a refused automatic load on a page another address produced", async () => {
+    document.body.innerHTML = wrapper("b-1", LOAD);
+    const session = memorySession();
+    session.set(LEFT, `1\n${location.origin}/login/`);
+    const h = harness(() => failure(403), undefined, session);
+    h.scan();
+    await drain();
     expect(h.reload).toHaveBeenCalledTimes(1);
-    expect(byId("b-2").getAttribute("data-next-error")).toBe("forbidden");
+    expect(byId("b-1").hasAttribute("data-next-error")).toBe(false);
   });
 
   it("shows a refused manual load or retry without reloading the page", async () => {
@@ -423,7 +465,6 @@ describe("boundary tokens", () => {
     await drain();
     expect(h.requests).toHaveLength(2);
     expect(h.reload).not.toHaveBeenCalled();
-    expect(sessionStorage.getItem(FLAG)).toBeNull();
     for (const id of ["b-1", "b-2"])
       expect(byId(id).getAttribute("data-next-error")).toBe("forbidden");
   });
@@ -512,6 +553,26 @@ describe("boundary tokens", () => {
     expect(root.getAttribute("data-next-state")).toBe("ready");
     expect(root.getAttribute("data-next-token")).toBe("n1");
     expect(root.hasAttribute("data-next-adopted")).toBe(true);
+  });
+
+  it("hands the adopted root over parsed once, a leading newline kept", () => {
+    document.body.innerHTML =
+      '<div id="b-1" data-next-boundary="b-1" data-next-adopted data-next-token="t" ' +
+      'data-next-state="loading"><i>wait</i></div>';
+    const { applier } = harness();
+    applier.apply({
+      version: "",
+      ops: [
+        {
+          op: "morph",
+          target: { boundary: "b-1" },
+          html: "<section><textarea>\n\nfoo</textarea></section>",
+          s: "ready",
+        },
+      ],
+    });
+    expect(byId("b-1").tagName).toBe("SECTION");
+    expect(byId("b-1").querySelector("textarea")!.value).toBe("\nfoo");
   });
 
   it("carries the boundary attributes onto a morph alone, and only an element", () => {
@@ -703,22 +764,41 @@ describe("incomplete boundaries", () => {
     expect(h.requests).toHaveLength(2);
   });
 
-  it("looks again after the window load and after each settled request", async () => {
+  it("retries a boundary the drain reports incomplete once, and scans no page for more", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     const h = harness();
-    document.body.innerHTML = incomplete("b-1", "t1");
+    document.body.innerHTML = incomplete("b-1", "t1") + incomplete("b-2", "t2");
     window.dispatchEvent(new Event("load"));
-    expect(h.requests).toEqual([]);
-    vi.advanceTimersByTime(0);
+    settle(["z"]);
     vi.advanceTimersByTime(1);
+    await drain();
+    expect(h.requests).toEqual([]);
+    h.left(byId("b-1"));
+    h.left(byId("b-1"));
+    vi.advanceTimersByTime(1);
+    await drain();
+    expect(h.requests.map((request) => request.queue)).toEqual(["b-1"]);
+  });
+
+  it("retries a boundary whose own trip the stream left incomplete", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    document.body.innerHTML = wrapper("b-1", LOAD);
+    const h = harness();
+    h.scan();
     await drain();
     expect(h.requests).toHaveLength(1);
-    document.body.insertAdjacentHTML("beforeend", incomplete("b-2", "t2"));
-    settle(["z"]);
-    vi.advanceTimersByTime(0);
+    h.left(byId("b-1"));
     vi.advanceTimersByTime(1);
     await drain();
-    expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-2"]);
+    expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-1"]);
+  });
+
+  it("starts no retry for a node outside every boundary and zone", () => {
+    const h = harness();
+    document.body.innerHTML = '<p id="bare"></p>';
+    h.left(byId("bare"));
+    vi.advanceTimersByTime(2000);
+    expect(h.requests).toEqual([]);
   });
 
   it.each([429, 503])("stops re-requesting after a %i", async (status) => {

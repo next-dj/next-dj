@@ -15,12 +15,12 @@ import {
   ATTR_ZONE,
   HEADER_ZONE,
   asString,
-  cssEscape,
   currentUrl,
   devReader,
   fire,
   isRecord,
   matching,
+  webUrl,
 } from "./protocol";
 import type { DevFlag, Diagnostics, PartialError } from "./protocol";
 import type { Navigate } from "./wire";
@@ -114,7 +114,6 @@ export interface UrlPatch {
   op: "url";
   href?: string;
   action?: string;
-  quiet?: boolean;
 }
 
 export interface VisitPatch {
@@ -272,7 +271,6 @@ export interface AssetBridge {
   loadCss(manifest: readonly Asset[], done: () => void, zones?: string[]): void;
   loadJs(manifest: readonly Asset[]): void;
   versionMismatch(envelopeVersion: string, url: string, zones?: string[]): boolean;
-  acceptVersion(envelopeVersion: string): void;
 }
 
 /** A mount callback run over every inserted subtree, the DOMContentLoaded stand-in. */
@@ -343,6 +341,7 @@ export interface ApplyOptions {
 /** The apply hooks of the chunks, each list in the order the runtime runs it. */
 export interface ApplyHooks {
   before: readonly ((detail: BeforeApply) => void)[];
+  ops: readonly ((targets: readonly Element[]) => void)[];
   applied: readonly ((applied: Applied) => void)[];
 }
 
@@ -391,6 +390,8 @@ export interface ApplyDeps {
   // The current URL for the version safeguard. Absent, the document location is used.
   here?: () => string;
   slot?: (target: Target) => Bounds | undefined;
+  // The token store a csrf meta rotates with the form inputs. Absent, only they rotate.
+  rotate?: (csrf: NonNullable<Envelope["csrf"]>) => void;
   // The hooks of the chunks, run before each public event. Absent, none run.
   hooks?: ApplyHooks;
 }
@@ -475,6 +476,7 @@ export class Applier {
   readonly #refresh: ZoneFetch | undefined;
   readonly #here: () => string;
   readonly #slot: (target: Target) => Bounds | undefined;
+  readonly #rotate: ApplyDeps["rotate"];
   readonly #hooks: ApplyHooks;
   readonly #dev: () => boolean;
   readonly #diagnostics: () => Diagnostics | undefined;
@@ -499,7 +501,8 @@ export class Applier {
     this.#refresh = deps.refresh;
     this.#here = deps.here ?? (() => currentUrl(this.#document));
     this.#slot = deps.slot ?? (() => undefined);
-    this.#hooks = deps.hooks ?? { before: [], applied: [] };
+    this.#rotate = deps.rotate;
+    this.#hooks = deps.hooks ?? { before: [], ops: [], applied: [] };
     TEST: this._reset = () => {
       this.#ops.clear();
       this.#holds.clear();
@@ -587,6 +590,10 @@ export class Applier {
         return;
       }
       options.before?.();
+      // Resolved once more for the hooks of the ops, right ahead of the first op.
+      let targets: Element[] | undefined;
+      for (const hook of this.#hooks.ops)
+        hook((targets ??= envelope.ops.flatMap(roots)));
       boundaries = undefined;
       this.#runOps(envelope, state, done);
     };
@@ -634,7 +641,6 @@ export class Applier {
       if (envelope.csrf) this.#rotateCsrf(envelope.csrf);
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#assets()?.loadJs(envelope.assets);
-      this.#assets()?.acceptVersion(envelope.version);
       mountNodes(state.touched, this.#mount);
       applied = { envelope, ok, nodes: state.touched };
       for (const hook of this.#hooks.applied) hook(applied);
@@ -781,13 +787,16 @@ export class Applier {
   #url(patch: UrlPatch, state: ApplyState): void {
     if (patch.href === undefined) return;
     const action = patch.action === "replace" ? "replace" : "push";
-    state.intents.push({ href: patch.href, action, quiet: patch.quiet === true });
+    state.intents.push({ href: patch.href, action });
   }
 
   // A redirect is a hard navigation, not a history push. The same seam carries
-  // an external redirect, the client does not branch on the external flag.
+  // an external redirect, the client does not branch on the external flag. Only an
+  // http or https target navigates, location.assign would run a javascript: URL.
   #visit(patch: VisitPatch): void {
-    if (patch.href !== undefined) this.#navigate()?.(patch.href);
+    if (patch.href === undefined) return;
+    const target = webUrl(patch.href, this.#document);
+    if (target !== undefined) this.#navigate()?.(target);
   }
 
   // Merging into the client context fires context-updated, so islands react.
@@ -824,9 +833,8 @@ export class Applier {
     options.events = node.closest(MORPH_EVENTS) !== null;
     const content =
       patch.extract === true
-        ? this.#extract(html, node, patch.target, state)
+        ? this.#extract(html, patch.target, state)
         : this.#fragment(patch);
-    if (content === null) return;
     // A root-tag change recreates the node, so morph returns the live root to
     // mark, not the detached original the mount pass would skip.
     const result = morph(node, content, {
@@ -839,18 +847,13 @@ export class Applier {
     state.touched.push(result);
   }
 
-  // Carve the target node out of a full-document reply, still script-neutralised.
-  #extract(
-    html: string,
-    target: Element,
-    patchTarget: Target | undefined,
-    state: ApplyState,
-  ): Element | null {
+  // Carve the target node out of a full-document reply, still script-neutralised. A
+  // reply that holds no such node fails the op, as any other node of it is another one.
+  #extract(html: string, target: Target | undefined, state: ApplyState): Element {
     const parsed = new DOMParser().parseFromString(html, "text/html");
-    const found =
-      this.#resolveIn(parsed, patchTarget, state) ?? matchByTag(parsed, target);
-    if (found === null) return null;
-    this.#neutraliseScripts(found, patchTarget);
+    const found = this.#resolveIn(parsed, target, state);
+    if (found === null) throw new Error("the reply holds no node at the target");
+    this.#neutraliseScripts(found, target);
     return found;
   }
 
@@ -1024,7 +1027,7 @@ export class Applier {
   ): Element | null {
     if (target === undefined) return null;
     if (target.zone !== undefined) {
-      return root.querySelector(`[${ATTR_ZONE}="${cssEscape(target.zone)}"]`);
+      return root.querySelector(`[${ATTR_ZONE}="${CSS.escape(target.zone)}"]`);
     }
     if (target.boundary !== undefined) {
       return root.getElementById(target.boundary);
@@ -1036,7 +1039,7 @@ export class Applier {
       const [uid, name] = target.field;
       const form = this.#resolveForm(root, uid, state);
       if (form === null) return null;
-      return form.querySelector(`[name="${cssEscape(name)}"]`);
+      return form.querySelector(`[name="${CSS.escape(name)}"]`);
     }
     if (target.css !== undefined) {
       return root.querySelector(target.css);
@@ -1051,11 +1054,11 @@ export class Applier {
     if (key !== undefined) {
       const scoped = this.#formQuery(
         root,
-        `[${ATTR_ACTION}="${cssEscape(uid)}"][${ATTR_KEY}="${cssEscape(key)}"]`,
+        `[${ATTR_ACTION}="${CSS.escape(uid)}"][${ATTR_KEY}="${CSS.escape(key)}"]`,
       );
       if (scoped !== null) return scoped;
     }
-    return this.#formQuery(root, `[${ATTR_ACTION}="${cssEscape(uid)}"]`);
+    return this.#formQuery(root, `[${ATTR_ACTION}="${CSS.escape(uid)}"]`);
   }
 
   // In the live document a modal form wins over a same-uid form under it.
@@ -1069,26 +1072,21 @@ export class Applier {
   }
 
   // Rotate the CSRF token in every form of the document so unmorphed forms do
-  // not keep a stale token after a `rotate_token` in a layer login.
-  #rotateCsrf(csrf: { header: string; token: string }): void {
+  // not keep a stale token after a `rotate_token` in a layer login, and in the store
+  // with them, so the header of the next mutation never trails the inputs.
+  #rotateCsrf(csrf: NonNullable<Envelope["csrf"]>): void {
     const inputs = this.#document.querySelectorAll<HTMLInputElement>(
       'input[name="csrfmiddlewaretoken"]',
     );
     for (const input of inputs) {
       input.value = csrf.token;
     }
+    this.#rotate?.(csrf);
   }
 
   #emit(event: string, detail: Record<string, unknown>, cancelable: boolean): boolean {
     return fire(this.#document, this.#dispatch, event, detail, cancelable);
   }
-}
-
-// When the target is absent from the parsed document, fall back to the first
-// body element sharing the live target's tag, seated in its table context.
-function matchByTag(parsed: Document, target: Element): Element | null {
-  const tag = target.tagName.toLowerCase();
-  return parsed.body.querySelector(tag);
 }
 
 // The dedup key of a list row. "key" reads data-next-key then falls back to id, "id"

@@ -43,7 +43,7 @@ class TestWidgetTweaks:
 
     def test_filters_apply_to_unbound_field(self, tweaks_env, csrf_request):
         html = (
-            engines["django"]
+            engines["templates"]
             .from_string(TWEAKS_SOURCE)
             .render({"request": csrf_request})
         )

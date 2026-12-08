@@ -48,7 +48,7 @@ class TestSettingsScope:
             ("nope.Renderer", "could not be imported"),
             (
                 "next.pages.metadata.Metadata",
-                "is not a next.pages.MetadataRenderer subclass",
+                "is not a subclass of next.pages.MetadataRenderer",
             ),
             ("next.pages.MetadataRenderer", "is abstract"),
         ],
@@ -59,9 +59,9 @@ class TestSettingsScope:
     ) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(RENDERER=dotted)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.pages.E028"]
+        assert check_ids(messages) == ["next.pages.E056"]
         assert fragment in messages[0].msg
-        assert "falls back to HtmlMetadataRenderer" in messages[0].msg
+        assert "Every page render raises" in messages[0].msg
 
     @pytest.mark.parametrize(
         ("defaults", "fragment"),
@@ -77,9 +77,16 @@ class TestSettingsScope:
     def test_a_refused_defaults_tier_is_an_error(self, defaults, fragment) -> None:
         with override_settings(NEXT_FRAMEWORK=scope(DEFAULTS=defaults)):
             messages = check_metadata_settings_scope()
-        assert check_ids(messages) == ["next.pages.E019"]
+        assert check_ids(messages) == ["next.pages.E055"]
         assert fragment in messages[0].msg
         assert SITE_SOURCE in messages[0].msg
+
+    @pytest.mark.parametrize("query", ["page", ["page", 1], ("",)])
+    def test_a_misfit_canonical_query_is_an_error(self, query: object) -> None:
+        with override_settings(NEXT_FRAMEWORK=scope(CANONICAL_QUERY=query)):
+            messages = check_metadata_settings_scope()
+        assert check_ids(messages) == ["next.pages.E051"]
+        assert "a list of query parameter names" in messages[0].msg
 
     def test_a_template_without_default_is_an_error(self) -> None:
         defaults = {"title": {"template": "{title} · Acme"}}

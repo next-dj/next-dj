@@ -38,6 +38,7 @@ from next.realtime.manager import broker_manager
 from next.realtime.socket import Handshake
 from next.realtime.tickets import issue_ticket, verify_ticket
 from next.realtime.views import TicketIntrospectionView
+from next.requests import next_of
 from next.testing import SseReader, override_next_settings
 from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
 from tests.support.realtime import ROOM_AUTHORIZER_REF, websocket_scope
@@ -548,6 +549,14 @@ def test_visitor_lives_on_the_request_not_on_the_shared_binding() -> None:
 def test_reply_without_a_negotiation_sets_no_visitor_cookie() -> None:
     response = HttpResponse()
     SignedCookieBinding().respond(RequestFactory().get("/"), response)
+    assert not response.cookies
+
+
+def test_reply_to_a_request_issue_never_saw_sets_no_visitor_cookie() -> None:
+    request = RequestFactory().get("/")
+    next_of(request)
+    response = HttpResponse()
+    SignedCookieBinding().respond(request, response)
     assert not response.cookies
 
 

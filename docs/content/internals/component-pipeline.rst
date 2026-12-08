@@ -46,8 +46,9 @@ Modules
    ``ComponentVisibilityResolver`` decides which entries are reachable from a given template path.
 
 ``next.components.modules``.
-   ``ModuleLoader`` imports ``component.py``.
-   ``ModuleCache`` keeps the imports between requests.
+   The one loader of ``component.py``, which discovery, the system checks and every render read through, so a file runs once and its registrations happen once.
+   A load is kept per file path until a framework settings reload, and under ``DEBUG`` a read compares the mtime of the file, so an edit runs the file once more on the next read.
+   With ``DEBUG`` off nothing stats the file, and an edit arrives with the autoreloader restart.
 
 ``next.components.context``.
    ``component`` (the decorator namespace), ``ComponentContextManager``, ``ComponentContextRegistry``, and ``ContextFunction``.
@@ -135,7 +136,7 @@ Ambient render frame
 
 The ``{% component %}`` tag builds its child context from ``context.flatten()``, so the ambient keys of the surrounding render come along untouched.
 A caller that builds its context from scratch carries a ``RenderFrame`` instead and seeds it, which is what ``ComponentWidget`` and ``render_component_by_name`` do.
-The seed writes the anchor the lookup ran from, the path of the page module, the anchor the actions of the enclosing form resolve against, and the static collector, and it leaves the request to the render strategies that stamp it themselves.
+The seed writes the anchor the lookup ran from, the path of the page module, the anchor the actions of the enclosing form resolve against, and the asset collector, and it leaves the request to the render strategies that stamp it themselves.
 The frame is plain data, so ``bind_component_widgets`` computes the anchor once and a render reuses the frame it was handed rather than copying it.
 A widget no bind reached asks for the frame the ``{% form %}`` tag publishes around its body, which is what carries the anchors into the widgets of ``formset.empty_form``, and falls back to a synthetic name under ``BASE_DIR``, then under the working directory, so the walk starts at the project root rather than above it.
 The four seeded keys are reserved render keys, so an unkeyed ``@component.context`` that returns one raises ``ValueError`` under either caller.

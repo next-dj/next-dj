@@ -1,8 +1,8 @@
 from unittest.mock import patch
 
+from next.assets.runtime import CONSENT_PAYLOAD_KEY, SCRIPTS_PAYLOAD_KEY
 from next.ports import ScriptShare, page_scripts
 from next.scripts.ports import PageScriptsImpl
-from next.static.runtime import CONSENT_PAYLOAD_KEY, SCRIPTS_PAYLOAD_KEY
 from tests.support.ports import StubRender
 
 

@@ -57,6 +57,10 @@ class Column(models.Model):
         """Return the human-readable column title."""
         return self.title
 
+    def is_full(self) -> bool:
+        """Return whether the column already holds as many cards as its limit allows."""
+        return self.wip_limit is not None and self.cards.count() >= self.wip_limit
+
 
 _EXCERPT_LIMIT = 100
 

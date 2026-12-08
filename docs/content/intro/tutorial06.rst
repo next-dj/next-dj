@@ -14,9 +14,9 @@ Prerequisites
 -------------
 
 You have finished :doc:`tutorial05`.
-The Notes application creates, edits, and deletes notes through registered actions.
+The Notes application creates, edits, and deletes the notes of a signed-in user through registered actions.
 
-The layout from :doc:`tutorial03` already pulls ``{% collect_scripts %}`` into the bottom of ``<body>``, and the static pipeline injects the client runtime through that tag.
+The layout from :doc:`tutorial03` already pulls ``{% collect_scripts %}`` into the bottom of ``<body>``, and the asset pipeline injects the client runtime through that tag.
 There is nothing new to install.
 
 Partial rendering layers on top of the ``POST``, redirect, ``GET`` flow the framework already serves, covered in depth in :doc:`/content/topics/partial-rendering/index`.
@@ -76,7 +76,9 @@ Update ``notes/pages/page.py`` so the ``notes`` context honours ``q``, and publi
    from django.http import HttpRequest
    from notes.models import Note
 
-   from next import context
+   from next import Depends, context, page
+
+   page.login_required(inherit=True)
 
    @context("site_name", inherit_context=True)
    def site_name() -> str:
@@ -87,22 +89,23 @@ Update ``notes/pages/page.py`` so the ``notes`` context honours ``q``, and publi
        return "A small tutorial application."
 
    @context("note_count", inherit_context=True)
-   def note_count() -> int:
-       return Note.objects.count()
+   def note_count(scope=Depends("scope")) -> int:
+       return Note.objects.visible_to(scope).count()
 
    @context("query")
    def query(request: HttpRequest) -> str:
        return request.GET.get("q", "").strip()
 
    @context("notes")
-   def recent_notes(request: HttpRequest) -> list[Note]:
+   def recent_notes(request: HttpRequest, scope=Depends("scope")) -> list[Note]:
        q = request.GET.get("q", "").strip()
-       qs = Note.objects.all()
+       qs = Note.objects.visible_to(scope)
        if q:
            qs = qs.filter(title__icontains=q)
        return list(qs)
 
 Both callables read ``request.GET`` the same way, so the zone fetch and the full page agree on the filter.
+The filter narrows the notes of the scope, so a search never reaches a note of another user, and the login rule of :doc:`tutorial04` binds the zone request as it binds the page.
 The ``query`` context only feeds the input value, and the ``notes`` context drives the list.
 The ``DQuery`` marker reads the same parameter declaratively, and ``zone=`` on ``@context`` skips a callable on a zone ``GET`` for another zone, see :doc:`/content/topics/context`.
 
@@ -134,9 +137,9 @@ The server re-renders only the ``note-list`` zone and answers with a single morp
      "form": null
    }
 
-The ``version`` field is the asset version the client compares against its own, and it stays ``"0"`` until the project sets ``STATIC_VERSION``, runs a manifest staticfiles storage, or pins a literal ``VERSION`` in the partial backend options, see :doc:`/content/ref/settings`.
+The ``version`` field is the asset version the client compares against its own, and it stays ``"0"`` until the project sets ``ASSET_VERSION``, runs a manifest staticfiles storage, or pins a literal ``VERSION`` in the partial backend options, see :doc:`/content/ref/settings`.
 The envelope also ships the co-located assets of the zone body, here the ``note_card`` styles and script.
-A page that publishes values to ``window.Next.context`` gets a ``context`` op alongside the morph, see :doc:`/content/topics/static-assets/js-context`.
+A page that publishes values to ``window.Next.context`` gets a ``context`` op alongside the morph, see :doc:`/content/topics/assets/js-context`.
 The runtime syncs the address bar with ``history.replaceState``, so ``/?q=gro`` stays shareable.
 A new keystroke aborts an in-flight request, and a stale response that arrives after a fresher one is discarded.
 
@@ -148,24 +151,28 @@ Create a note in place
 
 The create form from :doc:`tutorial04` already posts through a registered action.
 Teach its handler to answer a :term:`partial request` with a patch instead of a redirect.
-``CreateNoteForm`` gains an ``on_valid``, the module gains the ``HttpResponse`` and ``next.partial`` imports that branch needs, and ``DeleteNoteForm`` is unchanged from :doc:`tutorial04`.
+``CreateNoteForm`` gains an ``on_valid``, the module gains the ``HttpResponse`` and ``next.partial`` imports that branch needs, and ``EditNoteForm`` and ``DeleteNoteForm`` are unchanged from :doc:`tutorial04`.
 
 .. code-block:: python
    :caption: notes/forms.py, complete file
 
    from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
-   from django.shortcuts import get_object_or_404
    from django.urls import reverse
    from notes.models import Note
 
-   from next.forms import BooleanField, Form, ModelForm
+   from next import Depends
+   from next.forms import BooleanField, ModelForm
    from next.partial import Patches, is_partial_request
-   from next.urls import DUrl
 
    class CreateNoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ("title", "body")
+           login_required = True
+
+       @classmethod
+       def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
+           return {"instance": Note(owner=scope)}
 
        def on_valid(self, request: HttpRequest) -> HttpResponse:
            if is_partial_request(request):
@@ -173,14 +180,24 @@ Teach its handler to answer a :term:`partial request` with a patch instead of a 
                return Patches(request).morph(zone="note-list").response()
            return super().on_valid(request)
 
-   class DeleteNoteForm(Form):
+   class EditNoteForm(ModelForm):
+       class Meta:
+           model = Note
+           fields = ("title", "body")
+           instance_from_url = {"id": "pk"}
+           login_required = True
+
+   class DeleteNoteForm(ModelForm):
        confirm = BooleanField(required=True)
 
        class Meta:
+           model = Note
+           fields = ()
+           instance_from_url = {"id": "pk"}
            login_required = True
 
-       def on_valid(self, request: HttpRequest, note_id: DUrl["id", int]) -> HttpResponseRedirect:
-           get_object_or_404(Note, pk=note_id).delete()
+       def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+           self.instance.delete()
            return HttpResponseRedirect(reverse("next:page_"))
 
 ``is_partial_request`` is ``True`` only when the runtime made the submission.
@@ -214,14 +231,16 @@ Both partial paths are reachable from the test client of :doc:`tutorial05`.
 
    from next.testing.client import envelope_of
 
-   def test_zone_get_returns_one_morph(next_client, db) -> None:
-       Note.objects.create(title="Groceries", body="milk")
+   def test_zone_get_returns_one_morph(next_client, admin_user) -> None:
+       Note.objects.create(title="Groceries", body="milk", owner=admin_user)
+       next_client.force_login(admin_user)
        response = next_client.get_zones("/?q=gro", "note-list")
        envelope = envelope_of(response)
        assert envelope.op_verbs() == ["morph"]
        assert "Groceries" in envelope.html_for_zone("note-list")
 
-   def test_partial_create_patches_the_list(next_client, db) -> None:
+   def test_partial_create_patches_the_list(next_client, admin_user) -> None:
+       next_client.force_login(admin_user)
        response = next_client.post_action(
            "create_note_form",
            {"title": "From test", "body": "body"},

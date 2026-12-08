@@ -301,7 +301,7 @@ Both load a page zone into a layer.
 Foreign-zone authorization
 --------------------------
 
-The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch, the accepted re-GET, and a mutation fired inside the layer, and a handler reads it back through ``resolve_partial_origin`` to address a zone of that page with ``morph(page=, url_kwargs=)``.
+The layer runtime sends ``X-Next-Origin`` with the host page on the modal body fetch, the accepted re-GET, and a mutation fired inside the layer, and a handler reads it back through ``resolve_origin(request, OriginSource.HEADER)`` to address a zone of that page with ``morph(page=, url_kwargs=)``.
 Of these requests only the mutation sets ``partial_intent(request).layer``, see `Answering a submission from a layer`_.
 ``morph(zone=)`` always renders against the posted form origin and ignores the header.
 The server authorizes the page behind every zone render whose own view did not run, the one the handler names and the one the posted form origin names alike, raising ``ForeignPageNotAuthorizedError`` when that page may not be rendered for the requester.

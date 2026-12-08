@@ -1,8 +1,5 @@
-import importlib.util
 import logging
 from collections.abc import Callable
-from pathlib import Path
-from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -10,11 +7,11 @@ from django.core.management import call_command
 from django.http import HttpRequest, QueryDict
 from django.test import override_settings
 from next_dj_examples_shared.markup import render_markdown
-from notes.backends import TenantPrefixStaticBackend
+from notes.backends import TenantPrefixAssetBackend
 from notes.context_processors import tenant_theme
 from notes.demo import DEMO_TENANTS, seed_demo
 from notes.deps import scope
-from notes.middleware import TenantMiddleware
+from notes.middleware import TenantMiddleware, attach_tenant, get_active_tenant
 from notes.models import Note, Tenant
 from notes.signals import _on_form_access_denied
 from notes.themes import (
@@ -29,28 +26,10 @@ from notes.themes import (
 pytestmark = pytest.mark.django_db
 
 
-EXAMPLE_ROOT = Path(__file__).resolve().parent.parent
-PAGES_ROOT = EXAMPLE_ROOT / "notes" / "pages"
-
-
-def _load(path: Path, name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_note_card = _load(
-    PAGES_ROOT / "notes" / "_components" / "note_card" / "component.py", "mt_note_card"
-)
-
-
 def _tenant_request(**overrides) -> HttpRequest:
     request = HttpRequest()
     tenant = Tenant(**{"slug": "acme", "name": "Acme", **overrides})
-    request.tenant = tenant  # type: ignore[attr-defined]
+    attach_tenant(request, tenant)
     return request
 
 
@@ -58,7 +37,7 @@ def _capturing_next() -> tuple[dict[str, object], Callable[[HttpRequest], object
     captured: dict[str, object] = {}
 
     def _next(request: HttpRequest) -> object:
-        captured["tenant"] = request.tenant  # type: ignore[attr-defined]
+        captured["tenant"] = get_active_tenant(request)
         return Mock(status_code=200)
 
     return captured, _next
@@ -93,13 +72,21 @@ class TestTenantModelStr:
 class TestTenantMiddleware:
     """`TenantMiddleware` enforces the X-Tenant contract with a DEBUG affordance."""
 
-    def _request(self, **kwargs) -> HttpRequest:
+    def _request(
+        self,
+        *,
+        path: str = "/notes/",
+        meta: dict[str, str] | None = None,
+        get: QueryDict | None = None,
+        cookies: dict[str, str] | None = None,
+    ) -> HttpRequest:
         request = HttpRequest()
         request.method = "GET"
-        request.path = kwargs.pop("path", "/notes/")
-        request.META.update(kwargs.pop("meta", {}))
-        request.GET = kwargs.pop("get", request.GET)  # type: ignore[assignment]
-        request.COOKIES.update(kwargs.pop("cookies", {}))
+        request.path = path
+        request.META.update(meta or {})
+        if get is not None:
+            request.GET = get
+        request.COOKIES.update(cookies or {})
         return request
 
     @override_settings(DEBUG=False)
@@ -301,17 +288,17 @@ class TestTenantTheme:
         assert result["tenant_theme_css"] == f"--tenant-accent:{DEFAULT_ACCENT}"
 
 
-class TestTenantPrefixStaticBackend:
+class TestTenantPrefixAssetBackend:
     """The custom backend rewrites URLs only when a tenant is in scope."""
 
     def test_no_request_returns_url_unchanged(self) -> None:
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         assert backend.asset_url("/static/next/a.css", request=None) == (
             "/static/next/a.css"
         )
 
     def test_request_without_tenant_returns_url_unchanged(self) -> None:
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         assert backend.asset_url("/static/next/a.css", request=HttpRequest()) == (
             "/static/next/a.css"
         )
@@ -319,14 +306,14 @@ class TestTenantPrefixStaticBackend:
     def test_request_with_tenant_prepends_prefix(
         self, tenant_request: Callable[..., HttpRequest]
     ) -> None:
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         url = backend.asset_url("/static/next/a.js", request=tenant_request())
         assert url == "/_t/acme/static/next/a.js"
 
     def test_absolute_external_url_passes_through(
         self, tenant_request: Callable[..., HttpRequest]
     ) -> None:
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         url = backend.asset_url(
             "https://cdn.example.com/x.css", request=tenant_request()
         )
@@ -336,7 +323,7 @@ class TestTenantPrefixStaticBackend:
         self, tenant_request: Callable[..., HttpRequest]
     ) -> None:
         """Markup stays the default, the prefix is applied by the pipeline."""
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         request = tenant_request()
         assert backend.render_link_tag("/x.css", request=request) == (
             '<link rel="stylesheet" href="/x.css">'
@@ -346,20 +333,27 @@ class TestTenantPrefixStaticBackend:
         self, tenant_request: Callable[..., HttpRequest]
     ) -> None:
         """A rewritten URL is escaped into the tag the pipeline splices in."""
-        backend = TenantPrefixStaticBackend()
+        backend = TenantPrefixAssetBackend()
         tag = backend.render_script_tag('/x.js?a=1&b="2"', request=tenant_request())
         assert tag == '<script src="/x.js?a=1&amp;b=&quot;2&quot;"></script>'
 
 
 class TestNoteCardComponent:
-    """`note_card` derives an excerpt and an edit URL for the listing."""
+    """`note_card` derives an excerpt for the listing."""
 
-    def test_excerpt_truncates_long_body(self) -> None:
-        body = "x" * 200
-        assert _note_card.excerpt(Mock(body=body)).endswith("…")
+    def test_excerpt_truncates_long_body(self, next_client, payer_tenant) -> None:
+        Note.objects.create(tenant=payer_tenant, title="long", body="x" * 200)
+        body = next_client.get("/notes/", HTTP_X_TENANT="payer").content.decode()
+        assert "x" * 139 + "…" in body
+        assert "x" * 140 not in body
 
-    def test_excerpt_returns_short_body_unchanged(self) -> None:
-        assert _note_card.excerpt(Mock(body="hello")) == "hello"
+    def test_excerpt_returns_short_body_unchanged(
+        self, next_client, payer_tenant
+    ) -> None:
+        Note.objects.create(tenant=payer_tenant, title="short", body="hello body")
+        body = next_client.get("/notes/", HTTP_X_TENANT="payer").content.decode()
+        assert "hello body" in body
+        assert "…" not in body
 
 
 class TestFormAccessDeniedReceiver:
@@ -399,8 +393,22 @@ class TestFormAccessDeniedReceiver:
         assert "tenant=unknown" in caplog.records[0].getMessage()
 
 
+UNSAFE_MARKDOWN = {
+    "plain": "[click](javascript:alert(1))",
+    "newline": "[click](java\nscript:alert(1))",
+    "carriage-return": "[click](java\rscript:alert(1))",
+    "control-prefix": "[click](\x01javascript:alert(1))",
+    "image": "![click](javascript:alert(1))",
+    "data-image": "![click](data:image/svg+xml,<svg onload=alert(1)>)",
+    "raw-script": "<script>alert(1)</script>",
+    "raw-handler": "<img src=x onerror=alert(1)>",
+    "raw-style": "<p style='position:fixed'>x</p>",
+    "raw-class": "<code class='fixed inset-0'>x</code>",
+}
+
+
 class TestMarkdownRender:
-    """`render_markdown` produces safe preview HTML for the note form pane."""
+    """`render_markdown` produces allowlisted preview HTML for the note form pane."""
 
     def test_empty_body_returns_placeholder(self) -> None:
         rendered = render_markdown("")
@@ -411,28 +419,35 @@ class TestMarkdownRender:
         assert "<h1>Heading</h1>" in rendered
         assert "<p>body</p>" in rendered
 
-    def test_inline_html_is_escaped(self) -> None:
-        """Raw `<script>` survives only as escaped text, never as a live tag."""
-        rendered = str(render_markdown("<script>alert(1)</script>"))
-        assert "<script>" not in rendered
-        assert "&lt;script&gt;" in rendered
+    @pytest.mark.parametrize("source", UNSAFE_MARKDOWN.values(), ids=UNSAFE_MARKDOWN)
+    def test_no_script_vector_survives(self, source: str) -> None:
+        rendered = str(render_markdown(source))
+        assert "script" not in rendered
+        assert "data:" not in rendered
+        assert "onerror" not in rendered
+        assert "style=" not in rendered
+        assert "class=" not in rendered
+        assert "\x01" not in rendered
 
-    def test_javascript_href_is_neutralised(self) -> None:
-        """Markdown auto-links to `javascript:` URLs lose their target."""
-        rendered = str(render_markdown("[click](javascript:alert(1))"))
-        assert "javascript:" not in rendered
-        assert 'href="#"' in rendered
+    def test_a_dropped_link_keeps_its_text(self) -> None:
+        rendered = str(render_markdown("[click](java\nscript:alert(1))"))
+        assert rendered == '<p><a rel="noopener noreferrer">click</a></p>'
 
     def test_safe_markdown_features_still_work(self) -> None:
-        """Headings, fenced code, and ordinary links keep working."""
+        """Headings, fenced code, tables and ordinary links keep working."""
         rendered = str(
             render_markdown(
-                "# Heading\n\n```py\nprint(1)\n```\n\n[ok](https://example.com)"
+                "# Heading\n\n```py\nprint(1)\n```\n\n"
+                "[ok](https://example.com) [rel](/notes/) [mail](mailto:a@example.com)"
+                "\n\n| a |\n|:-:|\n| 1 |"
             )
         )
         assert "<h1>Heading</h1>" in rendered
-        assert "<pre>" in rendered
+        assert '<pre><code class="language-py">' in rendered
         assert 'href="https://example.com"' in rendered
+        assert 'href="/notes/"' in rendered
+        assert 'href="mailto:a@example.com"' in rendered
+        assert '<th style="text-align: center;">a</th>' in rendered
 
 
 class TestDemoSeed:

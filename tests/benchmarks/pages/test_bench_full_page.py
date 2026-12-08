@@ -63,7 +63,7 @@ def _write_site(root: Path) -> None:
 
 def _django_urlconf(html: str) -> types.ModuleType:
     """Return a URLconf whose one view renders `html` as a Django template."""
-    template = engines["django"].from_string(html)
+    template = engines["templates"].from_string(html)
 
     def view(request: HttpRequest) -> HttpResponse:
         return HttpResponse(template.render({}, request))

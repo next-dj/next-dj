@@ -85,9 +85,15 @@ class TestAcceptedValue:
     def test_unusable_type_is_unset(self, key: str, raw: object) -> None:
         assert accepted_value(key, raw) is UNSET
 
-    @pytest.mark.parametrize("raw", ["False", 0, [], None], ids=str)
-    def test_bool_key_is_coerced_rather_than_refused(self, raw: object) -> None:
-        assert accepted_value("STRICT_LOADING", raw) is bool(raw)
+    @pytest.mark.parametrize("raw", ["False", 0, 1, [], None], ids=str)
+    def test_bool_key_takes_a_bool_alone(self, raw: object) -> None:
+        assert accepted_value("STRICT_LOADING", raw) is UNSET
+
+    @pytest.mark.parametrize("key", sorted(LIST_KEYS))
+    def test_a_tuple_merges_as_a_frozen_list(self, key: str) -> None:
+        merged = accepted_value(key, ({"BACKEND": "myapp.Router"},))
+        assert type(merged) is FrozenList
+        assert merged == [{"BACKEND": "myapp.Router"}]
 
     def test_metadata_defaults_freeze_with_their_lazy_text_intact(self) -> None:
         """A `gettext_lazy` proxy deep-copies to itself, so the freeze keeps it lazy."""
@@ -143,9 +149,10 @@ class TestMergeUserSettings:
         ("key", "value", "expected"),
         [
             ("URL_NAME_TEMPLATE", 42, "a str, got 'int'"),
-            ("PAGE_BACKENDS", "x", "a list, got 'str'"),
+            ("PAGE_BACKENDS", "x", "a list or a tuple, got 'str'"),
+            ("STRICT_LOADING", "no", "a bool, got 'str'"),
             ("DEFER", [], "a dict, got 'list'"),
-            ("STATIC_VERSION", 3, "a str or None, got 'int'"),
+            ("ASSET_VERSION", 3, "a str or None, got 'int'"),
         ],
     )
     def test_an_unusable_value_keeps_the_default_and_is_named_mistyped(
@@ -163,7 +170,7 @@ class TestMergeUserSettings:
 
     def test_usable_values_and_no_settings_name_nothing(self, settings_obj) -> None:
         assert mistyped(settings_obj.DEFAULTS, None) == {}
-        assert mistyped(settings_obj.DEFAULTS, {"STATIC_VERSION": None}) == {}
+        assert mistyped(settings_obj.DEFAULTS, {"ASSET_VERSION": None}) == {}
 
     def test_a_reload_drops_the_merged_view_of_the_previous_settings(
         self, settings_obj

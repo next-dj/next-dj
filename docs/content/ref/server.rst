@@ -6,7 +6,7 @@ Server reference
 Module summary
 --------------
 
-``next.server`` exposes the autoreload watcher, the watch-spec helpers, the filesystem roots, and the ASGI development server used by ``manage.py runserver``.
+``next.server`` holds the route observer, the watch-spec helpers, the filesystem roots, and the ASGI development server used by ``manage.py runserver``.
 The Django wiring that activates them lives in ``next.apps`` (see :doc:`apps`).
 
 Public API
@@ -15,10 +15,9 @@ Public API
 Autoreload
 ~~~~~~~~~~
 
-``NextStatReloader`` subclasses Django's ``StatReloader``.
-In addition to watching ``.py`` mtimes, it diffs the discovered route set on every tick.
+``RouteObserver`` diffs the discovered route set once a second on a thread that the ``autoreload_started`` signal starts.
 A per-tree signature of directory mtimes and directory count gates the rescan, so an unchanged tree reuses the cached route set.
-A reload triggers when a page, an intercepting page, or a ``template.djx`` beside a ``page.py`` appears or goes, even when no file mtime changed, while an edit to an existing template never restarts.
+When a page, an intercepting page, or a ``template.djx`` beside a ``page.py`` appears or goes, the observer touches a sentinel file registered with the reloader through ``watch_dir``, so Django's stat and Watchman reloaders both restart, while an edit to an existing template never restarts.
 See :doc:`/content/internals/autoreload` for what the reloader watches.
 
 .. automodule:: next.server.autoreload
@@ -33,7 +32,7 @@ The built-in specs for pages and filesystem components are derived from ``NEXT_F
 The ``sitemap.py``, ``robots.py``, ``robots.txt``, and ``scripts.py`` at the top of a page tree carry no spec, since under ``DEBUG`` the SEO and scripts managers read a source again in-process once its mtime moves, so an edit needs no restart.
 
 ``iter_all_autoreload_watch_specs`` returns the deduplicated list of built-in watch specs together with every pair registered through ``register_autoreload_watch_spec``.
-Each entry is a ``(path, glob)`` tuple consumed by ``StatReloader.watch_dir``.
+Each entry is a ``(path, glob)`` tuple handed to the ``watch_dir`` method of Django's reloader.
 The function emits the ``watch_specs_ready`` signal on every call so subscribers can inspect the resolved set.
 
 .. automodule:: next.server.watcher

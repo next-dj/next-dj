@@ -346,7 +346,7 @@ The header fills the `nav` slot of the shared `app_shell` with [`nav_link`](../_
 
 ### The asset-version guard needs a deploy stamp
 
-The example sets `STATIC_VERSION` and the partial asset version derives from it, the shared convention explained in the [examples README](../README.md#conventions-every-example-follows).
+The example sets `ASSET_VERSION` and the partial asset version derives from it, the shared convention explained in the [examples README](../README.md#conventions-every-example-follows).
 
 ### Loader output is a template body, not a variable
 
@@ -359,6 +359,6 @@ The example sets `STATIC_VERSION` and the partial asset version derives from it,
 - [`next/pages/processors.py`](../../next/pages/processors.py): context-processor discovery across the router and Django `TEMPLATES`.
 - [`next/pages/metadata/`](../../next/pages/metadata/): the metadata chain of section 8, with the `MetadataDict` schema, `absolute_url`, the breadcrumbs and the `{% metadata %}` renderer.
 - [`next/seo/`](../../next/seo/): the sitemap and robots of section 13 and `RobotsRule`.
-- [`next/static/serializers.py`](../../next/static/serializers.py): how `@context(serialize=True)` values reach `window.Next.context`.
+- [`next/assets/serializers.py`](../../next/assets/serializers.py): how `@context(serialize=True)` values reach `window.Next.context`.
 - [`docs/content/topics/pages.rst`](../../docs/content/topics/pages.rst): the "Custom template loaders" section this example anchors.
 - [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.pages.E005`, `next.pages.E012`, `next.pages.E013`, `next.pages.E014`, `next.pages.E018`, and `next.pages.W003`.

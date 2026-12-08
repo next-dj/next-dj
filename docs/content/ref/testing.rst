@@ -129,7 +129,7 @@ Isolation
 Check codes
 ~~~~~~~~~~~
 
-``code_problems`` lists the faults of a module of ``CheckCode`` constants, for a project to assert in its own suite that its codes keep one label and a numbering without gaps, see :doc:`/content/howto/declare-your-own-check-codes`.
+``code_problems`` lists the faults of a module of ``CheckCode`` constants, for a project to assert in its own suite that its codes keep one label and one constant per id, see :doc:`/content/howto/declare-your-own-check-codes`.
 It lives in ``next.testing.ids`` and, like the rest of the package, needs the ``testing`` extra.
 
 .. automodule:: next.testing.ids
@@ -170,7 +170,7 @@ Rendering
 
 ``render_page`` and ``render_component_by_name`` render a single page or component without an HTTP round trip.
 ``at`` drives visibility and seeds the ambient path the body composes from, so a nested ``{% component %}`` resolves from it as well, the way a field component does under :ref:`topics-forms-field-components-composition`.
-The ``collector`` keyword takes a ``StaticCollector`` that catches the co-located assets of the component itself and of anything it nests, which is the one ambient value ``context`` cannot state without naming a private key.
+The ``collector`` keyword takes an ``AssetCollector`` that catches the co-located assets of the component itself and of anything it nests, which is the one ambient value ``context`` cannot state without naming a private key.
 The ``page_module_path`` keyword names the ``page.py`` a page-scoped ``{% form %}`` or ``{% action_url %}`` in the body resolves against.
 A ``context`` entry naming a seeded key wins over the seed, so a test that wants a different ambient value states it there.
 
@@ -180,9 +180,26 @@ A ``context`` entry naming a seeded key wins over the seed, so a test that wants
 Loaders
 ~~~~~~~
 
-``eager_load_components``, ``eager_load_pages``, and ``clear_loaded_dirs`` force-import or reset the per-directory memoisation of ``page.py`` and ``component.py`` modules in tests.
-``eager_load_pages`` runs each ``page.py`` through the loader a request uses, so a page never executes as a second module that registers its actions again, and a broken page raises ``PageModuleImportError`` with the original exception as its cause.
-``clear_loaded_dirs`` drops the loaded modules with the directory memo, so the next call executes the files afresh.
+``eager_load_components`` and ``eager_load_pages`` force-import the ``component.py`` and ``page.py`` modules of a test project, and ``reset_loaded_pages`` drops the loaded page modules.
+``eager_load_pages`` runs each ``page.py`` through the loader a request uses, so a page never executes as a second module that registers its actions again, a repeat call executes nothing, and a broken page raises ``PageModuleImportError`` with the original exception as its cause.
+``reset_loaded_pages`` drops the loaded page modules with the page scan, so the next call executes the files afresh.
+
+``loaded_module(path)`` returns the module the framework runs for a ``page.py`` or a ``component.py``, so a unit test calls the functions of the module a request uses instead of executing the file a second time under another name with ``importlib``.
+A ``page.py`` comes from the page loader and a ``component.py`` from the module loader of the component render, each executed once and reused on the next call.
+A file that fails to import raises ``PageModuleImportError`` or ``ComponentModuleImportError`` with the original exception as its cause, a missing file raises ``FileNotFoundError``, and any other file name raises ``ValueError``.
+
+.. code-block:: python
+
+   from pathlib import Path
+
+   from next.testing import loaded_module
+
+   CARD = Path(__file__).parent.parent / "shop" / "pages" / "_components" / "card" / "component.py"
+
+
+   def test_the_card_formats_the_price():
+       card = loaded_module(CARD)
+       assert card.price_label(1250) == "12.50"
 
 .. automodule:: next.testing.loaders
    :members:
@@ -199,7 +216,7 @@ HTML utilities
 Patching
 ~~~~~~~~
 
-The ``override_*`` context managers and ``patch_static_collector`` swap framework wiring for the duration of a block.
+The ``override_*`` context managers and ``patch_asset_collector`` swap framework wiring for the duration of a block.
 
 .. automodule:: next.testing.patching
    :members:

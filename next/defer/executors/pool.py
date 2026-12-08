@@ -2,7 +2,6 @@
 
 import atexit
 import functools
-import itertools
 import logging
 import threading
 import time
@@ -16,7 +15,7 @@ from typing import Any, override
 
 from next.bridge.loop import background_loop
 from next.bridge.tasks import StealableTask, contextless
-from next.caches import FORK
+from next.caches import FORK, SERIALS, PerThread
 from next.conf.defer import backend_count, backend_seconds, entry_options
 from next.defer.errors import BoundaryShedError, ExecutorStoppedError
 from next.defer.markers import Capacity
@@ -77,8 +76,17 @@ class _Worker:
         )
 
 
-_numbers = itertools.count(1)
-_pool_thread = threading.local()
+class _Seat:
+    """The pool worker a thread runs as, if a pool owns the thread."""
+
+    __slots__ = ("worker",)
+
+    def __init__(self) -> None:
+        """Run as no worker on a new thread."""
+        self.worker: _Worker | None = None
+
+
+_pool_thread = PerThread(_Seat, depends=(FORK,))
 
 
 def retire_thread() -> None:
@@ -87,7 +95,7 @@ def retire_thread() -> None:
     A task whose thread-local state can no longer be trusted calls it, as the state dies
     with the thread. It does nothing on a thread no pool owns.
     """
-    worker: _Worker | None = getattr(_pool_thread, "worker", None)
+    worker = _pool_thread.get().worker
     if worker is not None:
         worker.retiring = True
 
@@ -193,13 +201,13 @@ class LaneExecutor(BoundaryExecutor):
             workers = self._workers
             if self._stopped or not self._understaffed(workers):
                 return
-            worker = _Worker(self._serve, f"{_POOL_THREAD}-{next(_numbers)}")
+            worker = _Worker(self._serve, f"{_POOL_THREAD}-{SERIALS.draw()}")
             self._workers = (*workers, worker)
             contextless(worker.thread.start)
 
     def _serve(self, worker: _Worker) -> None:
         """Run queued tasks until a stop or a retirement, closing connections after."""
-        _pool_thread.worker = worker
+        _pool_thread.get().worker = worker
         try:
             self._work(worker)
         finally:

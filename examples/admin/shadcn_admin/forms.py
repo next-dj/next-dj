@@ -1,14 +1,14 @@
 import copy
+import types
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, cast
 
 from django import forms as django_forms
 from django.contrib import messages
 from django.contrib.admin.options import InlineModelAdmin, ModelAdmin
 from django.contrib.auth import get_permission_codename, logout
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, PermissionDenied, ValidationError
 from django.db.models import Model, QuerySet
 from django.forms.models import BaseInlineFormSet
 from django.http import (
@@ -18,10 +18,9 @@ from django.http import (
     HttpResponseRedirect,
     QueryDict,
 )
-from next_dj_examples_shared.fragments import render_fragment
 
 from next import Depends, action
-from next.forms import BaseModelForm, cleanup_extra_initial, form_spec
+from next.forms import cleanup_extra_initial, form_spec
 from next.partial import Patches, is_partial_request, zone_requested
 from shadcn_admin import utils
 from shadcn_admin.admin import ParentRowPermissions
@@ -30,17 +29,6 @@ from shadcn_admin.admin import ParentRowPermissions
 _LOG_CHANGE_MESSAGE = "Changed via shadcn-admin form"
 
 QUICK_EDIT_ZONE = "quick-edit"
-
-_CHANGE_TEMPLATE_PATH = (
-    Path(__file__).resolve().parent
-    / "pages"
-    / "(app)"
-    / "[str:app_label]"
-    / "[str:model_name]"
-    / "[int:pk]"
-    / "change"
-    / "template.djx"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,21 +173,71 @@ class RelatedSection:
     rights: InlineRights
 
 
-def _row_form_class(
-    base: type[django_forms.ModelForm], fk_name: str
-) -> type[django_forms.ModelForm]:
-    """Wrap a row form so the model checks still see the link to the parent.
+class ParentScopedRow(django_forms.BaseModelForm):
+    """Row form base that keeps the parent key in scope for the uniqueness checks.
 
     Without the parent key a duplicate reaches the database as an `IntegrityError`.
     """
 
-    class InlineRowForm(base):  # type: ignore[misc, valid-type]
-        def _get_validation_exclusions(self) -> set[str]:
-            """Keep the parent key in scope for every check `_post_clean` runs."""
-            return super()._get_validation_exclusions() - {fk_name}
+    parent_key: ClassVar[str]
 
-    InlineRowForm.__name__ = base.__name__
-    return InlineRowForm
+    def validate_unique(self) -> None:
+        """Check uniqueness and constraints with the key the row form never posts."""
+        valid = set(self.fields) - set(self.errors)
+        exclude = {
+            field.name
+            for field in self.instance._meta.fields
+            if field.name not in valid and field.name != self.parent_key
+        }
+        checks = (self.instance.validate_unique, self.instance.validate_constraints)
+        for check in checks:
+            try:
+                check(exclude=exclude)
+            except ValidationError as error:
+                self._report(error)
+
+    def _report(self, error: ValidationError) -> None:
+        """Add what a model check found, once, under its field or the whole form."""
+        for name, found in error.message_dict.items():
+            field = name if name in self.fields else None
+            known = self.errors.get(field or NON_FIELD_ERRORS, [])
+            fresh = [message for message in found if message not in known]
+            if fresh:
+                self.add_error(field, fresh)
+
+
+class InlineErrors(django_forms.BaseModelForm):
+    """Main form base that reports the errors of its inline formsets as its own."""
+
+    admin_spec: ClassVar[AdminFormSpec]
+
+    def clean(self) -> dict[str, Any] | None:
+        """Fail the form when a posted inline formset does not validate."""
+        cleaned = super().clean()
+        errors: list[ValidationError] = []
+        for fs in build_inline_formsets(self.admin_spec):
+            if not fs.is_valid():
+                for inline_form in fs.forms:
+                    for field_errors in inline_form.errors.values():
+                        errors.extend(field_errors)
+                errors.extend(fs.non_form_errors())
+        if errors:
+            raise ValidationError(errors)
+        return cleaned
+
+
+def _derive(
+    name: str, *bases: type[django_forms.BaseModelForm], **attrs: object
+) -> type[django_forms.ModelForm]:
+    """Create the `ModelForm` class `name` over `bases`, as `modelform_factory` does.
+
+    The bases exist only per request, so the class is built at runtime and cast once.
+    """
+    built = types.new_class(name, bases, exec_body=lambda body: body.update(attrs))
+    return cast("type[django_forms.ModelForm]", built)
+
+
+BoundForm = tuple[type[django_forms.ModelForm], dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -226,7 +264,7 @@ class AdminInlineSpec:
         if token:
             return cls.resolve(spec, token)
         inlines = spec.model_admin.get_inline_instances(spec.request, spec.instance)
-        if not inlines:  # pragma: no cover
+        if not inlines:
             msg = f"No inlines on {spec.app_label}.{spec.model_name}."
             raise Http404(msg)
         return cls(spec, inlines[0])
@@ -282,19 +320,12 @@ class AdminInlineSpec:
     @cached_property
     def row_form(self) -> type[django_forms.ModelForm]:
         """Row `ModelForm` for this inline, rendered and dispatched alike."""
-        return _row_form_class(self._formset.form, self.fk_name)
+        base = self._formset.form
+        return _derive(base.__name__, ParentScopedRow, base, parent_key=self.fk_name)
 
-    def __call__(self, instance: Model | None) -> type[django_forms.ModelForm]:
-        """Build the row `ModelForm`, bound to `instance` on dispatch."""
-        base = self.row_form
-
-        class InlineRowForm(base, BaseModelForm):  # type: ignore[misc, valid-type]
-            @classmethod
-            def get_initial(cls) -> Model | None:
-                return instance
-
-        InlineRowForm.__name__ = f"Inline{base.__name__}"
-        return InlineRowForm
+    def bound(self, instance: Model | None) -> BoundForm:
+        """Return the row form with the constructor kwargs that bind `instance`."""
+        return self.row_form, {"instance": instance}
 
     @property
     def rights(self) -> InlineRights:
@@ -366,44 +397,28 @@ class AdminInlineSpec:
         )
 
 
-def _build_form_class(spec: AdminFormSpec) -> type[django_forms.Form]:
-    """Wrap `ModelAdmin.get_form` so inline-formset errors surface on the main form."""
+def _main_form(spec: AdminFormSpec) -> BoundForm:
+    """Return the form of the model admin, bound to the instance of the spec.
+
+    `InlineErrors` goes over `ModelAdmin.get_form`, so inline errors fail the form.
+    """
     base = spec.model_admin.get_form(spec.request, spec.instance, change=spec.is_change)
-
-    class AdminForm(base, BaseModelForm):  # type: ignore[misc, valid-type]
-        @classmethod
-        def get_initial(cls) -> Model | None:
-            return spec.instance
-
-        def clean(self) -> dict[str, Any] | None:
-            cleaned = super().clean()
-            errors: list[ValidationError] = []
-            for fs in build_inline_formsets(spec):
-                if not fs.is_valid():
-                    for inline_form in fs.forms:
-                        for field_errors in inline_form.errors.values():
-                            errors.extend(field_errors)
-                    errors.extend(fs.non_form_errors())
-            if errors:
-                raise ValidationError(errors)
-            return cleaned
-
-    AdminForm.__name__ = f"Admin{base.__name__}"
-    return AdminForm
+    form = _derive(f"Admin{base.__name__}", InlineErrors, base, admin_spec=spec)
+    return form, {"instance": spec.instance}
 
 
 def admin_add_form_factory(
     admin_spec: AdminFormSpec = Depends("admin_spec"),
-) -> type[django_forms.Form]:
+) -> BoundForm:
     """Per-request form class for the add view."""
-    return _build_form_class(admin_spec)
+    return _main_form(admin_spec)
 
 
 def admin_change_form_factory(
     admin_spec: AdminFormSpec = Depends("admin_spec"),
-) -> type[django_forms.Form]:
+) -> BoundForm:
     """Per-request form class for the change view."""
-    return _build_form_class(admin_spec)
+    return _main_form(admin_spec)
 
 
 def _persist(
@@ -468,108 +483,6 @@ def handle_change(
         )
     messages.success(spec.request, message)
     return _redirect_after_save(spec, obj)
-
-
-def admin_inline_change_form_factory(
-    admin_spec: AdminFormSpec = Depends("admin_spec"),
-) -> type[django_forms.Form]:
-    """Form class editing the inline row named by the POST, blank on a render."""
-    inline = AdminInlineSpec.for_request(admin_spec)
-    child = inline.object() if admin_spec.request.method == "POST" else None
-    return inline(child)
-
-
-def admin_inline_add_form_factory(
-    admin_spec: AdminFormSpec = Depends("admin_spec"),
-) -> type[django_forms.Form]:
-    """Form class creating a new inline row under the parent."""
-    inline = AdminInlineSpec.for_request(admin_spec)
-    return inline(inline.blank())
-
-
-def _render_inline_row(inline: AdminInlineSpec, obj: Model) -> str:
-    """Render one clean keyed inline row form for a replace patch.
-
-    The change template is the anchor, so `inline_row` resolves as the page render does.
-    """
-    return render_fragment(
-        "inline_row",
-        _CHANGE_TEMPLATE_PATH,
-        inline.spec.request,
-        row=inline.row(obj, None),
-        token=inline.token,
-        rights=inline.rights,
-    )
-
-
-def _count_badge(inline: AdminInlineSpec) -> str:
-    """Render the live row-count text for an inner patch into the badge."""
-    return f"{inline.children().count()} saved"
-
-
-def _flash_save(spec: AdminFormSpec, obj: Model, *, verb: str) -> None:
-    messages.success(
-        spec.request, f"The {obj._meta.verbose_name} was {verb} successfully."
-    )
-
-
-@action(
-    "admin:inline_change",
-    form_class=admin_inline_change_form_factory,
-    login_required=True,
-)
-def handle_inline_change(
-    request: HttpRequest,
-    form: django_forms.ModelForm,
-    spec: AdminFormSpec = Depends("admin_spec"),
-) -> HttpResponse:
-    """Save one edited inline row and swap it in place for the new values.
-
-    A live runtime swaps in the saved values and refreshes the row-count badge in place.
-    """
-    inline = AdminInlineSpec.for_request(spec)
-    if not inline.has_change_permission():
-        raise PermissionDenied
-    obj = form.save()
-    _flash_save(spec, obj, verb="updated")
-    if not is_partial_request(request):
-        return HttpResponseRedirect(spec.change_url(spec.instance))
-    return (
-        Patches(request)
-        .replace(
-            {"css": f'form[data-next-key="{obj.pk}"]'}, _render_inline_row(inline, obj)
-        )
-        .inner({"css": f'[data-inline-count="{inline.token}"]'}, _count_badge(inline))
-        .response()
-    )
-
-
-@action(
-    "admin:inline_add", form_class=admin_inline_add_form_factory, login_required=True
-)
-def handle_inline_add(
-    request: HttpRequest,
-    form: django_forms.ModelForm,
-    spec: AdminFormSpec = Depends("admin_spec"),
-) -> HttpResponse:
-    """Create one inline row, open its editor in a layer and refresh the row count."""
-    inline = AdminInlineSpec.for_request(spec)
-    if not inline.has_add_permission():
-        raise PermissionDenied
-    obj = form.save()
-    _flash_save(spec, obj, verb="added")
-    if not is_partial_request(request):
-        return HttpResponseRedirect(spec.change_url(spec.instance))
-    child_meta = inline.inline.model._meta
-    child_change_url = utils.change_url(
-        child_meta.app_label, child_meta.model_name, obj.pk
-    )
-    return (
-        Patches(request)
-        .layer_open(href=child_change_url, zone="record")
-        .inner({"css": f'[data-inline-count="{inline.token}"]'}, _count_badge(inline))
-        .response()
-    )
 
 
 @action("admin:discard", login_required=True)

@@ -5,7 +5,7 @@ import pytest
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponseRedirect
 
-from next.deps import resolver
+from next.deps.resolver import current_resolver
 from next.forms import ActionRegistration, Form, RegistryFormActionBackend
 from next.forms.dispatch import FormActionDispatch
 from next.forms.manager import form_action_manager
@@ -133,7 +133,7 @@ class TestErrorRerenderFileReadBudget:
     """File-read budget for the validation-error re-render path."""
 
     def test_warm_rerender_reads_no_files(
-        self, mock_http_request, tmp_path, monkeypatch
+        self, http_request, tmp_path, monkeypatch
     ) -> None:
         """The first re-render reads the sources, a warm one reads nothing."""
         (tmp_path / "layout.djx").write_text("<html>{% template %}</html>")
@@ -163,7 +163,7 @@ class TestErrorRerenderFileReadBudget:
 
         monkeypatch.setattr(Path, "read_text", counting_read_text)
 
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(data={"name": ""})
         assert not form.is_valid()
         html = backend.render_invalid_page(
@@ -197,15 +197,16 @@ class TestPermissionHookResolveBudgets:
     A failure means an absent hook costs a resolver call or a provider skips the cache.
     """
 
-    def _dispatch_counting(self, form_class, mock_http_request, monkeypatch):
+    def _dispatch_counting(self, form_class, http_request, monkeypatch):
         calls = {"n": 0}
-        original = resolver.resolve_dependencies
+        held = current_resolver()
+        original = held.resolve_dependencies
 
         def counting(*args, **kwargs) -> object:
             calls["n"] += 1
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(resolver, "resolve_dependencies", counting)
+        monkeypatch.setattr(held, "resolve_dependencies", counting)
         backend = RegistryFormActionBackend()
         backend.register_action(
             ActionRegistration(
@@ -217,25 +218,25 @@ class TestPermissionHookResolveBudgets:
         )
         meta = backend.get_meta("budget_hook_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
         response = FormActionDispatch.dispatch(
             backend, request, "budget_hook_action", meta
         )
         return response, calls["n"]
 
     def test_unguarded_form_pays_only_get_initial_and_on_valid(
-        self, mock_http_request, monkeypatch
+        self, http_request, monkeypatch
     ) -> None:
         """An absent hook adds no third resolve beyond get_initial and on_valid."""
         response, count = self._dispatch_counting(
-            _UnguardedBudgetForm, mock_http_request, monkeypatch
+            _UnguardedBudgetForm, http_request, monkeypatch
         )
         assert response.status_code == 302
         # Exact count today: 2, the get_initial and on_valid resolves only.
         assert count == 2
 
     def test_guarded_form_resolves_hook_with_shared_provider(
-        self, mock_http_request, monkeypatch
+        self, http_request, monkeypatch
     ) -> None:
         """The view hook adds one resolve, the shared provider runs once."""
 
@@ -245,7 +246,7 @@ class TestPermissionHookResolveBudgets:
 
         with bound_dependency("tenant", tenant_provider):
             response, count = self._dispatch_counting(
-                GuardedTenantForm, mock_http_request, monkeypatch
+                GuardedTenantForm, http_request, monkeypatch
             )
         assert response.status_code == 302
         # Exact count today: 3, check_permissions plus get_initial plus on_valid.

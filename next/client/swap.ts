@@ -16,30 +16,29 @@ import {
   ATTR_FOCUS,
   ATTR_INIT,
   ATTR_PERSIST,
-  ATTR_RUN,
   ATTR_TRANSITION,
-  cssEscape,
+  assetKey,
   matching,
-  uid,
 } from "./protocol";
 import type { HistoryHost } from "./router";
 
 type Sheet = HTMLLinkElement | HTMLStyleElement;
 
 const PERSIST = ATTR_PERSIST;
-const RUN = ATTR_RUN;
+// What holds the place of a script to run, a tag no page carries, so the morph inserts
+// it as the node it is and never matches it to one already there.
+const SPOT = "next-run";
 const PAGE = `[${ATTR_ASSET}=page]`;
 const SHEETS = "link[rel=stylesheet],style";
 const SOURCES = "link[rel=stylesheet][href],script[src]";
 // The script types a browser runs, anything else being a data block.
 const RUNS = /^\s*$|module|script/i;
 
-// A stylesheet's identity, its URL or the text of an inline sheet.
+// A stylesheet's identity, its URL as the asset loader keys it, else its inline text.
 const named = (el: Sheet): string =>
-  el instanceof HTMLLinkElement ? el.href : el.textContent;
+  el instanceof HTMLLinkElement ? assetKey(el.href, document) : el.textContent;
 
-const keyed = (asset: Asset): string =>
-  asset.inline ?? new URL(asset.url, document.baseURI).href;
+const keyed = (asset: Asset): string => asset.inline ?? assetKey(asset.url, document);
 
 const nonceOf = (el: Element): string => el.getAttribute("nonce") ?? "";
 
@@ -104,7 +103,7 @@ export function persist(
     },
     () => {
       for (const [name, el] of held) {
-        const spot = bounds[0].querySelector(`[${PERSIST}="${cssEscape(name)}"]`);
+        const spot = bounds[0].querySelector(`[${PERSIST}="${CSS.escape(name)}"]`);
         if (spot?.parentNode) {
           move(spot.parentNode, el, spot);
           drop(spot);
@@ -117,10 +116,17 @@ export function persist(
 
 export function createSwap(
   host: HistoryHost,
+  listening: AddEventListenerOptions = {},
 ): Pick<History, "swap" | "extract" | "focus" | "announce"> {
   const doc = document;
   const { nonce } = host;
-  let live: HTMLElement | undefined;
+  const live = doc.createElement("div");
+  live.setAttribute("aria-live", "polite");
+  live.style.cssText = "position:fixed;clip-path:inset(50%)";
+  doc.documentElement.append(live);
+  TEST: listening.signal?.addEventListener("abort", () => live.remove());
+  // The view transition under way, the one whose direction `<html>` carries.
+  let moving: object | undefined;
   return {
     focus: (nodes) => {
       const pick = (selector: string): Element | undefined =>
@@ -130,24 +136,13 @@ export function createSwap(
       focusQuietly(focusable(target), true);
       return doc.activeElement === target;
     },
-    announce: (text) => {
-      if (!live?.isConnected) {
-        live = doc.createElement("div");
-        live.setAttribute("aria-live", "polite");
-        live.style.cssText = "position:fixed;clip-path:inset(50%)";
-        doc.body.append(live);
-      }
-      const box = live;
-      box.textContent = "";
-      setTimeout(() => (box.textContent = text), 50);
-    },
+    announce: (text) => live.replaceChildren(text),
     // An inline script of the new slot runs only when it carries the nonce the answer
     // named, so markup injected into the page cannot smuggle one in.
     swap(record, op, bounds, motion) {
       const { scripts, consent } = record;
       const sent = record.nonce;
-      const runs: HTMLScriptElement[] = [];
-      const mark = uid();
+      const runs: [spot: Element, script: HTMLScriptElement][] = [];
       const [rescue, place] = persist(bounds);
       let finish: () => void;
       const finished = new Promise<void>((resolve) => (finish = resolve));
@@ -160,11 +155,14 @@ export function createSwap(
             !script.hasAttribute("src") &&
             RUNS.test(script.type)
           ) {
-            const spot = doc.createElement("template");
-            spot.setAttribute(RUN, `${mark}${runs.push(script)}`);
+            const spot = doc.createElement(SPOT);
             script.replaceWith(spot);
+            runs.push([spot, script]);
           }
-        op.html = box.innerHTML;
+        // Handed over as the nodes they are, as markup parsed twice loses the first
+        // newline of a textarea.
+        op.content = box.content;
+        delete op.html;
       }
       return {
         hold: (hold) => {
@@ -179,26 +177,33 @@ export function createSwap(
             release();
             return finished;
           };
-          doc.documentElement.setAttribute(ATTR_TRANSITION, motion);
+          const html = doc.documentElement;
+          const mine = (moving = {});
+          // The direction goes with its transition, unless a later one holds it.
+          const clear = (): void => {
+            if (moving === mine) html.removeAttribute(ATTR_TRANSITION);
+          };
+          html.setAttribute(ATTR_TRANSITION, motion);
+          let transition: ViewTransition;
           try {
-            doc.startViewTransition({ update, types: [motion] });
+            transition = doc.startViewTransition({ update, types: [motion] });
           } catch {
-            doc.startViewTransition(update);
+            transition = doc.startViewTransition(update);
           }
+          void transition.finished.then(clear, clear);
         },
         before: rescue,
         after: (envelope, nodes, ok) => {
           place();
+          for (const [spot, old] of runs) {
+            const fresh = doc.createElement("script");
+            if (/module/i.test(old.type)) fresh.type = "module";
+            if (nonce) fresh.nonce = nonce;
+            fresh.textContent = old.textContent;
+            // A failed swap runs nothing and leaves no spot behind.
+            spot.replaceWith(...(ok ? [fresh] : []));
+          }
           if (ok) {
-            runs.forEach((old, index) => {
-              const spot = doc.querySelector(`template[${RUN}="${mark}${index + 1}"]`);
-              if (!spot) return;
-              const fresh = doc.createElement("script");
-              if (/module/i.test(old.type)) fresh.type = "module";
-              if (nonce) fresh.nonce = nonce;
-              fresh.textContent = old.textContent;
-              spot.replaceWith(fresh);
-            });
             const keys = envelope.assets.map(keyed);
             for (const el of doc.querySelectorAll<Sheet>(SHEETS)) {
               const scope = envelope.assets[keys.indexOf(named(el))]?.scope;
@@ -258,7 +263,7 @@ export function createSwap(
       return {
         version: "",
         ops: [
-          { op: "morph", target, html: content.innerHTML },
+          { op: "morph", target, content: content.content },
           { op: "url", href },
           { op: "meta", title: parsed.title },
         ],

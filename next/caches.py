@@ -7,12 +7,24 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import os
 import threading
 import weakref
 from collections import OrderedDict
+from dataclasses import dataclass
+from enum import Enum
 from types import MethodType
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, overload, override
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Final,
+    Literal,
+    cast,
+    overload,
+    override,
+)
 from weakref import WeakSet
 
 
@@ -111,10 +123,35 @@ FORK: Final = Source("fork")
 """Moves in a forked child, which holds none of its parent's threads and streams."""
 
 
+class Serials:
+    """Draws serial numbers process-wide, so no two holders of one share it."""
+
+    __slots__ = ("_draws", "_lock")
+
+    def __init__(self) -> None:
+        """Start at one, as zero stands for a version nothing has moved yet."""
+        self._draws = itertools.count(1)
+        self._lock = threading.Lock()
+
+    def draw(self) -> int:
+        """Return the next serial number."""
+        with self._lock:
+            return next(self._draws)
+
+    def forked(self) -> None:
+        """Take a free lock, as a forked child inherits one another thread may hold."""
+        self._lock = threading.Lock()
+
+
+SERIALS: Final = Serials()
+"""The process-wide draw every version and unique token in the framework takes from."""
+
+
 def _forked() -> None:
-    """Free every source lock, then move `FORK` in the child."""
+    """Free every source lock and the serial lock, then move `FORK` in the child."""
     for source in _SOURCES:
         source.forked()
+    SERIALS.forked()
     FORK.move()
 
 
@@ -177,14 +214,6 @@ def pure_cache[R](
 ) -> Callable[[Callable[..., R]], functools._lru_cache_wrapper[R]]:
     """Memoise a function whose result follows only from its arguments and the code."""
     return functools.lru_cache(maxsize=maxsize)
-
-
-def instance_dict(owner: object) -> dict[str, object]:
-    """Return the instance dict of `owner`, read past its proxy and kept by its resets.
-
-    The owner writes this dict on every reset, so the view holds no state of its own.
-    """
-    return cast("dict[str, object]", vars(owner))
 
 
 class BoundedCache[K, V]:
@@ -390,21 +419,151 @@ class Memo[V]:
         self._value = _EMPTY
 
 
+@dataclass(frozen=True, slots=True)
+class Unkept[V]:
+    """A value a build answers its caller with and asks the memo not to keep."""
+
+    value: V
+
+
+class KeyedMemo[K, V]:
+    """Hold one value, kept while a read asks for it with the key it was built for.
+
+    The key and the value share one tuple, so a racing read never pairs them wrong.
+    """
+
+    __slots__ = ("__weakref__", "_epoch", "_held")
+
+    def __init__(self, *, depends: Sources) -> None:
+        """Start empty and attach to every source in `depends`."""
+        self._held: tuple[K, V] | None = None
+        self._epoch = 0
+        for source in depends:
+            source.attach(self.forget)
+
+    def get(self, key: K, build: Callable[[K], V | Unkept[V]]) -> V:
+        """Return the value held for an equal `key`, building it from `key` on a miss.
+
+        A build answering `Unkept`, or one a move overtakes, serves the read alone.
+        """
+        held = self._held
+        if held is not None and (held[0] is key or held[0] == key):
+            return held[1]
+        epoch = self._epoch
+        built = build(key)
+        if isinstance(built, Unkept):
+            return built.value
+        if epoch == self._epoch:
+            self._held = (key, built)
+        return built
+
+    def forget(self) -> None:
+        """Drop the held value, so the next read builds again."""
+        self._epoch += 1
+        self._held = None
+
+
+class _Empty(Enum):
+    """Type of the empty marker of `Lazy`, so a held value narrows without a cast."""
+
+    EMPTY = "empty"
+
+
+_UNBUILT: Final = _Empty.EMPTY
+
+
+class Lazy[V]:
+    """Hold the value `build` makes on first read, or the one put in its place.
+
+    A build that a move or a put overtakes keeps nothing, so it never outlives either.
+    """
+
+    __slots__ = ("__weakref__", "_build", "_epoch", "_value")
+
+    def __init__(self, build: Callable[[], V], *, depends: Sources) -> None:
+        """Start unbuilt and attach to every source in `depends`."""
+        self._build = build
+        self._value: V | Literal[_Empty.EMPTY] = _UNBUILT
+        self._epoch = 0
+        for source in depends:
+            source.attach(self.forget)
+
+    def get(self) -> V:
+        """Return the held value, building and keeping it on the first read."""
+        value = self._value
+        if value is _UNBUILT:
+            epoch = self._epoch
+            value = self._build()
+            if epoch == self._epoch:
+                self._value = value
+        return value
+
+    def peek(self) -> V | None:
+        """Return the held value, `None` while nothing is built or put."""
+        value = self._value
+        return None if value is _UNBUILT else value
+
+    def put(self, value: V) -> None:
+        """Hold `value` in place of whatever was built or put before."""
+        self._epoch += 1
+        self._value = value
+
+    def forget(self) -> None:
+        """Drop the held value, so the next read builds again."""
+        self._epoch += 1
+        self._value = _UNBUILT
+
+
+class PerThread[V]:
+    """Hold one value per thread, built by `build` on the first read on that thread.
+
+    A move replaces the thread-local storage whole, so every thread builds afresh.
+    """
+
+    __slots__ = ("__weakref__", "_build", "_local")
+
+    def __init__(self, build: Callable[[], V], *, depends: Sources) -> None:
+        """Start with no value on any thread and attach to every source in `depends`."""
+        self._build = build
+        self._local = threading.local()
+        for source in depends:
+            source.attach(self.forget)
+
+    def get(self) -> V:
+        """Return the value of the calling thread, building it on the first read."""
+        local = self._local
+        try:
+            value: V = local.value
+        except AttributeError:
+            value = self._build()
+            local.value = value
+        return value
+
+    def forget(self) -> None:
+        """Drop the value of every thread, so each next read builds again."""
+        self._local = threading.local()
+
+
 __all__ = [
     "DEFAULT_CACHE_SIZE",
     "FORK",
     "FRAMEWORK",
     "PAGE_HEADROOM",
     "ROUTES",
+    "SERIALS",
     "SETTINGS",
     "BoundedCache",
     "IdentityMemo",
+    "KeyedMemo",
+    "Lazy",
     "LruCache",
     "Memo",
     "PageCache",
+    "PerThread",
+    "Serials",
     "Source",
     "Sources",
-    "instance_dict",
+    "Unkept",
     "memo",
     "pure_cache",
     "sources",

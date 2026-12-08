@@ -10,6 +10,7 @@ import type {
   ReplacePatch,
 } from "./apply";
 import { focusable } from "./events";
+import type { Left } from "./drain";
 import type { Kernel } from "./kernel";
 import { ORDER_ADOPT, ORDER_STAMP } from "./kernel";
 import {
@@ -29,8 +30,8 @@ import {
   CHUNK_STATE,
   HEADER_BOUNDARY,
   HEADER_ZONE,
-  NAVIGATED_FLAG,
   TOKEN_FIELD,
+  asUrl,
   matching,
   streaming,
 } from "./protocol";
@@ -41,7 +42,7 @@ const ZONE = `[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
-  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort"
+  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort" | "leave"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -63,26 +64,17 @@ export function createDefer(
   kernel: DeferHost,
   listening: AddEventListenerOptions = {},
   reload = defaultReload(),
-): void {
+): Left {
   const doc = document;
   const { partial } = kernel;
   const send = (request: WireRequest): Promise<Outcome> => partial.fetch(request);
-  const seen = new WeakMap<Element, string | null>();
+  const trips = new WeakMap<Element, string>();
+  const retried = new WeakSet<Element>();
   const queues = new WeakMap<Element, string>();
-  const queued: Element[] = [];
   let halted = false;
 
-  // A 409 or an expired token needs a fresh page, reloaded once per session.
-  function reloadOnce(): boolean {
-    try {
-      if (sessionStorage.getItem(NAVIGATED_FLAG) !== null) return false;
-      sessionStorage.setItem(NAVIGATED_FLAG, "1");
-    } catch {
-      return false;
-    }
-    reload();
-    return true;
-  }
+  // A 409 or an expired token needs a fresh page, which reloads no second time.
+  const reloadOnce = (): boolean => kernel.leave(location.href, reload);
 
   // Focus inside a boundary its content replaced goes back to the new boundary.
   async function settled(el: Element, sent: WireRequest): Promise<Outcome> {
@@ -108,7 +100,8 @@ export function createDefer(
     const [place, field = TOKEN_FIELD] = (el.getAttribute(ATTR_CARRIER) ?? "").split(
       ":",
     );
-    const url = new URL(partial.layers.urlFor(el), location.href);
+    const url = asUrl(partial.layers.urlFor(el), location.href);
+    if (url === undefined) return dropped();
     const headers: Record<string, string> = { [HEADER_ZONE]: el.id };
     const sent: WireRequest = { url: "", headers, queue: el.id, boundaries: [el] };
     if (place === "query") url.searchParams.set(field, token);
@@ -145,46 +138,37 @@ export function createDefer(
     else void request(owner);
   }
 
-  // The load boundaries of one task share one flush, after the parse unless the page
-  // streams, where the document is still parsing as the boundaries arrive.
+  // A load boundary is fetched after the parse, unless the page streams, where the
+  // document is still parsing as the boundaries arrive.
   function load(el: Element): void {
-    if (queued.push(el) > 1) return;
-    const flush = (): void =>
-      queueMicrotask(() => {
-        for (const wrapper of queued.splice(0)) void request(wrapper, true);
-      });
+    const fetch = (): void => void request(el, true);
     if (doc.readyState === "loading" && !streaming(doc))
-      doc.addEventListener("DOMContentLoaded", flush, { ...listening, once: true });
-    else flush();
+      doc.addEventListener("DOMContentLoaded", fetch, { ...listening, once: true });
+    else fetch();
   }
 
   // Each boundary a stream left incomplete is retried once with jitter, and a 429 or
   // a 5xx stops the retries, so a struggling server is not stampeded.
-  function incomplete(): void {
-    if (halted) return;
-    for (const el of matching(doc, `[${ATTR_ERROR}=incomplete]`)) {
-      const target = el.hasAttribute(ATTR_TOKEN) ? el : el.closest(ZONE);
-      if (target === null || seen.has(target)) continue;
-      seen.set(target, null);
-      setTimeout(() => {
-        if (halted) return;
-        void request(target, true).then((outcome) => {
-          const status = statusOf(outcome);
-          if (status === 429 || status >= 500) halted = true;
-        });
-      }, Math.random() * 2000);
-    }
+  function incomplete(el: Element): void {
+    const target = el.hasAttribute(ATTR_TOKEN) ? el : el.closest(ZONE);
+    if (halted || target === null || retried.has(target)) return;
+    retried.add(target);
+    setTimeout(() => {
+      if (halted) return;
+      void request(target, true).then((outcome) => {
+        const status = statusOf(outcome);
+        if (status === 429 || status >= 500) halted = true;
+      });
+    }, Math.random() * 2000);
   }
-
-  const later = (): void => void setTimeout(incomplete);
 
   // A navigation that lands twice morphs a boundary in place under the id of the new
   // render, so the id and the token together name one trip of the element.
   function activate(el: Element): void {
     const mode = el.getAttribute(ATTR_DEFER);
     const trip = [el.id, el.getAttribute(ATTR_TOKEN)].join(" ");
-    if (seen.get(el) === trip) return;
-    seen.set(el, trip);
+    if (trips.get(el) === trip) return;
+    trips.set(el, trip);
     requeue(el);
     if (mode === "load") load(el);
     if (mode === "visible") kernel.watch(el, () => request(el, true).then(rearm));
@@ -216,7 +200,9 @@ export function createDefer(
       )
         root.setAttribute(name, value);
     }
-    op.html = parsed.innerHTML;
+    // Handed over as the nodes they are, so the markup is parsed once.
+    op.content = parsed.content;
+    delete op.html;
   }
 
   function stamp(op: BoundaryOp, el: Element): void {
@@ -247,11 +233,10 @@ export function createDefer(
   // The harness tears the chunk down between cases, a page keeps it armed.
   TEST: listening.signal?.addEventListener("abort", () => (halted = true));
   doc.addEventListener("click", onClick, listening);
-  doc.addEventListener("partial:settled", later, listening);
-  addEventListener("load", later, listening);
   kernel.hook("before", ORDER_ADOPT, (detail) => eachBoundary(detail, carry));
   kernel.hook("applied", ORDER_STAMP, (applied) => eachBoundary(applied, stamp));
   kernel.serve("fetch", (el) => request(el));
   partial.onMount(`${WRAPPER}[${ATTR_STATE}=idle]`, activate);
-  incomplete();
+  matching(doc, `[${ATTR_ERROR}=incomplete]`).forEach(incomplete);
+  return incomplete;
 }

@@ -11,7 +11,7 @@ from .validate import ActionRef, shape_validate
 
 if TYPE_CHECKING:
     from django.forms import BaseForm, BaseFormSet
-    from django.http import HttpRequest, HttpResponse
+    from django.http import HttpRequest, HttpResponse, HttpResponseBase
 
     from next.forms.backends import FormActionBackend
     from next.forms.dispatch.responses import ActionOutcome
@@ -27,7 +27,7 @@ class FormShaper(ResponseShaper):
         backend: "FormActionBackend",
         request: "HttpRequest",
         outcome: "ActionOutcome",
-    ) -> "HttpResponse | None":
+    ) -> "HttpResponseBase | None":
         """Return the envelope for one outcome of a partial request."""
         if not partial_intent(request).partial:
             return None
@@ -38,7 +38,7 @@ class FormShaper(ResponseShaper):
         self,
         backend: "FormActionBackend",
         request: "HttpRequest",
-        form: "BaseForm | BaseFormSet",
+        form: "BaseForm | BaseFormSet[BaseForm]",
         *,
         action_name: str,
         uid: str,

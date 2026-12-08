@@ -55,7 +55,7 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After a ``@page.metadata`` callable is attached to a page module.
    * - ``page_rendered``
      - Pages
-     - After the page renders to HTML and the static assets are injected.
+     - After the page renders to HTML and the assets are injected.
    * - ``component_registered``
      - Components
      - After a single component is registered.
@@ -108,17 +108,17 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - Forms
      - After the wizard storage backend is created from its configuration entry.
    * - ``asset_registered``
-     - Static
+     - Assets
      - After a file is registered with a backend and added to the collector.
    * - ``collector_finalized``
-     - Static
-     - When the static manager begins injection, after rendering completes.
+     - Assets
+     - When the asset manager begins injection, after rendering completes.
    * - ``html_injected``
-     - Static
+     - Assets
      - After placeholder replacement completes.
-   * - ``static_backend_loaded``
-     - Static
-     - After the static factory instantiates a backend.
+   * - ``asset_backend_loaded``
+     - Assets
+     - After the asset factory instantiates a backend.
    * - ``zone_registered``
      - Partial
      - When a compiled page template's named zones are first read.
@@ -215,7 +215,7 @@ Every signal the framework emits is listed below with the subsystem that emits i
 
 Every settings-driven backend family announces its load through a ``*_backend_loaded`` signal carrying the configuration entry and the instance built from it, so a receiver sees what each entry produced.
 
-The forms and static signals have dedicated topic pages with worked receiver examples, see :doc:`/content/topics/forms/signals` and :doc:`/content/topics/static-assets/signals`.
+The forms and asset signals have dedicated topic pages with worked receiver examples, see :doc:`/content/topics/forms/signals` and :doc:`/content/topics/assets/signals`.
 The partial-rendering stream signals appear in context in :doc:`/content/topics/partial-rendering/sse`.
 The realtime stream signals and their payloads are covered in :ref:`ref-signals-stream-lifecycle`.
 
@@ -379,7 +379,7 @@ See also
 .. seealso::
 
    :doc:`/content/topics/forms/signals` for the forms-specific signals.
-   :doc:`/content/topics/static-assets/signals` for the static-specific signals.
+   :doc:`/content/topics/assets/signals` for the asset-specific signals.
    :doc:`/content/topics/testing` for ``SignalRecorder`` and other helpers.
    :doc:`/content/howto/observe-framework-signals` for metrics, backend inventory, vendor-origin audit, and cache invalidation on a settings reload, with production sized receiver code.
    :doc:`/content/ref/signals` for the public API.

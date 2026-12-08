@@ -4,8 +4,8 @@ Frozen form specs
 =================
 
 The forms subsystem ships frozen dataclass specs that describe a form, a formset, or a single field as plain immutable data.
-This module (``next.forms.serializers``) is unrelated to JSON serializers for :doc:`the browser context object </content/topics/static-assets/js-context>`.
-Those live under ``next.static``.
+This module (``next.forms.serializers``) is unrelated to JSON serializers for :doc:`the browser context object </content/topics/assets/js-context>`.
+Those live under ``next.assets``.
 
 Each descriptor is a frozen dataclass, so it is immutable once built.
 Its ``__eq__`` compares the Django-bound members ``FieldSpec.bound`` and ``FormsetSpec.management_form`` by identity, so compare specs on their plain-data attributes as `Snapshot diffing`_ shows.
@@ -154,7 +154,7 @@ Render a form in a different engine
 
 Use the spec to ship form structure to a Jinja2 macro or a JSON consumer.
 Each spec is a frozen dataclass, so a custom renderer can read its fields directly or build its own plain-dict projection.
-A bare Django ``Form`` is not JSON-encodable, so a form destined for ``@context(..., serialize=True)`` (see :doc:`/content/topics/static-assets/js-context`) must travel as a ``FormSpec`` (or a custom projection) rather than as the form instance itself.
+A bare Django ``Form`` is not JSON-encodable, so a form destined for ``@context(..., serialize=True)`` (see :doc:`/content/topics/assets/js-context`) must travel as a ``FormSpec`` (or a custom projection) rather than as the form instance itself.
 
 Snapshot diffing
 ~~~~~~~~~~~~~~~~

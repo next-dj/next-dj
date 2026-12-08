@@ -183,13 +183,14 @@ A token that the other release cannot open is refused in one of two ways.
 - A refused one, a token with another signature, profile, or component, answers ``403``.
   A ``load`` or ``visible`` boundary then reloads the page once, and a ``manual`` boundary or one refused again settles as ``forbidden``.
 
-The reload is bounded by a flag in ``sessionStorage``, so a client does not loop between two releases.
+The reload is bounded by the leave guard, which records the cause of each reload in ``sessionStorage`` for the page it produces, so a client does not loop between two releases.
 A release that keeps the claims format, the key, and ``EPOCH`` opens tokens of the other in both directions, so an ordinary release shows no refusal.
 Both kinds go to ``boundary_token_rejected`` and to ``next.defer``, stale ones at ``INFO``, so a rolling release shows as a short burst of ``409``.
 
 The runtime and the assets carry versions as well.
 Every partial request sends ``X-Next-Version`` and ``X-Next-Protocol``, and a process that serves another asset version or runtime protocol answers ``409``.
-The client reloads the page once, and a second mismatch ends in a ``partial:error`` event instead of a loop, so a stale CDN cannot loop a page.
+The client reloads the page once, and the same mismatch on the page that reload produced ends in a ``partial:error`` event instead of a loop, so a stale CDN cannot loop a page.
+A mismatch with another version, or one on a later page the first mismatch spared, reloads again.
 Run ``collectstatic`` before the first process of the new release accepts traffic, and keep the files of the previous release available until the old pages are gone, see :doc:`checklist`.
 
 Rotate ``SECRET_KEY`` in two releases.

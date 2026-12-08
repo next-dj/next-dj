@@ -4,6 +4,7 @@ import time
 from contextlib import ExitStack
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
 from next.realtime import InvalidTopicError, MemoryBroker, Position
 from next.realtime.backends import _AsyncSubscriber, _SyncSubscriber
@@ -80,8 +81,18 @@ def test_memory_publish_invalid_input_raises() -> None:
 
 @pytest.mark.parametrize("size", [0, -1, True, "2"])
 def test_memory_queue_size_not_positive_integer_raises(size: object) -> None:
-    with pytest.raises(ValueError, match="QUEUE_SIZE"):
+    with pytest.raises(ImproperlyConfigured, match="QUEUE_SIZE"):
         MemoryBroker({"OPTIONS": {"QUEUE_SIZE": size}})
+
+
+@pytest.mark.parametrize("options", ["invalid", 3, ["QUEUE_SIZE"]])
+def test_broker_options_of_no_mapping_raise(options: object) -> None:
+    with pytest.raises(ImproperlyConfigured, match=r"\['OPTIONS'\] must be a mapping"):
+        MemoryBroker({"OPTIONS": options})
+
+
+def test_broker_options_of_none_read_as_empty() -> None:
+    assert MemoryBroker({"OPTIONS": None}).options == {}
 
 
 def test_memory_async_subscriber_thread_publish_is_delivered_in_order() -> None:

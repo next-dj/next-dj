@@ -57,7 +57,7 @@ Cut and digest
 .. autoclass:: next.router.ChromeDigest
    :members: normalise, digest
 
-The default normalisation leaves out every top-level zone but one that wraps the slot, the ``{% metadata %}`` head tags, and the placeholders the static injector fills.
+The default normalisation leaves out every top-level zone but one that wraps the slot, the ``{% metadata %}`` head tags, and the placeholders the asset injector fills.
 It also drops every ``nonce`` attribute and empties the ``value`` that follows ``name="csrfmiddlewaretoken"`` inside the same tag.
 Every other per-render value stays in the digest and makes the layout diverge, see :doc:`/content/topics/router/layouts`.
 The digest is a blake2b digest of 8 bytes, written as 16 hex characters, and the root layout carries two in a row, the part up to the end of its ``<body>`` start tag and the rest.
@@ -83,7 +83,7 @@ Manager
 
 ``next.router.manager.client_router`` is the process-wide ``ClientRouterManager``.
 ``cut()``, ``digest()``, and ``shed()`` return the three backends, each built on first use.
-``entry()`` returns the encoded ``$router`` entry, ``speculation()`` the encoded rules, and ``document()`` both in one lookup.
+``entry(request)``, ``speculation(request)`` and ``document(request)`` return the encoded ``$router`` entry, the encoded rules, or both for the table of that visitor, read once per document and built once per script prefix, URLconf and digest of the table, the least recently read of 128 dropped first.
 ``forget()`` drops them when the settings or the routes reload, and ``forked()`` does the same in a forked worker with a fresh lock.
 Each build sends ``router_backend_loaded`` once per backend, with the one ``ROUTER`` key it was built from as ``config``.
 
@@ -226,7 +226,7 @@ The init script carries ``data-next-init`` whatever ``init_template`` spells, so
    ``routes``, ``scope``, ``exclude``, ``foreign``, ``prefetch``, ``prefetch_delay``, ``prefetch_ttl``, ``prefetch_shell_ttl``, ``prefetch_entries``, ``press``, ``snapshots``, ``progress``, ``progress_delay``, ``transitions``, and ``intercept`` copy the ``ROUTER`` keys of the same name.
    The string choices are the values of ``RouterScope``, ``PrefetchMode``, ``PressMode``, ``ForeignMode``, and ``InterceptMode`` of ``next.conf.router``.
    ``exclude`` lists the derived prefixes of ``STATIC_URL``, ``MEDIA_URL``, and the admin site first.
-   ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table, ``null`` while the URLconf does not include ``next.urls``.
+   ``routes`` stands in place of ``scope`` under the ``pages`` scope and holds the URL of the route table of the visitor, ``null`` while the URLconf does not include ``next.urls``.
    The integers ``prefetch_ttl``, ``prefetch_shell_ttl``, and the other second counts are written without a fraction when they are whole.
    The most layouts a navigation declares, ``32``, is ``next.router.markers.MAX_LAYOUTS``, which the runtime reads from its generated protocol module.
    ``links`` lists the active-link containers and ``homes`` the home paths, both ``null`` while active links are off.
@@ -236,8 +236,9 @@ The init script carries ``data-next-init`` whatever ``init_template`` spells, so
 Route table
 ~~~~~~~~~~~
 
-``next.urls`` serves the route table at ``_next/routes/<digest>/``, URL name ``next:routes``, as ``application/json``.
-The digest is the first eight hex characters of the SHA-256 of the body, which the answer caches ``public, max-age=31536000, immutable``, and a request naming another digest gets the current table with ``no-cache``.
+``next.urls`` serves the route table of the requesting visitor at ``_next/routes/<digest>/``, URL name ``next:routes``, as ``application/json``.
+The digest is the first eight hex characters of the SHA-256 of the body, which the answer caches ``public, max-age=31536000, immutable`` while every row shows to everyone and ``private, max-age=31536000, immutable`` otherwise, and a request naming another digest gets the table of the visitor with ``private, no-cache``.
+The view is marked with ``open_view``, so ``LoginRequiredMiddleware`` lets a visitor who is not signed in fetch their table and ``manage.py permissions`` prints it ``public``.
 The body holds ``base``, ``slash``, and ``routes``.
 ``base`` is the script prefix, ``slash`` tells whether ``APPEND_SLASH`` and ``CommonMiddleware`` redirect a path without its slash, and ``routes`` holds one string per row in resolution order.
 
@@ -245,9 +246,12 @@ A row opens with ``+`` for a route the router owns, ``next.urls.scope.PAGE_ROW``
 A ``+`` row matches exactly the paths Django sends to its route, and a ``-`` row matches those paths or more.
 A route the table cannot carry, a page among them, is a ``-`` row over its literal start, see :ref:`topics-router-scope`.
 A route that is no page is left out only when no later page may take a path from it and, while ``slash`` holds, no page may take that path with the slash appended.
+A row shows only when ``ROUTE_VISIBILITY`` admits the visitor, by default one whom the part of the page rule read without a row admits to any one page the row stands for, and the routes that are no page are pruned against the pages left, see :ref:`topics-router-visitor-table`.
 
 The client decides no path longer than ``next.urls.scope.LONGEST``, 512 characters with the script prefix, and no path holding a control character or a line separator.
-``next.urls.scope.route_scope()`` returns the table of the URLconf and script prefix of the thread as a ``RouteScope``, whose ``owns(path)`` decides a path past the prefix as the browser does, and ``next.urls.scope.stranded_pages()`` lists the pages the router loads as documents.
+``next.urls.scope.route_scope()`` returns the table of every page of the URLconf and script prefix of the thread as a ``RouteScope``, whose ``owns(path)`` decides a path past the prefix as the browser does, and ``next.urls.scope.stranded_pages()`` lists the pages the router loads as documents.
+``next.urls.scope.visitor_scope(request)`` returns the table that visitor gets, held per answer of ``RouteVisibility.held()``, and ``None`` reads as a visitor who is not signed in.
+``RouteVisibility`` and its default ``PageRuleVisibility`` are exported from ``next.urls``, see :ref:`topics-router-visibility`.
 ``PageBackend.serves_page(pattern)`` answers ``True`` for a page, ``False`` for a route that is no page, and ``None`` when the backend cannot tell, which the table lists as owned when it carries the route exactly.
 
 Speculation Rules
@@ -257,7 +261,7 @@ While ``ROUTER["SPECULATION"]`` names a usable eagerness, every routed document 
 It holds a single ``prefetch`` rule at that eagerness over the same-origin links the router does not own.
 Those are the links on or inside ``[data-next-router=off]`` or a ``[data-next-reload]`` that is no zone and no boundary wrapper, the links under an excluded prefix, and under the ``opt_in`` scope the links outside every ``[data-next-router]``.
 
-Under the ``pages`` scope the rule also requires a link to match the URL pattern of a page route and none of a route that is no page, and a table without a page route emits no rules.
+Under the ``pages`` scope the rule also requires a link to match the URL pattern of a page route of the table of the visitor and none of a route that is no page, and a table without a page route emits no rules.
 A page pattern reads a built-in converter as a whole segment, and a ``path`` converter, a converter of its own, or a regex as ``*``.
 It reads a language prefix as the alternation of its codes, ``{(de|fr)/}?``, so it may be wider than the page.
 The routes it leaves out therefore come from every route of the URLconf whose literal start meets that of a page, and, while ``APPEND_SLASH`` redirects and a page pattern may match a path without its slash, each of them without its trailing slash as well.

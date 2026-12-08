@@ -82,6 +82,7 @@ from .formsets import cleanup_extra_initial
 from .markers import DForm
 from .origin import (
     OriginMatch,
+    OriginSource,
     resolve_origin,
     resolve_url_to_match,
     resolve_url_to_page,
@@ -176,6 +177,7 @@ __all__ = [
     "MultipleChoiceField",
     "NumberInput",
     "OriginMatch",
+    "OriginSource",
     "PasswordInput",
     "PermissionOutcome",
     "RadioSelect",

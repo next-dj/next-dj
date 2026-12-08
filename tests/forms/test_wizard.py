@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
@@ -15,6 +16,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import RequestFactory, override_settings
 
+from next.errors import SettingShapeError
 from next.forms import Form, ModelForm, PermissionOutcome
 from next.forms.dispatch.wizard import live_cleaned_data
 from next.forms.manager import form_action_manager
@@ -207,25 +209,14 @@ class TestWizardRegistration:
         assert registration_diagnostics.wizard_without_steps == []
         registration_diagnostics.restore(snapshot)
 
-    def test_virtual_path_skips_registration(self) -> None:
-        """A wizard defined in a virtual frame is not registered."""
-        with patch("next.forms.base._definition_file_of", return_value="<stdin>"):
+    def test_a_wizard_of_a_module_without_a_file_serves_no_action(self) -> None:
+        """A wizard naming a module no import holds has no owner and registers nothing."""
+        body = {"__module__": "next_dj_virtual_module"}
 
-            class VirtualWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
+        with pytest.warns(RuntimeWarning, match="'VirtualWizard'"):
+            type("VirtualWizard", (FormWizard,), body)
 
         assert form_action_manager.default_backend.get_meta("virtual_wizard") is None
-
-    def test_empty_path_skips_registration(self) -> None:
-        """A wizard whose definition frame is empty is not registered."""
-        with patch("next.forms.base._definition_file_of", return_value=""):
-
-            class EmptyPathWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
-
-        assert form_action_manager.default_backend.get_meta("empty_path_wizard") is None
 
     def test_outside_base_dir_records_warning(self, settings, tmp_path) -> None:
         """A wizard outside BASE_DIR is flagged by next.forms.W001, not registered."""
@@ -235,7 +226,7 @@ class TestWizardRegistration:
         fake_path = str(outside / "wizards.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class OutsideWizard(FormWizard):
                 class Meta:
@@ -458,7 +449,7 @@ class TestWizardStorageScopeIsolation:
     """Same-named wizards from different modules use distinct storage buckets."""
 
     def _make_wizard(self, fake_path: str) -> type[FormWizard]:
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class CheckoutWizard(FormWizard):
                 class Meta:
@@ -523,14 +514,14 @@ class TestWizardStorageScopeIsolation:
 
     def test_unregistered_wizard_falls_back_to_module_scope(self) -> None:
         """An unregistered wizard derives its storage scope from its module."""
-        with patch("next.forms.base._definition_file_of", return_value="<stdin>"):
 
-            class GhostWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
+        class GhostWizard(FormWizard):
+            class Meta:
+                abstract = True
+                steps: ClassVar = [("identity", IdentityStep)]
 
-                def done(self, request, cleaned_data) -> HttpResponse:
-                    return HttpResponse("ok")
+            def done(self, request, cleaned_data) -> HttpResponse:
+                return HttpResponse("ok")
 
         assert "_storage_scope_key" not in GhostWizard.__dict__
         request = _request()
@@ -884,14 +875,24 @@ class TestCacheFormWizardBackend:
         backend = CacheFormWizardBackend({"OPTIONS": {"TIMEOUT": None}})
         assert backend._timeout() is None
 
-    def test_non_dict_config_uses_defaults(self) -> None:
-        """A non-dict config falls back to the default cache alias."""
-        backend = CacheFormWizardBackend("not-a-dict")
-        assert backend.cache_alias == "default"
+    @pytest.mark.parametrize(
+        ("options", "named"),
+        [
+            pytest.param("garbage", "['OPTIONS'] must be a dict", id="options"),
+            pytest.param({"CACHE_ALIAS": 5}, "['CACHE_ALIAS']", id="alias"),
+            pytest.param({"CACHE_ALIAS": ""}, "['CACHE_ALIAS']", id="empty-alias"),
+            pytest.param({"TIMEOUT": "30"}, "['TIMEOUT']", id="timeout"),
+            pytest.param({"TIMEOUT": True}, "['TIMEOUT']", id="bool-timeout"),
+            pytest.param({"TIMEOUT": -1}, "['TIMEOUT']", id="negative-timeout"),
+        ],
+    )
+    def test_a_misfit_option_is_refused(self, options: object, named: str) -> None:
+        """A server runs no checks, so the backend refuses what next.conf.E005 names."""
+        with pytest.raises(SettingShapeError, match=re.escape(named)):
+            CacheFormWizardBackend({"OPTIONS": options})
 
-    def test_non_dict_options_uses_defaults(self) -> None:
-        """A non-dict OPTIONS value falls back to the default cache alias."""
-        backend = CacheFormWizardBackend({"OPTIONS": "garbage"})
+    def test_no_config_reads_the_defaults(self) -> None:
+        backend = CacheFormWizardBackend()
         assert backend.cache_alias == "default"
 
 
@@ -1074,7 +1075,7 @@ class TestWizardBackendSelection:
         with (
             override_settings(NEXT_FRAMEWORK={"FORM_WIZARD_BACKEND": config}),
             pytest.raises(
-                ImproperlyConfigured, match="not a FormWizardBackend subclass"
+                ImproperlyConfigured, match="not a subclass of FormWizardBackend"
             ),
         ):
             wizard_backend_manager.get()

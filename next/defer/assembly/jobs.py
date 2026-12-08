@@ -12,6 +12,7 @@ from django.http import HttpRequest
 
 from next.bridge.context import ContextSnapshot
 from next.bridge.loop import background_loop, running_loop
+from next.caches import FORK
 from next.conf.compression import compression_settings
 from next.defer.connections import Outlived, capture_states, lane_facts, settle_request
 from next.defer.coordinator import Coordinator, Finish
@@ -35,6 +36,7 @@ from .outcomes import Outcomes, warn_cut
 
 
 _closing: set[Future[None]] = set()
+FORK.attach(_closing.clear)
 
 
 class Holder(Protocol):

@@ -27,7 +27,6 @@ from next.forms.signals import (
 )
 from next.forms.transport import (
     TRANSPORT_HEADER,
-    discard_session,
     http_only,
     mark_dispatched,
     pin_session,
@@ -35,6 +34,10 @@ from next.forms.transport import (
     rotation_refused,
     tunneled,
 )
+from next.pages import page
+from next.pages.grants import forget_result, spend_grants
+from next.pages.graph import GuardAnswer
+from next.pages.responses import frame_page_response
 from next.permissions.markers import OPEN
 from next.ports import marked_zones, stamp_router
 from next.requests import RequestKind
@@ -45,8 +48,6 @@ from .build import _construct_form, _form_for_class, _resolve_form_class
 from .permissions import (
     _branch,
     _check_access,
-    _check_owner_page_access,
-    _check_page_access,
     _check_tree_access,
     _declared_view_permissions,
     _emit_form_access_denied,
@@ -63,6 +64,7 @@ from .responses import (
     ActionOutcome,
     ActionOutcomeKind,
     _flash_success_before_rerender,
+    _normalize_handler_response,
     _send_success_message,
     ensure_http_response,
 )
@@ -163,7 +165,7 @@ class FormActionDispatch:
                 response[TRANSPORT_HEADER] = "any"
                 return response
         roll_back(request)
-        discard_session(request)
+        pin.discard()
         logger.warning(
             "action %r rotated the session over the tunnel and was refused", action_name
         )
@@ -177,11 +179,16 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs."""
+        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs.
+
+        A guard step a render after the handler asks again may answer its response.
+        """
         try:
             return FormActionDispatch._admitted(
                 backend, request, action_name, meta, pin
             )
+        except GuardAnswer as answered:
+            return answered.response
         except UnboundObjectError as exc:
             if exc.parent:
                 raise
@@ -202,7 +209,7 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Route the action once the page tree, its guard and the origin admit it."""
+        """Route the action once its owner, the origin page and its guard admit it."""
         origin_match = resolve_origin(request)
         if origin_match is None:
             raise BadRequest(MISSING_ORIGIN)
@@ -297,42 +304,21 @@ class FormActionDispatch:
         *,
         guard: "AccessRule",
     ) -> "HttpResponseBase | None":
-        """Return the denial of the page tree, the guard, the origin or the owner page.
+        """Return the denial of the owner, of the origin page or of the `Meta` guard.
 
-        The rule of the owner and of the origin page answers before the guard of `Meta`.
+        The page admissions answer first, their guard steps run before any handler.
         """
         denial: HttpResponseBase | None = _check_tree_access(
             request,
-            meta["file_path"],
+            meta,
             origin_match,
             dep_cache,
             action_name=action_name,
-            uid=meta.get("uid"),
             sender=_DispatchState.signal_sender,
         )
         if denial is not None:
             return denial
-        denial = _check_access(request, guard)
-        if denial is not None:
-            return denial
-        denial = _check_page_access(
-            request,
-            origin_match,
-            action_name=action_name,
-            uid=meta.get("uid"),
-            sender=_DispatchState.signal_sender,
-        )
-        if denial is not None:
-            return denial
-        return _check_owner_page_access(
-            request,
-            meta["file_path"],
-            origin_match,
-            scope=meta["scope"],
-            action_name=action_name,
-            uid=meta.get("uid"),
-            sender=_DispatchState.signal_sender,
-        )
+        return _check_access(request, guard)
 
     @staticmethod
     def _dispatch_form_class(
@@ -341,7 +327,7 @@ class FormActionDispatch:
         action_name: str,
         meta: "ActionMeta",
         state: "_DispatchState",
-    ) -> HttpResponse:
+    ) -> "HttpResponseBase":
         """Resolve the form class, then bind and dispatch.
 
         A class a factory produced answers its view check here, inside the transaction.
@@ -374,7 +360,7 @@ class FormActionDispatch:
         request: "HttpRequest",
         action_name: str,
         state: "_DispatchState",
-    ) -> HttpResponse:
+    ) -> "HttpResponseBase":
         resolved = current_resolver().resolve_dependencies(
             handler,
             request=request,
@@ -382,6 +368,7 @@ class FormActionDispatch:
             _stack=state.dep_stack,
             **state.url_kwargs,
         )
+        spend_grants(request)
         start = time.perf_counter()
         raw = handler(**resolved)
         duration_ms = (time.perf_counter() - start) * 1000
@@ -391,7 +378,7 @@ class FormActionDispatch:
                 kind=ActionOutcomeKind.RESULT,
                 action_name=action_name,
                 uid=state.uid,
-                raw=raw,
+                raw=_normalize_handler_response(raw, handler),
             ),
         )
         state.emit_action_dispatched(request, action_name, None, duration_ms, response)
@@ -403,7 +390,7 @@ class FormActionDispatch:
         request: "HttpRequest",
         params: "_FormDispatchParams",
         state: "_DispatchState",
-    ) -> HttpResponse:
+    ) -> "HttpResponseBase":
         if params.init_kwargs:
             form = _construct_form(
                 params.form_class, params.init_kwargs, request=request
@@ -428,7 +415,7 @@ class FormActionDispatch:
             return validated
         if not form.is_valid():
             state.emit_form_validation_failed(request, params.action_name, form)
-            state.forget_row(getattr(form, "instance", None))
+            state.forget_row(request, getattr(form, "instance", None))
             return backend.shape_response(
                 request,
                 ActionOutcome(
@@ -442,6 +429,7 @@ class FormActionDispatch:
                 ),
             )
 
+        spend_grants(request)
         if params.handler is None:
             next_form = cast("NextBaseForm", form)
             resolved = current_resolver().resolve_dependencies(
@@ -453,6 +441,7 @@ class FormActionDispatch:
             )
             start = time.perf_counter()
             raw = next_form.on_valid(**resolved)
+            answered: Callable[..., object] = next_form.on_valid
         else:
             resolved = current_resolver().resolve_dependencies(
                 params.handler,
@@ -464,10 +453,12 @@ class FormActionDispatch:
             )
             start = time.perf_counter()
             raw = params.handler(**resolved)
+            answered = params.handler
 
         duration_ms = (time.perf_counter() - start) * 1000
+        result = _normalize_handler_response(raw, answered)
         flashed = _flash_success_before_rerender(
-            request, form, form.cleaned_data, raw, state.page_path
+            request, form, form.cleaned_data, result, state.page_path
         )
         response = backend.shape_response(
             request,
@@ -475,7 +466,7 @@ class FormActionDispatch:
                 kind=ActionOutcomeKind.RESULT,
                 action_name=params.action_name,
                 uid=state.uid,
-                raw=raw,
+                raw=result,
                 form=form,
             ),
         )
@@ -489,7 +480,7 @@ class FormActionDispatch:
     @staticmethod
     def shape_response(
         backend: "FormActionBackend", request: "HttpRequest", outcome: ActionOutcome
-    ) -> HttpResponse:
+    ) -> "HttpResponseBase":
         """Build the default envelope for one pipeline outcome.
 
         Invalid ones re-render the origin with HTTP 200, wizard advances redirect.
@@ -506,6 +497,7 @@ class FormActionDispatch:
                 uid=outcome.uid,
             )
             response = HttpResponse(html)
+            frame_page_response(page, outcome.page_path, request, response)
             response[RESPONSE_FORM] = "invalid"
             if outcome.uid:
                 response[RESPONSE_ACTION] = outcome.uid
@@ -569,13 +561,14 @@ class _DispatchState:
         """Return the validated origin URL path."""
         return self.origin_match.origin
 
-    def forget_row(self, row: object) -> None:
+    def forget_row(self, request: "HttpRequest", row: object) -> None:
         """Drop every cache entry holding `row`, so the re-render loads it afresh.
 
         A failed `ModelForm` still writes posted values into the row the contexts read.
         """
         if not isinstance(row, Model):
             return
+        forget_result(request, row)
         stale = [key for key, value in self.dep_cache.items() if value is row]
         for key in stale:
             del self.dep_cache[key]
@@ -586,7 +579,7 @@ class _DispatchState:
         action_name: str,
         form: "django_forms.Form | None",
         duration_ms: float,
-        response: HttpResponse,
+        response: "HttpResponseBase",
     ) -> None:
         """Send `action_dispatched` when a receiver listens for this sender."""
         sender = self.signal_sender
@@ -604,7 +597,10 @@ class _DispatchState:
             )
 
     def emit_form_validation_failed(
-        self, request: "HttpRequest", action_name: str, form: "BaseForm | BaseFormSet"
+        self,
+        request: "HttpRequest",
+        action_name: str,
+        form: "BaseForm | BaseFormSet[BaseForm]",
     ) -> None:
         """Send `form_validation_failed` when a receiver listens for this sender."""
         sender = self.signal_sender

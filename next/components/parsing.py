@@ -137,6 +137,14 @@ class Call:
     perms: tuple[str, ...] | None = ()
 
 
+def _captured(parser: Parser) -> bool:
+    """Whether a tag storing its output is open around the call `parser` compiles.
+
+    An include under such a tag compiles apart, so the render reads it instead.
+    """
+    return any(command in _CAPTURING_TAGS for command, _ in parser.command_stack)
+
+
 def parse_component(parser: Parser, token: Token, tag: str) -> Call:
     """Parse ``tag "name" key=expr …`` into the component name, props and options.
 
@@ -152,8 +160,7 @@ def parse_component(parser: Parser, token: Token, tag: str) -> Call:
         raise template.TemplateSyntaxError(msg)
     props = _parse_props(parser, bits)
     options = _parse_options(tag, props)
-    stack = parser.command_stack
-    captured = any(command in _CAPTURING_TAGS for command, _ in stack)
+    captured = _captured(parser)
     perms = granted_perms(parser)
     return Call(name, props, options, _site_index(parser), captured, perms)
 

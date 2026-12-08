@@ -153,6 +153,8 @@ class _Plan:
     selectors: tuple[_Selector, ...]
     skip: re.Pattern[str]
     needles: tuple[str, ...]
+    names: frozenset[str]
+    attributes: frozenset[str]
 
     def last(self, low: str, hidden: tuple[int, int]) -> int:
         """Return where the last opener of `low` outside `hidden` starts, -1 for none.
@@ -205,7 +207,9 @@ def _plan(containers: tuple[str, ...]) -> _Plan:
     parsed = (_selector(text) for text in containers)
     selectors = tuple(selector for selector in parsed if selector is not None)
     needles = tuple(dict.fromkeys(selector.needle for selector in selectors))
-    return _Plan(selectors, _skip(selectors), needles)
+    names = frozenset(s.tag for s in selectors if s.tag)
+    attributes = frozenset(s.attr for s in selectors if s.attr)
+    return _Plan(selectors, _skip(selectors), needles, names, attributes)
 
 
 def _after(low: str, needle: str, start: int) -> int:
@@ -727,11 +731,11 @@ class TemplateLinks:
 
     def names(self) -> frozenset[str]:
         """Return the element names a tag selector of the containers names."""
-        return frozenset(s.tag for s in _plan(self.containers).selectors if s.tag)
+        return _plan(self.containers).names
 
     def attributes(self) -> frozenset[str]:
         """Return the attribute names an attribute selector of the containers reads."""
-        return frozenset(s.attr for s in _plan(self.containers).selectors if s.attr)
+        return _plan(self.containers).attributes
 
     def opens(self, tag: str) -> bool:
         """Whether the start tag `tag`, written whole, opens a container."""

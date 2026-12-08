@@ -731,7 +731,7 @@ describe("Applier verbs", () => {
     expect(merged).toEqual([{ user: "x", count: 3 }]);
   });
 
-  it("context is no longer an unknown op and emits no partial:error", () => {
+  it("context is a known op and emits no partial:error", () => {
     const { applier, dispatched } = makeApplier();
     applier.apply(envelope([{ op: "context", data: { ok: true } }]));
     expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
@@ -1865,20 +1865,44 @@ describe("Applier morph verb", () => {
     expect(row.textContent).toBe("fresh");
   });
 
-  it("morph with extract is a no-op when the target is absent from the document", () => {
+  it("morph with extract fails the op when the target is absent from the document", () => {
     document.body.innerHTML = '<div data-next-zone="z">old</div>';
-    const { applier } = makeApplier();
+    const { applier, dispatched } = makeApplier();
+    let applied: { ok: boolean } | undefined;
     applier.apply(
       envelope([
         {
           op: "morph",
           target: { zone: "z" },
-          html: "<html><body><p>no zone here</p></body></html>",
+          html: '<html><body><div id="other">another div</div></body></html>',
           extract: true,
         },
       ]),
+      { done: (result) => (applied = result) },
     );
     expect(document.querySelector('[data-next-zone="z"]')!.textContent).toBe("old");
+    expect(applied).toMatchObject({ ok: false });
+    const errors = dispatched.filter((d) => d.event === "partial:error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.detail).toMatchObject({ kind: "op", op: "morph" });
+  });
+
+  it("morph with extract never turns the submitted form into another form of the reply", () => {
+    document.body.innerHTML =
+      '<form data-next-action="u1" action="/_next/form/u1/">' +
+      '<input name="title" value="typed"></form>';
+    const { applier, dispatched } = makeApplier();
+    const full =
+      '<html><body><form id="search" action="/search/"><input name="q"></form>' +
+      "<p>You may no longer edit this.</p></body></html>";
+    applier.apply(
+      envelope([{ op: "morph", target: { form: "u1" }, html: full, extract: true }]),
+    );
+    const form = document.querySelector("form")!;
+    expect(form.getAttribute("action")).toBe("/_next/form/u1/");
+    expect(form.getAttribute("data-next-action")).toBe("u1");
+    expect(form.querySelector("input")!.getAttribute("name")).toBe("title");
+    expect(dispatched.filter((d) => d.event === "partial:error")).toHaveLength(1);
   });
 
   it("resolves a form target to the instance carrying the request key", () => {
@@ -2442,7 +2466,7 @@ describe("Applier visit verb", () => {
   it("visit navigates to an internal href and emits no error", () => {
     const { applier, visited, dispatched } = makeVisitApplier();
     applier.apply(envelope([{ op: "visit", href: "/dashboard/" }]));
-    expect(visited).toEqual(["/dashboard/"]);
+    expect(visited).toEqual([`${location.origin}/dashboard/`]);
     expect(dispatched.some((d) => d.event === "partial:error")).toBe(false);
   });
 
@@ -2450,6 +2474,24 @@ describe("Applier visit verb", () => {
     const { applier, visited } = makeVisitApplier();
     applier.apply(envelope([{ op: "visit", href: "https://example.com/oauth/" }]));
     expect(visited).toEqual(["https://example.com/oauth/"]);
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    " \tjava\nscript:alert(1)",
+    "data:text/html,x",
+    "vbscript:x",
+  ])("visit drops the %j scheme", (href) => {
+    const { applier, visited } = makeVisitApplier();
+    applier.apply(envelope([{ op: "visit", href, external: true }]));
+    expect(visited).toEqual([]);
+  });
+
+  it("visit resolves a scheme-relative href against the page", () => {
+    const { applier, visited } = makeVisitApplier();
+    applier.apply(envelope([{ op: "visit", href: "//example.com/x/" }]));
+    expect(visited).toEqual([`${location.protocol}//example.com/x/`]);
   });
 
   it("visit without an href is a no-op", () => {
@@ -2488,7 +2530,6 @@ describe("Applier keeps overlapping applies apart across the CSS gate", () => {
       },
       loadJs: () => undefined,
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     return {
       bridge,

@@ -123,6 +123,33 @@ describe("the chunks at work", () => {
     expect(document.querySelector("li")!.getAttribute("data-next-batch")).toBe("1");
   });
 
+  it("settles the batch a pressed more link loads and amends the address", async () => {
+    history.replaceState(null, "", "/list/");
+    const fetch = vi.fn(() =>
+      Promise.resolve(
+        new Response('{"version":"","ops":[]}', {
+          headers: { "content-type": "application/vnd.next.patches+json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    document.body.innerHTML =
+      '<ul data-next-zone="list"><li>a</li></ul><div data-next-zone="list-more">' +
+      '<a href="/list/?page=2" data-next-target="list,list-more" ' +
+      'data-next-merge="append" data-next-url="replace">More</a></div>';
+    const navigated = vi.fn();
+    document.addEventListener("next:navigated", navigated);
+    document
+      .querySelector("a")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(location.search).toBe("?page=2&_restore=page"));
+    document.removeEventListener("next:navigated", navigated);
+    history.replaceState(null, "", "/");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("li")!.hasAttribute("data-next-batch")).toBe(true);
+    expect(navigated).not.toHaveBeenCalled();
+  });
+
   it("drains the fills a streamed document pushes", () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>

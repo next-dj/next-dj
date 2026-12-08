@@ -12,6 +12,7 @@ from next.checks import NEXT, register
 from next.checks.common import errors_for_unknown_keys, raw_scope
 from next.conf import import_class_cached
 from next.conf.defaults import AUTO
+from next.conf.sentinels import UNSET
 from next.utils import is_int
 
 from .backends import ConsentBackend, CookieConsentBackend
@@ -25,7 +26,7 @@ from .codes import (
     W_CONSENT_COOKIE_NOT_SECURE,
     W_CONSENT_SAMESITE_NONE_NOT_SECURE,
 )
-from .manager import CONSENT_KEYS
+from .manager import CONSENT_KEYS, categories_usable, category_names, render_mode
 from .markers import NECESSARY
 
 
@@ -47,29 +48,25 @@ also excludes `,`, the separator of format `1`, which the server still reads.
 
 
 def _raw_categories() -> object:
-    """Return `CONSENT['CATEGORIES']` as written, `None` where it is not."""
+    """Return `CONSENT['CATEGORIES']` as written, `UNSET` where it is not."""
     scope = raw_scope("CONSENT")
-    return None if scope is None else scope.get("CATEGORIES")
+    return UNSET if scope is None else scope.get("CATEGORIES", UNSET)
 
 
 def category_list_problem() -> str | None:
     """Return what makes `CONSENT['CATEGORIES']` unusable, `None` when nothing does.
 
-    Scripts checks reuse it, so `next.consent.E001` adds no `next.scripts.E005`.
+    Scripts checks reuse it, so `next.consent.E007` adds no `next.scripts.E005`.
     """
     listed = _raw_categories()
-    if listed is None:
+    if listed is UNSET or categories_usable(listed):
         return None
-    if not isinstance(listed, list | tuple) or not all(
-        isinstance(name, str) and name for name in listed
-    ):
+    if not category_names(listed):
         return "lists no category names. Write names like ['necessary', 'ads']"
-    if NECESSARY not in listed:
-        return (
-            f"does not list {NECESSARY!r}, the category every visitor grants. "
-            f"Add {NECESSARY!r} to the list"
-        )
-    return None
+    return (
+        f"does not list {NECESSARY!r}, the category every visitor grants. "
+        f"Add {NECESSARY!r} to the list"
+    )
 
 
 def _listed_categories() -> list[CheckMessage]:
@@ -130,7 +127,7 @@ def _backend_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
 
 def _server_render_errors(scope: Mapping[str, object]) -> list[CheckMessage]:
     value = scope.get("SERVER_RENDER", AUTO)
-    if isinstance(value, bool) or value == AUTO:
+    if render_mode(value):
         return []
     return [
         E_CONSENT_SERVER_RENDER_INVALID.emit(
@@ -155,7 +152,7 @@ def check_consent_settings(*args: object, **kwargs: object) -> list[CheckMessage
 
 @register(NEXT)
 def check_consent_categories(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report an unusable category list (`next.consent.E001`) or an unsafe name."""
+    """Report an unusable category list (`next.consent.E007`) or an unsafe name."""
     return _listed_categories() + _unsafe_categories()
 
 

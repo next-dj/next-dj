@@ -7,14 +7,21 @@ from unittest import mock
 import pytest
 from django import shortcuts
 from django.contrib.auth.models import Group
+from django.contrib.auth.views import redirect_to_login
 from django.core import exceptions
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
-from django.http import Http404
+from django.http import (
+    Http404,
+    HttpResponse,
+    HttpResponseForbidden,
+    HttpResponseRedirect,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, get_object_or_404 as g404, redirect
 
 from next.deps import Depends, DObject
 from next.pages import Context, guards as guards_module
-from next.pages.guards import hidden_guards, scans_as_guard
+from next.pages.guards import hidden_guards, scans_as_guard, scans_as_refusal
 
 
 _REAL_SOURCE = inspect.getsource
@@ -430,3 +437,109 @@ class TestHiddenGuards:
 
     def test_a_callable_without_source_hides_nothing(self) -> None:
         assert hidden_guards(len) == ()
+
+
+def _sent_away(request: object) -> object:
+    return HttpResponseRedirect("/login/")
+
+
+def _sent_by_shortcut(request: object) -> object:
+    return redirect("/login/")
+
+
+def _sent_to_login(request: object) -> object:
+    return redirect_to_login("/next/")
+
+
+def _forbidden_class() -> object:
+    return HttpResponseForbidden()
+
+
+def _status_literal() -> object:
+    return JsonResponse({}, status=403)
+
+
+def _rendered_status(request: object) -> object:
+    return shortcuts.render(request, "x.html", status=404)
+
+
+def _refused_through_helper(request: object) -> object:
+    return _sent_away(request)
+
+
+def _served() -> object:
+    return HttpResponse("ok")
+
+
+def _served_json() -> object:
+    return JsonResponse({"rows": []})
+
+
+def _served_status() -> object:
+    return HttpResponse(status=204)
+
+
+def _served_template(request: object) -> object:
+    return shortcuts.render(request, "x.html")
+
+
+def _dynamic_status(code: int) -> object:
+    return HttpResponse(status=code)
+
+
+def _noted(*, status: int) -> int:
+    return status
+
+
+def _labelled() -> int:
+    return _noted(status=500)
+
+
+class TestScansAsRefusal:
+    """A `render()` refuses by a redirect, a status of 300 or up or a guard's answer."""
+
+    @pytest.fixture(autouse=True)
+    def _unread(self) -> None:
+        guards_module._REFUSALS.clear()
+
+    @pytest.mark.parametrize(
+        "func",
+        [
+            _sent_away,
+            _sent_by_shortcut,
+            _sent_to_login,
+            _forbidden,
+            _forbidden_class,
+            _status_literal,
+            _rendered_status,
+            _refused_through_helper,
+            _missing,
+            _found,
+            _row,
+            _through_factory,
+            functools.partial(_sent_away, None),
+        ],
+    )
+    def test_a_refusal_is_found(self, func) -> None:
+        assert scans_as_refusal(func) is True
+
+    @pytest.mark.parametrize(
+        "func",
+        [
+            _served,
+            _served_json,
+            _served_status,
+            _served_template,
+            _dynamic_status,
+            _labelled,
+            _plain,
+            len,
+        ],
+    )
+    def test_a_body_that_serves_is_no_refusal(self, func) -> None:
+        assert scans_as_refusal(func) is False
+
+    def test_a_scan_is_read_once_a_function(self) -> None:
+        assert scans_as_refusal(_sent_away) is True
+        with mock.patch.object(guards_module, "_walk", side_effect=AssertionError):
+            assert scans_as_refusal(_sent_away) is True

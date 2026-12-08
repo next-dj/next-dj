@@ -3,8 +3,10 @@
 // hooks the apply phases, so no chunk writes a field of the runtime or of another chunk.
 
 import type { Applied, BeforeApply, Target } from "./apply";
+import type { Guard } from "./assets";
 import type { ScriptsChunk, ScriptsFactory } from "./chunks";
 import type { CsrfMint } from "./csrf";
+import type { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
 import type { LayersFactory } from "./layers";
 import type { Bounds } from "./morph";
@@ -21,7 +23,8 @@ import type {
 } from "./protocol";
 import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
-import type { Watch } from "./triggers";
+import type { Answer, Intent } from "./navigation";
+import type { PageRequest, Watch } from "./triggers";
 import type { FetchAdapter, Outcome, StreamReader } from "./wire";
 import type { WsTransportFactory } from "./ws";
 
@@ -51,9 +54,11 @@ export interface Handlers {
   /** Bound the slot of a navigation target, served by the router. */
   slot: (target: Target) => Bounds | undefined;
   /** Answer a popstate the router owns with the page it shows, served by the router. */
-  pop: () => string | undefined;
+  pop: () => Answer | undefined;
   /** Hand a layer the answer prefetched for its link, served by the intent chunk. */
   take: (href: string, zone: string) => FetchAdapter | undefined;
+  /** Send the request of a pagination link and settle its list, served by more. */
+  page: (link: Element, request: PageRequest) => Promise<Outcome>;
 }
 
 /**
@@ -64,6 +69,8 @@ export interface Handlers {
  */
 export interface Hooks {
   before: (detail: BeforeApply) => void;
+  /** Right ahead of the first op, with the elements the ops are about to change. */
+  ops: (targets: readonly Element[]) => void;
   applied: (applied: Applied) => void;
 }
 
@@ -79,6 +86,7 @@ export const ORDER_CLEAR = 3;
 export const ORDER_STAMP = 0;
 export const ORDER_CURRENT = 1;
 export const ORDER_VIEWPORT = 2;
+export const ORDER_SETTLE = 3;
 
 /** What the runtime hands a chunk as it installs. */
 export interface Kernel {
@@ -111,6 +119,11 @@ export interface Kernel {
   rest: typeof rest;
   stamped: typeof stamped;
   now: typeof now;
+  /** The activation checks of the runtime, so no chunk ships a copy of its own. */
+  activation: typeof isPlainActivation;
+  inPlace: typeof inPlace;
+  /** The asset version the page was rendered with, the one every request asserts. */
+  version(): string;
   /** The headers a partial request of the runtime sends, the given ones on top. */
   headers(headers: Record<string, string>): Headers;
   /** Abort a controller once the request deadline of the payload passes. */
@@ -119,8 +132,12 @@ export interface Kernel {
   parse(contentType: string, body: string): unknown;
   /** Stop the requests and observers whose elements left the document. */
   sweep(): void;
+  /** Write the address of the page on screen, which no page view announces. */
+  amend(href: string, action: Intent["action"]): void;
   /** Abort the request in flight on a queue, its late answer dropped. */
   abort(key: string): void;
+  /** Leave the page through go for a cause, false when that cause would loop. */
+  leave: Guard["leave"];
   /** Record whether the server speaks this runtime's release, reloading once if not. */
   release(current: boolean): void;
   /** Watch an element into view, sending once per entry as the sentinels do. */

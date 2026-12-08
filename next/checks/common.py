@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from django.conf import settings
 
-from next.caches import IdentityMemo
+from next.caches import IdentityMemo, Source
 from next.conf.checks import error_for_wrong_shape, errors_for_unknown_keys
 from next.conf.defaults import USER_SETTING
 from next.conf.imports import callable_problem, class_problem, import_backend_class
@@ -50,7 +50,7 @@ WALK_HINT = (
 def raw_scope(name: str) -> Mapping[str, object] | None:
     """Return the `NEXT_FRAMEWORK[name]` mapping as written, `None` when it is no dict.
 
-    A `NEXT_FRAMEWORK` that is no dict is `next.conf.E003`, a scope `next.conf.E002`.
+    A `NEXT_FRAMEWORK` that is no dict is `next.conf.E006`, a scope `next.conf.E005`.
     """
     raw = getattr(settings, USER_SETTING, None)
     if not isinstance(raw, dict):
@@ -73,24 +73,24 @@ def takes_request(func: Callable[..., Any]) -> bool:
     return True
 
 
+CHECK_RUN: Final = Source("check run")
+"""Moves when a check run starts over, so every run memo builds from disk again."""
+
+
 class RunMemo[T](IdentityMemo[T]):
-    """Hold one value a check run builds once, dropped by `forget_run_memos`."""
+    """Hold one value a check run builds once, dropped when `CHECK_RUN` moves."""
 
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Start empty and register with `forget_run_memos`."""
+        """Start empty and attach to `CHECK_RUN`."""
         super().__init__()
-        _RUN_MEMOS.append(self)
-
-
-_RUN_MEMOS: list[RunMemo[Any]] = []
+        CHECK_RUN.attach(self.forget)
 
 
 def forget_run_memos() -> None:
     """Drop the value of every run memo, so the next run rebuilds from disk."""
-    for memo in _RUN_MEMOS:
-        memo.forget()
+    CHECK_RUN.move()
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +230,7 @@ def _by_paths(record: tuple[Path, Path, str]) -> tuple[str, str, str]:
 
 
 __all__ = [
+    "CHECK_RUN",
     "WALK_HINT",
     "DeclaringCall",
     "PageRootsError",

@@ -78,7 +78,7 @@ Every bundle of one build carries the same build id, and the runtime installs no
 It reloads the page once, and a page that still mixes builds reports ``partial:error`` of kind ``asset`` and goes on without that chunk.
 The statements the unit suite needs alone, the harness seams, are compiled out of every bundle.
 The TypeScript sources are not part of the installed package, so a project imports no TypeScript and installs no Node toolchain.
-:doc:`/content/contributing/quality-gates` describes how the bundles are built and budgeted, and :doc:`static` describes the finder that serves them.
+:doc:`/content/contributing/quality-gates` describes how the bundles are built and budgeted, and :doc:`assets` describes how Django's app directories finder serves them.
 
 API tiers
 ---------
@@ -331,9 +331,9 @@ The partial surface
        A body that is not an object, or one carrying no ``version``, raises a ``TypeError``.
    * - ``fetch(request: WireRequest)``
      - ``Promise<Outcome>``
-     - Send one partial request through the queues and the per-uid lock, and resolve with its `Outcome`_ once the reply is applied.
+     - Send one partial request through the queues and the mutation lock, and resolve with its `Outcome`_ once the reply is applied.
        Network, HTTP, and parse failures surface as ``partial:error`` and as an outcome rather than as a rejection.
-       A mutation sent while its uid is locked is not sent and resolves as ``dropped``.
+       A mutation sent while its lock, held per uid and key, is taken is not sent and resolves as ``dropped``.
        An HTTP request still unanswered after its deadline is aborted, fires ``partial:error`` of kind ``timeout`` with its ``url``, resolves as ``error``, and frees its lock.
        The default deadline is 30 seconds.
        A ``$timeout`` key of the init payload sets it in milliseconds for every HTTP request of the page, and ``0`` turns it off, while the framework writes no such key itself.
@@ -595,7 +595,7 @@ Router attributes
      - ``off`` keeps the links and forms inside it out of the router, and under ``ROUTER["SCOPE"]`` of ``"pages"`` or ``"opt_in"`` the attribute with any other value takes the links inside it in, a page the route table cannot carry among them.
    * - ``data-next-scroll="preserve"``
      - Hand-written
-     - A link inside it keeps the scroll position.
+     - A link or a ``GET`` form inside it, or the form that carries it, keeps the scroll position.
    * - ``data-next-scroll-region``
      - Hand-written
      - An element whose own scroll Back and Forward restore beside the scroll of the window.
@@ -819,7 +819,7 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
    * - ``data-next-url``
      - ``{% more url= %}``
      - The ``more`` bundle, which writes ``?<param>=<token>&_restore=<param>`` into the address bar after each fetched batch, with ``replace`` or ``push``.
-       The write is a ``url`` operation with ``quiet: true``, so it does not count as a page view.
+       The write fires no ``next:navigated``, so it does not count as a page view.
    * - ``data-next-batch``
      - The runtime
      - The ``more`` bundle stamps each row of a list whose link sets ``prune=`` or ``url=`` with the batch it arrived in and reads it back to drop whole batches.
@@ -872,9 +872,6 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
      - The runtime
      - Nothing in the runtime reads it.
        It marks one toast item and its value is the variant.
-   * - ``data-next-run``
-     - The runtime
-     - The router marks the ``<template>`` that holds the place of each inline script carrying the page nonce in the HTML of a navigation, and replaces it with a fresh script once the swap commits, so the script runs.
 
 :doc:`/content/topics/partial-rendering/reference` records the accepted values, the closed value sets, and the dev warnings each attribute earns.
 
@@ -1031,7 +1028,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``apply.ts``
      - Envelope parsing, the built-in patch verbs, the custom-verb registry, and script neutralisation before insertion.
    * - ``wire.ts``
-     - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the per-uid mutation lock.
+     - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the mutation lock held per uid and key.
    * - ``morph.ts``
      - The morph engine that reuses live nodes so focus, caret, typed values, and scroll survive a patch.
    * - ``layers.ts``
@@ -1055,7 +1052,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``events.ts``
      - The plain-activation test of a click and the in-place test of a browsing-context name, shared by the triggers, the layer openers, the router, and the intent bundle, and the temporary ``tabindex`` that lets an element take the focus a deferred boundary or a navigation moves to it.
    * - ``protocol.gen.ts``
-     - The wire vocabulary of the server, its headers, media types, payload and chunk keys, events, query parameters and shared attributes, generated by ``next/static/protocol.py`` from the Python constants at every build and checked in, so no client module spells a server constant by hand.
+     - The wire vocabulary of the server, its headers, media types, payload and chunk keys, events, query parameters and shared attributes, generated by ``next/assets/protocol.py`` from the Python constants at every build and checked in, so no client module spells a server constant by hand.
    * - ``protocol.ts``
      - The generated vocabulary re-exported beside the constants only the runtime reads, the ``PartialError`` union, and ``pageKey``, the same-origin path and query a layer and a zone are keyed by.
    * - ``navigation.ts``
@@ -1115,7 +1112,7 @@ Nothing configures the runtime from the browser side.
 ``NEXT_JS_OPTIONS`` inside ``NEXT_FRAMEWORK`` decides how the bundle and the inline ``_init`` payload reach the page, over the ``auto``, ``manual``, and ``disabled`` injection policies and the four tag templates.
 The ``boundaries``, ``reload``, ``more``, and ``router`` bundles a page needs are declared by script tags right after the runtime, rendered through ``script_tag_template``, at the top of ``{% collect_scripts %}`` under ``manual`` and nowhere under ``disabled``.
 ``JS_CONTEXT_SERIALIZER`` decides how a context value is encoded on its way into ``Next.context``.
-See :doc:`settings` for both keys and :doc:`/content/topics/static-assets/js-context` for the full option table.
+See :doc:`settings` for both keys and :doc:`/content/topics/assets/js-context` for the full option table.
 
 The dev channel follows Django ``DEBUG`` rather than a client switch, see :ref:`topics-partial-rendering-reference`.
 

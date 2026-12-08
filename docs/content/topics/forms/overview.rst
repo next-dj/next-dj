@@ -19,8 +19,8 @@ Every subclass of ``next.forms.BaseForm`` or ``next.forms.BaseModelForm`` regist
 The framework derives the action name from the class name by converting ``CamelCase`` to ``snake_case``.
 ``ArticleEditForm`` becomes ``article_edit_form``, ``ContactForm`` becomes ``contact_form``.
 
-The framework also records which file the class was declared in and uses that to decide its scope.
-:doc:`actions` is the canonical reference for name derivation and scope.
+The file that owns the class decides its scope and the page rule its action answers to.
+:doc:`actions` is the canonical reference for name derivation, the owning file, and scope.
 
 .. code-block:: python
    :caption: page.py, auto-registered as ``article_edit_form``

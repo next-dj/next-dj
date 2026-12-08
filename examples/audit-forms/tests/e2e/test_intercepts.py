@@ -1,5 +1,6 @@
 import pytest
 from access.models import AccessRequest, AuditEntry
+from access.services import create_access_request
 from e2e_support.browser import (
     PageProbe,
     applied_count,
@@ -19,7 +20,7 @@ POLL_TIMEOUT_MS = 12_000
 
 
 def filed_request() -> AccessRequest:
-    access_request = AccessRequest.objects.create(
+    return create_access_request(
         full_name="Ada Lovelace",
         email="ada@example.com",
         team="Computing",
@@ -27,14 +28,6 @@ def filed_request() -> AccessRequest:
         reason="Need read access for analysis.",
         expires_in_days=14,
     )
-    AuditEntry.objects.create(
-        action_name="access_request_wizard",
-        kind=AuditEntry.KIND_DISPATCHED,
-        source=AuditEntry.SOURCE_BACKEND,
-        request=access_request,
-        response_status=302,
-    )
-    return access_request
 
 
 def open_layer(page: Page, link: Locator, body: str) -> Locator:

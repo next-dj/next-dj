@@ -185,6 +185,7 @@ class TestViewLevelDenial:
         assert opened == [("default",)]
 
 
+@pytest.mark.usefixtures("open_groups")
 class TestObjectLevelDenial:
     """An object check runs on the row inside the transaction and is announced after."""
 

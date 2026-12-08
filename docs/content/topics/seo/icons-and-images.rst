@@ -104,4 +104,4 @@ See also
 
    :doc:`social-and-canonical` for the Open Graph and Twitter blocks.
    :doc:`head-tags` for the remaining keys.
-   :doc:`/content/topics/static-assets/index` for the staticfiles pipeline.
+   :doc:`/content/topics/assets/index` for the staticfiles pipeline.

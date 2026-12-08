@@ -53,7 +53,7 @@ def form_state(
         related_sections = AdminInlineSpec.build_sections(spec)
     else:
         formsets = build_inline_formsets(spec)
-        if request.method == "POST":  # pragma: no cover
+        if request.method == "POST":
             for fs in formsets:
                 fs.is_valid()
         inlines = [formset_spec(fs) for fs in formsets]

@@ -47,7 +47,7 @@ Each entry of ``CONTAINERS`` is one simple selector in one of three shapes.
 ``[attr=value]``
    An element whose attribute holds exactly the value, written bare as an identifier or in single or double quotes, such as ``[role=navigation]`` or ``[aria-label="Primary"]``.
 
-A descendant, a class, an id, or a list in one entry is no simple selector, and :checkcode:`next.conf.E002` reports it while the whole list falls back to its default.
+A descendant, a class, an id, or a list in one entry is no simple selector, so :checkcode:`next.conf.E005` reports it and the first read of ``ROUTER`` raises :exc:`~django.core.exceptions.ImproperlyConfigured` naming it.
 Markup inside ``<script>``, ``<style>``, ``<template>``, ``<textarea>``, ``<title>``, and the other raw text elements is never scanned.
 
 The rule
@@ -64,6 +64,7 @@ The current URL depends on the response.
 - A zone response is marked for the page the browser shows beneath it, which the ``X-Next-Origin`` header names, and for the URL of the zone request when the header is absent.
 - The zones an action response re-renders are marked for the page the form lives on, which ``X-Next-Origin`` names, or else the origin the form posted.
   An action whose request names neither leaves its zones unmarked on the server.
+- The zones ``Patches.morph_url`` renders are marked for the URL it names, the address the same envelope moves the browser to, not for the page the form lives on.
 - A server push, which no request path stands behind, is not marked on the server.
   While the router is on, the client pass of `After a navigation`_ marks it once it applies.
 

@@ -72,7 +72,7 @@ Navigation to an earlier step is a plain link to its URL, built with ``wizard.go
 formtools revalidates every form at the end and passes the instances into ``done``.
 The ``FormWizard`` persists each step's cleaned data through the backend as it validates, then passes one merged dict.
 Per-step access goes through ``get_cleaned_data_for_step``.
-A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W007` system check warns about such collisions.
+A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W017` system check warns about such collisions unless ``Meta.shared_fields`` of the wizard names the field.
 
 Validation re-render is free
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -100,7 +100,7 @@ Run the system checks after the port.
    uv run python manage.py check
 
 :checkcode:`next.forms.E008` catches an empty step list, and :checkcode:`next.forms.E012` a page-scoped wizard whose page path lacks the ``[step]`` segment.
-:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W006` a file field in a step, and :checkcode:`next.forms.W007` a field declared by two steps.
+:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W006` a file field in a step, and :checkcode:`next.forms.W017` a field declared by two steps.
 Then walk the flow once.
 Fill the first step, use the browser back button to confirm the draft reappears, and finish to confirm ``done`` runs exactly once.
 

@@ -27,6 +27,7 @@ from next.permissions.access import (
     open_view,
     require_permission,
     signed_in,
+    static_perms,
 )
 from next.permissions.markers import OPEN, AccessRule, Denial, Requirement
 from tests.support import PermissionHolder
@@ -202,6 +203,18 @@ class TestCheck:
 
         assert denial == Denial("permission", _EDIT_NOTE)
         assert user.asked == []
+
+
+class TestStaticPerms:
+    """The permissions read without a row are those asked of the model alone."""
+
+    def test_an_open_rule_asks_none(self) -> None:
+        assert static_perms(OPEN) == frozenset()
+
+    def test_the_login_and_the_object_permissions_add_none(self) -> None:
+        rule = AccessRule((_LOGIN, _VIEW, _EDIT_NOTE))
+
+        assert static_perms(rule) == frozenset({"auth.view_group"})
 
 
 class TestTagAndCheckAgree:

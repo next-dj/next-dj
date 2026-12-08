@@ -718,7 +718,7 @@ class TestDispatchSignalSender:
     """
 
     def test_action_dispatched_reaches_a_sender_filtered_receiver(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         backend = RegistryFormActionBackend()
 
@@ -733,7 +733,7 @@ class TestDispatchSignalSender:
                 handler=handler,
             )
         )
-        request = mock_http_request(method="POST", POST=_probe_post())
+        request = http_request(method="POST", POST=_probe_post())
         with _dispatch_receiver(action_dispatched) as events:
             _dispatch_probe(backend, request, "sender_handler")
         assert len(events) == 1
@@ -741,7 +741,7 @@ class TestDispatchSignalSender:
         assert events[0]["action_name"] == "sender_handler"
 
     def test_form_validation_failed_reaches_a_sender_filtered_receiver(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         backend = RegistryFormActionBackend()
         backend.register_action(
@@ -752,7 +752,7 @@ class TestDispatchSignalSender:
                 form_class=SenderProbeForm,
             )
         )
-        request = mock_http_request(method="POST", POST=_probe_post())
+        request = http_request(method="POST", POST=_probe_post())
         with _dispatch_receiver(form_validation_failed) as events:
             response = _dispatch_probe(backend, request, "sender_invalid")
         assert response.status_code == 200
@@ -761,7 +761,7 @@ class TestDispatchSignalSender:
         assert events[0]["field_names"] == ("name",)
 
     def test_form_access_denied_reaches_a_sender_filtered_receiver(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         backend = RegistryFormActionBackend()
         backend.register_action(
@@ -772,7 +772,7 @@ class TestDispatchSignalSender:
                 form_class=SenderDeniedForm,
             )
         )
-        request = mock_http_request(method="POST", POST=_probe_post())
+        request = http_request(method="POST", POST=_probe_post())
         with _dispatch_receiver(form_access_denied) as events:
             response = _dispatch_probe(backend, request, "sender_denied")
         assert response.status_code == 403
@@ -782,7 +782,7 @@ class TestDispatchSignalSender:
         assert events[0]["reason"] == "response"
 
     def test_a_shaper_answering_the_outcome_leaves_the_sender_alone(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         """The response shaper builds the response, the pipeline still announces it."""
         backend = RegistryFormActionBackend()
@@ -795,7 +795,7 @@ class TestDispatchSignalSender:
                 handler=lambda: "ok",
             )
         )
-        request = mock_http_request(method="POST", POST=_probe_post())
+        request = http_request(method="POST", POST=_probe_post())
         with _dispatch_receiver(action_dispatched) as events:
             response = _dispatch_probe(backend, request, "sender_shaped")
         assert response.status_code == 202

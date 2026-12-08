@@ -358,7 +358,7 @@ Include its URLs and set a bearer token that only the gateway knows.
        },
    }
 
-A routed endpoint with no token refuses every caller, and ``manage.py check`` reports it as :checkcode:`next.realtime.E012`.
+A routed endpoint with no token refuses every caller, and ``manage.py check`` reports it as :checkcode:`next.realtime.E042`.
 Keep the endpoint on an internal network, because only the gateway calls it.
 
 The gateway follows these steps for each connection.

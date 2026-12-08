@@ -60,8 +60,8 @@ Type-based resolution needs a distinct type per value, which forces a wrapper cl
 next.dj resolves by name first and by marker second.
 A parameter whose name matches a published context key receives that value, and a parameter annotated ``DUrl[...]`` or ``DQuery[...]``, or defaulted to ``Depends(...)``, names its source explicitly.
 
-The cost is that a name is a contract no tool checks.
-Renaming a context key, or renaming the parameter that reads it, breaks the link silently, because a parameter no provider handles resolves to its default and to ``None`` when it has none.
+The cost is that a name is a contract only a check reads.
+Renaming a context key, or renaming the parameter that reads it, breaks the link, which :checkcode:`next.deps.E008` reports where the walk sees the keys and the call raises ``UnansweredParameterError`` everywhere else, while a parameter with a default takes that default without a word.
 The by-name provider also runs ahead of the URL and query providers, so publishing a context key shadows a captured URL segment carrying the same name.
 Prefer ``Depends("name")`` and ``DUrl["segment"]`` wherever the binding has to survive a rename, and read :doc:`/content/topics/dependency-injection` for the full provider order.
 
@@ -144,9 +144,9 @@ String composition of layouts.
    The composed template is cached and compiled per page and invalidated by source mtime under ``DEBUG``, while a production process holds it until a restart.
    A body produced by a ``render`` function stays out of that cache, and only the layout chain around it is cached and refilled per render.
 
-Block tag parsing changes process wide.
-   The framework adds a line-spanning branch to Django's tag pattern, which is a process-wide rebind, but the branch matches only next.dj's own block tags.
-   Every other tag lexes as stock Django lexes it, so a template that relies on a newline ending ``{% if %}`` keeps working, and variables and comments keep their stock behaviour too.
+Templates compile in a dialect of their own.
+   The ``next.templates.NextTemplates`` engine compiles its templates with a lexer that lets a block tag of its added builtin libraries span lines, and every other tag, variable, and comment lexes as stock Django lexes it.
+   Another engine and a ``django.template.Template`` built directly keep Django's lexer, so a framework tag spread over lines stays text there and a template compiled by hand goes through ``next.djx.Template``.
 
 See also
 --------

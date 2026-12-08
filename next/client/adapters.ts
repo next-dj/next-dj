@@ -1,6 +1,5 @@
-// Default platform adapters, thin pass-throughs to the browser globals jsdom
-// cannot drive. Each seam is injectable so callers run against mocks, and the
-// module is excluded from TS-coverage rather than painted with fake hits.
+// Default platform adapters over the browser globals jsdom cannot drive. Each seam is
+// injectable so callers run against mocks, and its own suite drives it over stubs.
 
 import type { HistoryAdapter } from "./apply";
 import type { SessionStore } from "./assets";
@@ -18,13 +17,12 @@ export function defaultFetch(): FetchAdapter {
   return (input, init) => globalThis.fetch(input, init);
 }
 
-/** The clock seam over Date.now and the timer globals. */
+/** The clock seam over Date.now and the window timers, whose handle is a number. */
 export function defaultClock(): Clock {
   return {
     now: () => Date.now(),
-    setTimeout: (handler, ms) =>
-      globalThis.setTimeout(handler, ms) as unknown as number,
-    clearTimeout: (handle) => globalThis.clearTimeout(handle),
+    setTimeout: (handler, ms) => window.setTimeout(handler, ms),
+    clearTimeout: (handle) => window.clearTimeout(handle),
   };
 }
 
@@ -64,7 +62,7 @@ export function defaultConfirm(): ConfirmAdapter {
   return (text) => globalThis.confirm(text);
 }
 
-/** The reload-once store, guarded since sessionStorage throws in private mode. */
+/** The store of the leave guard, as sessionStorage throws in private mode. */
 export function defaultSession(): SessionStore {
   return {
     get(key) {
@@ -78,7 +76,7 @@ export function defaultSession(): SessionStore {
       try {
         globalThis.sessionStorage.setItem(key, value);
       } catch {
-        // A full or disabled store cannot persist, the next mismatch reloads again.
+        // A full or disabled store keeps nothing, which the leave guard reads back.
       }
     },
     remove(key) {
@@ -134,10 +132,7 @@ const HAS_MOVE_BEFORE = /* @__PURE__ */ (() => "moveBefore" in Element.prototype
 export const defaultMove: Move = (parent, node, before) => {
   if (HAS_MOVE_BEFORE) {
     try {
-      (parent as ParentNode & { moveBefore(n: Node, b: Node | null): void }).moveBefore(
-        node,
-        before,
-      );
+      parent.moveBefore(node, before);
       return;
     } catch {
       // A cross-document or hierarchy error falls back to insertBefore.
@@ -196,6 +191,7 @@ export function defaultVisibility(): VisibilityAdapter {
 
 export function defaultRouterHost(): RouterHost {
   return {
+    fetch: defaultFetch(),
     listen(on) {
       const controller = new AbortController();
       const { signal } = controller;
@@ -203,6 +199,17 @@ export function defaultRouterHost(): RouterHost {
       document.addEventListener("click", on, { signal });
       document.addEventListener("submit", on, { signal });
       return () => controller.abort();
+    },
+    grown(on, signal) {
+      const root = document.documentElement;
+      let height = root.scrollHeight;
+      const grew = (): void => {
+        if (height !== (height = root.scrollHeight)) on();
+      };
+      const observer = new MutationObserver(grew);
+      observer.observe(root, { childList: true, subtree: true });
+      signal.addEventListener("abort", () => observer.disconnect());
+      document.addEventListener("load", grew, { capture: true, signal });
     },
     state: () => globalThis.history.state as unknown,
     replace: (state, href) => globalThis.history.replaceState(state, "", href),

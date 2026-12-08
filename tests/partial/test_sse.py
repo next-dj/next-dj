@@ -163,17 +163,42 @@ class TestRetryOption:
         ["fast", True, 0.5, 1500.0, -1],
         ids=["non_numeric", "bool", "fraction", "float", "negative"],
     )
-    def test_retry_falls_back_on_a_value_that_is_no_interval(
-        self, value: object
-    ) -> None:
+    def test_retry_refuses_a_value_that_is_no_interval(self, value: object) -> None:
         backend = [
             {
                 "BACKEND": "next.partial.JsonPartialProtocolBackend",
                 "OPTIONS": {"SSE": {"RETRY_MS": value}},
             }
         ]
+        with (
+            _partial_backend_config(backend),
+            pytest.raises(ImproperlyConfigured, match=r"\['RETRY_MS'\] must be an int"),
+        ):
+            _retry_ms()
+
+    def test_a_none_retry_reads_as_the_default(self) -> None:
+        backend = [
+            {
+                "BACKEND": "next.partial.JsonPartialProtocolBackend",
+                "OPTIONS": {"SSE": {"RETRY_MS": None}},
+            }
+        ]
         with _partial_backend_config(backend):
             assert _retry_ms() == 3000
+
+    @pytest.mark.parametrize("sse", ["fast", 3000, ["RETRY_MS"]])
+    def test_sse_options_of_no_dict_refuse_the_read(self, sse: object) -> None:
+        backend = [
+            {
+                "BACKEND": "next.partial.JsonPartialProtocolBackend",
+                "OPTIONS": {"SSE": sse},
+            }
+        ]
+        with (
+            _partial_backend_config(backend),
+            pytest.raises(ImproperlyConfigured, match=r"\['SSE'\] must be a dict"),
+        ):
+            _retry_ms()
 
 
 def _custom_heartbeat_backend(seconds: object) -> list[dict]:
@@ -215,9 +240,12 @@ class TestHeartbeatOption:
     @pytest.mark.parametrize(
         "seconds", ["nope", True, 0, -1.0], ids=["non_numeric", "bool", "zero", "neg"]
     )
-    def test_invalid_heartbeat_value_falls_back(self, seconds: object) -> None:
-        with _partial_backend_config(_custom_heartbeat_backend(seconds)):
-            assert sse_heartbeat_seconds() == 25.0
+    def test_invalid_heartbeat_value_refuses_the_read(self, seconds: object) -> None:
+        with (
+            _partial_backend_config(_custom_heartbeat_backend(seconds)),
+            pytest.raises(ImproperlyConfigured, match="HEARTBEAT_SECONDS"),
+        ):
+            sse_heartbeat_seconds()
 
 
 class _Recorder:

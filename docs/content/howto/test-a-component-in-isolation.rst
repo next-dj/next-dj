@@ -151,16 +151,16 @@ Collect the assets a nested component registers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A page render hands the component runtime its own collector, and an isolated render has none until the test supplies one.
-Pass a ``StaticCollector`` through the ``collector`` keyword to catch the co-located assets of the component and of anything it nests.
+Pass an ``AssetCollector`` through the ``collector`` keyword to catch the co-located assets of the component and of anything it nests.
 
 .. code-block:: python
    :caption: tests/test_info_card.py
 
-   from next.static import StaticCollector
+   from next.assets import AssetCollector
    from next.testing import render_component_by_name
 
    def test_info_card_registers_its_stylesheet() -> None:
-       collector = StaticCollector()
+       collector = AssetCollector()
        render_component_by_name(
            "info_card",
            at="notes/pages/template.djx",

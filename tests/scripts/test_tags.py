@@ -5,17 +5,17 @@ import pytest
 from django.template import Context, Template, TemplateSyntaxError
 from django.test import RequestFactory, override_settings
 
+from next.assets import AssetCollector, CollectedAsset, default_kinds
 from next.pages.responses import cookie_varies, mark_shared_render
 from next.scripts.manager import CONSENT_NOTE, GATED_NOTE, SCRIPT_NOTE, GatedNote
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static import StaticAsset, StaticCollector, default_kinds
 from next.testing import override_next_settings
-from tests.support.patches import restored_static_registries
+from tests.support.patches import restored_asset_registries
 
 
 CONSENTED = '{% #consented "marketing" %}<video>{% else %}<p>ask</p>{% /consented %}'
 END = "<!--/next-consented-->"
-MARKETING = {"CATEGORIES": ["marketing"]}
+MARKETING = {"CATEGORIES": ["necessary", "marketing"]}
 
 
 def _render(source: str, *, cookie: str | None = None, shared: bool = False):
@@ -24,7 +24,7 @@ def _render(source: str, *, cookie: str | None = None, shared: bool = False):
         request.COOKIES["next_consent"] = cookie
     if shared:
         mark_shared_render(request)
-    collector = StaticCollector()
+    collector = AssetCollector()
     out = Template(source).render(
         Context({REQUEST_KEY: request, COLLECTOR_KEY: collector})
     )
@@ -126,8 +126,8 @@ HELD = (
 )
 
 
-def _seeded(*assets: StaticAsset) -> StaticCollector:
-    shadow = StaticCollector()
+def _seeded(*assets: CollectedAsset) -> AssetCollector:
+    shadow = AssetCollector()
     shadow.add_js_context("player", {"id": 7})
     for asset in assets:
         shadow.add(asset)
@@ -147,13 +147,15 @@ class TestHeldBody:
         ]
         assert collector.assets_in_slot("scripts") == ()
         assert list(collector.notes(GATED_NOTE)) == [
-            GatedNote("marketing", StaticAsset("https://cdn.example/x.js", "js")),
+            GatedNote("marketing", CollectedAsset("https://cdn.example/x.js", "js")),
             GatedNote("marketing", "chat"),
             GatedNote("marketing stats", "stats"),
         ]
 
     def test_a_server_render_registers_the_granted_body_as_it_stands(self) -> None:
-        with override_next_settings(CONSENT={"CATEGORIES": ["marketing", "stats"]}):
+        with override_next_settings(
+            CONSENT={"CATEGORIES": ["necessary", "marketing", "stats"]}
+        ):
             _out, collector, _request = _render(HELD, cookie="2:marketing|stats:1")
         assert list(collector.notes(SCRIPT_NOTE)) == ["chat", "stats"]
         assert list(collector.notes(GATED_NOTE)) == []
@@ -162,7 +164,7 @@ class TestHeldBody:
         ]
 
     def test_the_js_context_passes(self) -> None:
-        with patch("next.templatetags.scripts.get_static_manager") as manager:
+        with patch("next.templatetags.scripts.get_asset_manager") as manager:
             manager.return_value.create_collector.return_value = _seeded()
             _out, collector, _request = _render(CONSENTED, shared=True)
         assert collector.js_context() == {"player": {"id": 7}}
@@ -170,13 +172,13 @@ class TestHeldBody:
     def test_another_kind_is_dropped_and_logged_once(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with restored_static_registries():
+        with restored_asset_registries():
             default_kinds.register(
                 "font", extension=".woff2", slot="scripts", renderer="render_link_tag"
             )
-            font = StaticAsset("https://cdn.example/f.woff2", "font")
+            font = CollectedAsset("https://cdn.example/f.woff2", "font")
             with (
-                patch("next.templatetags.scripts.get_static_manager") as manager,
+                patch("next.templatetags.scripts.get_asset_manager") as manager,
                 caplog.at_level(logging.WARNING, "next.scripts"),
             ):
                 manager.return_value.create_collector.side_effect = [
@@ -209,7 +211,7 @@ class TestBlankCategory:
         request.COOKIES["next_consent"] = "2:marketing:1"
         if shared:
             mark_shared_render(request)
-        collector = StaticCollector()
+        collector = AssetCollector()
         context = {"category": category, REQUEST_KEY: request, COLLECTOR_KEY: collector}
         with caplog.at_level(logging.WARNING, "next.scripts"):
             outs = [Template(source).render(Context(context)) for _ in range(2)]
@@ -227,7 +229,7 @@ class TestUnknownCategory:
             (True, MARKETING, 1),
             (False, MARKETING, 0),
             (True, None, 0),
-            (True, {"CATEGORIES": ["marketing", "ads"]}, 0),
+            (True, {"CATEGORIES": ["necessary", "marketing", "ads"]}, 0),
         ],
         ids=["debug", "production", "unconfigured", "listed"],
     )

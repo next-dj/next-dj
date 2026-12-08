@@ -88,9 +88,8 @@ The dispatcher binds the form against the loaded row and then asks ``user.has_pe
 
 .. warning::
 
-   ``Meta.instance_from_url`` reads through ``visible_to(scope)`` too in this project, which defines ``visible_to`` and registers ``scope``, while a model without ``visible_to`` loads through an unscoped :func:`~django.shortcuts.get_object_or_404`.
-   The registered permission is checked only after that row has loaded, so an unscoped lookup gives a refused user 403 for an id that exists and 404 for one that does not, which lets them probe which ids exist.
-   Keep the lookup scoped through ``DObject`` or a ``visible_to`` manager, so a row outside the scope answers 404 exactly like a missing one, see :doc:`/content/topics/forms/modelforms`.
+   ``Meta.instance_from_url`` reads through ``visible_to(scope)`` too, and refuses to run on a model without it, see :doc:`/content/topics/forms/modelforms`.
+   The registered permission is checked only after that row has loaded, so a ``visible_to`` that returns rows the user may not edit gives a refused user 403 for an id it returns and 404 for one it does not.
 
 Render the link and the form
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

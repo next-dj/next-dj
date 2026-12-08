@@ -48,7 +48,7 @@ Origin validation
 The framework adds a second hidden field named ``_next_form_origin``.
 The ``{% form %}`` tag sets it to the URL the form was rendered under with its query string, so the HTML never exposes the server filesystem layout.
 The dispatcher resolves the field on every POST, to recover the origin page's URL kwargs for dependency injection and to ask the page it names whether it authorizes the submission.
-The checks below therefore run on every POST, and a resolved origin page that carries a ``render()`` gates every action posted from it, see :doc:`/content/topics/pages`.
+The checks below therefore run on every POST, and the access rule and the guard steps of a resolved origin page gate every action posted from it, see :doc:`/content/topics/pages`.
 A value that is missing or fails the checks yields no origin match, and the dispatcher answers HTTP 400 before any access check, guard, or handler runs.
 
 The value passes the same-site test only when all of the following hold.
@@ -208,8 +208,8 @@ Stale token in a cached page.
    Declare the page's ``cache`` so ``CSRF_DELIVERY="auto"`` defers its token, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 
 Token rotation on a partial response.
-   A login inside a partial flow rotates the CSRF token, and Django flags the rotation on the request as ``CSRF_COOKIE_NEEDS_UPDATE``.
-   The response shaper reads that flag and places the fresh token in the patch envelope.
+   A login inside a partial flow rotates the CSRF token, and Django marks the rotation on the request.
+   The response shaper reads the mark through ``next.csrf.token_minted`` and places the fresh token in the patch envelope.
    The client runtime then rewrites ``csrfmiddlewaretoken`` in every form on the document, so forms outside the morphed region do not keep a stale token.
    No project code is needed, see :doc:`/content/topics/partial-rendering/how-it-works` for the envelope.
 

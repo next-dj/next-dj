@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Final, override
 from django.http import HttpRequest
 
 from next import diagnostics
+from next.assets.collector import AssetCollector, BundleUrl
 from next.boundaries.failures import kind_of
 from next.boundaries.markup import note_retry
 from next.boundaries.scope import render_boundaries
@@ -21,7 +22,6 @@ from next.bridge.deadline import deadline
 from next.caches import IdentityMemo
 from next.pages.processors import context_processors, page_context
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static.collector import BundleUrl, StaticCollector
 
 from .connections import effects, fresh_querysets, request_state
 from .markers import Added, Delta, Merged, Noted, Rendered, Step
@@ -34,10 +34,10 @@ if TYPE_CHECKING:
 
     from django.template import Context, Engine, Template
 
+    from next.assets.assets import CollectedAsset
+    from next.assets.serializers import JsContextSerializer
     from next.boundaries.calls import DeferredCall
     from next.boundaries.failures import BoundaryFailure, ErrorKind
-    from next.static.assets import StaticAsset
-    from next.static.serializers import JsContextSerializer
 
     from .components import SiteCapture
     from .ledger import ResponseJobs
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("next.defer")
 
 
-class Recording(StaticCollector):
+class Recording(AssetCollector):
     """A collector that keeps each change it accepts, a rollback taking it back too."""
 
     def __init__(self, bundle_url: BundleUrl | None = None) -> None:
@@ -76,7 +76,7 @@ class Recording(StaticCollector):
         del self._steps[kept:]
 
     @override
-    def add(self, asset: StaticAsset, *, prepend: bool = False) -> bool:
+    def add(self, asset: CollectedAsset, *, prepend: bool = False) -> bool:
         """Add the asset and record it when the collector took it."""
         added = super().add(asset, prepend=prepend)
         if added:
@@ -166,7 +166,7 @@ class Processed:
         return found
 
 
-def _context(capture: SiteCapture, collector: StaticCollector) -> Context:
+def _context(capture: SiteCapture, collector: AssetCollector) -> Context:
     """Rebuild the call-site context over the processor results of its request.
 
     The captured values sit on top, as a page, a `{% with %}` or a loop shadows them.
@@ -204,9 +204,7 @@ def _rendered[T](
 ) -> tuple[T, Recording]:
     """Return what `draw` makes of the rebuilt context, with the assets it added."""
     page = capture.data.get(COLLECTOR_KEY)
-    collector = Recording(
-        page.bundle_url if isinstance(page, StaticCollector) else None
-    )
+    collector = Recording(page.bundle_url if isinstance(page, AssetCollector) else None)
     context = _context(capture, collector)
     with render_boundaries(), _bound(context, capture.template):
         drawn = draw(context)

@@ -504,16 +504,14 @@ class TestModelInstanceNormalisation:
         assert resp.status_code == 302
         assert resp.url == "/things/7/"
 
-    def test_instance_without_canonical_url_falls_back_to_url_sniff(self) -> None:
-        resp = FormActionDispatch.ensure_http_response(_group_with(url="/done/"))
-        assert resp.status_code == 302
-        assert resp.url == "/done/"
-
-    def test_instance_without_any_url_warns(self) -> None:
-        bare = Group(name="bare")
-        with pytest.warns(RuntimeWarning, match="unsupported"):
-            resp = FormActionDispatch.ensure_http_response(bare)
-        assert resp.status_code == 204
+    @pytest.mark.parametrize(
+        "instance",
+        [_group_with(url="/done/"), Group(name="bare")],
+        ids=["url_attribute", "bare"],
+    )
+    def test_instance_without_canonical_url_raises(self, instance: Group) -> None:
+        with pytest.raises(TypeError, match="returned Group"):
+            FormActionDispatch.ensure_http_response(instance)
 
 
 class TestSuccessMessageFrameworkCheck:

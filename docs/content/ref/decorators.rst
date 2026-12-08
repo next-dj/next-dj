@@ -29,7 +29,9 @@ Decorators
    Pass ``zone="name"`` to run the callable only for a matching zone GET request.
    The callable still runs on a full page render.
    ``zone=`` cannot be combined with ``inherit_context=True``, and the pair raises ``ValueError`` at registration.
-   Pass ``guard=True`` for a callable that answers 404, 403, or 400, so a deferred page boundary runs it before the first byte and a boundary reload runs it before its component, see :ref:`topics-boundaries-loading`.
+   Pass ``guard=True`` for a callable that answers 404, 403, or 400, which makes it a guard step of the page.
+   A guard step may also return a response, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, which answers the request in place of the page, and the guard steps after it do not run.
+   A deferred page boundary runs it before the first byte, and an action POST, a zone morph, a wizard step, and a boundary reload run it before they serve anything, see :ref:`topics-boundaries-loading` and :doc:`/content/topics/pages`.
 
 @page.metadata
 ~~~~~~~~~~~~~~
@@ -121,8 +123,9 @@ DQuery
    :no-index:
 
 Type annotation that injects a query string value.
-Supports ``DQuery[str]``, ``DQuery[int]``, ``DQuery[bool]``, ``DQuery[float]``, ``DQuery[UUID]``, ``DQuery[Decimal]``, ``DQuery[date]``, and ``DQuery[datetime]``.
+Supports ``DQuery[str]``, ``DQuery[int]``, ``DQuery[bool]``, ``DQuery[float]``, ``DQuery[UUID]``, ``DQuery[Decimal]``, ``DQuery[date]``, ``DQuery[datetime]``, an ``Enum`` subclass read by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values.
 ``DQuery[list[T]]`` accepts any of those scalars as the element type.
+Any other type raises ``TypeError`` on the first call, and ``manage.py check`` reports it as :checkcode:`next.deps.E009`.
 The list form reads three wire formats in order.
 The plain repeated key ``?brand=a&brand=b`` comes first, then the bracket suffix ``?brand[]=a&brand[]=b`` that axios and other front-end clients emit, then the comma-delimited ``?brand=a,b`` that ``qs.stringify`` produces with the comma array format.
 A parameter whose key is absent from all three receives its default.

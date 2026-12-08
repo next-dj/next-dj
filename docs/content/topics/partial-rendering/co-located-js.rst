@@ -74,14 +74,14 @@ It is the one-for-one replacement of a ``DOMContentLoaded`` scan.
 .. code-block:: javascript
    :caption: a mount registry callback
 
-   Next.partial.onMount("[data-markdown-preview]", (el) => {
-     attachPreview(el);
+   Next.partial.onMount("[data-chart]", (el) => {
+     renderChart(el);
    });
 
 The callback fires for the matching elements present at load and for every matching element that a later patch brings.
 The callback also re-runs for a matching element the morph reconciled in place, so it must be idempotent per element.
 Guard the setup with a data flag or a ``WeakSet`` so a second run over the same element does nothing.
-Reach for this when a module wired itself on ``DOMContentLoaded`` before and needs the same per-element setup to keep working under partial updates.
+Reach for this when a module wires itself on ``DOMContentLoaded`` and needs the same per-element setup to keep working under partial updates.
 
 The anti-pattern
 ----------------
@@ -103,7 +103,7 @@ The second open of a modal is worse.
 The asset URL is already in the runtime's loaded registry from the first open, so the module is not re-executed at all, and a scan inside it never runs a second time.
 
 Write a module-load scan as one of the three idioms above.
-The search catalogue's minimum-length hint and the wiki's markdown preview both register through ``onMount`` for exactly this reason.
+The search catalogue's minimum-length hint and the observability render chart both register through ``onMount`` for exactly this reason.
 With the runtime's dev mode on, that is with Django ``DEBUG``, the runtime prints a ``console.warn`` for every ``<script>`` it neutralises out of a patch.
 The warning names the widget whose initialiser was stripped, so a dead widget is visible during development.
 
@@ -134,6 +134,6 @@ See also
 .. seealso::
 
    :doc:`/content/security/csp-and-nonce` for serving the runtime under a CSP.
-   :doc:`/content/topics/static-assets/index` for how co-located assets are discovered and bundled.
-   :doc:`/content/topics/static-assets/asset-kinds` for which kinds load through a patch envelope.
+   :doc:`/content/topics/assets/index` for how co-located assets are discovered and bundled.
+   :doc:`/content/topics/assets/asset-kinds` for which kinds load through a patch envelope.
    :doc:`reference` for the lifecycle events the runtime fires.

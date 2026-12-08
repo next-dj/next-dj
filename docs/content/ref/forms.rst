@@ -37,7 +37,7 @@ Advanced.
       * - Specs
         - ``FieldSpec``, ``FormsetSpec``, ``FormSpec``, ``FormSectionSpec``, ``FormsetRowSpec``, ``FieldKind``, and the helpers ``field_spec``, ``form_spec``, ``formset_spec``
       * - Origin helpers
-        - ``OriginMatch``, ``resolve_origin``, ``resolve_url_to_match``, ``resolve_url_to_page``
+        - ``OriginMatch``, ``OriginSource``, ``resolve_origin``, ``resolve_url_to_match``, ``resolve_url_to_page``
       * - Wizard storage
         - ``FormWizardBackend``, ``SessionFormWizardBackend``, ``CacheFormWizardBackend``
       * - Rendering and formsets
@@ -118,7 +118,7 @@ When ``registry_empty`` is true the message also explains that no actions are re
 .. autoexception:: next.forms.FormActionNotFoundError
    :members:
 
-``SessionRotationError`` is raised by ``cycle_key()`` and ``flush()`` of the session in an action that runs over the WebSocket tunnel, before the store writes, see :ref:`topics-realtime-tunnel`.
+``SessionRotationError`` is raised by ``cycle_key()``, ``flush()``, ``create()``, ``delete()``, their async forms, and an attribute write of the session in an action that runs over the WebSocket tunnel, before the store writes, see :ref:`topics-realtime-tunnel`.
 ``UnstorableWizardValueError`` is raised by the session wizard backend for a cleaned value its JSON codec cannot store, and names the backend keys that serve such a value instead.
 ``UnregisteredComponentError`` is a ``LookupError`` raised while a ``ComponentWidget`` renders a component name nothing registered, with the closest visible component names rendered into the message on first read.
 
@@ -208,7 +208,7 @@ See :ref:`topics-forms-field-components-files` for the component contract.
 .. autoclass:: next.forms.ComponentFileWidget
    :members:
 
-``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, holding the template path of the page, the path of its page module, the live request, and the static collector, plus the field errors when they are asked for.
+``bind_component_widgets`` puts one render frame on every ``ComponentWidget`` of a form before rendering, holding the template path of the page, the path of its page module, the live request, and the asset collector, plus the field errors when they are asked for.
 The ``{% form %}`` tag calls it, so application code needs it only when rendering a component-widget form outside the tag.
 It accepts a form or a formset and binds every member form of a formset, which is how formset rendering through ``{% form %}`` carries component widgets.
 It returns the frame it bound, and the ``{% form %}`` tag publishes that frame around the body of the tag, so the widgets of ``formset.empty_form``, which the formset builds on access and therefore after the bind, render under the same anchors.
@@ -238,7 +238,7 @@ It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_val
 On ``INVALID`` outcomes the ``page_path`` and ``origin`` fields carry the resolved identity of the origin page.
 The ``page_path`` field holds the source location of its ``page.py`` and the ``origin`` field holds the validated origin URL path.
 ``FormActionDispatch.shape_response`` builds the default envelope for one outcome, and the backend hook delegates to it unless overridden.
-``ensure_http_response`` coerces a handler return value into an ``HttpResponse`` for custom backends that drive the pipeline by hand, and is reachable as ``FormActionDispatch.ensure_http_response``.
+``ensure_http_response`` coerces a handler return value into a response for custom backends that drive the pipeline by hand, and is reachable as ``FormActionDispatch.ensure_http_response``.
 An action registered with no handler, no ``form_class``, and no ``wizard_class`` has nothing to dispatch to, so the pipeline answers HTTP 400 with a body naming the action and logs a warning on the ``next.forms.dispatch`` logger that also names the declaring file.
 The registration file is a server location, so it stays in the log and out of the response body.
 The underscore-prefixed helpers are internal hooks per the ``Internal hooks`` tier described above.
@@ -266,13 +266,14 @@ Backends
 ~~~~~~~~
 
 ``ActionRegistration`` is the value object passed to ``register_action``.
-It carries the action ``name``, the declaration-site ``file_path``, the ``scope``, the optional access ``guard``, the ``requires_runtime`` and ``transport`` flags, the ``atomic`` override stored under the ``atomic`` key of ``ActionMeta``, the ``claims_name_binding`` flag, and the action target.
+It carries the action ``name``, the ``file_path`` of the file that owns the action, the ``scope``, the optional access ``guard``, the ``public`` statement, the ``requires_runtime`` and ``transport`` flags, the ``atomic`` override stored under the ``atomic`` key of ``ActionMeta``, the ``claims_name_binding`` flag, and the action target.
 The target is one of ``handler``, ``form_class``, or ``wizard_class``, which lets a single ``register_action`` call serve the ``@action`` decorator, a class-bound form, and a ``FormWizard``.
 ``claims_name_binding`` defaults to ``False``, which keeps a bare name bound to the registration that claimed it first.
 Setting it rebinds the name to this registration, which is what a test override needs to displace an action that is already registered.
 ``snapshot`` and ``restore`` round-trip an opaque state token so a caller can register extra actions and roll the backend back afterwards.
 ``ActionGuard`` is the frozen access-requirement record built from ``Meta.login_required`` and ``Meta.permission_required`` or the matching ``@action`` keywords.
 It is stored under the ``guard`` key of ``ActionMeta`` and enforced by the dispatch pipeline before the form is built, so custom backends see the declared requirements without extra wiring.
+``public`` records ``Meta.public`` or ``@action(public=True)`` under the ``public`` key of ``ActionMeta``, which :checkcode:`next.forms.W018` and :checkcode:`next.forms.W016` read and which lifts the default login of the owner of the action at dispatch.
 ``iter_actions`` yields every stored ``ActionMeta``, including its ``name`` key, which is how the forms system checks inspect any configured backend.
 ``FormActionManager`` instantiates one backend per ``FORM_ACTION_BACKENDS`` entry, passing the whole config dict to the backend constructor.
 ``scope_key_for`` derives the key the action uid and wizard storage hash from a declaration file path and a scope, tree-relative for a page inside an installed app or ``BASE_DIR``.
@@ -310,7 +311,7 @@ Rendering
 ``render_form_page_with_errors`` re-renders the origin page template with a bound form in context.
 It is the body of ``FormActionBackend.render_invalid_page`` in the bundled backend and imports from ``next.forms.rendering`` directly.
 Its first argument is the ``ActionMeta`` of the dispatched action, which the bundled backend finds by the ``uid`` keyword of ``render_invalid_page``, and ``None`` renders the bare form instead of the page.
-The rendered HTML flows through the static-assets pipeline, so co-located CSS and JS land in the response.
+The rendered HTML flows through the asset pipeline, so co-located CSS and JS land in the response.
 ``ErrorRenderParams`` is the frozen bundle it takes for the failed submission, carrying the ``action_name``, the bound ``form`` or formset, the ``url_kwargs`` of the origin page, and the optional context ``overrides``.
 
 .. automodule:: next.forms.rendering
@@ -349,8 +350,10 @@ It stays out of every curated namespace.
 Origin resolution
 ~~~~~~~~~~~~~~~~~
 
-``OriginMatch``, ``resolve_origin``, ``resolve_url_to_match``, and ``resolve_url_to_page`` are re-exported from ``next.forms``.
-``resolve_origin`` resolves the posted ``_next_form_origin`` field into an ``OriginMatch`` and memoises the result on the request, so the dispatcher and every ``{% form %}`` tag on a re-rendered page share one resolution.
+``OriginMatch``, ``OriginSource``, ``resolve_origin``, ``resolve_url_to_match``, and ``resolve_url_to_page`` are re-exported from ``next.forms``.
+``resolve_origin`` resolves the page its ``source`` names into an ``OriginMatch``, and it reads one source only, never falling back to the other.
+``OriginSource.FORM``, the default, reads the posted ``_next_form_origin`` field, the page that rendered the form, and memoises the match on the request, so the dispatcher and every ``{% form %}`` tag on a re-rendered page share one resolution.
+``OriginSource.HEADER`` reads the same-site ``X-Next-Origin`` header, the page the client shows under a layer, which a ``done`` step addresses through ``morph(zone=, page=)``.
 ``resolve_url_to_match`` resolves any same-site URL against the URLconf, decoding its path like ``request.path`` once the query is split off and refusing a path that decoding turns protocol-relative, such as ``/%2F/evil.example/``, and passing ``filter_reserved=False`` keeps the captured URL kwargs raw instead of dropping the names the dependency resolver reserves.
 ``resolve_url_to_page`` returns only the page path of the resolved view, or ``None`` when the URL does not name a routed page.
 The ``origin`` field of an ``OriginMatch`` holds the posted URL as submitted, while its ``path`` property drops the query string for a caller that treats the origin as a page address.
@@ -359,7 +362,7 @@ The ``origin`` field of an ``OriginMatch`` holds the posted URL as submitted, wh
 Both sit in ``next.forms.origin`` and are not re-exported at the package level.
 
 .. automodule:: next.forms.origin
-   :members: OriginMatch, filter_reserved_url_kwargs, resolve_origin, resolve_url_to_match, resolve_url_to_page, url_kwargs_for_request
+   :members: OriginMatch, OriginSource, filter_reserved_url_kwargs, resolve_origin, resolve_url_to_match, resolve_url_to_page, url_kwargs_for_request
 
 Formset helpers
 ~~~~~~~~~~~~~~~

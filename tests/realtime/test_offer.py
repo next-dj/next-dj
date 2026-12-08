@@ -3,11 +3,11 @@ from collections.abc import Iterator
 
 import pytest
 
+from next.assets.runtime import REALTIME_PAYLOAD_KEY, WS_CHUNK_KEY
 from next.partial.manager import partial_backend_manager
 from next.ports import ScriptShare, page_scripts
 from next.realtime import transports
 from next.realtime.offer import DEFAULT_TRANSPORTS, RealtimeScripts
-from next.static.runtime import REALTIME_PAYLOAD_KEY, WS_CHUNK_KEY
 from next.testing import override_next_settings, override_websocket_mount
 from tests.support.codecs import TextStreamCodec
 from tests.support.ports import StubRender

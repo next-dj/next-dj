@@ -13,16 +13,18 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 from django.utils.text import unescape_string_literal
 
+from next import djx
+from next.assets.collector import require_bundle
+from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup, stashing
 from next.errors import DurationError
 from next.pages.layouts import ZONE, enclosed, request_response_id
 from next.pages.skeletons import render_skeleton, zone_skeleton
 from next.seeding import REQUEST_KEY, TEMPLATE_PATH_KEY
-from next.static.collector import require_bundle
-from next.static.runtime import RELOAD_CHUNK_KEY
 from next.utils import child_nodelists, parse_duration
 from next.wire import CURRENT_ATTR
 
+from .headers import SLUG
 from .keys import (
     FOCUS_ATTR,
     MATCH_ATTR,
@@ -344,8 +346,11 @@ def _parse_options(token: "Token") -> tuple[str, ZoneOptions]:
         msg = '{% zone %} tag requires a quoted zone name, e.g. {% zone "name" %}.'
         raise TemplateSyntaxError(msg)
     name = _literal(bits[_ZONE_NAME_INDEX], "name")
-    if not name:
-        msg = "{% zone %} tag requires a non-empty quoted zone name."
+    if SLUG.fullmatch(name) is None:
+        msg = (
+            "{% zone %} name must be an ASCII slug of letters, digits, - and _, "
+            f"got {name!r}."
+        )
         raise TemplateSyntaxError(msg)
     values: dict[str, str] = {}
     html: dict[str, str] = {}
@@ -463,7 +468,7 @@ def do_zone(parser: "Parser", token: "Token") -> ZoneNode:
     body = parser.parse(_END_ZONE)
     parser.delete_first_token()
     partial = ZonePartial(
-        nodelist=body, name=name, origin=parser.origin, engine=Engine.get_default()
+        nodelist=body, name=name, origin=parser.origin, engine=djx.engine()
     )
     return ZoneNode(name=name, partial=partial, options=options)
 

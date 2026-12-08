@@ -101,11 +101,19 @@ strict-dynamic as a recommendation
 It pairs well with the runtime, because the nonced bootstrap loads the asset scripts and the vendor loaders insert their own, and ``'strict-dynamic'`` propagates the trust to them.
 The framework carries the nonce and refuses to run inline patch scripts, and everything past that is your policy to author and verify against your own threat model.
 
+Framing a page
+--------------
+
+``XFrameOptionsMiddleware`` keeps every page out of a frame on another site, and a ``page.py`` lifts that for itself alone with ``frame_ancestors``, the sites that may frame it.
+The page's responses are exempt from ``X-Frame-Options`` and carry the ``frame-ancestors`` directive inside the policy the CSP middleware builds, so the site policy and its nonce stay on them.
+A page never sets ``Content-Security-Policy`` or ``X-Frame-Options`` through ``headers``, where either would replace a site-wide control, see :ref:`topics-pages-framing`.
+The directive binds the declaring page and no page below it, so an embed widget opens one page to the named sites while every other page stays unframeable.
+
 See also
 --------
 
 .. seealso::
 
    :doc:`/content/topics/scripts/declaring` for the third-party scripts the nonce covers.
-   :doc:`/content/security/static-assets` for the origin and integrity of shipped assets.
+   :doc:`/content/security/assets` for the origin and integrity of shipped assets.
    :doc:`/content/ref/settings` for ``CSP_NONCE``.

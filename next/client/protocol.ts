@@ -87,7 +87,6 @@ export const ATTR_STREAM = "data-next-stream";
 export const ATTR_BUSY = "data-next-busy";
 export const ATTR_ACCEPTED = "data-next-accepted";
 export const ATTR_BATCH = "data-next-batch";
-export const ATTR_RUN = "data-next-run";
 export const ATTR_DIALOG = "data-next-dialog";
 export const ATTR_DISMISS = "data-next-dismiss";
 export const ATTR_KEEP = "data-next-keep";
@@ -98,9 +97,6 @@ export const ATTR_TOAST = "data-next-toast";
 export const ATTR_TRANSITION = "data-next-transition";
 /** A boundary still waiting for its content, a literal so a chunk drops ATTR_STATE. */
 export const LOADING = "[data-next-state=loading]";
-
-// Kept apart from the version guard's flag in assets.ts, so neither clears the other.
-export const NAVIGATED_FLAG = "next:partial:navigated";
 
 let tick = 0;
 const stamps = new WeakMap<Element, number>();
@@ -224,26 +220,52 @@ export function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-/** Escape a quoted attribute value by hand, since jsdom lacks CSS.escape. */
-export function cssEscape(value: string): string {
-  return value.replace(/["\\]/g, "\\$&");
+/** The state of a history entry the runtime wrote, a navigation or a layer push. */
+export interface Entry {
+  next: 1;
+  kind: string;
+  key: string;
 }
+
+/** Build the state of an entry, the one shape the navigation and the router write. */
+export const entry = (kind: string, key: string): Entry => ({ next: 1, kind, key });
 
 /** The URL the page is on, pathname plus search, so a query survives a re-GET. */
 export function currentUrl(doc: Document): string {
   return doc.location.pathname + doc.location.search;
 }
 
-/** Resolve `url` on the page origin, a leading `//` read as a path, else undefined. */
-export function sameOrigin(url: string, doc: Document): string | undefined {
-  const origin = doc.location.origin;
-  let target: URL;
+/** Parse `url` against `base`, undefined for a string that parses as no URL. */
+export function asUrl(url: string, base?: string): URL | undefined {
   try {
-    target = url.startsWith("/") ? new URL(origin + url) : new URL(url, doc.baseURI);
+    return new URL(url, base);
   } catch {
     return undefined;
   }
-  return target.origin === origin ? target.href : undefined;
+}
+
+/** Resolve `url` on the page origin, a leading `//` read as a path, else undefined. */
+export function sameOrigin(url: string, doc: Document): string | undefined {
+  const origin = doc.location.origin;
+  const target = url.startsWith("/") ? asUrl(origin + url) : asUrl(url, doc.baseURI);
+  return target?.origin === origin ? target.href : undefined;
+}
+
+/** Resolve `url` against the page, undefined unless it is an http or https URL. */
+export function webUrl(url: string, doc: Document): string | undefined {
+  const target = asUrl(url, doc.baseURI);
+  return target?.protocol === "http:" || target?.protocol === "https:"
+    ? target.href
+    : undefined;
+}
+
+/** The dedup key of an asset URL, resolved without its fragment, else the raw string. */
+export function assetKey(raw: string, doc: Document): string {
+  const url = asUrl(raw, doc.baseURI);
+  if (url === undefined) return raw;
+  // The fragment never reaches the network, while the query versions the asset.
+  url.hash = "";
+  return url.href;
 }
 
 /** The page identity of a URL, its path and search on this origin, no fragment. */

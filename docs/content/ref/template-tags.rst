@@ -6,8 +6,8 @@ Template tags
 Module summary
 --------------
 
-The framework registers its template tags as Django builtins through ``next.apps.templates.install``.
-Templates therefore use them without an explicit ``{% load %}`` statement.
+The framework template backend, ``next.templates.NextTemplates``, adds every tag library of ``next.templatetags`` to the ``builtins`` of its engine.
+Templates compiled on that engine therefore use the tags without an explicit ``{% load %}`` statement, see :ref:`ref-template-tags-backend`.
 Each library of ``next.templatetags`` registers its tags and parses their syntax, and the node a tag compiles to lives with the area that owns it, the component tags in ``next.components.tags`` and the page boundary tags in ``next.pages.nodes``.
 
 Forms
@@ -70,6 +70,7 @@ Forms
    Such a request supplies the CSRF token and the hidden ``_next_form_origin`` field itself, see the manual-form notes in :doc:`/content/topics/forms/templates`.
 
    An unknown name raises ``FormActionNotFoundError`` at render time, with the closest registered names in the message.
+   ``manage.py check`` reports a ``{% form %}`` whose literal name no registered action answers as :checkcode:`next.forms.E027`, so the typo surfaces before a request does.
    An argument that resolves to an empty string raises ``FormActionNotFoundError`` with a hint to quote the literal name, since an unquoted name is read as a template variable.
 
 Components
@@ -140,6 +141,9 @@ The missing discovery scope renders as ``<!-- next: component 'card' skipped, no
 The page keeps rendering while the gap stays visible in the markup.
 
 With both off, the production default, the tag renders an empty string and logs a warning.
+
+``manage.py check`` reports a ``{% component %}`` in a page, layout, or component template whose name no component answers as :checkcode:`next.components.E016`, whatever the two settings say.
+The name is looked up from the template that holds the tag, as a render looks it up.
 The production path never runs the did-you-mean machinery.
 
 This is deliberately softer than the page-load contract described in :doc:`pages`.
@@ -149,17 +153,11 @@ One missed component inside an otherwise healthy page degrades to a comment in d
 Multiline tag bodies
 ~~~~~~~~~~~~~~~~~~~~
 
-The framework adds one line-spanning branch to Django's template tag pattern during ``AppConfig.ready``, so a framework block tag may carry its arguments over several lines.
-That allows readable block components and slots when the argument list is long.
+A framework block tag may carry its arguments over several lines in a template of the ``next.templates.NextTemplates`` engine, which keeps block components and slots readable when the argument list is long.
+Which tags span lines and which templates compile in that dialect is described under :ref:`ref-template-tags-backend`.
+The closing forms ``{% /component %}``, ``{% endform %}``, and ``{% endzone %}`` stay single-line, which costs nothing because none of them takes an argument.
 
-The added branch matches twenty-four literal tag names, ``action_url``, ``asset``, ``breadcrumbs``, ``collect_head``, ``collect_scripts``, ``collect_styles``, ``component``, ``consented``, ``form``, ``has_perm``, ``layout``, ``metadata``, ``more``, ``script``, ``set_slot``, ``slot``, ``template``, ``use_module``, ``use_script``, ``use_style``, and ``zone``, and the internal ``next:boundary``, ``/next:boundary``, and ``next:failed``, in the void form and in the ``{% #name %}`` opening form alike.
-Django's own block-tag branch stays behind it untouched, so every other tag lexes exactly as stock Django lexes it, in a DJX file and in a plain Django template alike.
-A newline inside ``{% if x %}`` still ends the tag, a third-party tag keeps its stock lexing, and a stray ``{%`` inside inline JavaScript swallows no more text than it does without next.dj installed.
-``{{ ... }}`` and ``{# ... #}`` are outside the rebind entirely, so a newline still ends a variable or a comment.
-
-The closing forms are outside the widened set, so ``{% /component %}``, ``{% endform %}``, and ``{% endzone %}`` stay single-line, which costs nothing because none of them takes an argument.
-
-Static pipeline
+Asset pipeline
 ---------------
 
 .. describe:: {% collect_styles %}
@@ -181,7 +179,7 @@ Static pipeline
 .. describe:: {% use_style "<reference>" %}
 
    Registers a CSS asset on the active collector.
-   The reference is a Django staticfiles name or a finished URL, see :doc:`/content/topics/static-assets/name-resolution`.
+   The reference is a Django staticfiles name or a finished URL, see :doc:`/content/topics/assets/name-resolution`.
    The asset is prepended so shared dependencies load before co-located styles.
    The tag takes no ``kind`` argument and always registers a ``css`` asset, so an asset of another kind goes through ``{% use_script %}`` with an explicit ``kind``.
 
@@ -206,7 +204,7 @@ Static pipeline
    The tag registers nothing on the collector, so it works in a render that carries none.
    The returned URL is HTML escaped like any other template output, so an ampersand joining two query parameters renders as ``&amp;``.
 
-   ``version`` sets a ``v`` query parameter on that one URL and overrides ``NEXT_FRAMEWORK["STATIC_VERSION"]``, and ``version=""`` renders the URL with no version while the project value is set.
+   ``version`` sets a ``v`` query parameter on that one URL and overrides ``NEXT_FRAMEWORK["ASSET_VERSION"]``, and ``version=""`` renders the URL with no version while the project value is set.
    The ``as`` form binds the URL to a template variable instead of rendering it.
    It is the recommended spelling in next.dj templates, while Django's ``{% static %}`` stays valid and is preferable where the value must be identical for every request, such as inside a ``{% cache %}`` fragment.
 
@@ -369,14 +367,32 @@ They install as builtins under a ``next:`` name, so no page template loads or sp
 They compile to ``PageBoundaryNode``, ``LayoutSlotNode``, ``FailedNode``, and ``EndNode`` of ``next.pages.nodes``.
 See :doc:`/content/topics/boundaries/loading`.
 
-Tag loading
------------
+.. _ref-template-tags-backend:
 
-.. autofunction:: next.apps.templates.install
-   :no-index:
+Template backend
+----------------
 
-The framework calls ``install`` during ``AppConfig.ready``.
-Project code does not need to load the tag libraries manually.
+.. autoclass:: next.templates.NextTemplates
+
+A project names ``next.templates.NextTemplates`` as the ``BACKEND`` of a ``TEMPLATES`` entry, and ``manage.py check`` reports :checkcode:`next.apps.E005` when no entry does.
+The backend wraps the ``OPTIONS`` of the entry, so every option of ``DjangoTemplates`` keeps its meaning, and it appends the framework libraries to the ``builtins`` the entry lists.
+The framework never writes ``settings.TEMPLATES``, so ``diffsettings`` and every reader of the setting see what the project wrote.
+Django names an entry after its backend module unless it sets ``NAME``, so the entry is ``engines["templates"]``.
+
+The templates the engine loads and builds compile in the ``.djx`` dialect of ``next.djx``, the page, layout, component, and boundary files the framework reads, every template its loaders read, the target of an ``{% include %}`` or ``{% extends %}`` among them, and every string ``engines["templates"].from_string`` or ``next.djx.Template`` compiles.
+A ``django.template.Template`` built directly and ``Engine.from_string`` keep Django's own lexer, so a framework tag spread over lines stays text there, and ``next.djx.Template`` stands in for them.
+A block tag of a builtin library the engine adds, every next.dj library and any the entry lists in ``builtins``, may span lines in that dialect, so a component call can carry one argument per line, while a tag of Django's default libraries, a tag of a library loaded with ``{% load %}``, a variable, and a comment lex as Django lexes them.
+The tag names come from the libraries themselves.
+The dialect has its own lexer and template class, so the lexing of every template of another engine is Django's.
+A ``{% component %}`` call reads which tags enclose it from the parser compiling it, whichever template class that parser serves, so a call inside ``{% cache %}`` renders its deferred calls in place.
+
+Unless the entry sets ``loaders``, the backend reads through ``next.djx.CachedLoader`` over ``next.djx.FilesystemLoader`` and, with ``APP_DIRS``, ``next.djx.AppDirectoriesLoader``, the loaders Django would pick, each building a ``next.djx.Template`` through the documented ``Loader.get_template`` of a custom loader.
+The backend then hands Django an engine without ``APP_DIRS``, as Django requires once ``loaders`` is set, and the app directories loader stands for it.
+An entry that sets ``loaders`` lists only those classes, and ``next.djx.CachedLoader`` may wrap any other loader, such as Django's ``locmem.Loader``.
+``manage.py check`` reports :checkcode:`next.apps.E006` for a loader that compiles outside the dialect and names the classes to list.
+
+.. automodule:: next.djx
+   :members: Backend, Template, Lexer, DebugLexer, Parser, DialectLoader, FilesystemLoader, AppDirectoriesLoader, CachedLoader, backend, engine, pattern_of, tag_pattern
 
 See also
 --------
@@ -385,7 +401,7 @@ See also
 
    :doc:`/content/topics/forms/templates` for the ``{% form %}`` tag.
    :doc:`/content/topics/components` for ``{% component %}`` and slots.
-   :doc:`/content/topics/static-assets/template-tags` for the static tags.
+   :doc:`/content/topics/assets/template-tags` for the asset tags.
    :doc:`/content/topics/partial-rendering/zones` for the ``{% zone %}`` tag.
    :doc:`/content/topics/seo/metadata` for the ``{% metadata %}`` tag and :doc:`/content/topics/seo/breadcrumbs` for ``{% breadcrumbs %}``.
    :doc:`/content/topics/scripts/index` for ``{% collect_head %}``, ``{% script %}``, and ``{% #consented %}``.

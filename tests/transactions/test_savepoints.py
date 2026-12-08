@@ -1,7 +1,11 @@
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
+from typing import Any
 
 import pytest
+from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib.auth.models import Group
 from django.db import (
     DatabaseError,
@@ -14,7 +18,8 @@ from django.db.backends.signals import connection_created
 from django.db.transaction import TransactionManagementError
 from django.utils.connection import ConnectionDoesNotExist
 
-from next.transactions import AtomicScope, request_atomic
+from next.boundaries.protection import aguarded, guarded, protect
+from next.transactions import AtomicScope, on_commit, request_atomic
 from next.transactions.policy import probe_atomic_aliases
 from next.transactions.savepoints import WRITES, LazySavepoint, keep_savepoints
 from tests.support.statements import (
@@ -67,6 +72,11 @@ def _write_then_durable() -> None:
             Group.objects.create(name="durable")
 
 
+def _durable(name: str) -> None:
+    with transaction.atomic(durable=True):
+        Group.objects.create(name=name)
+
+
 def _read_write_then_fail() -> None:
     with LazySavepoint():
         with LazySavepoint(atomic=True):
@@ -83,9 +93,10 @@ def _create_then_refuse(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
 
 
 def _create_with_savepoints_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    with transaction.atomic(), LazySavepoint(probe_atomic_aliases()):
+    with transaction.atomic():
         monkeypatch.setattr(connections["default"], "savepoint", _refuse)
-        Group.objects.create(name="never")
+        with LazySavepoint(probe_atomic_aliases()):
+            Group.objects.create(name="never")
 
 
 def _write_then_catch() -> None:
@@ -96,6 +107,10 @@ def _write_then_catch() -> None:
         Group.objects.count()
 
 
+def _bulk_create_with_and_without_pk() -> None:
+    Group.objects.bulk_create([Group(name="bulk"), Group(pk=10**6, name="keyed")])
+
+
 def _abort_after_a_write() -> None:
     with LazySavepoint():
         Group.objects.create(name="aborted")
@@ -104,16 +119,16 @@ def _abort_after_a_write() -> None:
 
 @pytest.mark.django_db(transaction=True)
 class TestLazySavepointInsideATransaction:
-    """Inside a transaction the savepoint waits for the subtree's first statement."""
+    """Inside a transaction the outermost subtree takes its savepoint as `atomic` does."""
 
-    def test_a_query_free_subtree_issues_nothing(self) -> None:
+    def test_a_query_free_subtree_takes_its_savepoint_on_entry(self) -> None:
         with (
             transaction.atomic(),
             statement_log() as log,
             LazySavepoint(probe_atomic_aliases()),
         ):
             pass
-        assert log == []
+        assert log == ["SAVEPOINT sp", "RELEASE SAVEPOINT sp"]
         assert connection.execute_wrappers == []
 
     def test_one_query_is_wrapped_in_one_savepoint(self) -> None:
@@ -141,15 +156,15 @@ class TestLazySavepointInsideATransaction:
         assert _names() == ["after", "before"]
         assert connection.execute_wrappers == []
 
-    def test_an_on_commit_hook_of_a_rolled_back_subtree_still_runs(self) -> None:
+    def test_an_on_commit_hook_of_a_rolled_back_subtree_is_dropped(self) -> None:
         committed: list[str] = []
         with transaction.atomic():
             with LazySavepoint(probe_atomic_aliases()) as point:
                 Group.objects.create(name="failed")
                 transaction.on_commit(lambda: committed.append("hook"))
                 point.rollback()
-            assert committed == []
-        assert committed == ["hook"]
+            transaction.on_commit(lambda: committed.append("outer"))
+        assert committed == ["outer"]
         assert _names() == []
 
     def test_a_database_error_leaves_the_outer_block_usable(self) -> None:
@@ -188,17 +203,6 @@ class TestLazySavepointInsideATransaction:
                 point.rollback()
             assert log == ["SELECT"]
             assert transaction.get_rollback()
-
-    def test_a_savepoint_whose_transaction_ended_is_left_alone(self) -> None:
-        point = LazySavepoint(("default",))
-        with transaction.atomic():
-            point.__enter__()
-            Group.objects.create(name="kept")
-        with statement_log() as log:
-            point.rollback()
-        assert log == []
-        assert _names() == ["kept"]
-        assert connection.execute_wrappers == []
 
     def test_a_failed_savepoint_rollback_dooms_the_outer_block(
         self, monkeypatch: pytest.MonkeyPatch
@@ -286,15 +290,78 @@ class TestLazySavepointInsideATransaction:
         ]
         assert _names() == []
 
-    def test_a_block_without_a_savepoint_is_undone_with_the_subtree(self) -> None:
+    def test_a_block_without_a_savepoint_after_the_first_write_is_undone(self) -> None:
         with transaction.atomic():
+            with LazySavepoint(probe_atomic_aliases()) as point:
+                Group.objects.create(name="first")
+                with transaction.atomic(savepoint=False):
+                    Group.objects.create(name="inside")
+                assert point.rollback()
+            Group.objects.create(name="kept")
+        assert _names() == ["kept"]
+
+    def test_a_block_without_a_savepoint_first_is_still_undone(self) -> None:
+        with transaction.atomic():
+            Group.objects.create(name="kept")
             with LazySavepoint(probe_atomic_aliases()) as point:
                 with transaction.atomic(savepoint=False):
                     Group.objects.create(name="inside")
                 Group.objects.create(name="after")
-                point.rollback()
-            Group.objects.create(name="kept")
+                assert point.rollback()
+            assert not transaction.get_rollback()
         assert _names() == ["kept"]
+
+    def test_a_first_bulk_create_is_undone_with_the_subtree(self) -> None:
+        with transaction.atomic():
+            Group.objects.create(name="kept")
+            with LazySavepoint(probe_atomic_aliases()) as point:
+                _bulk_create_with_and_without_pk()
+                assert point.rollback()
+            assert not transaction.get_rollback()
+        assert _names() == ["kept"]
+
+    def test_an_inner_write_inside_such_a_block_leaves_the_undo_outward(self) -> None:
+        with transaction.atomic():
+            Group.objects.create(name="kept")
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases) as outer:
+                with LazySavepoint(aliases) as inner:
+                    _bulk_create_with_and_without_pk()
+                    Group.objects.create(name="after")
+                    assert not inner.rollback()
+                assert outer.rollback()
+            assert not transaction.get_rollback()
+        assert _names() == ["kept"]
+
+    def test_an_inner_subtree_opened_inside_such_a_block_holds_its_own(self) -> None:
+        with transaction.atomic():
+            aliases = probe_atomic_aliases()
+            with LazySavepoint(aliases):
+                Group.objects.create(name="outer")
+                with transaction.atomic(savepoint=False):
+                    with LazySavepoint(aliases) as inner:
+                        Group.objects.create(name="inner")
+                        assert inner.rollback()
+                    Group.objects.create(name="inside")
+        assert _names() == ["inside", "outer"]
+
+    def test_a_block_without_a_savepoint_first_keeps_a_clean_subtree(self) -> None:
+        with transaction.atomic():
+            with LazySavepoint(probe_atomic_aliases()):
+                with transaction.atomic(savepoint=False):
+                    Group.objects.create(name="inside")
+                Group.objects.create(name="after")
+            assert not transaction.get_rollback()
+        assert _names() == ["after", "inside"]
+
+    def test_a_durable_block_still_cannot_nest(self) -> None:
+        with (
+            transaction.atomic(),
+            LazySavepoint(probe_atomic_aliases()),
+            pytest.raises(RuntimeError, match="durable atomic block cannot be"),
+        ):
+            _durable("durable")
+        assert _names() == []
 
     def test_false_still_protects_a_transaction(self) -> None:
         with (
@@ -936,3 +1003,191 @@ class TestKeptSavepoints:
                     point.rollback()
                 assert _names() == []
         assert connection.execute_wrappers == []
+
+
+SITES = ("transaction", "autocommit")
+
+
+@contextmanager
+def _site(where: str) -> Iterator[None]:
+    """Run the block inside a transaction or in autocommit."""
+    if where == "transaction":
+        with transaction.atomic():
+            yield
+    else:
+        yield
+
+
+def _written(ran: list[str], name: str) -> None:
+    Group.objects.create(name=name)
+    transaction.on_commit(lambda: ran.append(name))
+
+
+def _failing_card(ran: list[str]) -> str:
+    _written(ran, "card")
+    msg = "card failed"
+    raise ValueError(msg)
+
+
+def _held(exc: Exception) -> str:
+    return "fallback"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("where", SITES)
+class TestCommitHooksFollowAtomic:
+    """A subtree keeps or drops its commit hooks as a nested `atomic` block does."""
+
+    def test_nested_subtrees_that_commit_keep_every_hook(self, where: str) -> None:
+        ran: list[str] = []
+        with _site(where), LazySavepoint(probe_atomic_aliases()):
+            _written(ran, "outer")
+            with LazySavepoint(probe_atomic_aliases()):
+                _written(ran, "inner")
+            assert ran == []
+        assert ran == ["outer", "inner"]
+        assert _names() == ["inner", "outer"]
+
+    def test_an_inner_rollback_drops_only_the_inner_hook(self, where: str) -> None:
+        ran: list[str] = []
+        with _site(where), LazySavepoint(probe_atomic_aliases()):
+            _written(ran, "outer")
+            with LazySavepoint(probe_atomic_aliases()) as inner:
+                _written(ran, "inner")
+                assert inner.rollback()
+        assert ran == ["outer"]
+        assert _names() == ["outer"]
+
+    def test_an_outer_rollback_drops_the_hook_of_a_kept_inner(self, where: str) -> None:
+        ran: list[str] = []
+        with _site(where):
+            with LazySavepoint(probe_atomic_aliases()) as outer:
+                _written(ran, "outer")
+                with LazySavepoint(probe_atomic_aliases()):
+                    _written(ran, "inner")
+                assert outer.rollback()
+            transaction.on_commit(lambda: ran.append("after"))
+        assert ran == ["after"]
+        assert _names() == []
+
+    def test_an_error_boundary_between_drops_the_hook_of_its_work(
+        self, where: str
+    ) -> None:
+        ran: list[str] = []
+        with _site(where), LazySavepoint(probe_atomic_aliases()):
+            _written(ran, "outer")
+            work = partial(_failing_card, ran)
+            assert guarded(protect(), work, _held) == "fallback"
+            transaction.on_commit(lambda: ran.append("after"))
+        assert ran == ["outer", "after"]
+        assert _names() == ["outer"]
+
+    def test_an_async_boundary_drops_the_hook_of_its_work(self, where: str) -> None:
+        ran: list[str] = []
+
+        async def render() -> str:
+            card = sync_to_async(_failing_card, thread_sensitive=True)(ran)
+            return await aguarded(card, _held)
+
+        with _site(where), LazySavepoint(probe_atomic_aliases()):
+            _written(ran, "outer")
+            assert async_to_sync(render)() == "fallback"
+            transaction.on_commit(lambda: ran.append("after"))
+        assert ran == ["outer", "after"]
+        assert _names() == ["outer"]
+
+    def test_a_hook_before_the_first_statement_goes_with_the_subtree(
+        self, where: str
+    ) -> None:
+        ran: list[str] = []
+        with _site(where):
+            with LazySavepoint(probe_atomic_aliases()) as point:
+                on_commit(lambda: ran.append("early"))
+                Group.objects.create(name="failed")
+                assert point.rollback()
+            transaction.on_commit(lambda: ran.append("after"))
+        assert ran == ["after"]
+        assert _names() == []
+
+    def test_a_django_hook_before_the_first_statement_follows_its_block(
+        self, where: str
+    ) -> None:
+        ran: list[str] = []
+        with _site(where), LazySavepoint(probe_atomic_aliases()) as point:
+            transaction.on_commit(lambda: ran.append("early"))
+            Group.objects.create(name="failed")
+            assert point.rollback()
+        assert ran == ([] if where == "transaction" else ["early"])
+        assert _names() == []
+
+
+@pytest.mark.django_db()
+class TestDurableBlockUnderATestCase:
+    """A durable block nests in a subtree wherever the test case lets it nest alone."""
+
+    def test_an_outermost_subtree_lets_it_nest(self) -> None:
+        with LazySavepoint(probe_atomic_aliases()):
+            _durable("durable")
+        assert _names() == ["durable"]
+
+    def test_an_inner_subtree_holding_its_savepoint_lets_it_nest(self) -> None:
+        aliases = probe_atomic_aliases()
+        with LazySavepoint(aliases), LazySavepoint(aliases):
+            Group.objects.create(name="inner")
+            _durable("durable")
+        assert _names() == ["durable", "inner"]
+
+    def test_a_view_transaction_waiting_for_writes_lets_it_nest(self) -> None:
+        with request_atomic(AtomicScope(("default",), atomic=WRITES)):
+            _durable("durable")
+        assert _names() == ["durable"]
+
+    def test_a_failed_subtree_undoes_it_with_the_rest(self) -> None:
+        with LazySavepoint(probe_atomic_aliases()) as point:
+            _durable("durable")
+            assert point.rollback()
+        assert _names() == []
+
+    def test_a_user_block_between_still_refuses_it(self) -> None:
+        with (
+            LazySavepoint(probe_atomic_aliases()),
+            transaction.atomic(),
+            pytest.raises(RuntimeError, match="durable atomic block cannot be"),
+        ):
+            _durable("durable")
+
+    def test_its_commit_hooks_are_kept_as_without_the_subtree(
+        self, django_capture_on_commit_callbacks: Callable[..., Any]
+    ) -> None:
+        ran: list[str] = []
+        with (
+            django_capture_on_commit_callbacks(execute=True),
+            LazySavepoint(probe_atomic_aliases()),
+            transaction.atomic(durable=True),
+        ):
+            on_commit(lambda: ran.append("hook"))
+        assert ran == ["hook"]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestOnCommit:
+    """The framework's `on_commit` opens what a write would, then registers as Django."""
+
+    def test_outside_any_subtree_it_runs_at_once(self) -> None:
+        ran: list[str] = []
+        on_commit(lambda: ran.append("now"))
+        assert ran == ["now"]
+
+    def test_a_subtree_that_watches_no_connection_takes_nothing(self) -> None:
+        ran: list[str] = []
+        with LazySavepoint(atomic=False):
+            on_commit(lambda: ran.append("now"), "default")
+            assert not connection.in_atomic_block
+        assert ran == ["now"]
+
+    def test_a_robust_hook_keeps_django_logging_its_failure(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with LazySavepoint():
+            on_commit(_refuse, robust=True)
+        assert "Error calling" in caplog.text

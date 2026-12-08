@@ -159,4 +159,4 @@ See also
    :doc:`/content/topics/layouts` for the rules of the marker and what the cut removes.
    :doc:`/content/ref/template-tags` for the ``{% layout root %}`` tag.
    :doc:`ship-a-site-wide-stylesheet` for the stylesheet the site layout carries.
-   :doc:`/content/ref/system-checks` for :checkcode:`next.pages.E042`, :checkcode:`next.pages.W021`, :checkcode:`next.pages.W022`, and :checkcode:`next.static.W015`.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.pages.E042`, :checkcode:`next.pages.W021`, :checkcode:`next.pages.W022`, and :checkcode:`next.assets.W015`.

@@ -130,7 +130,9 @@ export const chunkModules = {
 export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
   return {
     partial: {} as HistoryHost["partial"],
+    fetch: (input, init) => fetch(input, init),
     headers: vi.fn<HistoryHost["headers"]>(),
+    version: vi.fn<HistoryHost["version"]>().mockReturnValue(""),
     parse: vi.fn<HistoryHost["parse"]>(),
     serve: vi.fn<HistoryHost["serve"]>(),
     served: vi.fn<() => undefined>(),

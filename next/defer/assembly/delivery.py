@@ -8,6 +8,9 @@ from typing import Final, override
 from django.http import HttpRequest
 from django.template import Context
 
+from next.assets.collector import AssetCollector
+from next.assets.inject import SPLIT_NOTE
+from next.assets.runtime import BOUNDARIES_CHUNK_KEY
 from next.boundaries.calls import DEFERRALS_KEY, DeferredCall
 from next.boundaries.scope import render_boundaries
 from next.defer.components import (
@@ -24,9 +27,6 @@ from next.defer.policy import DeliveryDecision, DeliveryReason, StreamSlot
 from next.defer.render import current_frame
 from next.defer.response import strip, wrappers
 from next.defer.trip import trip_input
-from next.static.collector import StaticCollector
-from next.static.inject import SPLIT_NOTE
-from next.static.runtime import BOUNDARIES_CHUNK_KEY
 
 from .inline import finish, prune
 from .jobs import batches, boundaries
@@ -50,7 +50,7 @@ class PageRender:
         self.delivered: DeliveryDecision | None = None
         self.boundaries: tuple[tuple[str, str], ...] = ()
         self.session: ResponseJobs | None = None
-        self.collector: StaticCollector | None = None
+        self.collector: AssetCollector | None = None
         self.shell: dict[str, tuple[str | None, str]] = {}
 
     def release(self) -> None:
@@ -90,7 +90,7 @@ def _recorded(held: Deferring, session: ResponseJobs) -> PageRender | None:
 
 
 def _shelved(
-    held: Deferring, html: str, collector: StaticCollector | None, session: ResponseJobs
+    held: Deferring, html: str, collector: AssetCollector | None, session: ResponseJobs
 ) -> str | None:
     """Keep the jobs for the stream of the page view, returning the bare shell.
 
@@ -116,7 +116,7 @@ def _shelved(
 def _deliver(
     held: Deferring,
     html: str,
-    collector: StaticCollector | None,
+    collector: AssetCollector | None,
     request: HttpRequest | None,
 ) -> str:
     """Return `html` with the jobs `held` gathered run and spliced in, the shell alone.
@@ -147,7 +147,7 @@ def _deliver(
 def assembled(
     render: Render,
     *,
-    collector: StaticCollector | None,
+    collector: AssetCollector | None,
     request: HttpRequest | None,
     context: MutableMapping[str, object] | None = None,
 ) -> str:
@@ -181,7 +181,7 @@ class InlineDeferrals(ComponentDeferrals):
         self,
         render: Render,
         *,
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
         request: HttpRequest | None,
         context: MutableMapping[str, object] | None = None,
     ) -> str:

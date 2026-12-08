@@ -48,9 +48,9 @@ Here the scope is the signed-in user.
 
    from django.http import HttpRequest
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("scope")
+   @current_resolver().dependency("scope")
    def scope(request: HttpRequest):
        return request.user
 

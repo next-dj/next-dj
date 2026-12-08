@@ -36,6 +36,9 @@ class PresetFilterForm(Form):
         choices=[(name, name) for name in PRESETS], widget=django_forms.HiddenInput
     )
 
+    class Meta:
+        public = True
+
     def _target(self) -> str:
         """Return the canonical listing URL the chosen preset maps to."""
         params = PRESETS[self.cleaned_data["preset"]].params
@@ -46,17 +49,10 @@ class PresetFilterForm(Form):
         return f"{base}?{encoded}" if encoded else base
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Push the canonical preset URL and morph the listing zones under it.
-
-        Pointing `request.GET` at the preset renders the zones as a navigation would.
-        """
+        """Push the canonical preset URL and morph the listing zones rendered for it."""
         preset = PRESETS[self.cleaned_data["preset"]]
         target = self._target()
         if not is_partial_request(request):
             return HttpResponseRedirect(target)
-        request.GET = QueryDict(mutable=True)
-        request.GET.update(preset.params)
-        patches = Patches(request).push_url(target).meta(preset.title)
-        for zone in LISTING_ZONES:
-            patches.morph(zone=zone)
-        return patches.response()
+        patches = Patches(request).morph_url(target, *LISTING_ZONES)
+        return patches.meta(preset.title).response()

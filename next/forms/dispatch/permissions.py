@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from django.core.exceptions import PermissionDenied
 from django.forms import BaseModelForm
 from django.http import HttpResponse, HttpResponseRedirect
+from django.http.response import HttpResponseBase
 
 from next.caches import BoundedCache, PageCache
+from next.discovery import iter_pages_roots_with_components_folder_names
 from next.forms.signals import form_access_denied
 from next.forms.uid import posted_origin_path
 from next.pages import page
@@ -18,10 +20,9 @@ from next.pages.access import (
     access_stamp,
     enforce,
     owner_access,
-    page_access,
-    render_guard,
     url_lookup,
 )
+from next.pages.loaders import PAGE_MODULE, in_page_tree
 from next.permissions.access import declared, login_redirect, signed_in
 from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
@@ -35,12 +36,11 @@ if TYPE_CHECKING:
 
     from django import forms as django_forms
     from django.db.models import Model
-    from django.http import HttpRequest, HttpResponseBase
+    from django.http import HttpRequest
 
     from next.forms.backends import ActionGuard, ActionMeta
     from next.forms.base import PermissionOutcome
     from next.forms.origin import OriginMatch
-    from next.pages.access import PageAccess
     from next.permissions.access import Lookup
     from next.permissions.markers import AccessObject
 
@@ -225,145 +225,139 @@ _ACTION_GATE: Final = AccessGate(_action_lookup, _origin_path)
 
 
 @dataclass(frozen=True, slots=True)
-class _Tree:
-    """The rules over one action and its origin page, joined once per change.
+class _Owner:
+    """What one action file answers to, read once while no declaration changes.
 
-    An open rule asks the default login, and a posted origin opens nothing.
+    `page` is the `page.py` of its directory, `reach` the directory its origins sit in.
     """
 
     stamp: AccessStamp | None
-    rule: AccessRule
-    broken: Path | None
-    deferred: bool
+    page: Path | None
+    own: AccessRule
+    reach: Path
 
 
-_trees: PageCache[tuple[str, Path | None], _Tree] = PageCache(depends=())
+_owners: PageCache[str, _Owner] = PageCache(depends=())
 
 
-def _build_tree(
-    file_path: str, origin_path: Path | None, stamp: AccessStamp | None
-) -> _Tree:
-    """Read the rules of the action owner and of the origin page and join them.
+def _owner(file_path: str) -> _Owner:
+    """Return the page an action file answers to and what a `component.py` adds.
 
-    A tree file answers to the page of its directory, a `component.py` to itself too.
+    Past any load, or under watched edits, both are read again.
     """
-    owner = owner_rule(Path(file_path))
-    origin = None if origin_path is None else page_access(origin_path)
-    accesses: list[OwnerRule | PageAccess] = [
-        held for held in (owner, origin) if held is not None
-    ]
-    broken = next((held.broken for held in accesses if held.broken is not None), None)
-    owned = OPEN if owner is None else owner.rule
-    deferred = owned.undeclared or (origin is not None and origin.rule.undeclared)
-    rule = joined(held.rule for held in accesses)
-    return _Tree(None if broken is not None else stamp, rule, broken, deferred)
-
-
-def _tree(file_path: str, origin_path: Path | None) -> _Tree:
-    """Return the joined rules over an action, one memo read while no rule changed.
-
-    Past any load, or under watched edits, the rules are read and joined again.
-    """
-    key = (file_path, origin_path)
-    held = _trees.get(key)
+    held = _owners.get(file_path)
     stamp = access_stamp()
     if held is None or held.stamp is None or held.stamp != stamp:
-        held = _trees[key] = _build_tree(file_path, origin_path, stamp)
+        source = Path(file_path)
+        directory = source.parent
+        owner = directory / PAGE_MODULE if in_page_tree(directory) else None
+        own = declared(source) if source.name == COMPONENT_MODULE else OPEN
+        held = _owners[file_path] = _Owner(stamp, owner, own, _reach(source))
     return held
+
+
+def _reach(source: Path) -> Path:
+    """Return the directory of the pages that may post the actions of `source`.
+
+    A component reaches every page that sees it, the directory above its folder.
+    """
+    directory = source.parent
+    if source.name == COMPONENT_MODULE and directory.parent.name in {
+        name for _root, name in iter_pages_roots_with_components_folder_names()
+    }:
+        return directory.parent.parent
+    return directory
+
+
+def _below(origin_page: Path | None, reach: Path) -> bool:
+    """Return whether the origin page sits in the directory `reach` or under it.
+
+    The origin walks the tree as served, a symlinked directory included.
+    """
+    if origin_page is None:
+        return False
+    if origin_page.parent.is_relative_to(reach):
+        return True
+    return origin_page.resolve().parent.is_relative_to(reach)
+
+
+def _owner_refusal(
+    request: "HttpRequest",
+    meta: "ActionMeta",
+    origin_match: "OriginMatch",
+    dep_cache: dict[str, Any],
+) -> HttpResponseBase | None:
+    """Return the response the file of an action owes, raising a 403 or a 404.
+
+    A page-scoped action asks the guard steps of its page, a public one no default.
+    """
+    owner = _owner(meta["file_path"])
+    own, owner_page = owner.own, owner.page
+    kwargs = origin_match.url_kwargs
+    public = meta.get("public", False)
+    if owner_page is None or own.requirements:
+        denial = enforce(
+            own,
+            None,
+            request,
+            kwargs,
+            dep_cache,
+            undeclared=not public,
+            gate=_ACTION_GATE,
+        )
+        if denial is not None or owner_page is None:
+            return denial
+    origin_page = origin_match.page_path
+    if owner_page == origin_page:
+        return None
+    guards = meta["scope"] == "page" and page.guarded(owner_page)
+    if guards and not _below(origin_page, owner.reach):
+        raise PermissionDenied
+    return page.admission(
+        owner_page,
+        request,
+        kwargs,
+        dep_cache,
+        visit_url=origin_match.origin,
+        guards=guards,
+        lifted=public,
+    )
 
 
 def _check_tree_access(
     request: "HttpRequest",
-    file_path: str,
+    meta: "ActionMeta",
     origin_match: "OriginMatch",
     dep_cache: dict[str, Any],
     *,
     action_name: str,
-    uid: str | None,
     sender: type,
-) -> HttpResponseRedirect | None:
-    """Enforce the rule of the action owner and of the origin page before its guard.
+) -> HttpResponseBase | None:
+    """Ask the file of an action, then the origin page, whether each admits the POST.
 
-    A forged origin adds its rule to the owner's and lifts none of it.
+    A forged origin adds its admission to the owner's and lifts none of it.
     """
-    tree = _tree(file_path, origin_match.page_path)
+    origin_page = origin_match.page_path
     try:
-        return enforce(
-            tree.rule,
-            tree.broken,
-            request,
-            origin_match.url_kwargs,
-            dep_cache,
-            undeclared=tree.deferred,
-            gate=_ACTION_GATE,
-        )
+        denial = _owner_refusal(request, meta, origin_match, dep_cache)
+        if denial is None and origin_page is not None:
+            denial = page.admission(
+                origin_page,
+                request,
+                origin_match.url_kwargs,
+                dep_cache,
+                visit_url=origin_match.origin,
+            )
     except PermissionDenied:
         _emit_form_access_denied(
-            request, action_name, uid, layer="page", reason="denied", sender=sender
+            request,
+            action_name,
+            meta.get("uid"),
+            layer="page",
+            reason="denied",
+            sender=sender,
         )
         raise
-
-
-def _check_page_access(
-    request: "HttpRequest",
-    origin_match: "OriginMatch",
-    *,
-    action_name: str,
-    uid: str | None,
-    sender: type,
-) -> "HttpResponseBase | None":
-    """Return the origin page's own refusal of this action POST, or None.
-
-    The page view never runs for an action URL, so a guarded page refuses here.
-    """
-    if origin_match.page_path is None:
-        return None
-    denial, _dynamic = page.authorization_outcome(
-        origin_match.page_path, request, origin_match.origin, origin_match.url_kwargs
-    )
-    if denial is not None:
-        _emit_form_access_denied(
-            request, action_name, uid, layer="page", reason="response", sender=sender
-        )
-    return denial
-
-
-def _check_owner_page_access(
-    request: "HttpRequest",
-    file_path: str,
-    origin_match: "OriginMatch",
-    *,
-    scope: str,
-    action_name: str,
-    uid: str | None,
-    sender: type,
-) -> "HttpResponseBase | None":
-    """Return the owner page's own refusal of this action POST, or None.
-
-    Its `render()` guards a page-scoped action, refusing an origin outside its subtree.
-    """
-    owner = render_guard(file_path, scope)
-    if owner is None:
-        return None
-    origin_page = origin_match.page_path
-    if origin_page is not None and not origin_page.parent.is_relative_to(owner.parent):
-        # The origin walks the tree as served, a symlinked directory included.
-        origin_page = origin_page.resolve()
-    if origin_page is None or not origin_page.parent.is_relative_to(owner.parent):
-        _emit_form_access_denied(
-            request, action_name, uid, layer="page", reason="denied", sender=sender
-        )
-        raise PermissionDenied
-    if origin_page == owner:
-        # The origin check already ran this page's `render()`.
-        return None
-    denial, _dynamic = page.authorization_outcome(
-        owner, request, origin_match.origin, origin_match.url_kwargs
-    )
-    if denial is not None:
-        _emit_form_access_denied(
-            request, action_name, uid, layer="page", reason="response", sender=sender
-        )
     return denial
 
 

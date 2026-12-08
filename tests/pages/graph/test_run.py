@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
-from django.http import Http404
+from django.http import Http404, HttpResponseRedirect
 
 from next.deps import Depends
 from next.deps.cache import RequestMemo, request_memo
@@ -19,6 +19,7 @@ from next.pages import PageContextShapeError
 from next.pages.context import ContextResult
 from next.pages.graph import (
     ContextGraph,
+    GuardAnswer,
     Phase,
     arun_phase,
     blaming,
@@ -621,6 +622,40 @@ class TestCollect:
             "a": "root/mid/leaf",
             "b": "root/mid/leaf!",
         }
+
+
+class TestGuardAnswer:
+    """A response a guard step returns answers the run on every path, never merged."""
+
+    @pytest.fixture()
+    def answering(self, registry) -> list[str]:
+        ran: list[str] = []
+        registry.register_context(LEAF, "member", lambda: HttpResponseRedirect("/in/"))
+        registry.declare_guard(LEAF, "member", guard=True)
+        registry.register_context(LEAF, "secret", lambda: ran.append("secret"))
+        return ran
+
+    def test_the_sync_collection_raises_the_answer(self, registry, answering) -> None:
+        with pytest.raises(GuardAnswer) as caught:
+            registry.collect_context(LEAF)
+
+        assert caught.value.response["Location"] == "/in/"
+        assert answering == []
+
+    def test_the_async_collection_raises_the_answer(
+        self, registry, answering, inline
+    ) -> None:
+        with pytest.raises(GuardAnswer) as caught:
+            collect(registry)
+
+        assert caught.value.response["Location"] == "/in/"
+        assert answering == []
+
+    def test_a_response_of_a_plain_step_is_a_value(self, registry) -> None:
+        answer = HttpResponseRedirect("/in/")
+        registry.register_context(LEAF, "member", lambda: answer)
+
+        assert registry.collect_context(LEAF).context_data == {"member": answer}
 
 
 class TestPhases:

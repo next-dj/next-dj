@@ -1,6 +1,5 @@
 import base64
 import copy
-import importlib.util
 import inspect
 import json
 from collections.abc import Callable
@@ -11,17 +10,17 @@ import pytest
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser, User
 from django.core.management import call_command
-from django.http import Http404, HttpRequest
+from django.http import Http404, HttpRequest, QueryDict
 from django.test import override_settings
-from kanban.backends import ViteManifestBackend
 from kanban.demo import DEMO_PASSWORD, seed_demo
 from kanban.deps import CardProvider, DCard, scope
 from kanban.forms import WIP_LIMIT_REACHED, CreateCardForm, MoveCardForm
 from kanban.models import Board, BoardQuerySet, Card, Column
 from kanban.signals import inject_vite_dev_assets
+from next_dj_examples_shared.vite import ViteBuildError, ViteManifestBackend
 
-from next.static import StaticAsset, StaticCollector
-from next.testing import make_resolution_context
+from next.assets import AssetCollector, CollectedAsset
+from next.testing import loaded_module, make_resolution_context
 
 
 pytestmark = pytest.mark.django_db
@@ -36,15 +35,6 @@ _COMPONENTS = (
 )
 
 
-def _load(relative: str):
-    spec = importlib.util.spec_from_file_location(
-        f"_test_{relative.replace('/', '_').replace('.py', '')}", _COMPONENTS / relative
-    )
-    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
-    return mod
-
-
 def _param(annotation: object) -> inspect.Parameter:
     return inspect.Parameter(
         "value", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation
@@ -54,7 +44,9 @@ def _param(annotation: object) -> inspect.Parameter:
 def _post_request(**post) -> HttpRequest:
     request = HttpRequest()
     request.method = "POST"
-    request.POST = post  # type: ignore[assignment]
+    posted = QueryDict(mutable=True)
+    posted.update(post)
+    request.POST = posted
     return request
 
 
@@ -294,133 +286,62 @@ class TestCreateCardFormClean:
         assert "column" in form.errors
 
 
-class TestViteManifestBackendRegisterFile:
-    @pytest.mark.parametrize(
-        ("source_path", "logical_name", "kind"),
-        [
-            (Path("/tmp/style.css"), "kanban/style.css", "css"),
-            (Path("/tmp/page.jsx"), "kanban/page.jsx", "jsx"),
-        ],
-        ids=["non_jsx", "jsx_without_dev_origin_or_manifest"],
+def _vite_backend(**options: str) -> ViteManifestBackend:
+    return ViteManifestBackend(
+        {"OPTIONS": {"KIND": "jsx", "DIST": "kanban/dist", **options}}
     )
-    def test_delegates_to_super(self, source_path, logical_name, kind) -> None:
-        backend = ViteManifestBackend()
-        assert logical_name in backend.register_file(source_path, logical_name, kind)
-
-    @pytest.mark.parametrize(
-        ("manifest", "logical_name", "expected"),
-        [
-            (
-                json.dumps({"page.jsx": {"file": "assets/page-abc.js"}}),
-                "page.jsx",
-                "page-abc.js",
-            ),
-            ("{}", "unknown.jsx", "unknown.jsx"),
-        ],
-        ids=["hashed_entry", "missing_entry_falls_back_to_super"],
-    )
-    def test_jsx_with_manifest(
-        self, tmp_path: Path, manifest, logical_name, expected
-    ) -> None:
-        manifest_path = tmp_path / "manifest.json"
-        manifest_path.write_text(manifest)
-        backend = ViteManifestBackend(
-            {
-                "OPTIONS": {
-                    "MANIFEST_PATH": str(manifest_path),
-                    "VITE_ROOT": str(tmp_path),
-                }
-            }
-        )
-        out = backend.register_file(tmp_path / logical_name, logical_name, "jsx")
-        assert expected in out
-
-    def test_jsx_dev_origin_returns_dev_url(self) -> None:
-        backend = ViteManifestBackend(
-            {"OPTIONS": {"DEV_ORIGIN": "http://localhost:5173"}}
-        )
-        out = backend.register_file(
-            Path("/some/path/page.jsx"), "kanban/page.jsx", "jsx"
-        )
-        assert out == "http://localhost:5173/page.jsx"
-
-    def test_jsx_with_missing_manifest_file_falls_back(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        manifest = tmp_path / "missing.json"  # never created
-        backend = ViteManifestBackend(
-            {"OPTIONS": {"MANIFEST_PATH": str(manifest), "VITE_ROOT": str(tmp_path)}}
-        )
-        jsx = tmp_path / "page.jsx"
-        with caplog.at_level("WARNING"):
-            out = backend.register_file(jsx, "page.jsx", "jsx")
-        assert isinstance(out, str)
-        assert any("manifest not found" in r.message for r in caplog.records)
-        # Repeat call: warning emitted only once.
-        caplog.clear()
-        with caplog.at_level("WARNING"):
-            backend.register_file(jsx, "page.jsx", "jsx")
-        assert not any("manifest not found" in r.message for r in caplog.records)
 
 
-class TestViteManifestBackendBuildDevUrl:
+class TestViteBackendForJsx:
+    """The shared Vite backend serves `.jsx` from the dev server or the manifest."""
+
+    def test_another_kind_goes_to_staticfiles(self) -> None:
+        backend = _vite_backend(DEV_ORIGIN="http://localhost:5173")
+        url = backend.register_file(Path("/tmp/style.css"), "kanban/style.css", "css")
+        assert "kanban/style.css" in url
+
     @pytest.mark.parametrize(
         ("vite_root", "source_path", "expected"),
         [
             ("/vite", "/vite/kanban/page.jsx", "http://localhost:5173/kanban/page.jsx"),
             (
                 "/other",
-                "/completely/different/component.jsx",
+                "/different/component.jsx",
                 "http://localhost:5173/component.jsx",
             ),
             ("", "/any/path/page.jsx", "http://localhost:5173/page.jsx"),
         ],
         ids=["inside_vite_root", "outside_vite_root", "no_vite_root"],
     )
-    def test_build_dev_url(self, vite_root, source_path, expected) -> None:
-        backend = ViteManifestBackend(
-            {"OPTIONS": {"DEV_ORIGIN": "http://localhost:5173", "VITE_ROOT": vite_root}}
-        )
-        assert backend._build_dev_url(Path(source_path)) == expected
+    def test_a_dev_origin_serves_the_source(
+        self, vite_root, source_path, expected
+    ) -> None:
+        backend = _vite_backend(DEV_ORIGIN="http://localhost:5173", VITE_ROOT=vite_root)
+        assert backend.register_file(Path(source_path), "page", "jsx") == expected
 
+    def test_the_manifest_serves_the_built_file(self, tmp_path: Path) -> None:
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"page.jsx": {"file": "assets/page-abc.js"}}))
+        backend = _vite_backend(MANIFEST_PATH=str(manifest), VITE_ROOT=str(tmp_path))
+        url = backend.register_file(tmp_path / "page.jsx", "page", "jsx")
+        assert url.endswith("kanban/dist/assets/page-abc.js")
+        manifest.unlink()
+        assert backend.register_file(tmp_path / "page.jsx", "page", "jsx") == url
 
-class TestViteManifestBackendManifestKey:
     @pytest.mark.parametrize(
-        ("config", "source_path", "expected"),
-        [
-            (
-                {"OPTIONS": {"VITE_ROOT": "/vite"}},
-                "/vite/kanban/page.jsx",
-                "kanban/page.jsx",
-            ),
-            (
-                {"OPTIONS": {"VITE_ROOT": "/other/root"}},
-                "/different/component.jsx",
-                "component.jsx",
-            ),
-            (None, "/any/path/component.jsx", "component.jsx"),
-        ],
-        ids=["inside_vite_root", "outside_vite_root", "no_config"],
+        ("manifest", "message"),
+        [("{}", "does not contain page.jsx"), (None, "manifest is missing")],
+        ids=["stale_build", "no_build"],
     )
-    def test_manifest_key(self, config, source_path, expected) -> None:
-        backend = ViteManifestBackend(config)
-        assert backend._manifest_key(Path(source_path)) == expected
-
-
-class TestViteManifestBackendLoadManifest:
-    def test_parses_json(self, tmp_path: Path) -> None:
-        manifest = tmp_path / "manifest.json"
-        manifest.write_text('{"page.jsx": {"file": "assets/page-abc.js"}}')
-        backend = ViteManifestBackend({"OPTIONS": {"MANIFEST_PATH": str(manifest)}})
-        assert backend._load_manifest() == {"page.jsx": {"file": "assets/page-abc.js"}}
-
-    def test_caches_result(self, tmp_path: Path) -> None:
-        manifest = tmp_path / "manifest.json"
-        manifest.write_text('{"a": {"file": "b.js"}}')
-        backend = ViteManifestBackend({"OPTIONS": {"MANIFEST_PATH": str(manifest)}})
-        first = backend._load_manifest()
-        manifest.write_text('{"changed": true}')
-        assert backend._load_manifest() is first
+    def test_a_build_without_the_file_is_an_error(
+        self, tmp_path: Path, manifest, message
+    ) -> None:
+        path = tmp_path / "manifest.json"
+        if manifest is not None:
+            path.write_text(manifest)
+        backend = _vite_backend(MANIFEST_PATH=str(path), VITE_ROOT=str(tmp_path))
+        with pytest.raises(ViteBuildError, match=message):
+            backend.register_file(tmp_path / "page.jsx", "page", "jsx")
 
 
 def _decode_preamble_data_url(url: str) -> str:
@@ -429,23 +350,23 @@ def _decode_preamble_data_url(url: str) -> str:
     return base64.b64decode(url[len(prefix) :]).decode()
 
 
-def _static_backend_origin(origin: str):
+def _asset_backend_origin(origin: str):
     config = copy.deepcopy(settings.NEXT_FRAMEWORK)
-    for backend in config["STATIC_BACKENDS"]:
+    for backend in config["ASSET_BACKENDS"]:
         backend.setdefault("OPTIONS", {})["DEV_ORIGIN"] = origin
     return override_settings(NEXT_FRAMEWORK=config)
 
 
 class TestInjectViteDevAssetsGuard:
     def test_skips_when_no_jsx_assets(self) -> None:
-        collector = StaticCollector()
-        inject_vite_dev_assets(collector)
+        collector = AssetCollector()
+        inject_vite_dev_assets(collector=collector)
         assert collector.assets_in_slot("scripts") == ()
 
     def test_injects_when_jsx_present(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="/static/page.jsx", kind="jsx"))
-        inject_vite_dev_assets(collector)
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="/static/page.jsx", kind="jsx"))
+        inject_vite_dev_assets(collector=collector)
         urls = [a.url for a in collector.assets_in_slot("scripts")]
         preamble_idx = next(i for i, u in enumerate(urls) if u.startswith("data:"))
         vite_idx = next(i for i, u in enumerate(urls) if "@vite/client" in u)
@@ -454,10 +375,10 @@ class TestInjectViteDevAssetsGuard:
         assert "RefreshRuntime" in _decode_preamble_data_url(urls[preamble_idx])
 
     def test_uses_backend_origin(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="/static/page.jsx", kind="jsx"))
-        with _static_backend_origin("http://example.test:4242"):
-            inject_vite_dev_assets(collector)
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="/static/page.jsx", kind="jsx"))
+        with _asset_backend_origin("http://example.test:4242"):
+            inject_vite_dev_assets(collector=collector)
         urls = [a.url for a in collector.assets_in_slot("scripts")]
         assert "http://example.test:4242/@vite/client" in urls
         preamble = next(u for u in urls if u.startswith("data:"))
@@ -465,10 +386,10 @@ class TestInjectViteDevAssetsGuard:
         assert 'from "http://example.test:4242/@react-refresh"' in decoded
 
     def test_skips_when_no_dev_origin_configured(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="/static/page.jsx", kind="jsx"))
-        with _static_backend_origin(""):
-            inject_vite_dev_assets(collector)
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="/static/page.jsx", kind="jsx"))
+        with _asset_backend_origin(""):
+            inject_vite_dev_assets(collector=collector)
         urls = [a.url for a in collector.assets_in_slot("scripts")]
         assert urls == ["/static/page.jsx"]
 
@@ -480,7 +401,7 @@ class TestColumnCardsContext:
         col_a, col_b = two_columns
         mine = make_card(title="A")
         theirs = make_card(column=col_b, title="B")
-        mod = _load("column/component.py")
+        mod = loaded_module(_COMPONENTS / "column" / "component.py")
         qs = mod.cards(col_a)
         assert mine in qs
         assert theirs not in qs
@@ -489,7 +410,7 @@ class TestColumnCardsContext:
 class TestCardExcerptComponent:
     def test_delegates_to_model_property(self, make_card: Callable[..., Card]) -> None:
         card = make_card(body="Hi")
-        mod = _load("card/component.py")
+        mod = loaded_module(_COMPONENTS / "card" / "component.py")
         assert mod.excerpt(card) == "Hi"
 
 

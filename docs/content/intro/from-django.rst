@@ -90,14 +90,15 @@ What next.dj extends
 Two Django subsystems keep working exactly as in a stock Django project and gain an extra source.
 
 Template context processors.
-   The processors listed in the first ``DjangoTemplates`` entry of ``TEMPLATES`` run for file-routed pages as well.
+   The processors listed in the ``TEMPLATES`` entry that names ``next.templates.NextTemplates`` run for file-routed pages as well.
    Each page backend may add more under its ``OPTIONS.context_processors`` key, and the framework merges both lists with duplicates dropped.
    See :doc:`/content/topics/context` for the merge order.
 
 Static files.
    ``django.contrib.staticfiles``, ``STATICFILES_DIRS``, ``{% static %}``, and ``collectstatic`` behave as in any Django project.
-   next.dj registers an extra finder that also serves the CSS and JS files sitting next to a page or a component, and injects their tags into the ``{% collect_styles %}`` and ``{% collect_scripts %}`` collector slots.
-   See :doc:`/content/topics/static-assets/overview`.
+   The project lists ``next.assets.NextStaticFilesFinder`` in ``STATICFILES_FINDERS`` beside Django's own finders, and it serves the CSS and JS files sitting next to a page or a component, whose tags the framework injects into the ``{% collect_styles %}`` and ``{% collect_scripts %}`` slots.
+   The framework adds no finder itself, and ``manage.py check`` reports a missing one as :checkcode:`next.assets.E011`.
+   See :doc:`/content/topics/assets/overview`.
 
 .. _intro-from-django-unchanged:
 

@@ -106,4 +106,4 @@ See also
 
    :doc:`/content/topics/components` for the component lifecycle.
    :doc:`/content/topics/dependency-injection` for the parameters a context callable may declare.
-   :doc:`/content/topics/static-assets/co-located-files` for the asset conventions.
+   :doc:`/content/topics/assets/co-located-files` for the asset conventions.

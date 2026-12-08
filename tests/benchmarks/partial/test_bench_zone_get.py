@@ -9,10 +9,11 @@ import pytest
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
+from next.forms import OriginSource, resolve_origin
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import load_python_module_memo
 from next.pages.manager import page as page_singleton
-from next.partial import Patches, resolve_partial_origin
+from next.partial import Patches
 from next.views.pages import unified_view
 from tests.benchmarks.factories import (
     REQUEST_ROUNDS,
@@ -302,7 +303,7 @@ class TestBenchLayerPost:
                     data={ORIGIN_FIELD_NAME: "/photo/3/"},
                     **partial_meta("/photo/3/"),
                 )
-                origin = resolve_partial_origin(request)
+                origin = resolve_origin(request, OriginSource.HEADER)
                 assert origin is not None
                 envelope = (
                     Patches(request)

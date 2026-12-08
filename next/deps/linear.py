@@ -5,13 +5,15 @@ from __future__ import annotations
 import inspect
 from typing import TYPE_CHECKING, Any, override
 
+from .errors import UnansweredParameterError, UnknownDependencyError
 from .introspect import (
     HINT_ERRORS,
     cached_signature,
     cached_type_hints,
     prepared_parameter,
 )
-from .resolver import DependencyResolver, UnknownDependencyError
+from .plan import Unanswered
+from .resolver import DependencyResolver
 
 
 if TYPE_CHECKING:
@@ -69,8 +71,10 @@ class LinearDependencyResolver(DependencyResolver):
                         result[name] = provider.resolve(param, context)
                         break
                 else:
+                    if param.default is inspect.Parameter.empty:
+                        Unanswered(name)(context)
                     result[name] = fallback
-        except UnknownDependencyError as exc:
+        except (UnknownDependencyError, UnansweredParameterError) as exc:
             exc.attribute_to(func)
             raise
         return result

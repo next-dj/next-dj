@@ -42,6 +42,9 @@ KEY_ATTR: Final = "data-next-key"
 ASSET_ATTR: Final = "data-next-asset"
 """The owner of a stylesheet a routed render writes, `page` for the page."""
 
+NAV_ATTR: Final = "data-next-nav"
+"""The author mark of a container whose anchors the active-link pass reads."""
+
 CURRENT_ATTR: Final = "data-next-current"
 """The active-link mark of an anchor, `page` or `ancestor`, and `off` to opt out."""
 

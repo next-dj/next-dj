@@ -92,7 +92,9 @@ The backend reads two keys from ``OPTIONS``.
    The cache alias to read and write, defaulting to ``"default"``.
 
 ``TIMEOUT``.
-   The draft lifetime in seconds, defaulting to the ``SESSION_COOKIE_AGE`` setting.
+   The draft lifetime in seconds, an integer from 0 or ``None`` for no expiry, defaulting to the ``SESSION_COOKIE_AGE`` setting.
+
+A value off that shape raises ``ImproperlyConfigured`` when the backend is built, and the system check reports it first as :checkcode:`next.conf.E005`.
 
 For an anonymous visitor the backend creates a session on the first saved step, so the draft is keyed by that pre-login session.
 A draft started before login stays under the pre-login key unless the login flow rotates the session, in which case the visitor loses the draft.

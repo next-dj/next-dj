@@ -6,7 +6,7 @@ from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import ModuleType
-from typing import TYPE_CHECKING, overload, override
+from typing import TYPE_CHECKING, Final, overload, override
 
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady
@@ -14,6 +14,7 @@ from django.urls import URLPattern, URLResolver, get_resolver
 from django.urls.resolvers import RegexPattern
 from django.utils import translation
 
+from next.caches import KeyedMemo, Unkept
 from next.utils import join_trail, prefix_trail, regex_trail
 
 
@@ -221,15 +222,19 @@ class _Walk:
         )
 
 
-class _WalkMemo:
-    """The last walk, held beside the root resolver it read."""
-
-    def __init__(self) -> None:
-        """Start with no walk on record."""
-        self.held: tuple[URLResolver, UrlconfMounts] | None = None
+_walks: Final[KeyedMemo[URLResolver, UrlconfMounts]] = KeyedMemo(depends=())
 
 
-_memo = _WalkMemo()
+def _walked(resolver: URLResolver) -> UrlconfMounts | Unkept[UrlconfMounts]:
+    """Walk `resolver` for its mounts, kept only once every include it names imports."""
+    walk = _Walk()
+    try:
+        with translation.override(settings.LANGUAGE_CODE):
+            walk.visit(resolver, "")
+    except (ImportError, AppRegistryNotReady):
+        return Unkept(NO_MOUNTS)
+    found = walk.result()
+    return found if walk.complete else Unkept(found)
 
 
 def urlconf_mounts() -> UrlconfMounts:
@@ -238,19 +243,7 @@ def urlconf_mounts() -> UrlconfMounts:
     if urlconf is None:
         return NO_MOUNTS
     resolver = get_resolver(urlconf)
-    held = _memo.held
-    if held is not None and held[0] is resolver:
-        return held[1]
-    walk = _Walk()
-    try:
-        with translation.override(settings.LANGUAGE_CODE):
-            walk.visit(resolver, "")
-    except (ImportError, AppRegistryNotReady):
-        return NO_MOUNTS
-    found = walk.result()
-    if walk.complete:
-        _memo.held = (resolver, found)
-    return found
+    return _walks.get(resolver, _walked)
 
 
 __all__ = [

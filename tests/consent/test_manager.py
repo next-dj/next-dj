@@ -119,17 +119,29 @@ LOGGER = "next.consent.manager"
 
 
 class TestSettings:
-    """The `CONSENT` scope is read leniently, the checks reporting what it drops."""
+    """The `CONSENT` scope is read through its check predicates, a misfit refused."""
 
     def test_the_defaults(self) -> None:
         assert consent_categories() == ("necessary",)
         assert server_render() is None
         assert not consent_configured()
 
-    def test_necessary_leads_whatever_the_list(self) -> None:
-        with override_next_settings(CONSENT={"CATEGORIES": ["ads", 3, "", "ads"]}):
+    def test_necessary_leads_wherever_it_is_listed(self) -> None:
+        with override_next_settings(
+            CONSENT={"CATEGORIES": ["ads", "necessary", "ads"]}
+        ):
             assert consent_categories() == ("necessary", "ads")
             assert consent_configured()
+
+    @pytest.mark.parametrize(
+        "listed", [["ads"], ["necessary", 3], ["necessary", ""], "necessary", None]
+    )
+    def test_a_list_of_no_usable_shape_refuses_the_read(self, listed) -> None:
+        with (
+            override_next_settings(CONSENT={"CATEGORIES": listed}),
+            pytest.raises(ImproperlyConfigured, match=r"\['CATEGORIES'\] must be"),
+        ):
+            consent_categories()
 
     def test_a_reload_moves_whether_it_is_configured(self) -> None:
         assert not consent_configured()
@@ -137,21 +149,25 @@ class TestSettings:
             assert consent_configured()
         assert not consent_configured()
 
-    def test_a_list_of_the_wrong_shape_keeps_necessary_alone(self) -> None:
-        with override_next_settings(CONSENT={"CATEGORIES": "ads"}):
-            assert consent_categories() == ("necessary",)
-
     @pytest.mark.parametrize("mode", [True, False])
     def test_the_render_mode(self, mode) -> None:
         with override_next_settings(CONSENT={"SERVER_RENDER": mode}):
             assert server_render() is mode
 
-    def test_an_unusable_mode_reads_as_auto(self) -> None:
-        with override_next_settings(CONSENT={"SERVER_RENDER": "yes"}):
+    def test_auto_reads_as_none(self) -> None:
+        with override_next_settings(CONSENT={"SERVER_RENDER": "auto"}):
             assert server_render() is None
 
+    @pytest.mark.parametrize("mode", ["yes", None, 1])
+    def test_an_unusable_mode_refuses_the_read(self, mode) -> None:
+        with (
+            override_next_settings(CONSENT={"SERVER_RENDER": mode}),
+            pytest.raises(ImproperlyConfigured, match=r"\['SERVER_RENDER'\] must be"),
+        ):
+            server_render()
+
     def test_a_scope_without_the_mode_reads_the_default(self) -> None:
-        with override_next_settings(CONSENT={"CATEGORIES": ["analytics"]}):
+        with override_next_settings(CONSENT={"CATEGORIES": ["necessary", "analytics"]}):
             assert server_render() is None
 
 
@@ -169,7 +185,7 @@ class TestGetConsent:
 
     def test_the_cookie_is_read_and_held(self) -> None:
         request = consent_request("2:analytics|unknown:1")
-        with override_next_settings(CONSENT={"CATEGORIES": ["analytics"]}):
+        with override_next_settings(CONSENT={"CATEGORIES": ["necessary", "analytics"]}):
             consent = get_consent(request)
         assert consent == Consent(frozenset({NECESSARY, "analytics"}), decided=True)
         request.COOKIES["next_consent"] = "2::1"
@@ -230,7 +246,9 @@ class TestPayload:
 
     def test_the_entry_of_a_decided_visitor(self) -> None:
         consent = Consent(frozenset({NECESSARY, "marketing"}), decided=True)
-        with override_next_settings(CONSENT={"CATEGORIES": ["marketing", "ads"]}):
+        with override_next_settings(
+            CONSENT={"CATEGORIES": ["necessary", "marketing", "ads"]}
+        ):
             payload = consent_payload(consent)
         assert payload["categories"] == ["necessary", "marketing", "ads"]
         assert payload["decided"] is True
@@ -249,7 +267,9 @@ class TestPayload:
 def _consent_of(backend: type, *, debug: bool = False):
     path = f"{__name__}.{backend.__name__}"
     with (
-        override_next_settings(CONSENT={"BACKEND": path, "CATEGORIES": ["ads"]}),
+        override_next_settings(
+            CONSENT={"BACKEND": path, "CATEGORIES": ["necessary", "ads"]}
+        ),
         override_settings(DEBUG=debug),
     ):
         return [get_consent(consent_request("2:ads:1")) for _ in range(2)]

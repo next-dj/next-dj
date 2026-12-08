@@ -3,6 +3,12 @@
 Import from here when one module subscribes to several subsystems at once.
 """
 
+from next.assets.signals import (
+    asset_backend_loaded,
+    asset_registered,
+    collector_finalized,
+    html_injected,
+)
 from next.boundaries.signals import boundary_failed
 from next.components.signals import (
     component_backend_loaded,
@@ -68,12 +74,6 @@ from next.router.signals import (
 from next.scripts.signals import scripts_registered
 from next.seo.signals import sitemap_backend_loaded
 from next.server.signals import watch_specs_ready
-from next.static.signals import (
-    asset_registered,
-    collector_finalized,
-    html_injected,
-    static_backend_loaded,
-)
 from next.urls.signals import (
     intercept_registered,
     page_backend_loaded,
@@ -85,6 +85,7 @@ from next.urls.signals import (
 __all__ = [
     "action_dispatched",
     "action_registered",
+    "asset_backend_loaded",
     "asset_registered",
     "boundary_failed",
     "boundary_job_finished",
@@ -130,7 +131,6 @@ __all__ = [
     "sitemap_backend_loaded",
     "sse_stream_closed",
     "sse_stream_opened",
-    "static_backend_loaded",
     "stream_subscribed",
     "stream_unsubscribed",
     "template_loaded",

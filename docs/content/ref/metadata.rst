@@ -125,8 +125,8 @@ It answers the head markup as a ``SafeString``.
            return (format_html('<meta name="generator" content="{}">', "Acme CMS"),)
 
 ``NEXT_FRAMEWORK["METADATA"]["RENDERER"] = "site.metadata.SiteRenderer"`` installs it, and the framework builds it without arguments once and again on every ``settings_reloaded``.
-A path that does not import, names no concrete subclass, or a class whose constructor raises leaves the page on ``HtmlMetadataRenderer``, and :checkcode:`next.pages.E028` reports the path before the first render.
-While the path is broken every page is sent with ``Cache-Control: private, no-store``, and a build under ``DEBUG`` or ``STRICT_LOADING`` raises instead of falling back.
+A path that does not import or names no concrete subclass raises :exc:`~django.core.exceptions.ImproperlyConfigured` on every render, and :checkcode:`next.pages.E056` reports the path before the first render.
+A class whose constructor raises leaves the page on ``HtmlMetadataRenderer``, every page is then sent with ``Cache-Control: private, no-store``, and a build under ``DEBUG`` or ``STRICT_LOADING`` raises instead of falling back.
 A ``render`` that raises leaves the head empty, see :ref:`topics-failure-containment`.
 
 .. automodule:: next.pages.metadata.backends

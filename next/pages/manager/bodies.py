@@ -11,7 +11,6 @@ from django.http.response import HttpResponseBase
 from next.deps.context import ResolutionContext
 from next.deps.resolver import current_resolver
 from next.deps.runner import run_segment
-from next.deps.scope import bridged_scope
 from next.introspect import is_coroutine_callable
 from next.pages.graph import blaming
 from next.pages.loaders import (
@@ -20,7 +19,6 @@ from next.pages.loaders import (
     load_page_module,
     page_boundaries,
 )
-from next.pages.visits import visiting
 
 from .containment import PageContainment
 
@@ -90,7 +88,7 @@ class PageBodies(PageContainment):
     ) -> BodyResolution:
         """Resolve the page body per-request.
 
-        An `HttpResponseBase` from `render()` bypasses the layout and static pipelines.
+        An `HttpResponseBase` from `render()` bypasses the layout and asset pipelines.
         """
         if module is not None:
             render_func = getattr(module, "render", None)
@@ -174,34 +172,13 @@ class PageBodies(PageContainment):
                 ),
             )
 
-    def authorization_outcome(
-        self,
-        file_path: Path,
-        request: HttpRequest,
-        visit_url: str | None,
-        url_kwargs: Mapping[str, object] | None = None,
-    ) -> tuple[HttpResponseBase | None, bool]:
-        """Resolve a page body once, returning its short-circuit response and its kind.
+    def renders(self, file_path: Path) -> bool:
+        """Return whether a `render()` builds the body of `file_path`, read unrun.
 
-        `render()` sees a GET visit of `visit_url`, a page without it authorizes anyone.
+        Such a body has no template source, so no zone of it composes out of band.
         """
-        module, error = load_page_module(file_path)
-        if error is not None:
-            # Not Http404, since it names the caller URL, and continuing skips guards.
-            raise error
-        render_func = getattr(module, "render", None) if module is not None else None
-        if not callable(render_func):
-            return None, False
-        with visiting(request, visit_url) as visit:
-            if is_coroutine_callable(render_func):
-                context = ResolutionContext.for_page(visit, url_kwargs or {}, {})
-                acall = partial(current_resolver().acall, render_func, context)
-                resolution = _classified(bridged_scope({}, acall), file_path)
-            else:
-                resolution = self._call_render_function(
-                    render_func, file_path, visit, url_kwargs or {}, {}
-                )
-        return resolution.http_response, resolution.dynamic
+        module, _error = load_page_module(file_path)
+        return callable(getattr(module, "render", None))
 
 
 __all__ = ["BodyResolution", "PageBodies"]

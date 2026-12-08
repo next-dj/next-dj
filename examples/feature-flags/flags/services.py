@@ -28,7 +28,7 @@ def flag_names() -> list[str]:
 def set_enabled_flags(*, enabled_names: Iterable[str]) -> None:
     """Switch on exactly the flags in `enabled_names`, saving only the rows that move.
 
-    Each row saves on its own, so the `post_save` receiver drops its cache entry.
+    Each row saves on its own, so its cache entry is dropped when the block commits.
     """
     wanted = set(enabled_names)
     with transaction.atomic():

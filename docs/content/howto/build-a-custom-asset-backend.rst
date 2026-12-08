@@ -4,7 +4,7 @@ Resolve asset URLs through a custom backend
 ===========================================
 
 Pick this page when the asset URL must come from an external source such as a Vite manifest.
-To change only the tag markup or attributes, see :doc:`/content/howto/write-a-static-backend`.
+To change only the tag markup or attributes, see :doc:`/content/howto/write-an-asset-backend`.
 
 Problem
 -------
@@ -17,7 +17,8 @@ Solution
 
 Subclass ``StaticFilesBackend``.
 Override ``register_file`` to resolve the URL your own way and delegate every other kind to the parent.
-Register the kind through ``next.static.default_kinds`` against a bundled renderer and point ``STATIC_BACKENDS`` at the subclass.
+Register the kind through ``next.assets.default_kinds`` against a bundled renderer and point ``ASSET_BACKENDS`` at the subclass.
+The ``kanban`` and ``live-polls`` examples share the backend this page walks through, ``examples/_shared/next_dj_examples_shared/vite.py``.
 
 Walkthrough
 -----------
@@ -28,119 +29,92 @@ Resolve URLs in ``register_file``
 ``register_file`` is the only abstract method on the backend contract, and it covers co-located files.
 The default implementation maps a logical name onto the Django staticfiles namespace.
 A custom backend can intercept one kind and resolve it elsewhere, then delegate every other kind to the parent.
-References authored in a template tag or a module list travel through ``resolve_url`` instead, which a backend reading a build manifest overrides the same way, see :ref:`topics-static-name-resolution-backend`.
+References authored in a template tag or a module list travel through ``resolve_url`` instead, which a backend reading a build manifest overrides the same way, see :ref:`topics-assets-name-resolution-backend`.
 
 .. code-block:: python
-   :caption: kanban/backends.py
-
-   from __future__ import annotations
+   :caption: next_dj_examples_shared/vite.py
 
    import json
-   import logging
    from collections.abc import Mapping
    from pathlib import Path
    from typing import Any
 
    from django.contrib.staticfiles.storage import staticfiles_storage
 
-   from next.static import StaticFilesBackend
+   from next.assets import StaticFilesBackend
 
-   logger = logging.getLogger(__name__)
+   class ViteBuildError(RuntimeError):
+       """A Vite asset has neither a dev server nor a built file to be served from."""
 
    class ViteManifestBackend(StaticFilesBackend):
        def __init__(self, config: Mapping[str, Any] | None = None) -> None:
            super().__init__(config)
            opts = dict(self.config.get("OPTIONS") or {})
-           self._dev_origin: str = opts.get("DEV_ORIGIN", "")
-           self._vite_root: str = opts.get("VITE_ROOT", "")
-           self._manifest_path: str = opts.get("MANIFEST_PATH", "")
-           self._manifest_data: dict[str, Any] | None = None
-           self._manifest_missing_warned = False
+           self._kind = str(opts.get("KIND", ""))
+           self._dist = str(opts.get("DIST", ""))
+           self._dev_origin = str(opts.get("DEV_ORIGIN", ""))
+           self._vite_root = str(opts.get("VITE_ROOT", ""))
+           self._manifest_path = str(opts.get("MANIFEST_PATH", ""))
+           self._manifest: dict[str, Any] | None = None
 
-       def register_file(
-           self,
-           source_path: Path,
-           logical_name: str,
-           kind: str,
-       ) -> str:
-           if kind != "jsx":
+       def register_file(self, source_path: Path, logical_name: str, kind: str) -> str:
+           if kind != self._kind:
                return super().register_file(source_path, logical_name, kind)
+           entry = self._entry(source_path)
            if self._dev_origin:
-               return self._build_dev_url(source_path)
-           if self._manifest_path:
-               return self._resolve_from_manifest(source_path, logical_name)
-           return super().register_file(source_path, logical_name, kind)
+               return f"{self._dev_origin}/{entry}"
+           built = self._built().get(entry)
+           if built is None:
+               msg = (
+                   f"The Vite manifest does not contain {entry}, so the build is "
+                   "stale. Run `npm run build` again."
+               )
+               raise ViteBuildError(msg)
+           return str(staticfiles_storage.url(f"{self._dist}/{built['file']}"))
 
-       def _build_dev_url(self, source_path: Path) -> str:
+       def _entry(self, source_path: Path) -> str:
            if self._vite_root:
                try:
-                   rel = source_path.relative_to(Path(self._vite_root))
+                   return str(source_path.relative_to(Path(self._vite_root)))
                except ValueError:
                    pass
-               else:
-                   return f"{self._dev_origin}/{rel}"
-           return f"{self._dev_origin}/{source_path.name}"
+           return source_path.name
 
-The constructor reads its own keys from the ``OPTIONS`` mapping.
+The constructor reads its own keys from the ``OPTIONS`` mapping, so one class serves any project that names its kind in ``KIND`` and its build directory in ``DIST``.
 ``register_file`` receives the absolute ``source_path``, the extension-free ``logical_name``, and the registered ``kind``.
-Every kind except ``jsx`` falls straight through to ``super().register_file``.
-A ``VITE_ROOT`` that does not contain the source file makes ``relative_to`` raise ``ValueError``, which discovery logs and swallows, so guard the call and fall back rather than losing the asset.
+Every kind except the configured one falls straight through to ``super().register_file``.
+``_entry`` builds the path Vite knows the file by, relative to ``VITE_ROOT``, and falls back to the bare filename for a file outside it.
+With ``DEV_ORIGIN`` set the URL points at the Vite dev server, which compiles the source on request.
 
 Read the Vite manifest
 ~~~~~~~~~~~~~~~~~~~~~~
 
 A production build writes hashed filenames into ``dist/.vite/manifest.json``.
-The backend reads that file once, caches it, and looks up the built output.
-A missing manifest logs one warning and falls back to staticfiles so the dev workflow stays unblocked.
-The four methods below sit inside the ``ViteManifestBackend`` class body shown above, at the same indentation as ``register_file``.
-The zero-argument ``super()`` call they use resolves only from there.
+The backend reads that file on the first lookup and keeps it for the life of the backend.
+The method below sits inside the ``ViteManifestBackend`` class body shown above, at the same indentation as ``register_file``.
 
 .. code-block:: python
-   :caption: kanban/backends.py, methods of ViteManifestBackend
+   :caption: next_dj_examples_shared/vite.py, a method of ViteManifestBackend
 
-   def _resolve_from_manifest(self, source_path: Path, logical_name: str) -> str:
-       manifest = self._load_manifest()
-       if manifest is None:
-           return super().register_file(source_path, logical_name, "jsx")
-       key = self._manifest_key(source_path)
-       entry = manifest.get(key)
-       if entry:
-           built = entry["file"]
-           return str(staticfiles_storage.url(f"kanban/dist/{built}"))
-       return super().register_file(source_path, logical_name, "jsx")
-
-   def _manifest_key(self, source_path: Path) -> str:
-       if self._vite_root:
-           try:
-               return str(source_path.relative_to(Path(self._vite_root)))
-           except ValueError:
-               pass
-       return source_path.name
-
-   def _load_manifest(self) -> dict[str, Any] | None:
-       if self._manifest_data is not None:
-           return self._manifest_data
-       path = Path(self._manifest_path)
-       if not path.exists():
-           if not self._manifest_missing_warned:
-               logger.warning(
-                   "Vite manifest not found at %s. Falling back to staticfiles. "
-                   "Run `npm run build` to generate it.",
-                   path,
+   def _built(self) -> dict[str, Any]:
+       if self._manifest is None:
+           path = Path(self._manifest_path)
+           if not self._manifest_path or not path.exists():
+               where = f"is missing at {path}" if self._manifest_path else "is not set"
+               msg = (
+                   "There is no Vite manifest and no dev server. "
+                   f"The manifest {where} and DEV_ORIGIN is empty. "
+                   "Run `npm install && npm run build`, or start `npm run dev` "
+                   "and point DEV_ORIGIN at it."
                )
-               self._manifest_missing_warned = True
-           return None
-       with path.open() as f:
-           self._manifest_data = json.load(f)
-       return self._manifest_data
+               raise ViteBuildError(msg)
+           self._manifest = json.loads(path.read_text())
+       return self._manifest
 
-   def forget_urls(self) -> None:
-       super().forget_urls()
-       self._manifest_data = None
-
-``_manifest_key`` builds the lookup key relative to ``VITE_ROOT`` and falls back to the bare filename.
-URL resolution delegates to ``staticfiles_storage`` so manifest storage, S3 storage, and CDN settings still apply to the hashed output.
-``forget_urls`` drops the parsed manifest with the base memo whenever the staticfiles storage is rebuilt.
+The backend has two resolution modes and no third, a dev server URL when ``DEV_ORIGIN`` is set and a hashed manifest entry otherwise.
+A ``.jsx`` source cannot run in a browser, so serving it unbuilt would ship a page that loads and does nothing.
+A missing manifest, or a manifest without the file a page asks for, raises ``ViteBuildError`` naming the command that fixes it instead.
+The hashed output resolves through ``staticfiles_storage``, so manifest storage, S3 storage, and CDN settings still apply to it.
 
 Register the kind
 ~~~~~~~~~~~~~~~~~
@@ -154,7 +128,7 @@ Register the ``page`` stem too so discovery picks up ``page.jsx`` alongside ``pa
 
    from django.apps import AppConfig
 
-   from next.static import default_kinds, default_stems
+   from next.assets import default_kinds, default_stems
 
    class KanbanConfig(AppConfig):
        default_auto_field = "django.db.models.BigAutoField"
@@ -169,7 +143,7 @@ Register the ``page`` stem too so discovery picks up ``page.jsx`` alongside ``pa
            )
            default_stems.register("template", "page")
 
-See :doc:`/content/topics/static-assets/asset-kinds` for the ``register`` signature.
+See :doc:`/content/topics/assets/asset-kinds` for the ``register`` signature.
 The ``scripts`` slot means ``{% collect_scripts %}`` in the layout emits the tag.
 The manager looks the renderer up on the active backend with ``getattr`` per asset.
 A subclass that needs a tag shape the bundled methods do not produce can add its own renderer method and name it here.
@@ -177,26 +151,30 @@ A subclass that needs a tag shape the bundled methods do not produce can add its
 Register the backend
 ~~~~~~~~~~~~~~~~~~~~
 
-List the subclass in ``STATIC_BACKENDS``.
+List the class in ``ASSET_BACKENDS``.
 Every key under ``OPTIONS`` reaches the backend through the ``config`` property.
 
 .. code-block:: python
    :caption: config/settings.py
 
+   VITE_MANIFEST = BASE_DIR / "kanban/static/kanban/dist/.vite/manifest.json"
+
    NEXT_FRAMEWORK = {
-       "STATIC_BACKENDS": [
+       "ASSET_BACKENDS": [
            {
-               "BACKEND": "kanban.backends.ViteManifestBackend",
+               "BACKEND": "next_dj_examples_shared.vite.ViteManifestBackend",
                "OPTIONS": {
-                   "DEV_ORIGIN": "http://localhost:5173",
+                   "KIND": "jsx",
+                   "DIST": "kanban/dist",
+                   "DEV_ORIGIN": os.environ.get("VITE_ORIGIN", ""),
                    "VITE_ROOT": str(BASE_DIR),
-                   "MANIFEST_PATH": str(
-                       BASE_DIR / "kanban/static/kanban/dist/.vite/manifest.json"
-                   ),
+                   "MANIFEST_PATH": str(VITE_MANIFEST),
                },
            },
        ],
    }
+
+The origin alone decides the mode, so a stale ``dist/`` never silently changes how ``runserver`` behaves.
 
 Ship the asset
 ~~~~~~~~~~~~~~
@@ -219,29 +197,10 @@ Verification
 
 Run ``uv run python manage.py check`` and confirm no warnings.
 
-Load a board page and inspect the HTML source.
-A ``<script type="module">`` tag points at the ``.jsx`` asset.
-With a Vite build present, the ``src`` is the hashed file from ``dist/.vite/manifest.json``.
-Delete the manifest and reload.
-The page still renders and the log carries a single fallback warning.
-
-The fallback warning reaches the console only when ``LOGGING`` routes the ``kanban.backends`` logger to a handler at ``WARNING`` or below.
-Django's default configuration sends warnings to ``stderr`` in development.
-In production, add an explicit entry.
-
-.. code-block:: python
-   :caption: config/settings.py
-
-   LOGGING = {
-       "version": 1,
-       "disable_existing_loggers": False,
-       "handlers": {
-           "console": {"class": "logging.StreamHandler"},
-       },
-       "loggers": {
-           "kanban.backends": {"handlers": ["console"], "level": "WARNING"},
-       },
-   }
+Run ``npm run build``, leave ``VITE_ORIGIN`` empty, load a board page and inspect the HTML source.
+A ``<script type="module">`` tag points at the hashed file the manifest names for each ``.jsx`` asset.
+Start ``npm run dev`` with ``VITE_ORIGIN`` pointing at it and reload, and the ``src`` points at the dev server instead.
+Delete the manifest, clear ``VITE_ORIGIN``, and reload, and the page fails with ``ViteBuildError`` naming the build command.
 
 See also
 --------
@@ -249,5 +208,5 @@ See also
 .. seealso::
 
    :doc:`/content/howto/add-a-new-asset-kind` for registering a kind against a bundled renderer.
-   :doc:`/content/howto/write-a-static-backend` for attribute-only and URL rewriting backends.
-   :doc:`/content/topics/static-assets/index` for the static pipeline overview.
+   :doc:`/content/howto/write-an-asset-backend` for attribute-only and URL rewriting backends.
+   :doc:`/content/topics/assets/index` for the asset pipeline overview.

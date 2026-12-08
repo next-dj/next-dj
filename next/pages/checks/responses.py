@@ -19,26 +19,27 @@ from next.checks.common import (
     get_route_manager,
     iter_scanned_page_pairs,
 )
+from next.conf import next_framework_settings
 from next.conf.defaults import USER_SETTING
-from next.csrf import CsrfDelivery, csrf_delivery, csrf_url
+from next.csrf import CsrfDelivery, csrf_delivery, csrf_url, delivery_mode
 from next.pages.codes import (
     E_PAGE_CSRF_DELIVERY_UNKNOWN,
     E_PAGE_CSRF_ENDPOINT_UNROUTED,
     E_PAGE_RESPONSE_DECLARATION_INVALID,
-    W_PAGE_CONDITIONAL_GET_ORDER,
     W_PAGE_CSRF_SESSIONS_PRIVATE,
     W_PAGE_SHARED_CSRF_TOKEN_TAG,
     W_PAGE_SHARED_LOCALE_MIXED,
 )
+from next.pages.frames import frame_problems
 from next.pages.loaders import load_python_module_memo
 from next.pages.responses import cache_control, cache_problems, headers_problems
-from next.utils import is_middleware, middleware_listed
+from next.utils import middleware_listed
 
 from .composed import iter_composed_pages
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterator
     from pathlib import Path
 
     from django.template.base import Template
@@ -47,39 +48,13 @@ if TYPE_CHECKING:
 
 
 _LOCALE_MIDDLEWARE: Final = "django.middleware.locale.LocaleMiddleware"
-_CONDITIONAL_GET: Final = "django.middleware.http.ConditionalGetMiddleware"
-_UPDATE_CACHE: Final = "django.middleware.cache.UpdateCacheMiddleware"
-_CACHE_GUARD: Final = "next.middleware.SharedCacheGuardMiddleware"
-_COOKIELESS_MIDDLEWARE: Final = frozenset(
-    {
-        "django.middleware.security.SecurityMiddleware",
-        "django.middleware.gzip.GZipMiddleware",
-        "django.middleware.common.CommonMiddleware",
-        "django.middleware.clickjacking.XFrameOptionsMiddleware",
-        "django.middleware.csp.ContentSecurityPolicyMiddleware",
-        "next.site.middleware.RobotsHeaderMiddleware",
-        "next.middleware.CompressionMiddleware",
-    }
-)
-"""Middleware known to set no cookie, so it may sit above `ConditionalGetMiddleware`.
-
-A subclass counts as its base class.
-"""
 _RUNTIME_TAG: Final = "collect_scripts"
 _MIN_LANGUAGES: Final = 2
 _NAMED_PAGES: Final = 3
 
 
-def _middleware_index(middleware: Iterable[object], base: str) -> int | None:
-    """Return where the first entry `is_middleware` matches sits, `None` for none."""
-    for index, entry in enumerate(middleware):
-        if is_middleware(entry, base):
-            return index
-    return None
-
-
-def _page_modules() -> Iterator[tuple[Path, object, object]]:
-    """Yield each routed `page.py` that imports, with its `cache` and `headers`."""
+def _page_modules() -> Iterator[tuple[Path, object, object, object]]:
+    """Yield each routed `page.py` that imports, with its response declarations."""
     route_manager, _errors = get_route_manager()
     if route_manager is None:
         return
@@ -94,6 +69,7 @@ def _page_modules() -> Iterator[tuple[Path, object, object]]:
                     page_path,
                     getattr(module, "cache", None),
                     getattr(module, "headers", None),
+                    getattr(module, "frame_ancestors", None),
                 )
 
 
@@ -101,12 +77,13 @@ def _page_modules() -> Iterator[tuple[Path, object, object]]:
 def check_page_response_declarations(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Require readable `cache` and `headers` in every `page.py` (`next.pages.E037`)."""
+    """Require readable response declarations in every `page.py` (`next.pages.E053`)."""
     errors: list[CheckMessage] = []
-    for page_path, cache, headers in _page_modules():
+    for page_path, cache, headers, frame in _page_modules():
         for name, value, problems in (
             ("cache", cache, cache_problems(cache)),
             ("headers", headers, headers_problems(headers)),
+            ("frame_ancestors", frame, frame_problems(frame)),
         ):
             if problems:
                 errors.append(
@@ -122,16 +99,16 @@ def check_page_response_declarations(
 
 @register(NEXT)
 def check_csrf_delivery(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require `CSRF_DELIVERY` to name a delivery mode (`next.pages.E038`)."""
+    """Require `CSRF_DELIVERY` to name a delivery mode (`next.pages.E054`)."""
     raw = getattr(settings, USER_SETTING, None)
     value = raw.get("CSRF_DELIVERY") if isinstance(raw, dict) else None
-    if not isinstance(value, str) or value in set(CsrfDelivery):
+    if not isinstance(value, str) or delivery_mode(value):
         return []
     modes = ", ".join(repr(mode.value) for mode in CsrfDelivery)
     return [
         E_PAGE_CSRF_DELIVERY_UNKNOWN.emit(
             f"NEXT_FRAMEWORK['CSRF_DELIVERY'] is {value!r}, which names no delivery "
-            f"mode, so pages deliver the token as under 'auto'. Write one of {modes}.",
+            f"mode, so the first page render raises. Write one of {modes}.",
             obj=settings,
         )
     ]
@@ -145,6 +122,8 @@ def check_csrf_endpoint_reversible(
 
     `auto` defers only on a page a shared cache may store, so it needs one such page.
     """
+    if not delivery_mode(next_framework_settings.CSRF_DELIVERY):
+        return []
     mode = csrf_delivery()
     if mode is CsrfDelivery.EAGER:
         return []
@@ -202,7 +181,9 @@ def shared_page_paths() -> tuple[Path, ...]:
     return _shared_paths.get(
         route_manager,
         lambda: tuple(
-            path for path, cache, _headers in _page_modules() if _declared_shared(cache)
+            path
+            for path, cache, _headers, _frame in _page_modules()
+            if _declared_shared(cache)
         ),
     )
 
@@ -231,54 +212,6 @@ def check_csrf_in_session(*args: object, **kwargs: object) -> list[CheckMessage]
         "in its cookie, or drop the shared cache.",
         W_PAGE_CSRF_SESSIONS_PRIVATE,
     )
-
-
-def _guarded(middleware: list[object]) -> bool:
-    """Whether `SharedCacheGuardMiddleware` sees every response a cookie is set on.
-
-    Only `UpdateCacheMiddleware` may sit above it, else the public copy is stored first.
-    """
-    index = _middleware_index(middleware, _CACHE_GUARD)
-    if index is None:
-        return False
-    update = _middleware_index(middleware, _UPDATE_CACHE)
-    if update is not None and update > index:
-        return False
-    return all(is_middleware(entry, _UPDATE_CACHE) for entry in middleware[:index])
-
-
-@register(NEXT)
-def check_conditional_get_order(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn when a cookie may be set on a shared 304 (`next.pages.W020`).
-
-    `ConditionalGetMiddleware` copies a shared cache onto the 304 it builds.
-    """
-    middleware = list(getattr(settings, "MIDDLEWARE", None) or ())
-    position = _middleware_index(middleware, _CONDITIONAL_GET)
-    if position is None or _guarded(middleware):
-        return []
-    outer = [
-        str(name)
-        for name in middleware[:position]
-        if not any(is_middleware(name, quiet) for quiet in _COOKIELESS_MIDDLEWARE)
-    ]
-    pages = shared_page_paths() if outer else ()
-    if not pages:
-        return []
-    return [
-        W_PAGE_CONDITIONAL_GET_ORDER.emit(
-            f"settings.MIDDLEWARE lists {', '.join(outer)} above "
-            "ConditionalGetMiddleware, and it may set a cookie on the 304 that "
-            "middleware builds after the page made its response private, so a public "
-            "304 could carry Set-Cookie into a shared cache. Pages affected: "
-            f"{_listed(pages)}.",
-            hint=(
-                "List ConditionalGetMiddleware above it in settings.MIDDLEWARE, or "
-                f"list {_CACHE_GUARD} first, which makes such a response private."
-            ),
-            obj=settings,
-        )
-    ]
 
 
 def shared_pages() -> Iterator[tuple[Path, Template]]:
@@ -364,7 +297,6 @@ def check_shared_page_responses(*args: object, **kwargs: object) -> list[CheckMe
 
 
 __all__ = [
-    "check_conditional_get_order",
     "check_csrf_delivery",
     "check_csrf_endpoint_reversible",
     "check_csrf_in_session",

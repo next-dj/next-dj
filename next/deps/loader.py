@@ -27,6 +27,7 @@ from next.bridge.hops import (
 from next.bridge.loop import running_loop
 from next.bridge.request import serve_until
 from next.bridge.tasks import StealableTask
+from next.caches import FORK, PerThread, pure_cache
 from next.conf.loader import loader_settings
 from next.introspect import (
     callable_name,
@@ -112,15 +113,17 @@ class _Refusal(QuitParentExecutor):
         raise RuntimeError(self.message)
 
 
-class _Held(threading.local):
+class _Held:
     """The sync batches whose call runs on this thread, outermost first."""
+
+    __slots__ = ("batches",)
 
     def __init__(self) -> None:
         """Hold no batch on a new thread."""
         self.batches: list[_Batch] = []
 
 
-_held = _Held()
+_held = PerThread(_Held, depends=(FORK,))
 
 
 def _wait(future: Future[Any]) -> None:
@@ -136,7 +139,7 @@ def _refuse_cycle(batch: _Batch, key: object) -> None:
     """
     chain: Sequence[_Batch] = _running.get()
     if batch not in chain:
-        chain = _held.batches
+        chain = _held.get().batches
         if batch not in chain:
             return
     names = [callable_name(held.loader.batch) for held in chain[chain.index(batch) :]]
@@ -531,7 +534,7 @@ class _Hub:
         else:
             context = _detached(self._captured.restore())
         context.run(_running.set, (*_running.get(), batch))
-        held = _held.batches
+        held = _held.get().batches
         held.append(batch)
         try:
             context.run(self._call, batch)
@@ -764,7 +767,7 @@ class Loader[K: Hashable, V]:
         if hub is None:
             return self._alone_sync(key)
         entry = hub.cached(self, key)
-        waiting = _wait if _held.batches else serve_until
+        waiting = _wait if _held.get().batches else serve_until
         if entry is None:
             admitted = hub.admission(self, key)
             waiting(admitted)
@@ -1009,7 +1012,10 @@ class _RowLoader[M: Model](Loader[Hashable, M]):
         return pk
 
 
-_row_loaders: dict[type[Model], Loader[Hashable, Any]] = {}
+@pure_cache()
+def _row_loader(model: type[Model]) -> Loader[Hashable, Any]:
+    """Return the one row loader of `model`, whose batches follow the request scope."""
+    return _RowLoader(model)
 
 
 def rows[M: Model](model: type[M]) -> Loader[Hashable, M]:
@@ -1017,10 +1023,7 @@ def rows[M: Model](model: type[M]) -> Loader[Hashable, M]:
 
     It reads the default manager with no access scoping, unlike `DObject`.
     """
-    loader = _row_loaders.get(model)
-    if loader is None:
-        loader = _row_loaders.setdefault(model, _RowLoader(model))
-    return cast("Loader[Hashable, M]", loader)
+    return cast("Loader[Hashable, M]", _row_loader(model))
 
 
 def _fetch_rows[M: Model](

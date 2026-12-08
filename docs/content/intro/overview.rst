@@ -82,7 +82,7 @@ Co-located assets.
    A file whose stem matches the ``template.djx``, ``layout.djx``, or ``component.djx`` beside it is discovered as that owner's asset instead, so ``component.css`` and ``component.js`` belong to the component that owns them.
    The ``{% collect_styles %}`` and ``{% collect_scripts %}`` tags mark the collector slots in the layout where the collected assets of the rendered page land.
    A file that no page or component owns, such as a compiled bundle, is named in a tag and resolved through Django staticfiles, which is where ``{% static %}`` reads from as well.
-   See :doc:`/content/topics/static-assets/index`.
+   See :doc:`/content/topics/assets/index`.
 
 Metadata and SEO.
    The head of a page costs a block in every template and a sitemap and robots view kept by hand.
@@ -96,11 +96,12 @@ What next.dj does not replace
 
 The ORM, migrations, admin, auth, and middleware stay the same as in a stock Django project.
 next.dj adds the ``NEXT_FRAMEWORK`` dict, includes ``next.urls`` for the file router, and resolves ``.djx`` through ``DjxTemplateLoader``.
-Standard ``.html`` templates in other apps keep rendering, and they gain the framework tags, because next.dj registers its template tag libraries as Django builtins.
+Standard ``.html`` templates in other apps keep rendering, and they gain the framework tags, because the ``next.templates.NextTemplates`` backend the project names in ``TEMPLATES`` adds the tag libraries as Django builtins.
 
-One parsing change reaches the lexer every template in the process shares.
-The framework adds a line-spanning branch to Django's template tag pattern at startup, and that branch matches only next.dj's own block tags, so one of them may span several lines.
+One parsing change applies to the templates of that backend alone.
+Its lexer adds a line-spanning branch to Django's template tag pattern, and that branch matches only the block tags of the libraries the backend adds, so one of them may span several lines.
 Every other tag keeps its stock behaviour, a newline inside it still ends it, and ``{{ ... }}`` and ``{# ... #}`` are untouched, so an existing template needs no adjustment before adopting next.dj.
+The lexing of every other engine, and of a ``django.template.Template`` built directly, stays Django's.
 :doc:`/content/ref/template-tags` states the rule.
 
 The nouns *page*, *layout*, *component*, *action*, and *context function* carry a specific meaning throughout this manual, and :doc:`/content/misc/glossary` defines each one.
@@ -116,8 +117,9 @@ A minimal project
 -----------------
 
 Once installed, the smallest next.dj project is a ``page.py`` plus a ``template.djx`` under an app's ``pages/`` directory such as ``notes/pages/``.
-It also needs a one-line ``include("next.urls")`` in ``config/urls.py``.
-Settings are optional, see :doc:`install`.
+The project around it needs four edits, all required, which :ref:`intro-install-project` lists with the lines to paste.
+They are ``"next"`` in ``INSTALLED_APPS`` above ``django.contrib.staticfiles``, the ``next.templates.NextTemplates`` backend in ``TEMPLATES``, the ``next.assets.NextStaticFilesFinder`` finder in ``STATICFILES_FINDERS``, and ``include("next.urls")`` in ``config/urls.py``.
+The ``NEXT_FRAMEWORK`` setting is optional.
 Every new directory under ``pages/`` then adds another page without touching the URL configuration.
 
 .. seealso::

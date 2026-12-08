@@ -6,9 +6,10 @@ from typing import Final, cast
 
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
-from django.template import Template, TemplateSyntaxError
+from django.template import TemplateSyntaxError
 from django.template.base import NodeList
 
+from next import djx
 from next.checks import NEXT, register
 from next.components.sources import components_listed, get_components_manager
 from next.conf import next_framework_settings
@@ -110,7 +111,7 @@ def _searched_templates(
         if path in search.memo:
             continue
         try:
-            compiled = Template(text)
+            compiled = djx.Template(text)
         except TemplateSyntaxError:
             continue
         yield path, compiled.nodelist, path

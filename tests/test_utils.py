@@ -6,15 +6,26 @@ from unittest.mock import patch
 
 import pytest
 from django.apps import apps
-from django.core.exceptions import AppRegistryNotReady
+from django.conf import settings
+from django.core.exceptions import (
+    AppRegistryNotReady,
+    BadRequest,
+    PermissionDenied,
+    SuspiciousOperation,
+)
+from django.core.signals import got_request_exception
+from django.http import Http404
+from django.http.multipartparser import MultiPartParserError
 from django.middleware.locale import LocaleMiddleware
 from django.template import Template
 from django.test import override_settings
 from django.utils.module_loading import import_string
+from django.utils.regex_helper import normalize
 
 from next.caches import FRAMEWORK, SETTINGS
 from next.conf import next_framework_settings
 from next.errors import DurationError, InvalidDirsError
+from next.testing import capture_signals
 from next.urls.dispatcher import scan_pages_tree
 from next.utils import (
     INTERCEPT_PATTERN,
@@ -26,6 +37,7 @@ from next.utils import (
     app_holding,
     child_nodelists,
     classify_dirs_entries,
+    exception_response,
     exec_module_file,
     int_between,
     is_dynamic_trail,
@@ -39,6 +51,7 @@ from next.utils import (
     middleware_installed,
     middleware_listed,
     misrooted,
+    missing_dirs_trees,
     non_negative_number,
     open_elements,
     page_roots_shape_error,
@@ -117,44 +130,57 @@ class TestClassifyDirsEntries:
         assert roots == [pages.resolve()]
         assert segs == frozenset()
 
-    def test_slash_path_that_is_file_becomes_segment(self, tmp_path: Path) -> None:
-        """A slashed path that exists as a file is read as a segment name."""
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            pytest.param("/srv/missing/pages", id="absolute"),
+            pytest.param("missing/pages", id="relative"),
+            pytest.param("drafts\\hidden", id="backslashed"),
+            pytest.param("/srv/app\\pages", id="absolute_backslashed"),
+            pytest.param("\\", id="separator_alone"),
+        ],
+    )
+    def test_a_path_that_names_no_directory_is_no_segment(
+        self, tmp_path: Path, entry: str
+    ) -> None:
+        """An entry spelled as a path never falls back to a segment name."""
+        assert classify_dirs_entries([entry], tmp_path) == ([], frozenset())
+        assert missing_dirs_trees([entry], tmp_path) == [entry]
+
+    def test_a_path_that_names_a_file_is_missing(self, tmp_path: Path) -> None:
+        """A slashed entry naming a file is no tree, so it is missing as well."""
         f = tmp_path / "a" / "b"
         f.parent.mkdir(parents=True)
         f.write_text("x")
-        roots, segs = classify_dirs_entries([Path("a/b")], tmp_path)
-        assert roots == []
-        assert "b" in segs
+        assert classify_dirs_entries([Path("a/b")], tmp_path) == ([], frozenset())
+        assert missing_dirs_trees([Path("a/b")], tmp_path) == [Path("a/b")]
 
-    def test_a_relative_windows_entry_reads_its_last_component(
-        self, tmp_path: Path
-    ) -> None:
-        """A backslashed relative entry read on POSIX carries no separator of its own."""
-        roots, segs = classify_dirs_entries(["drafts\\hidden"], tmp_path)
-        assert roots == []
-        assert segs == frozenset({"hidden"})
+    def test_a_relative_path_without_a_base_dir_is_missing(self) -> None:
+        """Without a base dir a slashed entry names nothing it could resolve."""
+        assert missing_dirs_trees(["src/pages"], None) == ["src/pages"]
 
-    def test_an_absolute_entry_keeps_a_backslash_as_part_of_its_name(self) -> None:
-        """On POSIX an absolute entry already separates, so a backslash is a name."""
-        roots, segs = classify_dirs_entries(["/srv/app\\pages"], None)
-        assert roots == []
-        assert segs == frozenset({"app\\pages"})
+    def test_trees_and_bare_names_are_never_missing(self, tmp_path: Path) -> None:
+        """Only a path naming no directory is missing, a bare name is a segment."""
+        assert missing_dirs_trees([tmp_path, "shop", None, ""], tmp_path) == []
 
     def test_a_relative_entry_without_a_base_dir_becomes_a_segment(self) -> None:
-        """Without a base dir a relative entry can only name a URL segment."""
+        """Without a base dir a bare name can only name a URL segment."""
         roots, segs = classify_dirs_entries(["shop"], None)
+        assert roots == []
+        assert segs == frozenset({"shop"})
+
+    def test_a_bare_name_that_names_a_file_stays_a_segment(
+        self, tmp_path: Path
+    ) -> None:
+        """Only a directory makes a bare name a tree, any other name is a segment."""
+        (tmp_path / "shop").write_text("x")
+        roots, segs = classify_dirs_entries(["shop"], tmp_path)
         assert roots == []
         assert segs == frozenset({"shop"})
 
     def test_skips_empty_and_dot_entries(self) -> None:
         """Empty strings and dot entries are ignored."""
-        roots, segs = classify_dirs_entries(["", ".", None], Path("/tmp"))
-        assert roots == []
-        assert segs == frozenset()
-
-    def test_an_entry_of_separators_alone_names_no_segment(self, tmp_path) -> None:
-        """A separator-only entry reaches `skip_dir_names` as nothing at all."""
-        roots, segs = classify_dirs_entries(["\\", "./"], tmp_path)
+        roots, segs = classify_dirs_entries(["", ".", "./", None], Path("/tmp"))
         assert roots == []
         assert segs == frozenset()
 
@@ -187,6 +213,28 @@ class TestTemplateEditsWatched:
             assert template_edits_watched() is True
             with override_settings(DEBUG=False):
                 assert template_edits_watched() is False
+            assert template_edits_watched() is True
+
+    def test_the_answer_holds_until_the_settings_move(self, monkeypatch) -> None:
+        """A write without `setting_changed` is read once `SETTINGS` moves."""
+        with override_settings(DEBUG=True):
+            assert template_edits_watched() is True
+            monkeypatch.setattr(settings, "DEBUG", False)
+            assert template_edits_watched() is True
+            SETTINGS.move()
+            assert template_edits_watched() is False
+            monkeypatch.undo()
+            SETTINGS.move()
+            assert template_edits_watched() is True
+
+    def test_a_framework_reload_reads_the_setting_again(self, monkeypatch) -> None:
+        with override_settings(DEBUG=True):
+            assert template_edits_watched() is True
+            monkeypatch.setattr(settings, "DEBUG", False)
+            next_framework_settings.reload()
+            assert template_edits_watched() is False
+            monkeypatch.undo()
+            next_framework_settings.reload()
             assert template_edits_watched() is True
 
 
@@ -372,6 +420,12 @@ class TestRegexTrail:
     )
     def test_a_regex_becomes_a_trail(self, regex: str, trail: str) -> None:
         assert regex_trail(regex) == trail
+
+    def test_django_builds_the_reversal_form_the_trail_reads(self) -> None:
+        """The helper is undocumented, so its shape is pinned for every Django."""
+        assert normalize(r"^blog/(?P<year>[0-9]{4})/") == [("blog/%(year)s/", ["year"])]
+        with pytest.raises(ValueError, match="Non-reversible"):
+            normalize("^(?i)shop/")
 
 
 class TestPageRootTrails:
@@ -1369,3 +1423,48 @@ class TestParseDuration:
 
     def test_the_cap_is_one_day(self) -> None:
         assert MAX_DURATION == 86_400
+
+
+class TestExceptionResponse:
+    """`exception_response` answers as Django's handler does on every supported Django."""
+
+    @pytest.mark.parametrize(
+        ("exc", "status"),
+        [
+            pytest.param(Http404("gone"), 404, id="not-found"),
+            pytest.param(PermissionDenied("no"), 403, id="denied"),
+            pytest.param(BadRequest("bad"), 400, id="bad-request"),
+            pytest.param(MultiPartParserError("torn"), 400, id="multipart"),
+            pytest.param(SuspiciousOperation("odd"), 400, id="suspicious"),
+            pytest.param(ValueError("boom"), 500, id="uncaught"),
+        ],
+    )
+    def test_each_exception_gets_the_status_of_the_handler(
+        self, rf, exc: Exception, status: int
+    ) -> None:
+        assert exception_response(rf.get("/x/"), exc).status_code == status
+
+    def test_a_denial_is_logged_on_the_request_logger(self, rf, caplog) -> None:
+        with caplog.at_level("WARNING", logger="django.request"):
+            exception_response(rf.get("/x/"), PermissionDenied("no"))
+        assert "Forbidden (Permission denied): /x/" in caplog.text
+
+    def test_a_suspicious_request_is_logged_on_the_security_logger(
+        self, rf, caplog
+    ) -> None:
+        with caplog.at_level("ERROR", logger="django.security"):
+            exception_response(rf.get("/x/"), SuspiciousOperation("odd"))
+        assert [record.name for record in caplog.records] == [
+            "django.security.SuspiciousOperation"
+        ]
+
+    def test_an_uncaught_exception_announces_itself(self, rf) -> None:
+        with capture_signals(got_request_exception) as recorder:
+            exception_response(rf.get("/x/"), ValueError("boom"))
+        assert len(recorder) == 1
+
+    @override_settings(DEBUG=True)
+    def test_a_debug_not_found_is_the_technical_page(self, rf) -> None:
+        response = exception_response(rf.get("/x/"), Http404("gone"))
+        assert response.status_code == 404
+        assert b"Page not found" in response.content

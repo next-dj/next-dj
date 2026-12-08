@@ -6,17 +6,19 @@ An action answers over HTTP alone unless it opts in, since a socket sets no cook
 from collections.abc import Mapping
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import TYPE_CHECKING, Final, Literal, NoReturn
+from typing import TYPE_CHECKING, Final, Literal, NoReturn, cast
 
-from django.contrib.sessions.backends.base import SessionBase
 from django.db import connections
 from django.http import HttpResponse
+
+from next.identity import SessionView, view_session
 
 from .errors import SessionRotationError
 from .registration import registration_diagnostics
 
 
 if TYPE_CHECKING:
+    from django.contrib.sessions.backends.base import SessionBase
     from django.http import HttpRequest
 
 
@@ -30,8 +32,6 @@ ACTION_KIND: Final = "action"
 MISDIRECTED: Final = HTTPStatus.MISDIRECTED_REQUEST
 ROTATION: Final = "session"
 DISPATCHED_SCOPE_KEY: Final = "next.dispatched"
-_REFUSED: Final = ("cycle_key", "flush")
-_AREFUSED: Final = ("acycle_key", "aflush")
 
 
 def checked_transport(value: object, owner: str) -> Transport:
@@ -89,45 +89,50 @@ def http_only() -> HttpResponse:
 
 
 class SessionPin:
-    """The refusals a pinned session runs in place of a rotation or a flush."""
+    """The key a tunneled action's session started with and the rotations it refused."""
 
-    __slots__ = ("rotated",)
+    __slots__ = ("key", "refused", "request", "view")
 
-    def __init__(self) -> None:
-        """Start with no refusal recorded."""
-        self.rotated = False
+    def __init__(self, request: "HttpRequest") -> None:
+        """Note the session key the request holds before the action runs."""
+        self.request = request
+        self.key = _session_key(request)
+        self.refused = False
+        self.view: SessionView | None = None
+
+    @property
+    def rotated(self) -> bool:
+        """Whether the action tried a rotation or left the request another key."""
+        return self.refused or _session_key(self.request) != self.key
 
     def refuse(self) -> NoReturn:
         """Record the attempt and raise before the store writes."""
-        self.rotated = True
+        self.refused = True
         raise SessionRotationError
 
-    async def arefuse(self) -> NoReturn:
-        """Record the attempt and raise, for the async methods of a store."""
-        self.refuse()
+    def discard(self) -> None:
+        """Put the pinned view back on the request and discard every write it holds.
+
+        A store the action put in its place leaves the request unsaved.
+        """
+        view = self.view
+        if view is not None:
+            self.request.session = cast("SessionBase", view)
+            view.discard()
 
 
-def _pin_of(session: object) -> SessionPin | None:
-    """Return the pin a session already carries, None for an unpinned one."""
-    shadow = getattr(session, "__dict__", {}).get(_REFUSED[0])
-    owner = getattr(shadow, "__self__", None)
-    return owner if isinstance(owner, SessionPin) else None
+def _session_key(request: "HttpRequest") -> str | None:
+    key = getattr(getattr(request, "session", None), "session_key", None)
+    return key if isinstance(key, str) else None
 
 
 def pin_session(request: "HttpRequest") -> SessionPin:
-    """Make the session of a request raise on a rotation or a flush, before it writes.
+    """Put the session of a request behind a view that raises on any rotation.
 
-    The refusals shadow the methods on the instance, so the class keeps its salt.
+    The store keeps its class and salt, and the pin compares the key after the action.
     """
-    session = getattr(request, "session", None)
-    current = _pin_of(session)
-    if current is not None:
-        return current
-    pin = SessionPin()
-    if isinstance(session, SessionBase):
-        shadows = vars(session)
-        shadows.update(dict.fromkeys(_REFUSED, pin.refuse))
-        shadows.update(dict.fromkeys(_AREFUSED, pin.arefuse))
+    pin = SessionPin(request)
+    pin.view = view_session(request, pin.refuse)
     return pin
 
 
@@ -142,13 +147,6 @@ def roll_back(request: "HttpRequest") -> None:
             and connection.in_atomic_block
         ):
             connection.set_rollback(True)
-
-
-def discard_session(request: "HttpRequest") -> None:
-    """Swap the session for a fresh copy of its store, so no write of it is saved."""
-    session = getattr(request, "session", None)
-    if isinstance(session, SessionBase):
-        request.session = type(session)(session.session_key)
 
 
 def rotation_refused() -> HttpResponse:
@@ -171,7 +169,6 @@ __all__ = [
     "SessionPin",
     "Transport",
     "checked_transport",
-    "discard_session",
     "dispatches_actions",
     "http_only",
     "mark_dispatched",

@@ -8,6 +8,7 @@ from django.conf import settings
 from django.contrib.sessions.backends.signed_cookies import SessionStore as SignedStore
 
 from next.conf.router import router_enabled
+from next.identity import store_class
 from next.partial.headers import ROUTER
 from next.requests import held_next, next_of
 from next.router.signals import router_cleared
@@ -63,7 +64,7 @@ def _cycled(request: HttpRequest) -> bool:
     A signed-cookie session names its data, so its key moves on every write.
     """
     session = getattr(request, "session", None)
-    if session is None or isinstance(session, SignedStore):
+    if session is None or issubclass(store_class(session), SignedStore):
         return False
     sent = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
     return sent is not None and getattr(session, "session_key", None) != sent

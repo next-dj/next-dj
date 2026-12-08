@@ -1,25 +1,12 @@
 import asyncio
-from pathlib import Path
 from unittest import mock
 
 import pytest
-from django.http import HttpRequest, HttpResponse
-from django.test import override_settings
 
 from next.pages import page
-from next.pages.loaders import (
-    PageModuleImportError,
-    load_page_module,
-    load_python_module_memo,
-)
+from next.pages.loaders import load_page_module, load_python_module_memo
 from next.pages.manager import Built, render as manager_render
-from next.requests import next_of
-from tests.support import (
-    bound_dependency,
-    build_page_request,
-    unified_view,
-    write_page_chain,
-)
+from tests.support import build_page_request
 from tests.support.pages import loaded_page
 
 
@@ -36,90 +23,6 @@ _ASYNC_CONTEXT = (
     "    return len(rows)\n\n"
     "template = '{{ total }}'\n"
 )
-
-
-GUARDED = """
-from django.http import HttpResponse
-from next.deps import Depends
-
-
-def render(board=Depends("board")):
-    return HttpResponse(board)
-"""
-
-
-class TestAuthorizationOutcomeBrokenPage:
-    """`authorization_outcome` applies the view's guard to out-of-band morphs."""
-
-    def _broken_file(self, tmp_path) -> Path:
-        page_dir = tmp_path / "sub"
-        page_dir.mkdir()
-        page_file = page_dir / "page.py"
-        page_file.write_text(_BROKEN_SYNTAX)
-        return page_file
-
-    def test_raises_under_debug(self, page_instance, tmp_path) -> None:
-        page_file = self._broken_file(tmp_path)
-        with (
-            override_settings(DEBUG=True),
-            pytest.raises(PageModuleImportError, match="failed to import"),
-        ):
-            page_instance.authorization_outcome(
-                page_file, build_page_request(), "/sub/"
-            )
-
-    def test_raises_under_strict_loading(self, page_instance, tmp_path) -> None:
-        page_file = self._broken_file(tmp_path)
-        with (
-            override_settings(NEXT_FRAMEWORK={"STRICT_LOADING": True}),
-            pytest.raises(PageModuleImportError, match="failed to import"),
-        ):
-            page_instance.authorization_outcome(
-                page_file, build_page_request(), "/sub/"
-            )
-
-    def test_raises_in_prod_instead_of_404(self, page_instance, tmp_path) -> None:
-        page_file = self._broken_file(tmp_path)
-        with pytest.raises(PageModuleImportError, match="failed to import"):
-            page_instance.authorization_outcome(
-                page_file, build_page_request(), "/sub/"
-            )
-
-
-class TestAuthorizationOutcomeVirtualPage:
-    """`authorization_outcome` on a page whose body comes from `template.djx` alone."""
-
-    def test_a_page_without_a_module_resolves_its_static_body(
-        self, page_instance, tmp_path
-    ) -> None:
-        """A `template.djx`-only page has no module to carry a guard or a render."""
-        (tmp_path / "template.djx").write_text("<p>virtual</p>")
-
-        response, dynamic = page_instance.authorization_outcome(
-            tmp_path / "page.py", build_page_request(), "/virtual/"
-        )
-
-        assert response is None
-        assert dynamic is False
-
-    def test_a_page_without_render_never_loads_its_body(
-        self, page_instance, tmp_path, monkeypatch
-    ) -> None:
-        """A page with no guard of its own loads no body to authorize."""
-        (tmp_path / "template.djx").write_text("<p>virtual</p>")
-        calls: list[Path] = []
-
-        def _record(file_path: Path, module: object) -> str:
-            calls.append(file_path)
-            return ""
-
-        monkeypatch.setattr(page_instance, "_load_static_body", _record)
-
-        page_instance.authorization_outcome(
-            tmp_path / "page.py", build_page_request(), "/virtual/"
-        )
-
-        assert calls == []
 
 
 class TestResolvePageBodyWithoutRender:
@@ -203,22 +106,6 @@ class TestAsyncBody:
         assert resolution.body == "<p>static</p>"
         assert resolution.dynamic is False
 
-    def test_an_authorization_awaits_an_async_render(self, tmp_path) -> None:
-        page_file = loaded_page(
-            tmp_path,
-            "from django.http import HttpResponse\n\n"
-            "async def render(request):\n"
-            "    return HttpResponse(status=403)\n",
-        )
-
-        denial, dynamic = page.authorization_outcome(
-            page_file, build_page_request(), "/"
-        )
-
-        assert isinstance(denial, HttpResponse)
-        assert denial.status_code == 403
-        assert dynamic is False
-
     def test_a_prepared_context_skips_the_collection(self, tmp_path) -> None:
         page_file = loaded_page(tmp_path, "template = '{{ value }}'\n")
 
@@ -247,37 +134,18 @@ class TestAsyncBody:
         assert bridged.call_count == 1
 
 
-class TestAuthorizationResolvesLikeAVisit:
-    """A foreign page's guard resolves its named dependencies for its own URL."""
+class TestRenders:
+    """`renders` reads whether a `render()` builds the body, without running it."""
 
-    def test_the_dispatch_cache_of_the_caller_stays_out_of_the_guard(
-        self, tmp_path: Path
-    ) -> None:
-        (leaf,) = write_page_chain(tmp_path, [("board", GUARDED)])
-        unified_view(page, leaf)
-        request = HttpRequest()
-        request.method = "POST"
-        next_of(request).dep_cache = {"board": "id=1"}
-        with bound_dependency("board", lambda board_id: f"id={board_id}"):
-            denial, dynamic = page.authorization_outcome(
-                leaf, request, "/boards/2/", {"board_id": 2}
-            )
-        assert denial is not None
-        assert denial.content == b"id=2"
-        assert dynamic is False
-        assert next_of(request).dep_cache == {"board": "id=1"}
+    def test_a_page_with_a_render_is_read_unrun(self, tmp_path) -> None:
+        page_file = loaded_page(tmp_path, "def render():\n    raise LookupError\n")
 
-    def test_two_guards_on_one_request_resolve_apart(self, tmp_path: Path) -> None:
-        (leaf,) = write_page_chain(tmp_path, [("board", GUARDED)])
-        unified_view(page, leaf)
-        request = build_page_request()
-        with bound_dependency("board", lambda board_id: f"id={board_id}"):
-            first, _ = page.authorization_outcome(
-                leaf, request, "/b/1/", {"board_id": 1}
-            )
-            second, _ = page.authorization_outcome(
-                leaf, request, "/b/2/", {"board_id": 2}
-            )
-        assert first is not None
-        assert second is not None
-        assert (first.content, second.content) == (b"id=1", b"id=2")
+        assert page.renders(page_file) is True
+
+    def test_a_templated_page_has_a_source(self, tmp_path) -> None:
+        assert page.renders(loaded_page(tmp_path, "template = 'x'\n")) is False
+
+    def test_a_page_without_a_module_has_a_source(self, tmp_path) -> None:
+        (tmp_path / "template.djx").write_text("x")
+
+        assert page.renders(tmp_path / "page.py") is False

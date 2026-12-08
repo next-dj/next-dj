@@ -5,7 +5,7 @@ Annotations, routes and registries alone are read, so no user code or query runs
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from next.checks import NEXT, register
 from next.checks.common import (
@@ -26,21 +26,33 @@ from next.forms.checks.sources import iter_registered_actions
 from next.forms.wizard import WIZARD_HOOKS
 from next.introspect import describe_callable
 from next.pages.access import page_access, routed
+from next.pages.context import ContextByNameProvider
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
+from next.pages.loaders import load_page_module
 from next.pages.manager import page
+from next.urls.markers import UrlKwargsProvider, kwarg_refusal, marker_refusal
+from next.urls.parser import converted_kwargs
 from next.urls.routes import page_route
 
 from .codes import (
     E_DEPS_DECLARATION_KWARG_UNBOUND,
+    E_DEPS_MARKER_TYPE_UNREADABLE,
     E_DEPS_OBJECT_COMPONENT_URL_KWARG,
     E_DEPS_OBJECT_FORM_PARENT,
     E_DEPS_OBJECT_HINTS_UNRESOLVED,
     E_DEPS_OBJECT_MODEL_UNSCOPED,
     E_DEPS_OBJECT_PARENT_UNPROVIDED,
     E_DEPS_OBJECT_SCOPE_UNREGISTERED,
+    E_DEPS_PARAMETER_UNANSWERED,
     W_DEPS_OBJECT_ROUTE_KWARG_MISSING,
 )
-from .introspect import HINT_ERRORS, cached_signature, cached_type_hints
+from .context import RESERVED_KEYS
+from .introspect import (
+    HINT_ERRORS,
+    cached_signature,
+    cached_type_hints,
+    prepared_parameter,
+)
 from .objects import (
     HINT_ADVICE,
     SCOPE_DEPENDENCY,
@@ -54,6 +66,7 @@ from .resolver import current_resolver
 
 
 if TYPE_CHECKING:
+    import inspect
     from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
 
@@ -64,6 +77,8 @@ if TYPE_CHECKING:
     from next.permissions.markers import Requirement
     from next.urls import RouteManager
     from next.utils import PageRoot
+
+    from .providers import ParameterProvider
 
 
 class _ObjectParam(NamedTuple):
@@ -94,6 +109,7 @@ class _PageRun(NamedTuple):
     steps: tuple[tuple[str | None, PageContextEntry], ...]
     metadata: tuple[Callable[..., Any], ...]
     objects: tuple[_ObjectDeclaration, ...]
+    render: Callable[..., Any] | None = None
 
 
 class _ObjectSites(NamedTuple):
@@ -167,15 +183,25 @@ def _object_declarations(page_path: Path) -> tuple[_ObjectDeclaration, ...]:
     )
 
 
+def _render_callable(page_path: Path) -> Callable[..., Any] | None:
+    """Return the `render` of the page module at `page_path`, None for none."""
+    module, _error = load_page_module(page_path)
+    render = getattr(module, "render", None)
+    return render if callable(render) else None
+
+
 def _page_run(root: PageRoot, url_path: str, page_path: Path) -> _PageRun:
     """Return the run order of every context callable a render of `page_path` calls."""
     steps = page.contexts.run_order(page_path)
     metadata = _metadata_callables(page_path)
     objects = _object_declarations(page_path)
+    render = _render_callable(page_path)
     route = page_route(root, url_path)
     if route is None:
-        return _PageRun(url_path, page_path, None, steps, metadata, objects)
-    return _PageRun(route.url, page_path, route.kwargs, steps, metadata, objects)
+        return _PageRun(url_path, page_path, None, steps, metadata, objects, render)
+    return _PageRun(
+        route.url, page_path, route.kwargs, steps, metadata, objects, render
+    )
 
 
 def _loaded_pages(route_manager: RouteManager) -> Iterator[tuple[PageRoot, str, Path]]:
@@ -261,13 +287,15 @@ def object_sites() -> _ObjectSites | None:
     return _sites.get(route_manager, lambda: _collect_sites(route_manager))
 
 
-def _all_callables(sites: _ObjectSites) -> Iterator[Callable[..., Any]]:
-    """Yield every callable the sites hold, each once."""
+def site_callables(sites: _ObjectSites) -> Iterator[Callable[..., Any]]:
+    """Yield every callable the sites hold, each once, a page `render` included."""
     page_funcs = (entry.func for run in sites.pages for _key, entry in run.steps)
     metadata_funcs = (func for run in sites.pages for func in run.metadata)
+    renders = (run.render for run in sites.pages if run.render is not None)
     every = (
         *page_funcs,
         *metadata_funcs,
+        *renders,
         *sites.components,
         *sites.forms,
         *sites.dependencies,
@@ -277,7 +305,7 @@ def _all_callables(sites: _ObjectSites) -> Iterator[Callable[..., Any]]:
 
 def _all_params(sites: _ObjectSites) -> Iterator[_ObjectParam]:
     """Yield every `DObject` parameter the project declares."""
-    for func in _all_callables(sites):
+    for func in site_callables(sites):
         yield from _object_params(func)
 
 
@@ -503,8 +531,8 @@ def check_object_scope(*args: object, **kwargs: object) -> list[CheckMessage]:
             f'{first[1]} passes the "{SCOPE_DEPENDENCY}" dependency to '
             "visible_to, and nothing registers it, so every DObject lookup fails. "
             "Register it in the deps.py of an app with "
-            f'@resolver.dependency("{SCOPE_DEPENDENCY}"), returning the user, the '
-            "tenant, or whatever visible_to accepts."
+            f'@current_resolver().dependency("{SCOPE_DEPENDENCY}"), returning the '
+            "user, the tenant, or whatever visible_to accepts."
         )
     ]
 
@@ -561,9 +589,220 @@ def check_object_hints(*args: object, **kwargs: object) -> list[CheckMessage]:
             f"raises TypeError. {HINT_ADVICE}",
             obj=describe_callable(func),
         )
-        for func in _all_callables(sites)
+        for func in site_callables(sites)
         for name in _unresolved_params(func)
     ]
+
+
+class _Supply(NamedTuple):
+    """The names a call site hands its callables, None for a set the walk cannot read.
+
+    `keys` are the context keys and `kwargs` the URL kwargs the site resolves with.
+    """
+
+    keys: frozenset[str] | None
+    kwargs: frozenset[str] | None
+
+
+_OPEN: Final = _Supply(None, None)
+
+
+def _answers(
+    provider: ParameterProvider, param: inspect.Parameter, supply: _Supply
+) -> bool:
+    """Whether `provider` may fill `param` at a site handing over `supply`.
+
+    Only the two providers reading a name are judged, any other may answer at runtime.
+    """
+    verdict: object = provider.static_can_handle(param)
+    if verdict is False:
+        return False
+    if verdict is not None:
+        return True
+    name = param.name
+    if isinstance(provider, ContextByNameProvider):
+        return supply.keys is None or name in supply.keys
+    if isinstance(provider, UrlKwargsProvider):
+        if name in RESERVED_KEYS:
+            return False
+        return supply.kwargs is None or name in supply.kwargs
+    return True
+
+
+def _unanswered(
+    func: Callable[..., Any], supply: _Supply
+) -> Iterator[tuple[str, bool]]:
+    """Yield each parameter of `func` with no default that nothing at the site fills.
+
+    Each comes with whether the hints of `func` resolved, which the advice depends on.
+    """
+    try:
+        signature = cached_signature(func)
+    except (ValueError, TypeError):
+        return
+    try:
+        hints = cached_type_hints(func)
+    except HINT_ERRORS:
+        hints, resolved = {}, False
+    else:
+        resolved = True
+    resolver = current_resolver()
+    providers = resolver.providers
+    for name, raw in signature.parameters.items():
+        if resolver.skips(raw) or raw.default is not raw.empty:
+            continue
+        param, _fallback = prepared_parameter(name, raw, hints)
+        if not any(_answers(provider, param, supply) for provider in providers):
+            yield name, resolved
+
+
+def _unanswered_error(
+    func: Callable[..., Any], name: str, *, resolved: bool, where: str
+) -> CheckMessage:
+    """Report a parameter of `func` that nothing fills `where` it runs."""
+    advice = "" if resolved else f" {HINT_ADVICE}"
+    return E_DEPS_PARAMETER_UNANSWERED.emit(
+        f'Parameter "{name}" of {describe_callable(func)} has no default, and nothing '
+        f"fills it {where}, as no context key, URL kwarg or marker supplies that name. "
+        f"Fix the name, annotate it with a marker, or give it a default.{advice}",
+        obj=describe_callable(func),
+    )
+
+
+def _page_sites(run: _PageRun) -> Iterator[tuple[Callable[..., Any], _Supply]]:
+    """Yield every callable a render of the page runs with the names it receives.
+
+    A keyless context callable may return any key, so it leaves the keys open.
+    """
+    keys = [key for key, _entry in run.steps]
+    known = None if None in keys else frozenset(key for key in keys if key)
+    kwargs = run.route_kwargs
+    for _key, entry in run.steps:
+        yield entry.func, _Supply(known, kwargs)
+    for func in run.metadata:
+        yield func, _Supply(None, kwargs)
+    if run.render is not None:
+        yield run.render, _Supply(frozenset(), kwargs)
+
+
+def _unanswered_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
+    """Yield an error for each parameter nothing fills, page callables first."""
+    for run in sites.pages:
+        where = f'on the "{run.route}" route of {run.page_path}'
+        for func, supply in _page_sites(run):
+            for name, resolved in _unanswered(func, supply):
+                yield _unanswered_error(func, name, resolved=resolved, where=where)
+    others = (*sites.components, *sites.forms, *sites.dependencies)
+    for func in {id(func): func for func in others}.values():
+        for name, resolved in _unanswered(func, _OPEN):
+            yield _unanswered_error(
+                func, name, resolved=resolved, where="where it runs"
+            )
+
+
+@register(NEXT)
+def check_unanswered_parameters(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Flag a parameter with no default that nothing fills (`next.deps.E008`).
+
+    A typo would otherwise raise `UnansweredParameterError` on the first request.
+    """
+    sites = object_sites()
+    if sites is None:
+        return []
+    return _unique(_unanswered_messages(sites))
+
+
+def _marker_refusals(
+    func: Callable[..., Any], converted: frozenset[str]
+) -> Iterator[str]:
+    """Yield why each `DUrl` or `DQuery` parameter of `func` reads no value.
+
+    A hint that does not resolve names no marker yet, and `next.deps.E008` reports it.
+    """
+    try:
+        signature = cached_signature(func)
+        hints = cached_type_hints(func)
+    except HINT_ERRORS:
+        return
+    for name, raw in signature.parameters.items():
+        param, _fallback = prepared_parameter(name, raw, hints)
+        refusal = marker_refusal(param, converted)
+        if refusal is not None:
+            yield refusal
+
+
+def _kwarg_refusals(
+    func: Callable[..., Any], supply: _Supply, converted: frozenset[str]
+) -> Iterator[str]:
+    """Yield why each parameter of `func` the URL kwargs provider fills reads no value.
+
+    The provider fills one named after a kwarg of the route that no earlier one answers.
+    """
+    kwargs = supply.kwargs
+    if not kwargs:
+        return
+    try:
+        signature = cached_signature(func)
+        hints = cached_type_hints(func)
+    except HINT_ERRORS:
+        return
+    resolver = current_resolver()
+    for name, raw in signature.parameters.items():
+        if name not in kwargs or resolver.skips(raw):
+            continue
+        param, _fallback = prepared_parameter(name, raw, hints)
+        first = next(
+            (each for each in resolver.providers if _answers(each, param, supply)), None
+        )
+        refusal = (
+            kwarg_refusal(param, converted)
+            if isinstance(first, UrlKwargsProvider)
+            else None
+        )
+        if refusal is not None:
+            yield refusal
+
+
+def _unreadable_messages(sites: _ObjectSites) -> Iterator[CheckMessage]:
+    """Yield an error per marker and per URL kwarg read by name as no text reads.
+
+    A `DUrl` segment some route builds with a project converter is never judged.
+    """
+    converted = frozenset[str]().union(
+        *(converted_kwargs(run.route) for run in sites.pages)
+    )
+    for func in site_callables(sites):
+        for refusal in _marker_refusals(func, converted):
+            yield E_DEPS_MARKER_TYPE_UNREADABLE.emit(
+                f"{refusal} It sits on {describe_callable(func)}, whose first call "
+                "raises TypeError.",
+                obj=describe_callable(func),
+            )
+    seen: set[tuple[int, str]] = set()
+    for run in sites.pages:
+        for func, supply in _page_sites(run):
+            for refusal in _kwarg_refusals(func, supply, converted_kwargs(run.route)):
+                if (id(func), refusal) in seen:
+                    continue
+                seen.add((id(func), refusal))
+                yield E_DEPS_MARKER_TYPE_UNREADABLE.emit(
+                    f"{refusal} It sits on {describe_callable(func)}, whose first "
+                    f'call on the "{run.route}" route of {run.page_path} raises '
+                    "TypeError.",
+                    obj=describe_callable(func),
+                )
+
+
+@register(NEXT)
+def check_marker_types(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Flag a marker or a by-name URL kwarg read as no text reads (`next.deps.E009`).
+
+    A plain one is judged where its route captures the kwarg and nothing else fills it.
+    """
+    sites = object_sites()
+    if sites is None:
+        return []
+    return list(_unreadable_messages(sites))
 
 
 @register(NEXT)
@@ -578,6 +817,7 @@ def check_loader_settings(*args: object, **kwargs: object) -> list[CheckMessage]
 
 __all__ = [
     "check_loader_settings",
+    "check_marker_types",
     "check_object_component_contexts",
     "check_object_declarations",
     "check_object_form_parents",
@@ -585,4 +825,5 @@ __all__ = [
     "check_object_managers",
     "check_object_page_bindings",
     "check_object_scope",
+    "check_unanswered_parameters",
 ]

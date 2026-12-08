@@ -28,6 +28,7 @@ from next.identity import (
     stored_session,
     subject_digest,
 )
+from next.requests import held_next, next_of
 
 from .errors import InvalidTicketError
 
@@ -81,22 +82,27 @@ class SignedCookieBinding(TicketBinding):
 
         A signed-in negotiation drops the visitor, so a planted one ends at login.
         """
+        namespace = next_of(request)
         account = self._signed_in(getattr(request, "session", None))
         subject = None if account is None else self.subject(account)
         if subject is not None:
-            request.META[_VISITOR_META] = ""
+            namespace.realtime_visitor = ""
             return subject
         visitor = self._visitor(request.COOKIES.get(self.cookie_name, ""))
         if visitor is None:
             visitor = secrets.token_urlsafe(16)
-        request.META[_VISITOR_META] = visitor
+        namespace.realtime_visitor = visitor
         return f"{_VISITOR}{visitor}"
 
     @override
     def respond(self, request: HttpRequest, response: HttpResponseBase) -> None:
-        """Set the visitor cookie under the session cookie's scope, or delete it."""
-        visitor = request.META.get(_VISITOR_META)
-        if not isinstance(visitor, str):
+        """Set the visitor cookie under the session cookie's scope, or delete it.
+
+        A request `issue` never saw carries no visitor, so its reply sets no cookie.
+        """
+        held = held_next(request)
+        visitor = None if held is None else held.realtime_visitor
+        if visitor is None:
             return
         if not visitor:
             if self.cookie_name in request.COOKIES:
@@ -184,7 +190,6 @@ class SignedCookieBinding(TicketBinding):
 
 
 _VISITOR = "visitor:"
-_VISITOR_META = "NEXT_REALTIME_VISITOR"
 SUBJECT_SALT: Final = "next.realtime.subject.v1"
 """The salt of the opaque subject a realtime stream and its socket agree on."""
 

@@ -42,7 +42,7 @@ from .graph import Blame, blaming
 
 
 if TYPE_CHECKING:
-    from next.static.collector import StaticCollector
+    from next.assets.collector import AssetCollector
 
 
 _LIVE_KEYS: Final = (REQUEST_KEY, COLLECTOR_KEY)
@@ -216,7 +216,7 @@ class PageJob:
             outcome = guarded(protect(), work, self._held, context, gate, blamed)
         if not isinstance(outcome, Advanced):
             return self._failed(context, *outcome)
-        collector = cast("StaticCollector | None", context.get(COLLECTOR_KEY))
+        collector = cast("AssetCollector | None", context.get(COLLECTOR_KEY))
         if collector is not None:
             serializers = outcome.serializers
             for key, value in outcome.published.items():

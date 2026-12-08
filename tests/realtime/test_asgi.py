@@ -7,7 +7,7 @@ import pytest
 from asgiref.typing import ASGIReceiveCallable, ASGISendCallable, Scope
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler
-from django.core.handlers.asgi import ASGIHandler
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest
 from django.core.handlers.wsgi import get_script_name
 from django.test import RequestFactory, override_settings
 from django.urls import clear_script_prefix, set_script_prefix
@@ -235,15 +235,23 @@ def test_request_meta_mirrors_django_header_naming() -> None:
             (b"x_spoof", b"1"),
             (b"accept", b"x"),
             (b"accept", b"y"),
-        ]
+        ],
+        client=("203.0.113.5", 4321),
     )
     request = asgi._request(scope)
     meta = request.META
-    assert request.scheme == "http"
+    assert isinstance(request, ASGIRequest)
+    assert (request.method, request.scheme) == ("GET", "http")
     assert meta["HTTP_COOKIE"] == "a=1; b=2"
     assert meta["HTTP_ACCEPT"] == "x,y"
     assert "HTTP_X_SPOOF" not in meta
     assert meta["SERVER_PORT"] == "80"
+    assert meta["REMOTE_ADDR"] == "203.0.113.5"
+
+
+def test_request_of_a_secure_socket_reads_as_https() -> None:
+    request = asgi._request(websocket_scope([_HOST], scheme="wss"))
+    assert (request.scheme, request.is_secure()) == ("https", True)
 
 
 @pytest.mark.django_db(transaction=True)

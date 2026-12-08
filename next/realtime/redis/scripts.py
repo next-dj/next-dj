@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Final, Protocol, Self
 
 
-class Script[R](Protocol):
+class LuaScript[R](Protocol):
     """A registered script, called with its keys and arguments."""
 
     def __call__(self, *, keys: list[str], args: list[str]) -> R:
@@ -15,7 +15,7 @@ class Script[R](Protocol):
 class ScriptClient[R](Protocol):
     """A sync or async Redis client that registers scripts for later calls."""
 
-    def register_script(self, script: str) -> Script[R]:
+    def register_script(self, script: str) -> LuaScript[R]:
         """Return a handle that runs `script`."""
 
 
@@ -302,12 +302,12 @@ return result
 class Scripts[R]:
     """Every script of the broker bound to one client, sync or async alike."""
 
-    publish: Script[R]
-    join: Script[R]
-    touch: Script[R]
-    leave: Script[R]
-    snapshot: Script[R]
-    announce: Script[R]
+    publish: LuaScript[R]
+    join: LuaScript[R]
+    touch: LuaScript[R]
+    leave: LuaScript[R]
+    snapshot: LuaScript[R]
+    announce: LuaScript[R]
 
     @classmethod
     def bind(cls, client: ScriptClient[R]) -> Self:
@@ -334,7 +334,7 @@ __all__ = [
     "SNAPSHOT",
     "TOUCH",
     "AsyncScripts",
-    "Script",
+    "LuaScript",
     "ScriptClient",
     "Scripts",
     "SyncScripts",

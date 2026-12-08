@@ -335,8 +335,13 @@ class PageTreeSitemap(_SitemapBase):
 
     @property
     @override
-    def paginator(self) -> Paginator:
-        """Paginate the lazy items, paired with the languages under `i18n`."""
+    def paginator(  # type: ignore[override]
+        self,
+    ) -> Paginator[SitemapItem] | Paginator[tuple[SitemapItem, str]]:
+        """Paginate the lazy items, paired with the languages under `i18n`.
+
+        Django pages `(item, lang_code)` pairs under `i18n`, which django-stubs omits.
+        """
         entries = self.entries()
         if self.i18n:
             return Paginator(LanguagePairs(entries, self.language_codes()), self.limit)

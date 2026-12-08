@@ -14,15 +14,18 @@ from operator import attrgetter
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast, overload, override
 
-from django.utils.functional import SimpleLazyObject, empty
-
 from next.backends import resolve_setting_class
-from next.caches import ROUTES, LruCache, instance_dict
+from next.caches import ROUTES, SERIALS, Lazy, LruCache
 from next.introspect import describe_callable, is_async_callable, is_coroutine_callable
 
 from .cache import _CACHE_MISS, _IN_PROGRESS, DependencyCache, request_memo
 from .context import RECEIVER_NAMES, RESERVED_KEYS, ResolutionContext
-from .errors import AsyncDependencyError, DependencyCycleError, UnknownDependencyError
+from .errors import (
+    AsyncDependencyError,
+    DependencyCycleError,
+    UnansweredParameterError,
+    UnknownDependencyError,
+)
 from .introspect import (
     HINT_ERRORS,
     IntrospectKey,
@@ -37,13 +40,13 @@ from .plan import (
     Blocking,
     Colour,
     InjectionPlan,
+    Unanswered,
     compile_async_plan,
     compile_plan,
     edge_deferred,
     empty_async_plan,
     replay,
 )
-from .providers import ParameterProvider, RegisteredParameterProvider
 from .registry import _Address, _address, provider_registry
 from .runner import bridge, run_isolated
 
@@ -54,6 +57,7 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from .plan import AsyncParameterFiller, AwaitedEntry, Source
+    from .providers import ParameterProvider, RegisteredParameterProvider
 
 
 logger = logging.getLogger(__name__)
@@ -64,6 +68,8 @@ _CLAIMED_RESERVED = frozenset(
     {"_cache", "request", "form", "cleaned_data", "_context_data", "_stack"}
 )
 _UNCLAIMED_RESERVED: tuple[str, ...] = tuple(RESERVED_KEYS - _CLAIMED_RESERVED)
+
+_ATTRIBUTED = (UnknownDependencyError, UnansweredParameterError)
 
 _compiling: ContextVar[tuple[tuple[str, bool], ...]] = ContextVar(
     "next_deps_compiling", default=()
@@ -337,7 +343,7 @@ def forget_dep_caches(**kwargs: object) -> None:
     A saved `page.py` mints fresh function objects the memos would otherwise pin.
     """
     forget_introspection_caches()
-    resolver.forget_caches()
+    _RESOLVER.get().forget_caches()
 
 
 class DependencyResolver:
@@ -372,6 +378,7 @@ class DependencyResolver:
         # Dependency callables filling nothing, checked by identity so a rebind is seen.
         self._leaf_dependencies: dict[str, Callable[..., Any]] = {}
         self._dependencies_version = 0
+        self._version = SERIALS.draw()
         self._aplan_cache: LruCache[IntrospectKey, tuple[int, int, AsyncPlan]] = (
             LruCache()
         )
@@ -391,6 +398,7 @@ class DependencyResolver:
         """
         self._providers = [*self._head, *self._auto, *self._tail]
         self._providers_version += 1
+        self._version = SERIALS.draw()
 
     def _sync_providers(self) -> None:
         """Rebuild the auto-registered instances whenever the registry has moved.
@@ -429,6 +437,12 @@ class DependencyResolver:
         """Return the providers in claim order, synced with the auto-registry first."""
         self._sync_providers()
         return tuple(self._providers)
+
+    @property
+    def version(self) -> int:
+        """Return a stamp of the providers and bindings no other resolver shares."""
+        self._sync_providers()
+        return self._version
 
     def skips(self, param: inspect.Parameter) -> bool:
         """Return True for `self` / `cls` and variadic parameters.
@@ -497,7 +511,7 @@ class DependencyResolver:
         if entry is None:
             return False
         _name, candidates, _fallback, resolved, filler = entry
-        if filler is not None:
+        if filler is not None and not isinstance(filler, Unanswered):
             return True
         return any(provider.can_handle(resolved, context) for provider in candidates)
 
@@ -516,6 +530,7 @@ class DependencyResolver:
             self._async_dependency_callables.pop(name, None)
         self._leaf_dependencies.pop(name, None)
         self._dependencies_version += 1
+        self._version = SERIALS.draw()
         return callable_dep
 
     def forget_caches(self) -> None:
@@ -541,6 +556,7 @@ class DependencyResolver:
         self._async_dependency_callables.pop(name, None)
         self._leaf_dependencies.pop(name, None)
         self._dependencies_version += 1
+        self._version = SERIALS.draw()
 
     def dependency(
         self, name: str
@@ -698,7 +714,7 @@ class DependencyResolver:
                         break
                 else:
                     result[name] = fallback if filler is None else filler(context)
-        except UnknownDependencyError as exc:
+        except _ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         return result
@@ -925,7 +941,7 @@ class DependencyResolver:
         token = _enter_shares(plan)
         try:
             result, _value = await _areplay(self, plan, context, None)
-        except UnknownDependencyError as exc:
+        except _ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         finally:
@@ -955,7 +971,7 @@ class DependencyResolver:
         token = _enter_shares(plan)
         try:
             kwargs, value = await _areplay(self, plan, context, target)
-        except UnknownDependencyError as exc:
+        except _ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         finally:
@@ -968,17 +984,7 @@ class DependencyResolver:
         return value
 
 
-# One holder every reference points at, so none keeps a resolver the setting replaced.
-_holder = SimpleLazyObject(DependencyResolver)
-resolver: DependencyResolver = cast("DependencyResolver", _holder)
-
-_HANDLE: Final = instance_dict(_holder)
-"""The instance dict the holder keeps `_wrapped` in, read without the proxy lookup.
-
-Every swap writes the same dict, so a read here sees it at no `LazyObject` cost.
-"""
-
-RegisteredParameterProvider.resolver = resolver
+_RESOLVER: Final[Lazy[DependencyResolver]] = Lazy(DependencyResolver, depends=())
 
 
 def _configured_resolver_class() -> type[DependencyResolver]:
@@ -993,26 +999,23 @@ def _configured_resolver_class() -> type[DependencyResolver]:
 
 
 def current_resolver() -> DependencyResolver:
-    """Return the resolver object the holder stands for, building it on first read.
+    """Return the resolver in force, building the core one on first read.
 
-    Read on a render path, as an attribute off the holder is a forwarded call.
+    A caller reads it at each use, so no reference outlives a swap the setting makes.
     """
-    built = _HANDLE["_wrapped"]
-    if built is empty:
-        _holder._setup()
-        built = _HANDLE["_wrapped"]
-    return cast("DependencyResolver", built)
+    return _RESOLVER.get()
 
 
 def apply_resolver_setting() -> None:
-    """Put an instance of the configured resolver class behind the holder.
+    """Put an instance of the configured resolver class in force.
 
     A fresh object, so a subclass `__init__` runs and runtime registrations are dropped.
     """
     cls = _configured_resolver_class()
-    if _holder._wrapped is not empty and type(_holder._wrapped) is cls:
+    held = _RESOLVER.peek()
+    if held is not None and type(held) is cls:
         return
-    _holder._wrapped = cls()
+    _RESOLVER.put(cls())
 
 
 def reapply_resolver_setting(**kwargs: object) -> None:

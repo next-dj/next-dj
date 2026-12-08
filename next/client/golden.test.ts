@@ -556,7 +556,7 @@ describe("golden navigation envelopes", () => {
       navigate: () => navigate,
     });
     applier.apply(envelope);
-    expect(navigate).toHaveBeenCalledWith("/sec/scripted/");
+    expect(navigate).toHaveBeenCalledWith(`${location.origin}/sec/scripted/`);
     expect(envelope.dropped).toEqual({
       script: '<script src="/w.js">',
       template: "/pages/sec/scripted/template.djx",

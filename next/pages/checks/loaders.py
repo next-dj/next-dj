@@ -23,13 +23,8 @@ if TYPE_CHECKING:
 @register(NEXT)
 def check_template_loaders(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate every `NEXT_FRAMEWORK['TEMPLATE_LOADERS']` entry."""
-    try:
-        configured = next_framework_settings.TEMPLATE_LOADERS
-    except (AttributeError, ImportError):  # pragma: no cover
-        return []
-
     messages: list[CheckMessage] = []
-    for index, entry in enumerate(configured):
+    for index, entry in enumerate(next_framework_settings.TEMPLATE_LOADERS):
         if not isinstance(entry, str):
             messages.append(
                 E_PAGE_LOADER_ENTRY_NOT_STRING.emit(

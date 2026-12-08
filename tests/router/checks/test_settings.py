@@ -10,7 +10,7 @@ from tests.support.checks import written
 
 
 class TestSettings:
-    """`next.conf.E001` and `next.conf.E002` name each misshapen `ROUTER` entry."""
+    """`next.conf.E001` and `next.conf.E005` name each misshapen `ROUTER` entry."""
 
     def test_a_clean_scope(self) -> None:
         with override_next_settings(ROUTER={"ENABLED": False}):
@@ -30,7 +30,7 @@ class TestSettings:
             messages = check_router_settings()
         assert [message.id for message in messages] == [
             "next.conf.E001",
-            "next.conf.E002",
+            "next.conf.E005",
         ]
         assert "'BOGUS'" in messages[0].msg
         assert (

@@ -5,9 +5,10 @@ from django.conf import settings
 from django.core.checks import run_checks
 from django.test import override_settings
 
+from next.assets.checks import check_js_context_serializer
 from next.checks import NEXT
 from next.conf.checks import (
-    _KEY_TYPES,
+    _TYPED_KEYS,
     check_boundaries_settings,
     check_next_framework_value_types,
 )
@@ -18,17 +19,17 @@ from next.forms.checks import (
     check_form_wizard_backend,
 )
 from next.partial.checks import check_partial_backends_is_a_list
-from next.static.checks import check_js_context_serializer
 from tests.support.checks import written
 
 
 VALID_TYPED_VALUES: dict[str, object] = {
     "PAGE_BACKENDS": [],
     "COMPONENT_BACKENDS": [],
-    "STATIC_BACKENDS": [],
+    "ASSET_BACKENDS": [],
     "TEMPLATE_LOADERS": [],
     "URL_NAME_TEMPLATE": "page_{name}",
     "URL_RESOLVER": "next.urls.TrieURLResolver",
+    "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",
     "DEPENDENCY_RESOLVER": "next.deps.DependencyResolver",
     "DEV_SERVER": "next.server.asgi.UvicornServer",
     "COMPONENT_TEMPLATE_LOADER": "next.components.CachedComponentTemplateLoader",
@@ -45,22 +46,31 @@ VALID_TYPED_VALUES: dict[str, object] = {
     "DEFER": {},
     "COMPRESSION": {},
     "ROUTER": {},
-    "STATIC_VERSION": "2026.9.19",
+    "ASSET_VERSION": "2026.9.19",
+    "STRICT_CONTEXT": True,
+    "STRICT_LOADING": False,
+    "LOGIN_REQUIRED": False,
+    "LAZY_COMPONENT_MODULES": True,
+    "FORM_AUTODISCOVER": True,
+    "ASSET_DISCOVERY_CACHE": True,
+    "CSP_NONCE": False,
 }
 
 
 class TestValueTypeErrors:
-    """`check_next_framework_value_types` reports mistyped keys as next.conf.E002."""
+    """`check_next_framework_value_types` reports mistyped keys as next.conf.E005."""
 
-    def test_key_types_map_covers_exactly_the_typed_keys(self) -> None:
-        assert set(_KEY_TYPES) == set(VALID_TYPED_VALUES)
+    def test_the_typed_keys_are_exactly_the_keys_without_a_check_of_their_own(
+        self,
+    ) -> None:
+        assert set(_TYPED_KEYS) == set(VALID_TYPED_VALUES)
 
     @pytest.mark.parametrize(
         ("key", "bad_value"),
         [
             ("PAGE_BACKENDS", "x"),
             ("COMPONENT_BACKENDS", {}),
-            ("STATIC_BACKENDS", {}),
+            ("ASSET_BACKENDS", {}),
             ("TEMPLATE_LOADERS", {}),
             ("URL_NAME_TEMPLATE", []),
             ("URL_RESOLVER", []),
@@ -72,7 +82,9 @@ class TestValueTypeErrors:
             ("SEO", []),
             ("TRANSACTIONS", []),
             ("DEFER", []),
-            ("STATIC_VERSION", 42),
+            ("ASSET_VERSION", 42),
+            ("STRICT_CONTEXT", "no"),
+            ("LOGIN_REQUIRED", 1),
         ],
         ids=[
             "list_key_given_str",
@@ -90,22 +102,31 @@ class TestValueTypeErrors:
             "dict_key_given_list_transactions",
             "dict_key_given_list_defer",
             "optional_str_key_given_int",
+            "bool_key_given_str",
+            "bool_key_given_int",
         ],
     )
     def test_mistyped_key_yields_error(self, key: str, bad_value: object) -> None:
         with written({key: bad_value}):
             messages = check_next_framework_value_types()
-        assert [m.id for m in messages] == ["next.conf.E002"]
+        assert [m.id for m in messages] == ["next.conf.E005"]
         assert f"NEXT_FRAMEWORK[{key!r}]" in messages[0].msg
 
+    @pytest.mark.parametrize(
+        "key", sorted(_TYPED_KEYS & NextFrameworkSettings.LIST_KEYS)
+    )
+    def test_a_tuple_stands_for_a_list(self, key: str) -> None:
+        with written({key: ()}):
+            assert check_next_framework_value_types() == []
+
     def test_an_explicit_none_survives_an_optional_key(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={"STATIC_VERSION": None}):
+        with override_settings(NEXT_FRAMEWORK={"ASSET_VERSION": None}):
             assert check_next_framework_value_types() == []
 
     def test_an_explicit_none_on_a_required_key_still_errors(self) -> None:
         with written({"URL_RESOLVER": None}):
             messages = check_next_framework_value_types()
-        assert [m.id for m in messages] == ["next.conf.E002"]
+        assert [m.id for m in messages] == ["next.conf.E005"]
 
     def test_silent_on_valid_map_of_every_typed_key(self) -> None:
         with override_settings(NEXT_FRAMEWORK=dict(VALID_TYPED_VALUES)):
@@ -129,11 +150,11 @@ class TestValueTypeErrors:
     def test_non_dict_setting_yields_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK=42):  # type: ignore[arg-type]
             (message,) = check_next_framework_value_types()
-        assert message.id == "next.conf.E003"
+        assert message.id == "next.conf.E006"
         assert message.msg == (
-            "NEXT_FRAMEWORK must be a dict, got 'int'. The settings layer "
-            "ignores a non-dict value entirely and uses the framework "
-            "defaults."
+            "NEXT_FRAMEWORK must be a dict, got 'int'. The settings keep the "
+            "framework defaults and every request raises ImproperlyConfigured "
+            "until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "
@@ -141,15 +162,16 @@ class TestValueTypeErrors:
         )
 
 
-class TestBoolCoercionWarnings:
-    """`check_next_framework_value_types` flags non-bool flags as next.conf.W001."""
+class TestBoolFlags:
+    """A bool key takes a bool alone, any other value is next.conf.E005."""
 
     @pytest.mark.parametrize("key", sorted(NextFrameworkSettings.BOOL_KEYS))
-    def test_non_bool_flag_yields_warning(self, key: str) -> None:
-        with override_settings(NEXT_FRAMEWORK={key: "False"}):
+    @pytest.mark.parametrize("value", ["False", 0, None], ids=["str", "int", "none"])
+    def test_a_non_bool_flag_is_an_error(self, key: str, value: object) -> None:
+        with written({key: value}):
             messages = check_next_framework_value_types()
-        assert [m.id for m in messages] == ["next.conf.W001"]
-        assert f"NEXT_FRAMEWORK[{key!r}]" in messages[0].msg
+        assert [m.id for m in messages] == ["next.conf.E005"]
+        assert f"NEXT_FRAMEWORK[{key!r}] must be a bool" in messages[0].msg
 
     @pytest.mark.parametrize("key", sorted(NextFrameworkSettings.BOOL_KEYS))
     @pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
@@ -159,7 +181,7 @@ class TestBoolCoercionWarnings:
 
 
 class TestKeysWithDedicatedRawChecks:
-    """Keys with their own raw checks stay outside the type map and bool branch."""
+    """Keys with their own raw checks stay outside the typed keys."""
 
     DEDICATED_KEYS = frozenset(
         {
@@ -172,15 +194,10 @@ class TestKeysWithDedicatedRawChecks:
     )
 
     def test_dedicated_keys_excluded_from_both_branches(self) -> None:
-        covered = set(_KEY_TYPES) | NextFrameworkSettings.BOOL_KEYS
-        assert not self.DEDICATED_KEYS & covered
+        assert not self.DEDICATED_KEYS & _TYPED_KEYS
 
     def test_every_default_key_has_exactly_one_owner(self) -> None:
-        owners = (
-            set(_KEY_TYPES),
-            set(NextFrameworkSettings.BOOL_KEYS),
-            set(self.DEDICATED_KEYS),
-        )
+        owners = (_TYPED_KEYS, self.DEDICATED_KEYS)
         for key in NextFrameworkSettings.DEFAULTS:
             assert sum(key in owner for owner in owners) == 1, key
 
@@ -196,36 +213,27 @@ class TestKeysWithDedicatedRawChecks:
         ):
             assert check_next_framework_value_types() == []
             assert [m.id for m in check_form_wizard_backend()] == ["next.forms.E009"]
-            assert [m.id for m in check_form_anchor_files()] == ["next.forms.E010"]
+            assert [m.id for m in check_form_anchor_files()] == ["next.forms.E029"]
             assert [m.id for m in check_form_action_backends_configuration()] == [
-                "next.forms.E002"
+                "next.forms.E028"
             ]
-            assert [m.id for m in check_js_context_serializer()] == ["next.static.W003"]
+            assert [m.id for m in check_js_context_serializer()] == ["next.assets.W003"]
             assert [m.id for m in check_partial_backends_is_a_list()] == [
-                "next.partial.E006"
+                "next.partial.E020"
             ]
 
 
 class TestSilencing:
     """SILENCED_SYSTEM_CHECKS mutes each new code independently."""
 
-    def test_silences_error_code_only(self) -> None:
+    def test_a_non_bool_flag_is_silenced_with_every_mistyped_value(self) -> None:
         with (
             written({"PAGE_BACKENDS": "x", "STRICT_CONTEXT": "False"}),
-            override_settings(SILENCED_SYSTEM_CHECKS=["next.conf.E002"]),
+            override_settings(SILENCED_SYSTEM_CHECKS=["next.conf.E005"]),
         ):
             messages = check_next_framework_value_types()
-            silenced = {m.id: m.is_silenced() for m in messages}
-        assert silenced == {"next.conf.E002": True, "next.conf.W001": False}
-
-    def test_silences_warning_code_only(self) -> None:
-        with (
-            written({"PAGE_BACKENDS": "x", "STRICT_CONTEXT": "False"}),
-            override_settings(SILENCED_SYSTEM_CHECKS=["next.conf.W001"]),
-        ):
-            messages = check_next_framework_value_types()
-            silenced = {m.id: m.is_silenced() for m in messages}
-        assert silenced == {"next.conf.E002": False, "next.conf.W001": True}
+            silenced = [(m.id, m.is_silenced()) for m in messages]
+        assert silenced == [("next.conf.E005", True)] * 2
 
     def test_non_dict_setting_is_reported_by_one_check_only(self) -> None:
         """No second area repeats "NEXT_FRAMEWORK is not a dict" under its own id."""
@@ -233,16 +241,16 @@ class TestSilencing:
             messages = run_checks(tags=[NEXT])
         assert [
             m.id for m in messages if m.msg.startswith("NEXT_FRAMEWORK must be")
-        ] == ["next.conf.E003"]
+        ] == ["next.conf.E006"]
 
     def test_silencing_a_mistyped_key_leaves_the_whole_setting_reported(self) -> None:
-        """A project deaf to next.conf.E002 still hears NEXT_FRAMEWORK is ignored."""
+        """A project deaf to next.conf.E005 still hears NEXT_FRAMEWORK is ignored."""
         with override_settings(
             NEXT_FRAMEWORK="nonsense",  # type: ignore[arg-type]
-            SILENCED_SYSTEM_CHECKS=["next.conf.E002"],
+            SILENCED_SYSTEM_CHECKS=["next.conf.E005"],
         ):
             (message,) = check_next_framework_value_types()
-        assert message.id == "next.conf.E003"
+        assert message.id == "next.conf.E006"
         assert message.is_silenced() is False
 
 
@@ -253,7 +261,7 @@ class TestMessageWording:
         with written({"PAGE_BACKENDS": "x"}):
             (message,) = check_next_framework_value_types()
         assert message.msg == (
-            "NEXT_FRAMEWORK['PAGE_BACKENDS'] must be a list, got 'str'. "
+            "NEXT_FRAMEWORK['PAGE_BACKENDS'] must be a list or a tuple, got 'str'. "
             "The settings keep its default and every request raises "
             "ImproperlyConfigured until it is fixed."
         )
@@ -262,13 +270,13 @@ class TestMessageWording:
             "by adding its id to SILENCED_SYSTEM_CHECKS."
         )
 
-    def test_warning_message_text(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={"STRICT_CONTEXT": "False"}):
+    def test_bool_message_text(self) -> None:
+        with written({"STRICT_CONTEXT": "False"}):
             (message,) = check_next_framework_value_types()
         assert message.msg == (
-            "NEXT_FRAMEWORK['STRICT_CONTEXT'] should be a bool, got 'str'. "
-            "The bool() coercion turns falsy-looking strings such as 'False' "
-            "into True."
+            "NEXT_FRAMEWORK['STRICT_CONTEXT'] must be a bool, got 'str'. "
+            "The settings keep its default and every request raises "
+            "ImproperlyConfigured until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "
@@ -298,7 +306,7 @@ class TestBoundariesShape:
         assert unknown.msg.startswith(
             "NEXT_FRAMEWORK['BOUNDARIES'] has unknown keys 'ERRORS'."
         )
-        assert misfit.id == "next.conf.E002"
+        assert misfit.id == "next.conf.E005"
         assert misfit.msg.startswith(
             "NEXT_FRAMEWORK['BOUNDARIES']['KINDS'] must be 'detailed' or 'opaque'"
         )

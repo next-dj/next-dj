@@ -4,11 +4,11 @@ import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.test import override_settings
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.defer.assembly import finish
 from next.defer.components import deferring
 from next.diagnostics import degraded, watch_degraded
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 from tests.components.sites import FIRST_KEY, HEAD, TRIP, ComponentSite
 from tests.support.boundaries import run_sequentially
 
@@ -229,7 +229,7 @@ class TestInsideLoading:
     def test_a_client_trip_call_renders_bare(
         self, site: ComponentSite, request_for
     ) -> None:
-        site.collector = StaticCollector(bundle_url=_bundle_url)
+        site.collector = AssetCollector(bundle_url=_bundle_url)
         site.add("trip", "<b>{{ x }}</b>", loading="never", module=TRIP)
         site.add("card", "C", loading="{% component 'trip' x=1 %}")
         with deferring(request=request_for(AnonymousUser())) as held:
@@ -244,7 +244,7 @@ class TestInsideLoading:
     def test_a_zone_skeleton_renders_its_calls_bare(
         self, site: ComponentSite, request_for
     ) -> None:
-        site.collector = StaticCollector(bundle_url=_bundle_url)
+        site.collector = AssetCollector(bundle_url=_bundle_url)
         site.add("trip", "<b>{{ x }}</b>", loading="never", module=TRIP)
         site.add("slow", "<s>S</s>", loading="never")
         source = '{% zone "rows" reload="loading" %}<p>r</p>{% endzone %}'
@@ -268,7 +268,7 @@ class TestInsideLoading:
     def test_a_stashed_loading_ui_renders_its_calls_bare(
         self, site: ComponentSite, request_for
     ) -> None:
-        site.collector = StaticCollector(bundle_url=_bundle_url)
+        site.collector = AssetCollector(bundle_url=_bundle_url)
         site.add("trip", "<b>{{ x }}</b>", loading="never", module=TRIP)
         site.add("card", "<c>C</c>", loading="{% component 'trip' x=1 %}")
         with deferring(request=request_for(AnonymousUser())):

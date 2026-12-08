@@ -4,9 +4,9 @@ import datetime as dt
 import hashlib
 import types
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeGuard, cast, override
 from uuid import UUID
 
 from django.apps import apps
@@ -14,11 +14,12 @@ from django.conf import settings
 from django.core.cache import caches
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Model
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponseBase
 from django.utils.encoding import escape_uri_path
 
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK
+from next.conf.shapes import EMPTY, Section, Shape, enforce, pick, require, text
 from next.requests import next_of
 
 from .backends import ActionRegistration, scope_key_for
@@ -27,12 +28,14 @@ from .base import (
     _format_success_message,
     _meta_atomic,
     _meta_guard,
+    _meta_public,
     _meta_requires_runtime,
     _meta_transport,
     _refuse_async_hooks,
     _registration_gate,
     _stamp_hook_flag,
     _to_snake_case,
+    _when_owned,
 )
 from .errors import UnstorableWizardValueError
 from .manager import form_action_manager
@@ -94,22 +97,55 @@ class FormWizardBackend(ABC):
         """Drop every stored step for the wizard."""
 
 
+def usable_options(value: object) -> TypeGuard[Mapping[str, object]]:
+    """Whether a wizard backend `OPTIONS` value is a mapping."""
+    return isinstance(value, Mapping)
+
+
+def usable_timeout(value: object) -> TypeGuard[int | None]:
+    """Whether a `TIMEOUT` option is whole seconds from 0, or `None` for no expiry."""
+    return value is None or (
+        isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    )
+
+
+WIZARD_OPTIONS: Final = "NEXT_FRAMEWORK['FORM_WIZARD_BACKEND']['OPTIONS']"
+"""Where a report names the `OPTIONS` of the wizard backend."""
+
+CACHE_OPTIONS: Final = Section(
+    {
+        "CACHE_ALIAS": Shape(text, "a non-empty string"),
+        "TIMEOUT": Shape(usable_timeout, "an integer from 0 or None"),
+    }
+)
+"""The `OPTIONS` of `CacheFormWizardBackend`, which its reader and its check share."""
+
+_CACHE_DEFAULTS: Final[Mapping[str, object]] = types.MappingProxyType(
+    {"CACHE_ALIAS": "default"}
+)
+
+
 class CacheFormWizardBackend(FormWizardBackend):
     """Stores drafts in the Django cache, namespaced by session and storage id."""
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
-        """Read `CACHE_ALIAS` and `TIMEOUT` from the backend `OPTIONS`."""
-        options = config.get("OPTIONS", {}) if isinstance(config, dict) else {}
-        self._options: dict[str, Any] = options if isinstance(options, dict) else {}
-        self.cache_alias: str = self._options.get("CACHE_ALIAS", "default")
+        """Read `CACHE_ALIAS` and `TIMEOUT` from `OPTIONS`, refusing a misfit."""
+        raw = (config or EMPTY).get("OPTIONS", EMPTY)
+        options = require(WIZARD_OPTIONS, raw, usable_options, "a dict")
+        enforce(WIZARD_OPTIONS, options, CACHE_OPTIONS)
+        self.cache_alias: str = pick(options, "CACHE_ALIAS", text, _CACHE_DEFAULTS)
+        self._timeout_option: tuple[int | None] | None = (
+            (pick(options, "TIMEOUT", usable_timeout, EMPTY),)
+            if "TIMEOUT" in options
+            else None
+        )
 
     def _cache(self) -> "BaseCache":
         return caches[self.cache_alias]
 
     def _timeout(self) -> int | None:
-        if "TIMEOUT" in self._options:
-            return cast("int | None", self._options["TIMEOUT"])
-        return settings.SESSION_COOKIE_AGE
+        held = self._timeout_option
+        return settings.SESSION_COOKIE_AGE if held is None else held[0]
 
     def _key(self, session_key: str, storage_id: str) -> str:
         return f"next_wizard:{session_key}:{storage_id}"
@@ -301,8 +337,13 @@ WIZARD_HOOKS: Final = (
 
 
 def _auto_register_wizard_class(cls: "type[FormWizard]") -> None:
-    """Register a FormWizard subclass with form_action_manager."""
-    gate = _registration_gate(cls)
+    """Register a FormWizard subclass with form_action_manager once a file owns it."""
+    _when_owned(cls, _register_wizard_class)
+
+
+def _register_wizard_class(cls: "type[FormWizard]", file_path: str) -> None:
+    """Register a wizard class as the action of the file that owns it."""
+    gate = _registration_gate(cls, file_path)
     if gate is None:
         return
     scope, name, file_path = gate
@@ -316,6 +357,7 @@ def _auto_register_wizard_class(cls: "type[FormWizard]") -> None:
             scope=scope,
             wizard_class=cls,
             guard=_meta_guard(cls),
+            public=_meta_public(cls),
             requires_runtime=_meta_requires_runtime(cls),
             transport=_meta_transport(cls),
             atomic=_meta_atomic(cls),
@@ -334,6 +376,7 @@ class FormWizard:
 
         steps: ClassVar[list[tuple[str, "type[DjangoForm]"]]] = []
         url_param: str = "step"
+        shared_fields: ClassVar[tuple[str, ...]] = ()
 
     @override
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -362,7 +405,7 @@ class FormWizard:
         if base_path is not None:
             self.base_path = base_path
         else:
-            self.base_path = escape_uri_path(getattr(request, "path", "") or "")
+            self.base_path = escape_uri_path(request.path)
         self.wizard_id = _to_snake_case(type(self).__name__)
         # Read the own namespace so a subclass never borrows its ancestor's bucket.
         scope_key = (
@@ -552,7 +595,9 @@ class FormWizard:
         """Return the flash message sent after `done`, empty string for none."""
         return _format_success_message(type(self), cleaned_data)
 
-    def done(self, request: HttpRequest, cleaned_data: dict[str, Any]) -> HttpResponse:
+    def done(
+        self, request: HttpRequest, cleaned_data: dict[str, Any]
+    ) -> HttpResponseBase:
         """Finalise the wizard after the last step. Subclasses must override."""
         msg = f"{type(self).__name__} must implement done(request, cleaned_data)."
         raise NotImplementedError(msg)
@@ -562,9 +607,12 @@ FRAMEWORK.attach(wizard_backend_manager.reset)
 
 
 __all__ = [
+    "CACHE_OPTIONS",
+    "WIZARD_OPTIONS",
     "CacheFormWizardBackend",
     "FormWizard",
     "FormWizardBackend",
     "SessionFormWizardBackend",
+    "usable_options",
     "wizard_backend_manager",
 ]

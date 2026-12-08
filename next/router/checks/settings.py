@@ -27,7 +27,7 @@ PREFIX: Final = f"NEXT_FRAMEWORK[{SCOPE!r}]"
 
 @register(NEXT)
 def check_router_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the keys and shapes of `ROUTER` (`next.conf.E001`, `next.conf.E002`)."""
+    """Validate the keys and shapes of `ROUTER` (`next.conf.E001`, `next.conf.E005`)."""
     scope = raw_scope(SCOPE)
     if scope is None:
         return []

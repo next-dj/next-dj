@@ -7,14 +7,14 @@ Problem
 -------
 
 An application of yours validates its settings with Django system checks, and a reader of the report, or a project that silences one condition, needs a stable id for each condition.
-Ids written as string literals scattered over the checks drift, repeat, and leave gaps nobody notices.
+Ids written as string literals scattered over the checks drift and repeat, and nobody notices.
 
 Solution
 --------
 
 Declare each id once as a ``CheckCode`` constant in a ``codes.py`` of the application, under the label of the application, as ``shop.E001``.
 Build every message of a check with ``CODE.emit(...)`` and register the check with Django.
-Hold the module to the numbering rules with ``next.testing.code_problems`` in the test suite of the application.
+Hold the module to its rules with ``next.testing.code_problems`` in the test suite of the application.
 
 Walkthrough
 -----------
@@ -104,12 +104,12 @@ Import it from ``AppConfig.ready``, which runs only for an application listed in
        def ready(self) -> None:
            import_module(f"{self.name}.checks")
 
-Guard the numbering
-~~~~~~~~~~~~~~~~~~~
+Guard the module
+~~~~~~~~~~~~~~~~
 
 ``next.testing`` needs the ``testing`` extra, ``next.dj[testing]``.
 ``code_problems(module, label)`` returns one readable line per fault of the codes a module declares, and an empty list when there is none.
-It reports a constant whose name does not start with the level letter and ``_``, an id outside the label, an id declared twice, an id numbered ``000``, a gap in the numbering of a level, a retired id declared again, and a malformed ``RETIRED``.
+It reports a constant whose name does not start with the level letter and ``_``, an id outside the label, an id declared twice, and an id numbered ``000``.
 
 .. code-block:: python
    :caption: tests/test_codes.py
@@ -121,21 +121,15 @@ It reports a constant whose name does not start with the level letter and ``_``,
    def test_codes_are_sound() -> None:
        assert code_problems(codes, "shop") == []
 
-A failure prints the faults, such as ``shop.codes skips shop.E002.``.
+A failure prints the faults, such as ``shop.codes declares shop.E002 as E_FIRST and E_SECOND.``.
 
-Retire a code
-~~~~~~~~~~~~~
+Change or remove a code
+~~~~~~~~~~~~~~~~~~~~~~~
 
-A number is never issued twice, so a condition that stops being checked leaves a hole in the numbering that the next code must not fill.
-Remove the constant and name its id in ``RETIRED``, a ``frozenset`` of ids in the module.
-The gap test counts a retired id as taken, and ``code_problems`` reports a constant that declares one again.
-
-.. code-block:: python
-   :caption: shop/codes.py
-
-   RETIRED: Final = frozenset({"shop.E002"})
-
-A project that silenced the retired id keeps an entry that matches nothing, and the id never names another condition.
+An id names one condition for good, so an entry a project silenced never takes another condition down.
+A condition that changes takes a new number past the last one of its level, and its old constant leaves the module.
+A condition that stops being checked takes its constant out of the module, and no later code reuses its number, so the numbering of a level keeps its gaps.
+A project that silenced the old id keeps an entry that matches nothing.
 
 Silence a code
 ~~~~~~~~~~~~~~

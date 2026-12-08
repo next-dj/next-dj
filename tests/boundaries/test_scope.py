@@ -2,7 +2,8 @@ import contextvars
 import threading
 
 import pytest
-from django.db import connection
+from django.contrib.auth.models import Group
+from django.db import connection, transaction
 
 from next.boundaries import contain, scope
 from next.boundaries.calls import Addressing
@@ -11,6 +12,11 @@ from next.boundaries.ids import deferral
 from next.boundaries.scope import render_boundaries
 from next.transactions import savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
+
+
+def _create(name: str) -> str:
+    Group.objects.create(name=name)
+    return name
 
 
 class _Minting:
@@ -80,18 +86,18 @@ class TestRenderBoundaries:
         with render_boundaries():
             pass
         assert probes == []
-        assert savepoints._local.session is None
+        assert savepoints._local.get().session is None
 
     def test_the_wrappers_stay_for_the_render_and_go_with_it(self) -> None:
         with render_boundaries():
             contain(
                 Boundary("a", Addressing.COMPONENT), lambda: "ok", RecordingErrorUI()
             )
-            assert savepoints._local.session is not None
+            assert savepoints._local.get().session is not None
             contain(
                 Boundary("b", Addressing.COMPONENT), lambda: "ok", RecordingErrorUI()
             )
-        assert savepoints._local.session is None
+        assert savepoints._local.get().session is None
         assert connection.execute_wrappers == []
 
     def test_a_nested_entry_joins_the_open_render(
@@ -111,7 +117,7 @@ class TestRenderBoundaries:
                     lambda: "ok",
                     RecordingErrorUI(),
                 )
-            assert savepoints._local.session is not None
+            assert savepoints._local.get().session is not None
         assert len(probes) == 1
 
     def test_another_thread_opens_a_render_of_its_own(self) -> None:
@@ -135,5 +141,29 @@ class TestRenderBoundaries:
             )
             thread.start()
             thread.join()
-            assert savepoints._local.session is not None
+            assert savepoints._local.get().session is not None
         assert seen[0].startswith('<div id="b-')
+
+
+@pytest.mark.django_db(transaction=True)
+class TestRenderAroundAUserBlock:
+    """A render whose first boundary opens inside a user block leaves it to commit."""
+
+    def test_the_user_block_commits_on_its_own_exit(self) -> None:
+        ran: list[str] = []
+        with render_boundaries():
+            with transaction.atomic():
+                contain(
+                    Boundary("a", Addressing.COMPONENT),
+                    lambda: _create("kept"),
+                    RecordingErrorUI(),
+                )
+                transaction.on_commit(lambda: ran.append("hook"))
+            assert not connection.in_atomic_block
+            assert ran == ["hook"]
+            with transaction.atomic(durable=True):
+                _create("durable")
+        assert sorted(Group.objects.values_list("name", flat=True)) == [
+            "durable",
+            "kept",
+        ]

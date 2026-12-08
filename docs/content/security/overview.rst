@@ -40,8 +40,8 @@ Form dispatch path.
    See :doc:`csrf-and-forms` for the CSRF flow.
 
 Co-located assets.
-   Component and page level CSS and JS ship through the static collector.
-   See :doc:`static-assets` for origins, hashes, and integrity.
+   Component and page level CSS and JS ship through the asset collector.
+   See :doc:`assets` for origins, hashes, and integrity.
 
 Partial rendering endpoints.
    Zone GET requests and the SSE stream answer partial clients.
@@ -68,7 +68,7 @@ XSS.
    Apply ``mark_safe`` only to values you fully control, and never to untrusted input as covered in :doc:`di-and-untrusted-input`.
    The framework escapes ``<``, ``>``, ``&``, U+2028, and U+2029 in the inline init payload, so a serialised value that contains ``</script>`` cannot break out of the tag.
    The HTML carried by ``morph``, ``replace``, ``inner``, and ``append`` patches is inserted unescaped, so untrusted text must be escaped before it enters a patch, see :doc:`/content/ref/partial`.
-   The remaining risk is that serialised values appear in the page source, so never mark a secret ``serialize=True``, see :doc:`static-assets`.
+   The remaining risk is that serialised values appear in the page source, so never mark a secret ``serialize=True``, see :doc:`assets`.
 
 SQL injection.
    The :doc:`Django ORM <django:topics/db/queries>` uses parameterised queries.
@@ -88,10 +88,10 @@ File uploads.
 Origin spoofing.
    The only page identity a form submission carries is the ``_next_form_origin`` URL path, which a path-only rule checks before the dispatcher resolves it through the URLconf, see :doc:`csrf-and-forms`.
    A POST without the field, or with a value that does not resolve, raises :exc:`~django.core.exceptions.BadRequest` before any access check, guard, or handler runs, which the project :data:`~django.conf.urls.handler400` answers with HTTP 400.
-   Before any handler runs, the dispatcher asks the page the origin names whether it would serve the request, and a denial emits ``form_access_denied`` with ``layer="page"``.
-   The ``render()`` of the page that owns the action answers too, so an action of a ``page.py`` with a ``render()`` is refused with HTTP 403 for an origin outside the directory of that page, a route with no page included, and an origin below it runs that ``render()`` before the handler.
-   Substituting a public origin therefore lifts neither the declared rules nor the ``render()`` guard of the owner page.
-   A declaration such as ``page.login_required()`` remains the preferred guard, because it holds for every origin and ``manage.py check`` reports an action guarded only by ``render()`` with :checkcode:`next.forms.W015`, see `Access control`_, :doc:`/content/topics/pages` and :doc:`/content/topics/forms/validation-rerender`.
+   Before any handler runs, the dispatcher asks the page the origin names for its admission, its declared rule and its guard steps, and a denial raised as ``PermissionDenied`` emits ``form_access_denied`` with ``layer="page"``, while a response a guard step returns answers without it.
+   The page that owns the action is asked too, so an action of a ``page.py`` that runs a guard step is refused with HTTP 403 for an origin outside the directory of that page, a route with no page included, and an origin below it meets those guard steps before the handler.
+   Substituting a public origin therefore lifts neither the declared rules nor the guard steps of the owner page.
+   A ``render()`` is no part of that answer, since it runs only when its own page is visited, and ``manage.py check`` reports one that refuses on a page with an action or a zone and no guard step with :checkcode:`next.pages.E050`, whatever access rule the page declares, see `Access control`_, :doc:`/content/topics/pages` and :doc:`/content/topics/forms/validation-rerender`.
 
 Caching and content negotiation.
    A full page response and a partial response can answer the same URL with different bodies, so the framework declares what it negotiated on.
@@ -108,7 +108,7 @@ Open redirect.
 
 Object-level authorization.
    A lookup keyed only on a URL value loads whatever row matches, regardless of who owns it.
-   The ModelForm ``Meta.instance_from_url`` lookup reads through ``visible_to(scope)`` once the model manager defines ``visible_to`` and the project registers ``scope``, and it is unscoped otherwise, so give the model that hook or scope the lookup by hand.
+   The ModelForm ``Meta.instance_from_url`` lookup reads through ``visible_to(scope)`` and refuses to run without a ``visible_to`` on the model manager and a registered ``scope``, which :checkcode:`next.forms.E026` reports.
    See :doc:`/content/topics/forms/modelforms` for the ownership-scoped pattern and :doc:`di-and-untrusted-input` for the posted origin path that feeds the lookup.
 
 Server-authored redirects
@@ -123,6 +123,8 @@ The flag trusts the caller to author the href.
 Pass only a server-controlled destination through it, never a value derived from URL, query, or form input.
 A user-supplied href behind ``external=True`` turns the page into an open redirect, the same risk Django guards against in :doc:`its login next-page handling <django:topics/auth/default>`.
 The rule mirrors the plain ``HttpResponseRedirect`` case above.
+A visit only takes an ``http`` or ``https`` URL or a relative path, so ``redirect(external=True)`` raises ``UnsafeHrefError`` for a ``javascript:`` or ``data:`` href and for one that parses as no URL, such as ``https://[::1``, and the client drops one a response carries.
+A redirect response with such a ``Location`` raises it too wherever the framework packs it into a visit, on a form action and on a navigation whose redirect clears the router or rotates the CSRF token, answered as a 400 like Django's own ``DisallowedRedirect``, logged on ``django.security.UnsafeHrefError``.
 Validate or whitelist any destination that traces back to a request value before it reaches the patch.
 
 Access control
@@ -130,7 +132,7 @@ Access control
 
 Every form action answers at ``/_next/form/<uid>/``, an endpoint any visitor can POST to.
 An action declared in a page tree answers to the access its page and the ``page.py`` files above it declare, and a forged origin lifts none of it.
-An action nothing guards, declared under no requirement, with no ``Meta`` guard, and without the default login, runs for anonymous visitors, which :checkcode:`next.forms.W013` reports in a project that declares access.
+An action nothing guards, declared under no requirement, with no ``Meta`` guard, and without the default login, runs for anonymous visitors, which :checkcode:`next.forms.W018` reports in a project that declares access.
 :doc:`actions` states the rule in full.
 
 Enforce access at one of these layers.
@@ -139,7 +141,8 @@ Enforce access at one of these layers.
 - Declare ``Meta.login_required`` and ``Meta.permission_required`` on the form class, or the same keywords on ``@action``, for a static guard checked before any application code, with a permission registered in ``permissions.py`` checked on the bound row once the form binds, see :ref:`topics-forms-actions-guards`.
 - Override ``check_permissions`` or ``has_object_permission`` on the form class for a per-request decision against the database, the tenant, or the loaded row, see :ref:`topics-forms-actions-dynamic-guards`.
 - Check ``request.user.is_authenticated`` and ownership inside ``on_valid`` before ``self.save()``.
-- Return a response from the ``render()`` of the page that carries the form, which the dispatcher runs on the submission before any handler, so one check covers the visit and every action posted from that page, see :doc:`/content/topics/pages`.
+- Declare a guard step, a ``@context(..., guard=True)`` callable or one that takes a ``DObject`` row, in the ``page.py`` that carries the form, which a visit, the dispatcher, a zone morph, and a boundary reload run before any handler or component, so one check covers the visit, every action posted from that page, and every reload of its boundaries, see :doc:`/content/topics/pages`.
+  A check written inside ``render()`` guards a visit of the page alone, since no other entry runs it.
 - Apply a project-wide login requirement through ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or Django's ``LoginRequiredMiddleware``, see :doc:`/content/howto/require-login-on-pages`.
 - Enforce a policy in a custom form action backend that wraps every dispatch.
 
@@ -194,15 +197,16 @@ Published topic operations must not carry rendered HTML.
 Publish a ``refresh`` and let each subscriber's guarded HTTP request render the response for that user.
 
 Every zone morph enforces page-level access on its own.
-A ``morph(zone=..., page=...)`` onto a foreign page checks that page's access rule and re-runs its authorization chain, and raises ``ForeignPageNotAuthorizedError`` on a denial or ``DynamicForeignPageError`` for a dynamic body, see :doc:`/content/topics/partial-rendering/reference`.
-A ``morph(zone=...)`` without ``page=`` renders the posted origin page and authorizes it the same way, raising ``ForeignPageNotAuthorizedError`` when that page refuses the requester.
+A ``morph(zone=..., page=...)`` onto a foreign page asks that page for its admission, its access rule and its guard steps, and raises ``ForeignPageNotAuthorizedError`` on a refusal or ``DynamicForeignPageError`` for a page whose body comes from ``render()``, see :doc:`/content/topics/partial-rendering/reference`.
+A ``morph(zone=...)`` without ``page=`` renders the posted origin page and asks it the same way, raising ``ForeignPageNotAuthorizedError`` when that page refuses the requester.
+A ``morph_url(href, ...)`` takes only a same-site ``href`` and asks the page it routes to against a GET visit of that URL, so a guard step reading the query answers for the query the zones render with.
 
 .. _security-boundary-tokens:
 
 Boundary tokens
 ~~~~~~~~~~~~~~~
 
-A client-trip component boundary reloads through the page URL with a signed token, and every reload runs the page refusal, the page guards, the access rule of the component, and the recorded ``{% has_perm %}`` permissions again for the current user.
+A client-trip component boundary reloads through the page URL with a signed token, and every reload asks the access rule of the page, its guard steps, the access rule of the component, and the recorded ``{% has_perm %}`` permissions again for the current user.
 The token names the component, its props, the URL, and the permissions of the call site, and a reload renders only that component.
 It is bound by default, ``"auto"``, to the user ``AuthenticationMiddleware`` put on the request, so a token minted for a signed-in user opens the boundary for that user alone, and a logout or a password change revokes it.
 Every anonymous visitor proves one subject, so a shell minted for anonymous visitors stays shareable, and a component whose props name an object of an anonymous session, such as a cart or a draft, declares ``tokens={"binding": "session"}`` so the token opens that object for its own session alone.
@@ -211,7 +215,7 @@ A token lives ``MAX_AGE`` seconds, ten minutes by default, and ``EPOCH`` revokes
 The props travel in the token signed and readable, so keep a secret out of a prop of a client-trip component, or set ``SEAL`` to ``EncryptedSeal``, which hides them.
 The props are a snapshot of the call when the page rendered, and a reload never renders the page template, so a ``{% if %}`` or a ``{% for %}`` around the call holds only when the token is minted.
 A visitor who loses that access keeps loading the boundary with the token in the page until it expires after ``MAX_AGE``, which :checkcode:`next.defer.W004` reports.
-The visibility of a client-trip boundary is therefore an access rule of its component, with ``obj=`` naming the prop for the right to one object, or a page callable declared ``@context(..., guard=True)``, since a reload checks both again.
+The visibility of a client-trip boundary is therefore an access rule of its component, with ``obj=`` naming the prop for the right to one object, the access rule of the page, or a page callable declared ``@context(..., guard=True)``, since a reload checks all three again and never runs the ``render()`` of the page.
 Both seals use ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``, and the token is refused before any key is tried when it outgrows ``MAX_BYTES``.
 
 A guard in the context of a page that has a ``loading.djx`` runs before the first byte only when its callable is declared ``@context(..., guard=True)``, or has a parameter whose provider answers a status by contract.
@@ -228,10 +232,10 @@ What a custom backend must preserve
 
 Replacing a backend replaces the code that enforces a guarantee, so each family carries an obligation the bundled implementation meets for you.
 
-- A ``FormActionBackend`` whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` runs no page tree access rule and no ``ActionGuard`` check, so the page declarations, ``Meta.login_required``, and ``Meta.permission_required`` stop applying to every action it serves, and ``check_permissions`` and ``has_object_permission`` stop running with them.
-- The same hand-rolled ``dispatch`` also skips the authorization of the resolved origin page, so a guard living in a page's ``render()`` stops covering the submissions that backend serves.
+- A ``FormActionBackend`` whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` asks no page admission and runs no ``ActionGuard`` check, so the page declarations, ``Meta.login_required``, and ``Meta.permission_required`` stop applying to every action it serves, and ``check_permissions`` and ``has_object_permission`` stop running with them.
+- The same hand-rolled ``dispatch`` also skips the admission of the resolved origin page, so the guard steps of a page stop covering the submissions that backend serves.
 - A ``FormWizardBackend`` keeps each draft reachable only by the requester that wrote it, which both bundled backends get by keying on the session, so a store keyed on anything a client supplies hands one visitor another's partially entered data.
-- A ``StaticBackend`` that overrides a tag renderer takes on the URL escaping, because the finished tag is spliced past the template engine and the bundled renderers escape ``str(url)`` through :func:`html.escape`, see :doc:`static-assets`.
+- An ``AssetBackend`` that overrides a tag renderer takes on the URL escaping, because the finished tag is spliced past the template engine and the bundled renderers escape ``str(url)`` through :func:`html.escape`, see :doc:`assets`.
 - A page backend that contributes patterns of its own sends requests to views the file router never built, so those views carry no page guard of the framework's and their authorization lives in the view itself or in middleware.
 - A partial protocol backend serialises the envelope a page already produced, so it inherits the access decisions above and adds one of its own only when it reads values the shaper did not put there.
 - A port implementation rebound in ``AppConfig.ready`` replaces framework code rather than wrapping it, so it owns every check the shipped implementation ran, see :doc:`/content/ref/ports`.
@@ -240,7 +244,7 @@ Replacing a backend replaces the code that enforces a guarantee, so each family 
 The client router
 -----------------
 
-A navigation runs the page view a document request runs, so the access rules, the guards, and the ``render()`` of the page decide it unchanged, and a redirect or a denial they answer with is sent ``private, no-store``.
+A navigation runs the page view a document request runs, so the access rules, the guard steps, and the ``render()`` of the page answer it unchanged, and a redirect or a denial they answer with is sent ``private, no-store``.
 The router adds the guarantees below, each enforced on the server, see :doc:`/content/topics/router/sessions`.
 
 - A navigation whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body before any render.
@@ -263,7 +267,8 @@ Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` the router fetches and pref
 A route the route table cannot carry exactly loads as a document rather than through the router, and :checkcode:`next.router.W007` names the pages that lose the router that way.
 The one gap is a converter of its own whose ``to_python()`` rejects a value its pattern matched, since Django then passes the path on to a later route the table does not consult.
 Under ``"all"`` such a view runs from a hover prefetch and twice from a click, so its link carries ``data-next-router="off"`` or its prefix goes into ``ROUTER["EXCLUDE"]``, and :checkcode:`next.router.W006` names the prefixes.
-The route table the router fetches is public and lists the shape of each page route and of each route in front of a page.
+The route table the router fetches lists the shape of each page route the visitor may open and of each route in front of one, served under a digest of that table and ``private`` unless every row shows to everyone, see :ref:`topics-router-visitor-table`.
+A page a visitor may not open stays out of their table, so a stranger learns no route of a page behind a login or a permission.
 ``ROUTER["SPECULATION"]`` lets the browser prefetch every same-origin link the router does not own, which often includes a sign-out or a download link marked ``data-next-router="off"``.
 A page or an endpoint that changes state on a ``GET`` declares ``page.router(prefetch=False)`` or carries ``data-next-prefetch="off"`` on its links, see :doc:`/content/topics/router/prefetch`.
 
@@ -313,7 +318,7 @@ The framework system checks cover configuration mistakes that affect security.
 - :checkcode:`next.forms.W014` reports an action that opts in to the WebSocket tunnel while messages are stored in a cookie.
 - :checkcode:`next.realtime.W005` reports an explicit ``WebSocketApp`` origin that ``CSRF_TRUSTED_ORIGINS`` does not cover, whose tunneled posts fail the CSRF check.
 - :checkcode:`next.defer.W014` reports a project running ``AuthenticationMiddleware`` whose ``BINDING`` mints boundary tokens bound to nobody.
-- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W013`, and :checkcode:`next.forms.W015` report access declarations that guard nothing, name no permission, or contradict the login default, see :ref:`ref-system-checks`.
+- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.W016`, and :checkcode:`next.pages.E050` report access declarations that guard nothing, name no permission, or contradict the login default, and a ``render()`` that refuses where no guard step does, see :ref:`ref-system-checks`.
 
 Run them with ``uv run python manage.py check``.
 
@@ -325,9 +330,9 @@ See also
    :doc:`csrf-and-forms` for the form pipeline.
    :doc:`/content/topics/realtime` for upstream events and form actions over WebSocket.
    :doc:`sessions-and-auth` for the session and the authenticated user.
-   :doc:`static-assets` for the static pipeline.
+   :doc:`assets` for the asset pipeline.
    :doc:`di-and-untrusted-input` for the dependency surface.
    :doc:`file-uploads` for user-supplied files and the media origin.
-   :doc:`/content/topics/static-assets/js-context` for runtime script options that interact with CSP.
+   :doc:`/content/topics/assets/js-context` for runtime script options that interact with CSP.
    :doc:`/content/deployment/checklist` for the full pre-deploy review.
    :doc:`reporting` for vulnerability disclosure.

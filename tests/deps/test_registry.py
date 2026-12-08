@@ -5,6 +5,7 @@ from next.deps import (
     DependencyResolver,
     ProviderRegistry,
     RegisteredParameterProvider,
+    current_resolver,
     provider_registry,
 )
 from next.deps.markers import DependsProvider
@@ -17,7 +18,7 @@ from next.urls import QueryParamProvider, UrlKwargsProvider
 from tests.support import DeferringProvider, restored_provider_registry
 
 
-def _plain(plain) -> None:
+def _plain(plain=None) -> None:
     return None
 
 
@@ -221,7 +222,7 @@ class TestResolverSync:
         assert all(type(p).__qualname__ != "Flag" for p in planned._providers)
 
     def test_a_restore_puts_back_the_instances_the_block_replaced(self) -> None:
-        singleton = RegisteredParameterProvider.resolver
+        singleton = current_resolver()
         singleton.resolve_dependencies(_plain)
         before = list(singleton._providers)
         with restored_provider_registry():
@@ -341,7 +342,7 @@ class TestResolverSync:
         assert wired.owner is planned
 
     def test_singleton_sees_a_late_class_on_its_next_resolve(self) -> None:
-        resolver = RegisteredParameterProvider.resolver
+        resolver = current_resolver()
         assert resolver.resolve_dependencies(_plain) == {"plain": None}
         _late(5)
         assert resolver.resolve_dependencies(_plain) == {"plain": "late"}

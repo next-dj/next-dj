@@ -14,7 +14,7 @@ Prerequisites
 -------------
 
 You have finished :doc:`tutorial04`.
-The application creates, edits, and deletes notes through registered actions.
+The application creates, edits, and deletes the notes of a signed-in user through registered actions.
 The patterns below mirror :doc:`/content/topics/testing`.
 Keep that page open if you want the full helper catalog.
 
@@ -54,9 +54,10 @@ That fixture is named ``next_client`` rather than ``client`` so it sits next to 
 A test that wants Django's plain client asks for ``client`` and a test that wants the framework client asks for ``next_client``.
 
 The forms in ``notes/forms.py`` need no wiring at all.
-The ``next`` app runs form autodiscovery at startup, and pytest-django boots Django before any fixture runs, so ``CreateNoteForm`` and ``DeleteNoteForm`` are already registered.
+The ``next`` app runs form autodiscovery at startup, and pytest-django boots Django before any fixture runs, so ``CreateNoteForm``, ``EditNoteForm``, and ``DeleteNoteForm`` are already registered.
 The page import is idempotent, so the session-scoped fixture behind ``next_pages`` runs the registration once.
-Database access uses the standard ``db`` fixture from pytest-django, no extra fixture is needed.
+Database access and the signed-in user come from pytest-django.
+Its ``admin_user`` fixture creates an account with database access, and ``force_login`` signs the client in as that account, so no extra fixture is needed.
 
 .. note::
 
@@ -75,17 +76,33 @@ Create ``tests/test_notes_e2e.py``.
 
    from notes.models import Note
 
-   def test_index_lists_notes(next_client, db) -> None:
-       Note.objects.create(title="First", body="hello")
+   def test_index_lists_notes(next_client, admin_user) -> None:
+       Note.objects.create(title="First", body="hello", owner=admin_user)
+       next_client.force_login(admin_user)
        response = next_client.get("/")
        assert response.status_code == 200
        assert "First" in response.content.decode()
 
-   def test_detail_renders_note(next_client, db) -> None:
-       note = Note.objects.create(title="Second", body="world")
+   def test_detail_renders_note(next_client, admin_user) -> None:
+       note = Note.objects.create(title="Second", body="world", owner=admin_user)
+       next_client.force_login(admin_user)
        response = next_client.get(f"/notes/{note.id}/")
        assert response.status_code == 200
        assert "Second" in response.content.decode()
+
+   def test_note_of_another_user_is_hidden(next_client, admin_user, django_user_model) -> None:
+       note = Note.objects.create(title="Private", body="", owner=admin_user)
+       other = django_user_model.objects.create_user("other", password="pw")
+       next_client.force_login(other)
+       assert next_client.get(f"/notes/{note.id}/").status_code == 404
+
+   def test_anonymous_visitor_is_sent_to_login(next_client, db) -> None:
+       response = next_client.get("/")
+       assert response.status_code == 302
+       assert response["Location"].startswith("/accounts/login/")
+
+The third test proves the scope, a note of another user answers 404 as a missing one does.
+The fourth proves the access rule of the root ``page.py``.
 
 ``NextClient`` extends Django's test client with three shortcuts, two for form actions and one for zone requests.
 ``post_action`` resolves an action name to its URL and POSTs in one call, and its required ``origin`` keyword fills the hidden ``_next_form_origin`` field the ``{% form %}`` tag emits in the browser.
@@ -112,12 +129,13 @@ The framework gives each action a stable URL.
 
    from notes.models import Note
 
-   def test_create_note_action(next_client, db) -> None:
+   def test_create_note_action(next_client, admin_user) -> None:
+       next_client.force_login(admin_user)
        response = next_client.post_action(
            "create_note_form", {"title": "From test", "body": "body"}, origin="/"
        )
        assert response.status_code == 302
-       assert Note.objects.filter(title="From test").exists()
+       assert Note.objects.filter(title="From test", owner=admin_user).exists()
        assert response["Location"] == "/"
 
 ``post_action`` looks the action name up through ``resolve_action_url`` and posts the data to the dispatch endpoint.
@@ -138,7 +156,8 @@ A validation failure fires ``form_validation_failed`` instead and never reaches 
    from next.signals import action_dispatched
    from next.testing.capture import SignalRecorder
 
-   def test_create_emits_action_dispatched(next_client, db) -> None:
+   def test_create_emits_action_dispatched(next_client, admin_user) -> None:
+       next_client.force_login(admin_user)
        with SignalRecorder(action_dispatched) as recorder:
            next_client.post_action(
                "create_note_form", {"title": "Signal", "body": ""}, origin="/"
@@ -166,7 +185,8 @@ Append the failure test to ``tests/test_notes_actions.py``.
 .. code-block:: python
    :caption: tests/test_notes_actions.py, the failure test
 
-   def test_create_with_blank_title_rerenders(next_client, db) -> None:
+   def test_create_with_blank_title_rerenders(next_client, admin_user) -> None:
+       next_client.force_login(admin_user)
        response = next_client.post_action("create_note_form", {"title": "", "body": "x"}, origin="/")
        assert response.status_code == 200
        assert b"This field is required" in response.content
@@ -232,7 +252,7 @@ The project now has tests.
      test_notes_signals.py
    pytest.ini
 
-The full test suite covers the index, the detail page, the create action, the create validation failure, and the ``action_dispatched`` signal.
+The full test suite covers the index, the detail page, the hidden note of another user, the login redirect, the create action, the create validation failure, and the ``action_dispatched`` signal.
 The development server reloads page and component changes without a manual restart.
 
 Common pitfalls
@@ -245,8 +265,8 @@ Common pitfalls
    The one case that needs a manual import is a project that sets ``FORM_AUTODISCOVER`` to ``False``, which turns the ``forms.py`` sweep off for every installed application.
 
 Tests that rewrite page files on disk see stale handlers.
-   The page loader memoises each directory it has already imported.
-   Call ``clear_loaded_dirs()`` from ``next.testing.loaders`` to drop that memo when a test edits ``page.py`` files between runs.
+   The page loader memoises each module it has executed.
+   Call ``reset_loaded_pages()`` from ``next.testing`` to drop the loaded modules when a test edits ``page.py`` files between runs.
 
 Autoreloader does not pick up a change.
    Confirm that the changed file lives under one of the watched roots.

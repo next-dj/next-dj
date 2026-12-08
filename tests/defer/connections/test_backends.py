@@ -59,7 +59,9 @@ class TestBackends:
     def test_a_path_to_no_subclass_raises(self, key, path, base) -> None:
         with (
             defer(**{key: [path]}),
-            pytest.raises(SettingNotSubclassError, match=f"is not a {base} subclass"),
+            pytest.raises(
+                SettingNotSubclassError, match=f"is not a subclass of {base}"
+            ),
         ):
             seams()
 

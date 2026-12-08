@@ -11,7 +11,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.test import Client, RequestFactory, override_settings
 from django.urls import Resolver404, URLResolver, include, path
 
-from next.caches import PAGE_HEADROOM, PageCache
+from next import caches
+from next.caches import FRAMEWORK, PAGE_HEADROOM, PageCache, Source
 from next.forms import ActionRegistration, RegistryFormActionBackend
 from next.forms.manager import FormActionManager, form_action_manager
 from next.pages import page
@@ -25,12 +26,11 @@ from next.urls import (
     urlpatterns,
 )
 from next.urls.manager import (
-    SeoRoutesVersion,
+    SEO_ROUTES,
     _LazyResolverSlot,
     _LazyUrlPatterns,
     build_url_resolver,
     reload_router_settings,
-    seo_routes_version,
 )
 from next.urls.ports import RouteAccessImpl
 from next.urls.signals import routes_reloaded
@@ -48,6 +48,15 @@ from tests.support import (
 
 
 lazy_urlpatterns = urlpatterns[0].urlconf_name
+
+
+@pytest.fixture()
+def seo_routes() -> Iterator[Source]:
+    """Stand a fresh SEO routes source in for the module one, at version zero."""
+    made = Source("test seo routes")
+    with patch("next.urls.manager.SEO_ROUTES", made):
+        yield made
+    caches._SOURCES.remove(made)
 
 
 class _StubManager:
@@ -707,10 +716,10 @@ class TestLazyUrlPatterns:
     def _reset_urlpatterns_cache(self):
         """Keep the module-level concat and trie index caches empty around each test."""
         lazy_urlpatterns._cache = None
-        urlpatterns[0]._index_cache = None
+        urlpatterns[0]._indexes = None
         yield
         lazy_urlpatterns._cache = None
-        urlpatterns[0]._index_cache = None
+        urlpatterns[0]._indexes = None
 
     @pytest.fixture()
     def _csrf_marker(self):
@@ -762,7 +771,7 @@ class TestLazyUrlPatterns:
         assert lazy_urlpatterns.version_token() == (
             route_manager.version,
             form_action_manager.version,
-            seo_routes_version.value,
+            SEO_ROUTES.version,
         )
 
     def test_a_reset_of_the_seo_sources_moves_the_token(self) -> None:
@@ -774,11 +783,10 @@ class TestLazyUrlPatterns:
         assert after[2] not in {0, before[2]}
 
     @pytest.mark.usefixtures("_csrf_marker")
-    def test_an_seo_reset_rebuilds_the_concat(self) -> None:
+    def test_an_seo_reset_rebuilds_the_concat(self, seo_routes: Source) -> None:
         """The routes a source backs join or leave on the next read after a reset."""
         served = [["s1"]]
         routes = SimpleNamespace(patterns=lambda: served[0])
-        version = SeoRoutesVersion()
         with (
             patch("next.urls.manager.route_manager", _StubManager(["r1"])),
             patch("next.urls.manager.form_action_manager", _StubManager(["f1"])),
@@ -786,26 +794,18 @@ class TestLazyUrlPatterns:
                 "next.urls.manager.seo_routes_slot",
                 SimpleNamespace(peek=lambda: routes),
             ),
-            patch("next.urls.manager.seo_routes_version", version),
         ):
             lazy = _LazyUrlPatterns()
             assert list(lazy) == ["c1", "f1", "r1", "s1"]
             served[0] = []
             assert list(lazy) == ["c1", "f1", "r1", "s1"]
-            version.move()
+            seo_routes.move()
             assert list(lazy) == ["c1", "f1", "r1"]
 
+    @pytest.mark.usefixtures("seo_routes")
     def test_routes_no_area_published_read_as_version_zero(self) -> None:
         """Before the SEO port binds no source is known, so nothing is versioned."""
-        with patch("next.urls.manager.seo_routes_version", SeoRoutesVersion()):
-            assert lazy_urlpatterns.version_token()[2] == 0
-
-    def test_each_move_takes_a_version_never_seen(self) -> None:
-        version = SeoRoutesVersion()
-        version.move()
-        first = version.value
-        version.move()
-        assert 0 < first < version.value
+        assert lazy_urlpatterns.version_token()[2] == 0
 
     def test_reversed_override_builds_patterns_once(self) -> None:
         """Explicit ``__reversed__`` walks one ``_patterns()`` build, not one per index."""
@@ -1006,7 +1006,9 @@ class TestBuildUrlResolver:
         mock_nf = SimpleNamespace(URL_RESOLVER=dotted)
         with (
             patch("next.backends.next_framework_settings", mock_nf),
-            pytest.raises(ImproperlyConfigured, match="URLResolver subclass"),
+            pytest.raises(
+                ImproperlyConfigured, match=r"not a subclass of django\.urls"
+            ),
         ):
             build_url_resolver()
 
@@ -1066,12 +1068,14 @@ class TestLazyResolverSlot:
             slot.reset()
             assert slot[0] == "second"
 
-    def test_settings_reload_resets_the_module_slot(self) -> None:
-        """The settings-reload receiver reloads routers and clears the slot."""
-        with (
-            patch.object(route_manager, "reload") as mock_reload,
-            patch.object(_LazyResolverSlot, "reset") as mock_reset,
-        ):
+    def test_settings_reload_reloads_the_routers(self) -> None:
+        """The settings-reload receiver rebuilds the page backends."""
+        with patch.object(route_manager, "reload") as mock_reload:
             reload_router_settings()
         assert mock_reload.call_count == 1
-        assert mock_reset.call_count == 1
+
+    def test_a_framework_move_drops_the_built_resolver(self) -> None:
+        """The module slot rebuilds its resolver from the settings after a reload."""
+        built = urlpatterns[0]
+        FRAMEWORK.move()
+        assert urlpatterns[0] is not built

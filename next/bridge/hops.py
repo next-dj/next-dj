@@ -34,6 +34,7 @@ TESTED: Final = ((3, 12), (3, 14))
 """The asgiref releases the contract tests pass on, the floor kept, the ceiling not."""
 
 _WALKED: Final = ("_work_ready", "_broken", "_old_executor")
+_MARKED: Final = ("main_event_loop", "main_event_loop_pid", "task_context")
 _RELEASE: Final = re.compile(r"(\d+)\.(\d+)")
 _UNQUEUED: Final = (
     "asgiref started the hop without submitting it to the pool lane, so the unit has "
@@ -195,8 +196,34 @@ def _named(release: tuple[int, int]) -> str:
     return f"{release[0]}.{release[1]}"
 
 
+def _marks() -> frozenset[str]:
+    return frozenset(vars(SyncToAsync.threadlocal))
+
+
+async def _written() -> frozenset[str]:
+    """Return the names asgiref writes for a sync caller and for the hop it makes."""
+    routed = getattr(AsyncToSync.executors, "current", None) is not None
+    marks = await SyncToAsync(_marks, thread_sensitive=False)()
+    return marks | ({"current"} if routed else frozenset())
+
+
+def _probe() -> frozenset[str]:
+    """Return what `_written` reads on a thread and loop of its own, empty if it fails.
+
+    The hops lean on names asgiref writes only mid-call, so only a real call shows them.
+    """
+    found: list[frozenset[str]] = []
+    thread = threading.Thread(target=lambda: found.append(AsyncToSync(_written)()))
+    thread.start()
+    thread.join()
+    return found[0] if found else frozenset()
+
+
 def gaps() -> tuple[str, ...]:
-    """Name the private asgiref attributes the hops use that the installed one lacks."""
+    """Name the private asgiref attributes the hops use that the installed one lacks.
+
+    A renamed loop marker would send a coroutine to the bridge loop instead, unseen.
+    """
     try:
         walked = vars(CurrentThreadExecutor(None))
     except TypeError:
@@ -212,6 +239,11 @@ def gaps() -> tuple[str, ...]:
             getattr(SyncToAsync, "thread_sensitive_context", None), ContextVar
         ),
     } | {f"CurrentThreadExecutor.{name}": name in walked for name in _WALKED}
+    if all(present.values()):
+        written = _probe()
+        present |= {"AsyncToSync.executors.current": "current" in written} | {
+            f"SyncToAsync.threadlocal.{name}": name in written for name in _MARKED
+        }
     return tuple(name for name, found in present.items() if not found)
 
 

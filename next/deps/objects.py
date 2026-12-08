@@ -18,7 +18,6 @@ from typing import (
     NamedTuple,
     Protocol,
     TypeAliasType,
-    Union,
     cast,
     get_args,
     get_origin,
@@ -34,6 +33,7 @@ from next.caches import ROUTES
 from .cache import _CACHE_MISS, DependencyCache, render_dep_cache
 from .context import ResolutionContext
 from .errors import MissingKeyError, UnboundObjectError
+from .introspect import union_arms
 from .loader import Loader
 from .markers import DDependencyBase, unwrap_annotated
 from .providers import READS_NOTHING, ContextReads, RegisteredParameterProvider
@@ -157,10 +157,10 @@ def _names_object_in_form(annotation: object) -> bool:
     """Whether a union, an `Annotated` or a `type` alias names `DObject` inside it."""
     if isinstance(annotation, TypeAliasType):
         return names_object(annotation.__value__)
-    origin = get_origin(annotation)
-    if isinstance(annotation, types.UnionType) or origin is Union:
-        return any(map(names_object, get_args(annotation)))
-    return origin is Annotated and names_object(get_args(annotation)[0])
+    arms = union_arms(annotation)
+    if arms is not None:
+        return any(map(names_object, arms))
+    return get_origin(annotation) is Annotated and names_object(get_args(annotation)[0])
 
 
 def unresolved_object(annotation: object) -> bool:
@@ -465,17 +465,6 @@ def url_row(
     )
     resolver = current_resolver()
     return _pk_row(_rows(model), meta.pk.to_python, raw, resolver, context, None)
-
-
-def scoped_model(model: type[Model]) -> bool:
-    """Whether rows of `model` load through `visible_to(scope)` in this project.
-
-    Both halves are needed, a `visible_to` on the default manager and a `scope`.
-    """
-    return (
-        scoped_query(model) is not None
-        and current_resolver().get_dependency(SCOPE_DEPENDENCY) is not None
-    )
 
 
 def scoped_row(

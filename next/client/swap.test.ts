@@ -4,6 +4,7 @@ import type { ScriptsChunk } from "./chunks";
 import type { Bounds, Move } from "./morph";
 import type { HistoryHost, Settings, Turn } from "./router";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
+import { layoutsOf, readChain } from "./layout";
 import { historyHost } from "./test-doubles";
 
 let settings: Settings;
@@ -33,6 +34,20 @@ function bounds(): Bounds {
 function swapIn(html: string): void {
   const [, main] = [...document.body.childNodes];
   (main as Element).outerHTML = html;
+}
+
+// Put the nodes a swap handed over in place of the slot, as the applier does once it
+// has dropped the scripts left in them.
+function land(op: MorphPatch): void {
+  const [, main] = [...document.body.childNodes];
+  op.content!.querySelectorAll("script").forEach((el) => el.remove());
+  (main as Element).replaceWith(op.content!);
+}
+
+function markup(content: unknown): string {
+  const box = document.createElement("div");
+  box.append((content as DocumentFragment).cloneNode(true));
+  return box.innerHTML;
 }
 
 function envelope(assets: Asset[] = []): Envelope {
@@ -102,6 +117,25 @@ describe("persisted elements", () => {
   beforeEach(() => {
     moves.length = 0;
   });
+
+  it.each(["a\nb", 'q"uo\\te', "7 up", "-"])(
+    "finds the twin of an element persisted under the name %j",
+    (name) => {
+      const video = (id: string): string => {
+        const el = document.createElement("video");
+        el.id = id;
+        el.setAttribute("data-next-persist", name);
+        return el.outerHTML;
+      };
+      swapIn(`<main>${video("live")}</main>`);
+      const live = document.getElementById("live")!;
+      const [rescue, place] = persist(bounds(), move);
+      rescue();
+      swapIn(`<section>${video("twin")}</section>`);
+      place();
+      expect(document.querySelector("section video")).toBe(live);
+    },
+  );
 
   it("carries a live element into the place of its incoming twin", () => {
     swapIn('<main><video data-next-persist="v" id="live"></video></main>');
@@ -187,13 +221,10 @@ describe("inline scripts of a swap", () => {
   it("runs again only the scripts carrying the nonce of the answer", () => {
     const op: MorphPatch = { op: "morph", html: `<main>${scripts}</main>` };
     const swapped = turn({ nonce: "n1" }, op, { nonce: "page" });
-    const html = op.html!;
-    expect(html.match(/data-next-run/g)).toHaveLength(2);
-    expect(html).toContain('nonce="evil"');
-    const parsed = document.createElement("template");
-    parsed.innerHTML = html;
-    parsed.content.querySelectorAll("script").forEach((el) => el.remove());
-    swapIn(parsed.innerHTML);
+    expect(op.html).toBeUndefined();
+    expect(op.content!.querySelectorAll("next-run")).toHaveLength(2);
+    expect(markup(op.content)).toContain('nonce="evil"');
+    land(op);
     swapped.before();
     swapped.after(envelope(), [], true);
     expect(document.body.dataset.ran).toBe("a");
@@ -202,14 +233,27 @@ describe("inline scripts of a swap", () => {
       ["", "page"],
       ["module", "page"],
     ]);
-    expect(document.querySelector("template")).toBeNull();
+    expect(document.querySelector("next-run")).toBeNull();
+  });
+
+  it("hands the slot over as nodes parsed once, a leading newline kept", () => {
+    const op: MorphPatch = {
+      op: "morph",
+      html:
+        "<main><textarea>\n\nfoo</textarea><pre>\n\nbar</pre>" +
+        '<script nonce="n1">void 0</script></main>',
+    };
+    turn({ nonce: "n1" }, op);
+    expect(op.html).toBeUndefined();
+    expect(op.content!.querySelector("textarea")!.textContent).toBe("\nfoo");
+    expect(op.content!.querySelector("pre")!.textContent).toBe("\nbar");
   });
 
   it("runs nothing for an answer without a nonce", () => {
     for (const nonce of [null, ""]) {
       const op: MorphPatch = { op: "morph", html: `<main>${scripts}</main>` };
       turn({ nonce }, op);
-      expect(op.html).toBe(`<main>${scripts}</main>`);
+      expect(op).toEqual({ op: "morph", html: `<main>${scripts}</main>` });
     }
     const bare: MorphPatch = { op: "morph" };
     turn({ nonce: "n1" }, bare);
@@ -222,7 +266,7 @@ describe("inline scripts of a swap", () => {
       html: '<main><script nonce="n1">document.body.dataset.ran = "5"</script></main>',
     };
     const swapped = turn({ nonce: "n1" }, op);
-    swapIn(op.html!);
+    land(op);
     swapped.after(envelope(), [], true);
     expect(document.querySelector("main script")!.hasAttribute("nonce")).toBe(false);
     expect(document.body.dataset.ran).toBe("5");
@@ -235,10 +279,11 @@ describe("inline scripts of a swap", () => {
     expect(document.body.dataset.ran).toBeUndefined();
     const op: MorphPatch = { op: "morph", html };
     const failed = turn({ nonce: "n1" }, op);
-    swapIn(op.html!);
+    land(op);
+    expect(document.querySelector("main next-run")).not.toBeNull();
     failed.after(envelope(), [], false);
     expect(document.body.dataset.ran).toBeUndefined();
-    expect(document.querySelector("main template")).not.toBeNull();
+    expect(document.querySelector("main")!.innerHTML).toBe("");
   });
 });
 
@@ -259,6 +304,23 @@ describe("the manifest and the scripts of a swap", () => {
     const [a, b] = [...document.querySelectorAll("link")];
     expect([a!.disabled, b!.disabled]).toEqual([false, true]);
     expect(document.querySelector("style")!.disabled).toBe(false);
+  });
+
+  it("keys a manifest sheet as the asset loader does, a malformed URL as itself", () => {
+    document.head.innerHTML =
+      '<link rel="stylesheet" href="/a.css#v" data-next-asset="page">' +
+      '<link rel="stylesheet" href="https://[::1" data-next-asset="page">' +
+      '<link rel="stylesheet" href="/c.css" data-next-asset="page">';
+    turn().after(
+      envelope([
+        { kind: "css", url: "/a.css" },
+        { kind: "css", url: "https://[::1" },
+      ]),
+      [],
+      true,
+    );
+    const [a, b, c] = [...document.querySelectorAll("link")];
+    expect([a!.disabled, b!.disabled, c!.disabled]).toEqual([false, false, true]);
   });
 
   it("marks the sheets the manifest scopes to the page before it retires", () => {
@@ -334,10 +396,12 @@ describe("view transitions", () => {
     }));
   }
 
+  const running = (): { finished: Promise<void> } => ({ finished: Promise.resolve() });
+
   it("swaps inside a view transition typed by the motion", async () => {
     settings = { transitions: true };
     motion(false);
-    const start = transitions(() => ({}));
+    const start = transitions(running);
     const release = vi.fn();
     const hold = vi.fn(() => release);
     const swapped = turn();
@@ -361,12 +425,59 @@ describe("view transitions", () => {
     expect(settled).toBe(true);
   });
 
+  it.each([
+    ["finishes", (end: () => void) => end()],
+    [
+      "is skipped",
+      (_end: () => void, skip: (error: Error) => void) => skip(new Error()),
+    ],
+  ])("drops the direction once its transition %s", async (_name, settle) => {
+    settings = { transitions: true };
+    motion(false);
+    let finish: () => void = () => undefined;
+    let skip: (error: Error) => void = () => undefined;
+    transitions(() => ({
+      finished: new Promise<void>((resolve, reject) => {
+        finish = resolve;
+        skip = reject;
+      }),
+    }));
+    turn().hold(() => () => undefined);
+    const html = document.documentElement;
+    expect(html.getAttribute("data-next-transition")).toBe("forward");
+    settle(finish, skip);
+    await vi.waitFor(() =>
+      expect(html.hasAttribute("data-next-transition")).toBe(false),
+    );
+  });
+
+  it("keeps the direction of a later navigation when an earlier transition ends", async () => {
+    settings = { transitions: true };
+    motion(false);
+    const ends: (() => void)[] = [];
+    transitions(() => ({
+      finished: new Promise<void>((resolve) => ends.push(resolve)),
+    }));
+    const swap = createSwap(host());
+    swap.swap({}, { op: "morph" }, bounds(), "forward").hold(() => () => undefined);
+    swap.swap({}, { op: "morph" }, bounds(), "back").hold(() => () => undefined);
+    const html = document.documentElement;
+    ends[0]!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(html.getAttribute("data-next-transition")).toBe("back");
+    ends[1]!();
+    await vi.waitFor(() =>
+      expect(html.hasAttribute("data-next-transition")).toBe(false),
+    );
+  });
+
   it("falls back to the callback form an older browser takes", () => {
     settings = { transitions: true };
     motion(false);
     const start = transitions((arg) => {
       if (typeof arg !== "function") throw new TypeError("callback expected");
-      return {};
+      return running();
     });
     turn().hold(() => () => undefined);
     expect(start).toHaveBeenCalledTimes(2);
@@ -380,7 +491,7 @@ describe("view transitions", () => {
   ])("swaps without a transition when %s", (_name, enabled, present, reduced) => {
     settings = { transitions: enabled };
     motion(reduced);
-    if (present) transitions(() => ({}));
+    if (present) transitions(running);
     const hold = vi.fn(() => () => undefined);
     turn().hold(hold);
     expect(hold).not.toHaveBeenCalled();
@@ -411,10 +522,12 @@ describe("extracting a document", () => {
       "<header>h</header><!--nx:s L1 T1--><main>new</main><!--/nx:s L1 T1-->",
     );
     const raw = createSwap(host({ chain })).extract(html, "/n/");
+    const [slot] = raw.ops as MorphPatch[];
+    expect(markup(slot!.content)).toBe("<main>new</main>");
     expect(raw).toEqual({
       version: "",
       ops: [
-        { op: "morph", target: { slot: "L1" }, html: "<main>new</main>" },
+        { op: "morph", target: { slot: "L1" }, content: slot!.content },
         { op: "url", href: "/n/" },
         { op: "meta", title: "New" },
       ],
@@ -444,7 +557,7 @@ describe("extracting a document", () => {
     const raw = createSwap(host({ chain })).extract(html, "/n/");
     const [morph] = raw.ops as Record<string, unknown>[];
     expect(morph!.target).toEqual({ body: true });
-    expect(morph!.html).toContain("<main>body</main>");
+    expect(markup(morph!.content)).toContain("<main>body</main>");
     const responseIds = (raw.layouts as unknown[][]).map((layout) => layout[2]);
     expect(responseIds).toEqual(
       JSON.parse(layouts).map((layout: string[]) => layout[2]),
@@ -517,6 +630,33 @@ describe("extracting a document", () => {
     expect(
       createSwap(host({ chain: () => [] })).extract(broken, "/n/").layouts,
     ).toEqual([]);
+  });
+
+  it("carves a slot as nodes parsed once, a leading newline kept", () => {
+    const html = page(
+      '[["L1","D1","T1"]]',
+      "<!--nx:s L1 T1--><textarea>\n\nfoo</textarea><!--/nx:s L1 T1-->",
+    );
+    const raw = createSwap(host({ chain })).extract(html, "/n/");
+    const [slot] = raw.ops as MorphPatch[];
+    expect(slot!.html).toBeUndefined();
+    expect(slot!.content!.querySelector("textarea")!.textContent).toBe("\nfoo");
+  });
+
+  it.each([
+    ["a row that is no layout", '[["L1","D1","S1"],["L2"]]', []],
+    ["a row whose digest is a number", '[["L1",7,"S1"]]', []],
+    ["a block that is no list", '{"L1":"D1"}', []],
+    ["a row that names no response", '[["L1","D1",null]]', [["L1", "D1", ""]]],
+  ])("reads a layouts block holding %s as %j", (_name, block, chain) => {
+    const parsed = new DOMParser().parseFromString(
+      `<script type="application/json" data-next-layouts>${block}</script>`,
+      "text/html",
+    );
+    expect(layoutsOf(parsed)).toEqual(chain);
+    expect(readChain(JSON.parse(block))).toEqual(
+      chain.length > 0 ? JSON.parse(block) : undefined,
+    );
   });
 
   it("reads a document without any payload as one with no layouts", () => {

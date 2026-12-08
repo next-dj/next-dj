@@ -12,6 +12,8 @@ from typing import Any, override
 
 from asgiref.sync import SyncToAsync
 
+from next.caches import FORK, PerThread
+
 from .hops import QuitParentExecutor, route_to, unmarked
 from .tasks import StealableTask
 
@@ -92,7 +94,17 @@ class RequestThreadExecutor(QuitParentExecutor):
                 hop.reject(RuntimeError(_UNSERVED))
 
 
-_serving = threading.local()
+class _Serving:
+    """The executor a thread serves while it drives a coroutine, if any."""
+
+    __slots__ = ("executor",)
+
+    def __init__(self) -> None:
+        """Serve no executor on a new thread."""
+        self.executor: RequestThreadExecutor | None = None
+
+
+_serving = PerThread(_Serving, depends=(FORK,))
 
 
 @contextmanager
@@ -101,18 +113,19 @@ def request_executor() -> Generator[RequestThreadExecutor]:
 
     A hop that drives again shares it, and a close on another thread spares this local.
     """
-    current: RequestThreadExecutor | None = getattr(_serving, "executor", None)
+    serving = _serving.get()
+    current = serving.executor
     if current is not None and not current.closed:
         yield current
         return
     executor = RequestThreadExecutor()
-    _serving.executor = executor
+    serving.executor = executor
     try:
         yield executor
     finally:
         executor.close()
         if threading.current_thread() is executor.thread:
-            del _serving.executor
+            serving.executor = None
 
 
 def serve_until(future: Future[Any], /) -> None:
@@ -120,7 +133,7 @@ def serve_until(future: Future[Any], /) -> None:
 
     A thread no driver serves, such as a pool thread, has no hops and waits plainly.
     """
-    executor: RequestThreadExecutor | None = getattr(_serving, "executor", None)
+    executor = _serving.get().executor
     if executor is None or executor.closed:
         wait((future,))
         return

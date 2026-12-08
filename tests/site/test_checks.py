@@ -119,7 +119,7 @@ class TestSiteSettings:
     ) -> None:
         with site_settings(**site):
             messages = check_site_settings()
-        assert check_ids(messages) == ["next.site.E001"]
+        assert check_ids(messages) == ["next.site.E002"]
         assert f"NEXT_FRAMEWORK['SITE'][{key!r}]" in messages[0].msg
 
     @pytest.mark.parametrize("key", ["URL", "INDEXABLE"])
@@ -133,7 +133,7 @@ class TestSiteSettings:
     ) -> None:
         with site_settings(**{key: rule}):
             messages = check_site_settings()
-        assert check_ids(messages) == ["next.site.E001"]
+        assert check_ids(messages) == ["next.site.E002"]
         assert f"NEXT_FRAMEWORK['SITE'][{key!r}] is \"{rule.__name__}\"" in (
             messages[0].msg
         )
@@ -141,7 +141,7 @@ class TestSiteSettings:
 
     def test_a_dotted_url_callable_is_read_for_its_signature(self) -> None:
         with site_settings(URL=f"{__name__}.no_parameter"):
-            assert check_ids(check_site_settings()) == ["next.site.E001"]
+            assert check_ids(check_site_settings()) == ["next.site.E002"]
 
     @pytest.mark.parametrize("rule", [len, raising_rule], ids=["builtin", "raising"])
     def test_a_callable_is_never_called(self, rule: object) -> None:

@@ -3,28 +3,26 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urljoin
 
 from django.conf import settings
 
+from next.assets.nonce import resolve_nonce
+from next.assets.runtime import (
+    CONSENT_PAYLOAD_KEY,
+    RESERVED_PAYLOAD_KEYS,
+    SCRIPTS_PAYLOAD_KEY,
+)
 from next.csrf import csrf_payload, secret_changed
 from next.pages.loaders import layout_chain, template_source
 from next.pages.metadata.resolve import published_metadata
 from next.pages.paths import page_template_path
 from next.pages.responses import never_store
 from next.partial import keys
-from next.partial.errors import CrossSiteHrefError
 from next.partial.headers import set_partial_vary
 from next.partial.manager import partial_backend_manager
-from next.partial.patches import Patches, PatchResponse
+from next.partial.patches import Patches, PatchResponse, redirected
 from next.router.digest import chrome_zones, zone_html
 from next.router.markers import CutKind
-from next.static.nonce import resolve_nonce
-from next.static.runtime import (
-    CONSENT_PAYLOAD_KEY,
-    RESERVED_PAYLOAD_KEYS,
-    SCRIPTS_PAYLOAD_KEY,
-)
 
 from .clearing import clearing, stamp
 from .intent import origin_path, target_href
@@ -37,8 +35,8 @@ if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponse
     from django.http.response import HttpResponseBase
 
+    from next.assets.collector import AssetCollector
     from next.router.markers import Cut, ScannedLayout, ScannedPage
-    from next.static.collector import StaticCollector
 
     from .state import Routing
 
@@ -46,13 +44,13 @@ if TYPE_CHECKING:
 _REDIRECTS: Final = range(300, 400)
 
 
-def _assets(patches: Patches, collector: StaticCollector | None) -> None:
+def _assets(patches: Patches, collector: AssetCollector | None) -> None:
     """Record the assets of the whole page, which the client registry deduplicates."""
     if collector is not None:
         patches.page_assets(collector)
 
 
-def _context(collector: StaticCollector | None) -> dict[str, object]:
+def _context(collector: AssetCollector | None) -> dict[str, object]:
     """Return the client context of the page without the framework payload keys."""
     if collector is None:
         return {}
@@ -164,13 +162,11 @@ def _hidden(response: HttpResponseBase, request: HttpRequest) -> bool:
 
 
 def _visit(response: HttpResponseBase, request: HttpRequest) -> HttpResponse:
-    """Return the envelope that loads the target of `response`, with its cookies."""
-    href = urljoin(target_href(request), response["Location"])
-    patches = Patches(request)
-    try:
-        patches.redirect(href)
-    except CrossSiteHrefError:
-        patches.redirect(href, external=True)
+    """Return the envelope that loads the target of `response`, with its cookies.
+
+    A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
+    """
+    patches = redirected(request, response["Location"], base=target_href(request))
     sent = answered(patches)
     sent.cookies.update(response.cookies)
     return sent

@@ -121,7 +121,54 @@ The list above is what the project scaffolded in the previous section needs.
 A project that already exists keeps its own entries and adds a single ``next`` entry.
 The list drops ``django.contrib.admin`` because next.dj does not require the admin site, so a project that uses the admin keeps that entry in place.
 
-The ``next`` app registers system checks, template tag builtins, autoreload hooks, and static file collectors at startup.
+The ``next`` app registers its system checks and the reload hooks of the development server at startup.
+The template backend and the finder of co-located assets are settings the project writes itself, as the next sections show.
+
+Configure TEMPLATES
+-------------------
+
+Name the next.dj template backend in the :doc:`TEMPLATES <django:ref/settings>` entry of the project.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   TEMPLATES = [
+       {
+           "BACKEND": "next.templates.NextTemplates",
+           "DIRS": [],
+           "APP_DIRS": True,
+           "OPTIONS": {
+               "context_processors": [
+                   "django.template.context_processors.request",
+                   "django.contrib.auth.context_processors.auth",
+                   "django.contrib.messages.context_processors.messages",
+               ],
+           },
+       },
+   ]
+
+``NextTemplates`` is Django's ``DjangoTemplates`` with every next.dj tag library added to the ``builtins`` option, so templates use the tags without ``{% load %}``.
+It takes the same ``OPTIONS`` as ``DjangoTemplates`` and passes them on unchanged, the ``builtins`` the project lists coming first.
+It reads templates through its own loaders, so leave ``loaders`` out, or list only the ``next.djx`` loaders, see :ref:`ref-template-tags-backend`.
+Pages, layouts, and components compile on the first entry that names it, so the admin and every other Django view keep rendering through it as well.
+``manage.py check`` reports :checkcode:`next.apps.E005` when no entry names it.
+
+Configure STATICFILES_FINDERS
+-----------------------------
+
+List the next.dj finder after Django's two in :doc:`STATICFILES_FINDERS <django:ref/settings>`.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   STATICFILES_FINDERS = [
+       "django.contrib.staticfiles.finders.FileSystemFinder",
+       "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+       "next.assets.NextStaticFilesFinder",
+   ]
+
+``NextStaticFilesFinder`` serves the CSS and JavaScript files that sit next to pages, layouts, and components under the ``next/`` static namespace, and Django's ``AppDirectoriesFinder`` serves the client runtime the ``next`` app ships.
+``manage.py check`` reports :checkcode:`next.assets.E011` when no entry names the next.dj finder.
 
 Configure NEXT_FRAMEWORK
 ------------------------
@@ -152,7 +199,7 @@ The block below spells the defaults out and changes nothing.
 
 Components are covered in :doc:`tutorial03` and both keys in :ref:`ref-settings`.
 
-Keep ``django.template.context_processors.request`` in the ``OPTIONS`` of your ``TEMPLATES`` setting.
+Keep ``django.template.context_processors.request`` in the ``OPTIONS`` of that ``TEMPLATES`` entry.
 A fresh ``django-admin startproject`` already includes it, and ``manage.py check`` reports :checkcode:`next.pages.E009` if it is missing.
 
 Compress every response
@@ -271,11 +318,66 @@ Ten framework checks carry Django's ``deploy`` flag and stay silent until the de
 The project canon
 -----------------
 
-next.dj ships no project template, because a project needs nothing beyond what Django's own ``startproject`` and ``startapp`` write and the few lines below.
-The steps above already hold the two that are required.
+next.dj ships no project template, because a project needs nothing beyond what Django's own ``startproject`` and ``startapp`` write and the four edits below.
+The steps above already hold them, and every one of them is required.
 
-- ``"next"`` in ``INSTALLED_APPS``.
-- ``path("", include("next.urls"))`` as the last entry of the root URLconf.
+#. ``"next"`` in ``INSTALLED_APPS``, above ``django.contrib.staticfiles``.
+   With the order reversed ``manage.py check`` reports :checkcode:`next.server.W001`.
+
+   .. code-block:: python
+      :caption: config/settings.py
+
+      INSTALLED_APPS = [
+          # Django's own apps
+          "next",
+          "django.contrib.staticfiles",
+          # the project's apps
+      ]
+
+#. The next.dj template backend in ``TEMPLATES``, with the ``request`` context processor kept in its ``OPTIONS``.
+   Without the backend ``manage.py check`` reports :checkcode:`next.apps.E005` and no page renders.
+
+   .. code-block:: python
+      :caption: config/settings.py
+
+      TEMPLATES = [
+          {
+              "BACKEND": "next.templates.NextTemplates",
+              "APP_DIRS": True,
+              "OPTIONS": {
+                  "context_processors": [
+                      "django.template.context_processors.request",
+                  ],
+              },
+          },
+      ]
+
+#. The next.dj finder in ``STATICFILES_FINDERS``, after Django's two finders spelled out.
+   Without it ``manage.py check`` reports :checkcode:`next.assets.E011`.
+
+   .. code-block:: python
+      :caption: config/settings.py
+
+      STATICFILES_FINDERS = [
+          "django.contrib.staticfiles.finders.FileSystemFinder",
+          "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+          "next.assets.NextStaticFilesFinder",
+      ]
+
+#. The file router as the last entry of the root URLconf.
+   Without it every page answers 404.
+
+   .. code-block:: python
+      :caption: config/urls.py
+
+      from django.urls import include, path
+
+      urlpatterns = [
+          # the project's own routes
+          path("", include("next.urls")),
+      ]
+
+``NEXT_FRAMEWORK`` is optional, and its defaults scan a ``pages/`` tree in every installed app.
 
 Login, object permissions, and a shared layout are optional, see :doc:`/content/howto/require-login-on-pages`, :doc:`/content/topics/permissions`, and :doc:`/content/topics/layouts`.
 

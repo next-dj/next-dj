@@ -6,12 +6,12 @@ from django.core.paginator import Paginator
 from django.template import Context, Engine, Template, TemplateSyntaxError
 from django.test import RequestFactory, override_settings
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.partial import KeysetPager, NumberPager, Window
 from next.partial.more import next_page, page_href, previous_page
 from next.partial.zone import ZoneNode, render_zone_body, render_zone_standalone
 from next.seeding import COLLECTOR_KEY
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 from next.testing import NextClient, envelope_of
 from tests.support import routed, write_page
 from tests.support.access import PAGE_HEAD
@@ -488,8 +488,8 @@ def _feed(options: str) -> str:
     )
 
 
-def _collector() -> StaticCollector:
-    return StaticCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
+def _collector() -> AssetCollector:
+    return AssetCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
 
 
 class TestMoreBundleNeed:

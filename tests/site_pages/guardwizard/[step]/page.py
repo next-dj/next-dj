@@ -1,10 +1,19 @@
 from typing import ClassVar
 
 from django import forms
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponseRedirect
 
 from next.forms import Form, FormWizard
 from next.pages import context
+
+
+@context("sealed", guard=True)
+def sealed(step: str) -> bool:
+    """Refuse every visitor of the sealed step, a guard step each entry runs."""
+    if step == "sealed":
+        raise PermissionDenied
+    return False
 
 
 @context("seal_note")
@@ -37,10 +46,3 @@ class SealedWizard(FormWizard):
     def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponseRedirect:
         """Finish the wizard with a redirect to a thank-you page."""
         return HttpResponseRedirect("/thanks/")
-
-
-def render(request: HttpRequest, step: str) -> str | HttpResponseRedirect:
-    """Serve a wizard step, sending a visitor away from the sealed one."""
-    if step == "sealed":
-        return HttpResponseRedirect("/login/")
-    return "<h1>guard wizard</h1>"

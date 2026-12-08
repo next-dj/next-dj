@@ -1,6 +1,6 @@
-"""The `Cache-Control`, custom headers and `X-Robots-Tag` of a page response.
+"""The `Cache-Control`, custom headers, framing and `X-Robots-Tag` of a page response.
 
-`cache` applies to its own page, `headers` to every page below the declaring `page.py`.
+`cache` and `frame_ancestors` apply to their own page, `headers` to every page below.
 """
 
 from __future__ import annotations
@@ -10,9 +10,8 @@ import logging
 import re
 import reprlib
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from http.cookies import Morsel, SimpleCookie
-from typing import TYPE_CHECKING, Any, Final, TypedDict, override
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Final, TypedDict
 
 from django.core.exceptions import ImproperlyConfigured
 from django.template.response import SimpleTemplateResponse
@@ -21,24 +20,30 @@ from django.utils.cache import patch_cache_control, patch_vary_headers
 from next.caches import FRAMEWORK, PageCache
 from next.conf.compression import OPT_OUT
 from next.conf.settings import fail_loudly
-from next.csrf import CsrfDelivery, csrf_delivery, defer_token, nonce_minted
+from next.csrf import (
+    CsrfDelivery,
+    csrf_delivery,
+    defer_token,
+    nonce_minted,
+    token_minted,
+)
 from next.deps.cache import render_dep_cache
 from next.deps.resolver import current_resolver
 from next.diagnostics import FailureLog, degraded, degraded_status
 from next.pages.compression import page_compress
+from next.pages.frames import allow_framing, frame_sources
 from next.pages.loaders import AncestorStamps
 from next.pages.metadata.markers import NOINDEX_DIRECTIVES, Metadata, robots_directives
 from next.pages.metadata.resolve import published_metadata, robots_contents
 from next.requests import held_next, next_of
 from next.site.headers import ROBOTS_HEADER, stamp_site_robots
-from next.utils import is_int
+from next.utils import is_int, middleware_installed
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from _typeshed import SupportsItems
     from django.http import HttpRequest
     from django.http.response import HttpResponseBase
 
@@ -80,6 +85,8 @@ CDN_HEADERS: Final = (
 )
 """The headers a CDN reads in place of `Cache-Control`, removed when made private."""
 
+_CDN_NAMES: Final = frozenset(name.lower() for name in CDN_HEADERS)
+
 CACHE_HEADERS: Final = frozenset(
     {"age", "cache-control", "expires", "vary", *(name.lower() for name in CDN_HEADERS)}
 )
@@ -97,9 +104,13 @@ Django's CSP middleware and django-csp skip a response that already carries one,
 page value would replace the site policy and its nonce.
 """
 
+FRAME_HEADERS: Final = frozenset({"x-frame-options"})
+"""The lower-cased framing header `frame_ancestors` lifts, so a page never sets it."""
+
 FORBIDDEN_HEADERS: Final = (
     CACHE_HEADERS
     | CSP_HEADERS
+    | FRAME_HEADERS
     | {
         "connection",
         "content-length",
@@ -124,11 +135,17 @@ _GRANTS: Final = frozenset(
 """The `Cache-Control` directives that let a cache keep a copy or serve it stale."""
 _SHARED: Final = frozenset({"public", "s_maxage"})
 _PERSONAL: Final = _SHARED | {"private"}
+_SHARING: Final = frozenset({"public", "s-maxage"})
+"""The `Cache-Control` directives that let a shared cache store a response."""
+_WITHHOLDING: Final = frozenset({"private", "no-store"})
+_REPLACED: Final = _SHARING | {"private"}
 _TOKEN: Final = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _UNSENDABLE: Final = re.compile(r"[^\t\x20-\x7e]")
 """Match a control character or a non-ASCII character, which no header value allows."""
 _BLOCKING: Final = NOINDEX_DIRECTIVES | {"nofollow"}
 _SUCCESS: Final = range(200, 300)
+_NOT_MODIFIED: Final = 304
+_UNRESOLVED: Final = "unresolved"
 _CACHEABLE: Final = frozenset({"GET", "HEAD"})
 
 _CACHE_SHAPE: Final = (
@@ -180,6 +197,36 @@ class CacheControl:
 
 NO_STORE: Final = CacheControl((("private", True), ("no_store", True)))
 """The directives `cache = False` sets, which forbid every cache to store a copy."""
+
+SHARED_CACHE_GUARD: Final = "next.middleware.SharedCacheGuardMiddleware"
+"""The middleware that settles the shared cache of every response, or a subclass."""
+
+
+@dataclass(frozen=True, slots=True)
+class SharedOffer:
+    """The shared cache a page declared, which only its final response is granted.
+
+    Until then the response carries `stamp`, the private form, and no CDN header.
+    """
+
+    control: CacheControl
+    file_path: Path
+    stamp: str
+    cdn: tuple[tuple[str, str], ...] = ()
+
+    def stands(self, response: HttpResponseBase) -> bool:
+        """Whether `response` still is the page answer, or the 304 that copies it."""
+        status = response.status_code
+        return (status in _SUCCESS or status == _NOT_MODIFIED) and (
+            response.get("Cache-Control") == self.stamp
+        )
+
+    def grant(self, response: HttpResponseBase) -> None:
+        """Replace the stamp on `response` with the shared cache and its CDN headers."""
+        del response.headers["Cache-Control"]
+        patch_cache_control(response, **dict(self.control.directives))
+        for name, value in self.cdn:
+            response.headers[name] = value
 
 
 def _from_mapping(value: Mapping[object, object]) -> CacheControl | None:
@@ -288,8 +335,10 @@ def headers_problems(value: object) -> list[str]:
         elif name.lower() in CSP_HEADERS:
             problems.append(
                 f"{name} would replace the site policy, so declare it through the "
-                "CSP middleware"
+                "CSP middleware, or the framing through frame_ancestors"
             )
+        elif name.lower() in FRAME_HEADERS:
+            problems.append(f"{name} is lifted by frame_ancestors, so declare it there")
         elif name.lower() in FORBIDDEN_HEADERS:
             problems.append(f"{name} is set by the framework")
         if header is not None and not is_header_value(header):
@@ -302,7 +351,7 @@ def headers_problems(value: object) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class ResponsePolicy:
-    """The cache, headers and robots header of one page response, set before render.
+    """The cache, headers, framing and robots header of one page response.
 
     `robots` is the static `X-Robots-Tag` used when no head was rendered, and a false
     `compress` keeps every response of the page out of next.dj compression.
@@ -312,11 +361,19 @@ class ResponsePolicy:
     headers: tuple[tuple[str, str], ...] = ()
     robots: str | None = None
     compress: bool = True
+    frame: tuple[str, ...] | None = None
+    offered: CacheControl | None = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Derive the private form a shared cache is stamped with until granted."""
+        cache = self.cache
+        offered = cache.private() if cache is not None and cache.shared else None
+        object.__setattr__(self, "offered", offered)
 
     @property
     def shared(self) -> bool:
         """Whether a shared cache may store the response, deferring the CSRF token."""
-        return self.cache is not None and self.cache.shared
+        return self.offered is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,25 +408,27 @@ def _read_declared(page: Page, file_path: Path) -> _Declared:
     ancestors, modules = AncestorStamps.begin(file_path).loaded()
     merged: dict[str, tuple[str, str | None]] = {}
     own: object = None
+    frame: tuple[str, ...] | None = None
     for path, module in zip(ancestors.paths, modules, strict=True):
         if module is None:
             continue
         _merge_headers(merged, getattr(module, "headers", None))
         if path == file_path:
             own = getattr(module, "cache", None)
+            frame = frame_sources(getattr(module, "frame_ancestors", None))
     headers = tuple(
         (name, header) for name, header in merged.values() if header is not None
     )
     static = page.static_metadata(file_path)
     compress = page_compress(file_path) is not False
     uncached = ResponsePolicy(
-        None, headers, _static_robots(static.metadata), compress=compress
+        None, headers, _static_robots(static.metadata), compress=compress, frame=frame
     )
     return _Declared(
         ancestors=ancestors,
         policy=replace(uncached, cache=cache_control(own)),
         uncached=uncached,
-        zone=ResponsePolicy(headers=headers, compress=compress),
+        zone=ResponsePolicy(headers=headers, compress=compress, frame=frame),
         dynamic=own if callable(own) else None,
         refused=static.refused,
     )
@@ -544,88 +603,55 @@ def _warn_private(file_path: Path) -> None:
     )
 
 
-def _take_private(
-    response: HttpResponseBase, control: CacheControl, file_path: Path
-) -> None:
-    """Replace the shared cache of `response` with its private form."""
-    _drop_cache_headers(response)
-    control.private().apply(response)
-    _warn_private(file_path)
-
-
 def drop_cdn_headers(response: HttpResponseBase) -> None:
     """Remove every header in `CDN_HEADERS` from `response`."""
     for name in CDN_HEADERS:
         response.headers.pop(name, None)
 
 
-def _drop_cache_headers(response: HttpResponseBase) -> None:
-    """Remove `Cache-Control` and every CDN header, before a private form is set."""
-    response.headers.pop("Cache-Control", None)
-    drop_cdn_headers(response)
+def _offer(
+    response: HttpResponseBase,
+    control: CacheControl,
+    offered: CacheControl,
+    request: HttpRequest,
+    file_path: Path,
+) -> None:
+    """Stamp `offered`, the private form of `control`, and leave `control` as an offer.
 
-
-class SharedCookies(SimpleCookie):
-    """The cookie jar of a shared response, which makes it private on the first cookie.
-
-    Middleware sets CSRF and session cookies after the view, so the jar runs the check.
+    Nothing shares the page until `settle_shared_cache` grants it on the last seam.
     """
-
-    def __init__(
-        self, response: HttpResponseBase, control: CacheControl, file_path: Path
-    ) -> None:
-        """Watch `response`, which carries the shared `control` of the page."""
-        super().__init__()
-        self.shared: tuple[HttpResponseBase, CacheControl, Path] | None = (
-            response,
-            control,
+    headers = response.headers
+    cdn: tuple[tuple[str, str], ...] = ()
+    if not _CDN_NAMES.isdisjoint(name.lower() for name in headers):
+        cdn = tuple((name, headers[name]) for name in CDN_HEADERS if name in headers)
+        drop_cdn_headers(response)
+    offered.apply(response)
+    stamp = headers["Cache-Control"]
+    next_of(request).shared_offer = SharedOffer(control, file_path, stamp, cdn)
+    if not middleware_installed(SHARED_CACHE_GUARD):
+        _failures.warn(
+            ("guard", file_path),
+            "%s declares a shared cache, but settings.MIDDLEWARE does not list %s, "
+            "which alone grants it, so the page is sent with Cache-Control: private. "
+            "List the middleware first.",
             file_path,
+            SHARED_CACHE_GUARD,
         )
 
-    @override
-    def __setitem__(self, key: str, value: str | Morsel[str]) -> None:
-        """Set the cookie, then make the response private."""
-        super().__setitem__(key, value)
-        self.take_private()
 
-    @override
-    def update(self, *args: Any, **kwargs: Any) -> None:
-        """Set every cookie given, then make the response private."""
-        super().update(*args, **kwargs)
-        self._took_cookie()
-
-    @override
-    def load(self, rawdata: str | SupportsItems[str, str | Morsel[Any]]) -> None:
-        """Parse the cookies given, then make the response private."""
-        super().load(rawdata)
-        self._took_cookie()
-
-    def _took_cookie(self) -> None:
-        """Make the response private when the jar holds any cookie."""
-        if self:
-            self.take_private()
-
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Pickle as a plain `SimpleCookie`, since a cached copy has no response."""
-        return (SimpleCookie, (), None, None, iter(self.items()))
-
-    def take_private(self) -> None:
-        """Make the response private on the first call, ignoring every later call."""
-        shared = self.shared
-        if shared is not None:
-            self.shared = None
-            _take_private(*shared)
+def _sets_cookie(response: HttpResponseBase) -> bool:
+    """Whether `response` sets a cookie, through its jar or a raw header."""
+    return bool(response.cookies) or response.has_header("Set-Cookie")
 
 
 def _personal(request: HttpRequest, response: HttpResponseBase) -> bool:
-    """Whether the response is specific to the visitor, by a cookie, session or HTML.
+    """Whether `response` is specific to the visitor, by a cookie, session or HTML.
 
     An `Authorization` header or a read CSP nonce makes it personal too.
     """
     if (
-        response.cookies
-        or request.META.get("CSRF_COOKIE_NEEDS_UPDATE")
+        _sets_cookie(response)
+        or token_minted(request)
         or request.META.get("HTTP_AUTHORIZATION")
         or personal_render(request)
         or cookie_varies(request)
@@ -636,17 +662,74 @@ def _personal(request: HttpRequest, response: HttpResponseBase) -> bool:
     return bool(getattr(session, "accessed", False))
 
 
+def _directive(part: str) -> str:
+    """Return the lower-cased name of one `Cache-Control` directive."""
+    return part.split("=", 1)[0].strip().lower()
+
+
+def _storable(response: HttpResponseBase, names: set[str]) -> bool:
+    """Whether a shared cache may store `response` under its current headers."""
+    if not _SHARING.isdisjoint(names):
+        return True
+    if any(name in response for name in CDN_HEADERS):
+        return True
+    if not _WITHHOLDING.isdisjoint(names):
+        return False
+    return "max-age" in names or "Expires" in response
+
+
+def _take_back(request: HttpRequest, response: HttpResponseBase) -> None:
+    """Make private a response a shared cache would store with the cookie it sets."""
+    directives = [
+        part.strip()
+        for part in response.get("Cache-Control", "").split(",")
+        if part.strip()
+    ]
+    if not _storable(response, {_directive(part) for part in directives}):
+        return
+    kept = [part for part in directives if _directive(part) not in _REPLACED]
+    response["Cache-Control"] = ", ".join(("private", *kept))
+    drop_cdn_headers(response)
+    patch_vary_headers(response, ("Cookie",))
+    match = request.resolver_match
+    _failures.warn(
+        _UNRESOLVED if match is None else match.view_name,
+        "The response to %s set a cookie under a shared Cache-Control, so it is sent "
+        "private. Find the view or middleware that sets the cookie, or drop the "
+        "shared cache of that response.",
+        request.path,
+    )
+
+
+def settle_shared_cache(request: HttpRequest, response: HttpResponseBase) -> None:
+    """Decide once, on the final response, whether a shared cache may store it.
+
+    The offer of a page holds only while the response still carries its stamp.
+    """
+    held = held_next(request)
+    offer = None if held is None else held.shared_offer
+    if offer is None or not offer.stands(response):
+        if _sets_cookie(response):
+            _take_back(request, response)
+    elif _personal(request, response):
+        _warn_private(offer.file_path)
+    else:
+        offer.grant(response)
+
+
+def unshare(request: HttpRequest) -> None:
+    """Take back the offer of a shared cache, for a response nothing may share.
+
+    A response whose `Cache-Control` no longer is the stamp needs no call.
+    """
+    next_of(request).shared_offer = None
+
+
 def _after_render(
     policy: ResponsePolicy, request: HttpRequest, response: HttpResponseBase
 ) -> None:
-    """Set the robots and `Vary` headers of a lazily rendered response.
-
-    A render that read the visitor makes a shared response private.
-    """
+    """Set the robots and `Vary` headers of a lazily rendered response."""
     _finish(response, policy, request)
-    cookies = response.cookies
-    if isinstance(cookies, SharedCookies) and _personal(request, response):
-        cookies.take_private()
     _bound_private(response, request)
 
 
@@ -658,40 +741,18 @@ def _carries_cache(response: HttpResponseBase) -> bool:
 def _apply_cache(
     response: HttpResponseBase,
     control: CacheControl,
+    policy: ResponsePolicy,
     request: HttpRequest,
     file_path: Path,
 ) -> None:
     """Set the cache on a successful response that carries no `Cache-Control`."""
     if not _carries_cache(response):
         return
-    if not control.shared:
+    offered = policy.offered
+    if offered is None:
         control.apply(response)
-    elif _personal(request, response):
-        _take_private(response, control, file_path)
     else:
-        control.apply(response)
-        response.cookies = SharedCookies(response, control, file_path)
-
-
-def unshare(response: HttpResponseBase) -> None:
-    """Keep a later cookie from rewriting `Cache-Control`, once nothing may share it."""
-    cookies = response.cookies
-    if isinstance(cookies, SharedCookies):
-        cookies.shared = None
-
-
-def _hold_degraded(response: HttpResponseBase) -> None:
-    """Send a page whose failure was contained with `Cache-Control: private, no-store`.
-
-    The page lacks what the failing source would have added, so no cache may store it.
-    """
-    unshare(response)
-    never_store(response)
-
-
-def _directive(part: str) -> str:
-    """Return the lower-cased name of one `Cache-Control` directive."""
-    return part.split("=", 1)[0].strip().lower()
+        _offer(response, control, offered, request, file_path)
 
 
 def never_store(response: HttpResponseBase) -> None:
@@ -731,15 +792,28 @@ def _static_robots(meta: Metadata) -> str | None:
     return robots_tag(*robots_contents(meta, indexable=True))
 
 
-def _stamp_headers(response: HttpResponseBase, policy: ResponsePolicy) -> None:
-    """Add the `headers` of the page, keeping every header the response already set.
+def _stamp_headers(
+    response: HttpResponseBase, policy: ResponsePolicy, request: HttpRequest
+) -> None:
+    """Add the `headers` and the framing of the page, keeping what the response set.
 
     A page that opts out of compression marks the response for every compressor.
     """
     for name, value in policy.headers:
         response.headers.setdefault(name, value)
+    if policy.frame is not None:
+        allow_framing(response, request, policy.frame)
     if not policy.compress:
         setattr(response, OPT_OUT, False)
+
+
+def frame_page_response(
+    page: Page, file_path: Path, request: HttpRequest, response: HttpResponseBase
+) -> None:
+    """Let the sites the page at `file_path` names frame a response rendering it."""
+    frame = _declared(page, file_path).zone.frame
+    if frame is not None:
+        allow_framing(response, request, frame)
 
 
 def _finish(
@@ -761,7 +835,7 @@ def _finish(
     if cookie_varies(request):
         patch_vary_headers(response, ("Cookie",))
     if degraded():
-        _hold_degraded(response)
+        never_store(response)
         status = degraded_status()
         if status is not None:
             response.status_code = status
@@ -774,9 +848,10 @@ def finish_response[R: HttpResponseBase](
 
     A response `render()` built keeps its headers, and one unrendered gets these later.
     """
-    _stamp_headers(response, policy)
-    if policy.cache is not None and not degraded():
-        _apply_cache(response, policy.cache, request, file_path)
+    _stamp_headers(response, policy, request)
+    control = policy.cache
+    if control is not None and not degraded():
+        _apply_cache(response, control, policy, request, file_path)
     _bound_private(response, request)
     if isinstance(response, SimpleTemplateResponse) and not response.is_rendered:
         response.add_post_render_callback(
@@ -794,12 +869,12 @@ def finish_zone_response[R: HttpResponseBase](
 
     Many CDNs ignore `Vary`, so a bare zone response is sent `private, no-store`.
     """
-    _stamp_headers(response, policy)
+    _stamp_headers(response, policy, request)
     if not response.has_header("Cache-Control"):
         NO_STORE.apply(response)
     stamp_site_robots(response, request)
     if degraded():
-        _hold_degraded(response)
+        never_store(response)
     return response
 
 
@@ -811,18 +886,21 @@ __all__ = [
     "CDN_HEADERS",
     "CSP_HEADERS",
     "FORBIDDEN_HEADERS",
+    "FRAME_HEADERS",
     "NO_STORE",
+    "SHARED_CACHE_GUARD",
     "CacheControl",
     "CacheDict",
     "HeadersDict",
     "ResponsePolicy",
-    "SharedCookies",
+    "SharedOffer",
     "cache_control",
     "cache_problems",
     "cookie_varies",
     "drop_cdn_headers",
     "finish_response",
     "finish_zone_response",
+    "frame_page_response",
     "headers_problems",
     "is_header_name",
     "is_header_value",
@@ -834,6 +912,7 @@ __all__ = [
     "prepare_page_render",
     "response_policy",
     "robots_tag",
+    "settle_shared_cache",
     "shared_render",
     "unshare",
     "vary_on_cookie",

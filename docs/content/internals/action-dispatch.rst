@@ -13,7 +13,7 @@ Overview
 --------
 
 The dispatcher runs at ``/_next/form/<uid>/`` where the UID is the first 16 hex characters of a SHA-256 digest of the scope key and the action name.
-The dispatcher loads the action handler, enforces the access rule of the page tree, the declared access guard, and the authorization of the origin page, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
+The dispatcher loads the action handler, asks the admission of the pages the action answers to, enforces the declared access guard, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
 A verb outside GET and POST is refused with HTTP 405 before the UID is looked up.
 A GET reaches the lookup, so an unknown UID answers HTTP 404 and a registered one answers HTTP 405.
 An unknown UID first runs every module that may declare an action and answers 404 only if none does, see :doc:`/content/topics/forms/backends`.
@@ -34,19 +34,15 @@ Pipeline
        Lookup -- "found, non-POST" --> NotAllowed
        Lookup -- "found, POST" --> Origin0{"Origin resolves"}
        Origin0 -- no --> BadRequest["HTTP 400"]
-       Origin0 -- yes --> Tree{"Page tree access rule"}
+       Origin0 -- yes --> Tree{"Owner and origin page admission"}
        Tree -- anonymous --> LoginRedirect
        Tree -- "refused, sends form_access_denied" --> Forbidden
        Tree -- pass --> Guard{"Static access guard"}
        Guard -- anonymous --> LoginRedirect["HTTP 302 to LOGIN_URL"]
        Guard -- "missing permission" --> Forbidden["HTTP 403"]
-       Guard -- pass --> PageAuth{"Origin page authorizes"}
-       PageAuth -- denies --> PageDenied["Origin page short-circuit response"]
-       PageAuth -- allows --> OwnerAuth{"Owner page render guard"}
-       OwnerAuth -- refuses --> OwnerDenied["HTTP 403 or response"]
-       OwnerAuth -- "allows, no form_class" --> HandlerOnly["Run handler only"]
-       OwnerAuth -- "allows, form_class" --> ViewHook{"check_permissions hook"}
-       OwnerAuth -- "allows, wizard_class" --> ViewHook
+       Guard -- "pass, no form_class" --> HandlerOnly["Run handler only"]
+       Guard -- "pass, form_class" --> ViewHook{"check_permissions hook"}
+       Guard -- "pass, wizard_class" --> ViewHook
        ViewHook -- "deny" --> HookDenied["HTTP 403 or response"]
        ViewHook -- "deny" --> AccessDenied["form_access_denied signal"]
        ViewHook -- "allow, form_class" --> Build["Build form"]
@@ -168,26 +164,55 @@ Modules
 ``next.partial.shaping``.
    The package behind ``FormShaper``, which turns a dispatch outcome into a patch envelope for a partial request, see `Partial shaping`_.
 
-Page tree access
-----------------
+Page admission
+--------------
 
-The page tree access check runs first, right after origin resolution.
-It joins the rule of the owner, the page of the directory the action is declared in, with the rule of the resolved origin page, so a forged origin adds requirements and lifts none, see :doc:`/content/security/actions`.
-It runs through ``enforce`` of ``next.pages.access``, the check a page view runs.
+The admission check runs first, right after origin resolution.
+The action endpoint is not the page URL, so no page view runs on a submission and the pipeline asks the pages directly, through ``Page.admission`` of ``next.pages.access``, the one function a page view, a zone morph, a wizard step, and a boundary reload ask too.
+It asks the file the action is declared in first and the resolved origin page second, so a forged origin adds its admission and lifts none, see :doc:`/content/security/actions`.
+
+A file of a page tree answers to the page of its directory.
+A page-scoped action asks that page for its rule and its guard steps, and a page with a guard step refuses an origin outside its directory, since the steps read the URL kwargs of the origin.
+Any other action of a tree file asks the rule of that page alone, a ``component.py`` adds what it declares itself, and a file outside every tree asks only the default login.
+The origin page is asked for its rule and its guard steps, the ``@context(..., guard=True)`` callables and the callables a ``DObject`` parameter makes a guard, each run with the callables it reads and no other.
+A page asked once as the owner is not asked again as the origin, and the grant the admission keeps on the request answers a later ``Patches.morph`` against the same page.
+The re-render after an invalid submission takes what the guard steps and the callables they read returned from that grant, so a guard step runs once before the handler, and every other callable runs in the re-render on the live POST.
+The dispatcher drops those values right before a handler, an ``on_valid``, or a wizard step write runs, so every render after it calls the context callables again and shows what the handler wrote.
+A guard step of such a render is asked on the GET visit the admission asked, through ``GuardSeed`` of ``next.pages.grants``, while every other callable gets the live POST.
+An action stated public, with ``Meta.public = True`` or ``@action(public=True)``, lifts the default login of its owner, as ``page.public()`` lifts it for a page.
+
 An anonymous user is redirected to the login page with the posted origin as ``next``.
 A chain holding a broken file raises its ``PageModuleImportError``, a 500, and under the default login the redirect comes before that judgement.
-A refusal raises ``PermissionDenied`` after sending ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``.
+A refusal raises ``PermissionDenied`` after sending ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, whether the rule refused or a guard step raised it.
+A response a guard step returns answers the POST as the login redirect does, and one a guard step returns in a render after the handler, asked again on the visit, answers it too, its transaction rolled back.
 Each ``obj=DObject[Model]`` loads its row through ``url_lookup`` from the URL kwargs of the posted origin, through the same dependency cache the handler reads, so the check and the handler see one row.
 An origin whose route does not capture the kwarg of the model raises ``UnboundObjectError``, and a row the scope does not see answers 404 before any permission is asked.
-Under the default login an owner or origin rule that declares nothing and is not public still requires a login, through the ``deferred`` flag of the joined rules.
-An action outside any tree has an empty owner rule, so it is closed at any origin under the default login, because the endpoint itself is marked with ``login_not_required``.
+Under the default login an owner or origin rule that declares nothing and is not public still requires a login.
+An action outside any tree is closed at any origin under the default login, because the endpoint itself is marked with ``login_not_required``.
+
+A page ``render()`` is no part of the admission and never runs for a submission.
+It builds the body of its own page inside the view of that page, so a redirect or a refusal it returns guards a visit alone, and ``manage.py check`` reports one on a page that hosts an action and runs no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares.
+
+The rule and the guard steps do not see the POST to ``/_next/form/<uid>/``.
+``next.pages.visits.visit_request`` builds a new request of the same class for a GET of the posted origin, from an ``environ`` or an ASGI ``scope`` of its own, so ``method``, ``path``, ``path_info``, ``GET``, ``COOKIES``, ``headers`` and ``META`` are the ones a handler would derive for that visit and ``resolver_match`` is ``None``.
+Everything a middleware attached to the live request, the user and the session included, reaches the visit as the same object.
+The visit carries no body, so its ``body``, its stream, and its ``FILES`` are empty and its ``encoding`` is unset, while the live request keeps its own.
+A page with an open rule and no guard step is asked nothing, so no visit is built for it.
+The copy leaves the method, the path, and the POST of the live request alone, so the dispatcher reads its own POST afterwards.
+Once the page answers, the visit hands back the render flags, the CSP nonce, and the CSRF cookie state, so the response the dispatcher sends stays private where a guard step read the visitor and sets the CSRF cookie where it read a token.
+A guard step that reads the request method, a query parameter, or the path therefore answers a submission exactly as it answers a visit.
+
+One call at the boundary covers the handler, and three admissions live outside it.
+A wizard step advance asks the page of the next step before rendering the zone of that step, and ``Patches.morph_zone``, ``Patches.morph(zone=..., page=...)``, and ``Patches.morph_url`` carry their own because they are public API a handler reaches with any page behind it.
+``Patches.morph(zone=..., page=...)`` names a URL only when the caller addressed the foreign page by URL, and a caller addressing it by file path asks as a GET with the live path in place.
+A backend whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` runs none of this.
 
 Access guard
 ------------
 
 An action that declares ``login_required`` or ``permission_required`` carries an ``ActionGuard`` in its registry metadata under the ``guard`` key.
 ``guard_rule(meta)`` turns it into the ``AccessRule`` the dispatcher enforces, the same rule ``manage.py permissions`` prints, a registered permission on the form branch as ``perm <name> on form``.
-The shared pipeline enforces this static guard right after the page tree access and ahead of the page authorization, ``get_initial``, and form binding, so no application code or database access runs for a request the static guard denies.
+The shared pipeline enforces this static guard right after the page admission and ahead of ``get_initial`` and form binding, so no handler, form, or permission hook runs for a request the static guard denies.
 An anonymous user receives a redirect to ``LOGIN_URL`` whose ``next`` is the validated posted origin, and an authenticated user missing a permission raises ``PermissionDenied``.
 
 On the form-class branch the guard leaves out every permission ``next.permissions`` has registered, and the dispatcher checks them once the form binds, as ``user.has_perm(perm, obj)``.
@@ -195,28 +220,6 @@ On the form-class branch the guard leaves out every permission ``next.permission
 The split between the two sets is kept per permission tuple until the registry version moves.
 The wizard and handler-only branches bind no form at the guard, so the guard checks every permission there with no object.
 Every backend that delegates to ``FormActionDispatch.dispatch`` inherits the enforcement.
-
-Origin page authorization
--------------------------
-
-The action endpoint is not the page URL, so the origin page's own view never runs on a submission and the pipeline asks that page directly instead.
-After ``resolve_origin``, the page tree rule, and the static guard, and before a handler, a form, or a permission hook runs, the dispatcher calls ``authorization_outcome`` on the resolved page path with the posted origin URL and the typed URL kwargs of the origin.
-The call runs the page's ``render()`` under the same injection the routed view uses, so a response it returns becomes the answer to the POST verbatim, while the body it returns is discarded because every render site behind the boundary composes from ``composed_template_for``.
-A page with no ``render()`` authorizes every submission, exactly as its own view serves every visitor.
-
-One call at the boundary covers every render site behind it, and two authorizations live outside it.
-A wizard step advance authorizes the page of the next step before rendering that step's zone, and ``Patches.morph_zone`` carries its own check because it is public API a handler reaches with a posted origin behind it.
-A backend whose ``dispatch`` drives the pipeline by hand rather than delegating to ``FormActionDispatch.dispatch`` runs none of this.
-
-The ``render()`` under this call does not see the POST to ``/_next/form/<uid>/``.
-``next.pages.visits.visit_request`` copies the live request and restates it as a GET of the URL being authorized, rewriting ``method``, ``path``, ``path_info``, ``GET``, ``POST``, ``META`` and ``resolver_match`` while carrying over everything a middleware attached, the user and the session included.
-It drops the dispatch dependency cache from the copy, and the guard resolves ``render()`` with a fresh cache, so no value the dispatch resolved reaches the answer.
-The copy leaves the method, the path, and the POST of the live request alone, so the dispatcher reads its own POST afterwards.
-Once ``render()`` answers, the visit hands back the render flags, the CSP nonce, and the CSRF cookie keys of ``META``, so the response the dispatcher sends stays private where the render read the visitor and sets the CSRF cookie where it read a token.
-A page that short-circuits on the request method, on a query parameter, or on a canonical-URL comparison therefore answers a submission exactly as it answers a visit.
-
-Each of the four authorization sites names the URL it asks about, the posted origin for a submission and for ``Patches.morph_zone``, the next step's URL for a wizard advance.
-``Patches.morph(zone=..., page=...)`` names one only when the caller addressed the foreign page by URL, and a caller addressing it by file path passes ``None``, which still asks as a GET but leaves the live path in place.
 
 Dynamic permission hooks
 ------------------------
@@ -233,7 +236,7 @@ Either way it runs before ``get_initial`` and form binding.
 The pipeline resolves it after the form binds and before ``is_valid`` and the handler, so ``self.instance`` is the loaded target on a ``ModelForm``.
 A denial here returns a bare HTTP 403 rather than re-rendering, because the form already bound.
 
-Both hooks are dependency-injected through ``resolver.resolve_dependencies`` with the per-request ``dep_cache`` and ``dep_stack`` the dispatcher binds to the request, so a provider resolved in a hook is shared with ``get_initial`` and ``on_valid``.
+Both hooks are dependency-injected through ``current_resolver().resolve_dependencies`` with the per-request ``dep_cache`` and ``dep_stack`` the dispatcher binds to the request, so a provider resolved in a hook is shared with ``get_initial`` and ``on_valid``.
 A return of ``None`` or ``True`` allows, ``False`` raises ``PermissionDenied``, an ``HttpResponse`` short-circuits, and any other type raises ``TypeError``.
 On a denial the dispatcher records the layer and the reason on its state and emits ``form_access_denied`` once the transaction has closed, when a receiver is connected.
 A wizard enforces ``check_permissions`` once per step POST before the step binds, and the step form's ``has_object_permission`` is enforced per step after the step form binds and before ``is_valid``.
@@ -243,7 +246,7 @@ The guide covers the authoring contract at :ref:`topics-forms-actions-dynamic-gu
 Transaction
 -----------
 
-The page tree rule, the static guard, the origin and owner page authorization, and the ``check_permissions`` of a declared class run in autocommit, so a refused request opens no transaction.
+The page admission, the static guard, and the ``check_permissions`` of a declared class run in autocommit, so a refused request opens no transaction.
 The transaction opens once they pass and wraps the form factory, ``get_initial``, binding, the checks on the bound row, validation, and the handler.
 The checks on the bound row stay inside because the row they judge is the row the handler writes, and a ``select_for_update()`` in ``get_initial`` raises outside a transaction.
 A refusal inside the block is announced after the block exits, so a ``form_access_denied`` receiver never runs in a transaction its refusal rolls back.
@@ -270,7 +273,7 @@ The result is memoised on the request, because the invalid re-render reads it fr
 A missing field, an off-site value, or a path that does not resolve yields no origin match.
 The dispatcher then raises :exc:`~django.core.exceptions.BadRequest` with ``MISSING_ORIGIN``, ``Missing or invalid _next_form_origin``, before any access check, guard, or handler runs, so the project :data:`~django.conf.urls.handler400` answers it.
 A resolved view without ``next_page_path`` yields a match with no page.
-The owner ``render()`` guard of a page-scoped action refuses that match with :exc:`~django.core.exceptions.PermissionDenied` and ``form_access_denied`` with ``reason="denied"``, the refusal of any origin outside the directory of the owner page.
+A page-scoped action whose page runs a guard step refuses that match with :exc:`~django.core.exceptions.PermissionDenied` and ``form_access_denied`` with ``reason="denied"``, the refusal of any origin outside the directory of the owner page.
 Any other action hands the match to its handler, and the invalid branch and the re-render after a handler that returns ``None`` raise ``BadRequest`` with ``NO_ORIGIN_PAGE``, ``The _next_form_origin names no page to re-render``.
 Both messages are constants of ``next.forms.dispatch.responses``.
 A hand-written view opts into re-rendering by carrying its own ``next_page_path`` attribute, see :ref:`topics-forms-templates-handwritten-views`.
@@ -344,14 +347,15 @@ Target resolution
 The origin target is the page path and URL kwargs of the resolved posted origin, shared by the validate pass and the success funnel so both work off one resolution.
 The zone is the first name the partial intent asks for that the origin page actually declares, and a request naming no such zone falls through to the form-by-uid morph.
 A wizard step target resolves the next step URL through the same URLconf without running that page's view, keeping the captured kwargs unfiltered so the step renders every parameter it declares.
-The step page authorizes the advance before its zone renders, with the guard reading the DI-safe subset of those kwargs, and a denial answers with the plain step redirect a client without the runtime follows anyway, see :doc:`/content/topics/forms/wizard`.
+The step page admits the advance before its zone renders, and a refusal answers with the plain step redirect a client without the runtime follows anyway, see :doc:`/content/topics/forms/wizard`.
 
 Shared dependency cache
 -----------------------
 
 The dispatcher creates a fresh dependency cache on every POST and shares it across each stage of the dispatch.
 ``get_initial``, the factory resolution, the handler call, and any re-render after validation failure, its ``@context``, metadata, and component callables included, all read and write the same cache.
-The authorization of the origin and of a wizard step stays outside it, since the guard resolves ``render()`` against a fresh cache.
+The access rule of the owner and of the origin page reads and writes it too, so a row a rule loaded is the row the handler receives.
+The guard steps resolve on a copy of it, since they answer a GET visit of the origin, so a ``Depends`` value or a row they resolved never reaches the handler, which resolves its own on the live POST.
 Two consequences flow from this.
 
 - Custom providers are idempotent across the dispatch stages.
@@ -377,8 +381,8 @@ Eight signals fire.
 - ``wizard_step_submitted`` fires at request time after a wizard step validates, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
 - ``wizard_completed`` fires at request time after the wizard ``done`` method returns a response below HTTP 400, with the wizard class as the sender and the merged cleaned data in the payload.
   An error response from ``done`` skips the signal and keeps the saved drafts.
-- ``form_access_denied`` fires at request time when the page tree rule, the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path, with the action name, the action uid, the live request, the ``layer`` (``"page"``, ``"view"``, or ``"object"``), and the ``reason`` (``"raised"``, ``"denied"``, or ``"response"``) in the payload.
-  A ``"page"`` denial is ``"denied"`` for a refused rule and ``"response"`` for a ``render()`` that answered.
+- ``form_access_denied`` fires at request time when the admission of the owner or of the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path, with the action name, the action uid, the live request, the ``layer`` (``"page"``, ``"view"``, or ``"object"``), and the ``reason`` (``"raised"``, ``"denied"``, or ``"response"``) in the payload.
+  A ``"page"`` denial is always ``"denied"``, for a refused rule and for a guard step that raised a 403.
 - ``form_backend_loaded`` fires once per ``FORM_ACTION_BACKENDS`` entry the loader turns into an instance, and a skipped entry sends nothing.
 - ``wizard_backend_loaded`` fires when the single ``FORM_WIZARD_BACKEND`` instance is built, on first use and again after a settings reload rebuilds it.
 

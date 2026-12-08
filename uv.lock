@@ -1275,6 +1275,7 @@ dev = [
     { name = "fakeredis", extra = ["lua"] },
     { name = "markdown" },
     { name = "mypy" },
+    { name = "nh3" },
     { name = "pre-commit" },
     { name = "prometheus-client" },
     { name = "pydantic" },
@@ -1304,7 +1305,6 @@ docs = [
     { name = "sphinx-autodoc-typehints" },
     { name = "sphinx-copybutton" },
     { name = "sphinx-design" },
-    { name = "sphinx-reredirects" },
     { name = "sphinxcontrib-apidoc" },
     { name = "sphinxcontrib-mermaid" },
 ]
@@ -1352,6 +1352,7 @@ dev = [
     { name = "fakeredis", extras = ["lua"], specifier = ">=2.41" },
     { name = "markdown", specifier = ">=3.7" },
     { name = "mypy", specifier = "==2.4.1" },
+    { name = "nh3", specifier = ">=0.3" },
     { name = "pre-commit", specifier = "==4.7.0" },
     { name = "prometheus-client", specifier = ">=0.21" },
     { name = "pydantic", specifier = ">=2.0" },
@@ -1381,7 +1382,6 @@ docs = [
     { name = "sphinx-autodoc-typehints", specifier = "==3.17.7" },
     { name = "sphinx-copybutton", specifier = "==0.5.2" },
     { name = "sphinx-design", specifier = "==0.8.0" },
-    { name = "sphinx-reredirects", specifier = "==1.1.0" },
     { name = "sphinxcontrib-apidoc", specifier = "==0.6.0" },
     { name = "sphinxcontrib-mermaid", specifier = "==2.1.1" },
 ]
@@ -2174,18 +2174,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/b0/c3/5d0f3aff52337edea9fe1d3f35ecba8a235b0490afb185544299a03a97d0/sphinx_design-0.8.0.tar.gz", hash = "sha256:57fa4d96378525122947ab6109c6e490190e3119dc10f3e3adf6b71444bf3bb4", size = 2254778, upload-time = "2026-11-10T17:16:39.673Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/9a/e929b7fb9497d8e12bcda1777a7076f7c38d644216e91665bcfff6cab90d/sphinx_design-0.8.0-py3-none-any.whl", hash = "sha256:861fecb064c3da5ff48031a237692ccb7c2e671f8c4aa84d4b9eef3cb8fd9c91", size = 2288922, upload-time = "2026-11-10T17:16:37.538Z" },
-]
-
-[[package]]
-name = "sphinx-reredirects"
-version = "1.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "sphinx" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/1b/8d/0e39fe2740d7d71417edf9a6424aa80ca2c27c17fc21282cdc39f90d5a40/sphinx_reredirects-1.1.0.tar.gz", hash = "sha256:fb9b195335ab14b43f8273287d0c7eeb637ba6c56c66581c11b47202f6718b29", size = 614624, upload-time = "2025-12-22T08:28:02.792Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/51/81/b5dd07067f3daac6d23687ec737b2d593740671ebcd145830c8f92d381c5/sphinx_reredirects-1.1.0-py3-none-any.whl", hash = "sha256:4b5692273c72cd2d4d917f4c6f87d5919e4d6114a752d4be033f7f5f6310efd9", size = 6351, upload-time = "2025-12-22T08:27:59.724Z" },
 ]
 
 [[package]]

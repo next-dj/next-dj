@@ -11,7 +11,7 @@ SECRET_KEY = "django-insecure-observability-key-replace-me"
 
 DEBUG = True
 
-ALLOWED_HOSTS: list[str] = ["*"]
+ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "testserver"]
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -38,7 +38,7 @@ ROOT_URLCONF = "config.urls"
 
 TEMPLATES = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {
@@ -79,13 +79,15 @@ if os.environ.get("OBS_STATIC_MANIFEST") == "1":
 SHARED_DIR = BASE_DIR.parent / "_shared"
 sys.path.insert(0, str(SHARED_DIR))
 STATICFILES_DIRS = [BASE_DIR / "static", SHARED_DIR / "static"]
+STATICFILES_FINDERS = [
+    "django.contrib.staticfiles.finders.FileSystemFinder",
+    "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+    "next.assets.NextStaticFilesFinder",
+]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 OBS_METRICS_TOKEN = os.environ.get("OBS_METRICS_TOKEN", "")
-
-# The custom `jsx` kind has no insertion verb, so next.static.W004 fires.
-SILENCED_SYSTEM_CHECKS = ["next.static.W004"]
 
 # Custom components backend, dedup policy and serializer feed the dashboard counters.
 NEXT_FRAMEWORK = {
@@ -105,10 +107,10 @@ NEXT_FRAMEWORK = {
             "COMPONENTS_DIR": "_components",
         }
     ],
-    "STATIC_BACKENDS": [
+    "ASSET_BACKENDS": [
         {
             "BACKEND": "obs.backends.BabelJsxBackend",
-            "OPTIONS": {"DEDUP_STRATEGY": "obs.static_policies.InstrumentedDedup"},
+            "OPTIONS": {"DEDUP_STRATEGY": "obs.asset_policies.InstrumentedDedup"},
         }
     ],
     "JS_CONTEXT_SERIALIZER": "obs.serializers.PydanticJsContextSerializer",

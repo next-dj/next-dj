@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next.errors import AbstractBackendError
@@ -181,9 +182,9 @@ class TestBackendOptions:
     def test_options_default_empty(self) -> None:
         assert JsonPartialProtocolBackend().options == {}
 
-    def test_non_dict_options_falls_back_to_empty(self) -> None:
-        backend = JsonPartialProtocolBackend({"OPTIONS": "bogus"})
-        assert backend.options == {}
+    def test_non_dict_options_are_refused(self) -> None:
+        with pytest.raises(ImproperlyConfigured, match="PARTIAL_BACKENDS OPTIONS"):
+            JsonPartialProtocolBackend({"OPTIONS": "bogus"})
 
 
 class _TurboProtocolBackend(PartialProtocolBackend):
@@ -330,24 +331,21 @@ class TestBackendLoadedSignal:
         assert len(recorded) == 0
 
 
-class _RetiredContractBackend(PartialProtocolBackend):
-    """A backend written against the retired `sse_event` contract."""
+class _StreamlessBackend(PartialProtocolBackend):
+    """A backend that implements every method but `stream_data`."""
 
     content_type = "text/plain"
 
     def serialize_envelope(self, envelope: Envelope) -> bytes:
         return b""
 
-    def sse_event(self, envelope: Envelope) -> str:
-        return ""
-
     def deserialize_envelope(self, body: bytes) -> Envelope:
         return Envelope(version=body.decode())
 
 
 @pytest.mark.usefixtures("uncached_backend_manager")
-def test_a_backend_on_the_retired_contract_fails_naming_stream_data() -> None:
-    entry = {"BACKEND": "tests.partial.test_backends._RetiredContractBackend"}
+def test_a_backend_without_stream_data_fails_naming_it() -> None:
+    entry = {"BACKEND": "tests.partial.test_backends._StreamlessBackend"}
     with (
         override_settings(NEXT_FRAMEWORK={"PARTIAL_BACKENDS": [entry]}),
         pytest.raises(AbstractBackendError, match="does not implement stream_data"),

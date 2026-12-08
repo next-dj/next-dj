@@ -41,8 +41,6 @@ One module graph sits behind the package facade, and the table below names the p
      - The protocol-backend manager and the resolution of the asset version.
    * - ``more``
      - The ``{% more %}`` tag, its ``MoreMode`` and ``UrlMode`` values, and the ``next_page`` and ``previous_page`` filters that adapt a Django ``Page`` to it.
-   * - ``origin``
-     - Resolution of the host page a partial request morphs out of band, with ``PartialOrigin`` and ``OriginSource``.
    * - ``paging``
      - The pagers of a ``{% more %}`` list, ``NumberPager`` and ``KeysetPager`` on the ``Pager`` contract, the ``WindowPlan`` a pager returns, the ``Window`` that plan builds, and the ``Paging`` a context callable receives.
    * - ``patches``
@@ -82,8 +80,6 @@ Stable.
 
 Advanced.
    ``shape_partial``, ``FormShaper``, ``PartialProtocolBackend``, ``JsonPartialProtocolBackend``, and ``StreamMeta`` are imported from ``next.partial``.
-   ``resolve_partial_origin`` stays in ``next.partial`` as a thin helper that reads the host page out of the ``X-Next-Origin`` header so a ``done`` step can pass it to ``morph(zone=, page=)``.
-   ``OriginSource`` lives in ``next.partial.origin``.
    ``DedupeMode``, the ``"key"`` or ``"id"`` literal that the ``dedupe=`` argument of ``append`` and ``prepend`` takes, lives in ``next.partial.patches``.
    ``ZoneInfo`` and ``zones_of`` live in ``next.partial.registry``.
    The stream control frames and position Protocols live in ``next.partial.stream``.
@@ -98,7 +94,6 @@ Framework machinery.
    ``PartialIntent`` and ``MergeMode`` live in ``next.partial.headers``.
    ``VARY_HEADERS`` is the tuple of request headers a partial-capable URL negotiates on, and ``set_partial_vary(response)`` stamps it, both in ``next.partial.headers``.
    A ``render()`` escape hatch that returns its own response stamps nothing by itself and calls ``set_partial_vary`` when the same URL also answers partial requests.
-   ``PartialOrigin`` lives in ``next.partial.origin``.
 
    ``ActionRef``, ``shape_validate``, and ``drain_messages`` live in ``next.partial.shaping``.
    ``PatchOpRegistry``, the ``patch_op_registry`` instance, and ``BUILTIN_OPS`` live in ``next.partial.registry``.
@@ -154,7 +149,7 @@ A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partia
    The builder inserts ``html`` into the DOM as given and never escapes it.
    A caller escapes untrusted text before it reaches ``html``, or renders the markup through a template that escapes.
 
-``add_asset(kind, url, *, inline=None)`` is the route by which a handler authors an asset reference of its own into the manifest, and the ``url`` it takes passes the same name resolution a full render performs, so a logical name a backend maps to a build output answers alike on both paths, see :doc:`/content/topics/static-assets/name-resolution`.
+``add_asset(kind, url, *, inline=None)`` is the route by which a handler authors an asset reference of its own into the manifest, and the ``url`` it takes passes the same name resolution a full render performs, so a logical name a backend maps to a build output answers alike on both paths, see :doc:`/content/topics/assets/name-resolution`.
 
 .. autoclass:: next.partial.Patches
    :members:
@@ -265,19 +260,10 @@ A ``Paging`` annotation that names no pager, or more than one, raises ``TypeErro
 Origin and authorization
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-``resolve_partial_origin`` is a thin helper that reads the host page that owns a zone out of the same-site ``X-Next-Origin`` header, falling back to the posted form origin, so a ``done`` step can hand the path to ``morph(zone=, page=)`` for a server out-of-band swap.
+``next.forms.resolve_origin(request, OriginSource.HEADER)`` reads the host page that owns a zone out of the same-site ``X-Next-Origin`` header, so a ``done`` step can hand the path to ``morph(zone=, page=)`` for a server out-of-band swap.
 The header is validated as sent, percent-encoded like the form origin, and its path is decoded the way Django builds ``request.path`` only once split from the query, so an encoded ``?`` stays in its segment.
-A header that is absent, invalid, or names no page yields to the form origin.
-It stays importable from ``next.partial`` in the Advanced tier, because only the page-addressed done choreography needs it and the default accept-and-re-GET choreography does not.
-``OriginSource``, which discriminates the two sources, lives in ``next.partial.origin``.
-
-.. autofunction:: next.partial.resolve_partial_origin
-
-.. autoclass:: next.partial.origin.OriginSource
-   :members:
-
-.. autoclass:: next.partial.origin.PartialOrigin
-   :members:
+A header that is absent or invalid, or a path that names no route, resolves to ``None``, and the posted form origin is never read in its place.
+The core reads the posted form origin, ``OriginSource.FORM``, for every dispatch, re-render, and ``morph(zone=)``, see :doc:`/content/ref/forms`.
 
 Shaping
 ~~~~~~~
@@ -370,7 +356,8 @@ Exceptions
 A server-side render of such a zone, ``Patches.morph_zone`` included, raises it as well.
 ``Patches.morph_foreign_zone`` raises it for a zone only an intercepting route serves, while ``morph_zone`` on a zone request renders that zone over the intercept page that serves the request, and a zone that page does not serve over the origin page.
 ``ForeignPageNotAuthorizedError`` is raised when a zone morph names a page that denies the request, whether the handler named that page itself or ``morph_zone`` took it from the posted origin, so a zone never travels in a response the page would have denied.
-A refused intercepting route raises it from ``morph_zone`` too, and the form and action path turns it into a 403.
+A refused intercepting route raises it from ``morph_zone`` too, and ``morph_url`` raises it when the page its URL routes to refuses the visit.
+It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 ``meta()`` raises it too when the fold runs an inherited metadata callable of an origin page that denies the request.
 ``LayerHrefWithoutZoneError`` is raised when a layer seeds an ``href`` but names no ``zone=`` to load it into, so the builder refuses the layer instead of opening an empty one on the client.
 ``OriginUnavailableError`` is raised when a builder operation needs a page origin but the request has none, as with ``Patches(None)`` or a GET stream request.
@@ -418,6 +405,9 @@ They guard the custom-verb contract, the event-name, context-key, and dedupe voc
 .. autoexception:: next.partial.errors.CrossSiteHrefError
    :members:
 
+.. autoexception:: next.partial.errors.UnsafeHrefError
+   :members:
+
 Signals
 -------
 
@@ -426,7 +416,7 @@ See :doc:`signals` and :doc:`/content/topics/signals` for the partial signals (`
 System checks
 -------------
 
-See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E019` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W007`).
+See :doc:`system-checks` for the zone-placement, template-compile, intercept-zone, custom-verb, context-binding, infinite-list, loading-skeleton, and backend-configuration checks (:checkcode:`next.partial.E001` to :checkcode:`next.partial.E022` and :checkcode:`next.partial.W001` to :checkcode:`next.partial.W007`).
 
 See also
 --------

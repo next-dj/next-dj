@@ -203,7 +203,7 @@ class SingleBackendManager[T]:
             raw = self._config()
         if isinstance(raw, Mapping):
             return raw
-        if isinstance(raw, list):
+        if isinstance(raw, list | tuple):
             return next((entry for entry in raw if isinstance(entry, Mapping)), {})
         return {}
 

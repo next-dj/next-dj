@@ -1,6 +1,6 @@
 import inspect
 from operator import attrgetter
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 from django import forms
@@ -12,11 +12,12 @@ from next.deps import (
     DependencyResolver,
     Depends,
     ResolutionContext,
+    UnansweredParameterError,
     UnknownDependencyError,
 )
 from next.deps.introspect import introspect_key
 from next.deps.markers import DependsProvider
-from next.deps.plan import EMPTY_PLAN, compile_plan
+from next.deps.plan import EMPTY_PLAN, Unanswered, compile_plan
 from next.forms import DForm
 from next.forms.markers import CleanedDataProvider, FormProvider
 from next.pages.context import Context, ContextByDefaultProvider, ContextByNameProvider
@@ -68,7 +69,7 @@ def _uncovered(plain, with_default: int = 7, ident: int = 0) -> None:
 
 
 def _form_params(
-    form,
+    form=None,
     other: AForm | None = None,
     wrong: DForm[OtherForm] | None = None,
     bare: DForm | None = None,
@@ -106,11 +107,11 @@ def _later(value: str = Depends("later")) -> None:
     return None
 
 
-def _plain(plain) -> None:
+def _plain(plain=None) -> None:
     return None
 
 
-def _inner(plain) -> str:
+def _inner(plain=None) -> str:
     return "inner"
 
 
@@ -222,7 +223,7 @@ PLAN_CASES: tuple[PlanCase, ...] = (
             "ident": 5,
             "page": 1,
             "request": None,
-            "req": "raw",
+            "req": None,
             "built": "False:42",
         },
     ),
@@ -287,24 +288,6 @@ PLAN_CASES: tuple[PlanCase, ...] = (
         {"plain": "p", "with_default": 7, "ident": 5},
     ),
     PlanCase(
-        "uncovered_form",
-        _uncovered,
-        _WITH_FORM,
-        {"plain": None, "with_default": 7, "ident": 0},
-    ),
-    PlanCase(
-        "uncovered_theme_in_context",
-        _uncovered,
-        _THEME_IN_CONTEXT,
-        {"plain": None, "with_default": 7, "ident": 0},
-    ),
-    PlanCase(
-        "uncovered_bare",
-        _uncovered,
-        _BARE,
-        {"plain": None, "with_default": 7, "ident": 0},
-    ),
-    PlanCase(
         "form_params_full", _form_params, _FULL, {**_FORM_PARAMS_UNFILLED, "named": "n"}
     ),
     PlanCase(
@@ -338,7 +321,7 @@ PLAN_CASES: tuple[PlanCase, ...] = (
         {"request": _REQUEST},
     ),
     PlanCase("string_request_bare", _string_request, _BARE, {"request": None}),
-    PlanCase("broken_hint", _broken_hint, _FULL, {"request": None}),
+    PlanCase("broken_hint", _broken_hint, _FULL, {"request": _REQUEST}),
     PlanCase("method_full", _Holder().method, _FULL, {"value": 42}),
     PlanCase("method_no_request", _Holder().method, _NO_REQUEST, {"value": 42}),
     PlanCase("method_form", _Holder().method, _WITH_FORM, {"value": 1}),
@@ -474,11 +457,22 @@ class TestGoldenMatrix:
             if isinstance(value, HttpRequest | forms.Form):
                 assert compiled[name] is value
 
-    def test_request_param_without_request_falls_back_to_url_kwargs(
-        self, resolver_class
+    def test_a_request_annotation_never_reads_a_url_kwarg(self, resolver_class) -> None:
+        planned = _with_theme(resolver_class)
+        assert planned.resolve_dependencies(_markers, req="raw")["req"] is None
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [_WITH_FORM, _THEME_IN_CONTEXT, _BARE],
+        ids=["form", "theme_in_context", "bare"],
+    )
+    def test_a_required_parameter_nothing_fills_raises(
+        self, kwargs: dict[str, object], resolver_class
     ) -> None:
         planned = _with_theme(resolver_class)
-        assert planned.resolve_dependencies(_markers, req="raw")["req"] == "raw"
+        with pytest.raises(UnansweredParameterError, match='"plain"') as caught:
+            planned.resolve_dependencies(_uncovered, **kwargs)
+        assert caught.value.func is _uncovered
 
     def test_non_introspectable_callable_yields_empty(self) -> None:
         planned = DependencyResolver()
@@ -560,18 +554,16 @@ class TestPlanShape:
     def test_request_annotation_keeps_the_name_provider_ahead(self) -> None:
         plan = self._plan(DependencyResolver(), _theme_request)
         entry = plan["theme"]
-        assert [type(p) for p in entry.candidates] == [
-            ContextByNameProvider,
-            HttpRequestProvider,
-            UrlKwargsProvider,
-        ]
-        assert entry.filler is None
+        assert [type(p) for p in entry.candidates] == [ContextByNameProvider]
+        assert entry.filler is not None
 
     def test_fallback_is_the_default_object_itself(self) -> None:
         planned = DependencyResolver()
-        planned.resolve_dependencies(_uncovered)
+        planned.resolve_dependencies(_uncovered, plain="p")
         entries = plan_by_name(planned._plan_cache[introspect_key(_uncovered)][1])
         assert entries["plain"].fallback is None
+        assert isinstance(entries["plain"].filler, Unanswered)
+        assert entries["with_default"].filler is None
         assert entries["with_default"].fallback == 7
         default = inspect.signature(_uncovered).parameters["with_default"].default
         assert entries["with_default"].fallback is default
@@ -628,7 +620,7 @@ class TestPlanShape:
 
     def test_entry_carries_the_resolved_annotation(self) -> None:
         planned = DependencyResolver()
-        planned.resolve_dependencies(_string_url)
+        planned.resolve_dependencies(_string_url, user_id="1")
         (entry,) = plan_entries(planned._plan_cache[introspect_key(_string_url)][1])
         assert entry.param.annotation is int
         assert entry.param.name == "user_id"
@@ -816,16 +808,18 @@ class TestStaticCanHandle:
     @pytest.mark.parametrize(
         ("annotation", "expected"),
         [
-            (HttpRequest, None),
-            (HttpRequest | None, None),
-            (Annotated[HttpRequest, "doc"] | None, None),
+            (HttpRequest, True),
+            (HttpRequest | None, True),
+            (Annotated[HttpRequest, "doc"] | None, True),
             (WSGIRequest, None),
             (WSGIRequest | None, None),
             (HttpRequest | int, False),
-            ("HttpRequest", False),
+            ("HttpRequest", True),
             (int, False),
             (list[int], False),
-            (inspect.Parameter.empty, False),
+            (inspect.Parameter.empty, True),
+            (object, True),
+            (Any, True),
         ],
         ids=[
             "bare",
@@ -838,6 +832,8 @@ class TestStaticCanHandle:
             "int",
             "generic_alias",
             "empty",
+            "object",
+            "any",
         ],
     )
     def test_http_request_provider_annotation_defers_or_rules_out(
@@ -846,14 +842,22 @@ class TestStaticCanHandle:
         param = inspect_parameter("request", annotation)
         assert HttpRequestProvider().static_can_handle(param) is expected
 
+    def test_http_request_provider_rules_out_a_bare_parameter_of_another_name(
+        self,
+    ) -> None:
+        provider = HttpRequestProvider()
+        for annotation in (inspect.Parameter.empty, "HttpRequest", object):
+            param = inspect_parameter("req", annotation)
+            assert provider.static_can_handle(param) is False
+
     def test_url_by_annotation_provider_durl_claims_and_plain_rules_out(self) -> None:
         provider = UrlByAnnotationProvider()
         assert provider.static_can_handle(inspect_parameter("s", DUrl[str])) is True
         assert provider.static_can_handle(inspect_parameter("s", str)) is False
 
-    def test_query_param_provider_dquery_defers_and_plain_rules_out(self) -> None:
+    def test_query_param_provider_dquery_claims_and_plain_rules_out(self) -> None:
         provider = QueryParamProvider()
-        assert provider.static_can_handle(inspect_parameter("q", DQuery[int])) is None
+        assert provider.static_can_handle(inspect_parameter("q", DQuery[int])) is True
         assert provider.static_can_handle(inspect_parameter("q", int)) is False
 
     def test_marker_default_providers_marker_claims_and_plain_rules_out(self) -> None:

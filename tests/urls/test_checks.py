@@ -27,6 +27,7 @@ from next.urls.checks import (
     check_reserved_url_parameters,
     check_reverse_name_collisions,
     check_route_manager,
+    check_route_visibility,
     check_url_patterns,
 )
 from tests.support import (
@@ -520,7 +521,7 @@ class TestPagesConfigurationCodes:
     """Each `PAGE_BACKENDS` mistake carries a code of its own."""
 
     def test_non_dict_next_framework_is_left_to_the_conf_check(self) -> None:
-        """The type of the whole mapping is reported once, as next.conf.E003."""
+        """The type of the whole mapping is reported once, as next.conf.E006."""
         with override_settings(NEXT_FRAMEWORK=["not a dict"]):
             errors = check_next_pages_configuration()
         assert errors == []
@@ -534,8 +535,12 @@ class TestPagesConfigurationCodes:
 
     @pytest.mark.parametrize(
         ("dirs", "fragment"),
-        [("pages", "must be a list"), ([5], "neither a path nor a segment name")],
-        ids=["not_a_list", "item_of_another_type"],
+        [
+            ("pages", "must be a list or a tuple"),
+            ([5], "neither a path nor a segment name"),
+            (["/nonexistent/next-dj/pages"], "'/nonexistent/next-dj/pages'"),
+        ],
+        ids=["not_a_list", "item_of_another_type", "path_naming_no_directory"],
     )
     def test_a_dirs_value_the_router_cannot_read_is_an_error(
         self, dirs, fragment
@@ -543,11 +548,13 @@ class TestPagesConfigurationCodes:
         entry = {**file_router_config_entry(), "DIRS": dirs}
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [entry]}):
             errors = check_next_pages_configuration()
-        assert [e.id for e in errors] == ["next.urls.E005"]
+        assert [e.id for e in errors] == ["next.urls.E024"]
         assert fragment in errors[0].msg
 
-    def test_paths_strings_and_none_in_dirs_pass(self, tmp_path) -> None:
-        entry = {**file_router_config_entry(), "DIRS": [tmp_path, "shell", None]}
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_paths_strings_and_none_in_dirs_pass(self, tmp_path, sequence) -> None:
+        dirs = sequence([tmp_path, "shell", None])
+        entry = {**file_router_config_entry(), "DIRS": dirs}
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [entry]}):
             assert check_next_pages_configuration() == []
 
@@ -972,3 +979,25 @@ class TestRouteGroupConflict:
         assert '"login/"' in conflicts[0].msg
         assert "(auth)/login/page.py" in conflicts[0].msg
         assert "(public)/login/page.py" in conflicts[0].msg
+
+
+class TestRouteVisibility:
+    """`ROUTE_VISIBILITY` names a concrete `RouteVisibility`, or `next.urls.E023`."""
+
+    @pytest.mark.parametrize(
+        "dotted", [None, "next.urls.PageRuleVisibility", 5, ""], ids=repr
+    )
+    def test_a_usable_or_misshapen_value_is_left_alone(self, dotted) -> None:
+        written = {} if dotted is None else {"ROUTE_VISIBILITY": dotted}
+        with override_next_settings(**written):
+            assert check_route_visibility() == []
+
+    @pytest.mark.parametrize(
+        "dotted",
+        ["nowhere.Missing", "next.urls.RouteVisibility", "next.urls.PageBackend"],
+    )
+    def test_an_unusable_class_is_reported(self, dotted: str) -> None:
+        with override_next_settings(ROUTE_VISIBILITY=dotted):
+            messages = check_route_visibility()
+        assert check_ids(messages) == ["next.urls.E023"]
+        assert repr(dotted) in messages[0].msg

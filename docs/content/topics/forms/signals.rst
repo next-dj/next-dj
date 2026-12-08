@@ -229,9 +229,9 @@ The sender is ``FormActionDispatch``.
 See :ref:`topics-forms-actions-dynamic-guards` for the hooks themselves and :doc:`/content/topics/pages` for the page-level check.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``layer``, and ``reason``.
-``layer`` is ``"page"`` when the access rule of the page tree refused the user or the ``render()`` of the origin page answered the submission with a response, ``"view"`` for a ``check_permissions`` denial, or ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
+``layer`` is ``"page"`` when the access rule of the page tree or a guard step of the owner or of the origin page refused the user, ``"view"`` for a ``check_permissions`` denial, or ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
 ``reason`` is ``"raised"`` when a hook raised :exc:`~django.core.exceptions.PermissionDenied`, ``"denied"`` when it returned ``False`` or a registered permission was refused, or ``"response"`` when it returned an ``HttpResponse`` short-circuit.
-A ``"page"`` denial is ``"denied"`` for a refused access rule and ``"response"`` for a ``render()`` that answered, see :ref:`topics-permissions-tree`.
+A ``"page"`` denial is always ``"denied"``, see :ref:`topics-permissions-tree`.
 
 The dispatcher builds the payload and sends the signal only when at least one receiver is connected, so an audit receiver adds no cost to an allowed request.
 

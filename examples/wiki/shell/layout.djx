@@ -7,14 +7,14 @@
       {% component "nav_link" url_name="next:page_search" label="Search" variant="bar" %}
     {% /slot %}
     {% #slot "actions" %}
-      {% component "button" href="/articles/new/" text="New article" variant="default" size="sm" %}
+      {% url 'next:page_articles_new' as new_article_url %}{% component "button" href=new_article_url text="New article" variant="default" size="sm" %}
     {% /slot %}
     {% #slot "content" %}
       {% template %}
     {% /slot %}
     {% #slot "page_footer" %}
       <footer class="border-t border-border bg-background py-4 text-center text-xs text-muted-foreground">
-        Built with next.dj. File routes plus a <code>HybridPageBackend</code>.
+        Built with next.dj. File routes plus <code>Article</code> rows behind one <code>[slug]</code> route.
       </footer>
     {% /slot %}
   {% /component %}

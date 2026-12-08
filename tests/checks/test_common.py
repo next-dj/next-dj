@@ -8,6 +8,7 @@ from django.core.checks import Error, Warning as DjangoWarning, run_checks
 from django.core.checks.registry import registry
 from django.test import override_settings
 
+from next.assets.manager import forget_manager_page_roots, get_asset_manager
 from next.checks import NEXT, CheckCode
 from next.checks.common import (
     DeclaringCall,
@@ -23,7 +24,7 @@ from next.checks.common import (
     registration_file_errors,
     takes_request,
 )
-from next.deps import resolver
+from next.deps import current_resolver
 from next.deps.introspect import introspect_key
 from next.deps.resolver import forget_dep_caches
 from next.discovery import _page_backends_for_watch, _state, forget_watch_state
@@ -31,7 +32,6 @@ from next.errors import AsyncCallableError
 from next.pages.codes import E_PAGE_CONTEXT_UNCOLLECTED
 from next.pages.loaders import _page_roots, forget_page_roots
 from next.router import NavigationCut
-from next.static.manager import forget_manager_page_roots, get_static_manager
 from next.testing import reset_check_caches
 from next.urls import PageBackend, PageRoot, checks as urls_checks
 from next.urls.checks import check_reverse_name_collisions, check_url_patterns
@@ -318,18 +318,18 @@ class TestACheckRunLeavesTheLiveCachesWarm:
 
     def test_the_compiled_plan_cache_survives(self, live_caches) -> None:
         """The DI plans stay compiled, so the first request after a check is warm."""
-        resolver.resolve_dependencies(_injected_view)
+        current_resolver().resolve_dependencies(_injected_view)
         key = introspect_key(_injected_view)
-        entry = resolver._plan_cache[key]
+        entry = current_resolver()._plan_cache[key]
 
         run_checks(tags=[NEXT])
 
-        assert resolver._plan_cache[key] is entry
+        assert current_resolver()._plan_cache[key] is entry
 
     def test_the_page_root_memos_survive(self, live_caches) -> None:
         """Both page-root memos stay filled, so no walk asks the routers again."""
         roots = _page_roots()
-        static_roots = get_static_manager().page_roots()
+        static_roots = get_asset_manager().page_roots()
         # An empty tuple is interned, so identity would pass a dropped memo too.
         assert roots
         assert static_roots
@@ -337,7 +337,7 @@ class TestACheckRunLeavesTheLiveCachesWarm:
         run_checks(tags=[NEXT])
 
         assert _page_roots() is roots
-        assert get_static_manager()._cached_page_roots is static_roots
+        assert get_asset_manager()._cached_page_roots is static_roots
 
     def test_the_watch_state_survives(self, live_caches) -> None:
         """The routers the watcher holds outlive a check run."""

@@ -106,6 +106,7 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
        ``extract: true`` carries a whole document the client trims to the target, and ``morph_form(uid, html)`` is the builder route that sets it.
        ``morph(zone=, overrides=)`` merges a mapping into the zone's render context, so a handler can bind a value the zone body reads without registering a provider for it.
        ``morph(zone=)`` follows the morph with the ``context`` op a zone GET sends, ``context=`` merges a mapping of serialize-provider values over it, and ``context=False`` leaves the client context alone.
+       ``morph_url(href, *zones, history="push")`` renders the named zones of the page a same-site ``href`` routes to for a GET visit of that URL, its path and its query, see `Morphing zones under a URL`_.
      - ``extract: false``
    * - ``replace``
      - ``replace()``
@@ -156,15 +157,14 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
      - Close the top layer with an accept result or a dismissal.
      - accept, no result
    * - ``url``
-     - ``push_url()``, ``replace_url()``
+     - ``push_url()``, ``replace_url()``, ``morph_url()``
      - Push or replace the browser history entry, with ``action: "push"`` or ``action: "replace"``.
        The href is validated by the server, and the write waits for the envelope to commit, so one ``next:navigated`` announces it.
-       An operation with ``quiet: true`` writes the address without announcing a page view, which is how a ``{% more %}`` batch records its position.
      - ``action: "push"``
    * - ``visit``
      - ``redirect()``
      - A full client navigation to a server-authored href.
-       ``external=True`` skips same-host validation, see :ref:`security-overview`.
+       ``external=True`` skips same-host validation and takes an ``http`` or ``https`` href alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
      - none
    * - ``meta``
      - ``meta()``
@@ -205,6 +205,37 @@ An action that already sets ``Meta.success_message`` therefore shows a toast wit
 Draining marks the messages read, so a later full navigation does not replay them.
 The opposite direction runs on a request without the runtime, where ``response`` adds every queued ``toast`` to the messages framework before its 303, see :ref:`partial-toasts-without-runtime`.
 
+Morphing zones under a URL
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``Patches.morph_url(href, *zones, history="push")`` answers an action with the zones a GET of another URL renders, a preset filter or a saved view jumping the listing to its canonical query.
+The zones render for a GET visit of ``href``, a request of its own built through ``next.pages.visits.visit_request``, so ``request.GET``, the path, the dependency cache, and every context processor of the render read that URL.
+The POST the handler runs in stays as it arrived, so nothing that already read its query disagrees with the zones.
+A relative ``href`` resolves against the posted origin, the page the client shows.
+
+.. code-block:: python
+   :caption: a preset filter moving the listing to its canonical URL
+
+   from django.http import HttpRequest, HttpResponse
+
+   from next.partial import Patches
+
+   LISTING_ZONES = ("catalog-results", "catalog-count", "catalog-chips")
+
+   def apply_preset(request: HttpRequest) -> HttpResponse:
+       """Push the preset URL and morph the listing zones rendered for it."""
+       patches = Patches(request).morph_url("/catalog/?sort=price_asc", *LISTING_ZONES)
+       return patches.response()
+
+The call runs in a fixed order and records nothing until every step passed.
+A cross-site ``href`` raises ``CrossSiteHrefError``, as for ``push_url()``.
+A URL no page routes raises ``LookupError``, and a page whose body comes from ``render()`` raises ``DynamicForeignPageError``.
+The page then admits the visit, its access rule and its guard steps asked against the visit, and the guard steps are not asked again by the render.
+A refusal raises ``ForeignPageNotAuthorizedError``, which an action answers with a 403, the login redirect of a rule included, and a 404 or a 400 of the page propagates as the page raises it.
+The envelope then carries the ``url`` op first, ``action: "push"`` or ``action: "replace"`` as ``history`` names it, one ``morph`` per zone, and the ``context`` op a zone GET of that URL sends.
+Their active links are marked for ``href``, not for the posted origin, so a navigation inside a zone highlights the address the browser moves to, see :doc:`/content/topics/router/active-links`.
+A ``meta()`` chained after it folds the head for the same URL, since ``meta()`` reads the last queued address.
+
 A verb beyond this set is registered on both sides.
 ``register_patch_op("confetti")`` on the server registers the name and earns the generic ``op()`` channel on the builder.
 ``register_patch_op`` raises ``BuiltinPatchOpError`` for a built-in verb name, because the client applies the built-in verb and a custom handler under that name would never run.
@@ -227,7 +258,7 @@ Asset manifest
 The ``assets`` key of an envelope lists the co-located assets the rendered targets registered.
 Each entry carries ``kind`` and ``url`` always, plus ``inline`` and ``load`` when they apply.
 A reference a zone body registers, through ``{% use_style %}``, ``{% use_script %}``, or a module-level list, is resolved by the same backend on both paths, so the ``url`` of an entry is the URL a full render prints for that asset.
-``Patches.add_asset(kind, url, *, inline=None)`` is the route by which a handler authors an entry of its own, and the ``url`` it takes passes that same resolution, so a logical name reaches the manifest as the URL a full render would have written, see :doc:`/content/topics/static-assets/name-resolution`.
+``Patches.add_asset(kind, url, *, inline=None)`` is the route by which a handler authors an entry of its own, and the ``url`` it takes passes that same resolution, so a logical name reaches the manifest as the URL a full render would have written, see :doc:`/content/topics/assets/name-resolution`.
 
 .. list-table::
    :header-rows: 1
@@ -260,9 +291,9 @@ An entry carrying an inline body takes no such fallback, because the server spel
 A body with no explicit ``load`` is therefore dropped at the boundary rather than executed in an element a full page render prints verbatim.
 
 An entry that resolves to no verb is skipped.
-The :checkcode:`next.static.W004` check reports a registered kind whose renderer implies no verb, and :checkcode:`next.static.W006` a registered kind whose inline bodies lose the verb its URL form keeps.
+The :checkcode:`next.assets.W016` check reports a registered kind whose renderer implies no verb unless it is registered with ``patchable=False``, which keeps its assets out of the manifest, and :checkcode:`next.assets.W006` a registered kind whose inline bodies lose the verb its URL form keeps.
 Both checks walk the kinds registered in the running process, so an entry naming a kind no registration backs is skipped with no check to announce it.
-See :doc:`/content/topics/static-assets/asset-kinds` for the renderer-to-verb mapping.
+See :doc:`/content/topics/assets/asset-kinds` for the renderer-to-verb mapping.
 
 Request headers
 ---------------
@@ -413,7 +444,7 @@ Status codes
        A validation error is state, not an HTTP failure.
    * - 200 without an envelope
      - The fetch followed a redirect, a guard bounce or a login wall.
-       The runtime performs a full navigation to ``response.url``, once, under the navigate-once flag.
+       The runtime performs a full navigation to ``response.url`` under the leave guard.
    * - 204
      - A success with no patch to apply, for example a wizard advance with no redirect target.
        The runtime applies nothing.
@@ -432,7 +463,7 @@ Status codes
      - A version mismatch on a safe method, with an empty body.
        The runtime fully visits the URL the request was made against, which is the page that owns the zone rather than whatever the address bar holds.
        A mutation always runs.
-       The version mismatch then travels in the envelope version, and the client answers it with one full navigation under the reload-once flag.
+       The version mismatch then travels in the envelope version, and the client answers it with one full navigation under the leave guard.
    * - 421
      - A tunneled request to an action that answers over HTTP only, or one that rotated or flushed the session.
        For the first nothing ran, and the client repeats the request over ``fetch``.
@@ -441,9 +472,13 @@ Status codes
      - No envelope.
        The runtime swaps nothing and fires ``partial:error``.
 
-A safe-method zone GET that answers with a non-envelope navigates once under a navigate-once flag, the same shape the version-mismatch reload uses.
+A safe-method zone GET that answers with a non-envelope navigates under the leave guard, the one the version-mismatch reload, the release reload and the reload of a refused boundary share.
+The guard records the cause of each leave in ``sessionStorage``, the address for a non-envelope and the expected version for a mismatch, and the page that leave produces reads it as it boots.
 A component deferred with ``load`` asks again on the freshly loaded page, so an expired session, a WAF stub, or a maintenance page that keeps answering non-envelope would otherwise loop the navigation.
-The second non-envelope while the flag stands degrades to a ``partial:error`` of kind ``network`` and leaves the page in place, and the flag clears the moment a correct envelope classifies.
+The same cause on the page its leave produced degrades to a ``partial:error`` of kind ``network`` for a non-envelope and of kind ``asset`` for a version, and leaves the page in place.
+A refused cause is handed to the next page as well, so a fault that lasts costs one navigation, while a page the cause spares hands on nothing.
+An unrelated cause navigates unless two forced loads in a row produced the page, so a chain between pages, or to an address that changes on every answer, stops after two hops.
+An address that answers a correct envelope again may be left for once more, and a browser whose ``sessionStorage`` keeps nothing never leaves on its own.
 
 .. _topics-partial-rendering-reference-more:
 
@@ -958,7 +993,7 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
    * - ``data-next-busy``
      - Layer opener, layer zone container
      - Written during a layer open on the opener link and the layer's zone container, alongside ``aria-busy="true"``.
-       The submit double-click guard is the per-uid mutation lock, not this attribute.
+       The submit double-click guard is the mutation lock held per action and ``data-next-key``, not this attribute.
    * - ``data-next-pending``
      - Action ``<form>``, its submit button
      - Written by the runtime while a submission is in flight, beside ``aria-busy="true"`` on the form, see :ref:`topics-forms-templates-submission-state`.
@@ -998,7 +1033,7 @@ An ``AbortError`` never reaches this event.
    * - Kind
      - Cause
    * - ``{kind: "network", error, url?}``
-     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope after the navigate-once fallback already navigated, a target off the page's origin refused unsent, or a request past its deadline, whose ``error`` is a ``TimeoutError``.
+     - A fetch reject, a response body whose read fails after the headers arrived, a header name the browser refuses, a dropped stream connection, a ``next-end`` denial, whose code is the ``error``, a zone that still answers a non-envelope after the leave guard already navigated, a target off the page's origin refused unsent, or a request past its deadline, whose ``error`` is a ``TimeoutError``.
        ``url`` is present only on those last two.
    * - ``{kind: "http", status, body}``
      - A 5xx, a mutating reply that is not an envelope, or a 4xx a safe GET got without an envelope before the runtime navigates.
@@ -1066,7 +1101,7 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
    * - ``VERSION``
      - ``None``
      - The source of ``X-Next-Version``.
-       The default derives it from ``NEXT_FRAMEWORK["STATIC_VERSION"]``, falls back to the hash of the staticfiles manifest when the active storage hashes its files, and resolves the stable string ``"0"`` when neither is there, which :checkcode:`next.partial.W006` reports on a deployment audit.
+       The default derives it from ``NEXT_FRAMEWORK["ASSET_VERSION"]``, falls back to the hash of the staticfiles manifest when the active storage hashes its files, and resolves the stable string ``"0"`` when neither is there, which :checkcode:`next.partial.W006` reports on a deployment audit.
        The sentinel ``"manifest"`` skips the deploy stamp and demands the manifest, which is the requirement :checkcode:`next.partial.W003` enforces, and any other string pins a release tag of its own.
    * - ``PUSH_WIZARD_STEPS``
      - ``False``
@@ -1080,7 +1115,7 @@ The rest are ignored, multi-backend selection is not supported, and a list with 
      - The ``EventSource`` reconnect hint, ``None`` or an integer of milliseconds from ``0`` that is not a bool, where ``0`` asks the browser to reconnect at once.
 
 ``SSE`` itself is a dict or ``None``, and ``None`` in either option takes the default.
-A wrong value falls back to the default at runtime, and ``manage.py check`` reports it as :checkcode:`next.partial.E014`.
+A wrong value raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first stream that reads it, and ``manage.py check`` reports it earlier as :checkcode:`next.partial.E021`.
 
 See :doc:`/content/ref/settings` for every key inside ``NEXT_FRAMEWORK``.
 

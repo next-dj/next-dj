@@ -11,7 +11,7 @@ You want discovery to pick up a ``page.css`` next to ``template.djx`` in place o
 Solution
 --------
 
-Register the stem through ``next.static.default_stems`` in ``AppConfig.ready``.
+Register the stem through ``next.assets.default_stems`` in ``AppConfig.ready``.
 
 Walkthrough
 -----------
@@ -23,7 +23,7 @@ Register the stem under the appropriate role.
 
    from django.apps import AppConfig
 
-   from next.static import default_stems
+   from next.assets import default_stems
 
    class NotesConfig(AppConfig):
        name = "notes"
@@ -60,16 +60,16 @@ Confirm the staticfiles finder picks the new file up.
    uv run python manage.py findstatic next/notes/pages/index.css
 
 The finder maps a template-directory asset to ``next/<logical_name><suffix>``.
-The logical name is the key of the page tree followed by the template directory relative to its page root, and a root template has the logical name ``index``, see :ref:`topics-static-name-resolution-colocated`.
+The logical name is the key of the page tree followed by the template directory relative to its page root, and a root template has the logical name ``index``, see :ref:`topics-assets-name-resolution-colocated`.
 The stem does not appear in the static path, so ``page.css`` next to the root ``template.djx`` of the ``notes`` application resolves under ``next/notes/pages/index.css``.
 
 A new stem pairs with every registered kind, and two stems of one role share one logical path per extension.
-Register an extra stem as a rename, see :doc:`/content/topics/static-assets/custom-stems` for the pairing and collision rules.
+Register an extra stem as a rename, see :doc:`/content/topics/assets/custom-stems` for the pairing and collision rules.
 
 See also
 --------
 
 .. seealso::
 
-   :doc:`/content/topics/static-assets/custom-stems` for the mechanics.
-   :doc:`/content/topics/static-assets/co-located-files` for the default stems.
+   :doc:`/content/topics/assets/custom-stems` for the mechanics.
+   :doc:`/content/topics/assets/co-located-files` for the default stems.

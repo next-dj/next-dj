@@ -93,5 +93,5 @@ class Chapter(models.Model):
         ordering: ClassVar = ["book", "number"]
         unique_together: ClassVar = [("book", "number")]
 
-    def __str__(self) -> str:  # pragma: no cover
+    def __str__(self) -> str:
         return f"{self.book} — ch. {self.number}"

@@ -98,7 +98,7 @@ A backend subclasses ``next.forms.FormActionBackend``, an abstract base class wi
    The ``registry_empty`` hint of ``FormActionNotFoundError``, described in :doc:`/content/ref/forms`, names an empty registry on a lookup by name.
 
 ``dispatch(request, uid)``.
-   Runs the handler for the given action UID and returns an ``HttpResponse``.
+   Runs the handler for the given action UID and returns an ``HttpResponseBase``.
 
 The base class also offers seven optional override points.
 
@@ -333,10 +333,10 @@ Override the validation pipeline itself only when subclassing ``RegistryFormActi
 A custom ``dispatch`` that drives the pipeline by hand reuses one static helper on ``FormActionDispatch``.
 
 ``ensure_http_response(response, request=None, action_name=None, backend=None, uid=None)``.
-   Coerces a handler return value into an ``HttpResponse``.
-   An ``HttpResponse`` passes through, a string becomes a 200 body, a model instance with ``get_absolute_url`` becomes a redirect to it, any other object with a truthy ``url`` becomes a redirect, and ``None`` re-renders the origin page when ``request``, ``action_name``, and ``backend`` are all passed, otherwise it returns a 204.
+   Coerces a handler return value into a response.
+   Any ``HttpResponseBase`` passes through, a streamed or file response included, a string becomes a 200 body, a model instance with ``get_absolute_url`` becomes a redirect to it, and ``None`` re-renders the origin page when ``request``, ``action_name``, and ``backend`` are all passed, otherwise it returns a 204.
    Pass the ``uid`` of the dispatched action as well, or the re-render of an action a ``component.py`` declares finds no meta and falls back to the bare form.
-   Any other return type emits a ``RuntimeWarning`` and is treated as ``None``.
+   Any other return type raises ``TypeError``, which names the action when ``action_name`` is passed.
    The ``None`` re-render follows the behaviour under `Shaping the response`_, through ``backend.render_invalid_page`` and never re-entering ``shape_response``.
 
 Every outcome funnels into the single ``shape_response`` call described under `Shaping the response`_, so a layer that must reshape responses globally overrides that one hook.
@@ -382,7 +382,7 @@ System checks
 
 The framework validates the backend configuration at startup.
 
-- :checkcode:`next.forms.E002` reports a ``FORM_ACTION_BACKENDS`` value that is not a list.
+- :checkcode:`next.forms.E028` reports a ``FORM_ACTION_BACKENDS`` value that is not a list or a tuple.
 - :checkcode:`next.forms.E013` reports an entry that is not a dict.
 - :checkcode:`next.forms.E014` reports an entry whose ``BACKEND`` is not a string.
 - :checkcode:`next.forms.E015` reports a ``BACKEND`` dotted path that cannot be imported.

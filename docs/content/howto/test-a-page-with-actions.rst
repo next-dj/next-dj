@@ -129,6 +129,9 @@ Take three guarded actions, one per layer.
        def has_object_permission(self, request: HttpRequest) -> bool:
            return self.instance.owner_id == request.user.id
 
+``instance_from_url`` loads the note through ``Note.objects.visible_to(scope)``, so the model carries that manager method and the project registers the ``scope`` dependency, as :doc:`/content/topics/forms/modelforms` shows.
+Without either half ``manage.py check`` reports the form as :checkcode:`next.forms.E026`.
+
 An anonymous POST to a login-guarded action redirects to ``LOGIN_URL`` with the posted origin in ``next``.
 The static guard runs before the form is built, so no row is written and no application code runs.
 A missing or unresolvable origin never reaches the guard, because the dispatcher answers it with HTTP 400 first.

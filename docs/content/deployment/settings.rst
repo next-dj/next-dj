@@ -48,14 +48,14 @@ With the default ``False``, every ``component.py`` is imported during startup, s
 With ``True``, a ``component.py`` is imported on the first render that resolves the component rather than during startup.
 See :ref:`ref-settings` and :doc:`/content/topics/testing` for lazy behaviour and testing helpers.
 
-Static backend
+Asset backend
 --------------
 
 .. code-block:: python
    :caption: config/settings.py
 
-   NEXT_FRAMEWORK["STATIC_BACKENDS"] = [
-       {"BACKEND": "notes.backends.TenantPrefixStaticBackend", "OPTIONS": {}},
+   NEXT_FRAMEWORK["ASSET_BACKENDS"] = [
+       {"BACKEND": "notes.backends.TenantPrefixAssetBackend", "OPTIONS": {}},
    ]
 
 Point at a custom backend where the asset URL varies per request, for example a per-tenant prefix.
@@ -70,7 +70,7 @@ Asset version
 
    import os
 
-   NEXT_FRAMEWORK["STATIC_VERSION"] = os.environ["BUILD_ID"]
+   NEXT_FRAMEWORK["ASSET_VERSION"] = os.environ["BUILD_ID"]
 
 Set a version only for a deployment that cannot run a hashed staticfiles manifest.
 The value sets a ``v`` query parameter on every rendered asset URL, so a deploy invalidates the whole asset set at once, while a manifest reissues the URL of a changed file alone.
@@ -82,7 +82,7 @@ JS context serializer
 .. code-block:: python
    :caption: config/settings.py
 
-   NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"] = "next.static.PydanticJsContextSerializer"
+   NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"] = "next.assets.PydanticJsContextSerializer"
 
 Set the serializer when context values include types beyond the standard JSON set.
 ``PydanticJsContextSerializer`` handles Pydantic models and falls back to the Django JSON encoder for plain values.
@@ -166,7 +166,7 @@ When several recommendations apply at once, merge them into a single ``NEXT_FRAM
    NEXT_FRAMEWORK = {
        "STRICT_CONTEXT": True,
        "STRICT_LOADING": True,
-       "JS_CONTEXT_SERIALIZER": "next.static.PydanticJsContextSerializer",
+       "JS_CONTEXT_SERIALIZER": "next.assets.PydanticJsContextSerializer",
        "PAGE_BACKENDS": extend_default_backend(
            "PAGE_BACKENDS",
            OPTIONS={"context_processors": [
@@ -214,7 +214,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 ``BOUNDARIES`` sets what the visitor and the error tracker see.
 
 - ``REPORTER`` receives every failure an error boundary contained, and ``KINDS`` hides the cause of a failure from the visitor when set to ``"opaque"``.
-- ``ATOMIC`` sets when a boundary opens a savepoint, and ``"writes"`` opens one at the first write.
+- ``ATOMIC`` sets when a boundary in autocommit opens its transaction, and ``"writes"`` opens one at the first write.
 
 ``LOADER`` sets batching.
 
@@ -245,7 +245,7 @@ Runtime script overrides
 
 With ``CSP_NONCE`` on, every tag the framework writes carries the nonce the CSP middleware minted, the ``next.min.js`` shell included, so a strict policy needs no manual injection, see :doc:`/content/security/csp-and-nonce`.
 A nonce belongs to one response and makes a shared page private, so a site a CDN serves sets ``CSP_NONCE`` to ``False`` and allows its scripts by hash or by source.
-``NEXT_FRAMEWORK["NEXT_JS_OPTIONS"]`` accepts template overrides, which keep the ``{nonce_attr}`` placeholder, and ``ScriptInjectionPolicy`` values described on :ref:`ref-settings` and in :doc:`/content/topics/static-assets/js-context`.
+``NEXT_FRAMEWORK["NEXT_JS_OPTIONS"]`` accepts template overrides, which keep the ``{nonce_attr}`` placeholder, and ``ScriptInjectionPolicy`` values described on :ref:`ref-settings` and in :doc:`/content/topics/assets/js-context`.
 
 Site, CSRF, and consent
 -----------------------
@@ -270,7 +270,7 @@ Only a registration still invalidates an asset plan, because a stem or a kind re
 
 This is a deliberate trade of edit visibility for a syscall-free hot path.
 A deployment publishes assets through ``collectstatic`` and restarts its workers, so the alternative buys nothing a release does not already do.
-Read :doc:`/content/internals/page-discovery` and :doc:`/content/internals/static-pipeline` for the snapshots and the checks that read them.
+Read :doc:`/content/internals/page-discovery` and :doc:`/content/internals/asset-pipeline` for the snapshots and the checks that read them.
 
 See also
 --------

@@ -1,13 +1,10 @@
-from access import services
 from access.models import AccessRequest
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse
 
-from next import context, page
+from next import Depends, context, page
 from next.deps import DObject
 from next.pages import MetadataDict
 
-
-page.transaction(atomic="writes")
 
 RECEIPT = """
 <div class="mx-auto max-w-xl space-y-6" data-receipt>
@@ -25,18 +22,19 @@ RECEIPT = """
 """
 
 
-def render(
-    request: HttpRequest, access_request: DObject[AccessRequest]
-) -> str | HttpResponse:
-    """Serve the receipt of a filed request, as a text download on `?format=txt`.
+@context("filed", guard=True)
+def filed(access_request: AccessRequest = Depends("filed_request")) -> AccessRequest:
+    """Admit a zone, an action or a morph of this page for a filed request alone."""
+    return access_request
 
-    The first opening writes one audit row, the transaction opens right before it.
+
+def render(
+    request: HttpRequest, access_request: AccessRequest = Depends("filed_request")
+) -> str | HttpResponse:
+    """Build the receipt of a filed request, as a text download on `?format=txt`.
+
     The string is template source, so request data reaches it through context only.
     """
-    if not access_request.is_filed():
-        msg = "No receipt before the backend records the filing."
-        raise Http404(msg)
-    services.issue_receipt(access_request)
     if request.GET.get("format") != "txt":
         return RECEIPT
     response = HttpResponse(

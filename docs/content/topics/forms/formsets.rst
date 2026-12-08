@@ -202,7 +202,7 @@ Raising ``ValidationError`` from ``clean`` routes the failure through the standa
 Pass the parent instance through ``get_form_kwargs``, because the constructor needs ``instance=`` before it can rebind the inline formset to the POST data.
 The hook loads the note through ``DObject``, which reads it through ``visible_to(scope)``, see :ref:`topics-di-dobject`, and the dispatcher passes the returned kwargs to the constructor.
 ``NoteForm.__init__`` rebinds ``row_formset`` to ``self.data`` with ``instance=self.instance`` so the formset validates against the same POST as the parent form.
-A parent form that declares ``Meta.instance_from_url`` gets the same ``instance=`` from the default ``get_initial`` without the hook, through an unscoped lookup.
+A parent form that declares ``Meta.instance_from_url`` gets the same ``instance=`` from the default ``get_initial`` without the hook, through the same ``visible_to(scope)``.
 The parent form is ``abstract`` because it dispatches only through the ``update_note`` action, not as a standalone ``note_form`` action.
 
 .. code-block:: python

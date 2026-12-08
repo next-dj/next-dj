@@ -365,20 +365,34 @@ class BrokenRenderer(HtmlMetadataRenderer):
 
 
 class TestRendererFallback:
-    """A renderer that cannot be built is replaced by the HTML renderer and logged."""
+    """A renderer whose constructor raises is replaced by the HTML one and logged."""
 
     @pytest.fixture(autouse=True)
     def _armed(self) -> None:
         backends_module._failures.clear()
 
     @pytest.mark.parametrize(
-        "dotted",
-        ["nope.Renderer", "next.pages.metadata.Metadata", f"{__name__}.BrokenRenderer"],
-        ids=["import", "family", "init"],
+        ("dotted", "error"),
+        [
+            pytest.param("nope.Renderer", SettingImportError, id="import"),
+            pytest.param(
+                "next.pages.metadata.Metadata", SettingNotSubclassError, id="family"
+            ),
+        ],
     )
-    def test_the_html_renderer_stands_in(
-        self, dotted: str, caplog: pytest.LogCaptureFixture
+    def test_a_misfit_path_raises_on_every_read(
+        self, dotted: str, error: type[Exception]
     ) -> None:
+        """A server runs no checks, so the read refuses what next.pages.E056 reports."""
+        with override_settings(NEXT_FRAMEWORK=_renderer_setting(dotted)):
+            for _ in range(2):
+                with pytest.raises(error):
+                    metadata_renderer()
+
+    def test_the_html_renderer_stands_in_for_a_raising_constructor(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dotted = f"{__name__}.BrokenRenderer"
         with (
             override_settings(NEXT_FRAMEWORK=_renderer_setting(dotted)),
             caplog.at_level("ERROR", logger="next.pages.metadata.backends"),

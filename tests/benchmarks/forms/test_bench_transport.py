@@ -35,7 +35,7 @@ class TestBenchTunneled:
 
 
 class TestBenchPinSession:
-    """Shadow the rotating methods of a tunneled action's session."""
+    """Put a tunneled action's session behind a view that refuses its rotation."""
 
     @pytest.mark.benchmark(group="forms.transport")
     def test_cold(self, benchmark) -> None:
@@ -51,9 +51,8 @@ class TestBenchPinSession:
             requests[-1].session.cycle_key()
 
     @pytest.mark.benchmark(group="forms.transport")
-    def test_warm(self, benchmark) -> None:
-        """A session already pinned hands back its pin without shadowing again."""
-        request = _request()
-        pin = pin_session(request)
+    def test_rotated(self, benchmark) -> None:
+        """The dispatch asks a pin whether the key moved, twice per tunneled action."""
+        pin = pin_session(_request())
         assert isinstance(pin, SessionPin)
-        assert benchmark(pin_session, request) is pin
+        assert benchmark(lambda: pin.rotated) is False

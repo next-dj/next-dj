@@ -198,14 +198,13 @@ Multiline tags
 ~~~~~~~~~~~~~~
 
 Both the void form and the block form accept line breaks inside the tag body, which is useful when a component takes many props.
-The framework adds one line-spanning branch to Django's tag pattern at startup, and that branch matches only a tag whose name is one of next.dj's own.
-The widened set covers the next.dj tag names in the void form and in the ``{% #name %}`` opening form alike, and :ref:`ref-template-tags` lists them.
+Every template of the ``next.templates.NextTemplates`` engine compiles in a dialect whose lexer lets a block tag of a next.dj library span lines, in the void form and in the ``{% #name %}`` opening form alike, see :ref:`ref-template-tags-backend`.
 
 .. note::
 
-   Every other block tag lexes exactly as stock Django lexes it, in a DJX file and in a plain Django template alike.
+   Every other block tag lexes exactly as stock Django lexes it.
    A newline inside ``{% if x %}`` still ends the tag, and a stray ``{%`` inside inline JavaScript or CSS still swallows no more text than it does without next.dj installed.
-   Variables and comments are left alone, and the rebind happens once during ``AppConfig.ready`` and is one-way, so the pattern does not narrow again while the process runs.
+   Variables and comments are left alone, and a template of another engine lexes as Django lexes it.
 
 .. code-block:: jinja
    :caption: multiline void tag
@@ -394,7 +393,7 @@ The framework resolves parameters from the surrounding template scope, from URL 
 
 Pass ``serialize=True`` and optionally ``serializer=`` to include the return value in ``window.Next.context``.
 The behaviour is identical to ``@context`` on a page module, so the value must be JSON-encodable by the active serializer.
-See :doc:`static-assets/js-context` for the serialization options and :ref:`Serialization for the browser <topics-context-serialization>` for the encodability contract.
+See :doc:`assets/js-context` for the serialization options and :ref:`Serialization for the browser <topics-context-serialization>` for the encodability contract.
 
 An unkeyed ``@component.context`` returning a dict serializes each key of that dict separately.
 A ``serializer=`` on such an unkeyed callable applies to every key of the returned dict.
@@ -424,7 +423,7 @@ A ``loading.djx`` beside a component makes each call of it a deferred boundary, 
 An ``error.djx`` beside it makes an error boundary, which renders in place of the component when its render fails, in every render, deferred or not.
 ``component.defer()`` in the ``component.py`` picks the delivery mode, ``stream`` in the same response or ``load``, ``visible``, or ``manual`` on a later request, see :doc:`boundaries/index`.
 
-Co-located static assets
+Co-located assets
 ------------------------
 
 A component folder can ship its own CSS, JS, and ECMAScript modules.
@@ -439,13 +438,13 @@ A component folder can ship its own CSS, JS, and ECMAScript modules.
      component.js
      component.mjs
 
-The static collector picks up each asset by stem.
+The asset collector picks up each asset by stem.
 ``component.css`` becomes a ``<link>`` emitted by ``{% collect_styles %}``.
 ``component.js`` becomes a ``<script>`` emitted by ``{% collect_scripts %}``.
 ``component.mjs`` is emitted as ``<script type="module">``.
 
 The collector emits each asset exactly once per request, even when multiple components reference the same file.
-See :doc:`static-assets/deduplication` for the dedup rules.
+See :doc:`assets/deduplication` for the dedup rules.
 
 .. _components-merge-guard:
 
@@ -456,7 +455,7 @@ An unkeyed ``@component.context`` merges its dict into the component scope, so t
 An unkeyed callable that returns anything other than a ``dict`` is silently dropped from the template scope, and a custom mapping type has to be converted to a ``dict`` before it is returned.
 
 The render raises ``ComponentContextConflictError``, a ``ValueError`` naming the component, the function, and the keys, when the returned dict carries a prop passed by the ``{% component %}`` tag being rendered, a reserved render key, or any key that starts with ``slot_``.
-The nine reserved render keys are ``children``, ``request``, ``csrf_token``, ``current_template_path``, ``current_page_module_path``, ``current_component_module_path``, ``current_action_anchor``, ``_static_collector``, and ``_component_props``.
+The nine reserved render keys are ``children``, ``request``, ``csrf_token``, ``current_template_path``, ``current_page_module_path``, ``current_component_module_path``, ``current_action_anchor``, ``_asset_collector``, and ``_component_props``.
 The whole ``slot_`` prefix is reserved, so a returned ``slot_count`` raises even when the component declares no ``count`` slot.
 Register the value under an explicit ``@component.context("key")`` instead, which is the deliberate override and is never guarded.
 
@@ -490,6 +489,7 @@ See :doc:`/content/topics/forms/actions` for the action decorator.
 Page-tree ``component.py`` modules follow a different path.
 The URL router walks each page tree and ``register_components_folder_from_router_walk`` imports every ``component.py`` it registers inline.
 They are available regardless of ``LAZY_COMPONENT_MODULES``.
+Every path reads the module through one loader, so a ``component.py`` runs once whichever of them reaches it first, and a later render reuses that module.
 
 A ``component.py`` whose body raises while it imports closes the component.
 The loader logs the traceback and holds the exception under that file path, and the component renders as an empty string, since the access it would have declared is unknown, and under ``next.conf.fail_loudly`` it raises ``ComponentModuleImportError`` with the import failure as ``__cause__``.
@@ -736,7 +736,7 @@ The components subsystem contributes Django system checks.
 - :checkcode:`next.components.E013` reports a ``component.py`` that raised while importing, naming the exception type and its message.
   It runs on every ``manage.py check`` and imports every user module a backend holds.
   Fix whatever the module body raised, since the components of that module render without their Python context until it imports.
-- :checkcode:`next.components.E003`, :checkcode:`next.components.E004`, :checkcode:`next.components.E005`, :checkcode:`next.components.E007`, :checkcode:`next.components.E008`, :checkcode:`next.components.E009`, :checkcode:`next.components.E011`, and :checkcode:`next.components.E012` validate the shape of each ``COMPONENT_BACKENDS`` entry.
+- :checkcode:`next.components.E003`, :checkcode:`next.components.E004`, :checkcode:`next.components.E005`, :checkcode:`next.components.E007`, :checkcode:`next.components.E008`, :checkcode:`next.components.E017`, :checkcode:`next.components.E011`, and :checkcode:`next.components.E012` validate the shape of each ``COMPONENT_BACKENDS`` entry.
   See :doc:`/content/ref/system-checks` for the condition behind each id.
 
 Run them with ``uv run python manage.py check``.
@@ -758,7 +758,7 @@ See also
 
    :doc:`context` for the difference between page and component context.
    :doc:`file-router` for the URL router walk that registers app page-tree component folders.
-   :doc:`static-assets/index` for the static collector that emits component CSS and JS.
+   :doc:`assets/index` for the asset collector that emits component CSS and JS.
    :doc:`/content/howto/build-a-composite-component` for a recipe.
    :doc:`/content/internals/component-pipeline` for the discovery and render pipeline.
    :doc:`/content/ref/components` for the public API.

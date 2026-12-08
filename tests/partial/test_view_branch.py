@@ -1,11 +1,11 @@
 import pytest
 from django.test import Client
 
+from next.assets.manager import get_asset_manager
 from next.partial import Patches, ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE, VARY_HEADERS, MergeMode
 from next.partial.stream import PROTOCOL
 from next.partial.view import _patch_zone
-from next.static.manager import default_manager
 from next.testing import NextClient, envelope_of, override_next_settings
 
 
@@ -248,7 +248,7 @@ class TestZonePatchMarks:
         result = ZoneRenderResult(
             html={"nav": WRAPPED},
             bodies={"nav": BARE},
-            collector=default_manager.create_collector(),
+            collector=get_asset_manager().create_collector(),
             failed=failed,
         )
         patches = Patches.versioned("v1")

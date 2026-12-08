@@ -247,6 +247,6 @@ The next part extracts the note rendering into a reusable component with its own
 
 .. seealso::
 
-   :doc:`tutorial03` adds components and static assets.
+   :doc:`tutorial03` adds components and assets.
    :doc:`/content/topics/layouts` covers layout composition rules.
    :doc:`/content/topics/context` covers ``inherit_context`` and serialization options.

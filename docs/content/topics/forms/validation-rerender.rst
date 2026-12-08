@@ -30,7 +30,7 @@ The project :data:`~django.conf.urls.handler400` answers it with HTTP 400.
 - The path does not resolve against the URLconf.
 
 A resolved view that carries no ``next_page_path`` attribute, such as a hand-written view that has not opted in, names no page (see :ref:`topics-forms-templates-handwritten-views`).
-A page-scoped action declared beside a ``page.py`` with a ``render()`` refuses such an origin with HTTP 403, as it refuses any origin outside the directory of that page.
+A page-scoped action whose page runs a guard step refuses such an origin with HTTP 403, as it refuses any origin outside the directory of that page.
 Any other action runs, and on a validation failure it raises ``BadRequest`` with ``The _next_form_origin names no page to re-render``, which answers HTTP 400.
 
 The resolution respects the deployment context.
@@ -42,9 +42,9 @@ The router stamps the synthesised ``page.py`` location on the virtual route's vi
 On validation failure the re-render composes the body from the template loader exactly as the initial render did, with no page module involved.
 
 That holds for an ordinary routed page too, and it carries an authorization consequence.
-The dispatcher runs the origin page's own ``render()`` before anything re-renders, for its authorization alone, and still composes the body from the page template and the ``@context`` callables.
-A guard that lives in ``render()`` therefore does fire on this path, and the response it returns answers the submission verbatim instead of the re-rendered page.
-A page with no ``render()`` has no check of its own here and authorizes every submission, exactly as its own view serves every visitor.
+The dispatcher never runs the ``render()`` of the origin page, and the re-render composes the body from the page template and the ``@context`` callables.
+A check that lives in ``render()`` therefore does not fire on this path, so the access of a page with a form belongs in its declared rule or in a guard step, a ``@context(..., guard=True)`` callable that raises the refusal or returns the response, which the dispatcher runs before the handler.
+A page with an open rule and no guard step admits every submission, exactly as its own view serves every visitor.
 
 The render pipeline
 -------------------
@@ -53,18 +53,17 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
 
 1. The dispatcher resolves the action UID to its handler and form class and checks the transport the action admits.
 2. The posted origin resolves to its page module and typed URL kwargs, and a missing origin answers HTTP 400.
-3. The page tree rule of the action owner and of the origin page is enforced, see :doc:`/content/security/actions`.
-4. The static ``ActionGuard`` runs, so a denied request never reaches application code, see :ref:`topics-forms-actions-guards`.
+3. The page that owns the action and the origin page admit the request, each by its access rule and its guard steps, asked against a GET visit of the origin, see :doc:`/content/security/actions`.
+4. The static ``ActionGuard`` runs, so a denied request never reaches a form or a handler, see :ref:`topics-forms-actions-guards`.
    A permission registered in a ``permissions.py`` waits for the bound form on a class-bound form.
-5. The origin page and the owner page authorize the request through their own ``render()``, and a response either returns is sent as the answer to the submission.
-6. The shared dependency cache is installed on the request.
-7. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
-8. The form is constructed with POST data, uploaded files, and the kwargs that ``get_form_kwargs`` returns, or the initial data of ``get_initial`` when the class does not override that hook.
-9. The registered permissions of ``Meta.permission_required`` are checked on the bound row as ``user.has_perm(perm, obj)``, see :ref:`topics-permissions`.
-10. ``has_object_permission`` runs on the bound form.
-11. A request that names validate fields short circuits here.
+5. The shared dependency cache is installed on the request.
+6. The form class resolves through the dependency resolver and ``check_permissions`` runs on it, see :ref:`topics-forms-actions-dynamic-guards`.
+7. The form is constructed with POST data, uploaded files, and the kwargs that ``get_form_kwargs`` returns, or the initial data of ``get_initial`` when the class does not override that hook.
+8. The registered permissions of ``Meta.permission_required`` are checked on the bound row as ``user.has_perm(perm, obj)``, see :ref:`topics-permissions`.
+9. ``has_object_permission`` runs on the bound form.
+10. A request that names validate fields short circuits here.
     The form validates, the response carries only the errors of the named fields, and the handler never runs.
-12. ``form.is_valid()`` runs.
+11. ``form.is_valid()`` runs.
     On a valid form the handler is called with the dependency-resolved parameters and its return value goes to the client.
     On an invalid form the dispatcher loads the origin page, reattaches the cached dependencies, and re-renders the template with ``form`` set to the bound failing form.
 
@@ -75,7 +74,7 @@ One response funnel
 -------------------
 
 Every outcome of the pipeline leaves through one funnel.
-The active backend's ``shape_response`` turns the dispatch outcome, a handler return value or a wizard advance or an invalid form, into the ``HttpResponse`` sent to the client.
+The active backend's ``shape_response`` turns the dispatch outcome, a handler return value or a wizard advance or an invalid form, into the response sent to the client.
 For an invalid form the default envelope asks the backend's ``render_invalid_page`` to produce the re-rendered page HTML.
 A custom backend overrides that one method to change how validation errors render, without touching the rest of the pipeline.
 The keyword ``uid`` names the dispatched action, so an action a ``component.py`` declares re-renders the whole page that rendered the component, with the bound form inside it.
@@ -121,7 +120,7 @@ Layout chain.
    Every ancestor ``layout.djx`` renders again.
    The inherited context functions of ancestor ``page.py`` files still run, with the cached values where the cache hit, with fresh evaluation where it did not.
 
-Static collector.
+Asset collector.
    The collector restarts so the rendered HTML contains the right set of asset links.
 
 The bound form variable

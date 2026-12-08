@@ -75,26 +75,26 @@ _BulkRowFormset = formset_factory(_BulkRowForm, extra=1)
 class TestRenderInvalidPage:
     """render_invalid_page covers unknown actions, page templates, and fallbacks."""
 
-    def test_unknown_action_returns_empty(self, mock_http_request) -> None:
+    def test_unknown_action_returns_empty(self, http_request) -> None:
         """Unknown action renders empty string."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         html = form_action_manager.default_backend.render_invalid_page(
             request, "unknown_action_xyz", None
         )
         assert html == ""
 
-    def test_renders_with_page_template(self, mock_http_request) -> None:
+    def test_renders_with_page_template(self, http_request) -> None:
         """Render form using the page template for ``page_file_path``."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(initial={"name": "test"})
         html = form_action_manager.default_backend.render_invalid_page(
             request, "simple_form", form, page_file_path=PAGE_MODULE_FOR_FORM_TESTS
         )
         assert "test" in html or "name" in html
 
-    def test_with_form_only_no_template(self, mock_http_request) -> None:
+    def test_with_form_only_no_template(self, http_request) -> None:
         """Render form via registry template for ``page_file_path`` returns HTML."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(initial={"name": "x"})
         html = form_action_manager.default_backend.render_invalid_page(
             request, "simple_form", form, page_file_path=PAGE_MODULE_FOR_FORM_TESTS
@@ -102,17 +102,17 @@ class TestRenderInvalidPage:
         assert isinstance(html, str)
         assert html.strip() != ""
 
-    def test_form_none_no_template_returns_string(self, mock_http_request) -> None:
+    def test_form_none_no_template_returns_string(self, http_request) -> None:
         """Form None still returns a string when a page template exists."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         html = form_action_manager.default_backend.render_invalid_page(
             request, "simple_form", form=None, page_file_path=PAGE_MODULE_FOR_FORM_TESTS
         )
         assert isinstance(html, str)
 
-    def test_unknown_action_with_form_renders_fallback(self, mock_http_request) -> None:
+    def test_unknown_action_with_form_renders_fallback(self, http_request) -> None:
         """An unknown action with a bound form falls back to the form's own render."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(initial={"name": "fallback"})
         html = render_form_page_with_errors(
             None,
@@ -124,9 +124,9 @@ class TestRenderInvalidPage:
         )
         assert "name" in html
 
-    def test_unknown_action_without_form_returns_empty(self, mock_http_request) -> None:
+    def test_unknown_action_without_form_returns_empty(self, http_request) -> None:
         """An unknown action with no form falls back to an empty string."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         html = render_form_page_with_errors(
             None,
             request,
@@ -138,10 +138,10 @@ class TestRenderInvalidPage:
         assert html == ""
 
     def test_wizard_rerender_without_origin_uses_empty_base_path(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         """A wizard re-render with no resolvable origin still renders."""
-        request = mock_http_request(method="POST", POST=QueryDict())
+        request = http_request(method="POST", POST=QueryDict())
         form = RenderWizardStep(data={"name": ""})
         assert not form.is_valid()
         html = form_action_manager.default_backend.render_invalid_page(
@@ -156,10 +156,10 @@ class TestRenderInvalidPage:
         ids=("form_fields", "current_template_path"),
     )
     def test_renders_from_template_djx(
-        self, mock_http_request, tmp_path, template_body: str, output_mode: str
+        self, http_request, tmp_path, template_body: str, output_mode: str
     ) -> None:
         """Render the page reading the sibling template.djx of ``page_file_path``."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(initial={"name": "a"})
         backend = form_action_manager.default_backend
         assert isinstance(backend, RegistryFormActionBackend)
@@ -178,10 +178,10 @@ class TestRenderInvalidPage:
             assert "name" in html
 
     def test_rerender_picks_up_template_and_layout_edits(
-        self, mock_http_request, tmp_path, watched_template_edits
+        self, http_request, tmp_path, watched_template_edits
     ) -> None:
         """Editing template.djx or an ancestor layout.djx invalidates the cache."""
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         form = SimpleForm(initial={"name": "a"})
         backend = form_action_manager.default_backend
 
@@ -240,10 +240,10 @@ def value():
 class TestRenderInvalidPageBoundaries:
     """A page boundary contains a failed re-render at the status of the form flow."""
 
-    def _render(self, mock_http_request, page_file: Path) -> str:
+    def _render(self, http_request, page_file: Path) -> str:
         backend = form_action_manager.default_backend
         return backend.render_invalid_page(
-            mock_http_request(method="POST", POST=QueryDict()),
+            http_request(method="POST", POST=QueryDict()),
             "simple_form",
             SimpleForm(data={}),
             page_file_path=page_file,
@@ -255,7 +255,7 @@ class TestRenderInvalidPageBoundaries:
         ids=("body", "context"),
     )
     def test_a_failure_renders_the_error_ui_without_a_status(
-        self, mock_http_request, tmp_path, source: str, body: str
+        self, http_request, tmp_path, source: str, body: str
     ) -> None:
         (tmp_path / "layout.djx").write_text("<main>{% template %}</main>")
         (tmp_path / "leaf").mkdir()
@@ -265,7 +265,7 @@ class TestRenderInvalidPageBoundaries:
         (tmp_path / "leaf" / "template.djx").write_text(body)
         watch_degraded()
 
-        html = self._render(mock_http_request, page_file)
+        html = self._render(http_request, page_file)
 
         assert html.startswith("<main><div id=")
         assert "<p>form page down</p>" in html
@@ -274,7 +274,7 @@ class TestRenderInvalidPageBoundaries:
         watch_degraded()
 
     def test_a_working_page_renders_the_bound_form(
-        self, mock_http_request, tmp_path
+        self, http_request, tmp_path
     ) -> None:
         (tmp_path / "error.djx").write_text("<p>form page down</p>")
         page_file = tmp_path / "page.py"
@@ -282,7 +282,7 @@ class TestRenderInvalidPageBoundaries:
         (tmp_path / "template.djx").write_text("{{ form.is_bound }}")
         watch_degraded()
 
-        html = self._render(mock_http_request, page_file)
+        html = self._render(http_request, page_file)
 
         assert html == "True"
         assert degraded() is False

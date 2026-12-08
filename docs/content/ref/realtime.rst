@@ -931,7 +931,8 @@ Request tunnel
 
 An ``http`` frame runs a form action through the same ASGI application ``application()`` serves, as a ``POST`` with the cookies, host, origin, and proxy headers of the WebSocket handshake.
 Middleware, CSRF, sessions, guards, and ``FormActionDispatch`` see an ordinary request, and ``request.scope["next.transport"]`` is ``"ws"``.
-The session keeps its engine and class, and during the action only ``cycle_key()``, ``flush()``, and their async forms are replaced on the instance with a refusal.
+During the action the dispatch puts the session behind a view over the same store, so the engine, its class, and the salt that signs its data stay as they are.
+The view refuses ``cycle_key()``, ``flush()``, ``create()``, ``delete()``, their async forms, and an attribute write, and the dispatch also refuses an action that leaves the request another session key.
 The refusal starts at the dispatch, because ``SessionMiddleware`` builds the session inside the Django handler, out of the tunnel's reach.
 Middleware that reads ``request.user`` before the view therefore still rotates a session whose hash only matches a ``SECRET_KEY_FALLBACKS`` entry.
 That reply sets a new session cookie, so it becomes the ``http_only`` refusal after the action has run, and the browser keeps the cookie of the replaced session.
@@ -995,7 +996,7 @@ A refusal has ``status`` ``0``, an ``error`` code, and ``retry``.
    * - ``http_only``
      - ``false``
      - The reply sets a cookie the socket cannot deliver, such as a flashed message in a cookie or a new cookie.
-       Or the action rotated or flushed the session, a login or a logout, which the dispatch refuses before the store writes and answers with ``X-Next-Transport: session``.
+       Or the action changed the session key, by a login, a logout, or any other rotation, which the dispatch refuses before the store writes and answers with ``X-Next-Transport: session``.
    * - ``too_big``
      - ``false``
      - The reply body exceeds ``TUNNEL['MAX_REPLY_BYTES']``.
@@ -1037,7 +1038,7 @@ Rotating the key belongs to the next HTTP request, and the socket has no respons
 The ``db``, ``cache``, ``cached_db``, and ``file`` engines work.
 The signed-cookie engine breaks the default binding, which :checkcode:`next.realtime.W002` reports, see :ref:`topics-realtime-signed-cookie`.
 ``SignedCookieBinding`` removes that limit and needs no server-side session engine, see `Ticket binding`_.
-The ``file`` engine replaces an expired session with a new file when it loads one, and the socket turns that write into a no-op.
+The ``file`` engine replaces an expired session with a new file when it loads one, over the socket as over HTTP, and the socket then finds the session gone.
 Under the default binding the socket loads the session at the handshake and on each recheck, so a cache-backed store that evicts live sessions closes sockets with ``4401``.
 
 A recheck runs on every heartbeat and at the session's deadline, and it closes the socket only when the session is gone.
@@ -1091,7 +1092,7 @@ Responses carry never-cache headers, and the view is exempt from CSRF and from t
 A subclass overrides ``authorize(request)`` for a caller check of its own, such as a client certificate header, and ``grant(claims, user, expires_in)`` to change the body.
 ``grant_transformed(claims, user, expires_in)`` answers a ticket with a transform, and a subclass returns a body for a gateway that applies the transform itself.
 It returns ``None`` by default, which keeps the ``403``.
-A routed endpoint with the stock ``authorize`` and no ``GATEWAY_TOKEN`` is reported as :checkcode:`next.realtime.E012`.
+A routed endpoint with the stock ``authorize`` and no ``GATEWAY_TOKEN`` is reported as :checkcode:`next.realtime.E042`.
 
 .. autoclass:: next.realtime.views.TicketIntrospectionView
    :members:
@@ -1315,7 +1316,7 @@ A ``WebSocketApp`` logs the session warnings itself when it is created, since ``
 An error flags a routed ticket introspection endpoint that has no ``GATEWAY_TOKEN``.
 The checks run against the defaults when ``NEXT_FRAMEWORK`` has no ``REALTIME`` key.
 Errors flag invalid ``UPSTREAM`` and ``TUNNEL`` limits and upstream handlers that can never match.
-See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E036` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W008`.
+See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E043` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W008`.
 
 See also
 --------

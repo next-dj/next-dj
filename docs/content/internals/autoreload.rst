@@ -3,7 +3,7 @@
 Autoreload
 ==========
 
-The development server watches the filesystem and rebuilds the route set without a restart.
+The development server watches the filesystem and restarts when the route set changes.
 
 .. contents::
    :local:
@@ -26,44 +26,29 @@ Pipeline
        Specs --> WatchReady[(watch_specs_ready)]
        Specs --> Watcher[Django autoreload]
        Watcher -- python module change --> ProcessRestart[Django reloader restarts process]
-       Watcher -- tick --> Diff[NextStatReloader diffs route set]
-       Diff -- changed --> Notify[notify_file_changed]
-       Notify --> ProcessRestart
+       Boot --> Observer[RouteObserver diffs route set]
+       Observer -- changed --> Sentinel[touches the sentinel file]
+       Sentinel --> Watcher
 
 Startup integration
 -------------------
 
-The pipeline is wired by ``next.apps.autoreload.install()``, which ``NextFrameworkConfig.ready`` calls at application startup.
-``install`` performs two actions:
+The ``server`` area manifest names ``watch_next_filesystem`` of ``next.server.autoreload`` as the receiver of Django's ``autoreload_started`` signal, and ``NextFrameworkConfig.ready`` connects it with a ``dispatch_uid``, so a second call connects nothing twice.
+When the development server starts, the receiver hands the watch specs to the reloader through ``watch_dir`` and starts a ``RouteObserver``.
 
-#. Replaces ``django.utils.autoreload.StatReloader`` with ``NextStatReloader``.
-   The swap is idempotent.
-   Subsequent calls are no-ops when ``StatReloader`` is already a ``NextStatReloader`` subclass.
-#. Connects ``_watch_next_filesystem`` to Django's ``autoreload_started`` signal so the watch specs are registered the moment the dev server starts.
-
-.. note::
-
-   If another library has already replaced ``autoreload.StatReloader`` with a class that is not a ``StatReloader`` subclass, the swap is skipped and a warning is logged.
-   In that case the route-set diff is inactive.
-   To restore the original reloader in tests, call ``next.apps.autoreload.uninstall()``.
+The observer replaces no Django class.
+It registers a sentinel file in a temporary directory through the same ``watch_dir`` and touches it once the route set changes, so the stat reloader and the Watchman reloader restart the process alike.
+The temporary directory goes when the reloader stops or the process exits.
 
 Modules
 -------
-
-Installer
-~~~~~~~~~
-
-``next.apps.autoreload``.
-   ``install()`` swaps ``StatReloader`` and connects the watch signal.
-   ``uninstall()`` restores the previous reloader.
-   Test suites that patched the reloader through ``AppConfig.ready`` call it to put the original class back.
-   Repeated ``ready`` calls need no such cleanup because ``install()`` itself is idempotent.
 
 Runtime
 ~~~~~~~
 
 ``next.server.autoreload``.
-   ``NextStatReloader`` extends the Django stat reloader and also restarts the process when the discovered route set changes.
+   ``watch_next_filesystem`` is the ``autoreload_started`` receiver that hands the watch specs to the reloader and starts a ``RouteObserver``.
+   ``RouteObserver`` compares the discovered route set from one pass to the next on a thread of its own and touches the sentinel file the reloader watches when it changed.
 
 ``next.server.watcher``.
    ``iter_all_autoreload_watch_specs`` returns the deduplicated list of built-in specs plus pairs registered through ``register_autoreload_watch_spec``, as the worked example in :ref:`topics-extending` shows.
@@ -118,31 +103,32 @@ Python module change.
    The framework re-imports every page and component at boot.
 
 Route set change.
-   ``NextStatReloader`` diffs the discovered route set on every tick.
+   ``RouteObserver`` diffs the discovered route set once a second.
    A per-tree signature of directory mtimes and directory count gates the rescan, so an unchanged tree reuses the cached route set.
-   A page directory that appears or goes, an intercepting page that appears or goes, and a ``template.djx`` that appears or goes beside a ``page.py`` call ``notify_file_changed``, so Django restarts the process even when no watched file mtime changed.
+   A page directory that appears or goes, an intercepting page that appears or goes, and a ``template.djx`` that appears or goes beside a ``page.py`` touch the sentinel file, so Django restarts the process even when no watched source changed.
+   The first pass runs when the reloader starts, so a page created right after counts.
 
 Boundary files.
    A ``loading.djx`` or ``error.djx`` that appears or goes beside a component moves the mtime of its directory.
-   Each tick compares the directory signatures of the page trees and of the component roots, and calls ``refresh_component_files`` only when they changed shape, so a render never stats those files.
+   Each pass compares the directory signatures of the page trees and of the component roots, and calls ``refresh_component_files`` only when they changed shape, so a render never stats those files.
 
-A scan that raises ``OSError``, ``ImportError``, or ``ValueError`` costs that tick its route-set comparison.
-The reloader logs the reason at debug level, keeps the set collected by the previous tick, and carries on watching ``.py`` mtimes, so a tree that cannot be walked never stops the development server.
+A scan that raises ``OSError``, ``ImportError``, or ``ValueError`` costs that pass its route-set comparison.
+The observer logs the reason at debug level, keeps the set collected by the previous pass, and the reloader carries on watching ``.py`` files, so a tree that cannot be walked never stops the development server.
 
-The route set diff is taken by ``NextStatReloader`` from the configured page roots.
+The route set diff is taken by ``RouteObserver`` from the configured page roots.
 A custom router that builds routes from another source rebuilds them through ``route_manager.reload``, which is the public API covered in :doc:`/content/howto/reload-routes-from-code`.
 
 Router lifetime
 ~~~~~~~~~~~~~~~
 
 Reading the page roots builds one router per ``PAGE_BACKENDS`` entry, and a router answers about the disk it probed while it was built.
-With ``DEBUG`` off the routers are held until the configuration behind them changes, so a static lookup and a reloader tick stop paying for a build per read.
+With ``DEBUG`` off the routers are held until the configuration behind them changes, so a static lookup and an observer pass stop paying for a build per read.
 A settings reload, a change of ``BASE_DIR``, and ``route_manager.reload`` each build them again.
 A build that dropped an entry is held by nothing, so a router that failed while the apps were still loading is tried again on the next read rather than staying out of the watch list for good.
 
 With ``DEBUG`` on nothing is held.
-Every read builds the routers again, which is what makes a page tree created, moved, or removed under the development server reach the very next tick, whether it comes from ``DIRS``, from an application, or from ``BASE_DIR``.
-A page created inside a tree that is already watched needs no rebuild at all, because the reloader rescans the watched trees on every tick and notices the new route.
+Every read builds the routers again, which is what makes a page tree created, moved, or removed under the development server reach the very next pass, whether it comes from ``DIRS``, from an application, or from ``BASE_DIR``.
+A page created inside a tree that is already watched needs no rebuild at all, because the observer rescans the watched trees on every pass and notices the new route.
 
 What is held whatever ``DEBUG`` is set to is the resolution of the trees the routers report.
 A root symlink re-pointed at another release therefore reaches the watcher only after a restart or a reconfigure.
@@ -168,4 +154,4 @@ See also
 
    :doc:`/content/topics/file-router` for the hot reload semantics.
    :doc:`/content/howto/reload-routes-from-code` for the public API.
-   :doc:`/content/ref/apps` for ``next.apps.autoreload.install`` and startup wiring.
+   :doc:`/content/ref/apps` for the startup wiring.

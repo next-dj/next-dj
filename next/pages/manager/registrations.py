@@ -23,11 +23,11 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
+    from next.assets.serializers import JsContextSerializer
     from next.pages.metadata import Metadata
     from next.pages.metadata.markers import Segment
     from next.pages.metadata.registry import MetadataRegistrations, PageMetadataRegistry
     from next.pages.registry import PageContextRegistry, ZoneBinding
-    from next.static.serializers import JsContextSerializer
 
 
 class PageRegistrations:
@@ -66,7 +66,7 @@ class PageRegistrations:
     ) -> Callable[..., Any]:
         """Register a keyed or dict-merge `@context` for the file declaring `func`.
 
-        `serialize=True` publishes, `zone=` binds, `guard=True` runs before a shell.
+        `serialize=True` publishes, `zone=` binds, `guard=True` runs at every admission.
         """
         registered_from = registering_file()
 

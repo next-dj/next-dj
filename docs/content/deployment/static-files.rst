@@ -3,7 +3,7 @@
 Static files in production
 ==========================
 
-Serving next.dj static assets in production involves a build step, the staticfiles finder integration, content hashing, asset versioning, and a CDN host.
+Serving next.dj assets in production involves a build step, the staticfiles finder integration, content hashing, asset versioning, and a CDN host.
 
 .. contents::
    :local:
@@ -12,9 +12,19 @@ Serving next.dj static assets in production involves a build step, the staticfil
 Overview
 --------
 
-next.dj contributes ``NextStaticFilesFinder``, exported as ``next.static.NextStaticFilesFinder``.
+next.dj contributes ``NextStaticFilesFinder``, exported as ``next.assets.NextStaticFilesFinder``.
 The finder exposes every co-located asset to Django's :doc:`standard staticfiles pipeline <django:howto/static-files/index>`.
-``NextFrameworkConfig.ready`` appends it to ``STATICFILES_FINDERS`` automatically, so no manual configuration is required.
+The project lists it in ``STATICFILES_FINDERS`` after Django's two finders, and :checkcode:`next.assets.E011` reports a project that does not.
+
+.. code-block:: python
+   :caption: settings.py
+
+   STATICFILES_FINDERS = [
+       "django.contrib.staticfiles.finders.FileSystemFinder",
+       "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+       "next.assets.NextStaticFilesFinder",
+   ]
+
 Production deployments use :doc:`collectstatic <django:ref/contrib/staticfiles>` exactly as they would for any other Django project.
 
 Verify the finder
@@ -27,7 +37,7 @@ To confirm the finder is active, run the command below with a path that matches 
 
    uv run python manage.py findstatic next/components/note_card.css
 
-If the file is not found, check that ``next`` is in ``INSTALLED_APPS`` and that the component named in the path exists.
+If the file is not found, check that ``next`` is in ``INSTALLED_APPS``, that ``STATICFILES_FINDERS`` lists the finder, and that the component named in the path exists.
 
 Build step
 ----------
@@ -45,9 +55,8 @@ The default kinds are ``css``, ``js``, and ``module``, with the extensions ``.cs
 Files registered under custom stems and custom kinds are copied through the same finder, so an extension added through ``default_kinds.register`` ships with the rest.
 Project ``static/`` directories and any directory listed in ``STATICFILES_DIRS`` are copied as well.
 
-The framework's ``next/static`` directory is the ``next.static`` Python package rather than an application static directory, and ``NextAppDirectoriesFinder`` keeps it out of the app-directories scan, so ``collectstatic`` copies no framework module and no bytecode cache.
-A ``STATIC_ROOT`` holding Python sources at its top level is a leftover from a collect that ran under a finder which published them, and ``collectstatic --clear`` empties the directory before it collects the current set.
-A project-written ``AppDirectoriesFinder`` subclass that reintroduces the problem is refused as :checkcode:`next.static.E004`.
+The framework's own ``static/`` directory holds only the built client runtime, so Django's ``AppDirectoriesFinder`` copies ``next/next.min.js``, its chunks and their sourcemaps and no Python module.
+A ``STATIC_ROOT`` holding Python sources at its top level is a leftover from an older collect, and ``collectstatic --clear`` empties the directory before it collects the current set.
 
 Hashed URLs
 -----------
@@ -61,7 +70,7 @@ Stable hashes make long lived browser cache lifetimes safe.
 
    <link rel="stylesheet" href="/static/next/components/note_card.a1b2c3d4.css">
 
-An asset named from a template or a module list carries the hash on the same terms, because a name is resolved through the same storage, see :doc:`/content/topics/static-assets/name-resolution`.
+An asset named from a template or a module list carries the hash on the same terms, because a name is resolved through the same storage, see :doc:`/content/topics/assets/name-resolution`.
 A hardcoded public path such as ``/static/site/app.css`` is the one spelling that skips it, so write the name and let staticfiles supply the URL.
 
 Configure the web server or the CDN to honour long ``Cache-Control`` headers on the static origin.
@@ -71,7 +80,7 @@ Manifest storage
 
 For projects that use Django ``ManifestStaticFilesStorage`` the framework cooperates without extra configuration.
 ``collectstatic`` writes the manifest, the framework reads it at runtime, and the rendered HTML uses the manifested filenames.
-When the manifest lacks a runtime bundle, the page still renders, without the runtime or without that chunk, and ``manage.py check --deploy`` reports it as :checkcode:`next.static.W011`.
+When the manifest lacks a runtime bundle, the page still renders, without the runtime or without that chunk, and ``manage.py check --deploy`` reports it as :checkcode:`next.assets.W011`.
 A missing chunk leaves the page HTML complete, so the render stays shareable.
 
 The shipped ``next.min.js`` carries no ``sourceMappingURL`` comment, so manifest post-processing finds no reference to rewrite and no map a wheel install leaves out.
@@ -92,7 +101,7 @@ Asset versioning
 ``ManifestStaticFilesStorage`` is the recommended way to make a browser revalidate after a deploy.
 It addresses each file by its content, so only a file that changed gets a new URL while everything else stays in the client cache.
 
-``NEXT_FRAMEWORK["STATIC_VERSION"]`` serves a project that cannot run the manifest.
+``NEXT_FRAMEWORK["ASSET_VERSION"]`` serves a project that cannot run the manifest.
 It sets a ``v`` query parameter on every URL the pipeline renders, co-located files, named assets, ``{% asset %}`` values, and the ``next.min.js`` runtime alike.
 
 .. code-block:: python
@@ -101,7 +110,7 @@ It sets a ``v`` query parameter on every URL the pipeline renders, co-located fi
    import os
 
    NEXT_FRAMEWORK = {
-       "STATIC_VERSION": os.environ["BUILD_ID"],
+       "ASSET_VERSION": os.environ["BUILD_ID"],
    }
 
 The key defaults to ``None``, which leaves every URL untouched.
@@ -133,7 +142,7 @@ Configure the CDN to pull from the static origin, and keep ``STATIC_ROOT`` and t
 
 Reserve the ``asset_url`` backend hook for a rewrite that genuinely varies per request, such as a per-tenant prefix.
 A hook that prepends one constant host rewrites what the pipeline renders and nothing else, which splits a page between two hosts as soon as a template calls ``{% static %}`` or a third-party application renders an image.
-See :ref:`Tenant URL prefix <howto-static-backend-tenant-prefix>` for the per-request case the hook exists for.
+See :ref:`Tenant URL prefix <howto-asset-backend-tenant-prefix>` for the per-request case the hook exists for.
 
 Pre compressed files
 --------------------
@@ -160,15 +169,15 @@ System checks
 
 Run ``uv run python manage.py check --deploy`` before shipping.
 
-The framework static checks validate the backend chain, the registered asset kinds, the inline asset bodies, the JS context serializer, and the finder wiring on every ``manage.py check``, so the build catches a malformed backend long before the deploy step.
-``--deploy`` adds Django's own hardening pass over ``STATIC_ROOT`` and ``STATIC_URL`` and the framework deployment checks, among them :checkcode:`next.static.W011` for a runtime bundle the storage cannot serve, see :doc:`checklist`.
+The framework asset checks validate the backend chain, the registered asset kinds, the inline asset bodies, the JS context serializer, and the finder wiring on every ``manage.py check``, so the build catches a malformed backend long before the deploy step.
+``--deploy`` adds Django's own hardening pass over ``STATIC_ROOT`` and ``STATIC_URL`` and the framework deployment checks, among them :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, see :doc:`checklist`.
 
 See also
 --------
 
 .. seealso::
 
-   :doc:`/content/topics/static-assets/index` for the topic subtree.
-   :doc:`/content/topics/static-assets/name-resolution` for the rule that decides a name from a URL.
+   :doc:`/content/topics/assets/index` for the topic subtree.
+   :doc:`/content/topics/assets/name-resolution` for the rule that decides a name from a URL.
    :doc:`/content/howto/use-a-compiled-stylesheet` for shipping a bundler output.
-   :doc:`/content/howto/write-a-static-backend` for the backend recipe.
+   :doc:`/content/howto/write-an-asset-backend` for the backend recipe.

@@ -1,5 +1,6 @@
 """Server-side resolution of the posted form origin to the page it names."""
 
+import enum
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,11 +12,27 @@ from next.deps import RESERVED_KEYS
 from next.requests import next_of
 from next.utils import decode_url_path
 
-from .uid import URL_NAME_FORM_ACTION, is_path_only, posted_origin_path
+from .uid import (
+    ORIGIN_HEADER,
+    URL_NAME_FORM_ACTION,
+    is_path_only,
+    posted_origin_path,
+    validated_origin_path,
+)
 
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
+
+
+class OriginSource(enum.StrEnum):
+    """Where `resolve_origin` reads the page it resolves."""
+
+    FORM = "form"
+    """The posted `_next_form_origin` field, the page that rendered the form."""
+
+    HEADER = "header"
+    """The `X-Next-Origin` header, the page the client shows under a layer."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,8 +112,16 @@ def _resolve_origin_match(request: "HttpRequest") -> "OriginMatch | None":
     return resolve_url_to_match(origin, request)
 
 
-def resolve_origin(request: "HttpRequest") -> "OriginMatch | None":
-    """Return the posted-origin match for the request, memoised on the request."""
+def resolve_origin(
+    request: "HttpRequest", source: OriginSource = OriginSource.FORM
+) -> "OriginMatch | None":
+    """Return the match of the page `source` names, the form origin memoised.
+
+    The dispatcher, the re-render and every `{% form %}` tag share the form origin.
+    """
+    if source is OriginSource.HEADER:
+        header = validated_origin_path(request.headers.get(ORIGIN_HEADER))
+        return None if header is None else resolve_url_to_match(header, request)
     namespace = next_of(request)
     cached = namespace.origin_match
     if cached is not UNSET:
@@ -108,13 +133,13 @@ def resolve_origin(request: "HttpRequest") -> "OriginMatch | None":
 
 def url_kwargs_for_request(request: "HttpRequest") -> dict[str, object]:
     """Return the URL kwargs of the page the request renders or re-renders."""
-    match = getattr(request, "resolver_match", None)
-    if match is not None and getattr(match, "url_name", None) == URL_NAME_FORM_ACTION:
+    match = request.resolver_match
+    if match is not None and match.url_name == URL_NAME_FORM_ACTION:
         origin_match = resolve_origin(request)
         return dict(origin_match.url_kwargs) if origin_match is not None else {}
-    if match is not None and getattr(match, "kwargs", None):
+    if match is not None and match.kwargs:
         return filter_reserved_url_kwargs(dict(match.kwargs))
-    if getattr(request, "method", None) == "POST":
+    if request.method == "POST":
         origin_match = resolve_origin(request)
         if origin_match is not None:
             return dict(origin_match.url_kwargs)
@@ -123,6 +148,7 @@ def url_kwargs_for_request(request: "HttpRequest") -> dict[str, object]:
 
 __all__ = [
     "OriginMatch",
+    "OriginSource",
     "filter_reserved_url_kwargs",
     "resolve_origin",
     "resolve_url_to_match",

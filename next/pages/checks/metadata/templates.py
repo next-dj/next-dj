@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 
 from django.core.checks import CheckMessage, Tags
-from django.template import Engine, Template, TemplateDoesNotExist, TemplateSyntaxError
+from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import NodeList
 from django.template.loader_tags import IncludeNode
 
+from next import djx
 from next.checks import NEXT, SEO, register
 from next.components.nodes import ComponentTagNode
 from next.components.sources import get_components_manager
@@ -94,7 +95,7 @@ class TemplateSearch:
             return self.memo[name]
         self.memo[name] = None
         try:
-            included = Engine.get_default().get_template(name)
+            included = djx.engine().get_template(name)
         except (TemplateDoesNotExist, TemplateSyntaxError):
             return None
         result = self.reaches(included.nodelist, template_path, depth + 1)
@@ -113,7 +114,7 @@ class TemplateSearch:
             return self.memo[source.path]
         self.memo[source.path] = None
         try:
-            compiled = Template(source.text)
+            compiled = djx.Template(source.text)
         except TemplateSyntaxError:
             return None
         result = self.reaches(compiled.nodelist, template_path, depth + 1)

@@ -211,7 +211,7 @@ Run the system checks.
 
    uv run python manage.py check
 
-A ``FORM_ACTION_BACKENDS`` value that is not a list fires :checkcode:`next.forms.E002`.
+A ``FORM_ACTION_BACKENDS`` value that is not a list or a tuple fires :checkcode:`next.forms.E028`.
 An entry that is not a dict fires :checkcode:`next.forms.E013`, and an entry whose ``BACKEND`` is not a string fires :checkcode:`next.forms.E014`.
 A dotted path that cannot be imported fires :checkcode:`next.forms.E015`.
 A backend class outside the ``FormActionBackend`` family fires :checkcode:`next.forms.E003`.

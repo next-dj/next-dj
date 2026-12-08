@@ -18,6 +18,7 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.backends.file import SessionStore as FileStore
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.core import signing
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory, override_settings
@@ -141,17 +142,34 @@ def test_ticket_expired_or_malformed_claims_resigned_validly_are_rejected() -> N
             verify_ticket(token, request.session.session_key)
 
 
-def test_ticket_invalid_settings_fall_back_to_safe_defaults() -> None:
+def test_ticket_settings_read_their_defaults_and_the_project_values() -> None:
     assert ticket_max_age() == 60
     assert websocket_path() == "/_next/ws/"
-    with override_next_settings(REALTIME={"TICKET_MAX_AGE": 0, "WS_PATH": "bad"}):
-        assert ticket_max_age() == 60
-        assert websocket_path() == "/_next/ws/"
     with override_next_settings(
         REALTIME={"TICKET_MAX_AGE": 15, "WS_PATH": "/custom/ws/"}
     ):
         assert ticket_max_age() == 15
         assert websocket_path() == "/custom/ws/"
+
+
+@pytest.mark.parametrize("age", [0, 601, "30", True, 1.5])
+def test_a_ticket_age_out_of_range_refuses_the_read(age: object) -> None:
+    with (
+        override_next_settings(REALTIME={"TICKET_MAX_AGE": age}),
+        pytest.raises(
+            ImproperlyConfigured, match=r"\['TICKET_MAX_AGE'\] must be an integer"
+        ),
+    ):
+        ticket_max_age()
+
+
+@pytest.mark.parametrize("path", ["ws", "/ws/?a=1", "/ws/#x", None])
+def test_a_websocket_path_of_no_usable_shape_refuses_the_read(path: object) -> None:
+    with (
+        override_next_settings(REALTIME={"WS_PATH": path}),
+        pytest.raises(ImproperlyConfigured, match=r"\['WS_PATH'\] must be an absolute"),
+    ):
+        websocket_path()
 
 
 def test_ticket_without_session_middleware_raises() -> None:

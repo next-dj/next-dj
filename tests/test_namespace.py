@@ -16,20 +16,11 @@ _REQUESTS_MODULE = "next/requests.py"
 
 # Django names next.dj stores on purpose, each with why it may stay. It only shrinks.
 KNOWN: dict[tuple[str, str], str] = {
-    ("next/defer/connections/settle.py", "user"): "a lazy user of the settled session",
-    ("next/defer/lifecycle.py", "GET"): "the query without the boundary token",
-    ("next/defer/lifecycle.py", "POST"): "the body without the boundary token",
     ("next/forms/transport.py", "session"): "a fresh session copy so no write is saved",
-    ("next/identity.py", "session"): "a read-only session to load a socket user",
-    ("next/pages/visits.py", "GET"): "the query of the visited URL",
-    ("next/pages/visits.py", "META"): "the environ of the visited URL",
-    ("next/pages/visits.py", "POST"): "a visit is a GET with no body",
-    ("next/pages/visits.py", "method"): "a visit is a GET",
-    ("next/pages/visits.py", "next"): "the forked namespace of the visit",
-    ("next/pages/visits.py", "path"): "the path of the visited URL",
-    ("next/pages/visits.py", "path_info"): "the path info of the visited URL",
-    ("next/pages/visits.py", "resolver_match"): "a visit resolves its own URL",
-    ("next/realtime/topics.py", "user"): "the session user of a realtime stream",
+    ("next/identity.py", "auser"): "the loaded user, paired as the middleware does",
+    ("next/identity.py", "session"): "a view over the session that refuses rotation",
+    ("next/identity.py", "user"): "one loaded user that `request.auser` answers too",
+    ("next/pages/visits.py", "attached"): "what middleware set on the live request",
     ("next/testing/client.py", "session"): "the client session on a built request",
     ("next/testing/client.py", "user"): "the client user on a built request",
     ("next/testing/realtime.py", "session"): "the session of a realtime test ticket",
@@ -41,7 +32,7 @@ OWNERS: dict[str, str] = {
     "defer": "next/defer/state.py",
     "boundary_token": "next/defer/lifecycle.py",
     "intent": "next/partial/headers.py",
-    "grants": "next/partial/intercept.py",
+    "grants": "next/pages/grants.py",
     "csrf_deferred": "next/csrf.py",
     "csrf_payload": "next/csrf.py",
     "nonce": "next/csrf.py",
@@ -55,12 +46,14 @@ OWNERS: dict[str, str] = {
     "site_declared": "next/site/config.py",
     "site_indexable": "next/site/config.py",
     "shared_render": "next/pages/responses.py",
+    "shared_offer": "next/pages/responses.py",
     "personal_render": "next/pages/responses.py",
     "bound_render": "next/pages/responses.py",
     "cookie_vary": "next/pages/responses.py",
     "response_id": "next/pages/layouts.py",
     "metadata": "next/pages/metadata/resolve.py",
     "router_clear": "next/router/navigation/clearing.py",
+    "realtime_visitor": "next/realtime/binding.py",
 }
 
 _STORE_ADVICE = (
@@ -157,8 +150,19 @@ class TestStoreScan:
             ("vars(_req).setdefault(requests.NEXT_ATTR, 1)\n", [("next", "dict")]),
             ("a, request.b = 1, 2\n", [("b", "attribute")]),
             ("del visit.path\n", [("path", "attribute")]),
+            ("state = vars(visit)\nstate['_body'] = b''\n", [("_body", "dict")]),
+            ("state = vars(visit)\nstate.pop('headers')\n", [("headers", "dict")]),
         ],
-        ids=["setattr", "delattr", "dunder-dict", "vars", "assignment", "delete"],
+        ids=[
+            "setattr",
+            "delattr",
+            "dunder-dict",
+            "vars",
+            "assignment",
+            "delete",
+            "alias-item",
+            "alias-call",
+        ],
     )
     def test_a_store_on_a_request_is_named(self, source, expected) -> None:
         assert _stores(source) == expected
@@ -170,8 +174,17 @@ class TestStoreScan:
             "request.META['k'] = 1\n",
             "vars(node).setdefault('a', 1)\n",
             "self.request = request\n",
+            "state = vars(node)\nstate['a'] = 1\n",
+            "rebuilt = vars(visit)\nseen = 'a' in rebuilt\n",
         ],
-        ids=["response", "meta-key", "other-dict", "holder"],
+        ids=[
+            "response",
+            "meta-key",
+            "other-dict",
+            "holder",
+            "other-alias",
+            "alias-read",
+        ],
     )
     def test_anything_else_passes(self, source) -> None:
         assert _stores(source) == []

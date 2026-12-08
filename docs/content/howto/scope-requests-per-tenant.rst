@@ -6,14 +6,14 @@ Scope requests per tenant
 Problem
 -------
 
-Several tenants share one Django project, one page tree, and one static pipeline, and every request must see only the data, theme, and asset URLs of the tenant it belongs to.
+Several tenants share one Django project, one page tree, and one asset pipeline, and every request must see only the data, theme, and asset URLs of the tenant it belongs to.
 
 Solution
 --------
 
 Resolve the tenant once in :doc:`middleware <django:topics/http/middleware>` and stash it on the request.
 The ``scope`` dependency hands it to ``visible_to`` on every tenant-owned model, so pages and forms load rows through ``DObject`` and see only the rows of that tenant.
-A :doc:`context processor <django:ref/templates/api>` and a custom static backend read the tenant back from the request as well.
+A :doc:`context processor <django:ref/templates/api>` and a custom asset backend read the tenant back from the request as well.
 
 .. warning::
 
@@ -245,9 +245,9 @@ The named dependency ``scope`` hands ``visible_to`` the tenant of the request.
    from notes.middleware import get_active_tenant
    from notes.models import Tenant
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("scope")
+   @current_resolver().dependency("scope")
    def scope(request: HttpRequest) -> Tenant | None:
        return get_active_tenant(request)
 
@@ -386,13 +386,13 @@ List it in the page backend ``OPTIONS`` so the file router runs it.
 Prefix asset URLs per tenant
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Scope the static backend the same way.
+Scope the asset backend the same way.
 Subclass ``StaticFilesBackend`` and override ``asset_url``.
-Read the tenant from the ``request`` keyword argument that the static manager passes to that hook, then prepend the tenant slug to each URL.
+Read the tenant from the ``request`` keyword argument that the asset manager passes to that hook, then prepend the tenant slug to each URL.
 The one override reaches the co-located assets and the ``next.min.js`` runtime alike.
-Register the subclass in ``STATIC_BACKENDS``.
+Register the subclass in ``ASSET_BACKENDS``.
 
-See :doc:`write-a-static-backend` under *Tenant URL prefix* for the full implementation.
+See :doc:`write-an-asset-backend` under *Tenant URL prefix* for the full implementation.
 
 Verification
 ------------
@@ -422,7 +422,7 @@ See also
 .. seealso::
 
    :doc:`/content/topics/dependency-injection` for ``DObject`` and the ``scope`` dependency.
-   :doc:`/content/topics/static-assets/backends` for the request-aware backend contract.
+   :doc:`/content/topics/assets/backends` for the request-aware backend contract.
    :doc:`/content/topics/context` for ``inherit_context`` and context processors.
    :doc:`/content/internals/request-lifecycle` for where middleware sits in the request path.
    :doc:`/content/security/overview` for the wider trust boundary the tenant source sits on.

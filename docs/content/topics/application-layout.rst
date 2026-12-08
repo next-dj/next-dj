@@ -76,9 +76,9 @@ The scope is whatever owns the rows, a user here and a tenant in a multi-tenant 
 
    from django.http import HttpRequest
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("scope")
+   @current_resolver().dependency("scope")
    def scope(request: HttpRequest):
        return request.user
 

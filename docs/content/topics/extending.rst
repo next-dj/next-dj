@@ -15,7 +15,7 @@ The seven mechanisms
 
 Backend.
    Replace or augment a complete subsystem.
-   Used for URL routing, components, forms dispatch, the :doc:`static pipeline <static-assets/index>`, the :doc:`partial patch protocol <partial-rendering/index>`, the realtime broker, and the ticket binding.
+   Used for URL routing, components, forms dispatch, the :doc:`asset pipeline <assets/index>`, the :doc:`partial patch protocol <partial-rendering/index>`, the realtime broker, and the ticket binding.
 
 Registry.
    Add new entries to a global list at startup.
@@ -27,7 +27,7 @@ Protocol.
 
 Strategy.
    Swap an internal algorithm.
-   Used for static deduplication, the JS context conflict policy, the URL resolver, the dependency resolver, the component template loader, and the response shaper of a form backend.
+   Used for asset deduplication, the JS context conflict policy, the URL resolver, the dependency resolver, the component template loader, and the response shaper of a form backend.
    A strategy is named by a dotted path in settings and satisfies the contract its settings key declares.
 
 Signal.
@@ -64,9 +64,9 @@ Subclass the base class listed for its family and register the dotted path in ``
    * - Forms dispatch
      - ``FORM_ACTION_BACKENDS``
      - ``next.forms.FormActionBackend``
-   * - Static pipeline
-     - ``STATIC_BACKENDS``
-     - ``next.static.StaticBackend``
+   * - Asset pipeline
+     - ``ASSET_BACKENDS``
+     - ``next.assets.AssetBackend``
    * - Partial protocol
      - ``PARTIAL_BACKENDS``
      - ``next.partial.PartialProtocolBackend``
@@ -150,18 +150,18 @@ Register entries in ``AppConfig.ready`` or through a settings key.
      - How to register
    * - Asset kinds
      - ``default_kinds.register(...)`` in ``AppConfig.ready``.
-       Import ``default_kinds`` from ``next.static`` (top-level re-export).
+       Import ``default_kinds`` from ``next.assets`` (top-level re-export).
    * - Asset stems
      - ``default_stems.register(...)`` in ``AppConfig.ready``.
-       Import ``default_stems`` from ``next.static`` (top-level re-export).
+       Import ``default_stems`` from ``next.assets`` (top-level re-export).
    * - Placeholder slots
      - ``default_placeholders.register(...)`` in ``AppConfig.ready``.
-       Import ``default_placeholders`` from ``next.static`` (top-level re-export).
+       Import ``default_placeholders`` from ``next.assets`` (top-level re-export).
    * - Dependency providers
      - Subclass ``RegisteredParameterProvider`` in the ``deps.py`` of an app, which the framework imports at startup.
    * - Named dependencies
-     - ``@resolver.dependency("name")`` decorator.
-       Import ``resolver`` from ``next.deps``.
+     - ``@current_resolver().dependency("name")`` decorator.
+       Import ``current_resolver`` from ``next.deps``.
    * - Patch verbs
      - ``register_patch_op("name")`` in ``AppConfig.ready``.
        Import ``register_patch_op`` from ``next.partial``.
@@ -173,7 +173,7 @@ Register entries in ``AppConfig.ready`` or through a settings key.
 
 The registry pattern is the right choice when the framework already knows how to consume the values and only needs to learn about a new entry.
 
-The asset-stem registry is the extension point for teaching the static discovery scanner about a new asset filename next to a page, layout, or component.
+The asset-stem registry is the extension point for teaching the asset discovery scanner about a new asset filename next to a page, layout, or component.
 Call ``default_stems.register(...)`` from ``AppConfig.ready`` so the new stem is known before the first render discovers assets.
 
 .. code-block:: python
@@ -181,7 +181,7 @@ Call ``default_stems.register(...)`` from ``AppConfig.ready`` so the new stem is
 
    from django.apps import AppConfig
 
-   from next.static import default_stems
+   from next.assets import default_stems
 
    class NotesConfig(AppConfig):
        name = "notes"
@@ -250,11 +250,11 @@ Implement the methods listed in the protocol and pass the class to the framework
    * - Protocol
      - Defined in
    * - Dedup strategy
-     - ``next.static.DedupStrategy``
+     - ``next.assets.DedupStrategy``
    * - JS context serializer
-     - ``next.static.JsContextSerializer``
+     - ``next.assets.JsContextSerializer``
    * - JS context conflict policy
-     - ``next.static.JsContextPolicy``
+     - ``next.assets.JsContextPolicy``
 
 Select a serializer implementation with the ``JS_CONTEXT_SERIALIZER`` setting.
 The setting defaults to ``None``, which selects the built-in ``JsonJsContextSerializer``.
@@ -279,11 +279,11 @@ The framework calls the strategy at a well known point in the pipeline.
    * - Strategy
      - Configured through
      - Default
-   * - Static dedup
-     - ``DEDUP_STRATEGY`` in the first static backend ``OPTIONS``
+   * - Asset dedup
+     - ``DEDUP_STRATEGY`` in the first asset backend ``OPTIONS``
      - ``UrlDedup``
    * - JS context conflict policy
-     - ``JS_CONTEXT_POLICY`` in the first static backend ``OPTIONS``
+     - ``JS_CONTEXT_POLICY`` in the first asset backend ``OPTIONS``
      - ``FirstWinsPolicy``
    * - Form response shaper
      - ``SHAPER`` in each form action backend ``OPTIONS``
@@ -305,24 +305,24 @@ Use a strategy when the customisation is a single algorithm rather than a comple
 
 Three strategies are configured at the top level of ``NEXT_FRAMEWORK`` rather than inside a backend ``OPTIONS`` mapping, and the metadata renderer inside the ``METADATA`` scope.
 ``URL_RESOLVER``, ``DEPENDENCY_RESOLVER``, ``COMPONENT_TEMPLATE_LOADER``, and ``METADATA["RENDERER"]`` each hold a single dotted path, and ``next.backends.resolve_setting_class`` reads all four against the base class its key declares, the last one through its ``scope`` argument.
-A value that is not a string is dropped by the settings merge for the three top-level keys, which leaves the default in place, and :checkcode:`next.conf.E002` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as :checkcode:`next.pages.E028`.
+A value that is not a string is dropped by the settings merge for the three top-level keys, which leaves the default in place, and :checkcode:`next.conf.E005` reports it on ``manage.py check``, while a non-string ``METADATA["RENDERER"]`` reaches the loader and is reported as :checkcode:`next.pages.E056`.
 
 ``URL_RESOLVER`` names a ``django.urls.resolvers.URLResolver`` subclass, and the framework builds one instance of that class around the lazy list of page and form-action patterns.
 Swap it to change how a request path is matched against those patterns, for example to trade the default trie for a different index.
 A path that cannot be imported, and a class that is not a ``URLResolver`` subclass, both raise :class:`~django.core.exceptions.ImproperlyConfigured` while the URL configuration is built.
 
 ``DEPENDENCY_RESOLVER`` names a ``next.deps.DependencyResolver`` subclass, and that class performs every injection the framework makes, from page views and ``@context`` callables to form actions and component renderers.
-The framework holds one resolver singleton behind a shared holder and adopts the named class by building an instance of it, so the subclass runs its own ``__init__`` and every reference reads the resolver in force.
+The framework holds one resolver singleton and adopts the named class by building an instance of it, so the subclass runs its own ``__init__`` and ``current_resolver()`` returns the resolver in force.
 Widening the public ``skips`` predicate is the usual reason to subclass, because it decides which parameters a compiled injection plan carries at all.
 See :doc:`dependency-injection` for the resolver contract and :doc:`/content/ref/settings` for what a swap takes with it.
 
-``COMPONENT_TEMPLATE_LOADER`` names a ``next.components.ComponentTemplateLoader`` subclass, and the components manager builds one instance of it around the shared module loader.
+``COMPONENT_TEMPLATE_LOADER`` names a ``next.components.ComponentTemplateLoader`` subclass, and the components manager builds one instance of it, which reads ``component.py`` through the one module loader every render shares.
 The loader decides where a component body comes from and how long a compiled template is reused, so the shipped ``CachedComponentTemplateLoader`` is the subclass to start from when only the caching policy changes.
 
 ``METADATA["RENDERER"]`` names a ``next.pages.MetadataRenderer`` subclass, whose ``render(resolved)`` turns the ``ResolvedMetadata`` of one response into the markup ``{% metadata %}`` writes into the head.
 The resolve has already read the request and the settings, so the renderer sees neither and cannot lose a policy.
 Subclass ``HtmlMetadataRenderer`` and extend its ``sections`` or override a ``render_<name>`` hook to add a tag while keeping every stock one, see :doc:`/content/ref/metadata` for the contract.
-A path that does not import or names no concrete subclass is :checkcode:`next.pages.E028`, and a render with it falls back to ``HtmlMetadataRenderer``.
+A path that does not import or names no concrete subclass is :checkcode:`next.pages.E056`, and a render with it falls back to ``HtmlMetadataRenderer``.
 
 Signals
 -------
@@ -358,10 +358,10 @@ A port is the narrow surface one subsystem calls another through.
    * - ``router_stamp_slot``
      - Sets the ``X-Next-Router`` directives of the client router, a login or logout clear among them, on a form or action response.
    * - ``zone_marking_slot``
-     - Opens the active-link pass over the zone HTML an action response renders, for the page the form lives on.
+     - Opens the active-link pass over the zone HTML an action response renders, for the page the form lives on or for the path a ``morph_url`` names.
    * - ``seo_routes_slot``
      - Answers the sitemap and robots routes the lazy urlpatterns append, each only while its source exists.
-   * - ``static_assets_slot``
+   * - ``assets_slot``
      - Creates a collector, discovers page and component assets, and injects the placeholder tags.
 
 ``NextFrameworkConfig.ready()`` binds every slot in the table, ahead of every step that imports user code.
@@ -373,10 +373,10 @@ Replace one by subclassing the shipped implementation, or wrapping it where the 
    from django.apps import AppConfig
    from notes.audit import record_injection
 
-   from next.ports import static_assets_slot
-   from next.static.ports import StaticAssetsImpl
+   from next.assets.ports import AssetsImpl
+   from next.ports import assets_slot
 
-   class AuditedAssets(StaticAssetsImpl):
+   class AuditedAssets(AssetsImpl):
        def inject(self, html: str, collector, *, page_path, request) -> str:
            rendered = super().inject(
                html, collector, page_path=page_path, request=request
@@ -388,7 +388,7 @@ Replace one by subclassing the shipped implementation, or wrapping it where the 
        name = "notes"
 
        def ready(self) -> None:
-           static_assets_slot.set(AuditedAssets())
+           assets_slot.set(AuditedAssets())
 
 Subclass the shipped implementation rather than the ``Protocol``, so a method the subclass leaves alone keeps doing what the framework expects of it.
 
@@ -403,7 +403,7 @@ Page script providers
 ---------------------
 
 A page script provider adds tags to the head of every page, entries to its init payload, and declared bundles to its scripts.
-The release, the realtime offer, the stream flag, the client router and the third-party scripts are providers themselves, and the static injector knows none of them by name.
+The release, the realtime offer, the stream flag, the client router and the third-party scripts are providers themselves, and the asset injector knows none of them by name.
 A provider implements ``next.ports.PageScripts``, a ``name``, a ``priority``, the payload ``keys`` it writes, ``applies`` and ``share``, and registers on ``next.ports.page_scripts`` from the ``ready()`` of its application.
 
 .. code-block:: python
@@ -530,7 +530,7 @@ The record that ends a quiet period carries the number of occurrences left out i
 A log key names a source such as a file, a route, or a setting, never request data, and the keys a log holds are bounded.
 A reload of the framework settings, or ``next.testing.reset_failure_logs()``, makes every failure log again.
 
-A backend answer read on every reloader tick or static lookup goes through ``BackendReadLog`` instead, which drops an answer that raises or has the wrong type and never re-raises, under ``DEBUG`` included.
+A backend answer read on every route observer pass or static lookup goes through ``BackendReadLog`` instead, which drops an answer that raises or has the wrong type and never re-raises, under ``DEBUG`` included.
 
 ``FailureLog.guard(key, message, *args, catch=(Exception,), pass_through=INTENDED_EXCEPTIONS, detail=None)`` answers a ``Guard``, the context manager that applies this policy to the exception its block raises.
 After the block, ``failed`` tells whether it contained one, and ``error`` holds the exception for a caller that memoises the failure.
@@ -558,8 +558,8 @@ Choosing between mechanisms
   See :doc:`/content/howto/write-a-broker-backend`.
 - **Bind tickets to your own identity.** Subclass ``TicketBinding`` and name it under ``REALTIME["TICKET_BINDING"]``.
   See :doc:`/content/howto/bind-tickets-to-your-own-identity`.
-- **Change how URLs land in HTML.** Customise a static backend.
-- **Vary URLs by request.** Use a request-aware static backend.
+- **Change how URLs land in HTML.** Customise an asset backend.
+- **Vary URLs by request.** Use a request-aware asset backend.
 - **Inspect every rendered page.** Subscribe to the ``page_rendered`` signal.
 - **Watch extra directories during development.** Call ``register_autoreload_watch_spec``.
   See *Autoreload watch specs* above.
@@ -579,7 +579,7 @@ The framework imports its ``deps.py``, ``permissions.py``, ``forms.py``, ``realt
 
    from django.apps import AppConfig
 
-   from next.static import default_stems
+   from next.assets import default_stems
 
    class NextAuditConfig(AppConfig):
        name = "next_audit"

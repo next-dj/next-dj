@@ -195,7 +195,7 @@ The framework sets that mark on the view of every page whose rule is public, so 
    * - ``manage.py permissions``
      - A ``view`` row reading ``public``.
      - ``public`` with the file that opened the rule.
-   * - :checkcode:`next.forms.W013`
+   * - :checkcode:`next.forms.W018`
      - Not applicable.
      - Counts as an access declaration that opens its actions on purpose, so they draw no warning.
 
@@ -292,4 +292,4 @@ See also
    :doc:`context` for ``inherit_context=True``.
    :doc:`/content/ref/pages` for the ``page`` object.
    :doc:`/content/ref/settings` for ``LOGIN_REQUIRED``.
-   :doc:`/content/ref/system-checks` for :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E022`, :checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E022`, :checkcode:`next.forms.W012`, :checkcode:`next.forms.W018`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.

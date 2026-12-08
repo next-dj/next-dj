@@ -48,6 +48,8 @@ A ``ModelForm`` declares the same widgets through ``Meta.widgets``, mapping each
                "body_md": ComponentWidget("textarea", rows=12),
            }
 
+``instance_from_url`` loads the article through ``Article.objects.visible_to(scope)``, so the model carries that manager method and the project registers the ``scope`` dependency, see :doc:`modelforms`.
+
 Both forms render the field exactly like ``{{ form.slug }}`` in a ``{% form %}`` block.
 The widget calls the component runtime in place of Django's stock widget template.
 
@@ -100,7 +102,7 @@ Extra keyword arguments.
    A ``placeholder`` argument reaches the template as ``{{ placeholder }}``.
 
 Ambient keys.
-   The widget seeds the render frame of the surrounding render, naming the template the lookup ran from, the ``page.py`` of the page, the anchor the actions of the form resolve against, and the static collector.
+   The widget seeds the render frame of the surrounding render, naming the template the lookup ran from, the ``page.py`` of the page, the anchor the actions of the form resolve against, and the asset collector.
    They belong to the reserved render keys rather than to the props of the call, so an unkeyed ``@component.context`` that returns one raises ``ValueError`` while the component body composes from them.
    The request is not seeded with them, the render stamps it instead, so a body reading ``request`` or spelling ``{% csrf_token %}`` needs the request the ``{% form %}`` tag passes to ``bind_component_widgets``.
 
@@ -170,11 +172,11 @@ The nested reference resolves from the page anchor the widget searched from, so 
 See :ref:`topics-components` for the scope rules and :ref:`components-folder-discovery` for how the backend finds the nested name.
 
 The co-located assets of a nested component land in the document of the page that rendered the form, because the widget hands the component runtime the collector of that page.
-A file the page already carries is registered once, see :doc:`/content/topics/static-assets/deduplication` for the dedup rules.
+A file the page already carries is registered once, see :doc:`/content/topics/assets/deduplication` for the dedup rules.
 
 A ``@component.context(serialize=True)`` value inside a nested component reaches the js context of the page, the same payload a nested component publishes under a plain page render.
 The value is serialised as it is collected, so it has to be JSON-serialisable or carry a serializer of its own, and one collector serves the page, so two fields rendering the same component publish one entry under the merge policy of the collector rather than one entry each.
-See :ref:`topics-static-js-context` for how that payload reaches the browser.
+See :ref:`topics-assets-js-context` for how that payload reaches the browser.
 
 A page-scoped ``{% form %}`` or ``{% action_url %}`` inside a field component finds its page, because the frame carries the path of the page module beside the template path.
 It carries a second anchor as well, the one the ``{% form %}`` tag resolved for its own action, so an action registered on the ``component.py`` that holds the form is reachable from inside the field component too.

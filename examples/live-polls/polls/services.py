@@ -1,7 +1,7 @@
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
-from polls.models import Poll, PollQuerySet
+from polls.models import Choice, Poll, PollQuerySet
 
 
 def poll_index() -> PollQuerySet:
@@ -17,3 +17,8 @@ def poll_count() -> int:
         .filter(Q(closes_at__isnull=True) | Q(closes_at__gt=now))
         .count()
     )
+
+
+def cast_vote(choice: Choice) -> None:
+    """Add one vote to `choice` in a single statement, so concurrent votes all count."""
+    Choice.objects.filter(pk=choice.pk).update(votes=F("votes") + 1)

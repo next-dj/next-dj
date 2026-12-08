@@ -30,8 +30,8 @@ class AccessRequest(models.Model):
         return f"{self.full_name} ({self.email}) → {self.project_slug} [{self.status}]"
 
     def is_filed(self) -> bool:
-        """Return whether the backend recorded the dispatch that filed this request."""
-        return self.audit_entries.filings().exists()
+        """Return whether the filing issued the receipt of this request."""
+        return self.audit_entries.receipts().exists()
 
     @property
     def receipt_number(self) -> str:
@@ -61,13 +61,9 @@ class AccessRequest(models.Model):
 
 
 class AuditEntryQuerySet(models.QuerySet):
-    def filings(self) -> Self:
-        """Return the backend rows of a final dispatch, the ones linked to a request."""
-        return self.filter(
-            source=AuditEntry.SOURCE_BACKEND,
-            kind=AuditEntry.KIND_DISPATCHED,
-            request__isnull=False,
-        )
+    def receipts(self) -> Self:
+        """Return the receipt rows, one per request the service filed."""
+        return self.filter(kind=AuditEntry.KIND_RECEIPT_ISSUED)
 
     def of_kind(self, kind: str) -> Self:
         """Narrow to the rows of `kind`, every row for a value that names no kind."""
@@ -91,7 +87,12 @@ class AuditEntry(models.Model):
 
     SOURCE_BACKEND = "backend"
     SOURCE_SIGNAL = "signal"
-    SOURCE_CHOICES: ClassVar = [(SOURCE_BACKEND, "backend"), (SOURCE_SIGNAL, "signal")]
+    SOURCE_SERVICE = "service"
+    SOURCE_CHOICES: ClassVar = [
+        (SOURCE_BACKEND, "backend"),
+        (SOURCE_SIGNAL, "signal"),
+        (SOURCE_SERVICE, "service"),
+    ]
 
     action_name = models.CharField(max_length=120)
     kind = models.CharField(max_length=20, choices=KIND_CHOICES)

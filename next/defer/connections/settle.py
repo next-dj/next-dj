@@ -4,15 +4,21 @@ import functools
 from dataclasses import dataclass
 from typing import Final
 
-from django.contrib.auth import get_user
 from django.contrib.messages.api import get_messages
 from django.contrib.messages.storage.base import BaseStorage
-from django.contrib.sessions.backends.base import SessionBase
 from django.http import HttpRequest
 from django.middleware.csrf import get_token
 from django.utils.functional import SimpleLazyObject
 
+from next.csrf import seed_secret, token_secret
 from next.defer.markers import Effects
+from next.identity import (
+    RequestSession,
+    SessionView,
+    bind_user,
+    request_session,
+    view_session,
+)
 from next.transactions.policy import SAFE_METHODS
 from next.utils import middleware_installed
 
@@ -21,8 +27,6 @@ AUTHENTICATION: Final = "django.contrib.auth.middleware.AuthenticationMiddleware
 SESSIONS: Final = "django.contrib.sessions.middleware.SessionMiddleware"
 MESSAGES: Final = "django.contrib.messages.middleware.MessageMiddleware"
 CSRF: Final = "django.middleware.csrf.CsrfViewMiddleware"
-_CSRF_COOKIE: Final = "CSRF_COOKIE"
-_CSRF_NEEDS_UPDATE: Final = "CSRF_COOKIE_NEEDS_UPDATE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,11 +39,8 @@ class Settled:
     csrf_secret: str | None = None
 
 
-def _session(request: HttpRequest) -> SessionBase | None:
-    if not middleware_installed(SESSIONS):
-        return None
-    session = getattr(request, "session", None)
-    return session if isinstance(session, SessionBase) else None
+def _session(request: HttpRequest) -> RequestSession | None:
+    return request_session(request) if middleware_installed(SESSIONS) else None
 
 
 def _messages(request: HttpRequest) -> BaseStorage | None:
@@ -52,55 +53,60 @@ def _messages(request: HttpRequest) -> BaseStorage | None:
 def request_state(request: HttpRequest) -> Settled:
     """Return the session key, the flags and the CSRF secret, read without loading.
 
-    The secret is the `CSRF_COOKIE` that `CsrfViewMiddleware` sends back as the cookie.
+    The secret is the one `CsrfViewMiddleware` sends back as the cookie.
     """
     session = _session(request)
     storage = _messages(request)
-    secret = request.META.get(_CSRF_COOKIE)
     return Settled(
         session_key=None if session is None else session.session_key,
         session_modified=session is not None and session.modified,
         messages_used=storage is not None and storage.used,
-        csrf_secret=secret if isinstance(secret, str) else None,
+        csrf_secret=token_secret(request),
     )
 
 
-def _read_user(session: SessionBase, user: object) -> object:
-    """Mark the session read, as resolving the user would have, and return the user."""
-    session.accessed = True
+def _read_user(view: SessionView, user: object) -> object:
+    """Count the session read, as resolving the user would have, and return the user."""
+    view.accessed = True
     return user
 
 
-def _settle_quietly(request: HttpRequest, session: SessionBase | None) -> None:
-    """Load the session and resolve the user without marking the session read.
+def _settled_user(request: HttpRequest) -> object | None:
+    """Load the request's user through whatever set it, None without one to load."""
+    if not middleware_installed(AUTHENTICATION):
+        return None
+    user = getattr(request, "user", None)
+    if user is not None:
+        getattr(user, "is_authenticated", None)
+    return user
+
+
+def _settle_quietly(request: HttpRequest, session: RequestSession | None) -> None:
+    """Load the session and the user beneath a view that counts only the jobs' reads.
 
     A job that reads either marks it read itself, so `Vary: Cookie` follows a real read.
     A user load that rotated or wrote the session keeps it read, as its cookie changes.
     """
     if session is None:
         return
-    was = session.accessed
+    if session.accessed:
+        session.keys()
+        _bind(request, _settled_user(request))
+        return
     key = session.session_key
     modified = session.modified
     session.keys()
-    if middleware_installed(AUTHENTICATION) and not was:
-        user = get_user(request)
-        lazy = SimpleLazyObject(functools.partial(_read_user, session, user))
-        vars(request)["user"] = lazy
-    elif middleware_installed(AUTHENTICATION):
-        getattr(getattr(request, "user", None), "is_authenticated", None)
-    if session.modified == modified and session.session_key == key:
-        session.accessed = was
+    user = _settled_user(request)
+    wrote = session.session_key != key or session.modified != modified
+    view = view_session(request, accessed=wrote)
+    if view is not None and user is not None:
+        bind_user(request, SimpleLazyObject(functools.partial(_read_user, view, user)))
 
 
-def _seed_csrf(request: HttpRequest) -> None:
-    """Mint the CSRF secret jobs share without asking the response to send it.
-
-    A job reading the token raises the flag, so a page whose jobs never do stays shared.
-    """
-    if _CSRF_COOKIE not in request.META:
-        get_token(request)
-        del request.META[_CSRF_NEEDS_UPDATE]
+def _bind(request: HttpRequest, user: object | None) -> None:
+    """Hand a loaded user to `request.auser` too, so a job awaits no second load."""
+    if user is not None:
+        bind_user(request, user)
 
 
 def settle_request(
@@ -114,8 +120,7 @@ def settle_request(
     if shared:
         _settle_quietly(request, session)
     else:
-        if middleware_installed(AUTHENTICATION):
-            getattr(getattr(request, "user", None), "is_authenticated", None)
+        _bind(request, _settled_user(request))
         if session is not None:
             session.keys()
         storage = _messages(request)
@@ -127,7 +132,7 @@ def settle_request(
     if stream and middleware_installed(CSRF):
         get_token(request)
     elif middleware_installed(CSRF):
-        _seed_csrf(request)
+        seed_secret(request)
     return request_state(request)
 
 

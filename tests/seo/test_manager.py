@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.sitemaps import Sitemap
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.utils.functional import lazy
 
@@ -29,7 +30,7 @@ from next.seo.manager import (
 from next.seo.registry import sitemap_items_registry
 from next.seo.robots import DeclaredRobots, TextFile
 from next.urls import route_manager
-from next.urls.manager import seo_routes_version
+from next.urls.manager import SEO_ROUTES
 from tests.django_setup import PROJECT_ROOT
 from tests.support import CLOSED_SITE, POSTS_ITEMS, WITH_BASE, routed, write_tree
 
@@ -77,13 +78,26 @@ class TestSettings:
         with override_settings(NEXT_FRAMEWORK={"SEO": {}}):
             assert sitemap_backend_entries() == [DEFAULT_ENTRY]
 
-    def test_a_list_of_the_wrong_shape_falls_back_or_filters(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={"SEO": {"SITEMAP_BACKENDS": "x"}}):
-            assert sitemap_backend_entries() == [DEFAULT_ENTRY]
-        with override_settings(
-            NEXT_FRAMEWORK={"SEO": {"SITEMAP_BACKENDS": ["x", EXTRA]}}
+    @pytest.mark.parametrize(
+        ("value", "shown"), [("x", "'x'"), (["x", EXTRA], "a list")], ids=["str", "mix"]
+    )
+    def test_a_value_of_the_wrong_shape_is_refused_at_its_read(
+        self, value, shown
+    ) -> None:
+        """The read refuses what `next.seo.E013` names, as a server runs no check."""
+        with (
+            override_settings(NEXT_FRAMEWORK={"SEO": {"SITEMAP_BACKENDS": value}}),
+            pytest.raises(ImproperlyConfigured) as refused,
         ):
-            assert sitemap_backend_entries() == [EXTRA]
+            sitemap_backend_entries()
+        assert str(refused.value) == (
+            "NEXT_FRAMEWORK['SEO']['SITEMAP_BACKENDS'] must be a list or a tuple of "
+            f"mappings, one per backend, got {shown}."
+        )
+
+    def test_a_tuple_of_entries_reads_like_a_list(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={"SEO": {"SITEMAP_BACKENDS": (EXTRA,)}}):
+            assert [type(b) for b in seo_manager.backends] == [ExtraBackend]
 
     def test_an_empty_list_serves_no_sitemap(self, tmp_path) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
@@ -371,7 +385,7 @@ class TestReset:
         assert seo_manager.version != version
 
     def test_every_manager_reads_the_routes_token(self) -> None:
-        assert SeoManager().version == seo_routes_version.value
+        assert SeoManager().version == SEO_ROUTES.version
 
     def test_reset_seo_sources_drops_every_registration(self, tmp_path) -> None:
         root = write_tree(

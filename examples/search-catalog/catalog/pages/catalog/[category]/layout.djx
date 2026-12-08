@@ -1,14 +1,14 @@
 <div class="space-y-4">
   <nav class="text-sm text-muted-foreground">
-    <a class="hover:text-foreground" href="/catalog/">All products</a>
+    <a class="hover:text-foreground" href="{% url 'next:page_catalog' %}">All products</a>
     <span class="mx-1">/</span>
-    <span class="font-medium text-foreground" data-breadcrumb-category>{{ category.name }}</span>
+    <span class="font-medium text-foreground" data-breadcrumb-category>{{ current_category.name }}</span>
   </nav>
 
   {% #component "card" %}
     {% #slot "content" %}
-      <h1 class="text-2xl font-semibold">{{ category.name }}</h1>
-      <p class="text-sm text-muted-foreground">Products listed under {{ category.name }}.</p>
+      <h1 class="text-2xl font-semibold">{{ current_category.name }}</h1>
+      <p class="text-sm text-muted-foreground">Products listed under {{ current_category.name }}.</p>
     {% /slot %}
   {% /component %}
 

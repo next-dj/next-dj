@@ -1,8 +1,12 @@
+from django.conf import settings
 from polls.models import Poll
 from polls.snapshots import build_snapshot
 
 from next import context, page
 from next.pages import MetadataDict
+
+
+frame_ancestors = ["'self'", *settings.POLLS_EMBED_SITES]
 
 
 @page.metadata

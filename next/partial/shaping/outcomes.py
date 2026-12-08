@@ -3,20 +3,17 @@
 from typing import TYPE_CHECKING
 
 from django.contrib.messages import get_messages
-from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse, HttpResponseRedirect
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.http import HttpResponse, HttpResponseRedirect
 
 from next.deps import render_dep_cache
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
-from next.forms.origin import filter_reserved_url_kwargs
 from next.forms.uid import FORM_ORIGIN_OVERRIDE_KEY
 from next.pages import page as page_manager
-from next.pages.access import page_access, refusal
+from next.pages.guards import GUARD_RAISES
 from next.partial import keys
 from next.partial.headers import set_partial_vary
-from next.partial.patches import Patches, PatchResponse, finished_zone
+from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
@@ -36,7 +33,7 @@ from .targets import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponseBase
 
     from next.forms.backends import FormActionBackend
 
@@ -52,7 +49,7 @@ _MESSAGE_VARIANTS: dict[str, str] = {
 
 def shape_partial(
     backend: "FormActionBackend", request: "HttpRequest", outcome: ActionOutcome
-) -> HttpResponse:
+) -> "HttpResponseBase":
     """Shape one action outcome as a patch envelope for a partial request.
 
     The rotation marker is read before a re-render mints a token.
@@ -182,21 +179,17 @@ def _step_denies(
     url_kwargs: dict[str, object],
     step_url: str,
 ) -> bool:
-    """Return True when the next step's page refuses to serve a visit of `step_url`.
-
-    Its declared rule runs first and its guard sees the DI-safe parameters, as its view.
-    """
-    if page_access(page_path).broken is not None:
-        return True
+    """Return True when the page of the next step refuses a visit of `step_url`."""
     try:
-        login = refusal(page_path, request, dict(url_kwargs), render_dep_cache(request))
-    except (PermissionDenied, Http404):
+        denial = page_manager.admission(
+            page_path,
+            request,
+            url_kwargs,
+            render_dep_cache(request),
+            visit_url=step_url,
+        )
+    except GUARD_RAISES:
         return True
-    if login is not None:
-        return True
-    denial, _dynamic = page_manager.authorization_outcome(
-        page_path, request, step_url, filter_reserved_url_kwargs(url_kwargs)
-    )
     return denial is not None
 
 
@@ -225,10 +218,10 @@ def _shape_result(
     outcome: ActionOutcome,
     *,
     rotated: bool,
-) -> HttpResponse:
+) -> "HttpResponseBase":
     """Shape a successful outcome, packing redirects and the success funnel.
 
-    A `None` result runs the success funnel, morphing in place without a re-render.
+    A `None` result runs the success funnel, and any other response passes as is.
     """
     raw = outcome.raw
     if isinstance(raw, PatchResponse):
@@ -245,14 +238,9 @@ def _redirect_as_visit(
 ) -> HttpResponse:
     """Pack a handler redirect into a `visit`, full-navigating external hosts.
 
-    The external marker passes the same-host validator, so never use user input.
+    A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
     """
-    href = redirect["Location"]
-    internal = url_has_allowed_host_and_scheme(
-        href, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-    )
-    patches = Patches(request)
-    patches.redirect(href, external=not internal)
+    patches = redirected(request, redirect["Location"])
     return _envelope_response(patches, request=request, rotated=rotated)
 
 

@@ -10,6 +10,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from django.test import override_settings
 
+from next.assets import ScriptInjectionPolicy
 from next.defer.manager import defer_manager
 from next.defer.markers import Delivery, ServerKind
 from next.defer.policy import (
@@ -29,7 +30,6 @@ from next.defer.policy import (
 from next.defer.probe import ServerFacts
 from next.defer.signals import page_stream_declined
 from next.pages.responses import mark_shared_render
-from next.static import ScriptInjectionPolicy
 from next.testing import capture_signals, override_next_settings
 from tests.support.waits import WAIT
 
@@ -126,7 +126,7 @@ class TestDeliveryFacts:
         assert facts.speculative is True
 
     def test_a_disabled_runtime_script_is_read(self, rf) -> None:
-        with patch("next.defer.policy.get_static_manager") as manager:
+        with patch("next.defer.policy.get_asset_manager") as manager:
             builder = manager.return_value.script_builder.return_value
             builder.policy = ScriptInjectionPolicy.DISABLED
             facts = delivery_facts(rf.get("/"))

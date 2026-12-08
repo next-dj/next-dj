@@ -70,8 +70,8 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
 :doc:`forms`
    ``next.forms`` for form actions, dispatch, formsets, and frozen specs.
 
-:doc:`static`
-   ``next.static`` for the static collector, asset kinds, and backends.
+:doc:`assets`
+   ``next.assets`` for the asset collector, asset kinds, and backends.
 
 :doc:`partial`
    ``next.partial`` for the patch builder, zones, SSE streams, and the protocol backend.
@@ -183,7 +183,7 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
    components
    urls
    forms
-   static
+   assets
    partial
    compression
    boundaries

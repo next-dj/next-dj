@@ -85,7 +85,7 @@ Modules
    Defines the ``Context`` marker and the context-injection providers.
 
 ``next.pages.processors``.
-   Discovers and imports the context processor callables listed in each page backend's ``OPTIONS.context_processors`` and in the first Django ``TEMPLATES`` entry.
+   Discovers and imports the context processor callables listed in each page backend's ``OPTIONS.context_processors`` and in the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates``.
    Processors are applied after all ``@context`` functions finish, so a processor that returns the same key as a context function overrides it.
 
 ``next.pages.scan``.
@@ -140,7 +140,7 @@ Render path
    Each layout substitutes the wrapped content into ``{% template %}``.
 4. ``Page.build_render_context`` assembles the template scope, see `Context resolution`_ below.
 5. The composed template string renders against the assembled scope.
-6. The static manager replaces the ``{% collect_styles %}`` and ``{% collect_scripts %}`` placeholder tokens with the rendered tags accumulated by the request-scoped ``StaticCollector``.
+6. The asset manager replaces the ``{% collect_styles %}`` and ``{% collect_scripts %}`` placeholder tokens with the rendered tags accumulated by the request-scoped ``AssetCollector``.
 
 When the body source is a ``render`` function that returns an ``HttpResponseBase``, the response is returned verbatim and steps 3 through 6 do not run.
 
@@ -185,7 +185,7 @@ A filesystem stamps mtimes from a coarse clock, so a write landing in the tick a
 The snapshot therefore never trusts a recent mtime, the way Git treats a racily clean index entry, through ``next.stamps.snapshot``.
 An mtime within ``RACY_MTIME_WINDOW_NS``, ten milliseconds, of the moment it is read is recorded as a token, a unique negative number drawn per read that no stat and no other snapshot ever equals.
 A cache holding such a snapshot compares through ``next.stamps.fresh``, which reads the current mtime raw, so a token never passes and two unsettled reads never pass as equal.
-The composed and skeleton snapshots, the layout stamps of a static asset plan, and the layouts held above a page tree all compare this way.
+The composed and skeleton snapshots, the layout stamps of an asset plan, and the layouts held above a page tree all compare this way.
 The next read finds the entry stale and composes again, and once the sources age past the window the new snapshot holds their real mtimes.
 A ``layout.djx`` created in the same tick as the snapshot thus reaches the next request, and the check on a warm read stays one ``stat`` per tracked path.
 
@@ -236,7 +236,7 @@ Context resolution
    b. Page-level context.
       The ``@context`` callables declared in the current ``page.py``, its inheritable ones first in declaration order and once, then the keyless one, then the keyed ones by key, evaluated after inherited values are in place so the page can shadow any inherited key.
 
-3. Context processors merge ``OPTIONS.context_processors`` from each page backend entry with ``OPTIONS.context_processors`` from the **first** ``TEMPLATES`` entry.
+3. Context processors merge ``OPTIONS.context_processors`` from each page backend entry with ``OPTIONS.context_processors`` from the **first** ``TEMPLATES`` entry that names ``next.templates.NextTemplates``.
    The page backend paths are concatenated ahead of the Django paths.
    Deduplication by dotted path keeps the first occurrence, so a path shared by both sources runs once with the page backend taking precedence.
    Each surviving processor returns a dict that updates the merged scope, so a later processor overrides an earlier key on a collision.

@@ -7,8 +7,8 @@ from dataclasses import replace
 from typing import Literal, cast, overload
 
 from asgiref.sync import async_to_sync
-from django.db import transaction
 
+from next import transactions
 from next.introspect import is_async_callable
 from next.partial.envelope import Envelope
 from next.partial.headers import partial_intent
@@ -165,7 +165,7 @@ def publish(
     envelope = _prepare(patches)
     if not on_commit:
         return _publish_now(validated_topic, envelope)
-    transaction.on_commit(
+    transactions.on_commit(
         _deferred(validated_topic, envelope), using=using, robust=True
     )
     return None

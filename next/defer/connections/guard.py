@@ -14,6 +14,7 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 from next.conf.defer import DeadlineMode, deadline_mode
 from next.defer.executors import retire_thread
 from next.defer.markers import Captured
+from next.transactions.hooks import hook_waits
 from next.transactions.savepoints import awaits_write
 from next.transactions.statements import StatementKind, statement_kind
 
@@ -21,7 +22,6 @@ from .backends import ConnectionState, ThreadState
 
 
 _POSTGRESQL: Final = "postgresql"
-_HOOK_FIELDS: Final = 3
 _SAVEPOINT: Final = re.compile(r"\s*(?:RELEASE|ROLLBACK\s+TO)\b", re.IGNORECASE)
 
 type _Entries = list[tuple[ConnectionState, object]]
@@ -70,23 +70,6 @@ class _Hook:
 
     def __call__(self) -> None:
         """Do nothing, as only its place among the commit hooks counts."""
-
-
-def _pending(connection: BaseDatabaseWrapper, hook: _Hook | None) -> bool | None:
-    """Whether `hook` waits among the commit hooks, `None` when they read differently.
-
-    Django drops them on commit and on rollback, and a savepoint rollback drops the
-    ones it covers, just as the server undoes a transaction-local setting.
-    """
-    hooks = getattr(connection, "run_on_commit", None)
-    if not isinstance(hooks, list):
-        return None
-    for entry in hooks:
-        if not (isinstance(entry, tuple) and len(entry) == _HOOK_FIELDS):
-            return None
-        if entry[1] is hook:
-            return True
-    return False
 
 
 def _savepoint(sql: object) -> bool:
@@ -160,7 +143,7 @@ class _Replay:
         """Whether the state replayed in the user's block holds in its transaction."""
         if self.stale or self.hook is None:
             return False
-        return _pending(self.connection, self.hook) is True
+        return hook_waits(self.connection, self.hook) is True
 
     def _apply(self) -> transaction.Atomic | None:
         """Replay in the open block, else open the state transaction, replay, return it.
@@ -175,7 +158,7 @@ class _Replay:
                 self.borrowed = True
                 self.stale = False
                 self.hook = None
-                if _pending(connection, None) is not None:
+                if hook_waits(connection, None) is not None:
                     self.hook = _Hook()
                     transaction.on_commit(self.hook, using=alias)
             return None

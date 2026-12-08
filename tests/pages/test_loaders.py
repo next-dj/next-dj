@@ -1,7 +1,7 @@
 import logging
 import os
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Never
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -14,6 +14,7 @@ import next.pages.loaders as loaders_module
 from next.caches import BoundedCache
 from next.conf import next_framework_settings
 from next.errors import AsyncCallableError, SettingError
+from next.introspect import current_load
 from next.pages.loaders import (
     NO_BOUNDARIES,
     AncestorStamps,
@@ -45,10 +46,10 @@ from next.pages.loaders import (
     load_python_module_memo,
     module_generation,
     module_stamps,
+    module_string_lists,
     module_version,
     page_boundaries,
     page_tree_depth,
-    read_module_string_lists,
     reset_module_memo,
     serves,
     shared_layouts,
@@ -950,7 +951,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {
                     "context_processors": [
                         "test_app.context_processors.test_processor",
@@ -987,7 +988,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {
                     "context_processors": [
                         "test_app.context_processors.template_processor"
@@ -1026,7 +1027,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {"context_processors": [shared_path]},
             }
         ]
@@ -1060,7 +1061,7 @@ class TestContextProcessors:
         """When TEMPLATES context_processors is not a list, fallback yields empty."""
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {"context_processors": "not_a_list"},
             }
         ]
@@ -1312,42 +1313,34 @@ class TestTemplateLoaderContract:
         assert Stub().source_path(tmp_path / "page.py") is None
 
 
-class TestReadModuleStringLists:
-    """`read_module_string_lists` is the narrow read the static area needs."""
+def _module(**attrs: object) -> ModuleType:
+    module = ModuleType("page_module")
+    vars(module).update(attrs)
+    return module
 
-    def test_returns_one_list_per_requested_name(self, tmp_path: Path) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text('styles = ["a.css"]\nscripts = ["b.js", "c.js"]\n')
-        assert read_module_string_lists(module_file, ["styles", "scripts"]) == {
+
+class TestModuleStringLists:
+    """`module_string_lists` is the narrow read the assets area needs."""
+
+    def test_returns_one_list_per_requested_name(self) -> None:
+        module = _module(styles=["a.css"], scripts=["b.js", "c.js"])
+        assert module_string_lists(module, ["styles", "scripts"]) == {
             "styles": ["a.css"],
             "scripts": ["b.js", "c.js"],
         }
 
-    def test_an_unknown_name_reads_as_an_empty_list(self, tmp_path: Path) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text("x = 1\n")
-        assert read_module_string_lists(module_file, ["styles"]) == {"styles": []}
+    def test_an_unknown_name_reads_as_an_empty_list(self) -> None:
+        assert module_string_lists(_module(x=1), ["styles"]) == {"styles": []}
 
-    def test_a_non_sequence_and_its_junk_entries_are_dropped(
-        self, tmp_path: Path
-    ) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text('styles = "a.css"\nscripts = ["b.js", 3, ""]\n')
-        assert read_module_string_lists(module_file, ["styles", "scripts"]) == {
+    def test_a_non_sequence_and_its_junk_entries_are_dropped(self) -> None:
+        module = _module(styles="a.css", scripts=["b.js", 3, ""])
+        assert module_string_lists(module, ["styles", "scripts"]) == {
             "styles": [],
             "scripts": ["b.js"],
         }
 
-    def test_a_module_that_does_not_load_answers_none(self, tmp_path: Path) -> None:
-        """`None` tells an absent or broken module apart from an empty one."""
-        assert read_module_string_lists(tmp_path / "missing.py", ["styles"]) is None
-
-    def test_no_names_asked_for_still_reports_the_module_loaded(
-        self, tmp_path: Path
-    ) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text("x = 1\n")
-        assert read_module_string_lists(module_file, []) == {}
+    def test_no_names_asked_for_reads_nothing(self) -> None:
+        assert module_string_lists(_module(x=1), []) == {}
 
 
 class TestBuildRegisteredLoaders:
@@ -1433,6 +1426,22 @@ def _loader_records(caplog, level: int) -> list[logging.LogRecord]:
         for r in caplog.records
         if r.name == "next.pages.loaders" and r.levelno == level
     ]
+
+
+class TestThePageLoadIsNamed:
+    """The loader marks the `page.py` it executes as the owner of what it creates."""
+
+    def test_the_module_body_runs_inside_the_load_of_its_file(self, tmp_path) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text(
+            "from next.introspect import current_load\n\nLOAD = current_load()\n"
+        )
+
+        module = load_python_module_memo(page_file)
+
+        assert (module.LOAD.file, module.LOAD.module_name) == (page_file, "page_module")
+        assert module.__name__ == module.LOAD.module_name
+        assert current_load() is None
 
 
 class TestPageModuleImportErrors:

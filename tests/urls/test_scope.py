@@ -2,21 +2,24 @@ import json
 import os
 import types
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlsplit
 
 import pytest
 from django.conf.urls.i18n import i18n_patterns
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
-from django.test import RequestFactory, override_settings
+from django.test import Client, RequestFactory, override_settings
 from django.test.utils import override_script_prefix
 from django.urls import (
     Resolver404,
     URLPattern,
     URLResolver,
     clear_url_caches,
+    get_urlconf,
     include,
     path,
     re_path,
@@ -26,27 +29,37 @@ from django.urls.converters import REGISTERED_CONVERTERS, get_converters
 from django.utils import translation
 from django.utils.translation import get_language_from_path
 
-from next.urls import PageBackend, route_manager
+from next.urls import PageBackend, PageRuleVisibility, RouteVisibility, route_manager
 from next.urls.scope import (
     LONGEST,
     OTHER_ROW,
     PAGE_ROW,
+    ScopeRow,
     Stranded,
+    public_routes,
     regex_head,
     route_rows,
     route_scope,
     scope_url,
     scope_view,
     stranded_pages,
+    visitor_scope,
 )
 from tests.support import (
+    PermissionHolder,
     file_router_config_entry,
     installed_apps,
     write_app,
     write_page,
     write_urlconf,
 )
-from tests.support.access import COMPONENTS
+from tests.support.access import (
+    COMPONENTS,
+    LOGIN_REQUIRED_MIDDLEWARE,
+    login_required_setting,
+    page_source,
+    restored_declarations,
+)
 
 
 GOLDEN = Path(__file__).parent / "golden" / "scope.json"
@@ -589,28 +602,31 @@ class TestEndpoint:
     """The table is served under its digest, cached for good only at that digest."""
 
     def test_the_url_names_the_digest(self, site: None) -> None:
-        assert scope_url() == f"/app/_next/routes/{route_scope().digest}/"
+        table = route_scope()
+        assert scope_url(table) == f"/app/_next/routes/{table.digest}/"
 
     def test_no_url_without_the_framework_urls(self) -> None:
         module = types.ModuleType("scope_bare_urls")
         module.urlpatterns = [path("x/", plain)]
         with override_settings(ROOT_URLCONF=module):
-            assert scope_url() is None
+            assert scope_url(route_scope()) is None
         clear_url_caches()
 
-    def test_the_current_digest_is_immutable(self, site: None) -> None:
+    def test_a_table_open_to_everyone_is_shared_at_its_digest(self, site: None) -> None:
         found = route_scope()
-        response = scope_view(RequestFactory().get("/"), found.digest)
+        with restored_declarations():
+            response = scope_view(RequestFactory().get("/"), found.digest)
         assert response.content == found.body
         assert response["Content-Type"] == "application/json"
-        assert "immutable" in response["Cache-Control"]
+        assert response["Cache-Control"] == "public, max-age=31536000, immutable"
 
     def test_another_digest_gets_the_current_table_revalidated(
         self, site: None
     ) -> None:
-        response = scope_view(RequestFactory().get("/"), "00000000")
+        with restored_declarations():
+            response = scope_view(RequestFactory().get("/"), "00000000")
         assert response.content == route_scope().body
-        assert response["Cache-Control"] == "no-cache"
+        assert response["Cache-Control"] == "private, no-cache"
 
     def test_the_view_is_routed(self, site: None) -> None:
         digest = route_scope().digest
@@ -624,6 +640,392 @@ class TestEndpoint:
         after = route_scope()
         assert after.digest != before
         assert after.owns("fresh/")
+
+
+_NOTE = """
+from django.contrib.auth.models import Group
+
+from next.deps import DObject
+
+page.permission_required("auth.change_group", obj=DObject[Group])
+"""
+
+_GUARDED = {
+    "": page_source("page.public()\n"),
+    "open": page_source(),
+    "members": page_source("page.login_required()\n"),
+    "staff/[slug]": page_source('page.permission_required("auth.view_user")\n'),
+    "notes/[int:group]": page_source(_NOTE),
+    "broken": page_source("raise RuntimeError('boom')\n"),
+}
+
+_MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+]
+
+
+class _PageAt:
+    """A view the URLconf names directly, rendering the `page.py` it is given."""
+
+    def __init__(self, page_file: object) -> None:
+        self.next_page_path = page_file
+
+    def __call__(self, request: HttpRequest, **kwargs: object) -> HttpResponse:
+        return HttpResponse(b"page")
+
+
+def _guarded_urlconf(*extra: URLPattern | URLResolver) -> types.ModuleType:
+    module = types.ModuleType("scope_guarded_urls")
+    module.urlpatterns = [
+        path("staff/feed/", plain),
+        *extra,
+        path("", include("next.urls")),
+    ]
+    return module
+
+
+@contextmanager
+def _guarded_tree(
+    root: Path,
+    pages: dict[str, str],
+    *extra: URLPattern | URLResolver,
+    **framework: object,
+) -> Iterator[None]:
+    for trail, source in pages.items():
+        write_page(root, trail, source)
+    written: dict[str, Any] = {
+        "PAGE_BACKENDS": [file_router_config_entry(pages_dir=root)],
+        "COMPONENT_BACKENDS": COMPONENTS,
+        **framework,
+    }
+    with (
+        restored_declarations(),
+        override_settings(
+            ROOT_URLCONF=_guarded_urlconf(*extra),
+            NEXT_FRAMEWORK=written,
+            MIDDLEWARE=_MIDDLEWARE,
+        ),
+    ):
+        yield
+    clear_url_caches()
+
+
+@pytest.fixture()
+def guarded(tmp_path: Path) -> Iterator[None]:
+    with _guarded_tree(tmp_path, _GUARDED):
+        yield
+
+
+class _SignedInWithoutPerms:
+    is_authenticated = True
+
+
+def _visit(user: object | None = None) -> HttpRequest:
+    request = RequestFactory().get("/")
+    if user is not None:
+        request.user = user
+    return request
+
+
+def _opened(request: HttpRequest | None) -> set[str]:
+    table = visitor_scope(request)
+    paths = ("", "open/", "members/", "staff/a/", "notes/1/", "broken/")
+    return {path for path in paths if table.owns(path)}
+
+
+class TestVisitorScope:
+    """A visitor gets the rows of the pages their access opens, nothing more."""
+
+    def test_an_anonymous_visitor_gets_the_open_pages(self, guarded: None) -> None:
+        assert _opened(None) == {"", "open/"}
+        assert _opened(_visit()) == {"", "open/"}
+
+    def test_a_signed_in_visitor_gets_the_pages_of_a_login(self, guarded: None) -> None:
+        assert _opened(_visit(PermissionHolder())) == {
+            "",
+            "open/",
+            "members/",
+            "notes/1/",
+        }
+
+    def test_a_holder_gets_the_pages_of_the_permission(self, guarded: None) -> None:
+        assert _opened(_visit(PermissionHolder("auth.view_user"))) == {
+            "",
+            "open/",
+            "members/",
+            "staff/a/",
+            "notes/1/",
+        }
+
+    def test_a_user_without_has_perm_passes_the_login_alone(
+        self, guarded: None
+    ) -> None:
+        assert _opened(_visit(_SignedInWithoutPerms())) == {
+            "",
+            "open/",
+            "members/",
+            "notes/1/",
+        }
+
+    def test_the_default_login_closes_every_page_not_public(
+        self, guarded: None
+    ) -> None:
+        with login_required_setting():
+            assert _opened(None) == {""}
+            assert "open/" in _opened(_visit(PermissionHolder()))
+
+    def test_a_route_only_a_hidden_page_takes_from_is_left_out(
+        self, guarded: None
+    ) -> None:
+        anonymous = json.loads(visitor_scope(None).body)["routes"]
+        holder = visitor_scope(_visit(PermissionHolder("auth.view_user")))
+        assert f"{OTHER_ROW}staff/feed/$" not in anonymous
+        assert f"{OTHER_ROW}staff/feed/$" in json.loads(holder.body)["routes"]
+        assert not holder.owns("staff/feed/")
+
+    def test_a_revoked_permission_reads_as_the_new_profile(self, guarded: None) -> None:
+        user = PermissionHolder("auth.view_user")
+        held = visitor_scope(_visit(user))
+        user.held = frozenset()
+        revoked = visitor_scope(_visit(user))
+        assert revoked is not held
+        assert revoked is visitor_scope(_visit(PermissionHolder()))
+        assert not revoked.owns("staff/a/")
+
+    def test_each_profile_digests_its_own_table(self, guarded: None) -> None:
+        anonymous = visitor_scope(None)
+        holder = visitor_scope(_visit(PermissionHolder("auth.view_user")))
+        assert anonymous.digest != holder.digest
+        assert visitor_scope(None) is anonymous
+        assert visitor_scope(_visit(PermissionHolder("auth.view_user"))) is holder
+
+    def test_a_moved_stamp_reads_the_gates_again(self, guarded: None) -> None:
+        held = visitor_scope(None)
+        with patch("next.urls.scope.access_stamp", return_value=(-1, -1, -1)):
+            moved = visitor_scope(None)
+            assert visitor_scope(None) is moved
+        assert moved is not held
+        assert moved.body == held.body
+
+    def test_watched_template_edits_hold_no_table(self, guarded: None) -> None:
+        with patch("next.urls.scope.access_stamp", return_value=None):
+            first = visitor_scope(None)
+            assert visitor_scope(None) is not first
+        assert first.body == visitor_scope(None).body
+
+    def test_a_tree_open_to_everyone_is_the_whole_table(self, site: None) -> None:
+        with restored_declarations():
+            assert visitor_scope(_visit(PermissionHolder())) is route_scope()
+            assert public_routes(get_urlconf()) is True
+
+    def test_a_gated_row_makes_the_table_private(self, guarded: None) -> None:
+        assert public_routes(get_urlconf()) is False
+
+    def test_the_view_serves_the_table_of_the_visitor(self, guarded: None) -> None:
+        mine = visitor_scope(None)
+        response = scope_view(_visit(), mine.digest)
+        assert response.content == mine.body
+        assert response["Cache-Control"] == "private, max-age=31536000, immutable"
+        other = scope_view(_visit(), route_scope().digest)
+        assert other.content == mine.body
+        assert other["Cache-Control"] == "private, no-cache"
+
+    def test_the_view_is_open_to_everyone(self) -> None:
+        assert scope_view.next_open is True
+        assert scope_view.login_required is False
+
+    def test_the_login_middleware_lets_a_visitor_fetch_their_table(
+        self, guarded: None
+    ) -> None:
+        with override_settings(MIDDLEWARE=[*_MIDDLEWARE, LOGIN_REQUIRED_MIDDLEWARE]):
+            mine = visitor_scope(None)
+            response = Client().get(scope_url(mine))
+        assert response.status_code == 200
+        assert response.content == mine.body
+        assert json.loads(mine.body)["routes"] == [f"{PAGE_ROW}$"]
+
+
+_FALLBACK = {
+    "": page_source("page.public()\n"),
+    "docs/secret": page_source("page.login_required()\n"),
+    "docs/[[rest]]": page_source(),
+}
+
+
+class _Roles(RouteVisibility):
+    """Show the `open` page to an editor alone, every other row to everyone."""
+
+    def gate(self, row: ScopeRow) -> bool | frozenset[frozenset[str]]:
+        opened = any(file.parent.name == "open" for file in row.files)
+        return frozenset({frozenset({"editor"})}) if opened else True
+
+    def held(
+        self, request: HttpRequest | None, sets: tuple[frozenset[str], ...]
+    ) -> frozenset[frozenset[str]]:
+        roles = getattr(getattr(request, "user", None), "roles", frozenset())
+        return frozenset(found for found in sets if found <= roles)
+
+
+class _Editor:
+    is_authenticated = True
+    roles = frozenset({"editor"})
+
+
+def _row_of(route: str) -> ScopeRow:
+    return next(row for row in route_rows() if row.route == route)
+
+
+class TestHiddenRows:
+    """A row standing only for pages a visitor may not open leaves their table."""
+
+    def test_a_cut_row_of_a_hidden_page_leaves_the_table(self, tmp_path: Path) -> None:
+        members = tmp_path / "members" / "page.py"
+        cut = re_path(r"^open/\d+/$", _PageAt(members))
+        with _guarded_tree(tmp_path, _GUARDED, cut):
+            row = _row_of(r"^open/\d+/$")
+            assert (row.page, row.files) == (False, (members,))
+            anonymous = json.loads(visitor_scope(None).body)["routes"]
+            signed_in = visitor_scope(_visit(PermissionHolder()))
+        assert f"{OTHER_ROW}open/" not in anonymous
+        assert f"{OTHER_ROW}open/" in json.loads(signed_in.body)["routes"]
+        assert not signed_in.owns("open/1/")
+
+    def test_a_cut_include_of_pages_carries_the_gate_of_each(
+        self, tmp_path: Path
+    ) -> None:
+        members = tmp_path / "members" / "page.py"
+        staff = tmp_path / "staff" / "[slug]" / "page.py"
+        pages = include([path("a/", _PageAt(members)), path("b/", _PageAt(staff))])
+        mixed = include([path("a/", _PageAt(staff)), path("b/", plain)])
+        with _guarded_tree(
+            tmp_path,
+            _GUARDED,
+            re_path(r"^vault/\d+/", pages),
+            re_path(r"^mixed/\d+/", mixed),
+        ):
+            vault, other = _row_of(r"^vault/\d+/"), _row_of(r"^mixed/\d+/")
+            assert vault.files == (members, staff)
+            assert PageRuleVisibility().gate(vault) == frozenset(
+                {frozenset(), frozenset({"auth.view_user"})}
+            )
+            assert other.files == ()
+            assert PageRuleVisibility().gate(other) is True
+
+    def test_a_page_a_later_page_matches_is_left_to_the_router(
+        self, tmp_path: Path
+    ) -> None:
+        with _guarded_tree(tmp_path, _FALLBACK):
+            anonymous = visitor_scope(None)
+            holder = visitor_scope(_visit(PermissionHolder()))
+        assert not any("secret" in row.source for row in anonymous.rows)
+        assert any("secret" in row.source for row in holder.rows)
+        assert anonymous.owns("docs/secret/")
+
+
+_RULES = {
+    "public": "page.public()\n",
+    "login": "page.login_required()\n",
+    "a": 'page.permission_required("app.a")\n',
+    "b": 'page.permission_required("app.b")\n',
+    "ab": 'page.permission_required(("app.a", "app.b"))\n',
+    "bc": 'page.permission_required(("app.b", "app.c"))\n',
+    "broken": "raise RuntimeError('boom')\n",
+}
+
+
+def _vault_shown(root: Path, rules: tuple[str, ...], held: tuple[str, ...] | None):
+    """Return whether a cut include over a page per rule shows to the visitor."""
+    pages = {"": page_source(_RULES["public"]), "vault/[slug]": page_source()}
+    pages |= {f"p{at}": page_source(_RULES[rule]) for at, rule in enumerate(rules)}
+    inner = [
+        path(f"{at}/", _PageAt(root / f"p{at}" / "page.py")) for at in range(len(rules))
+    ]
+    visitor = None if held is None else _visit(PermissionHolder(*held))
+    with _guarded_tree(root, pages, re_path(r"^vault/\d+/", include(inner))):
+        routes = json.loads(visitor_scope(visitor).body)["routes"]
+    return f"{OTHER_ROW}vault/" in routes
+
+
+class TestPageRuleVisibility:
+    """The shipped visibility shows a row to a visitor one of its pages admits."""
+
+    @pytest.mark.parametrize(
+        ("gates", "joined"),
+        [
+            ((), True),
+            ((False, True), True),
+            ((False, False), False),
+            ((False, frozenset({"a", "b"})), frozenset({frozenset({"a", "b"})})),
+            (
+                (frozenset({"a"}), frozenset({"b"})),
+                frozenset({frozenset({"a"}), frozenset({"b"})}),
+            ),
+            (
+                (frozenset({"a", "b"}), frozenset({"b", "c"})),
+                frozenset({frozenset({"a", "b"}), frozenset({"b", "c"})}),
+            ),
+            (
+                (frozenset(), frozenset({"a"})),
+                frozenset({frozenset(), frozenset({"a"})}),
+            ),
+        ],
+    )
+    def test_a_row_carries_the_gate_of_each_of_its_pages(self, gates, joined) -> None:
+        files = tuple(Path(f"p{index}/page.py") for index in range(len(gates)))
+        row = Mock(spec=ScopeRow, files=files)
+        with patch("next.urls.backends.static_gate", side_effect=gates):
+            assert PageRuleVisibility().gate(row) == joined
+
+    @pytest.mark.parametrize(
+        ("rules", "held", "shown"),
+        [
+            (("a", "b"), None, False),
+            (("a", "b"), (), False),
+            (("a", "b"), ("app.c",), False),
+            (("a", "b"), ("app.a",), True),
+            (("a", "b"), ("app.b",), True),
+            (("ab", "bc"), ("app.b",), False),
+            (("ab", "bc"), ("app.a", "app.c"), False),
+            (("ab", "bc"), ("app.a", "app.b"), True),
+            (("ab", "bc"), ("app.b", "app.c"), True),
+            (("public", "a"), None, True),
+            (("public", "a"), (), True),
+            (("login", "a"), None, False),
+            (("login", "a"), (), True),
+            (("broken", "a"), None, False),
+            (("broken", "a"), (), False),
+            (("broken", "a"), ("app.a",), True),
+            (("broken", "broken"), None, False),
+            (("broken", "broken"), ("app.a", "app.b", "app.c"), False),
+        ],
+    )
+    def test_a_row_shows_to_a_visitor_one_of_its_pages_admits(
+        self, tmp_path: Path, rules, held, shown
+    ) -> None:
+        assert _vault_shown(tmp_path, rules, held) is shown
+
+    def test_a_view_of_no_page_file_stands_for_no_page(self, tmp_path: Path) -> None:
+        with _guarded_tree(tmp_path, _GUARDED, path("named/", _PageAt("named.py"))):
+            row = _row_of("named/")
+        assert (row.page, row.files) == (True, ())
+
+
+class TestRouteVisibilitySetting:
+    """`ROUTE_VISIBILITY` replaces what decides which rows a visitor gets."""
+
+    def test_a_named_visibility_decides_the_rows(self, tmp_path: Path) -> None:
+        with _guarded_tree(tmp_path, _GUARDED, ROUTE_VISIBILITY=f"{__name__}._Roles"):
+            assert not visitor_scope(None).owns("open/")
+            assert visitor_scope(None).owns("members/")
+            assert visitor_scope(_visit(_Editor())).owns("open/")
+
+    def test_an_unusable_visibility_raises(self, tmp_path: Path) -> None:
+        with (
+            _guarded_tree(tmp_path, _GUARDED, ROUTE_VISIBILITY="nowhere.Missing"),
+            pytest.raises(ImproperlyConfigured, match="ROUTE_VISIBILITY"),
+        ):
+            visitor_scope(None)
 
 
 class TestRegexHead:

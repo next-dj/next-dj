@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Wire, zoneKey } from "./wire";
+import { Wire } from "./wire";
 import { createCsrf } from "./csrf";
 import type { CsrfMint } from "./csrf";
 import { lazyChunk } from "./chunks";
@@ -7,9 +7,11 @@ import type {
   CsrfPayload,
   CsrfSource,
   EnvelopeOptions,
+  Reply,
   WireDeps,
   WireRequest,
 } from "./wire";
+import { createGuard } from "./assets";
 import type { SessionStore } from "./assets";
 import type { Envelope } from "./apply";
 import {
@@ -23,6 +25,8 @@ import {
 import { chunkModules } from "./test-doubles";
 
 // Isolated per harness so the navigate-once flag never leaks through jsdom storage.
+const LEFT = "next:left";
+
 function memorySession(): SessionStore {
   const store = new Map<string, string>();
   return {
@@ -46,6 +50,11 @@ function envelopeResponse(
   });
   return response;
 }
+
+const replied = (response: Response): Reply => {
+  const { url, redirected } = response;
+  return { response, url, redirected };
+};
 
 type Harness = ReturnType<typeof makeWire>;
 
@@ -78,7 +87,7 @@ function makeWire(
       return responder(url, init);
     },
     navigate: (url) => navigated.push(url),
-    session,
+    guard: createGuard(session),
     dispatch: (event, detail) => dispatched.push({ event, detail }),
     onEnvelope: async (raw, seen) => {
       envelopes.push(raw);
@@ -204,17 +213,17 @@ describe("Wire classification", () => {
     expect(h.navigated).toEqual(["/here/"]);
   });
 
-  it("navigates on a 409 once and errors on the next one before an envelope", async () => {
-    const h = makeWire(async () =>
-      envelopeResponse("", { status: 409, type: "text/plain", url: "/here/" }),
-    );
+  it("navigates on a 409 once and errors on the page that navigation produced", async () => {
+    const stale = async () =>
+      envelopeResponse("", { status: 409, type: "text/plain", url: "/here/" });
+    const h = makeWire(stale);
     const first = await h.wire.fetch({ url: "/here/", zone: "z" });
     expect(first.status).toBe("ok");
-    expect(h.session.get("next:partial:navigated")).toBe("1");
-    const second = await h.wire.fetch({ url: "/here/", zone: "z" });
-    expect(second.status).toBe("error");
     expect(h.navigated).toEqual(["/here/"]);
-    expect(h.session.get("next:partial:navigated")).toBeNull();
+    const landed = makeWire(stale, { session: h.session });
+    const second = await landed.wire.fetch({ url: "/here/", zone: "z" });
+    expect(second.status).toBe("error");
+    expect(landed.navigated).toEqual([]);
   });
 
   it("falls back to the request url on a 409 with an empty response url", async () => {
@@ -243,7 +252,7 @@ describe("Wire classification", () => {
         error: { kind: "http", status },
       });
       expect(h.navigated).toEqual([]);
-      expect(h.session.get("next:partial:navigated")).toBeNull();
+      expect(h.session.get(LEFT)).toBeNull();
     },
   );
 
@@ -349,7 +358,7 @@ describe("Wire classification", () => {
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
     const wire = new Wire({
       fetch: async () => envelopeResponse("{}"),
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       onEnvelope: () => {
         throw new TypeError("envelope without a version");
@@ -384,83 +393,161 @@ describe("Wire classification", () => {
 });
 
 describe("Wire non-envelope navigate-once", () => {
-  const NAVIGATED = "next:partial:navigated";
-
   function html(url: string): Response {
     return envelopeResponse("<html>login</html>", { type: "text/html", url });
   }
 
-  it("navigates and sets the flag on the first non-envelope", async () => {
-    const session = memorySession();
-    const h = makeWire(async () => html("/login/"), { session });
+  // The page a navigation produced, a fresh runtime over the session the last one left.
+  function landed(responder: Parameters<typeof makeWire>[0], from: Harness): Harness {
+    return makeWire(responder, { session: from.session });
+  }
+
+  it("navigates on the first non-envelope and hands its address to the next page", async () => {
+    const h = makeWire(async () => html("/login/"));
     await h.wire.fetch({ url: "/list/", zone: "z" });
     expect(h.navigated).toEqual(["/login/"]);
-    expect(session.get(NAVIGATED)).toBe("1");
+    expect(h.session.get(LEFT)).toBe("1\n/login/");
   });
 
-  it("degrades to partial:error without navigating when the flag stands", async () => {
-    const session = memorySession();
-    session.set(NAVIGATED, "1");
-    const h = makeWire(async () => html("/login/"), { session });
+  it("degrades to partial:error on the page a navigation to that address produced", async () => {
+    const first = makeWire(async () => html("/login/"));
+    await first.wire.fetch({ url: "/list/", zone: "z" });
+    const h = landed(async () => html("/login/"), first);
     await h.wire.fetch({ url: "/list/", zone: "z" });
+    await h.wire.fetch({ url: "/list/", zone: "other" });
     expect(h.navigated).toEqual([]);
-    const err = h.dispatched.find((d) => d.event === "partial:error");
+    const errors = h.dispatched.filter((d) => d.event === "partial:error");
+    expect(errors).toHaveLength(2);
+    expect(errors[0]!.detail.kind).toBe("network");
+    expect(errors[0]!.detail.error).toBeInstanceOf(Error);
+  });
+
+  it("stays put on every page a non-envelope that lasts keeps producing", async () => {
+    const first = makeWire(async () => html("/login/"));
+    await first.wire.fetch({ url: "/list/", zone: "z" });
+    const second = landed(async () => html("/login/"), first);
+    await second.wire.fetch({ url: "/list/", zone: "z" });
+    const third = landed(async () => html("/login/"), second);
+    await third.wire.fetch({ url: "/list/", zone: "z" });
+    expect([first, second, third].map((h) => h.navigated.length)).toEqual([1, 0, 0]);
+  });
+
+  it("stops two pages whose zones send each to the other", async () => {
+    let page = makeWire(async () => html("/b/"));
+    const pages = [page];
+    for (const next of ["/a/", "/b/"]) {
+      await page.wire.fetch({ url: "/zone/", zone: "z" });
+      page = landed(async () => html(next), page);
+      pages.push(page);
+    }
+    await page.wire.fetch({ url: "/zone/", zone: "z" });
+    expect(pages.map((h) => h.navigated.length)).toEqual([1, 1, 0]);
+    const err = pages[2]!.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("network");
-    expect(err!.detail.error).toBeInstanceOf(Error);
-    expect(session.get(NAVIGATED)).toBeNull();
   });
 
-  it("clears the flag once a correct envelope classifies", async () => {
-    const session = memorySession();
-    session.set(NAVIGATED, "1");
-    const h = makeWire(async () => envelopeResponse(ENVELOPE), { session });
-    await h.wire.fetch({ url: "/list/", zone: "z" });
-    expect(h.envelopes).toHaveLength(1);
-    expect(session.get(NAVIGATED)).toBeNull();
+  it("stops a chain of leaves to an address that changes every time", async () => {
+    let id = 0;
+    const challenge = async () => html(`/challenge?id=${++id}`);
+    let page = makeWire(challenge);
+    const pages = [page];
+    for (let hop = 0; hop < 2; hop++) {
+      await page.wire.fetch({ url: "/zone/", zone: "z" });
+      page = landed(challenge, page);
+      pages.push(page);
+    }
+    await page.wire.fetch({ url: "/zone/", zone: "z" });
+    expect(pages.map((h) => h.navigated.length)).toEqual([1, 1, 0]);
   });
 
-  it("clears the flag on a parse-hook envelope too", async () => {
-    const session = memorySession();
-    session.set(NAVIGATED, "1");
-    const h = makeWire(
-      async () => envelopeResponse("raw", { type: "text/vnd.next.stream+html" }),
-      { session },
-    );
-    h.wire.parseHook("text/vnd.next.stream+html", () => ({ version: "v1", ops: [] }));
-    await h.wire.fetch({ url: "/list/", zone: "z" });
-    expect(h.envelopes).toHaveLength(1);
-    expect(session.get(NAVIGATED)).toBeNull();
+  it("navigates for an unrelated non-envelope on the page a navigation produced", async () => {
+    const first = makeWire(async () => html("/a/"));
+    await first.wire.fetch({ url: "/a/", zone: "z" });
+    const h = landed(async () => html("/b/?page=2"), first);
+    await h.wire.fetch({ url: "/b/?page=2", zone: "list" });
+    expect(h.navigated).toEqual(["/b/?page=2"]);
+    expect(h.dispatched.filter((d) => d.event === "partial:error")).toEqual([]);
   });
+
+  it("navigates again from a page the address spared, as that page hands on nothing", async () => {
+    const first = makeWire(async () => html("/login/"));
+    await first.wire.fetch({ url: "/list/", zone: "z" });
+    const spared = landed(async () => envelopeResponse(ENVELOPE), first);
+    expect(spared.session.get(LEFT)).toBeNull();
+    const later = landed(async () => html("/login/"), spared);
+    await later.wire.fetch({ url: "/list/", zone: "z" });
+    expect(later.navigated).toEqual(["/login/"]);
+  });
+
+  it.each([
+    ["a correct envelope", () => envelopeResponse(ENVELOPE, { url: "/list/" })],
+    [
+      "a parse-hook envelope",
+      () =>
+        envelopeResponse("raw", { type: "text/vnd.next.stream+html", url: "/list/" }),
+    ],
+  ])(
+    "leaves again for an address that answered %s in between",
+    async (_name, healthy) => {
+      const stale = () =>
+        envelopeResponse("", { status: 409, type: "text/plain", url: "/list/" });
+      const first = makeWire(async () => stale());
+      await first.wire.fetch({ url: "/list/", zone: "z" });
+      const replies = [stale, healthy, stale];
+      const h = landed(async () => replies.shift()!(), first);
+      h.wire.parseHook("text/vnd.next.stream+html", () => ({ version: "v1", ops: [] }));
+      expect((await h.wire.fetch({ url: "/list/", zone: "z" })).status).toBe("error");
+      expect(h.session.get(LEFT)).toBe("0\n/list/");
+      await h.wire.fetch({ url: "/list/", zone: "z" });
+      expect(h.envelopes).toHaveLength(1);
+      expect(h.session.get(LEFT)).toBe("0");
+      await h.wire.fetch({ url: "/list/", zone: "z" });
+      expect(h.navigated).toEqual(["/list/"]);
+    },
+  );
 
   it("guards the redirect branch the same way", async () => {
-    const session = memorySession();
-    session.set(NAVIGATED, "1");
-    const h = makeWire(
-      async () => envelopeResponse(ENVELOPE, { url: "/final/", redirected: true }),
-      { session },
-    );
+    const redirected = async () =>
+      envelopeResponse(ENVELOPE, { url: "/final/", redirected: true });
+    const first = makeWire(redirected);
+    await first.wire.fetch({ url: "/list/", zone: "z" });
+    expect(first.navigated).toEqual(["/final/"]);
+    const h = landed(redirected, first);
     await h.wire.fetch({ url: "/list/", zone: "z" });
     expect(h.navigated).toEqual([]);
     const err = h.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("network");
   });
 
-  it("still errors on a mutating non-envelope with no redirect, flag untouched", async () => {
-    const session = memorySession();
-    const h = makeWire(
-      async () =>
-        envelopeResponse("<html>denied</html>", {
-          status: 403,
-          type: "text/html",
-          url: "/_next/form/u1/",
-        }),
-      { session },
+  it("still errors on a mutating non-envelope with no redirect, nothing handed on", async () => {
+    const h = makeWire(async () =>
+      envelopeResponse("<html>denied</html>", {
+        status: 403,
+        type: "text/html",
+        url: "/_next/form/u1/",
+      }),
     );
     await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     expect(h.navigated).toEqual([]);
     const err = h.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("http");
-    expect(session.get(NAVIGATED)).toBeNull();
+    expect(h.session.get(LEFT)).toBeNull();
+  });
+
+  it("builds its own guard over the session store when it is handed none", async () => {
+    sessionStorage.clear();
+    const navigate = vi.fn();
+    const wire = new Wire({
+      fetch: async () => html("/login/"),
+      navigate,
+      dispatch: () => undefined,
+      onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
+      csrf: { current: () => undefined, ensure: async () => undefined },
+    });
+    await wire.fetch({ url: "/list/", zone: "z" });
+    expect(navigate).toHaveBeenCalledWith("/login/");
+    expect(sessionStorage.getItem(LEFT)).toBe("1\n/login/");
+    sessionStorage.clear();
   });
 });
 
@@ -502,7 +589,7 @@ describe("Wire access refusals", () => {
       const wire = new Wire({
         fetch: async () => refusal(status, "/orders/"),
         navigate: (url) => log.push({ navigate: url }),
-        session: memorySession(),
+        guard: createGuard(memorySession()),
         dispatch: (event, detail) => log.push({ event, detail }),
         onEnvelope: async (raw) => {
           log.push({ applied: raw });
@@ -592,6 +679,23 @@ describe("Wire mutation lock", () => {
     expect(h.calls).toHaveLength(1);
   });
 
+  it("sends the submits of one action side by side when their keys differ", async () => {
+    const replies: ((r: Response) => void)[] = [];
+    const h = makeWire(() => new Promise<Response>((r) => replies.push(r)));
+    const row = (key: string) =>
+      h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1", key });
+    const sent = [row("a"), row("b"), row("a")];
+    await vi.waitFor(() => expect(h.calls).toHaveLength(2));
+    expect(h.wire.locked({ uid: "u1", key: "a" })).toBe(true);
+    expect(h.wire.locked({ uid: "u1", key: "c" })).toBe(false);
+    expect(h.wire.locked({ uid: "u1" })).toBe(false);
+    expect(h.wire.locked({})).toBe(false);
+    for (const reply of replies) reply(envelopeResponse(ENVELOPE));
+    const outcomes = await Promise.all(sent);
+    expect(outcomes.map((o) => o.status)).toEqual(["ok", "ok", "dropped"]);
+    expect(h.wire.locked({ uid: "u1", key: "a" })).toBe(false);
+  });
+
   it("allows a fresh submit after the lock releases", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
@@ -618,7 +722,7 @@ describe("Wire outcomes", () => {
     const wire = new Wire({
       fetch: async () => envelopeResponse(ENVELOPE),
       navigate: () => undefined,
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       active: () => active,
       onEnvelope: async (raw) => {
@@ -862,6 +966,41 @@ describe("Wire safe-GET queue", () => {
     expect(h.envelopes).toHaveLength(1);
   });
 
+  it.each([
+    ["a bare query", "?page=3"],
+    ["a relative path", "./?page=3"],
+    ["an absolute address", `${location.origin}/list/?page=3`],
+  ])("supersedes the GET of one page spelled as %s", async (_name, spelled) => {
+    window.history.replaceState(null, "", "/list/");
+    const signals: AbortSignal[] = [];
+    const h = makeWire((_url, init) => {
+      signals.push(init.signal!);
+      return signals.length === 1
+        ? new Promise<Response>(() => undefined)
+        : Promise.resolve(envelopeResponse(ENVELOPE));
+    });
+    const first = h.wire.fetch({ url: "/list/?page=2", zone: "list" });
+    const second = h.wire.fetch({ url: spelled, zone: "list" });
+    window.history.replaceState(null, "", "/");
+    expect(signals[0]!.aborted).toBe(true);
+    expect((await first).status).toBe("dropped");
+    expect((await second).status).toBe("ok");
+  });
+
+  it("aborts the queue of a zone by any spelling of its page", async () => {
+    window.history.replaceState(null, "", "/list/");
+    const signals: AbortSignal[] = [];
+    const h = makeWire((_url, init) => {
+      signals.push(init.signal!);
+      return new Promise<Response>(() => undefined);
+    });
+    const pending = h.wire.fetch({ url: "?page=2", zone: "list" });
+    h.wire.abort(h.wire.zoneKey("/list/?page=9", "list"));
+    window.history.replaceState(null, "", "/");
+    expect(signals[0]!.aborted).toBe(true);
+    expect((await pending).status).toBe("dropped");
+  });
+
   it("does not abort across different zones", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await Promise.all([
@@ -948,7 +1087,7 @@ describe("Wire sweep", () => {
     await vi.waitFor(() => expect(signals).toHaveLength(1));
     h.wire.sweep();
     expect(signals[0]!.aborted).toBe(false);
-    h.wire.abort(zoneKey("/p/", "missing"));
+    h.wire.abort(h.wire.zoneKey("/p/", "missing"));
     await pending;
   });
 });
@@ -1485,9 +1624,22 @@ describe("Wire WebSocket tunnel", () => {
     body: "a=1",
   };
 
+  it("navigates a redirect of the socket by the address the transport names", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE), {
+      tunnel: async () => ({
+        response: new Response("", { status: 200 }),
+        url: "https://example.test/done/",
+        redirected: true,
+      }),
+    });
+    await h.wire.fetch(post);
+    expect(h.navigated).toEqual(["https://example.test/done/"]);
+    expect(h.calls).toEqual([]);
+  });
+
   it("sends a marked POST through the socket instead of fetch", async () => {
     const tunnel = vi.fn<NonNullable<WireDeps["tunnel"]>>(async () =>
-      envelopeResponse(ENVELOPE),
+      replied(envelopeResponse(ENVELOPE)),
     );
     const h = makeWire(async () => envelopeResponse(ENVELOPE), {
       tunnel,
@@ -1517,7 +1669,9 @@ describe("Wire WebSocket tunnel", () => {
     ["a malformed envelope", () => envelopeResponse("{")],
   ])("applies %s from the socket as it applies the fetched one", async (_, reply) => {
     const fetched = makeWire(async () => reply());
-    const tunneled = makeWire(async () => reply(), { tunnel: async () => reply() });
+    const tunneled = makeWire(async () => reply(), {
+      tunnel: async () => replied(reply()),
+    });
     await fetched.wire.fetch({ ...post, transport: "http" });
     await tunneled.wire.fetch(post);
     expect(tunneled.calls).toHaveLength(0);
@@ -1532,7 +1686,7 @@ describe("Wire WebSocket tunnel", () => {
     ["a marked GET", { url: "/list/", transport: "any" }],
     ["a POST marked for HTTP", { ...post, transport: "http" }],
   ])("keeps %s on fetch", async (_, request) => {
-    const tunnel = vi.fn(async () => envelopeResponse(ENVELOPE));
+    const tunnel = vi.fn(async () => replied(envelopeResponse(ENVELOPE)));
     const h = makeWire(async () => envelopeResponse(ENVELOPE), { tunnel });
     await h.wire.fetch(request);
     expect(tunnel).not.toHaveBeenCalled();
@@ -1947,7 +2101,7 @@ describe("Wire race guards", () => {
     const wire = new Wire({
       fetch: responder,
       navigate: () => undefined,
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: (event) => {
         dispatched.push(event);
         hooks.dispatch?.(event);
@@ -2177,7 +2331,7 @@ describe("Wire busy zones", () => {
     const seen: boolean[] = [];
     const wire = new Wire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: (event) => event === "partial:settled" && seen.push(busy("a")),
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
       csrf: { current: () => undefined, ensure: async () => undefined },
@@ -2468,7 +2622,7 @@ describe("Wire zone names", () => {
         active = false;
         return envelopeResponse(ENVELOPE);
       },
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       active: () => active,
       dispatch: (event) => dispatched.push(event),
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
@@ -2601,7 +2755,7 @@ describe("Wire state marking", () => {
     });
     const poll = new Wire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({
         envelope: raw as Envelope,
@@ -2679,7 +2833,7 @@ describe("Wire state marking", () => {
     document.body.innerHTML = '<div data-next-zone="a" data-next-state="idle"></div>';
     const wire = new Wire({
       fetch: async () => envelopeResponse(ENVELOPE),
-      session: memorySession(),
+      guard: createGuard(memorySession()),
       dispatch: () => undefined,
       onEnvelope: async (raw) => {
         zone().setAttribute("data-next-error", "forbidden");

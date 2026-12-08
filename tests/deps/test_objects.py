@@ -22,6 +22,7 @@ from next.deps import (
     DependencyResolver,
     Depends,
     DObject,
+    UnansweredParameterError,
     UnboundObjectError,
     UnknownDependencyError,
     objects,
@@ -875,11 +876,12 @@ class TestNameProvidersRefuseObjects:
         assert provider.static_can_handle(param) is (None if claimed else False)
         assert provider.can_handle(param, context) is claimed
 
-    def test_an_explicit_resolver_leaves_the_parameter_unfilled(self, provider) -> None:
-        resolved = DependencyResolver(provider).resolve_dependencies(
-            _group, group=_RAW, _context_data={"group": _RAW}
-        )
-        assert resolved["group"] is None
+    def test_an_explicit_resolver_refuses_the_parameter(self, provider) -> None:
+        with pytest.raises(UnansweredParameterError, match='"group"') as caught:
+            DependencyResolver(provider).resolve_dependencies(
+                _group, group=_RAW, _context_data={"group": _RAW}
+            )
+        assert caught.value.suggestion is None
 
 
 def _without_object_provider(resolver: DependencyResolver) -> DependencyResolver:

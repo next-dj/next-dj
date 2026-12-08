@@ -15,7 +15,6 @@ import {
   ATTR_TOAST,
   ATTR_TOASTS,
   ATTR_ZONE,
-  cssEscape,
   currentUrl,
   fire,
   matching,
@@ -39,6 +38,8 @@ export interface StackDeps {
 export interface Stack extends LayerStack {
   /** Hold an envelope that opens a layer until the chunk has loaded. */
   before(detail: BeforeApply): void;
+  /** Tell the layers the ops of an envelope have run. */
+  applied(): void;
   /** Fetch the chunk once a mount finds a layer link. */
   scan(root: ParentNode): void;
   /** Bind the layer link clicks and the popstate, returning the teardown. */
@@ -103,7 +104,7 @@ export function createStack(deps: StackDeps): Stack {
     resolveZone: (name, root, page) =>
       layers
         ? layers.resolveZone(name, root, page)
-        : root.querySelector(`[${ATTR_ZONE}="${cssEscape(name)}"]`),
+        : root.querySelector(`[${ATTR_ZONE}="${CSS.escape(name)}"]`),
     resolveSelector,
     urlFor: (el) => layers?.urlFor(el) ?? currentUrl(doc),
     hostFor: (el) => layers?.hostFor(el),
@@ -129,6 +130,7 @@ export function createStack(deps: StackDeps): Stack {
       if (layers || !detail.envelope.ops.some((op) => op.op === "layer.open")) return;
       void load().finally(detail.hold());
     },
+    applied: () => layers?.applied(),
     scan(root) {
       if (!layers && matching(root, `[${ATTR_LAYER}]`).length > 0) void load();
     },

@@ -1,7 +1,9 @@
+import copy
+
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
-from next.deps import UnboundObjectError
+from next.deps import UnansweredParameterError, UnboundObjectError
 
 
 class TestUnboundObjectError:
@@ -33,3 +35,33 @@ class TestUnboundObjectError:
 
     def test_it_is_a_configuration_error(self) -> None:
         assert isinstance(UnboundObjectError("post", "post"), ImproperlyConfigured)
+
+
+def _owner(title) -> None:
+    return None
+
+
+class TestUnansweredParameterError:
+    """The error names the parameter, its owner once known, and a near-miss name."""
+
+    def test_an_unowned_error_advises_the_three_ways_out(self) -> None:
+        error = UnansweredParameterError("title")
+        assert str(error) == (
+            'Parameter "title" has no default, and no provider fills it here. Rename '
+            "it after a context key or URL kwarg the call receives, annotate it with "
+            "a marker, or give it a default."
+        )
+
+    def test_the_first_owner_named_stays(self) -> None:
+        error = UnansweredParameterError("title", offered=("titles", "title"))
+        error.attribute_to(_owner)
+        error.attribute_to(print)
+        assert error.func is _owner
+        assert error.suggestion == "titles"
+        assert str(error).endswith('Did you mean "titles"?')
+        assert '"_owner"' in str(error)
+
+    def test_it_rebuilds_from_its_args_and_reads_as_a_lookup(self) -> None:
+        error = UnansweredParameterError("title")
+        assert isinstance(error, LookupError)
+        assert copy.copy(error).param_name == "title"

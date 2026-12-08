@@ -121,6 +121,13 @@ class TestFilePageBackend:
             response = Client().get("/about/")
         assert response.content == b"ok"
 
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_context_processors_keep_their_strings(self, sequence) -> None:
+        """A list or a tuple of processors narrows to the list of its strings."""
+        processors = sequence(["a.b", 1])
+        entry = file_router_config_entry(options={"context_processors": processors})
+        assert FilePageBackend(entry).options == {"context_processors": ["a.b"]}
+
     def test_non_dict_options_are_read_as_empty(self) -> None:
         """OPTIONS naming no mapping narrows to nothing rather than refusing."""
         entry = {**file_router_config_entry(), "OPTIONS": None}

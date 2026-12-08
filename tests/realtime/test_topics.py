@@ -29,13 +29,15 @@ from django.test import (
     override_settings,
 )
 from django.urls import path
-from django.utils.functional import SimpleLazyObject, empty
+from django.utils.functional import SimpleLazyObject
 
+from next.identity import SessionView
 from next.partial import Patches
 from next.partial.stream import StreamEnd, StreamHello
 from next.realtime import (
     MemoryBroker,
     TopicStream,
+    WebSocketApp,
     apublish,
     negotiation,
     publish,
@@ -47,7 +49,7 @@ from next.realtime.messages import Position
 from next.realtime.signals import stream_subscribed, stream_unsubscribed
 from next.realtime.tickets import verify_ticket
 from next.testing import SseEvent, SseReader, capture_signals
-from next.testing.realtime import override_websocket_mount
+from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
 from tests.support.realtime import (
     LiveStreams,
     ServerClock,
@@ -599,7 +601,34 @@ def _negotiating_view(request):
     return TopicStream(request, "room", authorize=_allow_topic)
 
 
-urlpatterns = [path("stream/", _negotiating_view)]
+_seen: list[object] = []
+
+
+def _recording_topic(user: object, _topic: str) -> bool:
+    _seen.append(getattr(user, "pk", None))
+    return True
+
+
+def _streaming_view(request):
+    return TopicStream(
+        request, "poll:1", authorize=_recording_topic, heartbeat_seconds=60
+    )
+
+
+class _BearerMiddleware:
+    """Set the user a bearer header names, as a project's token middleware does."""
+
+    def __init__(self, get_response) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request) -> HttpResponseBase:
+        name = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if name:
+            request.user = get_user_model().objects.get(username=name)
+        return self.get_response(request)
+
+
+urlpatterns = [path("stream/", _negotiating_view), path("sse/", _streaming_view)]
 
 
 @pytest.mark.django_db()
@@ -1089,7 +1118,7 @@ _NEW_SECRET = "new-secret-" + "n" * 50
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_fallback_secret_stream_never_loads_the_lazy_user_nor_cycles_the_key(
+def test_fallback_secret_stream_loads_the_lazy_user_without_cycling_the_key(
     memory_broker: MemoryBroker, mode: str
 ) -> None:
     with override_settings(SECRET_KEY=_OLD_SECRET, SECRET_KEY_FALLBACKS=[]):
@@ -1124,8 +1153,9 @@ def test_fallback_secret_stream_never_loads_the_lazy_user_nor_cycles_the_key(
         read = read_sync() if mode == "sync" else asyncio.run(read_async())
     assert read == ["next-hello", "next-patches"]
     assert seen == [user.pk]
-    assert original._wrapped is empty
-    assert request.user is not original
+    assert request.user is original
+    assert isinstance(request.session, SessionView)
+    assert request.session.session_key == key
     assert SessionStore().exists(key)
 
 
@@ -1145,12 +1175,12 @@ def test_lazy_user_of_a_session_gone_at_open_streams_as_anonymous(
     with SseReader(stream) as events:
         assert next(events).event == "next-hello"
     assert seen == [False]
-    assert original._wrapped is empty
+    assert request.user is original
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", ["sync", "async"])
-def test_subscribed_receiver_reads_the_stored_session_user_off_the_request(
+def test_subscribed_receiver_reads_the_session_user_off_the_request(
     memory_broker: MemoryBroker, mode: str
 ) -> None:
     user, session = signed_in_session("subscriber")
@@ -1181,8 +1211,8 @@ def test_subscribed_receiver_reads_the_stored_session_user_off_the_request(
         stream_subscribed.disconnect(receiver)
     assert hello == "next-hello"
     assert heard == [user.pk]
-    assert original._wrapped is empty
-    assert request.user is not original
+    assert request.user is original
+    assert SessionStore().exists(key)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1245,3 +1275,83 @@ def test_foreign_lazy_user_is_left_on_the_request_and_streamed(
     assert hello == "next-hello"
     assert heard == [(original, user.pk, True)]
     assert request.user is original
+
+
+_CHAIN = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    f"{__name__}._BearerMiddleware",
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
+def test_sse_through_the_middleware_loads_a_fallback_user_and_keeps_the_key(
+    memory_broker: MemoryBroker,
+) -> None:
+    with override_settings(SECRET_KEY=_OLD_SECRET, SECRET_KEY_FALLBACKS=[]):
+        user, session = signed_in_session("chained")
+    key = session.session_key
+    stored = dict(SessionStore(key).load())
+    _seen.clear()
+    client = Client()
+    client.cookies["sessionid"] = key
+    with override_settings(SECRET_KEY=_NEW_SECRET, SECRET_KEY_FALLBACKS=[_OLD_SECRET]):
+        response = client.get("/sse/")
+        with SseReader(response) as events:
+            assert next(events).event == "next-hello"
+    assert _seen == [user.pk]
+    assert "sessionid" not in response.cookies
+    assert dict(SessionStore(key).load()) == stored
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
+def test_sse_through_the_middleware_keeps_the_user_a_project_set(
+    memory_broker: MemoryBroker,
+) -> None:
+    bearer = get_user_model().objects.create_user("bearer-owner")
+    _seen.clear()
+    response = Client().get("/sse/", headers={"Authorization": "Bearer bearer-owner"})
+    with SseReader(response) as events:
+        assert next(events).event == "next-hello"
+    assert _seen == [bearer.pk]
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
+def test_socket_ticket_negotiated_through_the_middleware_subscribes(
+    ws_available: None, memory_broker: MemoryBroker
+) -> None:
+    _user, session = signed_in_session("socket-owner")
+    key = session.session_key
+    stored = dict(SessionStore(key).load())
+    client = Client()
+    client.cookies["sessionid"] = key
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": ["ws"]}}):
+        reply = client.get("/stream/", headers={"X-Next-Transport": "ws"})
+        token = reply.json()["ticket"]
+
+        async def subscribe() -> dict[str, object]:
+            communicator = WebSocketCommunicator(
+                WebSocketApp(),
+                "/_next/ws/",
+                headers=[
+                    (b"host", b"testserver"),
+                    (b"origin", b"http://testserver"),
+                    (b"cookie", f"sessionid={key}".encode()),
+                ],
+                timeout=5,
+            )
+            connected, _ = await communicator.connect()
+            assert connected
+            await communicator.send_json_to({"type": "sub", "ticket": token})
+            hello = await communicator.receive_json_from()
+            await communicator.disconnect()
+            return hello
+
+        hello = asyncio.run(subscribe())
+    assert hello["type"] == "hello"
+    assert "sessionid" not in reply.cookies
+    assert dict(SessionStore(key).load()) == stored
+    assert verify_ticket(token, key).topics == ("room",)

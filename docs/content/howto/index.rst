@@ -109,7 +109,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`send-boundary-failures-to-sentry-and-tracing`
    Forward contained and uncontained boundary failures to Sentry, trace each job with OpenTelemetry, and count how streams end.
 
-.. rubric:: Static assets
+.. rubric:: Assets
 
 :doc:`ship-a-site-wide-stylesheet`
    Load one stylesheet on every page of the site.
@@ -118,12 +118,12 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    Connect a bundler output that belongs to no page or component.
 
 :doc:`add-a-new-asset-kind`
-   Recognise a new file extension during static collection.
+   Recognise a new file extension during asset collection.
 
 :doc:`add-a-custom-stem`
    Recognise additional filenames as page, layout, or component assets.
 
-:doc:`write-a-static-backend`
+:doc:`write-an-asset-backend`
    Customise the rendered link and script tags.
 
 :doc:`override-the-js-context-serializer`
@@ -261,7 +261,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    use-a-compiled-stylesheet
    add-a-new-asset-kind
    add-a-custom-stem
-   write-a-static-backend
+   write-an-asset-backend
    override-the-js-context-serializer
    build-a-custom-asset-backend
    handle-file-uploads

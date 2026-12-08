@@ -76,6 +76,7 @@ function host(): HistoryHost {
   return historyHost({
     partial: surface,
     headers: (extra) => kernel.headers(extra),
+    version: () => kernel.version(),
     parse: (type, body) => kernel.parse(type, body),
     serve: (name, handler) => kernel.serve(name, handler),
     hook: (phase, order, run) => {
@@ -203,6 +204,19 @@ describe("intent", () => {
     fire(document, "pointerdown");
     await wait(0);
     expect(hrefs()).toEqual(["/b/"]);
+  });
+
+  it("prefetches nothing for a hovered or pressed link whose href is malformed", async () => {
+    document.body.innerHTML = '<a id="l" href="https://[::1">B</a>';
+    make();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
+    const link = document.getElementById("l")!;
+    fire(link, "pointerover");
+    fire(link, "pointerdown");
+    await wait(40);
+    expect(asked).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("aborts the prefetch of a touched link once the browser takes the touch for a scroll", () => {
@@ -554,10 +568,10 @@ describe("the cache", () => {
     const prefetch = make();
     await prefetch.prefetch(at("/a/"));
     await prefetch.prefetch(at("/b/"));
-    const headers = vi.spyOn(kernel, "headers");
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v2" }));
+    const version = vi.spyOn(kernel, "version");
+    version.mockReturnValue("v2");
     expect(prefetch.take(at("/a/"))).toBeUndefined();
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v1" }));
+    version.mockReturnValue("v1");
     expect(prefetch.take(at("/b/"))).toBeDefined();
   });
 
@@ -657,6 +671,15 @@ describe("viewport", () => {
       '<div data-next-prefetch="intent"><a id="i" href="/i/">i</a></div>' +
       '<div data-next-prefetch="off"><a id="o" href="/o/">o</a></div>' +
       '<a id="n">n</a>';
+    const seen = observer();
+    make(seen);
+    expect(seen.watched).toEqual([byId("a")]);
+  });
+
+  it("watches the links after one whose href is malformed", () => {
+    settings = { prefetch: "viewport" };
+    document.body.innerHTML =
+      '<a id="m" href="https://[::1">m</a><a id="a" href="/a/">a</a>';
     const seen = observer();
     make(seen);
     expect(seen.watched).toEqual([byId("a")]);
@@ -960,6 +983,23 @@ describe("stylesheets of a prefetched page", () => {
       "preload /b.css n1",
       "preload /c.css n1",
     ]);
+  });
+
+  it("preloads no twin of a sheet the page holds under another spelling", async () => {
+    document.head.innerHTML = '<link rel="stylesheet" href="/site.css#v1">';
+    replies = [
+      shell({
+        ...SHELL,
+        assets: [
+          { kind: "css", url: "/site.css", load: "link" },
+          { kind: "css", url: "/b.css#one", load: "link" },
+          { kind: "css", url: "/b.css#two", load: "link" },
+        ],
+      }),
+    ];
+    const prefetch = createPrefetch(host(), { signal: listening.signal });
+    await prefetch.prefetch(at("/b/"));
+    expect(sheets()).toEqual(["stylesheet /site.css#v1 ", "preload /b.css#one "]);
   });
 
   it("prefetches the stylesheets of a page asked for by the viewport alone", async () => {
@@ -1349,9 +1389,7 @@ describe("the press", () => {
     const el = link();
     const prefetch = make();
     await prefetch.prefetch(at("/b/"));
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     press(el);
     expect(extras()).toEqual([SHALLOW, FULL]);
   });
@@ -1536,6 +1574,12 @@ describe("layer links", () => {
     { signal: new AbortController().signal },
   ];
 
+  it("hands a layer nothing for a malformed href", () => {
+    make();
+    expect(send("https://[::1")).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
   it("prefetches a hovered layer link as a full zone request for the page it opens over", async () => {
     make();
     await hover(opener());
@@ -1620,9 +1664,7 @@ describe("layer links", () => {
   it("drops a kept layer answer of an asset version the page no longer runs", async () => {
     make();
     await hover(opener());
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     expect(send()).toBeUndefined();
   });
 
@@ -1705,11 +1747,11 @@ describe("layer links", () => {
     make();
     const el = opener();
     await hover(el);
-    const headers = vi.spyOn(kernel, "headers");
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v2" }));
+    const version = vi.spyOn(kernel, "version");
+    version.mockReturnValue("v2");
     press(el);
     expect(sent).toHaveLength(2);
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v1" }));
+    version.mockReturnValue("v1");
     expect(await send()!(...request())).toBe(reply);
     expect(sent[1]!.signal.aborted).toBe(true);
   });
@@ -1769,9 +1811,7 @@ describe("layer links", () => {
     answers = [reply];
     make();
     await hover(opener());
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     expect(send()).toBeUndefined();
     await wait(0);
     expect(cancel).toHaveBeenCalledTimes(1);

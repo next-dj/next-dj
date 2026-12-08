@@ -16,14 +16,10 @@ Resolver
 
 .. automodule:: next.deps.resolver
    :members:
-   :exclude-members: resolver
 
-.. data:: next.deps.resolver.resolver
-
-   The shared resolver holder used by pages, form actions, and component renderers throughout the framework.
-   It forwards every attribute to the resolver in force, so a reference taken before a swap reads the object that replaced it.
-   ``DEPENDENCY_RESOLVER`` builds that object at startup and again on every settings reload, and ``next.deps.resolver.current_resolver`` returns it for a caller that would otherwise pay the forwarding per attribute.
-   Import it as ``from next.deps import resolver`` when you need to call ``resolver.resolve_dependencies`` from a custom provider or a test helper.
+``current_resolver()`` returns the resolver in force, the one pages, form actions, and component renderers resolve through.
+``DEPENDENCY_RESOLVER`` builds that object at startup and again on every settings reload, so a caller reads it at each use and keeps no reference across a swap.
+Import it as ``from next.deps import current_resolver`` when you need to call ``current_resolver().resolve_dependencies`` from a custom provider or a test helper.
 
 ``DEPENDENCY_RESOLVER`` selects the class the singleton takes on, and it accepts any ``DependencyResolver`` subclass.
 Two classes ship with the framework, the default ``next.deps.DependencyResolver`` that compiles an injection plan per callable and ``next.deps.linear.LinearDependencyResolver``, the plan-free reference implementation the compiled path is checked against.
@@ -36,7 +32,7 @@ Providers
 ``RegisteredParameterProvider`` is the auto-registered base used by the built-in providers, and it answers ``static_can_handle`` with ``None`` unless a subclass overrides it.
 Subclasses join ``provider_registry`` through ``__init_subclass__``, so the resolver instantiates them on first use without an explicit import.
 ``static_can_handle`` is the context-free verdict the resolver compiles into a callable's plan, and ``None`` leaves every decision to ``can_handle``.
-A subclass reaches the active resolver through the ``resolver`` class attribute, which is bound to the shared singleton.
+A subclass reaches the active resolver through ``current_resolver()``.
 
 ``static_can_handle`` is required, and a provider that defines no callable one is refused with a ``TypeError`` naming the class as it joins a resolver.
 The parameter a provider receives arrives with its type hint already resolved, so a provider never re-derives the hint of a ``request: "HttpRequest"`` parameter written under a deferred annotation.
@@ -123,7 +119,7 @@ Objects
 
 ``DObject`` is re-exported from ``next.deps``.
 ``DObject[Model]`` loads the row whose primary key the URL kwarg of the parameter name holds, and ``DObject[Model, "parent"]`` also filters by the field ``parent`` against the context value of the same name, which may be spelled ``Literal["parent"]``.
-Every lookup reads ``Model._default_manager.visible_to(scope)``, where ``scope`` is the value of the named dependency ``"scope"``, which the project registers through ``resolver.dependency`` and the framework never defaults.
+Every lookup reads ``Model._default_manager.visible_to(scope)``, where ``scope`` is the value of the named dependency ``"scope"``, which the project registers through ``current_resolver().dependency`` and the framework never defaults.
 A hidden, missing, or unparsable row raises :exc:`~django.http.Http404`, and a parent value of ``None`` does the same.
 ``ObjectProvider`` fills the parameter at priority ``0``, ahead of every other shipped provider, and keeps each row in the per-render dependency cache.
 See :ref:`topics-di-dobject` for the topic guide.
@@ -145,6 +141,7 @@ Errors
 
 ``AsyncDependencyError`` is raised for an async callable a resolve cannot await, an async generator or an ``async def`` handed to the sync ``resolve_dependencies``, and it subclasses ``AsyncCallableError``, so a module load reports it as :checkcode:`next.pages.E049`, or as :checkcode:`next.components.E015` for a ``component.py``.
 ``MissingKeyError`` is raised by a ``Loader`` for a key its batch function returned no value for, and it is a ``LookupError`` rather than a ``KeyError``, so a template lookup cannot hide it.
+``UnansweredParameterError`` is a ``LookupError`` raised for a parameter with no default that no provider fills, and carries the ``param_name``, the ``suggestion`` a close context key or URL kwarg produced, and the ``func`` the failed resolve attributed it to, see :checkcode:`next.deps.E008`.
 ``DependencyCycleError`` carries the chain that closed the loop on ``cycle``, and ``UnknownDependencyError`` carries the missing ``name``, the ``param_name`` it was asked for, the ``suggestion`` a close registered name produced, and the ``func`` the failed resolve attributed it to.
 ``UnboundObjectError`` subclasses :exc:`~django.core.exceptions.ImproperlyConfigured` and carries the ``param_name`` of the ``DObject`` parameter, the ``key`` it found nothing under, and ``parent``, which is ``True`` when that key is a missing parent context value rather than a missing URL kwarg.
 For an ``obj=DObject[Model]`` of an access declaration, ``param_name`` holds the label of the model and ``key`` its ``model_name``, and the dispatcher answers that variant with 400 as well.

@@ -3,14 +3,14 @@
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied
-from django.core.handlers.exception import response_for_exception
 from django.http import Http404, HttpResponse
 from django.http.response import HttpResponseBase
 
+from next.assets.runtime import html_finish
 from next.intercept import Intercept
 from next.pages.manager import page
 from next.pages.responses import never_store, zone_policy
-from next.static.runtime import html_finish
+from next.utils import exception_response
 
 from . import keys
 from .envelope import Envelope
@@ -23,7 +23,7 @@ from .headers import (
     set_partial_vary,
     vary_on,
 )
-from .intercept import admit, pick_intercept
+from .intercept import pick_intercept
 from .manager import asset_version, partial_backend_manager
 from .patches import Patches, PatchResponse
 from .render import render_plain_zones, render_zone
@@ -176,18 +176,18 @@ def _intercept_refusal(
     request: "HttpRequest",
     url_kwargs: dict[str, object],
     dep_cache: dict[str, Any],
-) -> HttpResponse | None:
+) -> HttpResponseBase | None:
     """Return the response the intercept rule refuses `request` with, None to serve.
 
     The denial depends on the zone, so it is rendered here to be never stored.
     """
-    denial: HttpResponse | None
+    denial: HttpResponseBase | None
     reason = "raised"
     try:
-        denial = admit(served, request, url_kwargs, dep_cache)
-        reason = "redirect"
+        denial = page.admission(served, request, url_kwargs, dep_cache)
+        reason = "response"
     except (PermissionDenied, Http404) as exc:
-        denial = response_for_exception(request, exc)
+        denial = exception_response(request, exc)
     if denial is None:
         return None
     never_store(denial)

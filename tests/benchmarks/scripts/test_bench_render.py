@@ -4,9 +4,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from next.assets.collector import AssetCollector
 from next.scripts.manager import ScriptsManager
 from next.scripts.registry import ScriptsRegistry
-from next.static.collector import StaticCollector
 from tests.support import consent_request, routed
 
 
@@ -50,7 +50,7 @@ class TestBenchScriptsRender:
         page = root / "page.py"
         benchmark(
             lambda: manager.render(
-                StaticCollector(), page_path=page, request=None, nonce=lambda: None
+                AssetCollector(), page_path=page, request=None, nonce=lambda: None
             )
         )
 
@@ -62,7 +62,7 @@ class TestBenchScriptsRender:
         page = root / "page.py"
         benchmark(
             lambda: manager.render(
-                StaticCollector(),
+                AssetCollector(),
                 page_path=page,
                 request=consent_request(None),
                 nonce=lambda: "n0",
@@ -77,7 +77,7 @@ class TestBenchScriptsRender:
         page = root / "page.py"
         benchmark(
             lambda: manager.render(
-                StaticCollector(),
+                AssetCollector(),
                 page_path=page,
                 request=consent_request("1:analytics,marketing:1"),
                 nonce=lambda: "n0",

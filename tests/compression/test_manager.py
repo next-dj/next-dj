@@ -8,6 +8,7 @@ import zlib
 
 import django
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.test import RequestFactory, override_settings
@@ -33,6 +34,7 @@ from next.compression.manager import (
     prepare_stream,
     response_decoder,
 )
+from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from tests.support.compressors import fake_brotli, fake_stdlib_zstd, inflate, install
 from tests.support.races import LockWonByAnotherThread
@@ -41,6 +43,7 @@ from tests.support.races import LockWonByAnotherThread
 BODY = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"
 GZIP_ONLY = [{"BACKEND": "next.compression.GzipBackend"}]
 BROTLI = "next.compression.BrotliBackend"
+GZIP = "next.compression.GzipBackend"
 
 
 def _request(accept: str = "gzip, br, zstd", method: str = "GET"):
@@ -111,12 +114,42 @@ class TestManager:
         compress_response(_request(), HttpResponse(BODY))
         assert compression_manager._state is not None
 
-    def test_order_filters_unavailable_and_unknown_codings(self, monkeypatch) -> None:
+    def test_order_leaves_out_an_unavailable_coding(self, monkeypatch) -> None:
         install(monkeypatch, brotli=fake_brotli())
-        with _compression(ORDER=["br", "zstd", "deflate", "gzip", "br"]):
+        with _compression(ORDER=["br", "zstd", "gzip", "br"]):
             assert compression_manager.offered() == ("br", "gzip")
             assert compression_manager.backend("zstd") is not None
             assert compression_manager.backend("deflate") is None
+
+    def test_a_written_order_naming_an_unserved_coding_is_refused(self) -> None:
+        with (
+            _compression(ORDER=["gzip", "deflate", "deflate"]),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            compression_manager.offered()
+        (problem,) = caught.value.problems
+        assert problem.startswith(
+            "NEXT_FRAMEWORK['COMPRESSION']['ORDER'] names the coding"
+        )
+        assert "'deflate', which no BACKENDS entry serves." in problem
+        assert compression_manager._state is None
+
+    def test_the_default_order_names_codings_the_backends_may_drop(self) -> None:
+        with _compression(BACKENDS=GZIP_ONLY):
+            assert compression_manager.offered() == ("gzip",)
+
+    def test_a_skipped_entry_leaves_the_written_order_to_its_warning(
+        self, caplog
+    ) -> None:
+        with (
+            caplog.at_level(logging.WARNING, "next.compression.manager"),
+            _compression(
+                BACKENDS=[{"BACKEND": "next.compression.Missing"}, *GZIP_ONLY],
+                ORDER=["br", "gzip"],
+            ),
+        ):
+            assert compression_manager.offered() == ("gzip",)
+        assert "skips it" in caplog.text
 
     def test_without_a_zstd_library_the_client_gets_gzip(self, monkeypatch) -> None:
         install(monkeypatch, compression_zstd=fake_stdlib_zstd())
@@ -212,14 +245,9 @@ class TestManager:
             compression_manager.offered()
 
     @pytest.mark.parametrize(
-        ("options", "expected"),
-        [
-            ({"LEVEL": 9, "WINDOW": 20}, (9, 20)),
-            ({"LEVEL": 99, "WINDOW": 99}, (4, 18)),
-            ({}, (4, 18)),
-        ],
+        ("options", "expected"), [({"LEVEL": 9, "WINDOW": 20}, (9, 20)), ({}, (4, 18))]
     )
-    def test_levels_and_windows_fall_back_out_of_range(
+    def test_a_written_level_and_window_reach_the_codec(
         self, monkeypatch, options, expected
     ) -> None:
         install(monkeypatch, brotli=fake_brotli())
@@ -230,6 +258,36 @@ class TestManager:
             encoding = prepare_stream(_request("br"), response)
         stream = encoding._compressor._stream
         assert (stream.quality, stream.lgwin) == expected
+
+    @pytest.mark.parametrize(
+        ("backends", "message"),
+        [
+            (
+                [{"BACKEND": BROTLI, "OPTIONS": {"LEVEL": 99}}],
+                "[0]['OPTIONS']['LEVEL'] must be an integer from 0 to 11 for the 'br'",
+            ),
+            (
+                [{"BACKEND": BROTLI, "OPTIONS": {"WINDOW": 9}}],
+                "[0]['OPTIONS']['WINDOW'] must be an integer from 10 to 24 for the",
+            ),
+            (
+                [*GZIP_ONLY, {"BACKEND": GZIP, "OPTIONS": {"WINDOW": 15}}],
+                "[1]['OPTIONS']['WINDOW'] must be left out for the 'gzip' codec",
+            ),
+        ],
+    )
+    def test_an_option_the_codec_does_not_take_is_refused(
+        self, backends, message
+    ) -> None:
+        with (
+            _compression(BACKENDS=backends),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            compression_manager.offered()
+        assert isinstance(caught.value, ImproperlyConfigured)
+        (problem,) = caught.value.problems
+        assert problem.startswith("NEXT_FRAMEWORK['COMPRESSION']['BACKENDS']" + message)
+        assert compression_manager._state is None
 
     def test_a_codec_without_levels_takes_its_own_default(self) -> None:
         dotted = f"{__name__}.LevelLess"

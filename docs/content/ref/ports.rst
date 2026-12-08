@@ -26,11 +26,14 @@ They read ``route_access_slot`` instead, at watch time and at check time.
 ``url_parser`` answers the parser the file router routes bracket segments through, for a caller that has a route string and no router to ask.
 ``page_kwargs`` answers the URL kwargs a page at a trail takes, or ``None`` when the router refuses the trail, which the intercept checks use to compare a target with an intercept.
 
-``StaticAssets`` is the static-manager surface one page render calls, a collector, page and component asset discovery, and placeholder injection.
-``next.static`` reads page trees and page modules and so imports ``next.pages``, so the render path reads ``static_assets_slot`` rather than importing the static manager back.
-``collect_component_assets`` folds the co-located assets of one composite component into a caller-supplied collector, which is how a component render reaches the static pipeline from the same side.
+``Assets`` is the asset-manager surface one page render calls, a collector, page and component asset discovery, and placeholder injection.
+``next.assets`` reads page trees and page modules and so imports ``next.pages``, so the render path reads ``assets_slot`` rather than importing the asset manager back.
+``collect_component_assets`` folds the co-located assets of one composite component into a caller-supplied collector, which is how a component render reaches the asset pipeline from the same side.
 ``runtime_loads`` answers whether a page loads the runtime script, which the error UI of every boundary reads to tell whether it can offer a retry.
 Every method resolves the manager when it is called rather than when the slot is bound, so a settings reload that drops the wrapped manager still reaches every later render.
+
+``TemplatePass`` rewrites the nodes of a framework template compiled once and held, while ``compile_nodelist`` of ``next.djx.Template`` runs, and notes what it found under its own key of the parser's ``extra_data``.
+``next.djx`` sits at the foundation and the container compiler of ``next.views`` reads the router, so the dialect runs the pass bound to ``template_pass_slot`` rather than importing it, and an unbound slot runs none.
 
 ``PageViews`` builds the view a routed page answers with, or ``None`` for a page with no body.
 ``next.views`` composes the request on top of ``next.urls``, so the file router reads ``page_views_slot`` rather than importing the page view factory.
@@ -39,10 +42,10 @@ Every method resolves the manager when it is called rather than when the slot is
 ``next.seo`` imports ``next.urls`` for the route manager and the reverse helper, so the pattern concat reads ``seo_routes_slot`` rather than importing the seo area back.
 ``patterns`` answers the routes whose source exists.
 The port carries no version.
-The concat's cache token reads ``seo_routes_version`` in ``next.urls.manager``, the counter of the spliced SEO routes that ``NextFrameworkConfig.ready()`` moves right after it binds the slot and the seo manager moves on every reset of its sources, so a resolve reads the token without a call across the port.
+The concat's cache token reads the version of ``SEO_ROUTES`` in ``next.urls.manager``, the source of the spliced SEO routes that ``NextFrameworkConfig.ready()`` moves right after it binds the slot and the seo manager moves on every reset of its sources, so a resolve reads the token without a call across the port.
 
 ``PageScripts`` is one area's part in the head, the init payload and the declared bundles of every page render.
-Unlike a slot it is a list, ``page_scripts``, a ``PortList`` that holds any number of providers in rank order, so the injector of ``next.static`` names no feature and a new one joins without a change to the static area.
+Unlike a slot it is a list, ``page_scripts``, a ``PortList`` that holds any number of providers in rank order, so the injector of ``next.assets`` names no feature and a new one joins without a change to the assets area.
 Each provider has a ``name``, a ``priority`` that ranks it, the lowest first and a tie kept in registration order, and the ``keys`` of the init payload it writes, which page context may not use.
 ``applies`` answers whether it takes part in any render under the loaded settings, and the injector asks it once per settings load, not per request.
 ``share`` receives the render as a ``ScriptRender`` and answers a ``ScriptShare``, or ``None`` for nothing.
@@ -86,9 +89,10 @@ Callers go through ``server_backlog``, which answers ``None`` when no load is bo
 ``next.router`` sits above ``next.forms``, so a form or ``@action`` response reaches it through ``router_stamp_slot`` rather than importing it.
 Callers go through ``stamp_router``, which leaves the response untouched when no stamp is bound.
 
-``ZoneMarking`` binds the active-link pass over the zone HTML an action response renders, so the zones it re-renders are marked for the page the form lives on.
+``ZoneMarking`` binds the active-link pass over the zone HTML an action response renders, so the zones it re-renders are marked for the page the form lives on, or for the path it is given.
+``Patches.morph_url`` gives it the URL it renders the zones for, so its zones are marked for the address the envelope moves the browser to.
 ``next.router`` sits above ``next.forms`` here as well, so the action dispatch opens the block through ``zone_marking_slot`` rather than importing the router.
-Callers go through ``marked_zones``, which opens a block that marks nothing when no marking is bound.
+Callers go through ``marked_zones(request, path=None)``, which opens a block that marks nothing when no marking is bound.
 
 ``PortSlot.peek`` answers the bound implementation, or ``None`` before the app is ready.
 The lazy urlpatterns read the seo slot through it, so a concat built before ``NextFrameworkConfig.ready()`` leaves the seo routes out and caches nothing, and a URL resolved or reversed from an earlier ``ready()`` still works.
@@ -97,7 +101,10 @@ Implementations
 ---------------
 
 Each area binds its own implementation, one class per port, holding nothing but the delegation to the area's real entry points.
-Every implementation lives in the ``ports`` module of its area, save ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
+``PagePass`` rewrites the HTML of a page render before ``collector_finalized`` fires, so the assets of the markup it adds reach the slots.
+It is a ranked list as well, ``page_passes``, keyed by ``name`` and run by ``priority``, and the partial area registers ``next.partial.layers.LayerPass`` there, which stashes the loading UI of each layer zone the links of the page open.
+
+Every implementation lives in the ``ports`` module of its area, save ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
 
 .. list-table::
    :header-rows: 1
@@ -133,16 +140,19 @@ Every implementation lives in the ``ports`` module of its area, save ``FormRoute
    * - ``ServerLoad``
      - ``next.defer.manager.defer_manager``
      - ``server_load_slot``
-   * - ``StaticAssets``
-     - ``next.static.ports.StaticAssetsImpl``
-     - ``static_assets_slot``
+   * - ``Assets``
+     - ``next.assets.ports.AssetsImpl``
+     - ``assets_slot``
+   * - ``TemplatePass``
+     - ``next.views.containers.mark_containers``
+     - ``template_pass_slot``
    * - ``ZoneMarking``
      - ``next.router.navigation.action_marking``
      - ``zone_marking_slot``
 
 ``next.apps`` binds every slot in the table in ``NextFrameworkConfig.ready()``, ahead of every step that imports user code.
 A project that replaces one subclasses the shipped implementation, or wraps it where the implementation is a function, and calls ``set`` on the slot from the ``ready()`` of an application listed after ``next`` in ``INSTALLED_APPS``, since the slot holds one implementation and the last binding wins.
-A page script provider is added with ``page_scripts.register`` from the same place, and one registered under a shipped name replaces it, see :doc:`/content/topics/extending`.
+A page script provider is added with ``page_scripts.register`` and a page pass with ``page_passes.register`` from the same place, and one registered under a shipped name replaces it, see :doc:`/content/topics/extending`.
 
 Public API
 ----------

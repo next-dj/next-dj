@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from next.csrf import csrf_token_payload
+from next.csrf import csrf_token_payload, token_minted
 
 
 if TYPE_CHECKING:
@@ -11,18 +11,9 @@ if TYPE_CHECKING:
     from next.partial.patches import Patches
 
 
-_CSRF_ROTATED_FLAG = "CSRF_COOKIE_NEEDS_UPDATE"
-
-
 def _csrf_rotated(request: "HttpRequest") -> bool:
-    """Return True when the request rotated its CSRF token.
-
-    Django sets the flag in `request.META`, read before a render creates a new token.
-    """
-    meta = getattr(request, "META", None)
-    if not isinstance(meta, dict):
-        return False
-    return bool(meta.get(_CSRF_ROTATED_FLAG))
+    """Whether the request rotated its CSRF token, read before a render makes one."""
+    return token_minted(request)
 
 
 def _stamp_csrf(request: "HttpRequest", patches: "Patches", *, rotated: bool) -> None:

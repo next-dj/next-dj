@@ -15,7 +15,14 @@ from next.checks import CHECKING
 from next.errors import SettingShapeError
 
 from .defaults import DEFAULTS, USER_SETTING
-from .merge import BOOL_KEYS, LIST_KEYS, STR_KEYS, merge_user_settings, mistyped
+from .merge import (
+    BOOL_KEYS,
+    LIST_KEYS,
+    STR_KEYS,
+    merge_user_settings,
+    mistyped,
+    not_a_mapping,
+)
 from .signals import dispatch_settings_reloaded
 
 
@@ -56,20 +63,16 @@ class NextFrameworkSettings:
         FRAMEWORK.move()
         dispatch_settings_reloaded(type(self))
 
-    def _raw_user(self) -> dict[str, Any] | None:
-        """Return the mapping the user set, or None for anything else under the key.
-
-        An empty mapping needs no case of its own, the merge answers the defaults.
-        """
-        raw = getattr(settings, USER_SETTING, None)
-        return raw if isinstance(raw, dict) else None
-
     def _merged(self) -> dict[str, Any]:
         merged = self._merged_cache
         if merged is None:
             epoch = self._epoch
-            raw = self._raw_user()
-            self._mistyped = mistyped(self.DEFAULTS, raw)
+            raw = getattr(settings, USER_SETTING, None)
+            if isinstance(raw, dict):
+                self._mistyped = mistyped(self.DEFAULTS, raw)
+            else:
+                self._mistyped = not_a_mapping(raw)
+                raw = None
             merged = merge_user_settings(self.DEFAULTS, raw)
             with self._lock:
                 if epoch == self._epoch:

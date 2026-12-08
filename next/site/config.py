@@ -4,7 +4,7 @@ import enum
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, TypeGuard
 from urllib.parse import urlsplit
 
 from django.conf import settings
@@ -16,9 +16,9 @@ from django.http.request import split_domain_port
 from django.utils.functional import Promise
 
 from next.caches import FRAMEWORK, memo, pure_cache
-from next.conf.defaults import DEFAULTS
+from next.conf.defaults import AUTO, DEFAULTS
 from next.conf.imports import import_callable
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting
 from next.conf.sentinels import UNSET
 from next.conf.settings import fail_loudly
 from next.diagnostics import FailureLog, type_name
@@ -56,7 +56,7 @@ type DeclaredOrigin = tuple[str, str] | Literal[_Failed.FAILED] | None
 
 @dataclass(frozen=True, slots=True)
 class SiteConfig:
-    """The `SITE` scope, read leniently. The system checks report what it drops.
+    """The `SITE` scope, read once, a value outside its shape refusing the read.
 
     `indexable` is `None` for the `"auto"` rule, which reads `DEBUG` on every call.
     """
@@ -109,18 +109,38 @@ def url_rule(value: object) -> str | SiteUrlRule | None:
     return value if callable(value) else None
 
 
-def _indexable_rule(value: object) -> IndexableRule | None:
-    return value if isinstance(value, bool) or callable(value) else None
+def url_usable(value: object) -> TypeGuard[str | SiteUrlRule | None]:
+    """Whether a `URL` value is `None` or names a rule `url_rule` reads."""
+    return value is None or url_rule(value) is not None
+
+
+def name_usable(value: object) -> TypeGuard[str | Promise | None]:
+    """Whether a `NAME` value is `None` or the site name as text."""
+    return value is None or isinstance(value, str | Promise)
+
+
+def indexable_usable(value: object) -> TypeGuard[IndexableRule | Literal["auto"]]:
+    """Whether an `INDEXABLE` value is `"auto"`, a bool or a callable."""
+    return value == AUTO or isinstance(value, bool) or callable(value)
 
 
 @memo(FRAMEWORK)
 def site_config() -> SiteConfig:
     """Return the site identity read from the settings, memoised until a reload."""
-    name = scope_value("SITE", "NAME")
+    url = scope_setting(
+        "SITE",
+        "URL",
+        url_usable,
+        "None, an http or https origin with no path, a callable taking the request, "
+        "or the dotted path of one",
+    )
+    indexable = scope_setting(
+        "SITE", "INDEXABLE", indexable_usable, "'auto', a bool, or a callable"
+    )
     return SiteConfig(
-        url=url_rule(scope_value("SITE", "URL")),
-        name=name if isinstance(name, str | Promise) else None,
-        indexable=_indexable_rule(scope_value("SITE", "INDEXABLE")),
+        url=None if url is None else url_rule(url),
+        name=scope_setting("SITE", "NAME", name_usable, "None or the name as text"),
+        indexable=None if indexable == AUTO else indexable,
     )
 
 
@@ -304,8 +324,10 @@ __all__ = [
     "SiteConfig",
     "debug_closed",
     "forget_site_config",
+    "indexable_usable",
     "indexable_without_request",
     "is_url_literal",
+    "name_usable",
     "site_closed_to_crawlers",
     "site_config",
     "site_indexable",
@@ -315,4 +337,5 @@ __all__ = [
     "url_declared_per_request",
     "url_origin",
     "url_rule",
+    "url_usable",
 ]

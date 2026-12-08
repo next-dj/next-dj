@@ -131,7 +131,7 @@ Know what happens to the database
 A boundary runs its subtree inside a lazy savepoint.
 When the subtree fails, its database writes roll back, and so do the assets and the JS context values it registered.
 The writes of the error UI itself stay, and so does everything outside the database, such as a cache write, a sent email, or a call to another service.
-``BOUNDARIES["ATOMIC"]`` decides when the savepoint opens, see :doc:`/content/topics/boundaries/errors` for the rules and :doc:`run-a-page-in-a-transaction` for the statements.
+``BOUNDARIES["ATOMIC"]`` decides when it opens in autocommit, see :doc:`/content/topics/boundaries/errors` for the rules and :doc:`run-a-page-in-a-transaction` for the statements.
 
 Retry
 ~~~~~

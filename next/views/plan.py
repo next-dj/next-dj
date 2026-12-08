@@ -55,8 +55,8 @@ from next.templatetags.next_static import (
 from next.templatetags.pages import RootLayoutNode, TemplatePlaceholderNode
 from next.utils import template_edits_watched
 
-from .containers import compile_containers
-from .fixed import fixed_digests, slot_view
+from .containers import compiled_containers
+from .fixed import SlotViews, fixed_digests
 
 
 if TYPE_CHECKING:
@@ -376,7 +376,7 @@ class PagePlans:
                 marks
                 and links is not None
                 and links.compiled
-                and compile_containers(shape, links)
+                and compiled_containers(shape, links)
             )
             if opened:
                 reached = reach(shape, page_template_path(file_path))
@@ -412,8 +412,8 @@ class PagePlans:
             fragments=fragments,
             layers=layers,
             fixed=partial(_fixed, page, file_path),
-            slot=None if template is None else partial(slot_view, template),
-            compiler=compile_containers,
+            slot=None if template is None else SlotViews(template),
+            compiler=compiled_containers,
         )
         plan = PagePlan(
             links=links is not None,

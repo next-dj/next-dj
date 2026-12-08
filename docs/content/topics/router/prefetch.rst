@@ -262,7 +262,7 @@ A browser prefetch is a document request with ``Sec-Purpose: prefetch``.
 ``request.next.purpose`` is ``speculation``, and the page is assembled whole, every deferred job included, without a stream.
 
 A string or a mapping that names another eagerness, asks for ``prerender``, or holds another key emits no rules and is reported as :checkcode:`next.router.E003`.
-A value that is neither ``None``, a string, nor a mapping is reported as :checkcode:`next.conf.E002` and read as ``None``.
+A value that is neither ``None``, a string, nor a mapping is reported as :checkcode:`next.conf.E005` and read as ``None``.
 
 .. seealso::
 

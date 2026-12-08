@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import pytest
-
-from tests.support import MockAutoreloadSender
+from django.utils.autoreload import StatReloader
 
 
 @pytest.fixture()
-def mock_autoreload_sender() -> MockAutoreloadSender:
-    """Minimal sender stub for ``autoreload_started`` signal tests."""
-    return MockAutoreloadSender()
+def autoreload_sender() -> StatReloader:
+    """Return a stopped reloader, so the observer its signal starts ends at once."""
+    reloader = StatReloader()
+    reloader.stop()
+    return reloader

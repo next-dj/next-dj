@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
-from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBadRequest,
+    HttpResponseForbidden,
+    HttpResponseRedirect,
+)
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from notes.models import Tenant
@@ -11,8 +17,6 @@ from notes.models import Tenant
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-    from django.http import HttpRequest
 
 
 HEADER_NAME = "HTTP_X_TENANT"
@@ -23,6 +27,19 @@ HOME_PATH = "/"
 MISSING_TENANT_BODY = "Missing X-Tenant header."
 MISSING_TENANT_DEBUG_HINT = " In DEBUG you may also pass ?tenant=<slug> for a demo."
 UNKNOWN_TENANT_BODY = "Unknown tenant."
+SUSPENDED_TENANT_BODY = "This workspace is suspended and read-only."
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class TenantRequest(HttpRequest):
+    """A request `TenantMiddleware` let through, which always carries its tenant."""
+
+    tenant: Tenant
+
+
+def attach_tenant(request: HttpRequest, tenant: Tenant) -> None:
+    """Bind `tenant` to `request` for everything downstream of the middleware."""
+    cast("TenantRequest", request).tenant = tenant
 
 
 def get_active_tenant(request: HttpRequest) -> Tenant | None:
@@ -39,6 +56,7 @@ class TenantMiddleware:
     """Resolve the active tenant for every request out of the `X-Tenant` header.
 
     Safe only behind a reverse proxy that derives the slug and overwrites the header.
+    A suspended tenant keeps reading and is refused every write here, in one place.
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -68,7 +86,10 @@ class TenantMiddleware:
             response.set_cookie(COOKIE_NAME, slug, httponly=True, samesite="Lax")
             return response
 
-        request.tenant = tenant  # type: ignore[attr-defined]
+        if not tenant.is_active and request.method not in SAFE_METHODS:
+            return HttpResponseForbidden(SUSPENDED_TENANT_BODY)
+
+        attach_tenant(request, tenant)
         return self._get_response(request)
 
 

@@ -18,7 +18,7 @@ They walk through the checklist, the static file pipeline, the server choice, an
 .. rubric:: Pipeline and server
 
 :doc:`static-files`
-   How ``collectstatic`` and the static pipeline behave in production.
+   How ``collectstatic`` and the asset pipeline behave in production.
 
 :doc:`wsgi-asgi`
    Choosing a server, wiring next.dj into it, and estimating capacity for realtime streams.

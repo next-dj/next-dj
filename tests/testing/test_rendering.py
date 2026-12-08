@@ -4,13 +4,13 @@ from unittest.mock import patch
 import pytest
 from django.test import RequestFactory
 
+from next.assets import AssetCollector
 from next.components import ComponentInfo, FileComponentsBackend, components_manager
 from next.components.registry import DeferredComponents
 from next.defer import boundary_settled
 from next.defer.markers import JobState
 from next.pages.manager import page
 from next.seeding import TEMPLATE_PATH_KEY
-from next.static import StaticCollector
 from next.testing import (
     capture_signals,
     override_component_backends,
@@ -207,12 +207,12 @@ class TestRenderComponentByNameFrame:
         (inner / "component.djx").write_text("<span>inner</span>")
         (inner / "component.css").write_text(".inner {}")
         (root / "outer.djx").write_text(_COMPOSING_TEMPLATE)
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         with (
             override_component_backends(components_config(root)),
             patch(
-                "next.static.backends.staticfiles_storage.url",
+                "next.assets.backends.staticfiles_storage.url",
                 return_value="/static/next/components/inner.css",
             ),
         ):
@@ -231,12 +231,12 @@ class TestRenderComponentByNameFrame:
         card.mkdir(parents=True)
         (card / "component.djx").write_text("<span>card</span>")
         (card / "component.css").write_text(".card {}")
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         with (
             override_component_backends(components_config(root)),
             patch(
-                "next.static.backends.staticfiles_storage.url",
+                "next.assets.backends.staticfiles_storage.url",
                 return_value="/static/next/components/card.css",
             ),
         ):

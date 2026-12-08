@@ -33,7 +33,7 @@ The collected layouts are composed in order, with the closest layout wrapping th
 The walk does not stop at the page root.
 A ``layout.djx`` in a directory above the page root, such as the application package directory, also joins the chain and wraps every page below it.
 Keep layout files inside the page tree unless that wrapping is intended.
-A layout above the page tree root wraps the page but serves no co-located assets, and :checkcode:`next.static.W015` reports a ``layout.css`` or ``layout.js`` there.
+A layout above the page tree root wraps the page but serves no co-located assets, and :checkcode:`next.assets.W015` reports a ``layout.css`` or ``layout.js`` there.
 A ``{% layout root %}`` marker in a layout ends the walk, see :ref:`topics-layouts-root`.
 
 .. code-block:: text
@@ -170,7 +170,7 @@ Zones.
    A zone written in a cut layout is not part of the composed template of a page under the root.
    A partial request from such a page that names that zone gets the unknown zone answer.
 
-Static assets.
+Assets.
    The co-located ``layout.css`` and ``layout.js`` of a cut layout are not collected for the page, because discovery reads the same cut chain composition does.
    Each layout is named after the deepest page tree root that holds it, so a layout of a ``DIRS`` root keeps its own key on a page of an application tree.
    The root layout keeps its own co-located assets, and so do the layouts between the page and the root.
@@ -188,7 +188,7 @@ Checks
 :checkcode:`next.pages.E042` reports a marker that stands in the wrong place or repeats.
 :checkcode:`next.pages.W021` reports a layout that writes ``<html`` without a working marker while a layout further out exists, since the page would carry two documents.
 :checkcode:`next.pages.W022` reports a marker in a ``template.djx`` or a component template, where the tag has no effect.
-:checkcode:`next.static.W015` reports co-located assets on a layout above the page tree root.
+:checkcode:`next.assets.W015` reports co-located assets on a layout above the page tree root.
 See :doc:`/content/howto/give-a-section-its-own-document-shell` for the full recipe.
 
 Layout template contract
@@ -222,7 +222,7 @@ The ``check_layout_templates`` system check emits :checkcode:`next.pages.W001` f
 The check walks every layout of the chain of every page, so both codes surface for a layout in a folder with no page of its own, in a ``DIRS`` root, and above the page tree root, under any application.
 A layout that a root layout cuts away from every chain is judged too, because the check reads the whole ancestry and ignores the cut.
 
-Layouts can declare layout-level CSS and JS through the static collector tags shown above.
+Layouts can declare layout-level CSS and JS through the asset collector tags shown above.
 The tags also live in inner layouts when you want a section-scoped style sheet.
 ``{% metadata %}`` renders the title and the rest of the head from the metadata the pages declare, so no layout writes a ``<title>`` of its own, see :doc:`seo/metadata`.
 
@@ -334,15 +334,15 @@ Use an empty layout that contains only the placeholder.
 
 A sibling ``page.py`` in the same directory can publish inherited context for every page under ``/api/`` without that layout injecting any visible markup.
 
-Layout scoped static assets
+Layout scoped assets
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Co-locate ``layout.css`` next to ``layout.djx`` to ship styles that apply only to pages under that directory.
-The static collector emits the file only when a request reaches a page below that layout.
+The asset collector emits the file only when a request reaches a page below that layout.
 
 The root layout is the site-wide case of the same rule, because every page sits below it.
 A ``layout.css`` beside the root ``layout.djx`` of the page tree reaches every page of that tree, except the pages under a ``{% layout root %}`` layout that cuts it away.
-A ``layout.css`` beside the ``layout.djx`` of a ``DIRS`` root that has a key reaches the pages of every tree too, under a name that starts with the key of that root, see :ref:`topics-static-name-resolution-colocated`.
+A ``layout.css`` beside the ``layout.djx`` of a ``DIRS`` root that has a key reaches the pages of every tree too, under a name that starts with the key of that root, see :ref:`topics-assets-name-resolution-colocated`.
 A layout under no page tree root, or under a root with no key, wraps pages but serves no assets to a page inside a tree.
 A ``{% use_style %}`` tag in the root layout adds a file staticfiles serves or a URL a third party hosts, see :doc:`/content/howto/ship-a-site-wide-stylesheet`.
 
@@ -393,16 +393,16 @@ Context processors are applied after every ``@context`` callable finishes but be
 They contribute variables that every layout and every page template can use.
 Because they run last, a processor that returns the same key as a ``@context`` function overwrites that value.
 Processor-to-processor duplicates are resolved by dotted path, keeping the first occurrence.
-See :doc:`context` under *Resolution order* for the full merge order and the **first** ``TEMPLATES`` entry rule.
+See :doc:`context` under *Resolution order* for the full merge order and the rule of the first ``TEMPLATES`` entry that names the framework backend.
 A processor that raises ``TypeError``, ``ValueError``, ``AttributeError``, or ``KeyError`` is logged and swallowed by default.
 Set ``STRICT_CONTEXT = True`` to re-raise those exceptions instead.
 Any other exception type propagates regardless of the setting.
 Semantics live in :ref:`ref-settings`.
 
-Static collector
+Asset collector
 ~~~~~~~~~~~~~~~~
 
-The static collector runs once per request.
+The asset collector runs once per request.
 Both layouts and the page contribute to the same collection slot.
 A ``{% collect_styles %}`` tag inside an inner layout still emits every collected stylesheet, not only the ones declared in that layout.
 

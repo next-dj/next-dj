@@ -14,7 +14,7 @@ from next.components.facade import get_component, render_component
 from next.components.manager import components_manager
 from next.components.renderers import COMPONENT_PROPS_CONTEXT_KEY
 from next.interpolation import interpolation_of, scoped
-from next.ports import static_assets_slot
+from next.ports import assets_slot
 from next.requests import next_of
 from next.seeding import EMPTY_FRAME, RenderFrame, current_ambient_frame
 from next.utils import resolve_base_dir
@@ -25,8 +25,8 @@ from .errors import UnregisteredComponentError
 if TYPE_CHECKING:
     from django.forms.utils import ErrorList
 
+    from next.assets import AssetCollector
     from next.components.info import ComponentInfo
-    from next.static import StaticCollector
 
 
 _UNBOUND_ANCHOR_NAME: Final[str] = "<unbound-widget>"
@@ -122,7 +122,7 @@ class ComponentWidget(django_forms.Widget):
                 anchor,
                 components_manager.collect_visible_components(Path(anchor)),
             )
-        static_assets_slot.get().collect_component_assets(info, frame.collector)
+        assets_slot.get().collect_component_assets(info, frame.collector)
         formatted = self.format_value(value)
         scope = scoped({"name": name, "value": formatted, "errors": self._errors})
         merged = _interpolate(self.build_attrs(self.attrs, attrs or {}), scope)
@@ -163,11 +163,11 @@ class ComponentFileWidget(ComponentWidget, django_forms.FileInput):
 
 
 def bind_component_widgets(
-    form: "django_forms.BaseForm | django_forms.BaseFormSet",
+    form: "django_forms.BaseForm | django_forms.BaseFormSet[django_forms.BaseForm]",
     *,
     template_path: str | Path | None,
     request: HttpRequest | None = None,
-    collector: "StaticCollector | None" = None,
+    collector: "AssetCollector | None" = None,
     page_module_path: str | Path | None = None,
     action_anchor: str | Path | None = None,
     with_errors: bool = False,
@@ -188,7 +188,7 @@ def bind_component_widgets(
 
 
 def _bind_frame(
-    form: "django_forms.BaseForm | django_forms.BaseFormSet",
+    form: "django_forms.BaseForm | django_forms.BaseFormSet[django_forms.BaseForm]",
     frame: RenderFrame,
     *,
     with_errors: bool,

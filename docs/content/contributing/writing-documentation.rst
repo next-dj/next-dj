@@ -101,7 +101,7 @@ Checklist for settings and system checks.
    Read the code path that implements it (start from ``next/conf/defaults.py`` for settings).
    Write or update the canonical description in ``ref/settings.rst`` or ``ref/system-checks.rst``, then make every other mention a sentence-level cross-reference or a ``.. seealso::`` pointer.
    This prevents the divergence where ``ref/`` and ``deployment/`` describe the same flag with different meanings.
-   When you add, change, or retire a ``next.*.checks`` error or warning id, write the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, and never reuse a retired number for another condition, as :doc:`/content/ref/system-checks` states.
+   When you add, change, or retire a ``next.*.checks`` error or warning id, write the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, give a changed condition a new number, and never reuse the number of a removed code, as :doc:`/content/ref/system-checks` states.
 
 Version numbers and compatibility notes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -207,9 +207,9 @@ The table below lists the public package, its primary narrative page, and its re
    * - ``next.forms``
      - :doc:`/content/topics/forms/index`
      - :doc:`/content/ref/forms`
-   * - ``next.static``
-     - :doc:`/content/topics/static-assets/index`
-     - :doc:`/content/ref/static`
+   * - ``next.assets``
+     - :doc:`/content/topics/assets/index`
+     - :doc:`/content/ref/assets`
    * - ``next.partial``
      - :doc:`/content/topics/partial-rendering/index`
      - :doc:`/content/ref/partial`
@@ -259,7 +259,7 @@ The table below lists the public package, its primary narrative page, and its re
      - :doc:`/content/faq/troubleshooting`
      - :doc:`/content/ref/system-checks`
    * - ``next.templatetags``
-     - :doc:`/content/topics/static-assets/template-tags`, :doc:`/content/topics/forms/templates`
+     - :doc:`/content/topics/assets/template-tags`, :doc:`/content/topics/forms/templates`
      - :doc:`/content/ref/template-tags`
    * - ``next.ports``
      - :doc:`/content/topics/extending`

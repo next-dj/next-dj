@@ -8,16 +8,17 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 from django.conf import settings as django_settings
 from django.test import override_settings
 
+from next.assets.manager import get_asset_manager
 from next.components.manager import components_manager
-from next.deps.resolver import resolver
+from next.deps.resolver import current_resolver
 from next.forms.backends import ActionRegistration
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
-from next.static.manager import get_static_manager
 
 
 if TYPE_CHECKING:
@@ -25,8 +26,8 @@ if TYPE_CHECKING:
 
     from django import forms as django_forms
 
+    from next.assets.collector import AssetCollector
     from next.deps.providers import ParameterProvider
-    from next.static.collector import StaticCollector
 
 
 @contextlib.contextmanager
@@ -47,6 +48,7 @@ def override_dependency(name: str, value: object) -> Generator[None]:
 
     Any previous dependency registered under `name` is restored on exit.
     """
+    resolver = current_resolver()
     previous = resolver.get_dependency(name)
     resolver.register_dependency(name, lambda: value)
     try:
@@ -64,6 +66,7 @@ def override_provider(provider: ParameterProvider) -> Generator[None]:
 
     Placed first, it wins over any auto-registered provider for the same parameter.
     """
+    resolver = current_resolver()
     resolver.prepend_provider(provider)
     try:
         yield
@@ -114,42 +117,39 @@ def override_component_backends(*configs: dict[str, Any]) -> Generator[None]:
 
 
 @dataclass(slots=True)
-class StaticCollectorProxy:
+class AssetCollectorProxy:
     """Handle that exposes the collector most recently built inside a patch."""
 
-    collector: StaticCollector | None = None
+    collector: AssetCollector | None = None
 
 
 @contextlib.contextmanager
-def patch_static_collector(
-    factory: Callable[[], StaticCollector] | None = None,
-) -> Generator[StaticCollectorProxy]:
-    """Replace `default_manager.create_collector` for the block.
+def patch_asset_collector(
+    factory: Callable[[], AssetCollector] | None = None,
+) -> Generator[AssetCollectorProxy]:
+    """Replace `create_collector` of the asset manager for the block.
 
     The yielded proxy holds the latest collector, so tests skip parsing HTML.
     """
-    manager = get_static_manager()
+    manager = get_asset_manager()
     original = manager.create_collector
-    proxy = StaticCollectorProxy()
+    proxy = AssetCollectorProxy()
 
-    def _create() -> StaticCollector:
+    def _create() -> AssetCollector:
         collector = factory() if factory is not None else original()
         proxy.collector = collector
         return collector
 
-    manager.create_collector = _create  # type: ignore[method-assign]
-    try:
+    with mock.patch.object(manager, "create_collector", _create):
         yield proxy
-    finally:
-        manager.create_collector = original  # type: ignore[method-assign]
 
 
 __all__ = [
-    "StaticCollectorProxy",
+    "AssetCollectorProxy",
     "override_component_backends",
     "override_dependency",
     "override_form_action",
     "override_next_settings",
     "override_provider",
-    "patch_static_collector",
+    "patch_asset_collector",
 ]

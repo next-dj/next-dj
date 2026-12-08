@@ -219,12 +219,16 @@ def action_endpoint(meta: "ActionMeta") -> Endpoint:
     """
     source = Path(meta["file_path"])
     owner = owner_rule(source)
+    opened = meta.get("public", False)
     if owner is None:
-        rule = guard_rule(meta)
+        rule = joined([guard_rule(meta)], public=opened)
         broken = None
     else:
-        rule = joined([owner.rule, guard_rule(meta)], public=owner.rule.public)
+        public = opened or owner.rule.public
+        rule = joined([owner.rule, guard_rule(meta)], public=public)
         broken = owner.broken
+    if opened and not rule.requirements:
+        rule = replace(rule, sources=(source,))
     return Endpoint("action", meta["name"], source, rule, default_login(rule), broken)
 
 

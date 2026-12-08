@@ -1,16 +1,16 @@
 """Compile the navigation containers of a template into nodes that mark their own links.
 
 The page then pays for the size of its navigation, not for the size of its document.
+The pass runs while a held framework template compiles, before anything reads it.
 """
 
 from __future__ import annotations
 
 import re
-import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final, cast
 
-from django.template import Node, NodeList, Template
+from django.template import Node, NodeList
 from django.template.base import TextNode, VariableNode
 from django.template.defaulttags import (
     CommentNode,
@@ -33,7 +33,8 @@ from next.pages.metadata.nodes import MetadataNode
 from next.pages.nodes import LayoutSlotNode
 from next.partial.zone import ZONE_ATTR, ZoneNode
 from next.permissions.nodes import HasPermNode
-from next.router.links import fold
+from next.router.digest import fold
+from next.router.links import active_links
 from next.templatetags.next_static import (
     asset,
     collect_head,
@@ -48,6 +49,9 @@ from next.utils import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 
 
 if TYPE_CHECKING:
+    from django.template import Template
+    from django.template.base import Parser
+
     from next.router.links import TemplateLinks
 
 
@@ -57,7 +61,6 @@ _NAME: Final = re.compile(r"</?([a-zA-Z][^\t\n\f\r />]*)")
 _TAG_STOP: Final = re.compile(r"[\"'>]")
 _RAW: Final = frozenset({*RAW_TEXT_ELEMENTS, "template", "plaintext"})
 _TEXT, _TAG, _QUOTED, _RAW_TEXT, _COMMENT = range(5)
-_HELD: Final = "_next_containers"
 _NEUTRAL: Final = (
     VariableNode,
     MetadataNode,
@@ -89,7 +92,7 @@ _BLOCKS: Final = (
     TemplatePlaceholderNode,
     ZoneNode,
 )
-_lock = threading.Lock()
+_KEY: Final = "next.containers"
 
 
 class _BlindError(Exception):
@@ -123,16 +126,18 @@ class _Lexer:
         events: list[_Event] = []
         at, size = 0, len(text)
         while at < size:
-            at = self._step(text, at, events)
+            mode = self.mode
+            if mode == _TEXT:
+                at = self._in_text(text, at, events)
+            elif mode == _TAG:
+                at = self._in_tag(text, at, events)
+            else:
+                at = self._past(text, at)
         return events
 
-    def _step(self, text: str, at: int, events: list[_Event]) -> int:
-        """Consume the text from `at` in the current mode and return where it stops."""
+    def _past(self, text: str, at: int) -> int:
+        """Move past the quoted value, raw text or comment the lexer stands in."""
         mode = self.mode
-        if mode == _TEXT:
-            return self._in_text(text, at, events)
-        if mode == _TAG:
-            return self._in_tag(text, at, events)
         if mode == _QUOTED:
             end, step = text.find(self.quote, at), 1
         elif mode == _RAW_TEXT:
@@ -376,8 +381,10 @@ class _Walk:
         return cut
 
     def piece(self, node: TextNode, text: str) -> None:
-        """Append a text node holding `text`, carrying the origin of `node`."""
-        if text:
+        """Append a text node holding `text`, `node` itself when it holds all of it."""
+        if text == node.s:
+            self.out.append(node)
+        elif text:
             self.out.append(_text(text, node))
 
     def begin(self, opening: _Opening) -> None:
@@ -410,32 +417,30 @@ def _text(text: str, source: TextNode) -> TextNode:
     return piece
 
 
-def compile_containers(template: Template, links: TemplateLinks) -> bool:
-    """Wrap the containers of `template` once, whether its source shows every one.
+def mark_containers(nodelist: NodeList, parser: Parser) -> None:
+    """Wrap the containers of a compiling template, noting whether its source shows all.
 
     A container behind a tag of unknown output keeps the document pass, and one a
     variable writes as safe markup is left to the client.
     """
-    held = template.__dict__.get(_HELD)
-    if held is None:
-        with _lock:
-            held = template.__dict__.get(_HELD) or (
-                links.containers,
-                _compiled(template, links),
-            )
-            setattr(template, _HELD, held)
-    return bool(held[0] == links.containers and held[1])
-
-
-def _compiled(template: Template, links: TemplateLinks) -> bool:
-    """Wrap the containers of `template` when its walk finds no blind spot."""
+    links = active_links()
+    if links is None or not links.compiled:
+        return
     compiler = _Compiler(links)
     try:
-        compiler.nodes(template.nodelist, _Lexer(), wrapping=True)
+        compiler.nodes(nodelist, _Lexer(), wrapping=True)
     except _BlindError:
-        return False
-    compiler.apply()
-    return True
+        shown = False
+    else:
+        compiler.apply()
+        shown = True
+    parser.extra_data[_KEY] = (links.containers, shown)
 
 
-__all__ = ["compile_containers"]
+def compiled_containers(template: Template, links: TemplateLinks) -> bool:
+    """Whether `template` compiled with every container of `links` marking its links."""
+    held: object = template.extra_data.get(_KEY)
+    return held == (links.containers, True)
+
+
+__all__ = ["compiled_containers", "mark_containers"]

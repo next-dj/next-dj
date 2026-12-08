@@ -74,7 +74,7 @@ Modules
 ``next.partial.patches``.
    The ``Patches`` builder and the ``PatchResponse`` it serialises into.
    Every verb has a method of its own, ``morph``, ``replace``, ``inner``, ``append``, ``prepend``, ``remove``, ``refresh``, ``toast``, ``event``, ``layer_open``, ``layer_close``, ``push_url``, ``replace_url``, ``redirect``, ``context``, and ``meta``.
-   The builder also has ``morph_zone`` and ``morph_foreign_zone``, which render before recording.
+   The builder also has ``morph_zone``, ``morph_foreign_zone``, and ``morph_url``, which render before recording.
    It has ``add_asset`` for an asset the render did not collect and ``op`` for a registered project verb.
 
 ``next.partial.envelope``.
@@ -97,14 +97,11 @@ Modules
 ``next.partial.sse``.
    ``PatchEventStream``, the long-lived response that emits envelopes as ``next-patches`` events, see :doc:`/content/topics/partial-rendering/sse`.
 
-``next.partial.origin``.
-   ``resolve_partial_origin``, which names the host page a request morphs out of band.
-
 ``next.partial.shaping.shaper``.
    ``FormShaper``, the default ``ResponseShaper`` of every form backend.
 
 ``next.partial.errors``.
-   The thirteen exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``CrossSiteHrefError``.
+   The fourteen exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``UnsafeHrefError``.
 
 ``next.partial.checks``.
    The largest checks package in the framework, split into ``backends``, ``forms``, ``intercepts``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.
@@ -146,7 +143,7 @@ A zone declared inside the body of another zone renders as part of that body, so
 ``ZoneInfo.nested`` holds those names, computed once when the template is first indexed, and ``_context_zone_names`` unions them into the batch before ``build_render_context`` sees it.
 The context registry then skips any ``@context`` whose declared zones are disjoint from that widened set, which is what keeps a zone render from paying for the whole page's context.
 
-Fifth it renders each zone body through ``render_zone_body``, which returns the bare body and the wrapped element, and it seeds a fresh ``StaticCollector`` so the co-located assets the bodies pull in ride back in the envelope.
+Fifth it renders each zone body through ``render_zone_body``, which returns the bare body and the wrapped element, and it seeds a fresh ``AssetCollector`` so the co-located assets the bodies pull in ride back in the envelope.
 
 Each zone body is timed on its own, the context build left out, and only when something listens to ``zone_rendered``, so a production render with no receiver pays no clock reads.
 
@@ -180,7 +177,7 @@ The composed page template itself is memoised by ``next.pages``, and the composi
 A zone render therefore costs no template compile on a warm process.
 
 ``asset_version`` is a process-wide ``memo(SETTINGS)`` of ``next.caches``.
-Every partial response stamps it, and the resolution reads the pinned ``VERSION``, then ``STATIC_VERSION``, then the manifest branch, which reads the storage's ``manifest_hash`` and hashes the staticfiles path mapping only when the storage records none, so it resolves once per configuration rather than once per request.
+Every partial response stamps it, and the resolution reads the pinned ``VERSION``, then ``ASSET_VERSION``, then the manifest branch, which reads the storage's ``manifest_hash`` and hashes the staticfiles path mapping only when the storage records none, so it resolves once per configuration rather than once per request.
 It is cleared on any settings change, because the storage behind the manifest hash is configured on the Django half of the settings.
 
 The partial intent is memoised on the request object, so the page view, the dispatcher, and a template tag all read one parse.

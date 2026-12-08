@@ -15,7 +15,9 @@ from next.urls import (
     URLParameterError,
     URLPatternParser,
 )
+from next.urls.parser import converted_kwargs, route_converters
 from next.views import page_view
+from tests.support.converters import ThirdsConverter, converters_registered
 
 
 def _noop_view(request):
@@ -368,3 +370,21 @@ class TestGeneratePatternsFileContext:
         assert [str(pattern.pattern) for pattern in patterns] == [""]
         assert str(page_file) in caplog.text
         assert "not routed" in caplog.text
+
+
+class TestConvertedKwargs:
+    """The kwargs of a route a converter other than Django's own builds."""
+
+    def test_a_project_or_unknown_converter_counts_and_a_stock_one_does_not(
+        self,
+    ) -> None:
+        route = "/a/<thirds:x>/<int:y>/<z>/<slug:s>/<uuid:u>/<path:p>/<unknown:w>/"
+        with converters_registered(thirds=ThirdsConverter()):
+            assert converted_kwargs(route) == {"x", "w"}
+
+    def test_a_stock_name_a_project_registered_again_counts(self) -> None:
+        with converters_registered(int=ThirdsConverter()):
+            assert converted_kwargs("/<int:y>/<str:t>/") == {"y"}
+
+    def test_a_bare_kwarg_reads_as_str(self) -> None:
+        assert route_converters("/<z>/<int:y>/") == {"z": "str", "y": "int"}

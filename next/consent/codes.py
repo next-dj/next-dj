@@ -5,21 +5,12 @@ from typing import Final
 from next.checks import CheckCode
 
 
-E_CONSENT_CATEGORIES_INVALID: Final = CheckCode("next.consent.E001")
-"""`CONSENT["CATEGORIES"]` is no list of names or lacks `necessary`.
-
-While it fires, `next.scripts.E005` stays silent, since the list is fixed first.
-"""
-
 E_CONSENT_BACKEND_INVALID: Final = CheckCode("next.consent.E002")
 """`CONSENT["BACKEND"]` does not import or is no `ConsentBackend` subclass.
 
 Pages still render with every visitor undecided and every category but `necessary`
 denied. Name a subclass by dotted path, or remove `BACKEND` to read the runtime cookie.
 """
-
-E_CONSENT_SERVER_RENDER_INVALID: Final = CheckCode("next.consent.E003")
-"""`CONSENT["SERVER_RENDER"]` is outside `"auto"`, `True`, and `False`."""
 
 E_CONSENT_CATEGORY_NAME_UNSAFE: Final = CheckCode("next.consent.E004")
 """A `CONSENT["CATEGORIES"]` name holds a character the consent cookie cannot carry.
@@ -41,6 +32,15 @@ E_CONSENT_MAX_AGE_INVALID: Final = CheckCode("next.consent.E006")
 A value that is not an int is replaced by the default age, and zero or less makes the
 browser drop the cookie at once, so the choice is not kept.
 """
+
+E_CONSENT_CATEGORIES_INVALID: Final = CheckCode("next.consent.E007")
+"""`CONSENT["CATEGORIES"]` is no list of names or lacks `necessary`.
+
+While it fires, `next.scripts.E005` stays silent, since the list is fixed first.
+"""
+
+E_CONSENT_SERVER_RENDER_INVALID: Final = CheckCode("next.consent.E008")
+"""`CONSENT["SERVER_RENDER"]` is outside `"auto"`, `True`, and `False`."""
 
 W_CONSENT_COOKIE_NOT_SECURE: Final = CheckCode("next.consent.W001")
 """The consent cookie's `secure` option is `False` while `SESSION_COOKIE_SECURE` is on.

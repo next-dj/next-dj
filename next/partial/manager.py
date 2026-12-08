@@ -59,7 +59,7 @@ def pinned_version(options: "Mapping[str, Any]") -> str | None:
 def _resolve_asset_version() -> str:
     """Resolve the asset version from the options, the project stamp, and the manifest.
 
-    A derived default reads `STATIC_VERSION` before it asks the staticfiles manifest.
+    A derived default reads `ASSET_VERSION` before it asks the staticfiles manifest.
     """
     options = partial_backend_manager.get().options
     pinned = pinned_version(options)
@@ -71,8 +71,8 @@ def _resolve_asset_version() -> str:
 
 
 def _project_version() -> str | None:
-    """Return the `STATIC_VERSION` deploy stamp, or None when the project sets none."""
-    version = next_framework_settings.STATIC_VERSION
+    """Return the `ASSET_VERSION` deploy stamp, or None when the project sets none."""
+    version = next_framework_settings.ASSET_VERSION
     return str(version) if version else None
 
 

@@ -10,7 +10,7 @@ from next.testing import override_next_settings
 from tests.support import inspect_parameter
 
 
-ANALYTICS = {"CATEGORIES": ["analytics"]}
+ANALYTICS = {"CATEGORIES": ["necessary", "analytics"]}
 
 
 def _handler(consent: Consent) -> Consent:

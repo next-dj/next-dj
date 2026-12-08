@@ -11,6 +11,31 @@ Set ``NEXT_FRAMEWORK`` in ``settings.py`` to override any of these values.
 
 For production-specific recommendations (which values to change and why), see :doc:`/content/deployment/settings`.
 
+Django settings the framework reads
+-----------------------------------
+
+The framework writes no Django setting.
+Its template tags reach the engines through ``next.templates.NextTemplates``, which a ``TEMPLATES`` entry names as its ``BACKEND``.
+
+.. code-block:: python
+   :caption: settings.py
+
+   TEMPLATES = [
+       {
+           "BACKEND": "next.templates.NextTemplates",
+           "DIRS": [],
+           "APP_DIRS": True,
+           "OPTIONS": {
+               "context_processors": ["django.template.context_processors.request"],
+           },
+       },
+   ]
+
+The backend takes the ``OPTIONS`` of ``DjangoTemplates`` and wraps them unchanged, appending the framework tag libraries to the ``builtins`` the entry lists.
+Without a ``loaders`` option it reads through the loaders of ``next.djx``, and a ``loaders`` option lists only those, which :checkcode:`next.apps.E006` enforces.
+Pages, layouts, and components compile on the first entry that names it, and their processors come from its ``context_processors``.
+``manage.py check`` reports :checkcode:`next.apps.E005` when no entry names it, see :ref:`ref-template-tags-backend`.
+
 Key naming
 ----------
 
@@ -21,7 +46,7 @@ A plural ``*_BACKENDS`` key holds an ordered list of sources the manager consult
 Partial rendering uses a single protocol backend, so only the first entry runs.
 
 A singular ``*_BACKEND`` key holds the one engine for a concern.
-A subsystem prefix (``PAGE_``, ``COMPONENT_``, ``STATIC_``, ``FORM_``, ``URL_``, ``TEMPLATE_``, ``JS_``, ``PARTIAL_``) groups related keys.
+A subsystem prefix (``PAGE_``, ``COMPONENT_``, ``ASSET_``, ``FORM_``, ``URL_``, ``TEMPLATE_``, ``JS_``, ``PARTIAL_``) groups related keys.
 ``NEXT_JS_OPTIONS`` stands outside the prefix scheme and configures the bundled client runtime.
 ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``DEFER``, ``COMPRESSION``, and ``ROUTER`` stand outside it as the scopes of one concern each, and ``CSRF_DELIVERY``, ``CSP_NONCE``, and ``DEV_SERVER`` as single values.
 
@@ -44,6 +69,7 @@ Filling in what a single entry leaves out belongs to the code that consumes the 
 
 Every scope is such a consumer and answers the default of a sub-key the project leaves out, see :doc:`conf`.
 ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, and ``CONSENT`` are read through ``next.conf.scopes.scope_value``, ``DEFER`` through ``next.conf.defer.defer_option``, and ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``COMPRESSION``, and ``ROUTER`` through a reader that takes the whole scope at once.
+``next.conf.scopes.scope_setting`` reads one key of a scope through the predicate its system check asks too, and raises :exc:`~django.core.exceptions.ImproperlyConfigured` for a value the predicate refuses rather than answering the default.
 A nested ``OPTIONS`` inside a scope still comes from the project alone once the project sets it.
 
 A single backend dict follows the rule like any other key.
@@ -52,17 +78,17 @@ Write the whole entry, ``BACKEND`` included.
 
 Each key accepts one shape, and a value of any other type is never merged into it.
 
-- The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``STATIC_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``) accept a list.
+- The list keys (``PAGE_BACKENDS``, ``COMPONENT_BACKENDS``, ``ASSET_BACKENDS``, ``FORM_ACTION_BACKENDS``, ``PARTIAL_BACKENDS``, ``TEMPLATE_LOADERS``, ``FORM_ANCHOR_FILES``) accept a list or a tuple.
 - The mapping keys (``NEXT_JS_OPTIONS``, ``FORM_WIZARD_BACKEND``, ``METADATA``, ``REALTIME``, ``SITE``, ``SEO``, ``CONSENT``, ``TRANSACTIONS``, ``BOUNDARIES``, ``LOADER``, ``DEFER``, ``COMPRESSION``, ``ROUTER``) accept a dict.
-- The dotted-path keys (``URL_RESOLVER``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``) accept a string naming an importable class, and ``JS_CONTEXT_SERIALIZER`` accepts such a dotted path or ``None``.
+- The dotted-path keys (``URL_RESOLVER``, ``ROUTE_VISIBILITY``, ``DEPENDENCY_RESOLVER``, ``DEV_SERVER``, ``COMPONENT_TEMPLATE_LOADER``) accept a string naming an importable class, and ``JS_CONTEXT_SERIALIZER`` accepts such a dotted path or ``None``.
 - ``CSRF_DELIVERY`` accepts a string naming a mode.
-- ``STATIC_VERSION`` accepts a string or ``None``.
+- ``ASSET_VERSION`` accepts a string or ``None``.
 - ``URL_NAME_TEMPLATE`` also accepts a string, but a format template such as ``page_{name}`` rather than a dotted path.
-- The bool flags (``LOGIN_REQUIRED``, ``STRICT_CONTEXT``, ``STRICT_LOADING``, ``LAZY_COMPONENT_MODULES``, ``FORM_AUTODISCOVER``, ``STATIC_DISCOVERY_CACHE``, ``CSP_NONCE``) accept any value and pass through ``bool()``.
+- The bool flags (``LOGIN_REQUIRED``, ``STRICT_CONTEXT``, ``STRICT_LOADING``, ``LAZY_COMPONENT_MODULES``, ``FORM_AUTODISCOVER``, ``ASSET_DISCOVERY_CACHE``, ``CSP_NONCE``) accept ``True`` or ``False`` and nothing else, so a string such as ``"false"`` never reads as true.
 
-A mistyped value is reported at ``manage.py check`` as :checkcode:`next.conf.E002`, or under the code the key owns where it carries one, and a bool flag holding a non-bool is reported as :checkcode:`next.conf.W001`.
+A mistyped value, a bool flag holding a non-bool included, is reported at ``manage.py check`` as :checkcode:`next.conf.E005`, or under the code the key owns where it carries one.
 The checks and the startup read the default in its place, so ``manage.py check``, ``runserver``, and ``migrate`` reach the report rather than a traceback, and the refusal waits for the first request.
-``JS_CONTEXT_SERIALIZER`` is the one key a mistyped value never refuses requests for, since its reader falls back to the JSON serializer and :checkcode:`next.static.W003` warns about it.
+``JS_CONTEXT_SERIALIZER`` is the one key a mistyped value never refuses requests for, since its reader falls back to the JSON serializer and :checkcode:`next.assets.W003` warns about it.
 A top-level key that is not in this catalog is reported as :checkcode:`next.conf.E001`, and the merged view raises ``AttributeError`` for it, so a typo never reaches a read site as a default.
 See :doc:`system-checks` for the conditions.
 
@@ -118,10 +144,10 @@ Default value.
        }
    ]
 
-STATIC_BACKENDS
+ASSET_BACKENDS
 ~~~~~~~~~~~~~~~
 
-List of static backend configurations.
+List of asset backend configurations.
 
 Default value.
 
@@ -129,17 +155,17 @@ Default value.
 
    [
        {
-           "BACKEND": "next.static.StaticFilesBackend",
+           "BACKEND": "next.assets.StaticFilesBackend",
            "OPTIONS": {},
        }
    ]
 
-The first static backend's ``OPTIONS`` dict accepts ``JS_CONTEXT_POLICY``, a dotted path to a conflict-resolution class.
-The static manager applies the policy when two context functions publish the same key for serialisation.
-See :doc:`/content/topics/static-assets/js-context` under *Key conflict policy* for the available policies and an example.
+The first asset backend's ``OPTIONS`` dict accepts ``JS_CONTEXT_POLICY``, a dotted path to a conflict-resolution class.
+The asset manager applies the policy when two context functions publish the same key for serialisation.
+See :doc:`/content/topics/assets/js-context` under *Key conflict policy* for the available policies and an example.
 
 The same ``OPTIONS`` dict accepts ``DEDUP_STRATEGY``, a dotted path to a dedup strategy class the collector instantiates once per request to drop assets several components register more than once.
-See :doc:`/content/topics/static-assets/deduplication` for the bundled strategies and the custom-strategy protocol.
+See :doc:`/content/topics/assets/deduplication` for the bundled strategies and the custom-strategy protocol.
 
 FORM_ACTION_BACKENDS
 ~~~~~~~~~~~~~~~~~~~~
@@ -194,6 +220,7 @@ It reads no ``OPTIONS`` keys.
 The bundled ``CacheFormWizardBackend`` stores drafts in the Django cache instead.
 It reads two keys from ``OPTIONS``.
 ``CACHE_ALIAS`` names the cache to use, defaulting to ``"default"``, and ``TIMEOUT`` sets the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
+A value off its shape, an ``OPTIONS`` that is no dict, an empty or non-string ``CACHE_ALIAS``, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
 
 Set ``BACKEND`` to a dotted path that subclasses ``FormWizardBackend`` to swap the persistence layer.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
@@ -206,8 +233,8 @@ PARTIAL_BACKENDS
 List of partial protocol backend configurations.
 The first entry is active and owns the patch wire format that partial rendering serialises over HTTP and Server-Sent Events.
 Entries after the first are ignored, and ``manage.py check`` reports them with :checkcode:`next.partial.W005`.
-The value has to be a list, since any other shape leaves the default in place and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
-``manage.py check`` reports it as :checkcode:`next.partial.E006` from the partial checks, which own the shape probe for this key.
+The value has to be a list or a tuple, since any other shape leaves the default in place and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
+``manage.py check`` reports it as :checkcode:`next.partial.E020` from the partial checks, which own the shape probe for this key.
 
 Default value.
 
@@ -240,8 +267,9 @@ A version that never changes leaves the version guard silent at runtime, so a de
 ``SSE.HEARTBEAT_SECONDS`` is the keepalive period in seconds of a ``PatchEventStream`` with an async source and of every ``TopicStream``, and ``SSE.RETRY_MS`` is the ``EventSource`` reconnect hint in milliseconds sent in the leading stream frame.
 Under ASGI the same period bounds a blocked write, so a client whose send stays blocked for one to two heartbeats is dropped.
 
-``SSE`` is a dict or ``None``, the heartbeat ``None`` or a finite number above ``0``, and the retry hint ``None`` or an integer from ``0`` that is not a bool.
-``None`` takes the default, and a wrong value falls back to the default at runtime while :checkcode:`next.partial.E014` reports it.
+``OPTIONS`` and ``SSE`` are a dict or ``None``, the heartbeat ``None`` or a finite number above ``0``, and the retry hint ``None`` or an integer from ``0`` that is not a bool.
+An ``OPTIONS`` that is no dict raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the backend is built.
+``None`` takes the default, and a wrong value raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first stream that reads it, while :checkcode:`next.partial.E021` reports it earlier.
 ``REALTIME['HEARTBEAT']`` times the WebSocket ping and recheck instead, see `REALTIME`_.
 
 See :doc:`/content/topics/partial-rendering/reference` for the wire protocol and :doc:`/content/topics/partial-rendering/sse` for the stream contract.
@@ -279,7 +307,9 @@ Default value.
        "TUNNEL": {"CONCURRENCY": 4, "TIMEOUT": 30.0, "MAX_REPLY_BYTES": 1048576},
    }
 
-``BROKER.BACKEND`` names a ``BrokerBackend`` subclass, and ``BROKER.OPTIONS`` belongs to that backend.
+A key the project leaves out takes its default, and a value outside the shape of its key raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read, so a server that runs no system checks refuses it too, while the check named for the key reports it earlier.
+
+``BROKER.BACKEND`` names a ``BrokerBackend`` subclass, and ``BROKER.OPTIONS`` belongs to that backend, a mapping or ``None`` for none.
 
 .. list-table:: Broker options per shipped backend
    :header-rows: 1
@@ -326,7 +356,7 @@ A process that serves pages without mounting the socket, such as a WSGI worker n
 An explicit list that names ``ws`` offers it whether or not the process mounts the socket, so the first negotiation in a process without one logs a warning on the ``next.realtime.transports`` logger, once per process.
 Set it to ``["sse"]`` to disable WebSocket negotiation.
 
-``TICKET_MAX_AGE`` is the lifetime of a WebSocket ticket in seconds and accepts values from 1 to 600, which :checkcode:`next.realtime.E006` enforces.
+``TICKET_MAX_AGE`` is the lifetime of a WebSocket ticket in seconds and accepts values from 1 to 600, which :checkcode:`next.realtime.E039` enforces.
 
 ``TICKET_BINDING`` is the dotted path of the ``TicketBinding`` subclass that decides what a WebSocket ticket is bound to, and :checkcode:`next.realtime.E034` reports any other value.
 The default ``next.realtime.SessionBinding`` binds the session key.
@@ -339,15 +369,16 @@ A subclass changes ``cookie_name`` or ``salt``, and a project binding implements
 
 ``HANDLERS`` selects the modules that register ``@on`` upstream handlers.
 ``None`` imports the ``realtime`` module of every installed app, a list of dotted module names imports only those modules, and ``[]`` imports none.
-Any other value is reported as :checkcode:`next.realtime.E021`.
+Any other value is reported as :checkcode:`next.realtime.E043`.
 
 ``WS_PATH`` sets the same-origin WebSocket route and defaults to ``/_next/ws/``, and it is the only place the route is configured.
 
 ``GATEWAY_TOKEN`` is the bearer secret of the ticket introspection endpoint, which stays off until a URLconf includes it.
-It defaults to ``None``, and a routed endpoint with no token refuses every caller and is reported as :checkcode:`next.realtime.E012`.
+It defaults to ``None``, and a routed endpoint with no token refuses every caller and is reported as :checkcode:`next.realtime.E042`.
+Any value other than ``None`` or a non-empty string raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first gateway call.
 Read it from the environment rather than committing it.
 
-``HEARTBEAT`` is the WebSocket ping and recheck interval in seconds, a positive finite number that :checkcode:`next.realtime.E009` enforces.
+``HEARTBEAT`` is the WebSocket ping and recheck interval in seconds, a positive finite number that :checkcode:`next.realtime.E041` enforces.
 It drives every WebSocket served by a ``TopicSocket``, which sends a ``ping`` frame at that interval and rechecks its session and topic grants.
 An SSE stream, a ``TopicStream`` or a manual ``PatchEventStream``, takes its heartbeat from the ``SSE.HEARTBEAT_SECONDS`` option of ``PARTIAL_BACKENDS`` instead.
 ``TopicStream(heartbeat_seconds=...)`` overrides that option for one SSE stream.
@@ -447,6 +478,18 @@ The resolver is rebuilt on settings reload, so ``override_settings`` swaps it wi
 
 See :doc:`/content/internals/url-router` for the resolution algorithm.
 
+ROUTE_VISIBILITY
+~~~~~~~~~~~~~~~~
+
+Dotted path to the class that decides which rows of the route table a visitor gets.
+
+Default value ``"next.urls.PageRuleVisibility"``.
+
+The default shows a row by the rules of its pages read without a row, so a visitor gets the pages their login and model permissions open.
+A custom value must name a concrete ``next.urls.RouteVisibility`` subclass, whose ``gate(row)`` says who gets a row and whose ``held(request, sets)`` says which of the sets those gates name a visitor holds, see :ref:`topics-router-visibility`.
+A path that names no such class is reported as :checkcode:`next.urls.E023`, and the fetch of the route table and every document the router routes under the ``pages`` scope raise :exc:`~django.core.exceptions.ImproperlyConfigured`.
+The key is read through ``next.backends.resolve_setting_class`` and built again on every settings reload.
+
 Dependency injection
 --------------------
 
@@ -467,9 +510,9 @@ A path that fails to import, or one that names anything other than a ``Dependenc
 The key is read through ``next.backends.resolve_setting_class``, documented in :doc:`backends`, the same helper ``URL_RESOLVER`` goes through.
 
 The key is read at startup and again on every settings reload, never per request, so ``override_settings`` swaps the resolver without a restart.
-The framework holds one resolver singleton behind a shared holder, so the named class is adopted by building an instance of it and putting it behind that holder, which every reference reads through.
+The framework holds one resolver singleton, so the named class is adopted by building an instance of it and putting it in force, and ``current_resolver()`` returns it at each read.
 The subclass is built like any other object, so its ``__init__`` runs and it is free to declare slots and bases of its own.
-The object the swap replaces takes its state with it, the compiled plans as well as anything registered on it at runtime, so a dependency registered through ``resolver.dependency`` is registered again after a swap.
+The object the swap replaces takes its state with it, the compiled plans as well as anything registered on it at runtime, so a dependency registered through ``current_resolver().dependency`` is registered again after a swap.
 
 See :doc:`/content/internals/di-resolver` for the resolution algorithm and :doc:`deps` for the resolver API.
 
@@ -525,7 +568,7 @@ Default value ``{}`` (automatic injection with default templates).
 
 Serialisation of ``window.Next.context`` is controlled by ``JS_CONTEXT_SERIALIZER`` and by ``@context(..., serialize=True)``, not by this dict.
 
-See :doc:`/content/topics/static-assets/js-context` under *Runtime script options* for the full table and examples.
+See :doc:`/content/topics/assets/js-context` under *Runtime script options* for the full table and examples.
 
 JS_CONTEXT_SERIALIZER
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -536,11 +579,11 @@ The class is instantiated with no arguments and its ``dumps`` method encodes eve
 Default value ``None``, which selects the built-in ``JsonJsContextSerializer``.
 
 ``resolve_serializer`` reads this setting on every call, so ``override_settings`` takes effect without a restart.
-``manage.py check`` reports a value that is no dotted-path string as :checkcode:`next.static.W003`, a path that does not import as :checkcode:`next.static.W007`, a path naming something other than a class as :checkcode:`next.static.W008`, a class that refuses to instantiate with no arguments as :checkcode:`next.static.W009`, and an instance without a ``dumps`` method as :checkcode:`next.static.W010`.
+``manage.py check`` reports a value that is no dotted-path string as :checkcode:`next.assets.W003`, a path that does not import as :checkcode:`next.assets.W007`, a path naming something other than a class as :checkcode:`next.assets.W008`, a class that refuses to instantiate with no arguments as :checkcode:`next.assets.W009`, and an instance without a ``dumps`` method as :checkcode:`next.assets.W010`.
 A value that cannot serialize falls back to ``JsonJsContextSerializer`` with an error in the log.
 The same failure raises when ``DEBUG`` or ``STRICT_LOADING`` is on, see :ref:`topics-failure-containment`.
 
-See :doc:`static` under *JS context serializer* for the protocol and the bundled serializers.
+See :doc:`assets` under *JS context serializer* for the protocol and the bundled serializers.
 
 Access
 ------
@@ -573,7 +616,7 @@ Default value.
 
 ``SAFE`` decides for ``GET``, ``HEAD``, ``OPTIONS``, and ``TRACE``, and ``UNSAFE`` for every other method.
 ``True`` means a transaction on each alias of ``ALIASES`` opened on entry, and ``False`` none.
-``"writes"`` means the same transaction opened right before the first write or :func:`~django.db.transaction.on_commit` hook on each alias.
+``"writes"`` means the same transaction opened right before the first write or ``next.transactions.on_commit`` hook on each alias.
 ``"auto"`` follows Django's ``ATOMIC_REQUESTS``, so every alias that sets it gets a transaction opened on entry for every method, and an unsafe method also wraps ``ALIASES``, which keeps a project without ``ATOMIC_REQUESTS`` on a transaction for ``POST`` alone.
 
 ``ALIASES`` is a list of ``DATABASES`` aliases, or ``"all"`` for every alias ``DATABASES`` declares, nested the way ``ATOMIC_REQUESTS`` nests them, so the last alias holds the outermost transaction and commits last.
@@ -586,7 +629,7 @@ Its answer passes the same filter as ``ALIASES``, so a single alias name counts 
 An ``AtomicOverride`` with a mode other than the three raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 
 Under ``True`` the transaction opens eagerly, so a :func:`~django.db.transaction.on_commit` hook registered before the first query still waits for the commit, and a request that wraps no alias touches no connection.
-Under ``"writes"`` the reads before the first write run in autocommit, a request that writes nothing touches no connection, and a hook registered before the first write opens the transaction and waits for its commit, see :ref:`howto-run-a-page-in-a-transaction`.
+Under ``"writes"`` the reads before the first write run in autocommit, a request that writes nothing touches no connection, and a hook registered through ``next.transactions.on_commit`` before the first write opens the transaction and waits for its commit, while Django's own ``on_commit`` runs it at once, see :ref:`howto-run-a-page-in-a-transaction`.
 The aliases come from ``django.db.connections``, the source ``ATOMIC_REQUESTS`` reads, and the scope is read once and again after a settings reload or a change of the connection settings.
 
 Every view next.dj mounts for pages and form actions, zone requests included, follows this rule in place of the ``ATOMIC_REQUESTS`` wrapping, which other Django views keep, and is marked with :func:`~django.db.transaction.non_atomic_requests` on every alias.
@@ -597,7 +640,7 @@ The access checks of a page and of a form action run before the transaction open
 A form action answers only ``POST``, so under the default ``UNSAFE`` a :func:`~django.db.transaction.on_commit` hook registered inside it fires when the action's transaction commits, not when it is registered.
 An action whose handler does slow work outside the database, such as a sleep, an outbound HTTP call, or sending mail, opts out with ``atomic=False`` or ``Meta.atomic = False``, so it holds no connection inside an open transaction while that work runs.
 
-A missing key takes its default, any key besides the four is reported as :checkcode:`next.conf.E001`, and a value of the wrong type is reported as :checkcode:`next.conf.E002` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
+A missing key takes its default, any key besides the four is reported as :checkcode:`next.conf.E001`, and a value of the wrong type is reported as :checkcode:`next.conf.E005` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
 ``manage.py check`` reports a ``RULE`` that does not import or names no callable as :checkcode:`next.conf.E004`, the same path raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the rule is first read, and an ``ALIASES`` entry missing from ``DATABASES`` is reported as :checkcode:`next.transactions.W002`.
 A database alias with ``ATOMIC_REQUESTS`` set under a ``SAFE``, ``UNSAFE``, or ``RULE`` that stops following it is reported as :checkcode:`next.transactions.W001`.
 
@@ -772,7 +815,7 @@ Missing and unknown keys
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
 A missing key takes its default, nested keys included, so a project that sets ``DELIVERY["OPTIONS"]["STREAM"]`` keeps the defaults of the other ``DELIVERY`` keys.
-An unknown key at any level of the mapping is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E002` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of ``DEFER``, one message naming every such value with the shape it takes.
+An unknown key at any level of the mapping is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E005` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of ``DEFER``, one message naming every such value with the shape it takes.
 The ``OPTIONS`` of a backend other than the default one belong to that backend and are not checked.
 A server runs no system checks, so the error stops a misconfigured process at its first request rather than serving it on defaults.
 A backend path of the scope that does not import or names no subclass of its base is reported as :checkcode:`next.conf.E004`.
@@ -804,7 +847,7 @@ Default value.
 ``ATOMIC`` chooses ``"writes"``, ``True``, or ``False`` for what a failed subtree rolls back in autocommit.
 ``KINDS`` of ``"opaque"`` reads every kind with a status as ``error``, and ``DEBUG_DETAIL`` shows the traceback under ``DEBUG``.
 The keys apply to every error boundary, inline ones included, whether or not the page defers anything.
-A missing key takes its default, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E002`, which also raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first boundary.
+A missing key takes its default, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E005`, which also raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first boundary.
 
 LOADER
 ~~~~~~
@@ -823,7 +866,7 @@ A batch that reaches it closes at once and the next key opens another one.
 The batch closes earlier once every deferred job of the response that runs or is about to run waits on a loader or has ended, see :doc:`/content/topics/boundaries/async`.
 
 A ``Loader`` built with ``max_batch=`` or ``window=`` keeps its own limit, and one built without them reads the setting each time it opens or fills a batch, so a settings reload reaches loaders built before it.
-A missing key takes its default, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E002`, which also raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first batch.
+A missing key takes its default, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E005`, which also raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first batch.
 
 Compression
 -----------
@@ -873,6 +916,8 @@ Default value.
 
 ``ENABLED`` switches compression on and off for the middleware and for every self-compressing stream at once.
 ``ORDER`` is the server preference among the codings, and a coding whose library does not import is left out of it at runtime.
+An ``ORDER`` the project writes that names a coding no loaded backend serves raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first response that negotiates a coding, unless a ``BACKENDS`` entry was skipped with a logged warning, as the coding of that entry is unknown.
+The default ``ORDER`` never raises, so a project that drops a codec from ``BACKENDS`` need not write ``ORDER``.
 ``MIN_SIZE`` is the smallest buffered body in bytes that is compressed.
 
 Codec backends
@@ -880,11 +925,11 @@ Codec backends
 
 ``BACKENDS`` lists the codecs the process loads, each a dict with the dotted path of a ``CompressionBackend`` class in ``BACKEND`` and an optional ``OPTIONS``.
 The first entry of a coding answers it.
-``OPTIONS`` takes two integer keys, both optional, and any other key is reported as :checkcode:`next.conf.E002`.
+``OPTIONS`` takes two integer keys, both optional, and any other key is reported as :checkcode:`next.conf.E005`.
 ``LEVEL`` is the compression level, and ``WINDOW`` the stream window as a base-2 logarithm.
-A key left out, or a value outside the range of the codec, takes the default of the codec.
+A key left out takes the default of the codec, and a value outside the range of the codec raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first response that negotiates a coding.
 
-gzip takes no window, its window is fixed at 32 KB.
+gzip takes no window, its window is fixed at 32 KB, so a ``WINDOW`` on its entry raises the same way.
 
 What is compressed
 ^^^^^^^^^^^^^^^^^^
@@ -917,9 +962,9 @@ Compression checks
 ^^^^^^^^^^^^^^^^^^
 
 A missing key takes its default.
-An unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E002` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
+An unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E005` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
 A ``BACKENDS`` or ``EXCLUDE`` path that names nothing usable is reported as :checkcode:`next.conf.E004`, which names the failing entry.
-An ``ORDER`` coding no backend serves, a ``LEVEL`` or ``WINDOW`` outside the range of its codec, and a codec the project names in ``ORDER`` or ``BACKENDS`` without its library are reported as :checkcode:`next.compression.E002`.
+A written ``ORDER`` coding no loaded backend serves while no entry was skipped, a ``LEVEL`` or ``WINDOW`` outside the range of its codec, and a codec the project names in ``ORDER`` or ``BACKENDS`` without its library are reported as :checkcode:`next.compression.E004`.
 ``STREAMS`` of ``"middleware"`` without ``next.middleware.CompressionMiddleware`` in ``MIDDLEWARE`` is reported as :checkcode:`next.compression.W003`.
 
 Client router
@@ -1047,7 +1092,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    ``ACTIVE_LINKS["PASS"]`` is ``"template"`` to mark each container where a template writes it, the whole document only for a page whose containers the source cannot show, or ``"document"`` to mark every rendered document, see :doc:`/content/topics/router/active-links`.
    ``ACTIVE_LINKS["CONTAINERS"]`` lists the navigation containers whose links are marked, each a tag name, ``[attr]``, or ``[attr=value]`` with the value bare or quoted.
 
-A missing key takes its default, nested ``ACTIVE_LINKS`` keys included, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E002` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
+A missing key takes its default, nested ``ACTIVE_LINKS`` keys included, an unknown key is reported as :checkcode:`next.conf.E001`, and a value outside its shape is reported as :checkcode:`next.conf.E005` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope.
 A ``CUT``, ``DIGEST``, or ``SHED`` path that names no usable class is reported as :checkcode:`next.conf.E004`.
 See :doc:`/content/topics/router/index`, :doc:`/content/topics/router/prefetch`, and :doc:`router`.
 
@@ -1104,19 +1149,16 @@ Several independent switches decide how loudly a broken piece fails.
    * - ``STRICT_CONTEXT``
      - Django context processor exceptions
      - Raises regardless of ``DEBUG``.
-   * - :checkcode:`next.conf.E002`
+   * - :checkcode:`next.conf.E005`
      - A ``NEXT_FRAMEWORK`` value outside the shape its key takes, at the top level or inside a scope
      - Always, on ``manage.py check``, and a mistyped top-level value also refuses every request while a value inside a scope raises at the first read of the scope.
-   * - :checkcode:`next.conf.E003`
-     - A ``NEXT_FRAMEWORK`` that is not a dict at all, which the settings layer ignores entirely
-     - Always, on ``manage.py check``.
-   * - :checkcode:`next.conf.W001`
-     - Every ``NEXT_FRAMEWORK`` bool key, where ``bool()`` coercion can invert the intent
-     - Always, on ``manage.py check``, as a warning rather than an error.
+   * - :checkcode:`next.conf.E006`
+     - A ``NEXT_FRAMEWORK`` that is not a dict at all
+     - Always, on ``manage.py check``, and every request is refused while startup and the checks run on the framework defaults.
 
 ``DEBUG=True`` turned on temporarily, for serving static files or profiling, also changes the error semantics of pages.
 A missed component that rendered as an empty string starts rendering an HTML comment, so the switch flips more than the error page and the toolbar.
-The configuration checks stay independent of every flag above, so ``manage.py check`` reports :checkcode:`next.conf.E002`, :checkcode:`next.conf.E003`, and :checkcode:`next.conf.W001` in any combination of ``DEBUG`` and the strict flags.
+The configuration checks stay independent of every flag above, so ``manage.py check`` reports :checkcode:`next.conf.E005` and :checkcode:`next.conf.E006` in any combination of ``DEBUG`` and the strict flags.
 See :doc:`system-checks` for each check condition.
 
 Component loading
@@ -1154,10 +1196,10 @@ A form action posted to a process that has not imported its ``component.py`` yet
 Default value ``False``.
 See :doc:`/content/deployment/settings` for production defaults and :doc:`/content/topics/testing` for the ``eager_load_components`` helper.
 
-Static assets
+Assets
 -------------
 
-STATIC_DISCOVERY_CACHE
+ASSET_DISCOVERY_CACHE
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Controls whether asset discovery keeps the plan it built for a page or a component.
@@ -1173,12 +1215,12 @@ The collected assets are the same, only the walk is paid on each render.
 Turn the key off when a deployment suspects a stale plan, because the uncached path reads the disk with no freshness heuristic in front of it.
 
 The key is read when the discovery instance is built, never per render.
-A settings reload drops the static manager and the discovery behind it, so ``override_settings`` takes effect without a restart.
+A settings reload drops the asset manager and the discovery behind it, so ``override_settings`` takes effect without a restart.
 The page-root lookup that maps a page file to its tree is memoised separately and is not affected, because it is a pure function of the path and the configured roots and it is dropped whole whenever those roots move.
 
-See :doc:`/content/topics/static-assets/index` for the discovery rules.
+See :doc:`/content/topics/assets/index` for the discovery rules.
 
-STATIC_VERSION
+ASSET_VERSION
 ~~~~~~~~~~~~~~
 
 The version every rendered asset URL carries as a ``v`` query parameter.
@@ -1191,14 +1233,14 @@ That covers co-located files, module-list assets, tag assets, ``{% asset %}`` va
 The parameter is set after the backend ``asset_url`` hook, so a rewritten URL keeps the version, and a URL that already carries a query keeps every other pair while a ``v`` pair already in it is replaced rather than doubled.
 An opaque URI such as ``data:`` or ``blob:`` owns no query string, so it reaches the document exactly as it was written.
 
-A value of any type other than a string or ``None`` is reported at ``manage.py check`` as :checkcode:`next.conf.E002`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A value of any type other than a string or ``None`` is reported at ``manage.py check`` as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
 Read the value from the environment or from a build artefact so every worker of a deployment renders the same URL.
 
 A project on :doc:`ManifestStaticFilesStorage <django:ref/contrib/staticfiles>` leaves the key unset, because the manifest already versions each file by its content.
 
 The key is also the deploy stamp the partial asset version derives from, so one value moves both the asset URLs and the ``X-Next-Version`` guard that asks an open client to reload.
 A project that wants the two to differ pins ``VERSION`` in its ``PARTIAL_BACKENDS`` entry, which wins over this key, and a project that names neither while running no manifest earns :checkcode:`next.partial.W006` on ``manage.py check --deploy``.
-See :doc:`/content/deployment/static-files` for the trade-off, :doc:`/content/topics/partial-rendering/reference` for the ``VERSION`` option, and :doc:`/content/topics/static-assets/template-tags` for the per-URL ``version`` argument of ``{% asset %}``.
+See :doc:`/content/deployment/static-files` for the trade-off, :doc:`/content/topics/partial-rendering/reference` for the ``VERSION`` option, and :doc:`/content/topics/assets/template-tags` for the per-URL ``version`` argument of ``{% asset %}``.
 
 Site and SEO
 ------------
@@ -1218,6 +1260,7 @@ A callable that raises or answers no origin makes the SEO routes answer 503.
 ``INDEXABLE`` is ``"auto"``, which follows ``not DEBUG``, a bool, or a callable taking the request or ``None``.
 Every robots meta, ``X-Robots-Tag``, sitemap, and robots file follows its answer.
 A callable that raises reads as not indexable.
+A value outside these shapes, a dotted path that does not import or a ``URL`` with a path among them, raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first read of the scope, which :checkcode:`next.site.E002` reports earlier.
 See :doc:`/content/topics/seo/site` for what a closed site serves and the checks that read the scope.
 
 METADATA
@@ -1262,20 +1305,21 @@ The scope takes three upper-case options, and any other key is reported as :chec
 Its ``title`` is the ``{"template": ..., "default": ...}`` form alone, because the settings tier has no page of its own to title, and its template therefore applies to every page, the root included.
 The value is normalised once per settings reload.
 
+A ``DEFAULTS`` that is no mapping raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read and is :checkcode:`next.pages.E055`.
 A key or a value the schema refuses renders every page under ``noindex`` with the site name alone, and ``manage.py check`` reports it.
 A ``Replace`` or ``RESET`` there has no effect.
 See :doc:`/content/topics/seo/metadata` for the declaration forms and :doc:`/content/topics/seo/merge` for the merge.
 
 ``CANONICAL_QUERY`` is the list or tuple of query parameter names a self canonical keeps, in the order it lists them.
 Every other parameter is dropped from the canonical URL, and a ``page=1`` pair is dropped even when ``page`` is listed.
-It defaults to an empty list.
+It defaults to an empty list, and any other value raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first canonical URL a page builds and is :checkcode:`next.pages.E051`.
 
 ``RENDERER`` is the dotted path to the class ``{% metadata %}`` renders through.
 A custom value names a ``next.pages.MetadataRenderer`` subclass, whose ``render`` takes the ``ResolvedMetadata`` of one response and answers the head markup, see :doc:`metadata` for the contract.
 The key is read through ``next.backends.resolve_setting_class``, documented in :doc:`backends`, and the renderer is built once and built again on ``settings_reloaded``.
-A path that fails to import or names anything else is reported as :checkcode:`next.pages.E028`, and :doc:`metadata` describes how a render falls back to ``HtmlMetadataRenderer``.
+A path that fails to import or names anything else is reported as :checkcode:`next.pages.E056` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` on every render, and :doc:`metadata` describes how a raising constructor falls back to ``HtmlMetadataRenderer``.
 
-A ``METADATA`` value that is not a dict is reported as :checkcode:`next.conf.E002`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A ``METADATA`` value that is not a dict is reported as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
 
 SEO
 ~~~
@@ -1285,6 +1329,7 @@ Dict holding the sitemap backends.
 Default value ``{"SITEMAP_BACKENDS": [{"BACKEND": "next.seo.PageTreeSitemapBackend", "OPTIONS": {}}]}``.
 
 ``SITEMAP_BACKENDS`` lists the sources of sitemap sections in merge order, each an entry of ``BACKEND`` naming a ``next.seo.SitemapBackend`` subclass and ``OPTIONS``.
+A value that is no list or tuple of mappings is :checkcode:`next.seo.E013`, and the first read of it raises ``ImproperlyConfigured`` with the same words, so a server that runs no system check refuses it too.
 A backend that raises while serving makes the sitemap answer 503.
 See :doc:`/content/topics/seo/sitemap-sections`.
 
@@ -1297,7 +1342,7 @@ Default value ``"auto"``.
 
 ``"eager"`` embeds the token in every form and init payload, ``"lazy"`` never does and lets the runtime fetch it from ``/_next/csrf/``, and ``"auto"`` is lazy on a page whose ``cache`` lets a shared cache keep it.
 On any other page ``"auto"`` embeds the token in the init payload only when the render already read one, through a ``{% form %}`` or ``{% csrf_token %}``, or when the page streams, so a page without forms sets no CSRF cookie and no ``Vary: Cookie``, as a Django view that never calls ``get_token`` does.
-A value outside the three reads as ``"auto"`` and is :checkcode:`next.pages.E038`.
+A string outside the three raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first render that reads it and is :checkcode:`next.pages.E054`.
 See :doc:`/content/security/csrf-and-forms`.
 
 CSP and consent
@@ -1311,9 +1356,9 @@ Boolean that controls whether every tag the framework writes carries the CSP non
 Default value ``True``.
 
 The nonce is the one django-csp or Django's own CSP middleware minted, read without a setting of its own, see :doc:`/content/security/csp-and-nonce`.
-A response whose render reads a nonce is sent with ``Cache-Control: private``, so ``manage.py check`` warns with :checkcode:`next.static.W013` while a nonce is active beside a page a shared cache may keep.
+A response whose render reads a nonce is sent with ``Cache-Control: private``, so ``manage.py check`` warns with :checkcode:`next.assets.W013` while a nonce is active beside a page a shared cache may keep.
 ``False`` suits a site that allows its scripts by hash or by source.
-A value that is no bool passes through ``bool()`` and is reported as :checkcode:`next.conf.W001`.
+A value that is no bool is reported as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
 
 CONSENT
 ~~~~~~~
@@ -1344,7 +1389,7 @@ Without it, only a page whose tree declares scripts or whose render meets a ``{%
 
 ``BACKEND`` names a ``next.consent.ConsentBackend`` subclass, ``CATEGORIES`` the categories the project declares with ``necessary`` always among them, and ``SERVER_RENDER`` is ``"auto"``, ``True``, or ``False``.
 ``OPTIONS`` belongs to the backend, and the cookie backend reads the cookie name, lifetime, ``SameSite``, domain, path, and ``secure`` flag from it.
-``manage.py check`` reports a value the scope cannot use, see :ref:`ref-system-checks`.
+A ``CATEGORIES`` or ``SERVER_RENDER`` the scope cannot use raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read, and ``manage.py check`` reports it earlier, see :ref:`ref-system-checks`.
 See :doc:`/content/topics/scripts/consent`.
 
 Patching defaults
@@ -1371,7 +1416,7 @@ The helper accepts five backend-list keys.
 
 - ``PAGE_BACKENDS``
 - ``COMPONENT_BACKENDS``
-- ``STATIC_BACKENDS``
+- ``ASSET_BACKENDS``
 - ``FORM_ACTION_BACKENDS``
 - ``PARTIAL_BACKENDS``
 
@@ -1387,7 +1432,7 @@ See also
 
    :doc:`/content/topics/extending` for the broader picture.
    :doc:`/content/deployment/settings` for production tuned values.
-   :doc:`/content/topics/static-assets/js-context` for ``NEXT_JS_OPTIONS``.
+   :doc:`/content/topics/assets/js-context` for ``NEXT_JS_OPTIONS``.
    :doc:`/content/topics/seo/metadata` for ``METADATA`` and :doc:`/content/topics/seo/site` for ``SITE``.
    :doc:`/content/topics/scripts/index` for ``CONSENT`` and :doc:`/content/security/csp-and-nonce` for ``CSP_NONCE``.
-   :class:`next.static.runtime.ScriptInjectionPolicy` for the policy enum.
+   :class:`next.assets.runtime.ScriptInjectionPolicy` for the policy enum.

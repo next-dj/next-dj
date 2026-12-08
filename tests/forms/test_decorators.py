@@ -20,11 +20,9 @@ from tests.support import attribution, handler_declared_here
 class TestBuildFormNamespaceForAction:
     """``build_form_namespace_for_action`` when action has no form class."""
 
-    def test_returns_none_for_action_without_form_class(
-        self, mock_http_request
-    ) -> None:
+    def test_returns_none_for_action_without_form_class(self, http_request) -> None:
         """Actions without ``form_class`` return None."""
-        req = mock_http_request(method="GET")
+        req = http_request(method="GET")
         assert build_form_namespace_for_action("test_no_form", req) is None
 
 
@@ -413,6 +411,22 @@ class TestActionOptions:
     def test_the_first_unknown_option_is_named(self) -> None:
         with pytest.raises(TypeError, match="'atomik'"):
             action_decorator("two_unknown", scope="shared", atomik=True, trnsport="any")
+
+
+class TestActionPublic:
+    """``@action(public=True)`` states on the action metadata that it is open."""
+
+    def test_no_statement_stores_nothing(self) -> None:
+        action_decorator("public_unset")(_atomic_handler)
+        meta = form_action_manager.default_backend.get_meta("public_unset")
+        assert meta is not None
+        assert "public" not in meta
+
+    def test_the_statement_is_stored(self) -> None:
+        action_decorator("public_set", public=True)(_atomic_handler)
+        meta = form_action_manager.default_backend.get_meta("public_set")
+        assert meta is not None
+        assert meta["public"] is True
 
 
 class TestActionAtomic:

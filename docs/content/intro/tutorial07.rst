@@ -35,13 +35,14 @@ Its context function stands in for a slow query or a call to another service wit
 
    from notes.models import Note
 
-   from next import component
+   from next import Depends, component
 
    @component.context("summary")
-   def summary() -> dict[str, int]:
+   def summary(scope=Depends("scope")) -> dict[str, int]:
        time.sleep(1.5)
-       words = sum(len(note.body.split()) for note in Note.objects.all())
-       return {"notes": Note.objects.count(), "words": words}
+       notes = Note.objects.visible_to(scope)
+       words = sum(len(note.body.split()) for note in notes)
+       return {"notes": notes.count(), "words": words}
 
 .. code-block:: jinja
    :caption: notes/pages/_components/summary/component.djx
@@ -94,14 +95,15 @@ Make the context function fail by adding a line after the pause.
 
    from notes.models import Note
 
-   from next import component
+   from next import Depends, component
 
    @component.context("summary")
-   def summary() -> dict[str, int]:
+   def summary(scope=Depends("scope")) -> dict[str, int]:
        time.sleep(1.5)
        raise RuntimeError("The summary service is down")
-       words = sum(len(note.body.split()) for note in Note.objects.all())
-       return {"notes": Note.objects.count(), "words": words}
+       notes = Note.objects.visible_to(scope)
+       words = sum(len(note.body.split()) for note in notes)
+       return {"notes": notes.count(), "words": words}
 
 Reload ``/``.
 The skeleton appears and then gives way to the framework's built-in error UI, a short unstyled notice with a button that tries again, while the form, the search box, and the list work as before.
@@ -143,16 +145,19 @@ Create ``tests/test_notes_boundaries.py``.
 
    from next.testing import boundary_errors
 
-   def test_summary_arrives_after_the_shell(next_client, db, monkeypatch) -> None:
+   def test_summary_arrives_after_the_shell(next_client, admin_user, monkeypatch) -> None:
        monkeypatch.setattr(time, "sleep", lambda seconds: None)
-       Note.objects.create(title="First", body="one two three")
+       Note.objects.create(title="First", body="one two three", owner=admin_user)
+       next_client.force_login(admin_user)
        page = next_client.get_stream("/")
        assert "Counting the words" in page.shell
        assert "1 notes, 3 words." not in page.shell
        assert page.boundary("summary").state == "ready"
        assert "1 notes, 3 words." in page.final_html()
 
-   def test_summary_failure_stays_in_its_block(next_client, db, monkeypatch) -> None:
+   def test_summary_failure_stays_in_its_block(next_client, admin_user, monkeypatch) -> None:
+       next_client.force_login(admin_user)
+
        def fail(seconds: float) -> None:
            raise RuntimeError("The summary service is down")
 

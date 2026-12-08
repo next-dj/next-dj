@@ -31,5 +31,5 @@ def just_submitted(request: HttpRequest) -> bool:
 
 @context("filed")
 def filed(access_request: DObject[AccessRequest]) -> bool:
-    """Offer the receipt only once the backend recorded the filing dispatch."""
+    """Offer the receipt of a request the service filed."""
     return access_request.is_filed()

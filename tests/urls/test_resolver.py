@@ -1,10 +1,23 @@
 import uuid
+from collections.abc import Iterator
+from unittest.mock import patch
 
 import pytest
 from django.http import HttpResponse
 from django.test import override_settings
-from django.urls import Resolver404, URLResolver, include, path, re_path, reverse
+from django.urls import (
+    Resolver404,
+    URLPattern,
+    URLResolver,
+    include,
+    path,
+    re_path,
+    reverse,
+)
+from django.urls.converters import REGISTERED_CONVERTERS, get_converters
 from django.urls.resolvers import RoutePattern
+from django.utils import translation
+from django.utils.functional import lazy
 
 from next.forms.uid import URL_NAME_FORM_ACTION
 from next.testing import override_form_action, override_next_settings
@@ -55,6 +68,7 @@ _PARITY_FIELDS = (
     "namespaces",
     "app_names",
     "captured_kwargs",
+    "extra_kwargs",
 )
 
 
@@ -73,6 +87,78 @@ def _late_handler() -> None:
 def _tried_pattern_strings(exc_info) -> set[str]:
     tried = exc_info.value.args[0]["tried"]
     return {str(pattern.pattern) for entry in tried for pattern in entry}
+
+
+class _Year:
+    """A converter of its own that stays inside one segment."""
+
+    regex = "[0-9]{4}"
+
+    def to_python(self, value: str) -> int:
+        return int(value)
+
+    def to_url(self, value: int) -> str:
+        return str(value)
+
+
+class _Any(_Year):
+    """A converter of its own that crosses a slash."""
+
+    regex = ".+"
+
+    def to_python(self, value: str) -> str:
+        return value
+
+
+class _Maybe(_Any):
+    """A converter of its own that matches an empty segment."""
+
+    regex = "[a-z]*"
+
+
+class _Digits(_Any):
+    """A converter of its own whose regex the index cannot read."""
+
+    regex = r"\d+"
+
+
+@pytest.fixture()
+def converters() -> Iterator[None]:
+    registered = {
+        "yyyy": _Year(),
+        "any": _Any(),
+        "maybe": _Maybe(),
+        "digits": _Digits(),
+    }
+    get_converters.cache_clear()
+    with patch.dict(REGISTERED_CONVERTERS, registered):
+        yield
+    get_converters.cache_clear()
+
+
+def _worded() -> str:
+    return "ueber/" if translation.get_language() == "de" else "about/"
+
+
+class _Everything(URLPattern):
+    """A pattern of its own class, which resolves any path."""
+
+    def resolve(self, path):
+        return super().resolve("x/")
+
+
+class _Loose(RoutePattern):
+    """A route of its own class, which matches any path under its start."""
+
+    def match(self, path):
+        return ("", (), {}) if path.startswith("loose/") else None
+
+
+def _assert_parity(resolver: URLResolver, url: str) -> None:
+    fast = resolver.resolve(url)
+    linear = URLResolver.resolve(resolver, url)
+    for field in _PARITY_FIELDS:
+        assert getattr(fast, field) == getattr(linear, field), field
 
 
 class TestResolveAgainstPageTree:
@@ -104,27 +190,30 @@ class TestResolveAgainstPageTree:
     )
     def test_trie_match_is_identical_to_linear_scan(self, page_tree, url) -> None:
         """Every ResolverMatch field matches the inherited linear resolve."""
-        resolver = urlpatterns[0]
-        fast = resolver.resolve(url)
-        linear = URLResolver.resolve(resolver, url)
-        for field in _PARITY_FIELDS:
-            assert getattr(fast, field) == getattr(linear, field), field
+        _assert_parity(urlpatterns[0], url)
 
     @pytest.mark.parametrize(
-        "url",
-        ["missing/", "num/wrong/extra/", "files/", "num//"],
+        ("url", "tried"),
+        [
+            ("missing/", set()),
+            ("num/wrong/extra/", set()),
+            ("files/", {"files/<path:rest>/"}),
+            ("num//", {"num/<int:x>/", "num/<str:x>/"}),
+        ],
         ids=["unknown", "extra_segment", "empty_path_tail", "empty_param_segment"],
     )
-    def test_miss_raises_resolver404_with_vanilla_tried(self, page_tree, url) -> None:
-        """A trie miss raises the canonical Resolver404 with the full tried list."""
+    def test_miss_raises_resolver404_with_the_candidates_tried(
+        self, page_tree, url, tried
+    ) -> None:
+        """A miss is the Resolver404 of Django, its tried list the candidates alone."""
         resolver = urlpatterns[0]
         with pytest.raises(Resolver404) as fast_exc:
             resolver.resolve(url)
         with pytest.raises(Resolver404) as linear_exc:
             URLResolver.resolve(resolver, url)
-        fast_tried = _tried_pattern_strings(fast_exc)
-        assert fast_tried
-        assert fast_tried == _tried_pattern_strings(linear_exc)
+        assert _tried_pattern_strings(fast_exc) == tried
+        assert tried < _tried_pattern_strings(linear_exc)
+        assert fast_exc.value.args[0]["path"] == linear_exc.value.args[0]["path"]
 
     def test_linear_opt_out_installs_plain_django_resolver(self, page_tree) -> None:
         """The Django resolver dotted path swaps in a resolver with no trie index."""
@@ -156,14 +245,13 @@ class TestResolveAgainstPageTree:
         assert match.url_name == URL_NAME_FORM_ACTION
         assert match.kwargs == {"uid": "some-uid"}
 
-    def test_index_cache_is_reused_while_versions_are_stable(self, page_tree) -> None:
+    def test_index_is_reused_while_versions_are_stable(self, page_tree) -> None:
         """Two resolves without a version change share one built index."""
         resolver = urlpatterns[0]
         resolver.resolve("home/")
-        cached = resolver._index_cache
-        assert cached is not None
+        held = resolver._route_index()
         resolver.resolve("items/3/")
-        assert resolver._index_cache is cached
+        assert resolver._route_index() is held
 
 
 class TestReverseOverTrieUrlpatterns:
@@ -192,21 +280,32 @@ class TestTrieOverPlainPatternList:
         resolver = TrieURLResolver(RoutePattern(""), patterns)
         assert resolver._current_token() == ()
         first = resolver.resolve("one/")
-        cached = resolver._index_cache
+        held = resolver._route_index()
         second = resolver.resolve("p/x/")
-        assert resolver._index_cache is cached
+        assert resolver._route_index() is held
         assert first.url_name == "one"
         assert second.kwargs == {"val": "x"}
 
-    def test_stale_appended_pattern_found_via_fallback(self) -> None:
+    def test_a_sequence_without_a_token_is_indexed_once(self) -> None:
         patterns = [path("one/", _plain_view, name="one")]
         resolver = TrieURLResolver(RoutePattern(""), patterns)
         resolver.resolve("one/")
-        cached = resolver._index_cache
         patterns.append(path("late/", _plain_view, name="late"))
-        match = resolver.resolve("late/")
-        assert match.url_name == "late"
-        assert resolver._index_cache is cached
+        with pytest.raises(Resolver404):
+            resolver.resolve("late/")
+
+    def test_paths_of_the_same_candidates_share_one_resolver(self) -> None:
+        patterns = [
+            path("one/", _plain_view, name="one"),
+            path("p/<val>/", _plain_view, name="typed"),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        index = resolver._route_index()
+        assert resolver.resolve("p/x/").kwargs == {"val": "x"}
+        assert resolver.resolve("p/y/").kwargs == {"val": "y"}
+        assert len(index.narrowed) == 1
+        assert resolver.resolve("one/").url_name == "one"
+        assert len(index.narrowed) == 2
 
     def test_unindexed_re_path_competes_at_its_original_index(self) -> None:
         patterns = [
@@ -246,15 +345,13 @@ class TestTrieOverPlainPatternList:
         patterns = [path("inc/", include((sub, "subapp"), namespace="subns"))]
         resolver = TrieURLResolver(RoutePattern(""), patterns)
         fast = resolver.resolve("inc/a/5/")
-        linear = URLResolver.resolve(resolver, "inc/a/5/")
         assert fast.url_name == "sub_a"
         assert fast.route == "inc/a/<int:n>/"
         assert fast.app_names == ["subapp"]
         assert fast.namespaces == ["subns"]
-        for field in _PARITY_FIELDS:
-            assert getattr(fast, field) == getattr(linear, field), field
+        _assert_parity(resolver, "inc/a/5/")
 
-    def test_nested_resolver_miss_falls_through_to_super(self) -> None:
+    def test_nested_resolver_miss_reports_what_it_tried(self) -> None:
         sub = [path("a/", _plain_view, name="sub_a")]
         patterns = [path("inc/", include((sub, "subapp")))]
         resolver = TrieURLResolver(RoutePattern(""), patterns)
@@ -262,10 +359,140 @@ class TestTrieOverPlainPatternList:
             resolver.resolve("inc/missing/")
         assert any(len(entry) == 2 for entry in exc.value.args[0]["tried"])
 
-    def test_prefix_pattern_mismatch_falls_back_to_super(self) -> None:
+    def test_prefix_pattern_mismatch_raises_as_django_does(self) -> None:
         resolver = TrieURLResolver(
             RoutePattern("api/"), [path("x/", _plain_view, name="x")]
         )
         assert resolver.resolve("api/x/").url_name == "x"
-        with pytest.raises(Resolver404):
+        with pytest.raises(Resolver404) as exc:
             resolver.resolve("other/x/")
+        assert exc.value.args[0] == {"path": "other/x/"}
+
+    @pytest.mark.parametrize("url", ["v1/7/x/3/", "v1/7/inc/a/5/"])
+    def test_outer_captures_and_extra_kwargs_merge_as_django_merges(self, url) -> None:
+        sub = [path("a/<int:n>/", _plain_view, {"deep": True}, name="sub_a")]
+        patterns = [
+            path("x/<int:n>/", _plain_view, {"own": "x"}, name="x"),
+            path("inc/", include((sub, "subapp"), namespace="subns")),
+        ]
+        resolver = TrieURLResolver(
+            RoutePattern("v1/<int:tenant>/"), patterns, {"extra": 1}, "app", "ns"
+        )
+        _assert_parity(resolver, url)
+        assert resolver.resolve(url).kwargs["tenant"] == 7
+        assert resolver.resolve(url).extra_kwargs["extra"] == 1
+
+
+class TestMissUnderDebug:
+    """Under `DEBUG` a miss names every route, as the technical 404 page lists them."""
+
+    _ROUTES = ("one/", "two/<int:n>/", "three/")
+
+    def _resolver(self) -> TrieURLResolver:
+        patterns = [path(route, _plain_view) for route in self._ROUTES]
+        return TrieURLResolver(RoutePattern(""), patterns)
+
+    def test_a_miss_names_every_route_only_under_debug(self) -> None:
+        resolver = self._resolver()
+        with pytest.raises(Resolver404) as narrowed:
+            resolver.resolve("two/x/")
+        with override_settings(DEBUG=True), pytest.raises(Resolver404) as full:
+            resolver.resolve("two/x/")
+        assert _tried_pattern_strings(narrowed) == {"two/<int:n>/"}
+        assert _tried_pattern_strings(full) == set(self._ROUTES)
+        assert full.value.args[0]["path"] == narrowed.value.args[0]["path"]
+
+    def test_a_hit_is_the_same_under_debug(self) -> None:
+        resolver = self._resolver()
+        with override_settings(DEBUG=True):
+            assert resolver.resolve("two/2/").kwargs == {"n": 2}
+
+
+class TestTrieSoundness:
+    """Every pattern Django would match stays among the candidates of the trie."""
+
+    @pytest.mark.parametrize(
+        ("route", "url", "deeper", "wide"),
+        [
+            ("y/<yyyy:year>/", "y/2024/", "y/2024/extra/", False),
+            ("f/<any:rest>/", "f/a/b/c/", "f/a/b/c/d/", True),
+            ("d/<digits:n>/", "d/42/", "d/4/2/", True),
+            ("m/<maybe:word>/", "m//", "m//extra/", False),
+            ("v<int:major>.<int:minor>/", "v1.2/", "v1.2/extra/", False),
+            ("a<b/", "a<b/", "a<b/extra/", False),
+        ],
+        ids=["segment", "slash", "unread", "empty", "two-in-one", "bracket"],
+    )
+    def test_a_converter_is_read_off_its_regex(
+        self, converters, route, url, deeper, wide
+    ) -> None:
+        resolver = TrieURLResolver(
+            RoutePattern(""), [path(route, _plain_view, name="probe")]
+        )
+        _assert_parity(resolver, url)
+        index = resolver._route_index()
+        assert index.candidates(url) == (0,)
+        assert index.candidates(deeper) == ((0,) if wide else ())
+        assert index.candidates("else/where/far/") == ()
+
+    def test_a_translated_route_is_indexed_per_language(self) -> None:
+        patterns = [
+            path(lazy(_worded, str)(), _plain_view, name="about"),
+            path("<slug:any>/", _other_view, name="any"),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        assert resolver.resolve("about/").url_name == "about"
+        assert resolver.resolve("ueber/").url_name == "any"
+        with translation.override("de"):
+            assert resolver.resolve("ueber/").url_name == "about"
+            assert resolver.resolve("about/").url_name == "any"
+        assert resolver.resolve("about/").url_name == "about"
+
+    def test_languages_that_read_the_routes_alike_share_one_index(self) -> None:
+        resolver = TrieURLResolver(
+            RoutePattern(""), [path("one/", _plain_view, name="one")]
+        )
+        held = resolver._route_index()
+        with translation.override("de"):
+            assert resolver.resolve("one/").url_name == "one"
+            assert resolver._route_index() is held
+
+    def test_a_pattern_of_another_class_is_always_a_candidate(self) -> None:
+        patterns = [
+            path("one/", _plain_view, name="one"),
+            URLPattern(_Loose("loose/", "loose", is_endpoint=True), _plain_view),
+            _Everything(RoutePattern("x/", "all", is_endpoint=True), _other_view),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        assert resolver.resolve("one/").url_name == "one"
+        assert resolver.resolve("loose/anything/").url_name == "loose"
+        assert resolver.resolve("nowhere/").url_name == "all"
+
+    @pytest.mark.parametrize(
+        ("route", "url"),
+        [("pre/", "pre/tail"), ("pre/<int:n>/", "pre/3/tail")],
+        ids=["static", "parameter"],
+    )
+    def test_a_route_that_is_no_endpoint_matches_as_a_prefix(self, route, url) -> None:
+        loose = URLPattern(RoutePattern(route, "loose"), _plain_view)
+        resolver = TrieURLResolver(RoutePattern(""), [loose])
+        _assert_parity(resolver, url)
+        assert resolver._route_index().candidates("else/") == (0,)
+
+    def test_indexing_a_static_route_builds_no_more_than_django_s_match(self) -> None:
+        static = path("one/", _plain_view, name="one")
+        matched = path("one/", _plain_view, name="one")
+        resolver = TrieURLResolver(RoutePattern(""), [static])
+        assert resolver._route_index().candidates("one/") == (0,)
+        assert matched.pattern.match("one/") is not None
+        assert vars(static.pattern).keys() == vars(matched.pattern).keys()
+
+    def test_a_route_that_opens_wide_at_the_root_is_always_a_candidate(self) -> None:
+        patterns = [
+            path("one/", _plain_view, name="one"),
+            path("<path:rest>", _other_view, name="rest"),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        assert resolver.resolve("one/").url_name == "one"
+        assert resolver.resolve("a/b/c").url_name == "rest"
+        assert resolver._route_index().candidates("") == (1,)

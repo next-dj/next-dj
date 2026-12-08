@@ -145,7 +145,7 @@ def _write_site(root: Path, rows: int) -> None:
 
 def _django_view(source: str) -> Callable[[HttpRequest], HttpResponse]:
     """Return a plain Django view rendering `source` over the page values."""
-    compiled = engines["django"].from_string(source)
+    compiled = engines["templates"].from_string(source)
 
     def view(request: HttpRequest) -> HttpResponse:
         return HttpResponse(compiled.render({**_VALUES, "user_name": "guest"}, request))

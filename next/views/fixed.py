@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import threading
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final
 
@@ -16,6 +15,7 @@ from django.template.base import TextNode
 from django.template.defaulttags import CommentNode, CsrfTokenNode, LoadNode
 from django.template.library import SimpleNode
 
+from next import djx
 from next.caches import SETTINGS, BoundedCache
 from next.marks import ContainerNode
 from next.pages.metadata.nodes import MetadataNode
@@ -38,10 +38,8 @@ _FIXED: Final = (TextNode, ZoneNode, MetadataNode, CommentNode, LoadNode, CsrfTo
 _SLOTS: Final = frozenset({collect_head, collect_scripts, collect_styles})
 _QUIET: Final = (TextNode, CommentNode, LoadNode)
 _EFFECTS: Final = (MetadataNode, CsrfTokenNode)
-_VIEWS: Final = "_next_slot_views"
-# Parsed with the default engine, whose builtins a `TEMPLATES` change may move.
+# Parsed on the framework engine, which a `TEMPLATES` change replaces.
 _held: BoundedCache[str, Fixed] = BoundedCache(64, depends=(SETTINGS,))
-_lock = threading.Lock()
 
 
 def _digest(ident: str, part: str) -> str:
@@ -77,7 +75,7 @@ def _read(skeleton: str, ids: Sequence[str]) -> Fixed:
     The chain stops at the first layout whose chrome depends on its render.
     """
     try:
-        nodes = Template(skeleton).nodelist
+        nodes = djx.Template(skeleton).nodelist
     except TemplateSyntaxError:
         return {}
     found: dict[str, tuple[str, str | None]] = {}
@@ -180,22 +178,35 @@ class _Walk:
         return True
 
 
-def slot_view(template: Template, ident: str) -> SlotView | None:
-    """Return how a navigation renders the slot of `ident` alone, held per template.
+class SlotViews:
+    """The slot views of one compiled page, each read once a navigation asks for it.
 
-    A slot inside a container, a zone or any wrapper of the chrome gets none.
+    The page plan holds it beside its template, so the views go when the plan goes.
     """
-    held: dict[str, SlotView | None] | None = template.__dict__.get(_VIEWS)
-    if held is not None and ident in held:
-        return held[ident]
-    walk = _Walk(ident)
-    view = None
-    if walk.nodes(template.nodelist) and walk.target is not None:
-        effects = (tuple(walk.before), tuple(walk.after))
-        view = SlotView(template, walk.target, effects)
-    with _lock:
-        template.__dict__.setdefault(_VIEWS, {})[ident] = view
-    return view
+
+    __slots__ = ("_held", "_template")
+
+    def __init__(self, template: Template) -> None:
+        """Hold the compiled page, with no slot read yet."""
+        self._template = template
+        self._held: dict[str, SlotView | None] = {}
+
+    def __call__(self, ident: str) -> SlotView | None:
+        """Return how a navigation renders the slot of `ident` alone, held per slot.
+
+        A slot inside a container, a zone or any wrapper of the chrome gets none.
+        """
+        held = self._held
+        if ident in held:
+            return held[ident]
+        template = self._template
+        walk = _Walk(ident)
+        view = None
+        if walk.nodes(template.nodelist) and walk.target is not None:
+            effects = (tuple(walk.before), tuple(walk.after))
+            view = SlotView(template, walk.target, effects)
+        held[ident] = view
+        return view
 
 
-__all__ = ["Fixed", "SlotView", "fixed_digests", "slot_view"]
+__all__ = ["Fixed", "SlotView", "SlotViews", "fixed_digests"]

@@ -134,7 +134,9 @@ A submit that ``form.requestSubmit(button)`` fires takes the same path with ``bu
 Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
 A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
-Forms that post to the same action, such as the repeated forms of a list, share one lock per action, so a submit of one while another is in flight ends at once with the ``dropped`` status.
+The lock is held per action and ``data-next-key`` together, so the repeated forms of a list that carry different keys post side by side, each with its own marks and events.
+Forms that share both the action and the key, or carry no key at all, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
+``Next.partial.submit({ action, key })`` locks on the same pair.
 The runtime leaves the button enabled, since disabling the focused button moves the focus away and a keyboard user loses the place.
 
 No framework CSS is applied, so a stylesheet turns the marks into feedback.

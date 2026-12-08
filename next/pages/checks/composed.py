@@ -1,4 +1,4 @@
-"""One walk of the composed page templates, shared by every check of a run."""
+"""One compile of the page and component templates, shared by every check of a run."""
 
 from __future__ import annotations
 
@@ -6,26 +6,31 @@ from typing import TYPE_CHECKING
 
 from django.template import TemplateDoesNotExist, TemplateSyntaxError
 
+from next import djx
 from next.checks.common import (
     RunMemo,
     first_visit,
     get_route_manager,
     iter_scanned_page_pairs,
 )
+from next.components.sources import get_components_manager
 from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
     from pathlib import Path
 
     from django.template.base import Template
 
+    from next.components.info import ComponentInfo
     from next.urls import PageBackend, RouteManager
 
 
 _composed_pages: RunMemo[tuple[tuple[Path, Template], ...]] = RunMemo()
+_components: RunMemo[tuple[ComponentInfo, ...]] = RunMemo()
+_component_templates: RunMemo[dict[Path, Template]] = RunMemo()
 
 
 def iter_composed_pages() -> Iterator[tuple[Path, Template]]:
@@ -70,4 +75,38 @@ def is_templated(page_path: Path) -> bool:
     return serves(page_path, module, error) and page.has_template(page_path, module)
 
 
-__all__ = ["is_templated", "iter_composed_pages"]
+def components() -> tuple[ComponentInfo, ...]:
+    """Return every component of the listed backends, imported once per check run."""
+    return _components.get(get_components_manager(), _collect_components)
+
+
+def _collect_components() -> tuple[ComponentInfo, ...]:
+    infos: list[ComponentInfo] = []
+    for backend in get_components_manager().backends:
+        backend.import_component_modules()
+        infos.extend(backend.iter_components())
+    return tuple(infos)
+
+
+def component_templates() -> Mapping[Path, Template]:
+    """Return the compiled template of every component, compiled once per check run.
+
+    A template that fails to read or compile is left out, its own check names it.
+    """
+    return _component_templates.get(get_components_manager(), _compile_components)
+
+
+def _compile_components() -> dict[Path, Template]:
+    templates: dict[Path, Template] = {}
+    for info in components():
+        path = info.template_path
+        if path is None or path in templates:
+            continue
+        try:
+            templates[path] = djx.Template(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, TemplateSyntaxError):
+            continue
+    return templates
+
+
+__all__ = ["component_templates", "components", "is_templated", "iter_composed_pages"]

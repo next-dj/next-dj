@@ -1,3 +1,4 @@
+import code
 import importlib
 import importlib.util
 import os
@@ -17,44 +18,50 @@ from next.conf import next_framework_settings
 from next.forms import (
     ActionRegistration,
     Form,
+    FormWizard,
     ModelForm,
     PermissionOutcome,
     base as forms_base,
     wizard as forms_wizard,
 )
 from next.forms.base import (
-    _DJANGO_FORMS_ROOT,
-    _FOREIGN_ROOTS,
-    _FRAMEWORK_ROOT,
     _auto_register_form_class,
     _compute_scope,
-    _definition_file_of,
     _is_self_registered,
+    _module_file_of,
     _record_invalid_meta_scope,
     _to_snake_case,
 )
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
-from next.introspect import defining_file
-from next.pages.loaders import _load_python_module
+from next.introspect import loading
+from next.pages.loaders import _load_python_module, load_page_module
+from next.testing import NextClient
 from next.transactions import AtomicOverride
 from next.transactions.checks import check_atomic_declarations
-from tests.support import importable_dir
+from tests.support import importable_dir, routed, write_page
+
+
+@pytest.fixture()
+def shared_file(settings, tmp_path) -> str:
+    """Return the path of an empty `forms.py` inside a BASE_DIR app package."""
+    settings.BASE_DIR = tmp_path
+    app_dir = tmp_path / "myapp"
+    app_dir.mkdir()
+    (app_dir / "__init__.py").write_text("")
+    path = app_dir / "forms.py"
+    path.write_text("")
+    return str(path)
 
 
 class TestAutoRegistration:
     """__init_subclass__ hook registers form classes automatically."""
 
-    def test_form_subclass_registers_in_shared_scope(self, settings, tmp_path) -> None:
+    def test_form_subclass_registers_in_shared_scope(self, shared_file) -> None:
         """Form in a non-anchor file registers as scope='shared'."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        (app_dir / "__init__.py").write_text("")
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class SharedRegistrationForm(Form):
                 title = django_forms.CharField()
@@ -72,7 +79,7 @@ class TestAutoRegistration:
         fake_path = str(page_dir / "page.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class PageScopeForm(Form):
                 title = django_forms.CharField()
@@ -92,7 +99,7 @@ class TestAutoRegistration:
         fake_path = str(comp_dir / "component.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class ComponentScopeForm(Form):
                 title = django_forms.CharField()
@@ -110,7 +117,7 @@ class TestAutoRegistration:
         fake_path = str(app_dir / "other.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class MetaPageForm(Form):
                 title = django_forms.CharField()
@@ -131,7 +138,7 @@ class TestAutoRegistration:
         fake_path = str(page_dir / "page.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class MetaSharedForm(Form):
                 title = django_forms.CharField()
@@ -144,16 +151,12 @@ class TestAutoRegistration:
         assert meta is not None
         assert meta["scope"] == "shared"
 
-    def test_meta_scope_invalid_records_error(self, settings, tmp_path) -> None:
+    def test_meta_scope_invalid_records_error(self, shared_file) -> None:
         """Invalid Meta.scope is recorded as a diagnostic without registering."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
         registration_diagnostics.clear()
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class BadMetaScopeForm(Form):
                 title = django_forms.CharField()
@@ -178,7 +181,7 @@ class TestAutoRegistration:
         Path(fake_path).write_text("")
 
         registration_diagnostics.clear()
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class OutsideForm(Form):
                 title = django_forms.CharField()
@@ -199,7 +202,7 @@ class TestAutoRegistration:
         Path(fake_path).write_text("")
 
         registration_diagnostics.clear()
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class SiblingOfBaseDirForm(Form):
                 title = django_forms.CharField()
@@ -221,7 +224,7 @@ class TestAutoRegistration:
         fake_path = str(app_dir / "forms.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class RootBaseDirForm(Form):
                 title = django_forms.CharField()
@@ -229,61 +232,16 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         assert backend.get_meta("root_base_dir_form") is not None
 
-    def test_form_declared_inside_the_framework_never_registers(
-        self, settings, tmp_path
-    ) -> None:
-        """A Form declared in a framework file registers nowhere when imported."""
-        settings.BASE_DIR = tmp_path
-        module_file = tmp_path / "framework_internal_forms.py"
-        module_file.write_text(
-            "from next.forms import CharField, Form\n"
-            "\n"
-            "\n"
-            "class FrameworkInternalForm(Form):\n"
-            "    title = CharField()\n"
-        )
-        # Treating tmp_path as a framework root makes the stack walk see importlib.
-        foreign_roots = (*_FOREIGN_ROOTS, (str(tmp_path), str(tmp_path) + os.sep))
-
-        with (
-            patch.object(forms_base, "_FOREIGN_ROOTS", foreign_roots),
-            patch.dict(forms_base._foreign_file_cache, {}, clear=True),
-            importable_dir(tmp_path),
-        ):
-            importlib.import_module("framework_internal_forms")
-
+    @pytest.mark.parametrize("base", [Form, ModelForm], ids=["form", "model_form"])
+    def test_the_framework_bases_serve_no_action(self, base) -> None:
+        """`Form` and `ModelForm` are abstract, so importing them registers nothing."""
+        assert not _is_self_registered(base)
         backend = form_action_manager.default_backend
-        assert backend.get_meta("framework_internal_form") is None
+        assert backend.get_meta(_to_snake_case(base.__name__)) is None
 
-    def test_virtual_path_skipped(self) -> None:
-        """Files with paths starting with '<' (interactive/virtual) are skipped."""
-        with patch("next.forms.base._definition_file_of", return_value="<stdin>"):
-
-            class VirtualForm(Form):
-                title = django_forms.CharField()
-
-        backend = form_action_manager.default_backend
-        assert backend.get_meta("virtual_form") is None
-
-    def test_empty_path_skipped(self) -> None:
-        """Empty file path from _definition_file_of is skipped."""
-        with patch("next.forms.base._definition_file_of", return_value=""):
-
-            class EmptyPathForm(Form):
-                title = django_forms.CharField()
-
-        backend = form_action_manager.default_backend
-        assert backend.get_meta("empty_path_form") is None
-
-    def test_duplicate_name_same_scope_records_collision(
-        self, settings, tmp_path
-    ) -> None:
+    def test_duplicate_name_same_scope_records_collision(self, shared_file) -> None:
         """Two registrations of one name with different handlers are a collision."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
         registration_diagnostics.action_collisions.clear()
 
@@ -317,7 +275,7 @@ class TestAutoRegistration:
         fake_path = str(app_dir / "forms.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class NoDirForm(Form):
                 title = django_forms.CharField()
@@ -429,7 +387,7 @@ class TestRouterLoadedPageRegistration:
         module = _load_python_module(page_file)
 
         assert module is not None
-        # The router leaves no sys.modules entry, so only the stack names the file.
+        # The router leaves no sys.modules entry, so only its loader names the file.
         assert sys.modules.get("page_module") is None
         backend = form_action_manager.default_backend
         meta = backend.get_meta("router_loaded_form", str(page_file))
@@ -438,8 +396,61 @@ class TestRouterLoadedPageRegistration:
         assert meta["scope"] == "page"
 
 
-class TestDefinitionFileOf:
-    """_definition_file_of attributes a form class to its declaration site."""
+_FACTORY_LIB = """
+from next.forms import CharField, Form, FormWizard
+
+
+class HeldForm(Form):
+    title = CharField(required=False)
+
+
+def make_form(name):
+    body = {"title": CharField(required=False), "__module__": __name__}
+    return type(name, (Form,), body)
+
+
+def make_wizard(name):
+    return type(name, (FormWizard,), {})
+
+
+def declare_form():
+    class LocalForm(Form):
+        title = CharField(required=False)
+
+    return LocalForm
+"""
+
+
+@pytest.fixture()
+def factory_lib(settings, tmp_path) -> Path:
+    """Write a helper module of form factories on an importable path under BASE_DIR."""
+    settings.BASE_DIR = tmp_path
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    module_file = lib / "owner_factory_lib.py"
+    module_file.write_text(_FACTORY_LIB)
+    with importable_dir(lib):
+        yield module_file
+
+
+def _loaded_page(tmp_path: Path, source: str) -> Path:
+    """Load a `page.py` of `source` through the page loader and return its path."""
+    page_file = write_page(tmp_path / "pages", "secure", source)
+    assert _load_python_module(page_file) is not None
+    return page_file
+
+
+_ABSTRACT = type("Meta", (), {"abstract": True})
+
+
+def _hold_built_form(module: ModuleType, page_file: Path) -> None:
+    """Build a form naming `module` while `page_file` loads and bind it there."""
+    with loading(page_file, "page_module"):
+        module.HeldForm = type("HeldForm", (Form,), {"__module__": module.__name__})
+
+
+class TestModuleFileOf:
+    """_module_file_of names the file of the module that declared a class, or None."""
 
     @pytest.mark.parametrize(
         ("file_name", "class_name"),
@@ -461,120 +472,250 @@ class TestDefinitionFileOf:
 
         module = user_module(f"attribution_{module_file.stem}", module_file)
 
-        assert _definition_file_of(getattr(module, class_name)) == str(module_file)
+        assert _module_file_of(getattr(module, class_name)) == str(module_file)
 
-    def test_class_from_unimportable_module_falls_back_to_stack(self) -> None:
-        """A class whose module is absent from sys.modules falls back to the stack."""
+    @pytest.mark.parametrize(
+        "module",
+        ["next_dj_virtual_module", "builtins", "__main__", "django.forms.widgets"],
+        ids=["no-import", "no-file", "program", "its-metaclass"],
+    )
+    def test_a_class_no_module_file_declares_has_none(self, module) -> None:
+        """A class the import of a module never declared names no file to belong to."""
+        detached = type("Detached", (Form,), {"__module__": module, "Meta": _ABSTRACT})
+        program = ModuleType("__main__")
+        program.__file__ = __file__
+        with patch.dict(sys.modules, {"__main__": program}):
+            assert _module_file_of(detached) is None
 
-        class Detached:
-            pass
 
-        Detached.__module__ = "next_dj_virtual_module"
-        assert _definition_file_of(Detached) == __file__
+class TestFormOwner:
+    """The loader of a file names the owner of the forms its load creates."""
 
-    def test_class_from_main_without_file_falls_back_to_stack(self) -> None:
-        """A __main__ class with no __file__ falls back to the stack."""
+    def test_a_form_outside_any_load_or_import_serves_no_action(self, tmp_path) -> None:
+        """A file executed by hand names no module, so its form is a plain form."""
+        module_file = tmp_path / "page.py"
+        module_file.write_text(
+            "from next.forms import Form\n\n\nclass HandExecutedForm(Form):\n    pass\n"
+        )
+        spec = importlib.util.spec_from_file_location("hand_executed", module_file)
+        module = importlib.util.module_from_spec(spec)
 
-        class Detached:
-            pass
+        with pytest.warns(RuntimeWarning, match="'HandExecutedForm'"):
+            spec.loader.exec_module(module)
 
-        Detached.__module__ = "__main__"
-        interactive = ModuleType("__main__")
-        # The module binds the class, so only its missing __file__ can refuse.
-        interactive.Detached = Detached
-        with patch.dict(sys.modules, {"__main__": interactive}):
-            assert _definition_file_of(Detached) == __file__
+        backend = form_action_manager.default_backend
+        assert backend.get_meta("hand_executed_form") is None
+        assert module.HandExecutedForm(data={}).is_valid()
 
-    def test_class_built_inside_django_forms_falls_back_to_stack(self) -> None:
-        """A class attributed to django.forms falls back to the stack."""
-        assert _definition_file_of(django_forms.models.ModelForm) == __file__
+    def test_an_abstract_form_needs_no_owner(self) -> None:
+        """An abstract class registers nothing, so it is never asked for an owner."""
+        meta = type("Meta", (), {"abstract": True})
+        body = {"__module__": "next_dj_virtual_module", "Meta": meta}
 
-    def test_class_built_inside_framework_falls_back_to_stack(self) -> None:
-        """A class attributed to next.forms falls back to the stack."""
-        assert _definition_file_of(Form) == __file__
+        abstract = type("OwnerlessAbstractForm", (Form,), body)
 
-    def test_module_holding_another_class_of_that_name_is_ignored(
-        self, tmp_path, user_module
+        assert not _is_self_registered(abstract)
+
+    @pytest.mark.parametrize(
+        ("build", "name"),
+        [
+            ('make_form("FactoryBuiltForm")', "factory_built_form"),
+            ('make_wizard("FactoryBuiltWizard")', "factory_built_wizard"),
+            ("declare_form()", "local_form"),
+        ],
+        ids=["type_form", "type_wizard", "function_local_class"],
+    )
+    def test_a_class_a_helper_builds_for_a_loading_page_belongs_to_the_page(
+        self, factory_lib, tmp_path, build, name
     ) -> None:
-        """A same-named module that never declared the class does not answer for it."""
-        impostor_file = tmp_path / "impostor.py"
-        impostor_file.write_text("class Shadowed:\n    pass\n")
-        impostor = user_module("attribution_impostor", impostor_file)
+        """No module holds a factory product, so the page that asked for it owns it."""
+        page_file = _loaded_page(
+            tmp_path, f"from owner_factory_lib import *\n\nBuilt = {build}\n"
+        )
 
-        class Shadowed:
-            pass
+        backend = form_action_manager.default_backend
+        meta = backend.get_meta(name, str(page_file))
+        assert meta is not None
+        assert (meta["file_path"], meta["scope"]) == (str(page_file.resolve()), "page")
 
-        Shadowed.__module__ = impostor.__name__
-        # The impostor binds a different class under that name, the collision to notice.
-        assert impostor.Shadowed is not Shadowed
-        assert _definition_file_of(Shadowed) == __file__
+    def test_a_module_first_imported_by_a_page_keeps_its_own_forms(
+        self, factory_lib, tmp_path
+    ) -> None:
+        """A class the importing module holds under its name belongs to that module."""
+        _loaded_page(tmp_path, "from owner_factory_lib import HeldForm\n")
 
-    def test_fallback_returns_empty_when_stack_exhausted(self) -> None:
-        """The fallback returns '' once sys._getframe runs out of frames."""
-        # Every frame reports a framework file, so the walk never accepts one.
-        framework_file = str(_FRAMEWORK_ROOT / "forms" / "fake.py")
-        call_count = {"n": 0}
+        backend = form_action_manager.default_backend
+        meta = backend.get_meta("held_form")
+        assert meta is not None
+        assert (meta["file_path"], meta["scope"]) == (
+            str(factory_lib.resolve()),
+            "shared",
+        )
 
-        def mock_getframe(depth: int) -> object:
-            call_count["n"] += 1
-            if call_count["n"] > 3:
-                msg = "call stack is not deep enough"
-                raise ValueError(msg)
-            frame = MagicMock()
-            frame.f_code.co_filename = framework_file
-            return frame
+    def test_a_form_of_another_module_registers_when_the_load_fails(
+        self, factory_lib, tmp_path
+    ) -> None:
+        """The import ran once, so its forms register even past a broken page body."""
+        page_file = write_page(
+            tmp_path / "pages",
+            "broken",
+            "from owner_factory_lib import HeldForm\n\nraise RuntimeError('boom')\n",
+        )
 
-        with patch.object(sys, "_getframe", side_effect=mock_getframe):
-            assert _definition_file_of(django_forms.models.ModelForm) == ""
+        with pytest.raises(RuntimeError, match="boom"):
+            _load_python_module(page_file)
+
+        assert form_action_manager.default_backend.get_meta("held_form") is not None
+
+    def test_asking_whether_a_waiting_class_registers_settles_it(
+        self, factory_lib, tmp_path
+    ) -> None:
+        """`@action(form_class=)` refuses a form that a first import still registers."""
+        page_file = write_page(
+            tmp_path / "pages",
+            "wrapped",
+            "from next.forms import action\n"
+            "from owner_factory_lib import HeldForm\n"
+            "\n"
+            "\n"
+            "@action('wrapped', form_class=HeldForm)\n"
+            "def wrapped(form):\n"
+            "    return None\n",
+        )
+
+        with pytest.raises(TypeError, match="already registers its own endpoint"):
+            _load_python_module(page_file)
+
+        assert form_action_manager.default_backend.get_meta("held_form") is not None
+
+    def test_a_class_held_by_a_module_without_a_file_serves_no_action(
+        self, tmp_path
+    ) -> None:
+        """A held class whose module names no file ends the load as a plain form."""
+        fileless = ModuleType("next_dj_fileless_module")
+
+        with (
+            patch.dict(sys.modules, {fileless.__name__: fileless}),
+            pytest.warns(RuntimeWarning, match="next_dj_fileless_module"),
+        ):
+            _hold_built_form(fileless, tmp_path / "page.py")
+
+        assert not _is_self_registered(fileless.HeldForm)
+
+
+_LOGIN_PAGE = """
+from next.pages import page
+from owner_factory_lib import make_form
+
+page.login_required()
+
+FactoryBuiltForm = make_form("FactoryBuiltForm")
+"""
+
+_OPEN_PAGE = "from next.pages import page\n\npage.public()\n"
+
+
+@pytest.mark.django_db()
+class TestFactoryBuiltFormKeepsThePageRule:
+    """A form a helper builds for a page answers to the rule of that page."""
+
+    @pytest.mark.parametrize("origin", ["/open/", "/secure/"])
+    def test_an_anonymous_post_is_sent_to_the_login(
+        self, factory_lib, root, origin
+    ) -> None:
+        """Naming a public origin does not run the action of a login-only page."""
+        load_page_module(write_page(root, "open", _OPEN_PAGE, body="<p>x</p>"))
+        secure = write_page(root, "secure", _LOGIN_PAGE, body="<p>x</p>")
+        assert load_page_module(secure)[1] is None
+
+        with routed(root):
+            response = NextClient().post_action(
+                "factory_built_form", {"title": "x"}, origin=origin
+            )
+
+        assert response.status_code == 302
+        assert response["Location"].startswith("/accounts/login/")
 
 
 class TestModelFormFactoryAttribution:
-    """A class built by modelform_factory keeps the caller's file, not Django's."""
+    """A class `modelform_factory` builds names Django, so only a load can own it."""
 
-    def test_factory_built_class_registers_under_calling_module(
-        self, settings, tmp_path, user_module
+    _SOURCE = (
+        "from django.contrib.auth.models import User\n"
+        "\n"
+        "from next.forms import ModelForm, modelform_factory\n"
+        "\n"
+        "\n"
+        "def user_form_factory():\n"
+        "    return modelform_factory(User, form=ModelForm, fields=['username'])\n"
+    )
+
+    def test_a_class_built_for_a_loading_page_registers_under_the_page(
+        self, settings, tmp_path
     ) -> None:
-        """The registered file_path is the calling module, not Django's."""
+        """The page that calls the factory while it loads owns the built class."""
         settings.BASE_DIR = tmp_path
-        module_file = tmp_path / "admin_forms.py"
-        module_file.write_text(
-            "from django.contrib.auth.models import User\n"
-            "\n"
-            "from next.forms import ModelForm, modelform_factory\n"
-            "\n"
-            "\n"
-            "def user_form_factory():\n"
-            "    return modelform_factory(User, form=ModelForm, fields=['username'])\n"
+        page_file = _loaded_page(
+            tmp_path, f"{self._SOURCE}\n\nUserForm = user_form_factory()\n"
         )
-        module = user_module("attribution_factory_module", module_file)
 
-        form_class = module.user_form_factory()
-
-        backend = form_action_manager.default_backend
-        meta = backend.get_meta("user_form")
+        meta = form_action_manager.default_backend.get_meta("user_form", str(page_file))
         assert meta is not None
-        assert meta["file_path"] == str(module_file.resolve())
-        # Plain attribution resolves into Django, so registration used the stack.
-        assert (
-            Path(defining_file(form_class)).resolve().is_relative_to(_DJANGO_FORMS_ROOT)
-        )
+        assert meta["file_path"] == str(page_file.resolve())
+
+    @pytest.mark.parametrize("django_inside", [False, True], ids=["apart", "inside"])
+    def test_a_class_built_outside_a_load_serves_no_action(
+        self, settings, tmp_path, user_module, django_inside
+    ) -> None:
+        """No module file declared the class, so no call registers it or records it."""
+        settings.BASE_DIR = Path(tmp_path.anchor) if django_inside else tmp_path
+        module_file = tmp_path / "admin_forms.py"
+        module_file.write_text(self._SOURCE)
+        module = user_module("attribution_factory_module", module_file)
+        registration_diagnostics.clear()
+
+        with pytest.warns(RuntimeWarning, match="'UserForm'"):
+            built = [module.user_form_factory() for _ in range(3)]
+
+        assert form_action_manager.default_backend.get_meta("user_form") is None
+        assert registration_diagnostics.outside_base_dir == []
+        assert not any(_is_self_registered(form) for form in built)
+
+
+class TestAFormTypedIntoAShell:
+    """A class typed into a shell or a notebook is a plain form that serves no action."""
+
+    @pytest.mark.parametrize(
+        "namespace", [{}, {"__name__": "__main__"}], ids=["shell", "ipython"]
+    )
+    def test_the_class_validates_and_registers_nothing(
+        self, settings, tmp_path, namespace
+    ) -> None:
+        settings.BASE_DIR = tmp_path
+        program = ModuleType("__main__")
+        program.__file__ = str(tmp_path / "manage.py")
+        session = {"Form": Form, "CharField": django_forms.CharField, **namespace}
+        source = "class ShellForm(Form):\n    title = CharField()\n\n"
+
+        with (
+            patch.dict(sys.modules, {"__main__": program}),
+            pytest.warns(RuntimeWarning, match="'ShellForm'"),
+        ):
+            code.InteractiveInterpreter(session).runsource(source)
+
+        assert session["ShellForm"](data={"title": "x"}).is_valid()
+        assert form_action_manager.default_backend.get_meta("shell_form") is None
+        assert registration_diagnostics.outside_base_dir == []
 
 
 class TestModelFormAutoRegistration:
     """BaseModelForm.__init_subclass__ hook registers ModelForm subclasses."""
 
-    def test_model_form_subclass_registers_in_shared_scope(
-        self, settings, tmp_path
-    ) -> None:
+    def test_model_form_subclass_registers_in_shared_scope(self, shared_file) -> None:
         """ModelForm in a non-anchor file registers as scope='shared'."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        (app_dir / "__init__.py").write_text("")
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class AuthorModelForm(ModelForm):
                 class Meta:
@@ -596,7 +737,7 @@ class TestModelFormAutoRegistration:
         fake_path = str(page_dir / "page.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class PageModelForm(ModelForm):
                 class Meta:
@@ -629,7 +770,7 @@ class TestAutoRegisterFormClassDirectly:
         class DirectForm(Form):
             title = django_forms.CharField()
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
             _auto_register_form_class(DirectForm)
 
         backend = form_action_manager.default_backend
@@ -713,18 +854,11 @@ class TestAbstractForms:
 
         assert backend.get_meta("abstract_intermediate_form") is None
 
-    def test_concrete_subclass_of_abstract_base_registers(
-        self, settings, tmp_path
-    ) -> None:
+    def test_concrete_subclass_of_abstract_base_registers(self, shared_file) -> None:
         """A subclass inheriting Meta.abstract from its base still registers."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        (app_dir / "__init__.py").write_text("")
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class AbstractTenantForm(Form):
                 class Meta:
@@ -738,17 +872,12 @@ class TestAbstractForms:
         assert backend.get_meta("concrete_invite_form") is not None
 
     def test_subclass_redeclaring_abstract_skips_registration(
-        self, settings, tmp_path
+        self, shared_file
     ) -> None:
         """A subclass with its own Meta.abstract = True stays unregistered."""
-        settings.BASE_DIR = tmp_path
-        app_dir = tmp_path / "myapp"
-        app_dir.mkdir()
-        (app_dir / "__init__.py").write_text("")
-        fake_path = str(app_dir / "forms.py")
-        Path(fake_path).write_text("")
+        fake_path = shared_file
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class RegisteredBaseForm(Form):
                 title = django_forms.CharField()
@@ -760,6 +889,56 @@ class TestAbstractForms:
         backend = form_action_manager.default_backend
         assert backend.get_meta("registered_base_form") is not None
         assert backend.get_meta("reabstracted_form") is None
+
+    @pytest.mark.parametrize("wizard", [False, True], ids=["form", "wizard"])
+    def test_meta_subclassing_an_abstract_meta_does_not_inherit_it(
+        self, shared_file, wizard
+    ) -> None:
+        """`class Meta(Base.Meta)` registers, abstract counts only in its own Meta."""
+        fake_path = shared_file
+        base = FormWizard if wizard else Form
+
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
+
+            class AbstractBase(base):
+                class Meta:
+                    abstract = True
+
+            class MetaHeir(AbstractBase):
+                class Meta(AbstractBase.Meta):
+                    login_required = True
+
+        backend = form_action_manager.default_backend
+        assert backend.get_meta("abstract_base") is None
+        assert backend.get_meta("meta_heir") is not None
+
+
+class TestMetaPublic:
+    """Meta.public states that the action is open and is inherited like the guard."""
+
+    @pytest.mark.parametrize("wizard", [False, True], ids=["form", "wizard"])
+    def test_the_statement_reaches_the_heir_through_its_meta(
+        self, shared_file, wizard
+    ) -> None:
+        base = FormWizard if wizard else Form
+
+        with patch("next.forms.base._module_file_of", return_value=shared_file):
+
+            class OpenBase(base):
+                class Meta:
+                    abstract = True
+                    public = True
+
+            class OpenHeir(OpenBase):
+                class Meta(OpenBase.Meta):
+                    title = "x"
+
+            class SilentForm(base):
+                pass
+
+        backend = form_action_manager.default_backend
+        assert backend.get_meta("open_heir")["public"] is True
+        assert "public" not in backend.get_meta("silent_form")
 
 
 class TestSelfRegisteredMarker:
@@ -812,37 +991,6 @@ class TestSelfRegisteredMarker:
 def test_to_snake_case(name: str, expected: str) -> None:
     """_to_snake_case converts CamelCase class names to snake_case."""
     assert _to_snake_case(name) == expected
-
-
-class TestIsForeignFile:
-    """_is_foreign_file detects paths inside django.forms or the framework."""
-
-    @pytest.mark.parametrize(
-        "root", [_DJANGO_FORMS_ROOT, _FRAMEWORK_ROOT], ids=["django", "framework"]
-    )
-    def test_file_under_foreign_root_detected(self, root: Path) -> None:
-        """A path inside either foreign root is foreign."""
-        assert forms_base._is_foreign_file(str(root / "widgets.py")) is True
-
-    @pytest.mark.parametrize(
-        "root", [_DJANGO_FORMS_ROOT, _FRAMEWORK_ROOT], ids=["django", "framework"]
-    )
-    def test_sibling_root_with_shared_prefix_not_detected(self, root: Path) -> None:
-        """A sibling directory whose name extends a foreign root is outside it."""
-        sibling = root.parent / f"{root.name}-extra"
-        assert forms_base._is_foreign_file(str(sibling / "widgets.py")) is False
-
-    def test_decision_is_memoised(self, tmp_path) -> None:
-        """The second call answers from the cache instead of resolving the path."""
-        user_path = str(tmp_path / "myapp" / "forms.py")
-        forms_base._foreign_file_cache.pop(user_path)
-
-        assert forms_base._is_foreign_file(user_path) is False
-        assert forms_base._foreign_file_cache[user_path] is False
-
-        # A poisoned entry can only win if the second call skips resolution.
-        forms_base._foreign_file_cache[user_path] = True
-        assert forms_base._is_foreign_file(user_path) is True
 
 
 class TestComputeScope:

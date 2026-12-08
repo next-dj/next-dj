@@ -8,31 +8,59 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, ClassVar, Final
+from enum import Enum
+from types import MappingProxyType
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    ClassVar,
+    Final,
+    Literal,
+    cast,
+    get_args,
+    get_origin,
+)
 from uuid import UUID
 
+from django.urls.converters import DEFAULT_CONVERTERS, get_converters
+
+from next.caches import pure_cache
 from next.deps import RESERVED_KEYS
 from next.deps.context import RECEIVER_NAMES
+from next.deps.introspect import union_arms
 from next.utils import ROUTE_BRACKET_PATTERN, normalise_route_name
 
 from .errors import (
     DuplicateURLParameterError,
     InvalidURLParameterError,
+    ParameterValueError,
     ReservedURLParameterError,
     URLParameterError,
 )
+from .regex import PARAMETER
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 
 # A callable parameter of one of these names never receives a URL value of that name.
 RESERVED_ROUTE_NAMES: Final[frozenset[str]] = RESERVED_KEYS | RECEIVER_NAMES
 
 
+_TRUE_WORDS: Final = ("1", "true", "yes", "on")
+_FALSE_WORDS: Final = ("0", "false", "no", "off")
+
+
 def _coerce_bool(text: str) -> bool:
-    return text.lower() in ("1", "true", "yes")
+    """Return the bool `text` spells by its words, refusing a word outside both sets."""
+    word = text.lower()
+    if word in _TRUE_WORDS:
+        return True
+    if word in _FALSE_WORDS:
+        return False
+    msg = f"{text!r} spells no bool."
+    raise ValueError(msg)
 
 
 _COERCERS: dict[type, Callable[[str], object]] = {
@@ -47,23 +75,113 @@ _COERCERS: dict[type, Callable[[str], object]] = {
 }
 
 
-def _coerce_url_value(value: object, hint: object) -> object:
-    """Coerce `value` to `hint`, passing it through on failure or unsupported hint.
+def value_type(hint: object) -> object:
+    """Return the type `hint` reads as, past `Annotated` and a union with `None`."""
+    origin = get_origin(hint)
+    if origin is Annotated:
+        return value_type(get_args(hint)[0])
+    arms = union_arms(hint)
+    if arms is not None:
+        kept = [arg for arg in arms if arg is not type(None)]
+        if len(kept) == 1:
+            return value_type(kept[0])
+    return hint
 
-    A hint is not a gate, so raising would answer a bad parameter with a 500.
-    """
+
+SUPPORTED_HINTS: Final = (
+    "str, int, bool, float, UUID, Decimal, date, datetime, an Enum, or a Literal of "
+    "str, int or bool values"
+)
+"""The types a text value is read as, spelled for the messages that refuse another."""
+
+_LITERAL_TYPES: Final = (str, int, bool)
+
+
+def readable(hint: object) -> bool:
+    """Return whether a text value can be read as `hint`, past a union with `None`."""
+    hint = value_type(hint)
+    if isinstance(hint, type):
+        return hint in _COERCERS or issubclass(hint, Enum)
+    if get_origin(hint) is Literal:
+        return all(type(choice) in _LITERAL_TYPES for choice in get_args(hint))
+    return False
+
+
+def _spells(text: str, choice: object) -> bool:
+    """Return whether `text` spells the `Literal` choice, a bool by its words."""
+    if isinstance(choice, bool):
+        return text.lower() in (_TRUE_WORDS if choice else _FALSE_WORDS)
+    return text == str(choice)
+
+
+def _chosen(text: str, hint: object, name: str) -> object:
+    """Return the `Literal` choice `text` spells, refusing a value outside the set."""
+    for choice in get_args(hint):
+        if _spells(text, choice):
+            return choice
+    raise ParameterValueError(name, hint)
+
+
+def _member(text: str, hint: type[Enum], name: str) -> Enum:
+    """Return the member of `hint` whose value `text` spells, refusing any other."""
+    for member in hint:
+        if str(member.value) == text:
+            return member
+    raise ParameterValueError(name, hint)
+
+
+def _coerce_url_value(text: str, hint: object, name: str) -> object:
+    """Read `text` as a `hint` that `readable` accepts, refusing a misfit as `name`."""
     if not isinstance(hint, type):
-        return value
-    if isinstance(value, hint):
-        return value
+        return _chosen(text, hint, name)
     coercer = _COERCERS.get(hint)
     if coercer is None:
-        return value
-    text = value if isinstance(value, str) else str(value)
+        return _member(text, cast("type[Enum]", hint), name)
     try:
         return coercer(text)
-    except (ValueError, InvalidOperation):
-        return value
+    except (ValueError, InvalidOperation) as error:
+        raise ParameterValueError(name, hint) from error
+
+
+def fits(value: object, hint: object) -> bool:
+    """Return whether a value a path converter built already is `hint`, as it stands."""
+    hint = value_type(hint)
+    arms = union_arms(hint)
+    if arms is not None:
+        return any(fits(value, arm) for arm in arms)
+    if isinstance(hint, type):
+        return isinstance(value, hint)
+    if get_origin(hint) is Literal:
+        return any(
+            type(choice) is type(value) and choice == value for choice in get_args(hint)
+        )
+    return False
+
+
+@pure_cache()
+def route_converters(route: str) -> Mapping[str, str]:
+    """Return the converter each kwarg of a `path()` route names, `str` when bare."""
+    return MappingProxyType(
+        {
+            found["parameter"]: found["converter"] or "str"
+            for found in PARAMETER.finditer(route)
+        }
+    )
+
+
+def stock_converter(name: str) -> bool:
+    """Return whether `name` is a converter Django ships that no project replaced."""
+    stock = DEFAULT_CONVERTERS.get(name)
+    return stock is not None and get_converters().get(name) is stock
+
+
+def converted_kwargs(route: str) -> frozenset[str]:
+    """Return the kwargs of `route` a converter other than Django's own builds."""
+    return frozenset(
+        name
+        for name, converter in route_converters(route).items()
+        if not stock_converter(converter)
+    )
 
 
 class URLPatternParser:
@@ -154,10 +272,16 @@ default_url_parser: URLPatternParser = URLPatternParser()
 
 __all__ = [
     "RESERVED_ROUTE_NAMES",
+    "SUPPORTED_HINTS",
     "DuplicateURLParameterError",
     "InvalidURLParameterError",
     "ReservedURLParameterError",
     "URLParameterError",
     "URLPatternParser",
+    "converted_kwargs",
     "default_url_parser",
+    "fits",
+    "readable",
+    "route_converters",
+    "stock_converter",
 ]

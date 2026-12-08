@@ -31,13 +31,14 @@ from next.pages.metadata.hreflang import forget_translated_urls
 from next.pages.registry import PageContextRegistry
 from next.permissions.access import _listed_middleware, login_by_default
 from next.permissions.manager import PermissionManager
-from next.server import NextStatReloader
+from next.server.autoreload import RouteObserver
 from next.testing import override_next_settings, reset_check_caches
 from next.urls import URLPatternParser
 from tests.support import (
     OBJECT_PERMISSION_BACKENDS,
     TICK_NS,
     CountingWizardBackend,
+    build_http_request,
     build_mock_http_request,
     install_visibility_hooks,
     isolated_form_registries,
@@ -97,6 +98,12 @@ def site_model(transactional_db) -> Iterator[type[Model]]:
 def scoped_models(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give the auth and contenttypes default managers a `visible_to` hook."""
     install_visibility_hooks(monkeypatch)
+
+
+@pytest.fixture()
+def http_request():
+    """Return the ``build_http_request`` callable building `RequestFactory` requests."""
+    return build_http_request
 
 
 @pytest.fixture()
@@ -351,11 +358,9 @@ def csrf_request():
 
 @pytest.fixture()
 def reloader_tick_scenario(request):
-    """Run the reloader tick scenario named by the indirect param."""
-    name = request.param
-    reloader = NextStatReloader()
-    with tick_scenario(name, reloader) as payload:
-        yield reloader, payload
+    """Run the route observer pass scenario named by the indirect param."""
+    with tick_scenario(request.param) as expected:
+        yield RouteObserver(), expected
 
 
 @pytest.fixture()

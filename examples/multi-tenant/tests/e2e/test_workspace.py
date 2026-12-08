@@ -2,8 +2,9 @@ import pytest
 from django.conf import settings
 from e2e_support.browser import (
     PageProbe,
+    applied_count,
     expect_no_partial_request,
-    request_baseline,
+    wait_for_apply,
     wait_for_runtime,
 )
 from notes.models import Note, Tenant
@@ -109,7 +110,6 @@ def test_co_located_assets_load_under_the_tenant_prefix(
     assert unprefixed == []
     served = {url.removeprefix(prefix).partition("?")[0] for url in prefixed}
     assert "next/next.min.js" in served
-    assert "next/components/markdown_preview.mjs" in served
     assert "next/components/markdown_preview.css" in served
     assert "shared/css/tokens.css" in served
     assert "notes/css/theme.css" in served
@@ -139,31 +139,32 @@ def test_a_tampered_theme_column_loads_no_foreign_stylesheet(
     ] == []
 
 
-def test_typing_in_the_editor_updates_the_markdown_preview(
-    page: Page,
-    base_url: str,
-    demo_data: None,
-    tenant_query_fallback: None,
-    next_probe: PageProbe,
+def test_leaving_the_editor_field_repaints_the_preview_from_the_server(
+    page: Page, base_url: str, demo_data: None, tenant_query_fallback: None
 ) -> None:
     open_as(page, base_url, "acme", "/notes/new/")
-    page.wait_for_function("() => window.marked !== undefined")
+    wait_for_runtime(page)
 
     expect(page.locator(PREVIEW)).to_have_text("Nothing to preview yet.")
 
-    seen = request_baseline(page, next_probe)
-    page.locator("#id_body").press_sequentially("# Draft", delay=20)
+    seen = applied_count(page)
+    page.locator("#id_body").fill("# Draft")
+    page.locator("#id_body").blur()
+    wait_for_apply(page, seen)
 
     expect(page.locator(f"{PREVIEW} h1")).to_have_text("Draft")
+    expect(page.locator("#id_body")).to_have_value("# Draft")
 
+    seen = applied_count(page)
     page.locator("#id_body").fill("- one\n- two\n")
+    page.locator("#id_body").blur()
+    wait_for_apply(page, seen)
 
     expect(page.locator(f"{PREVIEW} li")).to_have_count(2)
     expect(page.locator(f"{PREVIEW} h1")).to_have_count(0)
-    expect_no_partial_request(page, next_probe, seen)
 
 
-def test_a_locked_note_refuses_every_save_path(
+def test_a_locked_note_opens_as_a_read_only_editor(
     page: Page,
     base_url: str,
     locked_note: Note,
@@ -173,20 +174,16 @@ def test_a_locked_note_refuses_every_save_path(
     open_as(page, base_url, "acme", f"/notes/{locked_note.pk}/edit/")
 
     expect(page.get_by_text("Locked note")).to_be_visible()
-    save = page.get_by_role("button", name="Save note")
-    expect(save).to_be_disabled()
-
-    seen = request_baseline(page, next_probe)
-    page.locator("#id_body").fill("smuggled past the guard")
-    page.locator("#id_title").press("Enter")
-
-    expect_no_partial_request(page, next_probe, seen)
+    expect(page.get_by_role("button", name="Save note")).to_be_disabled()
+    expect(page.locator("#id_title")).to_be_disabled()
+    expect(page.locator("#id_body")).to_be_disabled()
+    expect(page.locator("#id_body")).to_have_value(locked_note.body)
+    expect_no_partial_request(page, next_probe)
 
     page.get_by_role("link", name="Back to notes").click()
 
     expect(page).to_have_url(f"{base_url}/notes/")
-    locked_note.refresh_from_db()
-    assert locked_note.body != "smuggled past the guard"
+    expect(page.locator(NOTE_CARD)).to_have_count(2)
 
 
 def test_saving_an_unlocked_note_lands_back_on_its_editor(

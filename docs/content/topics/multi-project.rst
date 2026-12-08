@@ -13,7 +13,7 @@ A shared UI kit lives in one place, each project pulls components from it, and e
 When to use multi-project layout
 --------------------------------
 
-Use this layout when more than one project needs to share components, layouts, and static assets without duplicating code.
+Use this layout when more than one project needs to share components, layouts, and assets without duplicating code.
 The examples repository uses this shape so that every example project pulls components from ``examples/_shared/``.
 
 For recipes focused on components only, see :doc:`/content/howto/share-components-across-projects`.
@@ -117,7 +117,7 @@ The shared directory ships static files alongside components.
    ]
 
 The Django static files finder picks up files from both directories.
-The static collector emits co-located CSS and JS sitting next to any component, page, or layout in either tree.
+The asset collector emits co-located CSS and JS sitting next to any component, page, or layout in either tree.
 
 Shared components convention
 ----------------------------

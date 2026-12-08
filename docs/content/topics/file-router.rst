@@ -473,7 +473,7 @@ A breadcrumb declared in the ``page.py`` of a group reports :checkcode:`next.pag
 
 A static logical name keeps the group.
 ``pages/(auth)/login/page.css`` is named with ``(auth)`` in its path, so moving a page into a group renames its assets while the URL stays.
-Two groups can each hold a ``layout.css`` without a collision, see :doc:`/content/topics/static-assets/name-resolution`.
+Two groups can each hold a ``layout.css`` without a collision, see :doc:`/content/topics/assets/name-resolution`.
 
 ``manage.py check`` reports :checkcode:`next.pages.W024` for a group that holds one routed directory and nothing else, since the group changes nothing.
 An empty group reports :checkcode:`next.forms.W012`, as any empty directory does.
@@ -554,7 +554,7 @@ Intercept pages are part of discovery, so :checkcode:`next.pages.E007`, :checkco
 The development server restarts when an intercept page is added, removed, or renamed.
 
 The access chains of the target and of the intercept both run on a zone request, and a denial of either is the response.
-:doc:`/content/ref/system-checks` lists the checks of intercepts, :checkcode:`next.pages.E044` to :checkcode:`next.pages.E048`, :checkcode:`next.partial.E012`, :checkcode:`next.partial.E013`, and :checkcode:`next.pages.W025` to :checkcode:`next.pages.W027`.
+:doc:`/content/ref/system-checks` lists the checks of intercepts, :checkcode:`next.pages.E044` to :checkcode:`next.pages.E048`, :checkcode:`next.partial.E012`, :checkcode:`next.partial.E013`, :checkcode:`next.pages.W026`, :checkcode:`next.pages.W027`, and :checkcode:`next.pages.W032`.
 
 Multiple backends
 -----------------

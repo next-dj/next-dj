@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Final
 
-from next.components import components_manager
+from next.components import ComponentModuleImportError, components_manager
+from next.components.modules import last_load_error
 from next.discovery import (
     get_route_manager,
     iter_page_tree_component_folders,
@@ -16,38 +18,74 @@ from next.discovery import (
 from next.pages.loaders import PAGE_MODULE, load_page_module, reset_module_memo
 
 
-_loaded_dirs: set[Path] = set()
+if TYPE_CHECKING:
+    from types import ModuleType
+
+
+COMPONENT_MODULE: Final = "component.py"
 
 
 def eager_load_pages(base_dir: Path | str) -> list[Path]:
     """Import every `page.py` under `base_dir` and return loaded paths.
 
-    Each file runs through the loader a request uses, so no page runs as two modules.
+    Each file runs through the loader a request uses, so a repeat call executes nothing.
     """
     directory = Path(base_dir).resolve()
     if not directory.is_dir():
         msg = f"Pages directory not found: {directory}"
         raise FileNotFoundError(msg)
-    if directory in _loaded_dirs:
-        return []
     loaded: list[Path] = []
     for page_file in sorted(directory.rglob(PAGE_MODULE)):
         _module, error = load_page_module(page_file)
         if error is not None:
             raise error
         loaded.append(page_file)
-    _loaded_dirs.add(directory)
     return loaded
 
 
-def clear_loaded_dirs() -> None:
-    """Drop the memoisation cache so the next call reloads page modules.
+def reset_loaded_pages() -> None:
+    """Drop the loaded page modules so the next call executes every file again.
 
     The page scan goes too, so the next registration lookup runs every page again.
     """
-    _loaded_dirs.clear()
     reset_module_memo()
     reset_route_manager_cache()
+
+
+def _page_module(file_path: Path) -> ModuleType:
+    """Return the module the page loader runs for `file_path`, raising its error."""
+    module, error = load_page_module(file_path)
+    if error is not None:
+        raise error
+    if module is None:
+        msg = f"Page module not found: {file_path}"
+        raise FileNotFoundError(msg)
+    return module
+
+
+def _component_module(file_path: Path) -> ModuleType:
+    """Return the module a component render runs for `file_path`, raising its error."""
+    if not file_path.is_file():
+        msg = f"Component module not found: {file_path}"
+        raise FileNotFoundError(msg)
+    module = components_manager.module(file_path)
+    if module is None:
+        raise ComponentModuleImportError(file_path) from last_load_error(file_path)
+    return module
+
+
+def loaded_module(path: Path | str) -> ModuleType:
+    """Return the module the framework loaded from a `page.py` or a `component.py`.
+
+    A test reads the module a request runs, so the file never executes under a new name.
+    """
+    file_path = Path(path).resolve()
+    if file_path.name == PAGE_MODULE:
+        return _page_module(file_path)
+    if file_path.name == COMPONENT_MODULE:
+        return _component_module(file_path)
+    msg = f"{file_path} is neither a {PAGE_MODULE} nor a {COMPONENT_MODULE}"
+    raise ValueError(msg)
 
 
 def _register_page_tree_components() -> None:
@@ -74,4 +112,10 @@ def eager_load_components() -> None:
         backend.import_component_modules()
 
 
-__all__ = ["clear_loaded_dirs", "eager_load_components", "eager_load_pages"]
+__all__ = [
+    "COMPONENT_MODULE",
+    "eager_load_components",
+    "eager_load_pages",
+    "loaded_module",
+    "reset_loaded_pages",
+]

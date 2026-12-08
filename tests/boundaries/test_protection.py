@@ -8,6 +8,8 @@ from django.db import connection, connections, transaction
 from django.db.backends.signals import connection_created
 from django.test.utils import CaptureQueriesContext
 
+from next.assets import AssetCollector
+from next.assets.assets import CollectedAsset
 from next.boundaries import (
     contain,
     protection as protection_module,
@@ -17,28 +19,27 @@ from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.boundaries.protection import protect
 from next.boundaries.scope import render_boundaries
-from next.static import StaticCollector
-from next.static.assets import StaticAsset
 from next.testing import capture_signals
 from next.transactions import savepoints
 from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
+from tests.support.statements import statement_log
 
 
 class TestJournal:
     """The failed subtree takes back its assets, notes and JS context."""
 
     def test_the_failed_subtree_rolls_back_and_the_error_ui_keeps(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="/before.css", kind="css"))
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="/before.css", kind="css"))
 
         def render() -> str:
-            collector.add(StaticAsset(url="/failed.css", kind="css"))
+            collector.add(CollectedAsset(url="/failed.css", kind="css"))
             collector.note("zones", "failed")
             collector.add_js_context("failed", 1)
             raise ValueError
 
         def error_ui(error: BoundaryFailure, kind: ErrorKind) -> str:
-            collector.add(StaticAsset(url="/error.css", kind="css"))
+            collector.add(CollectedAsset(url="/error.css", kind="css"))
             return "x"
 
         contain(
@@ -53,10 +54,10 @@ class TestJournal:
         assert collector._journal is None
 
     def test_a_success_keeps_the_assets_and_drops_the_journal(self) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         def render() -> str:
-            collector.add(StaticAsset(url="/kept.css", kind="css"))
+            collector.add(CollectedAsset(url="/kept.css", kind="css"))
             return "ok"
 
         contain(
@@ -68,10 +69,10 @@ class TestJournal:
         assert collector._journal is None
 
     def test_an_inner_failure_keeps_the_outer_assets(self) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         def outer_render() -> str:
-            collector.add(StaticAsset(url="/outer.css", kind="css"))
+            collector.add(CollectedAsset(url="/outer.css", kind="css"))
             return contain(
                 Boundary("inner", Addressing.COMPONENT, collector=collector),
                 raising(ValueError()),
@@ -111,6 +112,45 @@ def _error_ui_writes(name: str) -> RecordingErrorUI:
     return RecordingErrorUI(render=render)
 
 
+def _bulk_create_then_fail() -> str:
+    Group.objects.bulk_create([Group(name="bulk"), Group(pk=10**6, name="keyed")])
+    raise ValueError
+
+
+def _durable_then(*, fails: bool) -> Callable[[], str]:
+    def render() -> str:
+        with transaction.atomic(durable=True):
+            Group.objects.create(name="durable")
+        if fails:
+            raise ValueError
+        return "card"
+
+    return render
+
+
+@pytest.mark.django_db()
+class TestDurableBlockUnderATestCase:
+    """A durable block nests in a boundary as it nests in the test case alone."""
+
+    def test_a_kept_subtree_keeps_its_durable_writes(self) -> None:
+        html = contain(
+            Boundary("card", Addressing.COMPONENT),
+            _durable_then(fails=False),
+            RecordingErrorUI(),
+        )
+        assert html == "card"
+        assert list(Group.objects.values_list("name", flat=True)) == ["durable"]
+
+    def test_a_failed_subtree_renders_the_error_ui(self) -> None:
+        html = contain(
+            Boundary("card", Addressing.COMPONENT),
+            _durable_then(fails=True),
+            RecordingErrorUI(),
+        )
+        assert "<p>sorry</p>" in html
+        assert not Group.objects.exists()
+
+
 @pytest.mark.django_db()
 class TestSavepointInsideAnAtomicBlock:
     """Inside a request transaction the failed subtree rolls back to its savepoint."""
@@ -127,8 +167,8 @@ class TestSavepointInsideAnAtomicBlock:
         assert names == {"before", "error-ui"}
         assert ">2</div>" in html
 
-    def test_a_query_free_subtree_issues_no_statement(self) -> None:
-        with transaction.atomic(), CaptureQueriesContext(connection) as queries:
+    def test_a_query_free_subtree_takes_its_savepoint_on_entry(self) -> None:
+        with transaction.atomic(), statement_log() as log:
             contain(
                 Boundary("card", Addressing.COMPONENT),
                 raising(ValueError()),
@@ -137,7 +177,26 @@ class TestSavepointInsideAnAtomicBlock:
             contain(
                 Boundary("card", Addressing.COMPONENT), lambda: "ok", RecordingErrorUI()
             )
-        assert queries.captured_queries == []
+        assert log == [
+            "SAVEPOINT sp",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+        ]
+
+    def test_a_first_bulk_create_still_renders_the_error_ui(self) -> None:
+        with transaction.atomic():
+            Group.objects.create(name="before")
+            html = contain(
+                Boundary("card", Addressing.COMPONENT),
+                _bulk_create_then_fail,
+                RecordingErrorUI(),
+            )
+            assert not transaction.get_rollback()
+            names = list(Group.objects.values_list("name", flat=True))
+        assert names == ["before"]
+        assert "<p>sorry</p>" in html
 
     def test_a_kept_subtree_keeps_its_writes(self) -> None:
         with transaction.atomic():
@@ -408,7 +467,7 @@ class TestProtectProbes:
     def test_outside_a_render_it_probes_for_itself(self, probes: list[int]) -> None:
         protect().keep()
         assert probes == [1]
-        assert savepoints._local.session is None
+        assert savepoints._local.get().session is None
 
     def test_inside_a_render_it_reuses_the_probe(self, probes: list[int]) -> None:
         with render_boundaries():

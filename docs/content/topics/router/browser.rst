@@ -203,6 +203,7 @@ View transitions
 
 ``ROUTER["TRANSITIONS"] = True`` runs each swap of a slot or the body inside ``document.startViewTransition``, when the browser supports it and the visitor has not asked for reduced motion with ``prefers-reduced-motion: reduce``.
 Before the transition starts, ``<html>`` gains ``data-next-transition`` with the direction, ``forward``, ``back`` for a Back or Forward step, or ``replace``, and a browser that supports transition types receives the same word as the type.
+The attribute comes off once that transition finishes or is skipped, unless a later navigation has set its own direction by then, so a view transition the page starts itself inherits none.
 The swap waits until the browser has captured the old state.
 A snapshot shown on Back or Forward appears without a transition, and the fresh render that follows an older one runs in one.
 
@@ -220,7 +221,7 @@ A snapshot shown on Back or Forward appears without a transition, and the fresh 
 Page stylesheets
 ----------------
 
-A routed document writes ``data-next-asset="page"`` on every stylesheet the static injector renders, the co-located CSS of the page, its layouts, and its components.
+A routed document writes ``data-next-asset="page"`` on every stylesheet the asset injector renders, the co-located CSS of the page, its layouts, and its components.
 After each swap the router disables every such stylesheet the asset list of the new page does not name, and enables again one it names, so the CSS of a page left behind stops applying while the CSS the next page shares stays loaded.
 A ``<link>`` written by hand in a template carries no mark and is never disabled.
 
@@ -245,7 +246,8 @@ A target the router made focusable carries ``tabindex="-1"``, which keeps it out
 
 The narrower ``[tabindex="-1"]:focus:not(:focus-visible)`` keeps the ring wherever the heuristic shows it, so it hides the ring after a click but not after a navigation started from the keyboard.
 
-When focus does not move, on Back and Forward, under ``data-next-scroll="preserve"``, or when no target is found, the router announces the new document title through a polite live region it appends to the body.
+When focus does not move, on Back and Forward, under ``data-next-scroll="preserve"``, or when no target is found, the router announces the new document title through a polite live region.
+The region is a ``<div aria-live="polite">`` the router bundle puts beside the body as it loads, so a morph of the whole body leaves it in place, and each announcement replaces its text.
 
 ``Next.router.configure()`` replaces either behaviour, see `The Next.router API`_.
 
@@ -358,10 +360,11 @@ The Next.router API
 ``Next.router.visit(url, options)``
    Navigates to ``url`` as a click would and returns a promise that settles with the navigation.
    ``options.replace`` replaces the current history entry instead of pushing one, and ``options.scroll`` set to ``false`` keeps the scroll position.
-   A URL the router does not take over loads hard.
+   A URL the router does not take over loads hard, and one that does not parse or names a scheme other than ``http`` or ``https`` goes nowhere.
 
 ``Next.router.prefetch(url)``
    Prefetches ``url`` and returns a promise that settles once the request ends, see :doc:`prefetch`.
+   A URL that does not parse or names a scheme other than ``http`` or ``https`` prefetches nothing.
 
 ``Next.router.flush()``
    Drops every snapshot and every prefetched answer.

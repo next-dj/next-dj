@@ -9,7 +9,9 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, overload, override
 
+from next.caches import Lazy
 from next.diagnostics import FailureLog
+from next.urls.manager import SEO_ROUTES
 
 from .manager import seo_manager
 
@@ -77,17 +79,14 @@ class SeoPatterns(Sequence["URLPattern"]):
     def __init__(self, patterns: Iterable[URLPattern]) -> None:
         """Store every pattern without filtering."""
         self.patterns = tuple(patterns)
-        self._held: tuple[int, tuple[URLPattern, ...]] | None = None
+        self._held = Lazy(self._filtered, depends=(SEO_ROUTES,))
+
+    def _filtered(self) -> tuple[URLPattern, ...]:
+        return tuple(served_patterns(self.patterns))
 
     def _served(self) -> tuple[URLPattern, ...]:
         seo_manager.refresh()
-        version = seo_manager.version
-        held = self._held
-        if held is not None and held[0] == version:
-            return held[1]
-        served = tuple(served_patterns(self.patterns))
-        self._held = (version, served)
-        return served
+        return self._held.get()
 
     @override
     def __iter__(self) -> Iterator[URLPattern]:

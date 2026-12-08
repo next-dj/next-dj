@@ -12,6 +12,8 @@ from typing import Final, override
 
 from django.http import HttpRequest
 
+from next.assets import ScriptInjectionPolicy, get_asset_manager
+from next.assets.nonce import CSP_MIDDLEWARE
 from next.caches import FORK, pure_cache
 from next.compression.manager import compression_manager
 from next.conf.defer import backend_option, defer_count, defer_option, entry_options
@@ -20,8 +22,6 @@ from next.pages.responses import shared_render
 from next.partial.headers import accepts_event_stream, partial_intent
 from next.partial.keys import NOSCRIPT_PARAM
 from next.requests import PrefetchDepth
-from next.static import ScriptInjectionPolicy, get_static_manager
-from next.static.nonce import CSP_MIDDLEWARE
 from next.utils import middleware_installed
 
 from .connections.facts import server_of
@@ -277,7 +277,7 @@ def delivery_facts(request: HttpRequest) -> DeliveryFacts:
         partial=intent.partial,
         accepts_stream=accepts_event_stream(request),
         agent=request.META.get("HTTP_USER_AGENT", "")[:_AGENT_CHARS],
-        runtime=get_static_manager().script_builder().policy
+        runtime=get_asset_manager().script_builder().policy
         is not ScriptInjectionPolicy.DISABLED,
         speculative=_PREFETCH in request.META.get("HTTP_SEC_PURPOSE", ""),
         capacity=open_streams.open < stream_limit(server),

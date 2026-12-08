@@ -101,7 +101,9 @@ A navigation container, ``<nav>`` or whatever ``ROUTER["ACTIVE_LINKS"]["CONTAINE
 Two passes exist, and they must agree.
 
 The template pass runs at compile time.
-``compile_containers`` in ``next/views/containers.py`` wraps each container a template writes in a ``ContainerNode``, so the container marks its own links when it renders and no pass reads the document.
+``mark_containers`` in ``next/views/containers.py`` is the compile pass the ``views`` manifest binds to ``template_pass_slot`` of ``next.ports``.
+A page or component template the framework compiles once and holds runs it inside ``compile_nodelist`` of ``next.djx.Template``, so it wraps each container the template writes in a ``ContainerNode`` before anything reads the nodes, and the container marks its own links when it renders and no pass reads the document.
+The pass notes the containers it read and whether the source showed every one under the ``next.containers`` key of the template's ``extra_data``, which ``compiled_containers`` compares with the active links on each request.
 A container of plain text is read once at compile time into ``StaticLinks``, and a request only compares the path with the notes of its anchors.
 The nodes live in ``next/marks.py`` and ``FragmentPass`` binds the request to them.
 
@@ -171,7 +173,7 @@ The client calls ``visitHard`` in each of these cases.
 - The envelope is malformed, or its operations fail to apply.
 - The request fails.
 
-The script case is decided on the server by ``scripted`` in ``next/router/navigation/cuts.py`` through ``dropped_script`` of ``next/static/runtime.py``.
+The script case is decided on the server by ``scripted`` in ``next/router/navigation/cuts.py`` through ``dropped_script`` of ``next/assets/runtime.py``.
 A swap runs an inline script only under the nonce of the response, so a ``src`` script or an inline script without it turns the cut into a ``VISIT`` with the reason ``script``.
 Under ``DEBUG`` the envelope names the script and the template that holds it.
 

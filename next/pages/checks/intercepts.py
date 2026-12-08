@@ -332,7 +332,7 @@ def _inert_declarations(served: ServedIntercept) -> list[str]:
             found.append("a breadcrumb")
     found.extend(
         name
-        for name in ("headers", "cache")
+        for name in ("headers", "cache", "frame_ancestors")
         if getattr(served.module, name, None) is not None
     )
     return found
@@ -342,7 +342,7 @@ def _inert_declarations(served: ServedIntercept) -> list[str]:
 def check_intercept_inert_declarations(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn about what an intercept page declares in vain (`next.pages.W025`).
+    """Warn about what an intercept page declares in vain (`next.pages.W032`).
 
     A zone response keeps the headers of its target, is never cached, gives no crumb.
     """

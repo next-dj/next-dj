@@ -6,10 +6,11 @@ URLs reference
 Module summary
 --------------
 
-``next.urls`` exposes the page backends ``PageBackend`` and ``FilePageBackend``.
+``next.urls`` exposes the page backends ``PageBackend`` and ``FilePageBackend``, and ``RouteVisibility`` with its default ``PageRuleVisibility``, the seam ``ROUTE_VISIBILITY`` names for the rows of the route table a visitor gets, see :ref:`topics-router-visibility`.
 It re-exports ``PageRoot`` from :doc:`utils`, the labelled page tree a backend reports from ``page_roots`` for the system checks to walk and for the development watcher to observe.
 It also exposes the ``RouteManager`` that builds and owns them.
 The ``URLPatternParser`` for bracket-segment parsing is part of the public surface, together with the ``URLParameterError`` base and its ``DuplicateURLParameterError``, ``InvalidURLParameterError``, and ``ReservedURLParameterError`` refusals.
+``ParameterValueError`` is the ``400`` a ``DUrl`` or ``DQuery`` parameter raises for a value its type cannot read.
 
 It also exposes the ``page_reverse``, ``page_reverse_in``, ``page_reverse_lazy``, and ``with_query`` reverse helpers, the ``get_multi_values`` query reader, the Django integration name ``app_name``, and ``pages``, which places one application page tree from a ``urls.py``.
 The ``TrieURLResolver`` that dispatches URL resolution through a route trie completes the routing surface.
@@ -43,7 +44,7 @@ Backends
      - The include route of a ``pages()`` tree as a trail, ``[name]`` for each named group, and ``None`` for a tree of ``next.urls``.
    * - ``key``
      - The name the co-located ``layout`` and ``template`` assets of the tree are published under, such as ``blog/pages``.
-       ``None`` serves none of them and draws :checkcode:`next.static.W014`, see :ref:`topics-static-name-resolution-colocated`.
+       ``None`` serves none of them and draws :checkcode:`next.assets.W014`, see :ref:`topics-assets-name-resolution-colocated`.
 
 ``prefix``, ``namespace``, ``trail``, and ``key`` default, so ``PageRoot(path=..., label=...)`` from a custom backend reports a tree of ``next.urls``.
 ``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by, prefix included, read from ``trail`` when it is set and from ``prefix`` otherwise.
@@ -84,11 +85,11 @@ Manager
 It is a ``Sequence`` rather than a ``list``, so a root URLconf hands it to ``include()`` and never concatenates or appends to it.
 Code that reads ``next.urls.urlpatterns`` directly observes that one element, not the individual page patterns.
 
-The wrapped sequence caches the concatenated pattern list against a three-part version token, one counter owned by ``RouteManager``, one by the form-action manager, and ``seo_routes_version`` of ``next.urls.manager`` for the SEO routes spliced in through a port.
+The wrapped sequence caches the concatenated pattern list against a three-part version token, one counter owned by ``RouteManager``, one by the form-action manager, and the version of the ``SEO_ROUTES`` source of ``next.urls.manager`` for the SEO routes spliced in through a port.
 ``route_manager.reload()`` bumps the router counter, registering or clearing form actions through ``form_action_manager`` bumps the forms counter, and binding the SEO routes port in ``NextFrameworkConfig.ready()`` or resetting the SEO sources moves the third, so the next access rebuilds the list exactly when something changed.
 The spliced source is the SEO routes of :doc:`seo`, read through the ``SeoRoutes`` port of :doc:`ports`, each present only while its source exists, the sitemap routes while a backend serves a sitemap and the robots route while a page root carries a ``robots.py`` or a ``robots.txt``.
 The pattern set also carries ``/_next/csrf/``, named ``next:csrf``, the token endpoint of :doc:`csrf`, mounted whatever the sources.
-``seo_routes_version`` holds a plain ``value``, so the token is read without a call across the port, and its ``move()`` takes its next value from the same process-wide counter as the router versions, so no two states share a number.
+``SEO_ROUTES`` is a source of ``next.caches`` whose ``version`` is a plain attribute, so the token is read without a call across the port, and its ``move()`` drops the SEO memos attached to it.
 A sequence read before ``NextFrameworkConfig.ready()`` binds the port leaves the seo routes out and caches nothing, so an application that resolves or reverses a URL from an earlier ``ready()`` still gets the page routes.
 
 The counters are read after the pattern build, because expanding page modules can register form actions mid-build, so the cache stays valid for the post-registration state.
@@ -119,12 +120,15 @@ Resolver
 
 ``TrieURLResolver`` subclasses the Django ``URLResolver`` described in :doc:`django:ref/urls` and narrows each ``resolve()`` call to a handful of candidate patterns.
 A route without parameters hits a dictionary keyed by the full route string, and a parameterised route is collected by a walk over a trie of path segments.
-The candidates are then tried with the standard ``pattern.resolve()`` in their original list order, so overlapping routes keep Django's first-match-wins semantics and converters behave as in plain Django.
+The candidates then go, in their original list order, to a plain Django ``URLResolver`` over them alone, held per set of candidates, so the match and the ``Resolver404`` are the ones Django builds, overlapping routes keep Django's first-match-wins semantics and converters behave as in plain Django.
 A pattern the trie cannot index, such as one built with :func:`~django.urls.re_path`, joins the candidate list of every lookup in its original list position.
-When every candidate misses, the inherited linear scan runs and raises the canonical ``Resolver404`` with a complete ``tried`` list.
-On a successful match ``ResolverMatch.tried`` lists only the candidates that were actually tried, not every pattern preceding the winner.
+A converter keeps its route in the trie when its ``regex`` matches no slash, which the resolver reads off the regex itself, so a converter of the project is indexed like a built-in one.
+``ResolverMatch.tried`` and the ``tried`` list of a ``Resolver404`` name only the candidates, not every pattern of the list.
+Under ``DEBUG`` a miss runs the inherited linear scan as well, so the technical 404 page lists every route, and with ``DEBUG`` off a miss costs no second pass.
 
 The internal route index is versioned by the same counters as the pattern concat, so a router reload or a late form-action registration rebuilds it before the next resolution.
+It is held per active language, since a route written with :func:`~django.utils.translation.gettext_lazy` reads differently in each, and languages that read every route alike share one index.
+A pattern sequence without a ``version_token()`` method, such as a plain list, is indexed once, so a pattern appended to it later is not resolved.
 The ``URL_RESOLVER`` setting names the resolver class, so pointing it at ``django.urls.resolvers.URLResolver`` or a custom subclass replaces the trie dispatch.
 See :doc:`/content/internals/url-router` for the algorithm walk-through.
 
@@ -146,6 +150,7 @@ Errors
 ~~~~~~
 
 ``URLParameterError`` is the base of every bracket-segment refusal, and it carries the refused ``param_name``, the ``url_path`` it sat in, and the ``file_path`` that ``with_file`` fills in.
+``ParameterValueError`` stands apart from that family, since it is raised per request and not while a route is built, and it carries the ``name`` of the parameter and the ``expected`` type.
 ``DuplicateURLParameterError`` covers a normalised parameter name repeated within one route and a second ``[[wildcard]]`` segment.
 ``InvalidURLParameterError`` covers a name that is no Python identifier once a hyphen is read as an underscore, which :func:`~django.urls.path` refuses while it compiles the route.
 ``ReservedURLParameterError`` subclasses it for a name dependency injection reserves, the ``RESERVED_KEYS`` of :doc:`deps` and the receiver names ``self`` and ``cls``.
@@ -200,13 +205,14 @@ They are exported from ``next.urls`` for introspection and for authors writing c
    * - Provider
      - What it supplies
    * - ``HttpRequestProvider``
-     - Supplies the ``HttpRequest`` object for any parameter annotated ``HttpRequest`` or ``HttpRequest | None``.
+     - Supplies the ``HttpRequest`` object for any parameter annotated ``HttpRequest`` or ``HttpRequest | None``, and for a parameter named ``request`` with no annotation.
        An annotation naming one concrete subclass is claimed only when the request in flight is an instance of it, so it falls back to the parameter default under a server that produces another.
        The bare ``HttpRequest`` annotation names no subclass and takes whatever the context carries, which is what lets a unit test hand the handler a stand-in.
    * - ``UrlByAnnotationProvider``
      - Supplies a URL kwarg value for parameters annotated with ``DUrl[...]``.
    * - ``UrlKwargsProvider``
-     - Supplies a URL kwarg value by parameter name, coercing the raw string to the parameter annotation when one is present.
+     - Supplies a URL kwarg value by parameter name, coercing a string to the parameter annotation when one is present.
+       The annotation takes the types ``DUrl`` takes, ``object`` and ``Any`` or no annotation take the value as the converter built it, and any other type raises ``TypeError`` on the call, which :checkcode:`next.deps.E009` reports for a page callable whose route captures the kwarg through one of Django's own converters.
        ``DUrl``-annotated parameters are claimed by ``UrlByAnnotationProvider`` first.
        A parameter whose annotation names ``DObject`` is never claimed, since its raw kwarg is the unscoped primary key, and a ``DObject`` no ``ObjectProvider`` loads raises :exc:`~django.core.exceptions.ImproperlyConfigured`, see :ref:`topics-di-dobject`.
    * - ``QueryParamProvider``
@@ -216,9 +222,13 @@ See :doc:`/content/internals/di-resolver` for the full provider registration seq
 
 ``DUrl`` and ``DQuery`` both accept ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, and ``datetime``.
 ``DQuery`` additionally accepts ``list[T]`` for any of those scalars.
+A URL kwarg that already is of the annotated type passes untouched, a value of another type from one of Django's own converters is read from its text like a string segment, and one from a converter of the project raises ``TypeError`` naming the parameter, the route and the converter.
 
 The following table is the canonical coercion reference.
-A value that fails to parse falls back to the raw captured string rather than raising.
+A value the type cannot read raises ``next.urls.ParameterValueError``, a :exc:`~django.core.exceptions.BadRequest` whose message names the parameter and never the value, so the request answers ``400`` and the callable does not run.
+One unreadable element refuses a whole ``DQuery[list[T]]`` parameter the same way.
+A parameter default stands in for an absent value only, never for a malformed one.
+An empty query value, such as ``?page=`` from a form field left blank, reads as absent for every scalar type but ``str``, so the default or ``None`` applies, while ``DQuery[str]`` receives the empty string.
 
 .. list-table::
    :header-rows: 1
@@ -237,10 +247,10 @@ A value that fails to parse falls back to the raw captured string rather than ra
      - Decimal float string.
      - ``float(value)``.
    * - ``bool``
-     - ``"1"``, ``"true"``, ``"yes"`` map to ``True``, anything else to ``False``.
+     - ``"1"``, ``"true"``, ``"yes"``, ``"on"`` map to ``True`` and ``"0"``, ``"false"``, ``"no"``, ``"off"`` to ``False``, in any case, and any other value raises.
      - Boolean.
    * - ``UUID``
-     - Canonical UUID string, or an already parsed :class:`~uuid.UUID`.
+     - Canonical UUID string, or the :class:`~uuid.UUID` a ``[uuid:name]`` segment already parsed.
      - :class:`~uuid.UUID` instance.
    * - ``Decimal``
      - Numeric string parseable by :class:`~decimal.Decimal`.
@@ -307,18 +317,21 @@ Checks
         - A ``FilePageBackend`` entry carries no ``APP_DIRS``.
       * - :checkcode:`next.urls.E004`
         - ``APP_DIRS`` is not a boolean.
-      * - :checkcode:`next.urls.E005`
-        - ``DIRS`` is not a list.
+      * - :checkcode:`next.urls.E024`
+        - ``DIRS`` is not a list or a tuple, holds an entry that is neither a path nor a segment name, or holds an absolute or separator-bearing entry that names no directory.
       * - :checkcode:`next.urls.E016`
         - ``OPTIONS`` is not a dictionary.
-      * - :checkcode:`next.urls.E017`
-        - ``OPTIONS['context_processors']`` is not a list.
+      * - :checkcode:`next.urls.E025`
+        - ``OPTIONS['context_processors']`` is not a list or a tuple.
       * - :checkcode:`next.urls.E018`
         - ``OPTIONS['context_processors']`` holds an entry that is not a string.
       * - :checkcode:`next.urls.E019`
         - ``OPTIONS`` names a key other than ``context_processors``.
       * - :checkcode:`next.conf.E001`
         - An entry carries a key outside its allowed set, ``BACKEND``, ``APP_DIRS``, ``DIRS``, ``OPTIONS``, and ``PAGES_DIR`` for a file router, ``BACKEND`` alone otherwise.
+
+``check_route_visibility``.
+   Fails with :checkcode:`next.urls.E023` when ``ROUTE_VISIBILITY`` names no concrete ``RouteVisibility`` subclass.
 
 ``check_route_manager``.
    Reports :checkcode:`next.urls.E006` once per run for a router that cannot be built, since every check that walks the routers skips that failure silently.

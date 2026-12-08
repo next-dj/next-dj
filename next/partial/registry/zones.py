@@ -6,6 +6,7 @@ from weakref import WeakKeyDictionary
 
 from django.template import Template, TemplateDoesNotExist, TemplateSyntaxError
 
+from next import djx
 from next.components.manager import components_manager
 from next.pages import page
 from next.pages.loaders import LayoutTemplateLoader
@@ -163,7 +164,7 @@ def _layout_zone_names(template: Template, page_path: "Path") -> frozenset[str]:
     loader = LayoutTemplateLoader()
     names: frozenset[str] = frozenset()
     if loader.can_load(page_path):
-        skeleton = Template(loader.compose_skeleton(page_path))
+        skeleton = djx.Template(loader.compose_skeleton(page_path))
         nodes = skeleton.nodelist.get_nodes_by_type(ZoneNode)
         names = frozenset(node.name for node in nodes if isinstance(node, ZoneNode))
     _layout_cache[template] = names

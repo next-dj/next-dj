@@ -16,11 +16,11 @@ class TestExtendDefaultBackend:
 
     def test_merges_nested_options_instead_of_replacing(self) -> None:
         patched = extend_default_backend(
-            "STATIC_BACKENDS",
-            OPTIONS={"DEDUP_STRATEGY": "next.static.collector.HashContentDedup"},
+            "ASSET_BACKENDS",
+            OPTIONS={"DEDUP_STRATEGY": "next.assets.collector.HashContentDedup"},
         )
         assert patched[0]["OPTIONS"] == {
-            "DEDUP_STRATEGY": "next.static.collector.HashContentDedup"
+            "DEDUP_STRATEGY": "next.assets.collector.HashContentDedup"
         }
 
     def test_preserves_unrelated_entries(self) -> None:

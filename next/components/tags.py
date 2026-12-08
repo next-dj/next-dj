@@ -30,7 +30,7 @@ from next.interpolation import Interpolation
 from next.marks import marked
 from next.permissions.access import declarations
 from next.permissions.nodes import claimed, rendering_guards
-from next.ports import static_assets_slot
+from next.ports import assets_slot
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
 
 from .access import PENDING, decide, ruled
@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 
     from django.template.loader_tags import BlockNode
 
-    from next.static import StaticCollector
+    from next.assets import AssetCollector
 
     from .info import ComponentInfo
 
@@ -87,10 +87,10 @@ _capturing: ContextVar[bool] = ContextVar("next_component_capturing", default=Fa
 _known: WeakKeyDictionary[ComponentNode, Known] = WeakKeyDictionary()
 
 
-def _collect(info: ComponentInfo, collector: StaticCollector | None) -> None:
+def _collect(info: ComponentInfo, collector: AssetCollector | None) -> None:
     """Collect the co-located assets of a composite `info` into `collector`."""
     if collector is not None and not info.is_simple:
-        static_assets_slot.get().collect_component_assets(info, collector)
+        assets_slot.get().collect_component_assets(info, collector)
 
 
 def _route(info: ComponentInfo) -> CallRoute:
@@ -332,7 +332,7 @@ class ComponentNode(ComponentTagNode):
             return marked(functools.partial(self._bounded, context, info, path, mode))
         collector = context.get(COLLECTOR_KEY)
         if collector is not None and not info.is_simple:
-            static_assets_slot.get().collect_component_assets(info, collector)
+            assets_slot.get().collect_component_assets(info, collector)
         if not self.nodelist:
             # The renderer marks the links, or leaves them to the template's containers.
             return self._composed(context, info, path)
@@ -508,7 +508,7 @@ class ComponentNode(ComponentTagNode):
         if props is None:
             props = self._resolved_props(context)
         attempt.props = props
-        collector = cast("StaticCollector | None", context.get(COLLECTOR_KEY))
+        collector = cast("AssetCollector | None", context.get(COLLECTOR_KEY))
         if collector is None or not ruled(info):
             _collect(info, collector)
             return self._composed(context, info, path, props)

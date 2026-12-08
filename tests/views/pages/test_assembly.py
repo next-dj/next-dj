@@ -556,7 +556,7 @@ class TestGatedVariants:
         assert 'data-next-state="ready"><b>L</b>' in response.content.decode()
         assert _calls("job") == ["later"]
 
-    def test_a_guard_sees_what_every_callable_before_it_set(self, pages: Path) -> None:
+    def test_a_guard_sees_what_the_callables_it_reads_set(self, pages: Path) -> None:
         write_page(pages, "blocked", _BLOCKED, body="<b>{{ zz_guard }}</b>")
         (pages / "blocked" / "loading.djx").write_text("<p>wait</p>")
 
@@ -620,7 +620,7 @@ def flagged(request: HttpRequest) -> str:
 
 
 @context("zz_guard", guard=True)
-def zz_guard(request: HttpRequest) -> str:
+def zz_guard(request: HttpRequest, flagged: str) -> str:
     host.note("zz_guard")
     if getattr(request, "blocked", False):
         raise Http404

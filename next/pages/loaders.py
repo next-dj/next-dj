@@ -11,7 +11,7 @@ import stat
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, ClassVar, Final, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, override
 
 from next.boundaries.markup import wrapper_tag
 from next.boundaries.options import DEFAULT_TAG
@@ -21,7 +21,7 @@ from next.conf.imports import import_class_cached
 from next.conf.router import router_enabled
 from next.discovery import get_pages_directories_for_watch
 from next.errors import SettingError
-from next.introspect import is_coroutine_callable, refuse_async
+from next.introspect import is_coroutine_callable, loading, refuse_async
 from next.pages.errors import PageModuleImportError
 from next.permissions.access import declarations
 from next.stamps import all_fresh, stamp_of, stat_mtime_ns, trusted
@@ -62,7 +62,7 @@ from .placeholder import (
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
 
@@ -73,6 +73,7 @@ logger = logging.getLogger(__name__)
 _BODY_SLOT = "\x00next-page-body\x00"
 
 PAGE_MODULE: Final = "page.py"
+_MODULE_NAME: Final = "page_module"
 ERROR_TEMPLATE: Final = "error.djx"
 LOADING_TEMPLATE: Final = "loading.djx"
 
@@ -243,7 +244,8 @@ def _load_python_module(file_path: Path) -> types.ModuleType | None:
 
     An async generator `render` raises here too, so the refusal runs once per load.
     """
-    module = exec_module_file(file_path, "page_module")
+    with loading(file_path, _MODULE_NAME):
+        module = exec_module_file(file_path, _MODULE_NAME)
     render = getattr(module, "render", None)
     if callable(render) and not is_coroutine_callable(render):
         refuse_async(render, "page.py render")
@@ -343,7 +345,7 @@ def reset_module_memo() -> None:
         declarations.forget(file_path)
 
 
-def _pages_dirs_for_config(config: dict) -> list[Path]:
+def _pages_dirs_for_config(config: Mapping[str, Any]) -> list[Path]:
     """Return candidate roots from one router `DIRS` entry (paths only)."""
     path_roots, _ = classify_dirs_entries(config.get("DIRS"), resolve_base_dir())
     return list(path_roots)
@@ -450,16 +452,10 @@ def _read_string_list(module: types.ModuleType, attr: str) -> list[str]:
     return [str(item) for item in value if isinstance(item, str) and item]
 
 
-def read_module_string_lists(
-    file_path: Path, attrs: Iterable[str]
-) -> dict[str, list[str]] | None:
-    """Return the named module-level string lists a page-tree module declares.
-
-    `None` tells an absent or broken module from one declaring none.
-    """
-    module = load_python_module_memo(file_path)
-    if module is None:
-        return None
+def module_string_lists(
+    module: types.ModuleType, attrs: Iterable[str]
+) -> dict[str, list[str]]:
+    """Return the named module-level string lists a loaded module declares."""
     return {attr: _read_string_list(module, attr) for attr in attrs}
 
 
@@ -1131,7 +1127,7 @@ class LayoutTemplateLoader:
         """Return `layout.djx` paths from near to far plus global layouts, root cut."""
         return list(layout_chain(file_path, resolved=resolved))
 
-    def _get_pages_dirs_for_config(self, config: dict) -> list[Path]:
+    def _get_pages_dirs_for_config(self, config: Mapping[str, Any]) -> list[Path]:
         """Return candidate roots from one router `DIRS` entry (paths only)."""
         return _pages_dirs_for_config(config)
 

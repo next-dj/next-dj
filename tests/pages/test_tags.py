@@ -2,8 +2,8 @@ import re
 
 import pytest
 from django.template import Context, TemplateSyntaxError
-from django.template.base import Template
 
+from next.djx import Template
 from next.pages.metadata.nodes import MetadataNode
 from next.templatetags.pages import RootLayoutNode
 

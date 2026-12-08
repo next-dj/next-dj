@@ -2,7 +2,6 @@ import gc
 import os
 import threading
 from collections import OrderedDict
-from types import SimpleNamespace
 from typing import override
 from unittest.mock import Mock, patch
 
@@ -16,14 +15,19 @@ from next.caches import (
     FRAMEWORK,
     PAGE_HEADROOM,
     ROUTES,
+    SERIALS,
     SETTINGS,
     BoundedCache,
     IdentityMemo,
+    KeyedMemo,
+    Lazy,
     LruCache,
     Memo,
     PageCache,
+    PerThread,
+    Serials,
     Source,
-    instance_dict,
+    Unkept,
     memo,
     pure_cache,
     sources,
@@ -463,11 +467,135 @@ class TestHeldMemo:
         assert "a" not in cache
 
 
-class TestInstanceDict:
-    """The view is the owner's own dict, so the owner's writes show through."""
+class TestKeyedMemo:
+    """`KeyedMemo` keeps one value while reads ask with an equal key."""
 
-    def test_the_view_follows_the_owner(self) -> None:
-        owner = SimpleNamespace(value=1)
-        view = instance_dict(owner)
-        owner.value = 2
-        assert view["value"] == 2
+    def test_an_equal_key_reads_the_held_value(self) -> None:
+        held: KeyedMemo[tuple[int, ...], list[int]] = KeyedMemo(depends=())
+        first = held.get((1, 2), list)
+        assert held.get((1, 2), lambda _key: [9]) is first
+
+    def test_the_build_reads_the_key_it_answers(self) -> None:
+        held: KeyedMemo[int, int] = KeyedMemo(depends=())
+        assert held.get(3, lambda key: key * 2) == 6
+
+    def test_another_key_builds_again_and_replaces_the_held_one(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        held.get(1, lambda _key: "one")
+        assert held.get(2, lambda _key: "two") == "two"
+        assert held.get(1, lambda _key: "again") == "again"
+
+    def test_an_unkept_build_serves_its_read_alone(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        assert held.get(1, lambda _key: Unkept("partial")) == "partial"
+        assert held.get(1, lambda _key: "whole") == "whole"
+        assert held.get(1, lambda _key: "later") == "whole"
+
+    def test_a_move_drops_the_held_value(self, source: Source) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=(source,))
+        held.get(1, lambda _key: "before")
+        source.move()
+        assert held.get(1, lambda _key: "after") == "after"
+
+    def test_a_build_a_move_overtakes_is_not_kept(self, source: Source) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=(source,))
+
+        def build(_key: int) -> str:
+            source.move()
+            return "stale"
+
+        assert held.get(1, build) == "stale"
+        assert held.get(1, lambda _key: "fresh") == "fresh"
+
+    def test_forget_builds_again(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        held.get(1, lambda _key: "before")
+        held.forget()
+        assert held.get(1, lambda _key: "after") == "after"
+
+
+class TestLazy:
+    """`Lazy` builds once, takes a put value, and drops both on a move."""
+
+    def test_the_first_read_builds_and_later_reads_keep_it(self) -> None:
+        held: Lazy[object] = Lazy(object, depends=())
+        assert held.peek() is None
+        first = held.get()
+        assert held.get() is first
+        assert held.peek() is first
+
+    def test_a_put_value_stands_until_forgotten(self) -> None:
+        held: Lazy[object] = Lazy(object, depends=())
+        value = object()
+        held.put(value)
+        assert held.get() is value
+        held.forget()
+        assert held.peek() is None
+        assert held.get() is not value
+
+    def test_a_move_drops_the_value(self, source: Source) -> None:
+        held: Lazy[object] = Lazy(object, depends=(source,))
+        first = held.get()
+        source.move()
+        assert held.get() is not first
+
+    def test_a_build_a_put_overtakes_is_not_kept(self) -> None:
+        put = object()
+        built = object()
+
+        def build() -> object:
+            held.put(put)
+            return built
+
+        held: Lazy[object] = Lazy(build, depends=())
+        assert held.get() is built
+        assert held.get() is put
+
+
+class TestPerThread:
+    """A thread keeps the value its first read built, until a move drops them all."""
+
+    def test_a_thread_keeps_the_value_its_first_read_built(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=())
+        first = held.get()
+        assert held.get() is first
+
+    def test_each_thread_builds_its_own_value(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=())
+        here = held.get()
+        seen: list[object] = []
+        thread = threading.Thread(target=lambda: seen.append(held.get()))
+        thread.start()
+        thread.join()
+        assert seen
+        assert seen[0] is not here
+        assert held.get() is here
+
+    def test_a_move_drops_the_value_of_every_thread(self, source: Source) -> None:
+        held: PerThread[object] = PerThread(object, depends=(source,))
+        first = held.get()
+        source.move()
+        assert held.get() is not first
+
+    def test_a_forked_child_builds_afresh(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=(FORK,))
+        first = held.get()
+        caches._forked()
+        assert held.get() is not first
+
+
+class TestSerials:
+    """Every draw is new to the process."""
+
+    def test_draws_never_repeat(self) -> None:
+        serials = Serials()
+        assert [serials.draw() for _ in range(3)] == [1, 2, 3]
+
+    def test_the_shared_draw_moves_forward(self) -> None:
+        first = SERIALS.draw()
+        assert SERIALS.draw() > first
+
+    def test_a_forked_child_takes_a_free_lock(self) -> None:
+        held = SERIALS._lock
+        caches._forked()
+        assert SERIALS._lock is not held

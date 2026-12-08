@@ -53,6 +53,20 @@ class _Bare:
     """Stand-in for an asgiref executor class without the attributes the walk reads."""
 
 
+def _renaming_marker(original: Callable[..., object]) -> Callable[..., object]:
+    """Wrap `thread_handler` so the call it runs finds `task_context` renamed."""
+
+    def handler(self, loop, exc_info, task_context, func, *args, **kwargs):
+        def run(*inner: object, **named: object) -> object:
+            markers = vars(SyncToAsync.threadlocal)
+            markers["task_list"] = markers.pop("task_context")
+            return func(*inner, **named)
+
+        return original(self, loop, exc_info, task_context, run, *args, **kwargs)
+
+    return handler
+
+
 class _Counted(Executor):
     """Run each call on one thread of its own, counting the calls."""
 
@@ -414,6 +428,31 @@ class TestVerdict:
             "CurrentThreadExecutor._old_executor,"
         )
         with pytest.raises(ImproperlyConfigured, match=expected):
+            check_asgiref()
+
+    def test_a_renamed_loop_marker_is_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handler = _renaming_marker(SyncToAsync.thread_handler)
+        monkeypatch.setattr(SyncToAsync, "thread_handler", handler)
+        with pytest.raises(
+            ImproperlyConfigured, match=r"lacks SyncToAsync\.threadlocal\.task_context,"
+        ):
+            check_asgiref()
+
+    def test_a_renamed_current_executor_is_named(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        holder = type(AsyncToSync.executors)
+        original = holder.__setattr__
+
+        def renamed(self: Local, name: str, value: object) -> None:
+            original(self, "running" if name == "current" else name, value)
+
+        monkeypatch.setattr(holder, "__setattr__", renamed)
+        with pytest.raises(
+            ImproperlyConfigured, match=r"lacks AsyncToSync\.executors\.current,"
+        ):
             check_asgiref()
 
     def test_a_release_below_the_floor_is_refused(

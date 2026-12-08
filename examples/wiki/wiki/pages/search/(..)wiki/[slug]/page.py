@@ -1,6 +1,6 @@
 from django.utils.safestring import SafeString
 from next_dj_examples_shared.markup import render_markdown
-from wiki.deps import DArticle
+from next_dj_examples_shared.slugs import DBySlug
 from wiki.models import Article
 
 from next import context, page
@@ -8,13 +8,13 @@ from next.pages import MetadataDict
 
 
 @context("peek")
-def peek(item: DArticle[Article]) -> Article:
+def peek(item: DBySlug[Article]) -> Article:
     """Inject the article the preview covers."""
     return item
 
 
 @context("peek_html")
-def peek_html(item: DArticle[Article]) -> SafeString:
+def peek_html(item: DBySlug[Article]) -> SafeString:
     """Markdown body of the article rendered to safe HTML."""
     return render_markdown(item.body_md)
 

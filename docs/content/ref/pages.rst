@@ -34,7 +34,7 @@ Public API
    :no-value:
 
    The process-wide ``Page`` coordinator that every router-built view renders through.
-   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations``, documented with ``next.pages.access`` below.
+   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admission`` and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
    It takes ``atomic``, ``defer``, ``compress``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
 
 Access declarations
@@ -50,7 +50,14 @@ A view answers a refusal with a redirect to the login page for an anonymous user
 ``next.pages.access`` reads the rule of each page once per reload of a file in its chain.
 ``page_access(file_path)`` returns a ``PageAccess`` with the joined ``rule`` and the first ``broken`` file, and ``owner_access(file_path)`` the rule of the page in the directory of any file of a tree, which an action answers to.
 The joined ``rule`` holds the requirements in the order the chain declared them and ``sources`` naming the files of the requirements, or the file that opened a public rule.
-``enforce(rule, broken, request, url_kwargs, dep_cache, *, undeclared, gate)`` is the one check a page view, a zone morph, and an action dispatch run, and ``refusal(file_path, request, url_kwargs, dep_cache)`` runs it for one page.
+``enforce(rule, broken, request, url_kwargs, dep_cache, *, undeclared, gate)`` checks one rule.
+``Page.admission(file_path, request, url_kwargs, dep_cache, *, visit_url, guards, lifted)`` is the one answer every entry of a page asks, the page view and a zone GET, an action POST, a zone morph, a wizard step, and a boundary reload.
+It refuses a broken chain, enforces the rule, and runs the guard steps of the page, against a GET visit of ``visit_url`` when the caller names one and against the request itself otherwise, ``guards=False`` asks the rule alone, and ``lifted=True`` asks no default login, which a public action passes for its owner.
+It runs the guard steps with the steps they read and nothing else, so a context callable no guard step reads runs in the render alone.
+A response a guard step returns, a redirect or any other, comes back as the answer of the admission, the way the login redirect of the rule does, and it leaves no grant.
+An admission keeps a ``Grant`` of ``next.pages.grants`` on ``request.next`` for the page, its URL kwargs, and the user, so the same request asks a page once.
+The grant holds the verdict for the whole request and what the guard steps returned only until an action handler runs, so a context render before a handler takes those values and one after it calls every step again.
+``Page.guarded(file_path)`` tells whether the context of a page runs a guard step.
 An ``AccessGate`` carries the ``lookup`` builder and the ``next_url`` a login returns to.
 ``url_lookup(request, url_kwargs, dep_cache)`` builds the ``lookup`` of a page, which loads the row an ``obj=DObject[Model]`` names from the same cache a ``DObject`` parameter reads.
 ``default_login(rule)`` tells whether the default login asks a login of a rule, true only for a rule without requirements that is not public while ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware`` turns it on, and ``anonymous_admitted(access)`` tells whether an anonymous request passes the rule of a page, which the sitemap reads to leave closed pages out.
@@ -58,7 +65,6 @@ An ``AccessGate`` carries the ``lookup`` builder and the ``next_url`` a login re
 Both read ``has_body(file_path, module)`` of ``next.pages.loaders``, the one criterion of a body, a ``render`` function, a ``template`` string, or a registered loader match, where a ``layout.djx`` counts for none.
 
 .. automodule:: next.pages.access
-   :exclude-members: refusal
 
 Transaction declaration
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -151,10 +157,10 @@ A project adds its own call the same way, see :doc:`/content/howto/add-a-page-de
 Cross-area contract
 ~~~~~~~~~~~~~~~~~~~
 
-Fourteen ``Page`` methods and the ``contexts`` property carry no leading underscore because other framework areas call them, not because application code should.
-``composed_template_for``, ``build_render_context``, ``render_with_static_assets``, ``authorization_outcome``, ``has_template``, ``zone_bindings``, ``create_url_pattern``, ``render``, ``clear_template_caches``, ``static_metadata``, ``fold_metadata``, ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations`` serve ``next.forms``, ``next.partial``, ``next.urls``, ``next.testing``, ``next.seo``, the metadata checks, and the ``showmetadata`` command.
+Sixteen ``Page`` methods and the ``contexts`` property carry no leading underscore because other framework areas call them, not because application code should.
+``composed_template_for``, ``build_render_context``, ``render_with_assets``, ``admission``, ``guarded``, ``renders``, ``has_template``, ``zone_bindings``, ``create_url_pattern``, ``render``, ``clear_template_caches``, ``static_metadata``, ``fold_metadata``, ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations`` serve ``next.forms``, ``next.partial``, ``next.urls``, ``next.testing``, ``next.seo``, the metadata checks, and the ``showmetadata`` command.
 ``contexts`` hands the registry of every ``@context`` to the checks, the run order of a page included.
-``next.forms`` and ``next.partial`` read the first six, ``next.urls`` builds every page pattern through ``create_url_pattern``, and ``next.testing`` calls ``render`` and ``clear_template_caches`` from its rendering and isolation helpers.
+``next.forms`` and ``next.partial`` read the first eight, ``next.defer`` and the page view ask ``admission`` too, ``next.urls`` builds every page pattern through ``create_url_pattern``, and ``next.testing`` calls ``render`` and ``clear_template_caches`` from its rendering and isolation helpers.
 ``next.partial`` folds the ``meta`` patch verb through ``fold_metadata``, ``next.seo`` and the response policy read ``static_metadata``, and the checks and ``showmetadata`` read the chain through the last three.
 They follow the underscore rule of :doc:`/content/faq/general`, so they are safe from removal without notice.
 They do not carry the application-facing stability of a Stable tier, and their signatures may drift as partial rendering evolves.
@@ -252,7 +258,7 @@ The chain ends after the first root layout and carries the ``DIRS`` roots after 
 The walk climbs the path as written, so a page in a symlinked folder keeps the layouts of the tree that routes it, and each layout comes back resolved.
 ``resolved=True`` says no symlink sits on the path, which skips the check for one.
 A ``layout.djx`` that is a directory and not a file is no layout.
-Composition, the static discovery, and the checks all read this one function, so they agree on which layouts a page has.
+Composition, the asset discovery, and the checks all read this one function, so they agree on which layouts a page has.
 The function is not exported from the top-level ``next`` package.
 
 .. autofunction:: next.pages.loaders.layout_chain
@@ -279,11 +285,11 @@ The scan serves composition and :checkcode:`next.pages.E042` alike, so a marker 
 Module reads
 ~~~~~~~~~~~~
 
-``read_module_string_lists`` executes a page-tree module and returns the named module-level string lists it declares, or ``None`` when the file does not load.
-The static discovery layer reads the ``styles`` and ``scripts`` lists of a ``page.py`` or a ``component.py`` through it.
+``module_string_lists`` takes a module already loaded and returns the named module-level string lists it declares, one entry per name.
+The asset discovery layer reads the list named after every registered asset slot, ``styles`` and ``scripts`` among them, of a ``page.py`` or a ``component.py`` through it.
 Anything but a list or tuple of non-empty strings reads as an empty list, so the caller never type-checks what a user module bound to the name.
 
-.. autofunction:: next.pages.loaders.read_module_string_lists
+.. autofunction:: next.pages.loaders.module_string_lists
 
 Scan
 ~~~~
@@ -329,9 +335,11 @@ Response policy
 
 ``next.pages.responses`` reads the ``cache`` and ``headers`` a ``page.py`` declares and stamps them, with the ``X-Robots-Tag`` the metadata calls for, on the page response.
 ``CacheDict`` is the dict form of ``cache``, ``HeadersDict`` the mapping ``headers`` takes, and ``CacheControl`` the normalised directives a ``SitemapBackend.cache_control()`` returns, all three exported from ``next.pages``.
-A shared ``cache`` applies to a ``GET`` or a ``HEAD`` alone and is sent with ``private`` when the response depends on the visitor, through a cookie, a session read, a CSRF cookie, a consent read, a CSP nonce, or an ``Authorization`` header on the request.
-``headers`` may not name a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, which ``cache`` owns.
-``SharedCookies`` is the cookie jar a shared response carries in place of Django's, so a cookie a middleware sets after the view, the session and CSRF cookies among them, still makes the response private, and a post-render callback settles a lazily rendered response the same way.
+A shared ``cache`` applies to a ``GET`` or a ``HEAD`` alone and is sent with ``private`` when the response depends on the visitor, through a cookie, a session read, a CSRF token, a consent read, a CSP nonce, or an ``Authorization`` header on the request.
+``headers`` may not name a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, which ``cache`` owns, nor ``X-Frame-Options``, which ``frame_ancestors`` lifts.
+``frame_ancestors`` lists the sites that may frame the page, and ``next.pages.frames`` exempts its responses from ``XFrameOptionsMiddleware`` and hands the ``frame-ancestors`` directive to the CSP middleware the project runs, see :ref:`topics-pages-framing`.
+The view stamps a shared ``cache`` in its private form and leaves a ``SharedOffer`` on the request, which ``settle_shared_cache(request, response)`` grants on the final response or leaves private, so a cookie a middleware sets after the view, the session and CSRF cookies among them, keeps the response private.
+``unshare(request)`` takes the offer back for a response nothing may share, as a streamed page does.
 A zone response carries the ``headers`` of its page and ``private, no-store``.
 A callable ``cache`` runs once ``render()`` has resolved the body, skipped when the response ``render()`` returns is no success or names its own ``Cache-Control``, and one that raises or answers a wrong shape sends the page with ``private, no-store``.
 See :doc:`/content/topics/caching` for the rules.
@@ -345,10 +353,14 @@ See :doc:`/content/topics/caching` for the rules.
 .. autoclass:: next.pages.CacheControl
    :members:
 
-.. autoclass:: next.pages.responses.SharedCookies
-   :members: take_private
+.. autoclass:: next.pages.responses.SharedOffer
+   :members:
 
-``next.middleware.SharedCacheGuardMiddleware`` is the opt-in last line behind ``SharedCookies``, for a cookie that reaches a shared response past the page, see *The shared cache guard* in :doc:`/content/topics/caching`.
+.. autofunction:: next.pages.responses.settle_shared_cache
+
+.. autofunction:: next.pages.responses.unshare
+
+``next.middleware.SharedCacheGuardMiddleware`` runs ``settle_shared_cache`` on the response that leaves the middleware stack and is required wherever a page declares a shared ``cache``, see *The shared cache guard* in :doc:`/content/topics/caching`.
 
 .. automodule:: next.middleware
    :members:
@@ -363,19 +375,21 @@ Processors
 ~~~~~~~~~~
 
 Context-processor discovery has no public callable of its own.
-The merged list comes from ``OPTIONS.context_processors`` on each ``PAGE_BACKENDS`` entry followed by ``OPTIONS.context_processors`` on the first ``DjangoTemplates`` entry of ``TEMPLATES``, the engine every page compiles on, deduplicated by dotted path with the first occurrence kept, and it is memoised until either source setting changes.
+The merged list comes from ``OPTIONS.context_processors`` on each ``PAGE_BACKENDS`` entry followed by ``OPTIONS.context_processors`` on the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates``, the engine every page compiles on, deduplicated by dotted path with the first occurrence kept, and it is memoised until either source setting changes.
 See *Resolution order* in :doc:`/content/topics/context` for where the merged list sits among the other context sources.
 A page renders on a context that carries its request, as a ``RequestContext`` does with its processors already run, so ``{% url %}`` reverses into ``request.current_app``.
 
 Visits
 ~~~~~~
 
-``next.pages.visits`` holds ``visit_request``, which copies a live request and restates it as a GET of one page URL.
-``authorization_outcome`` asks a page through that copy inside ``visiting``, so a ``render()`` reading the method, the path, or the query string answers an out-of-band caller as it answers a visit.
+``next.pages.visits`` holds ``visit_request``, which builds from a live request a new one of the same class for a GET of one page URL, with no body, an empty stream, and empty ``FILES``, and with what a middleware attached carried over by reference.
+``Page.admission`` asks a page through that visit inside ``visiting``, so a rule or a guard step reading the method, the path, or the query string answers an out-of-band caller as it answers a visit.
+It returns the login redirect of the rule or the response a guard step returned and raises the 403, the 404, or the 400 its rule or a guard step raises, the one answer every caller shares, and it builds no visit for a page with an open rule and no guard step.
 The user, the session, and every other attribute a middleware attached come through untouched, and the method, the path, the query, and the body of the live request stay as they were.
-The visit gets its own fork of ``request.next``, and when it ends what the render marked for the response comes back to the live request, the personal, bound, and cookie flags, the CSP nonce, and the CSRF cookie keys of ``META``.
-A render that read a cookie, minted a CSP nonce, or put one visitor into its HTML thus keeps the response of the live request private, and a token it read sets the CSRF cookie of that response.
-The copy leaves out the dependency cache of a form dispatch, and ``authorization_outcome`` resolves ``render()`` with a fresh cache, so a guard never reads a value the dispatch resolved.
+The visit gets its own fork of ``request.next``, and when it ends what a guard step marked for the response comes back to the live request, the personal, bound, and cookie flags, the CSP nonce, and the CSRF cookie state.
+A guard step that read a cookie, minted a CSP nonce, or read one visitor thus keeps the response of the live request private, and a token it read sets the CSRF cookie of that response.
+The fork leaves out the dependency cache of a form dispatch, and the caller hands ``admission`` the cache it resolves through, so a row a rule loads is the row its handler reads.
+The guard steps asked on a visit resolve on a copy of that cache, so a dependency they resolve for the GET never reaches the handler, which resolves its own on the live request.
 See *Render paths and what each one runs* in :doc:`/content/internals/request-lifecycle` for the callers.
 
 System checks

@@ -2,6 +2,7 @@ import enum
 
 import pytest
 
+from next.conf.frozen import freeze
 from next.conf.shapes import (
     Misfit,
     Section,
@@ -16,10 +17,12 @@ from next.conf.shapes import (
     number,
     owned,
     pick,
+    require,
     shown,
     text,
     texts,
 )
+from next.errors import SettingShapeError
 
 
 class Mode(enum.StrEnum):
@@ -66,6 +69,9 @@ class TestShown:
             ("a", "'a'"),
             ([1], "a list"),
             ({}, "a dict"),
+            (freeze([1]), "a list"),
+            (freeze({"A": 1}), "a dict"),
+            ((1,), "a tuple"),
         ],
     )
     def test_a_scalar_by_its_repr_else_by_its_type(self, value, named) -> None:
@@ -206,11 +212,28 @@ class TestOwned:
 
 
 class TestPick:
-    @pytest.mark.parametrize(
-        ("scope", "value"), [({"FLAG": False}, False), ({"FLAG": 1}, True), ({}, True)]
-    )
-    def test_a_usable_value_else_the_default(self, scope, value) -> None:
+    @pytest.mark.parametrize(("scope", "value"), [({"FLAG": False}, False), ({}, True)])
+    def test_the_value_else_the_default_of_an_omitted_key(self, scope, value) -> None:
         assert pick(scope, "FLAG", flag, {"FLAG": True}) is value
+
+    def test_a_value_the_reader_refuses_raises(self) -> None:
+        with pytest.raises(
+            SettingShapeError, match=r"'FLAG' must be a value its reader"
+        ):
+            pick({"FLAG": 1}, "FLAG", flag, {"FLAG": True})
+
+
+class TestRequire:
+    def test_a_usable_value_is_returned(self) -> None:
+        assert require("X", "on", text, "a string") == "on"
+
+    @pytest.mark.parametrize(("value", "found"), [("", "''"), ([1], "a list")])
+    def test_any_other_value_raises_naming_where_and_what(self, value, found) -> None:
+        with pytest.raises(SettingShapeError) as raised:
+            require("NEXT_FRAMEWORK['K']", value, text, "a string")
+        assert raised.value.problems == (
+            f"NEXT_FRAMEWORK['K'] must be a string, got {found}.",
+        )
 
 
 def test_owned_sections_are_walked_below_a_backend() -> None:

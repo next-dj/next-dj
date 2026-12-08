@@ -74,7 +74,9 @@ def _declared_zones(page_path: "Path") -> frozenset[str]:
 
 
 def _zone_overrides(
-    form: "BaseForm | BaseFormSet | None", wizard: "FormWizard | None", action_name: str
+    form: "BaseForm | BaseFormSet[BaseForm] | None",
+    wizard: "FormWizard | None",
+    action_name: str,
 ) -> dict[str, object]:
     """Return the overrides binding one form into a zone re-render.
 

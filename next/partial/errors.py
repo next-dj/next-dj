@@ -2,6 +2,8 @@
 
 from typing import TYPE_CHECKING
 
+from django.core.exceptions import DisallowedRedirect, PermissionDenied
+
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -99,10 +101,10 @@ class ReservedEventNameError(ValueError):
         )
 
 
-class ForeignPageNotAuthorizedError(PermissionError):
+class ForeignPageNotAuthorizedError(PermissionDenied):
     """Raised when a zone morph names a page that denies the request.
 
-    A page whose own view never ran renders a zone only after authorizing the request.
+    A handler that lets it propagate answers 403, as the action may already have run.
     """
 
     def __init__(self, page_path: "Path", status_code: int) -> None:
@@ -200,6 +202,20 @@ class CrossSiteHrefError(ValueError):
         )
 
 
+class UnsafeHrefError(DisallowedRedirect, ValueError):
+    """Raised when a visit names an href that is no http or https URL or relative path.
+
+    A browser following a Location never runs a `javascript:` URL but a visit would.
+    """
+
+    def __init__(self, href: str) -> None:
+        """Store the rejected href and build a readable message."""
+        self.href = href
+        super().__init__(
+            f'href "{href}" must be an http or https URL or a relative path.'
+        )
+
+
 class LayerHrefWithoutZoneError(ValueError):
     """Raised when a layer seeds an href but names no zone to load it into.
 
@@ -229,4 +245,5 @@ __all__ = [
     "UnknownDedupeError",
     "UnknownPatchOpError",
     "UnknownZoneError",
+    "UnsafeHrefError",
 ]

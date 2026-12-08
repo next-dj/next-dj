@@ -1,18 +1,15 @@
 """Freshness stamps of files, which never trust an mtime of the current clock tick."""
 
-import itertools
-import threading
 from collections.abc import Iterable
 from pathlib import Path
 from time import time_ns
 from typing import Final
 
+from next.caches import SERIALS
+
 
 RACY_MTIME_WINDOW_NS: Final = 10_000_000
 """The age an mtime reaches before a stamp trusts it, past one coarse clock tick."""
-
-_TOKENS: Final = itertools.count(-1, -1)
-_TOKEN_LOCK: Final = threading.Lock()
 
 
 def stat_mtime_ns(path: Path) -> int | None:
@@ -38,8 +35,7 @@ def stamp_of(mtime_ns: int) -> int:
     """
     if settled(mtime_ns):
         return mtime_ns
-    with _TOKEN_LOCK:
-        return next(_TOKENS)
+    return -SERIALS.draw()
 
 
 def trusted(stamp: int | None) -> bool:

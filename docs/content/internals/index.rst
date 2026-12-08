@@ -16,8 +16,8 @@ The shape every one of them fits into is the request pipeline below.
        Router --> View["next.pages<br/>page view"]
        View --> Deps["next.deps<br/>fill parameters"]
        Deps --> Compose["next.pages + next.components<br/>compose and render"]
-       Compose --> Static["next.static<br/>collect and inject assets"]
-       Static --> Response[HTML response]
+       Compose --> Assets["next.assets<br/>collect and inject assets"]
+       Assets --> Response[HTML response]
        View -- "zones named" --> Partial["next.partial<br/>render zones, build patches"]
        Partial --> Envelope[Patch envelope]
        Request -- "POST /_next/form/uid/" --> Forms["next.forms<br/>guard, bind, dispatch"]
@@ -44,7 +44,7 @@ The shape every one of them fits into is the request pipeline below.
 :doc:`di-resolver`
    Parameter resolution, providers, cache.
 
-:doc:`static-pipeline`
+:doc:`asset-pipeline`
    Asset discovery, collector, backends, injection.
 
 :doc:`action-dispatch`
@@ -84,7 +84,7 @@ The shape every one of them fits into is the request pipeline below.
    url-router
    component-pipeline
    di-resolver
-   static-pipeline
+   asset-pipeline
    action-dispatch
    partial-pipeline
    seo-pipeline

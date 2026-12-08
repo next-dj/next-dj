@@ -6,10 +6,11 @@
 from next.utils import PageRoot
 
 from . import checks, signals
-from .backends import FilePageBackend, PageBackend
+from .backends import FilePageBackend, PageBackend, PageRuleVisibility, RouteVisibility
 from .errors import (
     DuplicateURLParameterError,
     InvalidURLParameterError,
+    ParameterValueError,
     ReservedURLParameterError,
     URLParameterError,
 )
@@ -38,9 +39,12 @@ __all__ = [
     "InvalidURLParameterError",
     "PageBackend",
     "PageRoot",
+    "PageRuleVisibility",
+    "ParameterValueError",
     "QueryParamProvider",
     "ReservedURLParameterError",
     "RouteManager",
+    "RouteVisibility",
     "TrieURLResolver",
     "URLParameterError",
     "URLPatternParser",

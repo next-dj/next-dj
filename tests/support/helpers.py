@@ -35,6 +35,26 @@ def build_mock_http_request(*, path: str | None = "/test/", **attrs) -> MagicMoc
     return m
 
 
+def build_http_request(
+    *, method: str = "GET", path: str = "/test/", **attrs: object
+) -> HttpRequest:
+    """Return a `RequestFactory` request posting `POST` and `FILES`, then `attrs` set."""
+    factory = RequestFactory()
+    post = attrs.pop("POST", None)
+    files = attrs.pop("FILES", None)
+    if method == "POST":
+        data: dict[str, object] = {}
+        for source in (post, files):
+            if source is not None:
+                data.update(source.lists())
+        request = factory.post(path, data)
+    else:
+        request = factory.generic(method, path)
+    for key, val in attrs.items():
+        setattr(request, key, val)
+    return request
+
+
 def inspect_parameter(
     name: str,
     annotation: object = inspect.Parameter.empty,

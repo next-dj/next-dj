@@ -69,7 +69,7 @@ def crispy_env():
 
 
 def _render(source: str, context: dict[str, object]) -> str:
-    return engines["django"].from_string(source).render(context)
+    return engines["templates"].from_string(source).render(context)
 
 
 class TestCrispyFilter:

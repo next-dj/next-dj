@@ -82,8 +82,8 @@ def _journey(number: int) -> list[list[AuditEntry]]:
         ("scope", "/request/approval/", None),
         ("approval", f"/request/{filed.pk}/audit/?just=1", filed),
     )
-    posts.extend(
-        [
+    for step, redirect, linked in steps:
+        post = [
             _backend(AuditEntry.KIND_REQUEST_STARTED, step),
             _signal(
                 AuditEntry.KIND_DISPATCHED,
@@ -98,8 +98,9 @@ def _journey(number: int) -> list[list[AuditEntry]]:
                 payload={"redirect": redirect},
             ),
         ]
-        for step, redirect, linked in steps
-    )
+        if linked is not None:
+            post.append(linked.audit_entries.receipts().get())
+        posts.append(post)
     return posts
 
 

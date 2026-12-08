@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StreamMeta, Transport, TransportSink } from "./stream";
 import { createWebSocketTransport, csrfSecret } from "./ws";
+import type { Reply } from "./wire";
 import type { WebSocketAdapter } from "./ws";
 
 function harness() {
@@ -1143,7 +1144,7 @@ describe("WebSocket close with replies in flight", () => {
     s.socket.message(JSON.stringify({ type: "ping" }));
     s.socket.message("{");
     s.socket.message(JSON.stringify({ type: "http", id, status: 204 }));
-    await expect(reply).resolves.toMatchObject({ status: 204 });
+    await expect(reply).resolves.toMatchObject({ response: { status: 204 } });
     expect(s.socket.control.close).toHaveBeenCalledOnce();
     expect(s.socket.sent.slice(sent)).toEqual(['{"type":"pong"}']);
     expect(s.made.sink.patches).not.toHaveBeenCalled();
@@ -1225,9 +1226,9 @@ describe("WebSocket request tunnel", () => {
       headers: { "content-type": "application/vnd.next.patches+json" },
       body: '{"ops":[]}',
     });
-    const response = (await reply) as Response;
+    const { response, redirected } = (await reply) as Reply;
     expect(response.status).toBe(200);
-    expect(response.redirected).toBe(false);
+    expect(redirected).toBe(false);
     expect(response.headers.get("content-type")).toBe(
       "application/vnd.next.patches+json",
     );
@@ -1314,7 +1315,15 @@ describe("WebSocket request tunnel", () => {
     await expect(reply).rejects.toThrow(TypeError);
     const local = s.transport.http(target, { method: "POST", body: "" });
     s.reply({ type: "http", status: 303, headers: { location: "//example.test/x" } });
-    expect(((await local) as Response).url).toBe("https://example.test/x");
+    expect(((await local) as Reply).url).toBe("https://example.test/x");
+    s.control.close();
+  });
+
+  it("refuses a redirect to a location that parses as no URL like a fetch", async () => {
+    const s = await subscribed();
+    const reply = s.transport.http(target, { method: "POST", body: "" });
+    s.reply({ type: "http", status: 302, headers: { location: "https://[::1" } });
+    await expect(reply).rejects.toThrow("cross-origin redirect refused");
     s.control.close();
   });
 
@@ -1322,17 +1331,18 @@ describe("WebSocket request tunnel", () => {
     const s = await subscribed();
     const reply = s.transport.http(target, { method: "POST", body: "" });
     s.reply({ type: "http", status: 302, headers: { location: "/done/" }, body: "" });
-    const response = (await reply) as Response;
+    const response = (await reply) as Reply;
     expect(response.redirected).toBe(true);
     expect(response.url).toBe("https://example.test/done/");
+    expect(response.response.redirected).toBe(false);
     const moved = s.transport.http(target, { method: "POST", body: "" });
     s.reply({ type: "http", status: 304 });
-    const unchanged = (await moved) as Response;
-    expect(unchanged.redirected).toBe(false);
-    await expect(unchanged.text()).resolves.toBe("");
+    const unchanged = (await moved) as Reply;
+    expect([unchanged.redirected, unchanged.url]).toEqual([false, ""]);
+    await expect(unchanged.response.text()).resolves.toBe("");
     const located = s.transport.http(target, { method: "POST", body: "" });
     s.reply({ type: "http", status: 201, headers: { location: "/new/" } });
-    expect(((await located) as Response).redirected).toBe(false);
+    expect(((await located) as Reply).redirected).toBe(false);
     s.control.close();
   });
 
@@ -1508,7 +1518,7 @@ describe("WebSocket tunnel refusals", () => {
     s.socket.message(
       JSON.stringify({ type: "http", id: firstId, status: 204, headers: {} }),
     );
-    expect(((await first) as Response).status).toBe(204);
+    expect(((await first) as Reply).response.status).toBe(204);
     expect(s.socket.control.close).toHaveBeenCalledOnce();
     s.control.close();
   });
@@ -1531,7 +1541,7 @@ describe("WebSocket tunnel refusals", () => {
     expect(s.socket.control.close).not.toHaveBeenCalled();
     expect(s.transport.http(target, post)).toBeUndefined();
     s.reply({ type: "http", status: 200, body: "ok" });
-    expect(((await pending) as Response).status).toBe(200);
+    expect(((await pending) as Reply).response.status).toBe(200);
     expect(s.socket.control.close).toHaveBeenCalledOnce();
     await settle();
     const next = s.made.sockets[1]!;

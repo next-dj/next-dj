@@ -321,11 +321,10 @@ class TestAnswer:
         claims = BoundaryClaims.of("card", "", props=[("n", "x")])
         backend = scripted({(): claims}, {("card", ""): _info("card")})
         monkeypatch.setattr(reload, "prop_types", lambda _info: {"n": int})
-        monkeypatch.setattr(reload, "run_guards", lambda *_args: None)
         request = rf.get(
             "/home/", HTTP_X_NEXT_REQUEST="1", HTTP_X_NEXT_ZONE="b-0a0b0c0d-0"
         )
-        response = reload.answer(request, _PATH, {}, "t", {})
+        response = reload.answer(request, _PATH, {}, "t")
         assert response.status_code == 403
         assert backend.announced == [(TokenRejection.MALFORMED, "card")]
 
@@ -403,66 +402,24 @@ class TestPageComponents:
         assert held() is None
 
 
-class TestGuards:
-    """The guard steps of a page run before its component, read once per graph."""
+class TestVisitUrl:
+    """A reload visits its own path, its query less the token field."""
 
-    @pytest.fixture()
-    def ran(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, object]]:
-        held: list[tuple[str, object]] = []
-
-        def sync(graph, path, phase, **kwargs) -> dict:
-            held.append(("sync", phase.selected))
-            return {}
-
-        async def coloured(graph, path, phase, **kwargs) -> dict:
-            held.append(("async", phase.selected))
-            return {}
-
-        monkeypatch.setattr(reload, "run_phase", sync)
-        monkeypatch.setattr(reload, "arun_phase", coloured)
-        return held
-
-    def _graph(
-        self, monkeypatch: pytest.MonkeyPatch, steps: frozenset[int], *, is_async: bool
-    ) -> list[object]:
-        graph = SimpleNamespace(steps=(SimpleNamespace(is_async=is_async),) * 2)
-        monkeypatch.setattr(reload.page.contexts, "graph", lambda _path: graph)
-        computed: list[object] = []
-
-        def guards(read: object) -> frozenset[int]:
-            computed.append(read)
-            return steps
-
-        monkeypatch.setattr(reload, "guard_steps", guards)
-        return computed
-
-    @staticmethod
-    def _run(rf: RequestFactory, name: str) -> None:
-        path = Path(f"/pages/{name}/page.py")
-        reload.run_guards(path, rf.get("/"), {}, {})
-
-    def test_a_page_without_a_guard_runs_nothing_and_reads_once(
-        self, rf, ran: list[tuple[str, object]], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("query", "visited"),
+        [
+            ("", "?"),
+            ("q=1", "?q=1"),
+            ("a=1&_nb=t&b=%C3%A9&c", "?a=1&b=%C3%A9&c"),
+            ("%5Fnb=t", "?"),
+            ("x=_nb&y_nb=1", "?x=_nb&y_nb=1"),
+        ],
+    )
+    def test_every_pair_but_the_field_is_kept_as_sent(
+        self, rf, query: str, visited: str
     ) -> None:
-        computed = self._graph(monkeypatch, frozenset(), is_async=False)
-        self._run(rf, "open")
-        self._run(rf, "open")
-        assert ran == []
-        assert len(computed) == 1
-
-    def test_a_sync_guard_runs_its_steps(
-        self, rf, ran: list[tuple[str, object]], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._graph(monkeypatch, frozenset({0, 1}), is_async=False)
-        self._run(rf, "sync")
-        assert ran == [("sync", frozenset({0, 1}))]
-
-    def test_an_async_guard_runs_through_the_bridge(
-        self, rf, ran: list[tuple[str, object]], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._graph(monkeypatch, frozenset({0}), is_async=True)
-        self._run(rf, "async")
-        assert ran == [("async", frozenset({0}))]
+        request = rf.get("/home/", QUERY_STRING=query)
+        assert reload.visit_url(request) == visited
 
 
 class _Isolated:
@@ -504,7 +461,6 @@ def reloaded(rf, scripted, monkeypatch: pytest.MonkeyPatch):
             {(): BoundaryClaims.of("card", "")}, {("card", ""): _info("card", module)}
         )
         monkeypatch.setattr(reload, "prop_types", lambda _info: {})
-        monkeypatch.setattr(reload, "run_guards", lambda *_args: None)
         monkeypatch.setattr(component_access, "declared", lambda _module: rule)
         held = SimpleNamespace(trip=None, response=None)
         isolated = _Isolated(rendered, retry)
@@ -519,7 +475,7 @@ def reloaded(rf, scripted, monkeypatch: pytest.MonkeyPatch):
             "/home/", HTTP_X_NEXT_REQUEST="1", HTTP_X_NEXT_ZONE="b-0a0b0c0d-0"
         )
         request.user = user
-        held.response = reload.answer(request, _PATH, {}, "t", {})
+        held.response = reload.answer(request, _PATH, {}, "t")
         return held
 
     return answer

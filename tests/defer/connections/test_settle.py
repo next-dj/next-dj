@@ -1,9 +1,11 @@
+import asyncio
 import re
 import threading
+from unittest.mock import patch
 
 import pytest
 from django.conf import settings
-from django.contrib import messages
+from django.contrib import auth, messages
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.auth.models import User
@@ -23,6 +25,7 @@ from django.utils.functional import empty
 
 from next.defer.connections import Settled, effects, request_state, settle_request
 from next.defer.markers import Effects
+from next.identity import SessionView, hold_session
 from tests.defer.connections.shared import ProjectSessions, dotted
 from tests.support.waits import WAIT
 
@@ -182,11 +185,22 @@ class TestSettleRequest:
         assert bare.session.session_key is None
 
     def test_a_shared_page_loads_the_session_unmarked(self, loaded) -> None:
+        store = loaded.session
         settled = settle_request(loaded, stream=False, shared=True)
-        assert hasattr(loaded.session, "_session_cache")
+        assert hasattr(store, "_session_cache")
+        assert isinstance(loaded.session, SessionView)
         assert loaded.session.accessed is False
         assert not hasattr(messages.get_messages(loaded), "_loaded_data")
         assert settled.session_key == loaded.session.session_key
+
+    def test_a_viewed_session_settles_beneath_a_view_of_its_own(self, loaded) -> None:
+        held = hold_session(loaded)
+        settled = settle_request(loaded, stream=False, shared=True)
+        assert isinstance(loaded.session, SessionView)
+        assert loaded.session is not held
+        assert held.accessed is True
+        assert loaded.session.accessed is False
+        assert settled.session_key == held.session_key
 
     def test_a_session_the_user_load_rotates_stays_marked_read(
         self, rf: RequestFactory
@@ -247,6 +261,70 @@ class TestSettleRequest:
     def test_the_state_reads_load_nothing(self, loaded) -> None:
         assert request_state(loaded) == Settled(loaded.session.session_key)
         assert loaded.session.accessed is False
+
+
+class _TokenMiddleware:
+    """Set the user a bearer token proves, as a project's own middleware does."""
+
+    def __init__(self, user: User) -> None:
+        self.user = user
+
+    def process_request(self, request: HttpRequest) -> None:
+        request.user = self.user
+
+
+def _signed_in(rf: RequestFactory) -> tuple[HttpRequest, User]:
+    user = User.objects.create_user("grace", password="x")
+    store = SessionStore()
+    store.update(
+        {
+            SESSION_KEY: str(user.pk),
+            BACKEND_SESSION_KEY: BACKEND,
+            HASH_SESSION_KEY: user.get_session_auth_hash(),
+        }
+    )
+    store.save()
+    request = rf.get("/", headers={"cookie": f"sessionid={store.session_key}"})
+    return _through(request), user
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSettledUser:
+    """The settled user loads once, and `request.auser` answers the same one."""
+
+    @pytest.mark.parametrize("shared", [False, True], ids=["personal", "shared"])
+    def test_one_load_serves_user_and_auser(self, rf: RequestFactory, shared) -> None:
+        request, user = _signed_in(rf)
+        with (
+            patch.object(auth, "get_user", wraps=auth.get_user) as loads,
+            patch.object(auth, "aget_user", wraps=auth.aget_user) as aloads,
+        ):
+            settle_request(request, stream=False, shared=shared)
+            assert request.user.pk == user.pk
+            assert asyncio.run(request.auser()).pk == user.pk
+        assert loads.call_count + aloads.call_count == 1
+
+    @pytest.mark.parametrize("shared", [False, True], ids=["personal", "shared"])
+    def test_a_user_the_project_set_is_kept(self, rf: RequestFactory, shared) -> None:
+        request, _ = _signed_in(rf)
+        token_user = User.objects.create_user("bearer")
+        _TokenMiddleware(token_user).process_request(request)
+        settle_request(request, stream=False, shared=shared)
+        assert request.user.pk == token_user.pk
+        assert asyncio.run(request.auser()).pk == token_user.pk
+
+    @pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
+    def test_a_shared_page_varies_on_the_cookie_only_once_a_job_reads(
+        self, rf: RequestFactory, read
+    ) -> None:
+        request, _ = _signed_in(rf)
+        settle_request(request, stream=False, shared=True)
+        if read:
+            assert request.user.is_authenticated is True
+        response = SessionMiddleware(lambda _: HttpResponse()).process_response(
+            request, HttpResponse()
+        )
+        assert ("Cookie" in response.get("Vary", "")) is read
 
 
 @pytest.mark.django_db()

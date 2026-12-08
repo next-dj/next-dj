@@ -76,7 +76,6 @@ def _collect_paths_for_one_pages_root(
 def _collect_component_paths_under_page_trees() -> set[Path]:
     """Collect component paths from page backends without mutating registries."""
     result: set[Path] = set()
-    # One scanner for the whole read, so a module two trees reach is loaded once.
     scanner = ComponentScanner()
     for backend in iter_page_backends_for_watch():
         comp_name = components_folder_name_for_watch(backend)
@@ -90,7 +89,6 @@ def _collect_component_paths_under_page_trees() -> set[Path]:
 def _collect_component_paths_from_backend_dirs() -> set[Path]:
     """Collect paths from the trees each components backend reports watching."""
     result: set[Path] = set()
-    # One scanner for the whole read, so a module two trees reach is loaded once.
     scanner = ComponentScanner()
     for root in component_watch_roots():
         try:

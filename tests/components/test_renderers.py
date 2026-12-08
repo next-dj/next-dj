@@ -20,7 +20,7 @@ from next.components import (
     render_component,
 )
 from next.components.context import ContextFunction
-from next.components.modules import Loaded, ModuleLoader
+from next.components.modules import Loaded, load_component_module
 from next.components.renderers import (
     _RESERVED_CONTEXT_KEYS,
     COMPONENT_PROPS_CONTEXT_KEY,
@@ -87,7 +87,7 @@ def render(value=Depends("site_label")):
 PINNED_RESERVED_KEYS = frozenset(
     {
         "_component_props",
-        "_static_collector",
+        "_asset_collector",
         "children",
         "csrf_token",
         "current_action_anchor",
@@ -114,7 +114,7 @@ class TestNamedDependenciesPerInstance:
             tmp_path / "badge", name="badge", template="<b>{{ label }}={{ upper }}</b>"
         )
         module_path.write_text(UPPER_COMPONENT)
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
         (leaf,) = write_page_chain(tmp_path, [("items", source)])
         (leaf.parent / "template.djx").write_text(LOOP_TEMPLATE)
         view = unified_view(page, leaf)
@@ -451,7 +451,9 @@ class TestCallerContextOwnership:
 
         with (
             patch("next.components.renderers.component", mgr),
-            patch.object(ModuleLoader, "loaded", return_value=Loaded(None)),
+            patch(
+                "next.components.renderers.component_load", return_value=Loaded(None)
+            ),
         ):
             html = render_component(info, {"title": "Hi"})
 
@@ -841,8 +843,7 @@ class TestInstancesUnderARequestScope:
             info = dataclasses.replace(info, module_path=None)
         else:
             module_path.write_text(module)
-        loader = ModuleLoader()
-        renderer = CompositeComponentRenderer(loader, ComponentTemplateLoader(loader))
+        renderer = CompositeComponentRenderer(ComponentTemplateLoader())
         with (
             _page_scope(),
             patch.object(RequestMemo, "instance", side_effect=AssertionError),

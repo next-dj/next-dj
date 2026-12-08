@@ -7,7 +7,6 @@ from e2e_support.browser import (
     assert_same_document,
     expect_no_partial_request,
     mark_document,
-    request_baseline,
     wait_for_apply,
     wait_for_runtime,
 )
@@ -24,14 +23,6 @@ QUERY_FIELD = "#id_q"
 BODY_FIELD = "#id_body_md"
 PREVIEW = "[data-markdown-preview] .markdown-body"
 RESERVED_SLUG_ERROR = "This slug collides with a file route."
-
-TAG_PREVIEW = (
-    "() => { document.querySelector"
-    '("[data-markdown-preview]").keptAcrossMorph = true; }'
-)
-READ_PREVIEW_TAG = (
-    '() => document.querySelector("[data-markdown-preview]").keptAcrossMorph'
-)
 
 
 def seed_articles() -> None:
@@ -148,13 +139,16 @@ def test_a_slow_search_shows_the_skeleton_until_the_results_land(
     page.unroute(QUERY_REQUEST)
 
 
-def test_typing_markdown_repaints_the_preview_with_real_markup(
-    page: Page, base_url: str, next_probe: PageProbe
+def test_leaving_the_body_field_repaints_the_preview_from_the_server(
+    page: Page, base_url: str
 ) -> None:
     open_create_form(page, base_url)
+    mark_document(page)
 
-    seen = request_baseline(page, next_probe)
+    seen = applied_count(page)
     page.fill(BODY_FIELD, "# Title\n\nSome **bold** words.")
+    page.locator(BODY_FIELD).blur()
+    wait_for_apply(page, seen)
 
     strong = page.locator(f"{PREVIEW} strong")
     expect(page.locator(f"{PREVIEW} h1")).to_have_text("Title")
@@ -162,7 +156,8 @@ def test_typing_markdown_repaints_the_preview_with_real_markup(
     weight = strong.evaluate("node => window.getComputedStyle(node).fontWeight")
     assert int(weight) > 400
     expect(page.locator(PREVIEW)).not_to_contain_text("**")
-    expect_no_partial_request(page, next_probe, seen)
+    expect(page.locator(BODY_FIELD)).to_have_value("# Title\n\nSome **bold** words.")
+    assert_same_document(page)
 
 
 def test_the_textarea_widget_nests_the_preview_next_to_its_control(
@@ -172,25 +167,30 @@ def test_the_textarea_widget_nests_the_preview_next_to_its_control(
 
     expect(page.locator(f"{BODY_FIELD} + [data-markdown-preview]")).to_have_count(1)
 
+    seen = applied_count(page)
     page.fill(BODY_FIELD, "```\nnested asset\n```")
+    page.locator(BODY_FIELD).blur()
+    wait_for_apply(page, seen)
 
     expect(page.locator(f"{PREVIEW} pre")).to_contain_text("nested asset")
 
 
-def test_the_preview_neutralises_a_javascript_link(page: Page, base_url: str) -> None:
+def test_the_preview_drops_the_target_of_a_javascript_link(
+    page: Page, base_url: str
+) -> None:
     open_create_form(page, base_url)
 
-    page.fill(BODY_FIELD, "[x](javascript:alert(1))")
+    seen = applied_count(page)
+    page.fill(BODY_FIELD, "[x](java\nscript:alert(1))")
+    page.locator(BODY_FIELD).blur()
+    wait_for_apply(page, seen)
 
     link = page.locator(f"{PREVIEW} a")
     expect(link).to_have_text("x")
-    expect(link).to_have_attribute("href", "#")
-    assert link.evaluate("node => node.protocol") == "http:"
+    expect(link).not_to_have_attribute("href", re.compile(".*"))
 
 
-def test_publishing_an_article_opens_its_freshly_routed_url(
-    page: Page, base_url: str
-) -> None:
+def test_publishing_an_article_opens_its_url(page: Page, base_url: str) -> None:
     open_create_form(page, base_url)
 
     page.fill("#id_slug", "hybrid-routing")
@@ -210,15 +210,13 @@ def test_publishing_an_article_opens_its_freshly_routed_url(
     )
 
 
-def test_a_reserved_slug_reports_the_error_and_keeps_the_preview_live(
+def test_a_reserved_slug_reports_the_error_and_keeps_the_preview(
     page: Page, base_url: str
 ) -> None:
     open_create_form(page, base_url)
     page.fill("#id_slug", "docs")
     page.fill("#id_title", "Docs")
     page.fill(BODY_FIELD, "Some **bold** words.")
-    expect(page.locator(f"{PREVIEW} strong")).to_have_text("bold")
-    page.evaluate(TAG_PREVIEW)
 
     seen = applied_count(page)
     page.get_by_role("button", name="Publish").click()
@@ -228,10 +226,12 @@ def test_a_reserved_slug_reports_the_error_and_keeps_the_preview_live(
     expect(page).to_have_url(f"{base_url}/articles/new/")
     expect(page.locator(f"{PREVIEW} strong")).to_have_text("bold")
     expect(page.locator(BODY_FIELD)).to_have_value("Some **bold** words.")
-    assert page.evaluate(READ_PREVIEW_TAG) is True
     assert Article.objects.count() == 0
 
+    seen = applied_count(page)
     page.fill(BODY_FIELD, "Now _italic_ instead.")
+    page.locator(BODY_FIELD).blur()
+    wait_for_apply(page, seen)
 
     expect(page.locator(f"{PREVIEW} em")).to_have_text("italic")
     expect(page.locator(f"{PREVIEW} strong")).to_have_count(0)

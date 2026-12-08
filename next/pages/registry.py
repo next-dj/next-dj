@@ -28,8 +28,8 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
+    from next.assets.serializers import JsContextSerializer
     from next.deps.resolver import DependencyResolver
-    from next.static.serializers import JsContextSerializer
 
     from .context import ContextResult
 
@@ -384,7 +384,9 @@ class PageContextRegistry:
             ]
             own = self._page_order(file_path)
             steps.extend(_step(key, entry, -1) for key, entry in own.entries)
-            order = self._steps[file_path] = RunOrder(tuple(steps), own.shielded)
+            order = self._steps[file_path] = RunOrder(
+                tuple(steps), own.shielded, any(step.guard for step in steps)
+            )
         return order
 
     def run_order(self, file_path: Path) -> _OrderedEntries:

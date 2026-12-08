@@ -11,7 +11,7 @@ You want discovery to recognise files with a new extension such as ``.jsx`` and 
 Solution
 --------
 
-Register the kind through ``next.static.default_kinds`` in ``AppConfig.ready`` and point it at a backend renderer method.
+Register the kind through ``next.assets.default_kinds`` in ``AppConfig.ready`` and point it at a backend renderer method.
 
 Walkthrough
 -----------
@@ -23,7 +23,7 @@ Register the kind.
 
    from django.apps import AppConfig
 
-   from next.static import default_kinds
+   from next.assets import default_kinds
 
    class NotesConfig(AppConfig):
        name = "notes"
@@ -36,7 +36,7 @@ Register the kind.
                renderer="render_module_tag",
            )
 
-See :doc:`/content/topics/static-assets/asset-kinds` for the ``register`` signature.
+See :doc:`/content/topics/assets/asset-kinds` for the ``register`` signature.
 The ``module`` style ``render_module_tag`` is reused here because precompiled JSX ships as ES modules.
 
 Ship the file.
@@ -65,8 +65,8 @@ When the new kind needs a tag shape that the bundled methods do not produce, add
    from django.http import HttpRequest
    from django.utils.html import escape
 
-   from next.static import StaticFilesBackend
-   from next.static.runtime import nonce_attr
+   from next.assets import StaticFilesBackend
+   from next.assets.runtime import nonce_attr
 
    class BabelBackend(StaticFilesBackend):
        def render_babel_tag(
@@ -81,7 +81,7 @@ When the new kind needs a tag shape that the bundled methods do not produce, add
 A renderer method builds markup the template engine never sees, so an override escapes the URL itself rather than relying on the engine to do it.
 The injector always passes ``request`` and passes ``nonce`` whenever the request carries a CSP nonce, and ``nonce_attr(nonce)`` writes the nonce, or nothing without one.
 A renderer without ``request`` fails every page holding the asset, and one without ``nonce`` fails every page that carries a nonce.
-:checkcode:`next.static.E009` reports both before the first render.
+:checkcode:`next.assets.E009` reports both before the first render.
 
 Register the kind against the new method and register the backend.
 Replace the ``ready`` registration from the walkthrough with this one, keeping a single registration per kind.
@@ -92,7 +92,7 @@ A repeated ``register`` call with the same parameters is idempotent, but registe
 
    from django.apps import AppConfig
 
-   from next.static import default_kinds
+   from next.assets import default_kinds
 
    class NotesConfig(AppConfig):
        name = "notes"
@@ -109,7 +109,7 @@ A repeated ``register`` call with the same parameters is idempotent, but registe
    :caption: config/settings.py
 
    NEXT_FRAMEWORK = {
-       "STATIC_BACKENDS": [
+       "ASSET_BACKENDS": [
            {"BACKEND": "notes.backends.BabelBackend", "OPTIONS": {}}
        ]
    }
@@ -132,5 +132,5 @@ See also
 
 .. seealso::
 
-   :doc:`/content/topics/static-assets/asset-kinds` for the registration mechanics.
-   :doc:`/content/topics/static-assets/backends` for the backend renderer methods.
+   :doc:`/content/topics/assets/asset-kinds` for the registration mechanics.
+   :doc:`/content/topics/assets/backends` for the backend renderer methods.

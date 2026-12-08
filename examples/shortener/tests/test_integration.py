@@ -13,7 +13,7 @@ from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
 from shortener.models import Link
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
-from next.testing import assert_metadata, envelope_of, find_anchor
+from next.testing import assert_metadata, envelope_of, find_anchor, find_form
 
 
 pytestmark = pytest.mark.django_db
@@ -216,62 +216,62 @@ class TestAdminSurface:
         assert "/s/home1/" in body
 
 
-class TestAdminInlineEdit:
-    """Each admin row carries a per-link inline edit form keyed by slug."""
+class TestLinkEdit:
+    """The edit form lives on the link detail page and binds the row its URL names."""
 
-    def test_rows_render_edit_forms_keyed_by_slug(self, next_client, make_link) -> None:
-        alpha = make_link("alpha")
-        make_link("bravo")
+    def test_the_list_carries_no_edit_form(self, next_client, make_link) -> None:
+        make_link("alpha")
         body = next_client.get("/admin/").content.decode()
         assert 'data-next-key="alpha"' in body
-        assert 'data-next-key="bravo"' in body
-        assert f'value="{alpha.url}"' in body
+        assert next_client.get_action_url("edit_link_form") not in body
 
-    def test_inline_edit_saves_the_addressed_link(self, next_client, make_link) -> None:
+    def test_the_detail_page_renders_the_bound_destination(
+        self, next_client, make_link
+    ) -> None:
+        alpha = make_link("alpha")
+        body = next_client.get("/admin/links/alpha/").content.decode()
+        form = find_form(body, action=next_client.get_action_url("edit_link_form"))
+        assert f'value="{alpha.url}"' in form
+
+    def test_edit_saves_the_link_the_url_names(self, next_client, make_link) -> None:
         alpha = make_link("alpha")
         make_link("bravo")
         response = next_client.post_action(
             "edit_link_form",
-            {"slug": "bravo", "url": "https://example.com/updated"},
-            origin="/admin/",
+            {"url": "https://example.com/updated"},
+            origin="/admin/links/bravo/",
         )
         assert response.status_code == 302
+        assert response["Location"] == "/admin/links/bravo/"
         assert Link.objects.get(slug="bravo").url == "https://example.com/updated"
         assert Link.objects.get(slug="alpha").url == alpha.url
 
-    def test_inline_edit_invalid_keeps_the_link(self, next_client, make_link) -> None:
+    def test_an_invalid_edit_keeps_the_link(self, next_client, make_link) -> None:
         alpha = make_link("alpha")
         response = next_client.post_action(
-            "edit_link_form", {"slug": "alpha", "url": "not-a-url"}, origin="/admin/"
+            "edit_link_form", {"url": "not-a-url"}, origin="/admin/links/alpha/"
         )
         assert response.status_code == 200
         assert b"Enter a valid URL" in response.content
         assert Link.objects.get(slug="alpha").url == alpha.url
 
-    def test_invalid_partial_edit_morphs_the_keyed_row_form(
-        self, next_client, make_link
+    @pytest.mark.parametrize(
+        "origin",
+        ["/admin/links/nope/", "/admin/", "/"],
+        ids=["unknown", "list", "home"],
+    )
+    def test_an_origin_that_names_no_link_creates_nothing(
+        self, next_client, make_link, origin
     ) -> None:
         make_link("alpha")
-        bravo = make_link("bravo")
-        response = next_client.post_action(
-            "edit_link_form",
-            {"slug": "bravo", "url": "not-a-url"},
-            origin="/admin/",
-            partial=True,
-        )
-        assert response.status_code == 200
-        assert response["X-Next-Form"] == "invalid"
-        envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["morph"]
-        meta = envelope.form_meta()
-        assert meta is not None
-        assert response["X-Next-Action"] == meta["uid"]
-        assert envelope.targets() == [{"form": meta["uid"]}]
-        assert meta["valid"] is False
-        assert meta["errors"]["url"] == ["Enter a valid URL."]
-        html = envelope.ops[0]["html"]
-        assert 'data-next-key="bravo"' in html
-        assert Link.objects.get(slug="bravo").url == bravo.url
+        for _ in range(2):
+            response = next_client.post_action(
+                "edit_link_form",
+                {"slug": "nope", "url": "https://example.com/x"},
+                origin=origin,
+            )
+            assert response.status_code == 404
+        assert list(Link.objects.values_list("slug", flat=True)) == ["alpha"]
 
 
 class TestDeleteRemovesRow:

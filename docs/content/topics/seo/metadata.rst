@@ -162,7 +162,7 @@ Open Graph, Twitter, and JSON-LD stay as first rendered, because the crawlers th
            note = self.save()
            return Patches(request).morph_zone("note").meta(note.title).response()
 
-An inherited ancestor callable runs as the render would, against a GET visit of the origin URL or of the URL a queued ``push_url()`` or ``replace_url()`` names, so ``meta()`` first runs the ``render()`` guard of the origin page, raising ``ForeignPageNotAuthorizedError`` on a denial.
+An inherited ancestor callable runs as the render would, against a GET visit of the origin URL or of the URL a queued ``push_url()`` or ``replace_url()`` names, so ``meta()`` first asks the admission of the origin page, its access rule and its guard steps, raising ``ForeignPageNotAuthorizedError`` on a denial.
 An inherited callable that fails otherwise drops the ``meta`` operation alone, so the rest of the patch still applies.
 A value the action passes to ``meta()`` that the schema refuses raises ``PageMetadataShapeError`` every time, since it is a bug in the action itself.
 

@@ -20,13 +20,6 @@ E_URLS_BACKEND_UNKNOWN: Final = CheckCode("next.urls.E003")
 E_URLS_APP_DIRS_NOT_BOOL: Final = CheckCode("next.urls.E004")
 """The file router `APP_DIRS` value is not a boolean."""
 
-E_URLS_DIRS_INVALID: Final = CheckCode("next.urls.E005")
-"""The file router `DIRS` value is not a list or holds a bad entry.
-
-An entry is bad when it is neither a path nor a segment name. The `OPTIONS` shapes carry
-`next.urls.E016` to `next.urls.E019`, so one malformed key costs one error.
-"""
-
 E_URLS_ROUTER_FAILED_TO_START: Final = CheckCode("next.urls.E006")
 """The routers `PAGE_BACKENDS` lists fail to initialize.
 
@@ -80,17 +73,11 @@ counterpart is `next.pages.E001`, which reads the same normalisation rule.
 E_URLS_OPTIONS_NOT_DICT: Final = CheckCode("next.urls.E016")
 """The file router `OPTIONS` value is not a dictionary."""
 
-E_URLS_CONTEXT_PROCESSORS_NOT_LIST: Final = CheckCode("next.urls.E017")
-"""`OPTIONS['context_processors']` is not a list."""
-
 E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS: Final = CheckCode("next.urls.E018")
 """`OPTIONS['context_processors']` holds an entry that is not a string."""
 
 E_URLS_OPTIONS_UNKNOWN_KEY: Final = CheckCode("next.urls.E019")
-"""`OPTIONS` names a key other than `context_processors`.
-
-The entry supports that one option. Extra page roots belong in the top-level `DIRS`.
-"""
+"""`OPTIONS` names a key other than `context_processors`, the one option it takes."""
 
 E_URLS_FRAMEWORK_ROUTES_UNREACHABLE: Final = CheckCode("next.urls.E020")
 """The CSRF token endpoint or the form action endpoint resolves to another view.
@@ -120,13 +107,32 @@ route with `ReservedURLParameterError` and leaves the page unrouted, and the hin
 every reserved name to rename the directory away from.
 """
 
+E_URLS_ROUTE_VISIBILITY_UNUSABLE: Final = CheckCode("next.urls.E023")
+"""`ROUTE_VISIBILITY` names no concrete `next.urls.RouteVisibility` subclass.
+
+The path does not import, or names no class, a class outside the family or an abstract
+one, so the route table fetch and every document the router routes under its `pages`
+scope raise `ImproperlyConfigured`. A value that is no string is `next.conf.E005`.
+"""
+
+E_URLS_DIRS_INVALID: Final = CheckCode("next.urls.E024")
+"""The file router `DIRS` value is not a list or a tuple, or holds a bad entry.
+
+An entry is bad when it is neither a path nor a segment name, or when it is spelled as a
+path and names no directory, since only a bare name skips a segment. A bad `OPTIONS` key
+draws `next.urls.E016`, `next.urls.E018`, `next.urls.E019`, or `next.urls.E025`.
+"""
+
+E_URLS_CONTEXT_PROCESSORS_NOT_A_SEQUENCE: Final = CheckCode("next.urls.E025")
+"""`OPTIONS['context_processors']` is not a list or a tuple."""
+
 __all__ = [
     "E_URLS_APP_DIRS_MISSING",
     "E_URLS_APP_DIRS_NOT_BOOL",
     "E_URLS_BACKEND_ENTRY_NOT_DICT",
     "E_URLS_BACKEND_MISSING",
     "E_URLS_BACKEND_UNKNOWN",
-    "E_URLS_CONTEXT_PROCESSORS_NOT_LIST",
+    "E_URLS_CONTEXT_PROCESSORS_NOT_A_SEQUENCE",
     "E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS",
     "E_URLS_DIRS_INVALID",
     "E_URLS_DUPLICATE_PARAMETER",
@@ -143,4 +149,5 @@ __all__ = [
     "E_URLS_REVERSE_NAME_COLLISION",
     "E_URLS_ROUTER_FAILED_TO_START",
     "E_URLS_ROUTER_LISTING_FAILED",
+    "E_URLS_ROUTE_VISIBILITY_UNUSABLE",
 ]

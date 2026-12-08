@@ -7,7 +7,7 @@ Problem
 -------
 
 The file router covers pages that live on disk.
-Some URLs live in a database table instead, and you want them served from the same router.
+Some URLs live in a database table instead, and they should be served from the same router.
 
 Solution
 --------
@@ -16,104 +16,121 @@ Subclass ``FilePageBackend`` and override ``generate_urls``.
 Call ``super().generate_urls()`` for the file routes, then append one ``URLPattern`` per database row.
 Register the subclass through ``PAGE_BACKENDS`` and reload it from a signal receiver when the table changes.
 
+The walkthrough builds a ``landings`` app whose ``Landing`` rows each carry a vanity path such as ``spring-sale/``.
+The rows render through one file route, and the backend publishes each vanity path beside it.
+
 Walkthrough
 -----------
 
+Render a row from a file route
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The database URLs do not need their own view.
+A file route at ``landings/pages/landing/[slug]/page.py`` renders one landing from the captured ``slug``.
+
+.. code-block:: python
+   :caption: landings/pages/landing/[slug]/page.py
+
+   from django.shortcuts import get_object_or_404
+   from landings.models import Landing
+
+   from next import context, page
+
+   page.public()
+
+   @context("landing")
+   def landing(slug: str) -> Landing:
+       return get_object_or_404(Landing, slug=slug)
+
+The parameter named ``slug`` receives the URL keyword of the same name, whether the file route captured it or a pattern bound it.
+
 Subclass FilePageBackend
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``PageBackend`` is the abstract base, and its one abstract method is ``generate_urls``.
 Subclass ``FilePageBackend`` and extend ``generate_urls``.
 The page-tree hooks ``page_roots``, ``components_folder_name``, and ``skip_dir_names`` keep their file-router answers, see :ref:`internals-url-router`.
 
 .. code-block:: python
-   :caption: wiki/backends.py
+   :caption: landings/backends.py
 
-   from collections.abc import Callable
-
-   from django.apps import apps as django_apps
+   from django.apps import apps
    from django.db.utils import DatabaseError
    from django.urls import URLPattern, URLResolver, path
 
    from next.conf import next_framework_settings
    from next.urls import FilePageBackend
 
-   PUBLIC_PREFIX = "wiki"
-
-   class HybridPageBackend(FilePageBackend):
-       """File router that also publishes one named URL per Article row."""
+   class LandingPageBackend(FilePageBackend):
+       """File router that also publishes the vanity path of every landing row."""
 
        def generate_urls(self) -> list[URLPattern | URLResolver]:
-           """Return file routes plus a named alias per article."""
-           urls = list(super().generate_urls())
-           catchall = self._find_catchall(urls)
-           if catchall is None:
+           """Return the file routes followed by one pattern per landing."""
+           urls = super().generate_urls()
+           view = self._landing_view(urls)
+           if view is None:
                return urls
-           urls.extend(self._build_article_aliases(catchall.callback))
-           return urls
+           return [*urls, *self._vanity_patterns(view)]
 
 The call to ``super().generate_urls()`` keeps every file route intact.
 The subclass only adds patterns.
 
-Reuse the file route view
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+Find the file route view
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-The database URLs do not need their own view.
-A file route at ``wiki/pages/wiki/[slug]/page.py`` already renders an article from a captured ``slug``.
-Locate that catchall :doc:`URLPattern <django:ref/urls>` by its reverse name and reuse its callback.
+Locate the file route :doc:`URLPattern <django:ref/urls>` by its reverse name and reuse its callback.
 
 .. code-block:: python
-   :caption: wiki/backends.py
+   :caption: landings/backends.py
 
-   def _find_catchall(
+   def _landing_view(
        self, urls: list[URLPattern | URLResolver]
    ) -> URLPattern | None:
-       """Locate the file pattern that handles every article slug."""
-       target = next_framework_settings.URL_NAME_TEMPLATE.format(name="wiki_slug")
+       """Return the file pattern that renders a landing by slug."""
+       target = next_framework_settings.URL_NAME_TEMPLATE.format(name="landing_slug")
        for url in urls:
-           if isinstance(url, URLPattern) and getattr(url, "name", None) == target:
+           if isinstance(url, URLPattern) and url.name == target:
                return url
        return None
 
 The reverse name follows ``URL_NAME_TEMPLATE``, which defaults to ``page_{name}``.
-A dynamic segment named ``[slug]`` yields the route name ``wiki_slug``.
-A typed segment such as ``[int:slug]`` would instead yield ``wiki_int_slug`` because the converter token survives into the name.
+A dynamic segment named ``[slug]`` under ``landing/`` yields the route name ``landing_slug``.
+A typed segment such as ``[int:slug]`` yields ``landing_int_slug`` instead, because the converter token survives into the name.
 
 Append one pattern per row
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Read the slugs from the model and build a :func:`django.urls.path` for each.
-Every alias points at the shared callback and binds a fixed ``slug`` keyword, so the catchall view receives the right URL parameter.
+Read the rows from the model and build a :func:`django.urls.path` for each.
+Every pattern points at the file route callback and binds a fixed ``slug`` keyword, so the page receives the URL parameter it expects.
 Catch ``django.db.utils.DatabaseError`` because the backend can run before migrations have created the table.
 
 .. code-block:: python
-   :caption: wiki/backends.py
+   :caption: landings/backends.py
 
-   def _build_article_aliases(
-       self, view: Callable[..., object]
-   ) -> list[URLPattern]:
-       """Materialise one named URL per existing article slug."""
-       article_model = django_apps.get_model("wiki", "Article")
+   def _vanity_patterns(self, view: URLPattern) -> list[URLPattern]:
+       """Build one named pattern per landing row."""
+       landing_model = apps.get_model("landings", "Landing")
        try:
-           slugs = list(article_model.objects.values_list("slug", flat=True))
+           rows = list(landing_model.objects.values_list("slug", "vanity_path"))
        except DatabaseError:
            return []
        return [
            path(
-               f"{PUBLIC_PREFIX}/{slug}/",
-               view,
+               vanity_path,
+               view.callback,
                kwargs={"slug": slug},
-               name=f"wiki_article_{slug}",
+               name=f"landing_vanity_{slug}",
            )
-           for slug in slugs
+           for slug, vanity_path in rows
        ]
 
-Each alias gets a unique reverse name of ``wiki_article_<slug>`` so templates can call :func:`~django.urls.reverse` per article.
-Patterns mounted through ``include("next.urls")`` carry the ``next`` application namespace, so the lookup is ``reverse("next:wiki_article_<slug>")``.
+The callback carries the page marks of the file route, so the client router treats the vanity URL as a page.
+Each pattern gets a unique reverse name of ``landing_vanity_<slug>`` so templates can call :func:`~django.urls.reverse` per row.
+Patterns mounted through ``include("next.urls")`` carry the ``next`` application namespace, so the lookup is ``reverse("next:landing_vanity_<slug>")``.
 Names a custom backend registers land in the same ``next`` namespace.
 
 Register the backend
-~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~
 
 List the dotted path of the subclass under ``PAGE_BACKENDS``.
 The framework imports the class and hands the whole entry to its constructor, so a file router subclass reads the same ``PAGES_DIR``, ``APP_DIRS``, ``DIRS``, and ``OPTIONS`` keys a plain ``FilePageBackend`` reads.
@@ -124,9 +141,9 @@ The framework imports the class and hands the whole entry to its constructor, so
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
            {
-               "BACKEND": "wiki.backends.HybridPageBackend",
+               "BACKEND": "landings.backends.LandingPageBackend",
                "APP_DIRS": True,
-               "DIRS": [str(BASE_DIR / "shell")],
+               "DIRS": [],
                "PAGES_DIR": "pages",
                "OPTIONS": {
                    "context_processors": [
@@ -147,11 +164,11 @@ A backend that subclasses ``PageBackend`` directly rather than ``FilePageBackend
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
-           {"BACKEND": "wiki.backends.DatabasePageBackend"},
+           {"BACKEND": "landings.backends.DatabasePageBackend"},
        ],
    }
 
-Every router of the family takes its own entry as the single constructor argument, so a backend that is not a file router reads whatever keys it declares off that mapping.
+Every router of the family takes its own entry as the single constructor argument, so a backend that is not a file router defines ``__init__(self, config)`` and reads whatever keys it declares off that mapping.
 The entry carries ``BACKEND`` and nothing else, and any other key reports :checkcode:`next.conf.E001`.
 A constructor that refuses the entry raises ``TypeError``, which nothing catches, because a backend that does not take its own entry is a bug rather than a misconfigured site.
 
@@ -162,19 +179,19 @@ Reload when the table changes
 Connect a receiver to ``post_save`` and ``post_delete`` and call ``route_manager.reload()``.
 
 .. code-block:: python
-   :caption: wiki/signals.py
+   :caption: landings/signals.py
 
    from django.db.models.signals import post_delete, post_save
    from django.dispatch import receiver
 
    from next.urls import route_manager
 
-   from .models import Article
+   from .models import Landing
 
-   @receiver(post_save, sender=Article)
-   @receiver(post_delete, sender=Article)
-   def reload_router_on_article_change(**kwargs: object) -> None:
-       """Rebuild URL patterns whenever an article appears or disappears."""
+   @receiver(post_save, sender=Landing)
+   @receiver(post_delete, sender=Landing)
+   def reload_router_on_landing_change(**kwargs: object) -> None:
+       """Rebuild the URL patterns whenever a landing appears, moves, or disappears."""
        route_manager.reload()
 
 The reload drops the cached backends, rebuilds them from ``PAGE_BACKENDS``, clears the Django URL resolver caches, and emits ``routes_reloaded``.
@@ -182,8 +199,8 @@ The reload drops the cached backends, rebuilds them from ``PAGE_BACKENDS``, clea
 Verification
 ------------
 
-Add a row to the underlying table.
-The next request resolves ``/wiki/<slug>/`` and ``reverse("next:wiki_article_<slug>")`` succeeds without a server restart.
+Add a ``Landing`` row with the vanity path ``spring-sale/``.
+The next request resolves ``/spring-sale/`` and ``reverse("next:landing_vanity_<slug>")`` succeeds without a server restart.
 
 Run ``uv run python manage.py check`` and confirm the backend is registered.
 

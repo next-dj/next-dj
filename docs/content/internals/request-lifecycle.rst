@@ -38,7 +38,7 @@ Pipeline
        ZoneIntent -- "full page" --> LayoutChain["Compose layout chain"]
        LayoutChain --> ContextCtx["Run context functions"]
        ContextCtx --> Metadata["Fold page metadata as the head renders"]
-       Metadata --> CollectAssets["Static collector"]
+       Metadata --> CollectAssets["Asset collector"]
        CollectAssets --> InjectTags["Emit collected tags"]
        InjectTags --> Stamp["Stamp headers, cache, X-Robots-Tag"]
        Stamp --> Response(["HTTP response"])
@@ -69,7 +69,7 @@ Page view
 
 The page view first loads the page module and resolves the body source.
 When the module exposes a ``render`` function the view calls it before context runs, resolving its arguments through the dependency resolver.
-``render`` may return a string body or an ``HttpResponseBase`` that short-circuits the layout and static pipelines.
+``render`` may return a string body or an ``HttpResponseBase`` that short-circuits the layout and asset pipelines.
 When the body comes from the ``template`` attribute or a ``template.djx`` file the view reads that source as a plain string.
 The view then reads the response policy of the page, the ``cache`` of its ``page.py`` and the ``headers`` of every ``page.py`` along its chain, memoised per module reload.
 A callable ``cache`` runs through the render's dependency cache, and is skipped when the response ``render()`` returned is no success or names its own ``Cache-Control``.
@@ -129,8 +129,8 @@ The participants of the framework and their points, in registry order.
        A plain document that spells no layer link turns the layer pass off in a ``block``.
    * - ``defer``
      - ``boundary``, ``page``, ``navigate``, ``zone``
-     - Claims a request carrying a token, its gate checks the method, the site, and the page access itself, and ``serve`` answers the reload.
-       A page gate drops the token field so nothing echoes it.
+     - Claims a request carrying a token, its gate checks the method, the site, and the page admission itself, and ``serve`` answers the reload.
+       A page, zone, or navigation gate redirects a URL that carries the token field to the URL without it, so nothing echoes it.
        A render that may defer gets the gathering ``block``, the ``respond`` that streams the page, and the ``finish`` that settles the stream headers.
    * - ``router``
      - ``navigate``, ``page``, ``zone``
@@ -159,7 +159,7 @@ The framework collects every ancestor ``layout.djx`` walking upward from the pag
 Each layout substitutes the wrapped content into its ``{% template %}`` placeholder.
 The innermost layout wraps the page body, the outermost layout wraps everything.
 
-Static collector
+Asset collector
 ~~~~~~~~~~~~~~~~
 
 The collector accumulates assets touched during the render.
@@ -170,7 +170,7 @@ Tag injection
 ~~~~~~~~~~~~~
 
 ``{% collect_styles %}``, ``{% collect_head %}``, and ``{% collect_scripts %}`` emit placeholder tokens during template rendering.
-After the layout chain finishes, the static manager replaces every placeholder token with the rendered tags accumulated by the request-scoped ``StaticCollector``, each carrying the CSP nonce of the request.
+After the layout chain finishes, the asset manager replaces every placeholder token with the rendered tags accumulated by the request-scoped ``AssetCollector``, each carrying the CSP nonce of the request.
 The head slot receives the ``scripts.py`` scripts the visitor may run at once, before ``</head>`` when the layout carries no ``{% collect_head %}``.
 The framework injects the ``Next`` JS context script before any other script in the page, its payload carrying ``$csrf``, ``$chunks``, and, when the page has any, ``$scripts`` and ``$consent``.
 
@@ -178,9 +178,10 @@ Response headers
 ~~~~~~~~~~~~~~~~
 
 The view stamps what the policy declares on the response.
-The ``headers`` go on first, then the ``cache`` of a successful ``GET`` or ``HEAD``, taken back to ``private`` when the render set a cookie, read the session, minted a CSRF cookie, read the consent cookie, or minted a CSP nonce, or when the request carries ``Authorization``.
+The ``headers`` go on first, then the ``cache`` of a successful ``GET`` or ``HEAD``, a shared one in its private form with the shared form left as an offer on the request.
 A final step then sets ``X-Robots-Tag`` and ``Vary: Cookie`` and, last, sends a response whose render contained a failure with ``private, no-store``, so a callable ``SITE["INDEXABLE"]`` that first runs for the robots header and fails still keeps the response out of every cache.
-A shared cache swaps the response's cookie jar for ``SharedCookies``, which makes the response private as soon as a middleware sets a cookie after the view, and a lazily rendered ``TemplateResponse`` runs the final step in a post-render callback, so the robots its head published reach the header.
+A lazily rendered ``TemplateResponse`` runs the final step in a post-render callback, so the robots its head published reach the header.
+``SharedCacheGuardMiddleware`` grants the offer on the response that leaves the middleware stack, the 304 of ``ConditionalGetMiddleware`` included, unless that response sets a cookie or its request read the session, a CSRF token, the consent cookie, or a CSP nonce, or carries ``Authorization``.
 On a site closed to search the header is ``noindex, nofollow``, and otherwise it repeats the robots directives the ``{% metadata %}`` resolve published on the request when they block, or those of the static fold when no head rendered.
 ``Vary: Cookie`` joins when the HTML followed the consent cookie.
 A ``render()`` that returns its own response passes the same stamping, its own headers winning.
@@ -209,71 +210,93 @@ The dependency cache is reused across the failure path, so a named dependency th
 Render paths and what each one runs
 -----------------------------------
 
-Six paths produce HTML from a page, and they do not run the same steps.
+Eight entries reach a page, and they do not run the same steps.
 The table below is the reference for deciding where an access check belongs.
 
 .. list-table::
    :header-rows: 1
-   :widths: 26 12 22 12 28
+   :widths: 30 14 18 18 20
 
-   * - Path
+   * - Entry
      - Runs ``render()``
-     - Composes the body from ``render()``
-     - Runs ``@context``
-     - Runs the page's own guard
+     - Asks the access rule
+     - Runs the guard steps
+     - Asked with
    * - Full page GET
      - Yes
-     - Yes, when it returns a body
      - Yes
-     - Yes
+     - Before the page is read
+     - The request
    * - Zone GET on the page's own URL
      - Yes
-     - No, a dynamic body is refused
      - Yes
-     - Yes
-   * - Form re-render after an invalid submission
-     - Yes
+     - Before the page is read
+     - The request
+   * - Action POST, for the origin page and the page that owns the action
      - No
      - Yes
-     - Yes
-   * - Form zone morph against the posted origin
-     - Yes
+     - Before the handler
+     - A visit of the origin
+   * - Form re-render and origin zone morph
      - No
      - Yes
-     - Yes
+     - Before the zone renders
+     - A visit of the origin
    * - Wizard step morph into the next step
-     - Yes
      - No
      - Yes
-     - Yes
+     - Before the zone renders
+     - A visit of the step URL
    * - Out-of-band foreign morph
+     - No
      - Yes
-     - No, a dynamic body is refused
+     - Before the zone renders
+     - A visit of the named URL
+   * - ``Patches.morph_url``
+     - No
      - Yes
+     - Before the zones render
+     - A visit of the URL it names
+   * - Boundary reload
+     - No
      - Yes
+     - Before the token opens
+     - A visit of the page URL
+
+Every row asks one function, ``Page.admission`` in ``next.pages.access``.
+It refuses a broken ``page.py`` chain, asks the declared access rule, and runs the guard steps, the ``@context(..., guard=True)`` callables and the callables a ``DObject`` parameter makes a guard, each with the callables it reads and no other.
+A guard step that returns a response, a redirect, a 403, or a 401 alike, answers the request with it, and the guard steps after it do not run.
+A page that admitted a request keeps a grant on ``request.next``, held by ``next.pages.grants`` for the page, its URL kwargs, and the user, so a second ask of the same request asks nothing again.
+The grant holds what each guard step returned, and a context render that follows takes those values in place of a second call, the view after its guard steps and the re-render of an invalid submission alike.
+A form dispatch drops the values right before its handler runs and keeps the verdict, so a zone morph or a re-render after the handler calls every callable again and shows what the handler wrote, while the page is not asked for its admission again.
+A guard step that refuses on that later render, a row the handler deleted say, answers as it does on a visit.
 
 The two GET rows run the routed view, so a ``render`` function runs with its arguments resolved and a response it returns short-circuits everything after it.
+The view asks the rule and runs the guard steps before it reads the page and before the blocks of the request open, so the order is the rule, the guard steps, then the body on every row, and a refusal opens no transaction.
 A zone GET resolves the body first and only then reads the partial intent, which is why a zone named on a page whose body comes from ``render()`` is answered with a 400 rather than rendered.
 
-The three middle rows never run the routed view of the page they render, so they call ``render()`` for its authorization alone and compose the markup from ``composed_template_for``, the compiled static body plus its layout chain.
-Those are two separate facts about one call.
-``render()`` runs, and the body it returns is discarded, while a response it returns is not, so a guard written inside ``render()`` holds on every row of the table.
+No other row runs the routed view of the page, and none of them calls ``render()``.
+They compose the markup from ``composed_template_for``, the compiled static body plus its layout chain, so a refusal written inside ``render()`` holds on a visit of the page alone.
+``manage.py check`` reports such a ``render()`` on a page that hosts a form action or a zone and runs no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, since a rule refuses no visitor the ``render()`` refuses.
 
-The denial each row sends differs, deliberately.
-The form re-render and every framework-driven ``morph(zone=...)`` answer with the origin page's own short-circuit response verbatim, so a ``render()`` returning ``HttpResponseRedirect("/login/")`` makes the POST answer 302 to ``/login/``.
-The wizard row authorizes the next step's page before it renders that step's zone, and a denial falls back to the plain step redirect the runtime-free path already sends, carrying the partial ``Vary`` set.
-``Patches.morph_zone`` reached outside the dispatch pipeline raises ``ForeignPageNotAuthorizedError``, because it is public API a handler can call with any posted origin behind it.
+The refusal each row sends differs, deliberately.
+An action POST answers what a visit of the origin answers, the login redirect of the rule, a response a guard step returned, a 403, or the 404 of a missing row.
+Only a raised ``PermissionDenied`` sends ``form_access_denied``, so a 403 response a guard step returns answers the POST without the signal.
+The wizard row asks the page of the next step before it renders the zone of that step, and a refusal falls back to the plain step redirect the runtime-free path already sends, carrying the partial ``Vary`` set.
+``Patches.morph_zone``, ``Patches.morph(zone=..., page=...)``, and ``Patches.morph_url`` raise ``ForeignPageNotAuthorizedError`` with the status of the refusal, because they are public API a handler can call with any posted origin behind it.
+The error is a ``PermissionDenied``, so a handler that lets it propagate answers 403.
+A boundary reload answers the refusal privately, a response as it is and any 403 carrying ``X-Next-Reload: refused``.
 
-The last row names the page in the call rather than in the POST.
-``Patches.morph(zone=..., page=...)`` resolves the foreign page's body through ``authorization_outcome`` before it renders anything, so the foreign ``render()`` runs once, a redirect or a denial it returns is raised as ``ForeignPageNotAuthorizedError`` instead of morphed, and a foreign page whose body is dynamic is refused.
+The foreign morph names the page in the call rather than in the POST.
+A foreign page whose module declares ``render()`` has no template source for its zones, so the morph raises ``DynamicForeignPageError`` without running it.
 
-Every row asks ``render()`` the same question, so it reads the same kind of request on all of them.
-A row that does not run the routed view builds that request with ``next.pages.visits.visit_request``, which copies the live one and restates it as a GET of the URL under authorization, the posted origin on a form re-render and an origin zone morph, the next step's URL on a wizard advance, and the named URL on a foreign morph that was given one.
-A ``render()`` keyed on identity, on ``request.GET``, on ``request.method``, or on a canonical-URL comparison therefore answers the same on every row as it does on a visit.
+Every row but the two GET rows asks with the same kind of request.
+It builds that request with ``next.pages.visits.visit_request``, a new request of the same class for a GET of the URL under admission, the posted origin on an action POST and an origin zone morph, the next step's URL on a wizard advance, the named URL on a foreign morph that was given one, the URL a ``morph_url`` names, and the page URL less the token field on a boundary reload.
+A guard step keyed on identity, on ``request.GET``, on ``request.method``, or on a canonical-URL comparison therefore answers the same on every row as it does on a visit.
 The one gap is a foreign morph whose caller named the page by file path, which carries no URL to present and leaves the live path in place, see :doc:`/content/topics/pages`.
 
 The head is rendered on the two rows that compose the whole document, the full page GET and the form re-render, so a ``@page.metadata`` callable runs on those two and on no zone row.
-``Patches.meta`` is the one caller outside the head, and it runs the inherited callables of the origin chain only after the origin ``render()`` has authorized the request.
+``Patches.meta`` is the one caller outside the head, and it runs the inherited callables of the origin chain only after the origin page has admitted the request.
 
 The ``@context`` column hides one difference worth naming.
 The form re-render and the origin zone morph build the context with no zone batch, so every page-level callable runs, ``zone=``-tagged ones included.
@@ -305,7 +328,7 @@ Injection plans.
    See :doc:`di-resolver` for both memos and the bounds they are held under.
 
 Component lookup.
-   The component registry holds an ordered list with a name index and a version counter, the visibility resolver derives its scope index from that counter, and the module cache keeps the imported ``component.py`` modules.
+   The component registry holds an ordered list with a name index and a version counter, the visibility resolver derives its scope index from that counter, and the one loader in ``next.components.modules`` keeps each loaded ``component.py`` per file path.
 
 Compiled component templates.
    A component template is parsed once and kept under the files that define the component, revalidated against the mtime of the file the body was read from.
@@ -313,10 +336,10 @@ Compiled component templates.
 
 Asset plans.
    Asset discovery remembers, per page path and per component, what the filesystem walk found, together with the generations of the registries that decide which filenames count as an asset.
-   See :doc:`static-pipeline` for the contents of a plan and for what invalidates it.
+   See :doc:`asset-pipeline` for the contents of a plan and for what invalidates it.
 
 The caches hold structures and compilations, never a rendered answer.
-Every request still runs each ``@context`` function in order, resolves the parameters the compiled plan left as runtime candidates, renders the body and the layout chain against a freshly assembled scope, and fills a ``StaticCollector`` created for that request alone.
+Every request still runs each ``@context`` function in order, resolves the parameters the compiled plan left as runtime candidates, renders the body and the layout chain against a freshly assembled scope, and fills an ``AssetCollector`` created for that request alone.
 The dependency cache lives for a single page render, shared by its ``render()``, ``@context``, and metadata callables, and the form dispatch path shares one such cache across the stages of a single POST.
 
 An edit to a source file reaches the next request rather than the next restart.
@@ -328,7 +351,7 @@ Extension points
 - Add an entry to ``MIDDLEWARE`` to intercept the request before next.dj sees it.
 - Register a participant with ``next.lifecycle.register_participant`` to take part in the page request itself, see :doc:`/content/topics/extending`.
 - Subscribe to ``page_rendered`` to observe render duration, asset counts, and the context keys of each response.
-- Subclass ``StaticBackend`` to change how the collector renders.
+- Subclass ``AssetBackend`` to change how the collector renders.
 - Subclass ``PageBackend`` to feed the resolver from a different source.
 
 See also

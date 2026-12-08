@@ -17,7 +17,8 @@ Skim this map before changing code. Each `next/<area>/` module owns one framewor
 
 | Path | What lives there |
 | --- | --- |
-| [next/apps/](next/apps/) | Django `AppConfig`s that wire components, templates, static files, and autoreload into Django startup. |
+| [next/apps/](next/apps/) | Django `AppConfig`s that wire components, templates, assets, and autoreload into Django startup. |
+| [next/assets/](next/assets/) | Asset discovery, collector, the co-located assets finder, backends, template-tag scripts. |
 | [next/checks/](next/checks/) + per-module `checks.py` | Django system checks. Registered via `next/checks/common.py` and per-area files (`next/<area>/checks.py`). |
 | [next/components/](next/components/) | Reusable template components: registry, loader, scanner, backends, watcher. |
 | [next/conf/](next/conf/) | `NEXT_FRAMEWORK` settings object, defaults, signals, and settings checks. |
@@ -29,11 +30,10 @@ Skim this map before changing code. Each `next/<area>/` module owns one framewor
 | [next/partial/](next/partial/) | Partial rendering: zones, patch envelope, wire headers, SSE. |
 | [next/scripts/](next/scripts/) | Third-party scripts a page tree declares in `scripts.py`, gated by consent. |
 | [next/seo/](next/seo/) | Sitemap and robots built from the page trees and the sitemap backends. |
-| [next/server/](next/server/) | Dev-server autoreload (`NextStatReloader`) and filesystem watcher. |
+| [next/server/](next/server/) | Dev-server autoreload (`watch_next_filesystem`, `RouteObserver`) and filesystem watcher. |
 | [next/site/](next/site/) | The site identity, its origin, name and indexability, shared by every head and route. |
-| [next/static/](next/static/) | Static asset discovery, collector, finders, backends, template-tag scripts. |
 | [next/client/](next/client/) | TypeScript client runtime sources and their co-located vitest tests, bundled by esbuild to `next/static/next/next.min.js`. |
-| [next/templatetags/](next/templatetags/) | Django template tag libraries for components, forms, static assets, page heads and breadcrumbs, zones, and consent-gated scripts. |
+| [next/templatetags/](next/templatetags/) | Django template tag libraries for components, forms, assets, page heads and breadcrumbs, zones, and consent-gated scripts. |
 | [next/testing/](next/testing/) | Public test toolkit: client, isolation, signal capture, rendering, patching. |
 | [next/urls/](next/urls/) | File-page backends, URL-pattern parser, dispatcher, markers (`DUrl`). |
 | [next/backends.py](next/backends.py) | Shared backend-loading machinery used by every area. |
@@ -231,7 +231,7 @@ A benchmark must run under both plugins, so pass the arguments of a `pedantic` c
 
 Always run `make bench` locally when your change touches any `next/<area>/` file that has a mirror under `tests/benchmarks/<area>/`. That currently covers:
 
-- **Hot-path modules** (run locally, results matter): `next/server/autoreload.py`, `next/components/{registry,backends}.py`, `next/static/discovery.py`, `next/pages/{loaders,manager}.py`, `next/urls/{parser,backends,manager}.py`, `next/conf/settings.py`, `next/forms/{dispatch,manager,backends}.py`, `next/deps/resolver.py`, `next/partial/headers.py`, `next/ports.py`.
+- **Hot-path modules** (run locally, results matter): `next/server/autoreload.py`, `next/components/{registry,backends}.py`, `next/assets/discovery.py`, `next/pages/{loaders,manager}.py`, `next/urls/{parser,backends,manager}.py`, `next/conf/settings.py`, `next/forms/{dispatch,manager,backends}.py`, `next/deps/resolver.py`, `next/partial/headers.py`, `next/ports.py`.
 - Any caching or invalidation logic, regardless of area.
 - Any code in a hot render, autoreload, or URL-generation path.
 

@@ -121,7 +121,7 @@ The URL name and the parameter names of a crumb's route are memoised per ``trail
 The memo is dropped on ``settings_reloaded``.
 
 ``metadata_renderer`` builds the class ``NEXT_FRAMEWORK["METADATA"]["RENDERER"]`` names once, through ``resolve_setting_class``, and again on ``settings_reloaded``.
-A path that does not resolve, or a constructor that raises, leaves the render on ``HtmlMetadataRenderer`` with one logged error, and :checkcode:`next.pages.E028` resolves the same path at check time without building the class.
+A path that does not resolve, or a constructor that raises, leaves the render on ``HtmlMetadataRenderer`` with one logged error, and :checkcode:`next.pages.E056` resolves the same path at check time without building the class.
 ``metadata_renderer`` marks the render degraded on that fallback, so the response policy holds the page private.
 ``HtmlMetadataRenderer`` binds the ``render_<name>`` hook of each of its ``sections`` once per instance and joins what each returns, which is the seam a subclass reorders or extends, see :doc:`/content/ref/metadata`.
 ``MetadataNode.render`` contains a ``render`` that raises, leaving the head empty.
@@ -152,7 +152,7 @@ Components
 Discovery
 ~~~~~~~~~
 
-``page_tree_roots`` walks the backends of the route manager once per ``seo_routes_version``, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the three source names at the top of the tree, ``sitemap.py``, ``robots.py``, and ``robots.txt``.
+``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the three source names at the top of the tree, ``sitemap.py``, ``robots.py``, and ``robots.txt``.
 A root two backends report is visited once, and the roots keep router order, which is the order the source selection and the sitemap index follow.
 Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the two Python sources, the path of the static ``robots.txt``, and the stamps of all three.
 
@@ -177,7 +177,7 @@ Manager and backends
 ``fingerprint`` hashes the bytes of every source file, the backend entries, and the site config, and prefixes the ``cache_page`` keys with it, so an edited source never answers from a stale copy.
 The entries and the config are spelled through ``stable_repr``, sorted collections, a callable as its dotted name, and a lazy string as its text, so every worker computes the same key.
 
-Its ``version`` reads ``seo_routes_version`` of ``next.urls.manager``, which every reset moves, and keys the cached views and the route filter.
+Its ``version`` reads the ``SEO_ROUTES`` source of ``next.urls.manager``, which every reset moves, and the cached views and the route filter hold their values in a ``Lazy`` attached to that source.
 ``cache_control`` combines the caches of several backends through ``shortest_cache``, keyed on whether a cache may store at all and then on the shortest age.
 
 ``PageTreeSitemapBackend`` answers one ``PageTreeSitemap`` per root with a ``sitemap.py``, plus one per ``section=`` its items name, and drops the items of a trail an ``exclude`` glob covers.
@@ -206,8 +206,8 @@ The URL slot
 
 ``next.seo`` imports ``next.urls`` for the route manager and the reverse helper, so ``next.urls.manager`` cannot import the routes back.
 ``SeoRoutes`` in ``next.ports`` declares ``patterns``, ``SeoRoutesImpl`` in ``next.seo.ports`` implements it over the manager, and ``NextFrameworkConfig.ready()`` binds the implementation into ``seo_routes_slot``.
-``_LazyUrlPatterns`` concatenates the router patterns, the form-action patterns, the ``/_next/csrf/`` route, and the slot's patterns, and its ``version_token`` is the triple of the router version, the form-action version, and ``seo_routes_version``.
-``seo_routes_version`` of ``next.urls.manager`` is moved by ``NextFrameworkConfig.ready()`` right after it binds the slot and by the seo manager on every reset, so a resolve reads the token as a plain attribute and the port carries no version.
+``_LazyUrlPatterns`` concatenates the router patterns, the form-action patterns, the ``/_next/csrf/`` route, and the slot's patterns, and its ``version_token`` is the triple of the router version, the form-action version, and the version of ``SEO_ROUTES``.
+``SEO_ROUTES`` of ``next.urls.manager`` is moved by ``NextFrameworkConfig.ready()`` right after it binds the slot and by the seo manager on every reset, so a resolve reads the token as a plain attribute and the port carries no version.
 
 ``patterns`` answers only the routes whose source exists, so an empty answer leaves a project's own pattern below ``include("next.urls")`` in charge of that address.
 A source lookup that raises while the routes are filtered, ``Http404`` included, runs inside ``FailureLog.guard`` with ``pass_through=()``, which keeps the route mounted to answer 503.

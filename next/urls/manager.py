@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import itertools
 import threading
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Final, override
 
 from django.urls import URLPattern, URLResolver, clear_url_caches, path
 from django.urls.resolvers import RoutePattern
 
 from next.backends import backend_entries, load_backends, resolve_setting_class
-from next.caches import ROUTES
+from next.caches import FRAMEWORK, ROUTES, SERIALS, KeyedMemo, Source
 from next.csrf import CSRF_URL_NAME, csrf_view
 from next.forms.manager import form_action_manager
 from next.intercept import intercepts
@@ -28,31 +28,15 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
 
-_version_counter = itertools.count(1)
-"""Process-wide source of router versions, so no two managers share one."""
-
 type VersionToken = tuple[int, int, int]
+type Patterns = list[URLPattern | URLResolver]
 
 
-class SeoRoutesVersion:
-    """The version of the SEO routes `seo_routes_slot` appends after the page routes.
+SEO_ROUTES: Final = Source("seo routes")
+"""Moves when the SEO routes slot binds and on every reset of the SEO sources.
 
-    The value is a plain attribute, so reading the version token makes no port call.
-    """
-
-    __slots__ = ("value",)
-
-    def __init__(self) -> None:
-        """Start at zero, the version of routes no area has published yet."""
-        self.value = 0
-
-    def move(self) -> None:
-        """Advance to a version that no earlier state of these routes carried."""
-        self.value = next(_version_counter)
-
-
-seo_routes_version = SeoRoutesVersion()
-"""Moved when the SEO routes slot binds and on every reset of the SEO sources."""
+Its version is a plain attribute, so reading the version token makes no port call.
+"""
 
 
 class RouteManager:
@@ -60,7 +44,7 @@ class RouteManager:
 
     def __init__(self) -> None:
         """Empty backend list until the first load."""
-        self._version = next(_version_counter)
+        self._version = SERIALS.draw()
         self._backends: list[PageBackend] = []
         self._config_cache: list[dict[str, Any]] | None = None
         self._loaded: bool = False
@@ -76,7 +60,7 @@ class RouteManager:
         return self._version
 
     def _bump(self) -> None:
-        self._version = next(_version_counter)
+        self._version = SERIALS.draw()
 
     def _ensure_loaded(self) -> None:
         """Build the backend list on the first read, whichever accessor asks.
@@ -167,12 +151,8 @@ route_manager = RouteManager()
 
 
 def reload_router_settings(**kwargs: object) -> None:
-    """Rebuild page backends and drop the built URL resolver on settings reload.
-
-    The slot keeps its identity so the outer include resolver picks up the replacement.
-    """
+    """Rebuild the page backends on a framework settings reload."""
     route_manager.reload()
-    urlpatterns.reset()
 
 
 # `BASE_DIR` places the relative `DIRS` roots and names the static key of each.
@@ -188,6 +168,11 @@ def reload_app_routers(*, setting: str, **kwargs: object) -> None:
         route_manager.reload()
 
 
+def _no_builds(_version: int) -> dict[object, Patterns]:
+    """Start the record of a router version with no build on it."""
+    return {}
+
+
 class _RoutedPages:
     """The page patterns each URL build of one router version mounts, sized together.
 
@@ -196,19 +181,19 @@ class _RoutedPages:
 
     def __init__(self) -> None:
         """Start with no build on record."""
-        self._version = 0
-        self._builds: dict[object, list[URLPattern | URLResolver]] = {}
+        self._builds: KeyedMemo[int, dict[object, Patterns]] = KeyedMemo(depends=())
         self._lock = threading.Lock()
 
-    def fit(self, build: object, patterns: list[URLPattern | URLResolver]) -> None:
+    def builds(self) -> dict[object, Patterns]:
+        """Return the patterns of each build of the router version in force."""
+        return self._builds.get(route_manager.version, _no_builds)
+
+    def fit(self, build: object, patterns: Patterns) -> None:
         """Record the patterns of one build and size the page caches by every build."""
         with self._lock:
-            version = route_manager.version
-            if version != self._version:
-                self._version = version
-                self._builds = {}
-            self._builds[build] = patterns
-            fit_page_caches(itertools.chain.from_iterable(self._builds.values()))
+            builds = self.builds()
+            builds[build] = patterns
+            fit_page_caches(itertools.chain.from_iterable(builds.values()))
 
 
 routed_pages = _RoutedPages()
@@ -234,11 +219,7 @@ class _LazyUrlPatterns(MountedPatterns):
 
     def version_token(self) -> VersionToken:
         """Return the router, form-action and SEO route versions keying caches."""
-        return (
-            route_manager.version,
-            form_action_manager.version,
-            seo_routes_version.value,
-        )
+        return (route_manager.version, form_action_manager.version, SEO_ROUTES.version)
 
     @override
     def _patterns(self) -> list[URLPattern | URLResolver]:
@@ -315,13 +296,14 @@ class _LazyResolverSlot(MountedPatterns):
 
 app_name = "next"
 urlpatterns = _LazyResolverSlot()
+FRAMEWORK.attach(urlpatterns.reset)
 
 
 __all__ = [
+    "SEO_ROUTES",
     "RouteManager",
     "app_name",
     "route_manager",
     "routed_pages",
-    "seo_routes_version",
     "urlpatterns",
 ]

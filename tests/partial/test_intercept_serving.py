@@ -34,6 +34,20 @@ _PROBE = (
     "def head(probe: str) -> dict[str, str]:\n"
     '    return {"title": f"title {probe}"}\n'
 )
+_REDIRECTING_GUARD = (
+    "from django.http import HttpResponseRedirect\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> HttpResponseRedirect:\n"
+    '    return HttpResponseRedirect("/photo/3/")\n'
+)
+_ANSWERING_GUARD = (
+    "from django.http import HttpResponse\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> HttpResponse:\n"
+    "    return HttpResponse(status={status})\n"
+)
 _PEEK_AND_SIDE = zone_body("peek") + '{% zone "side" %}{{ side_probe }}{% endzone %}'
 
 
@@ -78,9 +92,12 @@ class TestDenialAnnounced:
         ("rule", "user", "status", "reason"),
         [
             ("page.permission_required('auth.add_user')\n", "visitor", 403, "raised"),
-            ("page.login_required()\n", None, 302, "redirect"),
+            ("page.login_required()\n", None, 302, "response"),
+            (_REDIRECTING_GUARD, None, 302, "response"),
+            (_ANSWERING_GUARD.format(status=403), None, 403, "response"),
+            (_ANSWERING_GUARD.format(status=401), None, 401, "response"),
         ],
-        ids=["denied", "login"],
+        ids=["denied", "login", "guard", "forbidden", "unauthorized"],
     )
     def test_the_signal_names_the_pages_and_the_answer(
         self, root: Path, rule: str, user: str | None, status: int, reason: str

@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from django.http import HttpRequest
 
+from next.assets import AssetCollector
+from next.assets.serializers import JsonJsContextSerializer
 from next.seeding import (
     ACTION_ANCHOR_KEY,
     COLLECTOR_KEY,
@@ -19,8 +21,6 @@ from next.seeding import (
     current_ambient_frame,
     seed_collector,
 )
-from next.static import StaticCollector
-from next.static.serializers import JsonJsContextSerializer
 
 
 class _LoudSerializer(JsonJsContextSerializer):
@@ -92,15 +92,15 @@ class TestSeedCollector:
 
         assert collector.js_context_wire() == {"user": "ada"}
 
-    def test_the_static_port_is_the_one_door(self, tmp_path: Path) -> None:
+    def test_the_assets_port_is_the_one_door(self, tmp_path: Path) -> None:
         """A rebound port serves the zone render exactly as it serves the page."""
         page_path = tmp_path / "page.py"
         assets = MagicMock()
-        assets.create_collector.return_value = StaticCollector()
+        assets.create_collector.return_value = AssetCollector()
         slot = MagicMock()
         slot.get.return_value = assets
 
-        with patch("next.seeding.static_assets_slot", slot):
+        with patch("next.seeding.assets_slot", slot):
             collector = seed_collector(page_path, {})
 
         assets.discover_page_assets.assert_called_once_with(page_path, collector)
@@ -119,7 +119,7 @@ class TestRenderFrame:
 
     def test_the_page_anchor_and_the_collector_ride_along(self, tmp_path: Path) -> None:
         context_data: dict[str, object] = {}
-        collector = StaticCollector()
+        collector = AssetCollector()
         frame = RenderFrame(page_module_path=tmp_path / "page.py", collector=collector)
 
         frame.seed(context_data)

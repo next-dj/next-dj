@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from django.template.base import Template
 
 
-def _literal_action(node: FormNode) -> str | None:
+def literal_action(node: FormNode) -> str | None:
     """Return the action name a `{% form %}` spells as a quoted literal."""
     expression = node.action_expr
     name = expression.var
@@ -33,7 +33,7 @@ def _posts_bare(node: FormNode, page_path: Path) -> bool:
 
     A form whose action is not a literal, or names no registered action, may.
     """
-    name = _literal_action(node)
+    name = literal_action(node)
     meta = (
         None
         if name is None
@@ -126,4 +126,4 @@ def check_shared_page_forms(*args: object, **kwargs: object) -> list[CheckMessag
     return warnings
 
 
-__all__ = ["check_shared_page_forms"]
+__all__ = ["check_shared_page_forms", "literal_action"]

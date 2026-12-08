@@ -138,15 +138,6 @@ A router that cannot report its trees at all is `next.pages.E011`.
 E_PAGE_LOADER_NOT_TEMPLATE_LOADER: Final = CheckCode("next.pages.E018")
 """A `TEMPLATE_LOADERS` entry imports into no `TemplateLoader` subclass."""
 
-E_METADATA_DEFAULTS_INVALID: Final = CheckCode("next.pages.E019")
-"""`NEXT_FRAMEWORK["METADATA"]["DEFAULTS"]` is no mapping or holds a bad entry.
-
-The mapping names a key or a value the metadata schema refuses. The keys are the
-lower-case ones a `page.py` declares, and the settings title takes only the `template`
-and `default` form. `DEFAULTS` takes no `breadcrumb`, and an option of `METADATA`
-outside `DEFAULTS`, `CANONICAL_QUERY`, and `RENDERER` is `next.conf.E001`.
-"""
-
 E_METADATA_TITLE_TEMPLATE_INVALID: Final = CheckCode("next.pages.E020")
 """A title template is malformed or names a placeholder it may not.
 
@@ -202,13 +193,6 @@ E_METADATA_UNCOLLECTED: Final = CheckCode("next.pages.E027")
 Such a file is an imported helper module or a sibling page.
 """
 
-E_METADATA_RENDERER_INVALID: Final = CheckCode("next.pages.E028")
-"""`NEXT_FRAMEWORK["METADATA"]["RENDERER"]` is no importable `MetadataRenderer`.
-
-The value does not import or names no concrete `MetadataRenderer` subclass. The check
-only imports the dotted path. A render falls back to `HtmlMetadataRenderer`.
-"""
-
 E_METADATA_CALLABLE_RETURN_INVALID: Final = CheckCode("next.pages.E029")
 """A `@page.metadata` callable is not annotated as returning a mapping.
 
@@ -257,16 +241,6 @@ serialises the node through `dump_jsonld`, the call the renderer makes, so a nod
 passes renders. A naive datetime passes, since the renderer gives it the current time
 zone. One `@id` under two types is `next.pages.E022`.
 """
-
-E_PAGE_RESPONSE_DECLARATION_INVALID: Final = CheckCode("next.pages.E037")
-"""A `page.py` declares a `cache` or `headers` the response cannot carry.
-
-The causes are an unknown key, a negative age, a non-bool flag, `public` with
-`no_store`, a forbidden or invalid header name, or a control or non-ASCII value.
-"""
-
-E_PAGE_CSRF_DELIVERY_UNKNOWN: Final = CheckCode("next.pages.E038")
-"""`CSRF_DELIVERY` names no mode, so pages deliver the token as under `"auto"`."""
 
 E_PAGE_CSRF_ENDPOINT_UNROUTED: Final = CheckCode("next.pages.E039")
 """`CSRF_DELIVERY` needs `_next/csrf/` but `ROOT_URLCONF` does not route it.
@@ -374,6 +348,61 @@ refuses an async callable the same way when it first compiles the injection plan
 affected, since they run async by design.
 """
 
+E_PAGE_RENDER_REFUSES_UNGUARDED: Final = CheckCode("next.pages.E050")
+"""A page `render()` refuses a visitor while the page runs no guard step.
+
+The `render()` returns a redirect or a status of 300 or above, raises
+`PermissionDenied`, `Http404`, `BadRequest` or `SuspiciousOperation`, or calls
+`get_object_or_404`, on a page that hosts a form action or a zone and runs no guard
+step. A `render()` runs only inside the view of its own page, so an action POST, a zone
+morph and a boundary reload never meet that refusal. The rule of the page, declared,
+inherited or the default login, refuses no visitor the `render()` refuses and clears
+nothing. The scan follows the calls of the `render()` three deep. Moving the check into
+a `@context(..., guard=True)` callable, which every entry runs, clears it.
+"""
+
+E_METADATA_CANONICAL_QUERY_INVALID: Final = CheckCode("next.pages.E051")
+"""`NEXT_FRAMEWORK["METADATA"]["CANONICAL_QUERY"]` is no list of parameter names.
+
+The value raises `ImproperlyConfigured` at its first read, so a page that builds its
+canonical URL fails until it is a list or a tuple of non-empty strings.
+"""
+
+E_PAGE_ZONE_CONTEXT_UNANSWERED: Final = CheckCode("next.pages.E052")
+"""A `@context` parameter with no default names the key of a context of a foreign zone.
+
+A request outside the zone of that context skips it, so the reader raises
+`UnansweredParameterError` there. A default in the signature marks the value optional.
+"""
+
+E_PAGE_RESPONSE_DECLARATION_INVALID: Final = CheckCode("next.pages.E053")
+"""A `page.py` declares a `cache`, `headers` or `frame_ancestors` it cannot send.
+
+The causes are an unknown key, a negative age, a non-bool flag, `public` with
+`no_store`, a forbidden or invalid header name, a control or non-ASCII value, or a
+`frame_ancestors` that is not a list of CSP source expressions.
+"""
+
+E_PAGE_CSRF_DELIVERY_UNKNOWN: Final = CheckCode("next.pages.E054")
+"""`CSRF_DELIVERY` names no delivery mode, so its first read raises."""
+
+E_METADATA_DEFAULTS_INVALID: Final = CheckCode("next.pages.E055")
+"""`NEXT_FRAMEWORK["METADATA"]["DEFAULTS"]` is no mapping or holds a bad entry.
+
+A value that is no mapping raises `ImproperlyConfigured` at its first read. The mapping
+names a key or a value the metadata schema refuses. The keys are the
+lower-case ones a `page.py` declares, and the settings title takes only the `template`
+and `default` form. `DEFAULTS` takes no `breadcrumb`, and an option of `METADATA`
+outside `DEFAULTS`, `CANONICAL_QUERY`, and `RENDERER` is `next.conf.E001`.
+"""
+
+E_METADATA_RENDERER_INVALID: Final = CheckCode("next.pages.E056")
+"""`NEXT_FRAMEWORK["METADATA"]["RENDERER"]` is no importable `MetadataRenderer`.
+
+The value does not import or names no concrete `MetadataRenderer` subclass. The check
+only imports the dotted path, and every render raises `ImproperlyConfigured` for it.
+"""
+
 W_LAYOUT_PLACEHOLDER_MISSING: Final = CheckCode("next.pages.W001")
 """A `layout.djx` carries no `{% template %}` placeholder.
 
@@ -396,13 +425,6 @@ page checks, so its contents raise no `next.pages.E003`, `next.pages.E005`, or
 
 W_PAGE_BODY_SOURCES_CONFLICT: Final = CheckCode("next.pages.W003")
 """A `page.py` declares several body sources, so lower-priority ones are ignored."""
-
-W_PAGE_ZONE_CONTEXT_MISSED: Final = CheckCode("next.pages.W004")
-"""A `@context` parameter names the key of a context bound to a zone the reader lacks.
-
-The key belongs to another `@context` bound to a zone the reader does not share, so a
-request outside that zone skips the provider and the reader runs with `None`.
-"""
 
 W_LAYOUT_PLACEHOLDER_REPEATED: Final = CheckCode("next.pages.W005")
 """A `layout.djx` carries more than one `{% template %}` placeholder.
@@ -485,8 +507,8 @@ W_PAGE_SHARED_CSRF_TOKEN_TAG: Final = CheckCode("next.pages.W017")
 """A page a shared cache may hold renders `{% csrf_token %}`.
 
 The tag sets the CSRF cookie on every response. A page with a callable `cache` counts as
-one a shared cache may hold, here and in `next.pages.W018`, `next.static.W013`,
-`next.pages.W019`, and `next.pages.W020`, and the message marks it `(callable cache)`.
+one a shared cache may hold, here and in `next.pages.W018`, `next.assets.W013`, and
+`next.pages.W019`, and the message marks it `(callable cache)`.
 """
 
 W_PAGE_SHARED_LOCALE_MIXED: Final = CheckCode("next.pages.W018")
@@ -501,18 +523,6 @@ W_PAGE_CSRF_SESSIONS_PRIVATE: Final = CheckCode("next.pages.W019")
 
 The CSRF middleware then reads the session on every request, so each of those pages is
 sent with `Cache-Control: private`, and the message lists them.
-"""
-
-W_PAGE_CONDITIONAL_GET_ORDER: Final = CheckCode("next.pages.W020")
-"""`ConditionalGetMiddleware` sits below a middleware that may set a cookie.
-
-`settings.MIDDLEWARE` lists it below one such as `SessionMiddleware`, while pages
-declare a `cache` a CDN may hold. The 304 it answers copies the shared `Cache-Control`
-of the page and a cookie the outer middleware sets afterwards reaches a public response
-the framework can no longer make private, so the message lists the pages. A middleware
-is matched by its class, so a subclass counts as its base and one that does not import
-counts as one that may set a cookie. `next.middleware.SharedCacheGuardMiddleware` listed
-first, or with only `UpdateCacheMiddleware` above it, silences it and the hint names it.
 """
 
 W_LAYOUT_DOCUMENT_NESTED: Final = CheckCode("next.pages.W021")
@@ -545,15 +555,6 @@ W_ROUTE_GROUP_POINTLESS: Final = CheckCode("next.pages.W024")
 The group has no layout, page, components or other file. It leaves the URL, so it
 changes nothing for the pages below it. Moving the directory up a level and dropping the
 group, or giving the group the `layout.djx` or `page.py` its pages share, clears it.
-"""
-
-W_INTERCEPT_INERT_DECLARATION: Final = CheckCode("next.pages.W025")
-"""An intercept page declares a breadcrumb, `headers` or `cache`.
-
-None of them ever takes effect. Its zone response carries the headers of its target, is
-never cached and builds no breadcrumbs. The title and the other metadata stay live on
-the intercept and are not reported. Dropping the declarations from the intercept, or
-declaring them on the target page, clears it.
 """
 
 W_INTERCEPT_LAYOUT_INERT: Final = CheckCode("next.pages.W026")
@@ -626,6 +627,15 @@ run a callable before the shell. Declaring the callable `@context(..., guard=Tru
 moving the status check into a callable so declared, clears it.
 """
 
+W_INTERCEPT_INERT_DECLARATION: Final = CheckCode("next.pages.W032")
+"""An intercept page declares a breadcrumb, `headers`, `cache` or `frame_ancestors`.
+
+None of them ever takes effect. Its zone response carries the headers of its target, is
+never cached and builds no breadcrumbs. The title and the other metadata stay live on
+the intercept and are not reported. Dropping the declarations from the intercept, or
+declaring them on the target page, clears it.
+"""
+
 __all__ = [
     "E_INTERCEPT_CLIMBS_ABOVE_ROOT",
     "E_INTERCEPT_DEFINES_RENDER",
@@ -634,6 +644,7 @@ __all__ = [
     "E_INTERCEPT_TARGET_UNROUTED",
     "E_LAYOUT_ROOT_MARKER_MISPLACED",
     "E_METADATA_CALLABLE_RETURN_INVALID",
+    "E_METADATA_CANONICAL_QUERY_INVALID",
     "E_METADATA_DECLARATION_CONFLICT",
     "E_METADATA_DEFAULTS_INVALID",
     "E_METADATA_ICON_INVALID",
@@ -671,10 +682,12 @@ __all__ = [
     "E_PAGE_PROCESSOR_REQUEST_PARAMETER",
     "E_PAGE_PUBLIC_BESIDE_REQUIREMENT",
     "E_PAGE_RENDER_NOT_CALLABLE",
+    "E_PAGE_RENDER_REFUSES_UNGUARDED",
     "E_PAGE_REQUEST_PROCESSOR_MISSING",
     "E_PAGE_RESPONSE_DECLARATION_INVALID",
     "E_PAGE_ROOTS_INVALID",
     "E_PAGE_STRUCTURE_WALK_FAILED",
+    "E_PAGE_ZONE_CONTEXT_UNANSWERED",
     "E_PARENTHESISED_NAME_UNREADABLE",
     "W_CONTEXT_ASYNC_CYCLE",
     "W_CONTEXT_SYNC_READS_ASYNC",
@@ -700,11 +713,9 @@ __all__ = [
     "W_METADATA_TITLE_TEMPLATE_WITHOUT_TITLE",
     "W_METADATA_VIEWPORT_NO_ZOOM",
     "W_PAGE_BODY_SOURCES_CONFLICT",
-    "W_PAGE_CONDITIONAL_GET_ORDER",
     "W_PAGE_CSRF_SESSIONS_PRIVATE",
     "W_PAGE_SHARED_CSRF_TOKEN_TAG",
     "W_PAGE_SHARED_LOCALE_MIXED",
     "W_PAGE_TREE_UNROUTED",
-    "W_PAGE_ZONE_CONTEXT_MISSED",
     "W_ROUTE_GROUP_POINTLESS",
 ]

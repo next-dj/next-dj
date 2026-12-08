@@ -7,15 +7,12 @@ import math
 import time
 from contextlib import aclosing
 from dataclasses import dataclass
-from functools import partial
-from typing import TYPE_CHECKING, Any, Self, cast, override
+from typing import TYPE_CHECKING, Any, Self, override
 
-from django.contrib.sessions.backends.base import SessionBase
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
-from django.utils.functional import SimpleLazyObject, empty
 
-from next.identity import request_subject, session_user
+from next.identity import hold_session, request_subject
 from next.partial.sse import PatchStreamWriter, sse_heartbeat_seconds
 from next.partial.stream import StreamEnd, StreamHello, StreamSkip, stream_hello
 from next.utils import positive_number
@@ -36,8 +33,6 @@ from .tickets import import_callable
 
 
 _TOPIC_DENIED = StreamEnd("auth")
-_AUTH_MIDDLEWARE_MODULE = "django.contrib.auth.middleware"
-_AUTH_MIDDLEWARE_SETUP = "AuthenticationMiddleware.process_request."
 
 
 if TYPE_CHECKING:
@@ -49,8 +44,6 @@ if TYPE_CHECKING:
         Mapping,
     )
 
-    from django.contrib.auth.base_user import AbstractBaseUser
-    from django.contrib.auth.models import AnonymousUser
     from django.http import HttpRequest, JsonResponse
     from django.http.response import HttpResponseBase
 
@@ -154,7 +147,8 @@ class TopicStream(PatchStreamWriter):
         self._single = len(selected) == 1
         self._subscription_timeout = interval
         session_key = _session_key(request)
-        self._user = _stream_user(request, session_key)
+        hold_session(request)
+        self._user = getattr(request, "user", None)
         self._access = AccessCheck(
             selected,
             authorizer=self._authorize,
@@ -455,40 +449,6 @@ class _NoAsyncItems:
 
     async def __anext__(self) -> TopicItem:
         raise StopAsyncIteration
-
-
-def _stream_user(request: HttpRequest, session_key: str | None) -> object:
-    """Return the request's user, Django's unloaded lazy one swapped for the session's.
-
-    The request gets the swap too, as loading Django's lazy user may rotate the key.
-    """
-    user = getattr(request, "user", None)
-    if session_key is None or not _unloaded_auth_user(user):
-        return user
-    baseline = SimpleLazyObject(partial(_stored_user, session_key))
-    request.user = cast("AbstractBaseUser | AnonymousUser", baseline)
-    return baseline
-
-
-def _unloaded_auth_user(user: object) -> bool:
-    """Whether `user` is the lazy user `AuthenticationMiddleware` set, still unloaded.
-
-    Another middleware's lazy user carries state of its own, so it is never replaced.
-    """
-    if not isinstance(user, SimpleLazyObject) or user._wrapped is not empty:
-        return False
-    setup = user._setupfunc
-    module = getattr(setup, "__module__", None)
-    qualname = getattr(setup, "__qualname__", "")
-    return module == _AUTH_MIDDLEWARE_MODULE and qualname.startswith(
-        _AUTH_MIDDLEWARE_SETUP
-    )
-
-
-def _stored_user(session_key: str) -> object:
-    """Load the user of a stored session without writing to it, anonymous once gone."""
-    live = ticket_binding().live_session(session_key)
-    return session_user(SessionBase()) if live is None else live.user
 
 
 def _session_key(request: HttpRequest) -> str | None:

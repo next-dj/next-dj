@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path
 
-    from next.static.serializers import JsContextSerializer
+    from next.assets.serializers import JsContextSerializer
 
 
 def awaits(func: Callable[..., Any]) -> bool:

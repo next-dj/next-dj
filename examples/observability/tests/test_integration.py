@@ -4,14 +4,23 @@ from io import StringIO
 import pytest
 from config.storages import MANIFEST_STORAGES
 from django.core.cache import cache
+from django.core.checks import run_checks
 from django.core.management import call_command
 from django.test import override_settings
 from obs import metrics
+from obs.cdn import BABEL, CHART_JS, REACT, REACT_DOM, SHA384
 from obs.exporter import RENDER_REASONS, RENDERS_BY_PURPOSE, render_labels, seed_series
 from obs.metrics import PREFIX, CounterLostError
 from obs.models import MetricSnapshot
 from prometheus_client import REGISTRY
 
+from next.assets import default_kinds, get_asset_manager
+from next.assets.signals import (
+    asset_backend_loaded,
+    asset_registered,
+    collector_finalized,
+    html_injected,
+)
 from next.boundaries import ErrorKind
 from next.components.signals import (
     component_backend_loaded,
@@ -36,13 +45,6 @@ from next.requests import PrefetchDepth, Purpose
 from next.router import CutKind
 from next.server import iter_all_autoreload_watch_specs
 from next.server.signals import watch_specs_ready
-from next.static import get_static_manager
-from next.static.signals import (
-    asset_registered,
-    collector_finalized,
-    html_injected,
-    static_backend_loaded,
-)
 from next.testing import (
     SignalRecorder,
     assert_metadata,
@@ -61,14 +63,14 @@ GROUP_SAMPLES: dict[str, list] = {
     "urls": [route_registered, routes_reloaded],
     "components": [component_registered, components_registered, component_rendered],
     "forms": [action_registered, action_dispatched, form_validation_failed],
-    "static": [asset_registered, collector_finalized, html_injected],
+    "assets": [asset_registered, collector_finalized, html_injected],
     "server": [watch_specs_ready],
     "backends": [
         component_backend_loaded,
         form_backend_loaded,
         partial_backend_loaded,
         page_backend_loaded,
-        static_backend_loaded,
+        asset_backend_loaded,
         wizard_backend_loaded,
     ],
 }
@@ -77,7 +79,10 @@ GROUP_SAMPLES: dict[str, list] = {
 pytestmark = pytest.mark.django_db
 
 
-CHART_JS_CDN = "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"
+CHART_JS_TAG = (
+    f'<script src="{CHART_JS}" integrity="sha384-{SHA384[CHART_JS]}" '
+    'crossorigin="anonymous"></script>'
+)
 
 HASHED_CHART_THEME = re.compile(r"/static/dashboards/js/chart_theme\.[0-9a-f]+\.js")
 HASHED_RENDER_CHART = re.compile(r"/static/next/components/render_chart\.[0-9a-f]+\.js")
@@ -99,7 +104,7 @@ DASHBOARD_PATHS: tuple[str, ...] = (
     "/stats/pages/",
     "/stats/components/",
     "/stats/forms/",
-    "/stats/static/",
+    "/stats/assets/",
 )
 
 
@@ -157,14 +162,14 @@ class TestStatsTreeRendersEachSubpage:
             ("/stats/pages/", "Per-page render counts"),
             ("/stats/components/", "Per-component render counts"),
             ("/stats/forms/", "Form actions"),
-            ("/stats/static/", "Static asset pipeline"),
+            ("/stats/assets/", "Asset pipeline"),
         ],
         ids=(
             "live_distribution",
             "per_page_counts",
             "per_component_counts",
             "form_actions",
-            "static_pipeline",
+            "asset_pipeline",
         ),
     )
     def test_subpage(self, next_client, url, needle) -> None:
@@ -223,8 +228,8 @@ class TestLiveStatsSerializerOverride:
 
     @pytest.mark.parametrize(
         "path",
-        ["/stats/", "/stats/pages/", "/stats/static/"],
-        ids=["declaring-page", "pages-tab", "static-tab"],
+        ["/stats/", "/stats/pages/", "/stats/assets/"],
+        ids=["declaring-page", "pages-tab", "assets-tab"],
     )
     def test_window_querystring_propagates_to_inherit_context(
         self, next_client, path: str
@@ -276,14 +281,24 @@ class TestJsxAssetPipeline:
     def test_overview_loads_react_and_babel_cdn_scripts(self, next_client) -> None:
         response = next_client.get("/")
         body = response.content.decode()
-        assert "react@18" in body
-        assert "babel/standalone" in body
+        for url in (REACT, REACT_DOM, BABEL):
+            pinned = f'<script src="{url}" integrity="sha384-{SHA384[url]}" '
+            assert f'{pinned}crossorigin="anonymous"></script>' in body
+        assert "@18.3.1/" in REACT
+        assert "@18.3.1/" in REACT_DOM
+        assert "@7.29.17/" in BABEL
+
+    def test_every_vendor_script_is_pinned_to_a_version_and_a_hash(self) -> None:
+        assert set(SHA384) == {REACT, REACT_DOM, BABEL, CHART_JS}
+        for url, digest in SHA384.items():
+            assert re.search(r"@\d+\.\d+\.\d+/", url)
+            assert re.fullmatch(r"[A-Za-z0-9+/]{64}", digest)
 
     def test_stats_keeps_chart_js_on_regular_script_path(self, next_client) -> None:
         response = next_client.get("/stats/")
         body = response.content.decode()
-        assert "chart.umd.min.js" in body
-        assert body.index("chart.umd.min.js") < body.index(
+        assert CHART_JS_TAG in body
+        assert body.index(CHART_JS) < body.index(
             "/static/next/components/render_chart.js"
         )
 
@@ -297,14 +312,14 @@ class TestStaticNameResolution:
 
     def test_vendor_url_is_left_alone(self, next_client) -> None:
         body = next_client.get("/stats/").content.decode()
-        assert f'<script src="{CHART_JS_CDN}">' in body
+        assert CHART_JS_TAG in body
 
     def test_theme_lands_between_the_vendor_url_and_the_widget_file(
         self, next_client
     ) -> None:
         body = next_client.get("/stats/").content.decode()
         assert (
-            body.index(CHART_JS_CDN)
+            body.index(CHART_JS)
             < body.index("/static/dashboards/js/chart_theme.js")
             < body.index("/static/next/components/render_chart.js")
         )
@@ -324,7 +339,7 @@ class TestManifestStorage:
         self, next_client, manifest_storage
     ) -> None:
         body = next_client.get("/stats/").content.decode()
-        assert f'<script src="{CHART_JS_CDN}">' in body
+        assert CHART_JS_TAG in body
 
     def test_colocated_widget_file_is_hashed_too(
         self, next_client, manifest_storage
@@ -333,7 +348,7 @@ class TestManifestStorage:
         assert HASHED_RENDER_CHART.search(body) is not None
 
     def test_hardcoded_path_misses_the_manifest(self, manifest_storage) -> None:
-        manager = get_static_manager()
+        manager = get_asset_manager()
         literal = "/static/dashboards/js/chart_theme.js"
         assert manager.resolve_url(literal) == literal
         resolved = manager.resolve_url("dashboards/js/chart_theme.js")
@@ -376,11 +391,15 @@ class TestDevFlagChannel:
 class TestSparklineStaysOutsideEveryZone:
     """No zone on the dashboard renders the sparkline mount.
 
-    The `next.static.W004` silencing in settings holds only while that stays true.
+    The `patchable=False` declaration of the `jsx` kind holds only while that stays true.
     """
 
     def test_full_render_owns_the_sparkline(self, next_client) -> None:
         assert "sparkline-mount" in next_client.get("/").content.decode()
+
+    def test_the_jsx_kind_declares_it_and_no_check_fires(self) -> None:
+        assert default_kinds.patchable("jsx") is False
+        assert "next.assets.W016" not in {message.id for message in run_checks()}
 
     def test_no_zone_body_carries_the_sparkline_mount(self, next_client) -> None:
         checked: list[str] = []
@@ -615,7 +634,7 @@ class TestLatencyStream:
         assert hidden not in html
 
 
-RENDERED_PAGE = "/stats/static/"
+RENDERED_PAGE = "/stats/assets/"
 
 
 def render_counts() -> dict[tuple[Purpose, PrefetchDepth | None], float | None]:
@@ -911,9 +930,9 @@ class TestPageMetadata:
             ("/stats/pages/", "Page renders · next.dj observability"),
             ("/stats/components/", "Component renders · next.dj observability"),
             ("/stats/forms/", "Form actions · next.dj observability"),
-            ("/stats/static/", "Static pipeline · next.dj observability"),
+            ("/stats/assets/", "Asset pipeline · next.dj observability"),
         ],
-        ids=["overview", "live", "pages", "components", "forms", "static"],
+        ids=["overview", "live", "pages", "components", "forms", "assets"],
     )
     def test_each_page_carries_its_title_and_noindex(
         self, next_client, url: str, title: str

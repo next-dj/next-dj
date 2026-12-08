@@ -6,6 +6,8 @@ import { inPlace, isPlainActivation } from "./events";
 import { ORDER_VIEWPORT } from "./kernel";
 import {
   ACCEPT,
+  HEADER_ACCEPT,
+  assetKey,
   ATTR_ACTION,
   ATTR_CONFIRM,
   ATTR_LAYER,
@@ -19,6 +21,7 @@ import {
   PREFETCH_FULL,
   PREFETCH_SHELL,
   ROUTER_CLEAR,
+  asUrl,
   bare,
   isRecord,
   matching,
@@ -122,9 +125,9 @@ export function createPrefetch(
   ): Promise<Response> => {
     const [url = "", zone, origin = ""] = id.split(" ");
     return zone
-      ? fetch(url, {
+      ? host.fetch(url, {
           headers: host.headers({
-            Accept: ACCEPT,
+            [HEADER_ACCEPT]: ACCEPT,
             [HEADER_ZONE]: zone,
             [HEADER_ORIGIN]: origin,
             [HEADER_PREFETCH]: PREFETCH_FULL,
@@ -149,7 +152,9 @@ export function createPrefetch(
 
   const preloadStyles = (assets: unknown, urgent: boolean): void => {
     const known = new Set(
-      [...doc.querySelectorAll<HTMLLinkElement>("link[href]")].map((el) => el.href),
+      [...doc.querySelectorAll<HTMLLinkElement>("link[href]")].map((el) =>
+        assetKey(el.href, doc),
+      ),
     );
     for (const asset of Array.isArray(assets) ? (assets as unknown[]) : []) {
       if (
@@ -159,12 +164,14 @@ export function createPrefetch(
         asset.load !== "link"
       )
         continue;
+      // The identity the asset loader keys a sheet by, so a fragment preloads no twin.
+      const key = assetKey(asset.url, doc);
+      if (known.has(key)) continue;
+      known.add(key);
       const link = doc.createElement("link");
       link.rel = urgent ? "preload" : "prefetch";
       link.as = "style";
       link.href = asset.url;
-      if (known.has(link.href)) continue;
-      known.add(link.href);
       if (host.nonce) link.nonce = host.nonce;
       doc.head.append(link);
     }
@@ -241,7 +248,7 @@ export function createPrefetch(
 
   // An answer from another asset version would only load hard, so it counts as stale.
   const freshEntry = (found: Cached | undefined): Cached | undefined => {
-    const known = host.headers({}).get(HEADER_VERSION);
+    const known = host.version();
     return found &&
       found.expires > Date.now() &&
       !(known && known !== found.raw.version)
@@ -423,13 +430,16 @@ export function createPrefetch(
     return { raw: kept?.raw, response: kept?.response, flight: held?.flight };
   };
 
-  const ownedLink = (el: Element | null): HTMLAnchorElement | undefined =>
-    el instanceof HTMLAnchorElement &&
-    inPlace(el.getAttribute("target")) &&
-    !el.closest(SKIP) &&
-    host.owned(new URL(el.href), el.getAttribute(ATTR_LAYER) ? undefined : el)
+  const ownedLink = (el: Element | null): HTMLAnchorElement | undefined => {
+    if (!(el instanceof HTMLAnchorElement)) return undefined;
+    const url = asUrl(el.href);
+    return url &&
+      inPlace(el.getAttribute("target")) &&
+      !el.closest(SKIP) &&
+      host.owned(url, el.getAttribute(ATTR_LAYER) ? undefined : el)
       ? el
       : undefined;
+  };
 
   const mayPrefetch = (): boolean => {
     const net = (navigator as Net).connection;
@@ -557,7 +567,9 @@ export function createPrefetch(
 
   // A layer takes the answer held for its link, or fetches as it would without one.
   host.serve("take", (href, zone) => {
-    const url = requestId(new URL(href, doc.baseURI).href, zone);
+    const target = asUrl(href, doc.baseURI);
+    if (target === undefined) return undefined;
+    const url = requestId(target.href, zone);
     const found = takeAnswer(url, claimPress(url));
     return (
       found &&
@@ -573,7 +585,7 @@ export function createPrefetch(
         if (hit?.response) flight?.stop();
         else signal?.addEventListener("abort", () => flight?.stop());
         return (
-          hit?.response ?? (flight && (await flight.answer)) ?? fetch(target, init)
+          hit?.response ?? (flight && (await flight.answer)) ?? host.fetch(target, init)
         );
       })
     );

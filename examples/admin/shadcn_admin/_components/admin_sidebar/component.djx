@@ -1,7 +1,7 @@
 <aside class="hidden md:flex w-64 shrink-0 flex-col border-r border-border bg-muted/30">
   <div class="flex items-center gap-2 border-b border-border px-4 py-4">
     <span aria-hidden="true">⚙️</span>
-    <a href="/admin/" class="text-base font-semibold tracking-tight text-foreground">{{ brand|default:"next.dj admin" }}</a>
+    <a href="{% url 'next:page_' %}" class="text-base font-semibold tracking-tight text-foreground">{{ brand|default:"next.dj admin" }}</a>
   </div>
   <nav class="flex-1 overflow-y-auto px-2 py-4">
     {% if app_list %}
@@ -12,7 +12,7 @@
             <ul class="space-y-0.5">
               {% for model in app.models %}
                 <li>
-                  <a href="/admin/{{ app.app_label }}/{{ model.object_name|lower }}/"
+                  <a href="{{ model.admin_url }}"
                      class="block rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground">
                     {{ model.name|capfirst }}
                   </a>

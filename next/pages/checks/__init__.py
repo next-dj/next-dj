@@ -5,7 +5,11 @@ Importing the package registers every check.
 
 from __future__ import annotations
 
-from .access import check_declaring_modules, check_public_beside_requirements
+from .access import (
+    check_declaring_modules,
+    check_public_beside_requirements,
+    check_render_refusals,
+)
 from .contexts import (
     check_async_context_reads,
     check_async_dependency_cycles,
@@ -45,13 +49,8 @@ from .metadata import (
     check_route_group_breadcrumbs,
 )
 from .modules import check_page_functions, check_page_module_imports
-from .processors import (
-    REQUEST_CONTEXT_PROCESSOR,
-    check_context_processor_signature,
-    check_request_in_context,
-)
+from .processors import check_context_processor_signature, check_request_in_context
 from .responses import (
-    check_conditional_get_order,
     check_csrf_delivery,
     check_csrf_endpoint_reversible,
     check_csrf_in_session,
@@ -65,7 +64,6 @@ from .zones import check_context_reads_foreign_zone
 __all__ = [
     "check_async_context_reads",
     "check_async_dependency_cycles",
-    "check_conditional_get_order",
     "check_context_functions",
     "check_context_processor_signature",
     "check_context_reads_foreign_zone",
@@ -106,6 +104,7 @@ __all__ = [
     "check_parenthesised_directory_names",
     "check_pointless_route_groups",
     "check_public_beside_requirements",
+    "check_render_refusals",
     "check_request_in_context",
     "check_root_marker_outside_layouts",
     "check_route_group_breadcrumbs",

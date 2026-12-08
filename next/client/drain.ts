@@ -45,7 +45,11 @@ export interface Batching {
   live?: () => boolean;
   settled?: (boundaries: string[], status: string) => void;
   idle?: () => void;
+  /** Told each boundary the end of the stream marked incomplete. */
+  left?: Left | undefined;
 }
+
+export type Left = (el: Element) => void;
 
 /** Queue fills, a `0` marking the end of the stream. Shaped as `Array.push`. */
 export type Take = (...entries: (Fill | typeof CHUNK_END)[]) => number;
@@ -91,7 +95,7 @@ function unpack(fill: Fill): Fill {
 
 export function createDrain(
   kernel: DrainHost,
-  { stale, scope, live, settled, idle }: Batching,
+  { stale, scope, live, settled, idle, left }: Batching,
 ): Take {
   const queue: Fill[] = [];
   // Nested fills whose parent has not landed yet, retried with every batch.
@@ -106,7 +110,11 @@ export function createDrain(
   // At the end of the stream every boundary still loading is marked incomplete.
   const finishIfDone = (): void => {
     if (!ended || queue.length > 0) return;
-    for (const el of scope()) if (el.matches(LOADING)) kernel.mark([el])("incomplete");
+    for (const el of scope())
+      if (el.matches(LOADING)) {
+        kernel.mark([el])("incomplete");
+        left?.(el);
+      }
     if (applying === 0) idle?.();
   };
 
@@ -219,6 +227,7 @@ export function drain(
   kernel: DrainHost,
   quiet: () => boolean,
   listening: AddEventListenerOptions,
+  left?: Left,
 ): Take {
   const loose = (el: Element | null): boolean =>
     el === null || (!kernel.busy(el) && loose(el.parentElement));
@@ -227,6 +236,7 @@ export function drain(
     scope: () => (quiet() ? [] : [...document.querySelectorAll(LOADING)].filter(loose)),
     settled: (boundaries, status) =>
       kernel.fire("partial:settled", { zones: [], boundaries, status }),
+    left,
   });
   const pushed = (window.$nx ??= []);
   take(...pushed.splice(0));

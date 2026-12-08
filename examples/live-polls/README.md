@@ -40,7 +40,7 @@ The fan-out uses `refresh` because each subscriber must load its own authorized 
 | App action | Framework path | Result |
 | --- | --- | --- |
 | Staff host saves `is_open` or `closes_at` in Django admin | `ModelAdmin.save_model` publishes `poll:phase` and refreshes `poll-results` with `on_commit=True` | Open tabs update their status, and the result zone is rendered again for each subscriber. |
-| A visitor submits a choice | `VoteForm` validates the poll state, then increments with `F("votes") + 1` | The voter receives a zone morph and context snapshot, and the signal publishes a refresh and vote-count event to other tabs. |
+| A visitor submits a choice | `VoteForm` validates the poll state, then calls `cast_vote` in `polls/services.py`, which increments with `F("votes") + 1` | The voter receives a zone morph and context snapshot, and the signal publishes a refresh and vote-count event to other tabs. |
 | A visitor watches updates | `TopicStream` on the guarded stream page | Negotiation prefers the WebSocket when the process serves it and falls back to SSE. Both use the guarded stream URL and recheck the topic authorizer once per heartbeat. |
 | A visitor opens or closes a tab | `TopicStream(..., presence=True)` and `Next.partial.stream.on(topic, "next:presence", ...)` | The broker counts open connections of the topic and publishes one snapshot per coalescing window, so every tab shows "N watching". The counter sends a number and no data about people, and it counts connections, so two tabs of one visitor count twice. |
 | Staff delete a poll | `can_subscribe_topic` denies the topic at the next recheck | Each open stream for that poll ends with `next-end` and the tab stops reconnecting. |
@@ -59,19 +59,16 @@ uv run python manage.py migrate
 uv run python manage.py seed_demo
 npm install
 npm run dev                            # terminal A: http://localhost:5173
-uv run python manage.py runserver     # terminal B: http://127.0.0.1:8000/polls/
+VITE_DEV_ORIGIN=http://localhost:5173 uv run python manage.py runserver   # terminal B
 ```
 
 `seed_demo` writes the two demo polls, and migrations carry schema only. Editing `component.vue` then hot-reloads in the browser without restarts, and the `@vite/client` script loads through the `collector_finalized` signal on every page that carries Vue assets. The Django reloader picks up Python edits on its own.
 
-[`config/settings.py`](config/settings.py) picks the asset mode without asking the operator for a flag, in this order:
+[`config/settings.py`](config/settings.py) reads the asset mode from one place, the `VITE_DEV_ORIGIN` environment variable, and guesses nothing. A non-empty value is the dev server the Vue files load from. An empty or absent one means the built manifest. The settings do not look at what is on disk or at which program imported them, so the same command behaves the same in a shell, under a process manager and in a test run. A `runserver` with neither a dev origin nor a build raises `ViteBuildError` on the first page that carries a Vue file, with the two commands that fix it in the message.
 
-1. A non-empty `VITE_DEV_ORIGIN` environment variable wins, whatever it names.
-2. Otherwise, if `polls/static/polls/dist/.vite/manifest.json` is absent, the origin defaults to `http://localhost:5173`. A checkout that has never been built is a checkout being developed, so `runserver` plus `npm run dev` needs no env-var ceremony.
-3. Otherwise the origin stays empty and `ViteManifestBackend` resolves through the built manifest.
-4. Under `pytest` the origin is forced to `http://test-vite.invalid`, so the static collector stops short of a manifest the test suite never builds and no test reaches the network.
+The test suite never builds a bundle and never reaches the network. An autouse fixture in [`tests/conftest.py`](tests/conftest.py) sets the backend option `DEV_ORIGIN` to `http://test-vite.invalid` through `override_next_settings`, the way a test overrides any other framework setting, and leaves the browser tests alone, since those drive the built bundle.
 
-Without `npm run dev` running, rule 2 still points the `<script type="module">` tags at `localhost:5173` and the browser fails to fetch them. The page itself is unaffected: the server-rendered bars, the vote buttons, and the `{% form %}` post-and-redirect path all come from Django, and only the live chart stays frozen until the dev server or a build is there.
+Without `npm run dev` running, the `<script type="module">` tags point at a port nobody listens on and the browser fails to fetch them. The page itself is unaffected: the server-rendered bars, the vote buttons, and the `{% form %}` post-and-redirect path all come from Django, and only the live chart stays frozen until the dev server or a build is there.
 
 A typed route segment such as `[int:id]` puts a colon in the directory name, and the Vite dev server refuses to serve a path holding one before it consults `server.fs.allow`. The poll page and its chart widget live under exactly such a segment, so both [`vite.config.ts`](vite.config.ts) and [`vitest.config.ts`](vitest.config.ts) carry `server: { fs: { strict: false } }`. Only the dev server applies that guard, so the production build and Django static serving stay untouched.
 
@@ -82,9 +79,9 @@ npm run build                          # writes hashed bundles plus the manifest
 uv run python manage.py runserver
 ```
 
-Building flips rule 2 into rule 3, so the same `runserver` command now serves hashed bundles through Django staticfiles. `ViteManifestBackend` raises rather than degrades on every failure in that mode: no manifest on disk, or a manifest with no entry for a discovered `.vue` file, each raise a `RuntimeError` naming the command that fixes it. A raw `.vue` file is unrenderable without compilation, so serving one unbuilt would produce a silently broken page instead of a loud one. The backend also runs with `DEDUP_STRATEGY: "next.static.collector.HashContentDedup"`, which keys assets by the sha256 of their content rather than by URL, so two hashed filenames holding the same bytes collapse to a single tag after a build.
+With no origin `ViteManifestBackend` serves hashed bundles through Django staticfiles, and it raises rather than degrades on every failure in that mode: no manifest on disk, or a manifest with no entry for a discovered `.vue` file, each raise a `ViteBuildError` naming the command that fixes it. A raw `.vue` file is unrenderable without compilation, so serving one unbuilt would produce a silently broken page instead of a loud one. The backend also runs with `DEDUP_STRATEGY: "next.assets.collector.HashContentDedup"`, which keys assets by the sha256 of their content rather than by URL, so two hashed filenames holding the same bytes collapse to a single tag after a build.
 
-To go back to the dev server after a build, set the origin explicitly rather than deleting the output:
+To go back to the dev server after a build, set the origin again, the build output can stay:
 
 ```bash
 VITE_DEV_ORIGIN=http://localhost:5173 uv run python manage.py runserver
@@ -114,7 +111,7 @@ Tests run on two stacks. `uv run pytest` exercises the page modules, topic fan-o
 studio/
 └── layout.djx                        <- project-level HTML envelope, page_head, collect_scripts
 polls/pages/
-├── page.py                           <- redirects / to /polls/
+├── page.py                           <- guard step that redirects / to /polls/
 └── polls/
     ├── layout.djx                    <- section wrapper
     ├── page.py                       <- index callables, @context active_polls_count inherit
@@ -127,7 +124,7 @@ polls/pages/
         ├── (.)embed/                 <- intercept, the copyable snippet as a modal over the vote page
         │   ├── page.py
         │   └── template.djx
-        ├── embed/                    <- root layout with its own shell, widget page
+        ├── embed/                    <- root layout with its own shell, widget page other sites may frame
         │   ├── layout.djx
         │   ├── layout.css
         │   ├── page.py
@@ -159,7 +156,7 @@ class PollsConfig(AppConfig):
         default_stems.register("template", "page")
 ```
 
-The `vue` kind binds the `.vue` extension to the `scripts` slot and reuses the framework built-in `render_module_tag`. Reusing a built-in renderer is what earns the kind a client insertion verb: every asset in a patch envelope carries a `load` field, and the `.vue` files ride out as `load: "module"` while the co-located `component.css` rides as `load: "link"`. A kind registered with a renderer of your own carries no verb and its assets reach the browser only on a full render, which the framework reports as `next.static.W004`. Nothing else lives in `ready()`. The framework imports the `deps.py` and `signals.py` of every installed app at startup, so [`polls/deps.py`](polls/deps.py) registers the `DPoll` provider and [`polls/signals.py`](polls/signals.py) wires the Vite dev-asset injector and the `action_dispatched` listener that publishes through the framework realtime API.
+The `vue` kind binds the `.vue` extension to the `scripts` slot and reuses the framework built-in `render_module_tag`. Reusing a built-in renderer is what earns the kind a client insertion verb: every asset in a patch envelope carries a `load` field, and the `.vue` files ride out as `load: "module"` while the co-located `component.css` rides as `load: "link"`. A kind registered with a renderer of your own carries no verb and its assets reach the browser only on a full render, which the framework reports as `next.assets.W016`. Nothing else lives in `ready()`. The framework imports the `deps.py` and `signals.py` of every installed app at startup, so [`polls/deps.py`](polls/deps.py) registers the `DPoll` provider and [`polls/signals.py`](polls/signals.py) wires the Vite dev-asset injector and the `action_dispatched` listener that publishes through the framework realtime API.
 
 ### 3. The authorized topic stream
 
@@ -204,7 +201,7 @@ def broadcast_vote(action_name="", form=None, request=None, **kwargs):
 
 The `action_dispatched` signal carries the bound form and request. `publish` waits for the transaction to commit, and the builder supplies the echo id automatically. The app does not read request headers or implement broker queues.
 
-### 6. Vue layer driven by `Next.partial.onMount`
+### 5. Vue layer driven by `Next.partial.onMount`
 
 ```python
 @component.context("results", serialize=True)
@@ -214,13 +211,13 @@ def results(poll: Poll) -> dict[str, object]:
 
 `serialize=True` injects this dict into `window.Next.context.results` at page load through the `_init` payload. Voting stays server-side through the `{% form %}` tag in the component template, so the payload carries no vote URL or CSRF token. `page.vue` registers a `Next.partial.onMount("[data-poll-chart]", ...)` handler that the runtime runs over the initial DOM and over the morphed zone after every `refresh`. Each pass reads the fresh per-choice counts from the `data-poll-chart-data` block the server embeds in the zone and pushes the snapshot into the Vue instance through its `applySnapshot` method, so the chart tracks the same `refresh` that re-renders the bars, across tabs. The visible bars live in a `data-next-keep` container the Vue app owns, so the zone morph never fights Vue for those nodes. `page.vue` also subscribes to `context-updated`, which the voter's own response fires through its `context` patch. The event payload carries `{ context, changed }`, so the listener acts only when `changed` includes `live_results` and pushes that snapshot straight into the live instance without re-reading the DOM. A delegated `next:removed` listener completes the island's life cycle, walking the detached subtree and calling `app.unmount()` for every chart it finds, so navigating away from the page never leaks a Vue root. The SSR bars in `component.djx` are the no-JavaScript fallback, so the page degrades to plain server-rendered bars when scripting is off.
 
-Two serialize providers feed one JS object here, the component-level `results` and the page-level `live_results`. `JS_CONTEXT_POLICY: "next.static.collector.DeepMergePolicy"` in [`config/settings.py`](config/settings.py) is what lets them coexist: the policy merges nested dicts key by key instead of letting the later writer replace the whole object, so a `context` patch that carries only `live_results` leaves `results` intact.
+Two serialize providers feed one JS object here, the component-level `results` and the page-level `live_results`. `JS_CONTEXT_POLICY: "next.assets.collector.DeepMergePolicy"` in [`config/settings.py`](config/settings.py) is what lets them coexist: the policy merges nested dicts key by key instead of letting the later writer replace the whole object, so a `context` patch that carries only `live_results` leaves `results` intact.
 
-### 7. Inherit context across the layout chain
+### 6. Inherit context across the layout chain
 
 `polls/page.py` declares `active_polls_count` with `inherit_context=True` so descendant pages, including the detail page and its child stream endpoint, share the same value without a second query. Both index callables ask [`polls/services.py`](polls/services.py), `poll_index()` over the `with_totals()` method of `PollQuerySet` and `poll_count()`, since a poll has no owner to narrow it by and a page tree reads only through `visible_to(...)` or a function of `services.py`. The root layout reads it for the header badge inside the `open-polls` zone, so the client router keeps the layout across a navigation and re-renders only the badge beside the new page, which is what `next.router.W004` asks of a layout that reads a page key. The `[int:id]/page.py` adds `poll` with `inherit_context=True`. The nested `[int:id]/layout.djx` and the inner template both consume `poll` directly, demonstrating context flow without a context processor.
 
-### 8. DI through `DPoll[Poll]`
+### 7. DI through `DPoll[Poll]`
 
 ```python
 def _by_url_or_post(model_cls, context):
@@ -255,15 +252,15 @@ class PollProvider(RegisteredParameterProvider):
 
 `static_can_handle` reads the verdict off the annotation, so the plan compiler hands the parameter to `PollProvider` once per callable rather than polling every provider on each request, and `compile_resolve` unpacks the model out of `DPoll[Poll]` once per plan so a vote pays for the query alone. Both the filler and `resolve` call `_by_url_or_post`, so the two paths cannot drift apart.
 
-Page and component modules that use `DPoll[Poll]` never start with `from __future__ import annotations` and import both names at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the parameter silently falls through to another provider.
+Page and component modules that use `DPoll[Poll]` never start with `from __future__ import annotations` and import both names at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the marker's provider never claims the parameter. A provider that claims it by name, such as a URL kwarg of the same name, then fills it, and with none the call raises `UnansweredParameterError`, which `manage.py check` reports ahead as `next.deps.E008` wherever it knows every name the callable can receive.
 
-### 9. Two composites at two scopes
+### 8. Two composites at two scopes
 
 `poll_card` is the index list composite. It has no `component.py` and no Vue, only markup and a stylesheet, and it sits in `polls/_components/` at the section root because the index template is what renders it. `poll_chart` is the detail composite that owns the Vue layer, and it sits in `polls/[int:id]/_components/` because only the poll page renders it.
 
 Component visibility follows the directory tree. A component is in scope for every template at or below its scope root, so the detail template can call `poll_card` but the index template cannot call `poll_chart`. Placing a composite at the narrowest scope that uses it keeps the name from leaking into pages that have no data to feed it.
 
-### 10. A vote tab titled after its question
+### 9. A vote tab titled after its question
 
 [`studio/layout.djx`](studio/layout.djx) calls the shared `page_head` component without a title, and the builtin `{% metadata %}` tag inside it folds `NEXT_FRAMEWORK["METADATA"]["DEFAULTS"]` from [`config/settings.py`](config/settings.py) with what the page tree declares. [`polls/page.py`](polls/pages/polls/page.py) titles the index with the one-line `metadata: MetadataDict = {"title": "Polls"}`, and [`[int:id]/page.py`](polls/pages/polls/[int:id]/page.py) registers a callable beside the `poll` context of section 7:
 
@@ -273,17 +270,19 @@ def poll_meta(poll: Poll) -> MetadataDict:
     return {"title": poll.question}
 ```
 
-The parameter is named after the context key, so the callable receives the row that context resolved through `DPoll[Poll]` and the tab reads `Tabs or spaces? · next.dj polls`. The index dict still reaches the vote page as a parent, and the callable's title overrides it. The bare root is a redirect and the stream endpoint hands its response back verbatim from `render()`, so neither renders a head. Every poll is public, so no page carries a robots directive. One parametrized integration test pins both titles.
+The parameter is named after the context key, so the callable receives the row that context resolved through `DPoll[Poll]` and the tab reads `Tabs or spaces? · next.dj polls`. The index dict still reaches the vote page as a parent, and the callable's title overrides it. The bare root answers every visit from its guard step and the stream endpoint hands its response back verbatim from `render()`, so neither renders a head. Every poll is public, so no page carries a robots directive. One parametrized integration test pins both titles.
 
-### 11. An embeddable widget with its own document
+### 10. An embeddable widget with its own document
 
 [`embed/layout.djx`](polls/pages/polls/[int:id]/embed/layout.djx) opens with `{% layout root %}`. That marker makes it the root of its chain, so neither `[int:id]/layout.djx`, `polls/layout.djx` nor the `studio/` envelope wraps the page. The layout writes its own `<html>`, pulls `page_head` for `{% metadata %}` and `{% collect_styles %}`, and ends with `{% collect_scripts %}`. Its `layout.css` is served and the studio chain adds nothing.
 
-A page that cuts the layout chain gets what the layouts supplied from its own `page.py`. The `poll` context is `inherit_context`, so the shell prints the question. The page declares its own `@page.metadata` for the tab title and a `live_results` provider, because the vote handler patches that key on the origin page and the parent's provider does not reach a page of its own. The template repeats the `poll-results` zone and the `data-next-stream` element, and `page.vue` imports the parent mount entry, so a vote on the poll page repaints the widget over the same stream. A cross-site `<iframe>` also needs the `X-Frame-Options` header lifted, which this example leaves at Django's default.
+A page that cuts the layout chain gets what the layouts supplied from its own `page.py`. The `poll` context is `inherit_context`, so the shell prints the question. The page declares its own `@page.metadata` for the tab title and a `live_results` provider, because the vote handler patches that key on the origin page and the parent's provider does not reach a page of its own. The template repeats the `poll-results` zone and the `data-next-stream` element, and `page.vue` imports the parent mount entry, so a vote on the poll page repaints the widget over the same stream.
 
-### 12. The embed snippet as an intercepting route
+A widget is only embeddable if a browser on another site agrees to draw it, and Django's `XFrameOptionsMiddleware` answers every page with `X-Frame-Options: DENY`. The widget page lifts that for itself with one declaration in its [`page.py`](polls/pages/polls/[int:id]/embed/page.py), `frame_ancestors = ["'self'", *settings.POLLS_EMBED_SITES]`. The framework applies it to every response of that page: it marks the response `xframe_options_exempt`, the attribute Django's own decorator sets, and sends `Content-Security-Policy: frame-ancestors 'self' https://blog.example`, built from `POLLS_EMBED_SITES` in [`config/settings.py`](config/settings.py). A project that runs a CSP middleware gets the directive merged into its policy instead of a second header. The vote page and every other page declare nothing and keep `DENY`. The declaration is the page's own because `headers` in a `page.py` refuses `Content-Security-Policy` through `next.pages.E053`, where one header from one page would replace the site policy.
 
-The "Embed" link of the vote page carries `data-next-layer="embed-code"`. A click asks for `/polls/1/embed/` with the zone name, and a modal with the iframe snippet opens over the live vote page while the address bar shows the widget URL. The chart keeps counting behind the modal, a reload or a shared link renders the real widget of section 11, and Back closes the snippet. The modal ends in a plain "Preview the widget" link, which navigates to the widget.
+### 11. The embed snippet as an intercepting route
+
+The "Embed" link of the vote page carries `data-next-layer="embed-code"`. A click asks for `/polls/1/embed/` with the zone name, and a modal with the iframe snippet opens over the live vote page while the address bar shows the widget URL. The chart keeps counting behind the modal, a reload or a shared link renders the real widget of section 10, and Back closes the snippet. The modal ends in a plain "Preview the widget" link, which navigates to the widget. The snippet names the widget by `absolute_url(page_reverse("polls/[int:id]/embed", id=poll.pk))`, so its address comes from `SITE["URL"]` and the route, never from the `Host` header of whoever opened the modal.
 
 The modal is the directory [`(.)embed`](polls/pages/polls/%5Bint%3Aid%5D/%28.%29embed/) beside `embed/`. The scope of an intercept is the URL trail of the directory that holds it, `polls/[int:id]`, and `(.)` appends `embed` to it, so the target is the widget page. The intercept routes nothing, so `uv run python manage.py routes` lists it right under its target with the zone it serves:
 
@@ -301,26 +300,30 @@ The intercept [`page.py`](polls/pages/polls/%5Bint%3Aid%5D/%28.%29embed/page.py)
 
 ### The asset-version guard needs an explicit version
 
-Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and the example sets no `STATIC_VERSION`. The partial guard still wants a stamp that moves, and with no `STATIC_VERSION` to derive from and no hashed manifest storage behind staticfiles it would resolve to a constant, so the example pins a release tag in `PARTIAL_BACKENDS` instead. Bumping it after a rebuild is what tells an open tab its bundle is stale. The [examples README](../README.md#conventions-every-example-follows) covers the convention.
+Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and the example sets no `ASSET_VERSION`. The partial guard still wants a stamp that moves, and with no `ASSET_VERSION` to derive from and no hashed manifest storage behind staticfiles it would resolve to a constant, so the example pins a release tag in `PARTIAL_BACKENDS` instead. Bumping it after a rebuild is what tells an open tab its bundle is stale. The [examples README](../README.md#conventions-every-example-follows) covers the convention.
 
-### A page that always redirects refuses submissions it would own
+### The bare root redirects from a guard step
 
-[`polls/pages/page.py`](polls/pages/page.py) is a `render()` that redirects the bare root to `/polls/` unconditionally. Form dispatch authorizes the posted origin page by replaying its `render()`, so any submission naming `/` as its origin would come back as that redirect instead of being handled. Nothing here does: `/` never renders HTML, and the only `{% form %}` of the example sits in `poll_chart` under `polls/[int:id]/_components/`, so the poll page is the only origin it can carry. The refusal is honest rather than accidental, because a page that redirects every visitor serves nobody and the authorization call asks it as a GET of `/` exactly as a browser would. A redirect meant to let some requests through stays conditional and is reproduced faithfully, query string and method included.
+[`polls/pages/page.py`](polls/pages/page.py) sends `/` to `/polls/` from a `@context("home", guard=True)` callable that returns an `HttpResponseRedirect`. The root sits under [`studio/layout.djx`](studio/layout.djx) and its header zone, so a page visit is not the only entry that reaches it: a zone GET, a form submission or a zone morph that names `/` as its origin, and a boundary reload never call a `render()`. Every one of them runs the guard steps of the page first, so each answers the same redirect, the way it answers a login redirect. A `render()` that only redirected would refuse a visit alone, which `manage.py check` reports as `next.pages.E050`. The page body is an empty `template` string, since no visitor ever reaches it.
+
+### The vote action states that it is open
+
+`VoteForm` lives in [`polls/forms.py`](polls/forms.py), outside every page tree, so no page rule covers it. `Meta.public = True` declares the vote open to everyone on purpose, which is what `manage.py check` asks of such an action through `next.forms.W016`.
 
 ## Further reading
 
 - [`polls/apps.py`](polls/apps.py): `PollsConfig.ready()` with the two registry calls.
 - [`polls/signals.py`](polls/signals.py): `broadcast_vote` receiver plus the dev-mode Vite injector.
 - [`polls/snapshots.py`](polls/snapshots.py): the snapshot builder used by page rendering.
-- [`polls/backends.py`](polls/backends.py): `ViteManifestBackend` dev/prod URL routing.
+- [`next_dj_examples_shared/vite.py`](../_shared/next_dj_examples_shared/vite.py): `ViteManifestBackend` dev/prod URL routing and the dev client receiver helper, shared with the kanban board.
 - [`polls/deps.py`](polls/deps.py): the `DPoll` marker and the `PollProvider` that resolves it.
 - [`polls/pages/polls/[int:id]/stream/page.py`](polls/pages/polls/%5Bint%3Aid%5D/stream/page.py): the `TopicStream` page module.
 - [`polls/pages/polls/[int:id]/_components/poll_chart/component.vue`](polls/pages/polls/[int:id]/_components/poll_chart/component.vue): the chart Vue SFC.
 - [`next/partial/sse.py`](../../next/partial/sse.py): the SSE framing, cache headers, and heartbeat contract.
 - [`next/partial/patches.py`](../../next/partial/patches.py): the `Patches` builder and the `refresh` verb.
 - [`next/forms/signals.py`](../../next/forms/signals.py): `action_dispatched` payload contract used by the receiver.
-- [`next/static/signals.py`](../../next/static/signals.py): `collector_finalized` signal that drives the Vite dev preamble.
+- [`next/assets/signals.py`](../../next/assets/signals.py): `collector_finalized` signal that drives the Vite dev preamble.
 - [`next/components/context.py`](../../next/components/context.py): `@component.context` and the `serialize=True` flag.
-- [`next/pages/metadata/`](../../next/pages/metadata/): the metadata chain behind the index dict and the `@page.metadata` callable of section 10.
-- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.static.W004` for a kind with no insertion verb.
+- [`next/pages/metadata/`](../../next/pages/metadata/): the metadata chain behind the index dict and the `@page.metadata` callable of section 9.
+- [`docs/content/ref/system-checks.rst`](../../docs/content/ref/system-checks.rst): `next.assets.W016` for a kind with no insertion verb.
 - [`next/intercept.py`](../../next/intercept.py) and [`next/partial/intercept.py`](../../next/partial/intercept.py): the intercept table and the zone selection of section 12.

@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from django.forms import BaseForm
 
 
-def cleanup_extra_initial(formset: BaseFormSet) -> None:
+def cleanup_extra_initial(formset: BaseFormSet[BaseForm]) -> None:
     """Drop initial values on blank extra rows so untouched rows skip validation.
 
     Idempotent. Targets rows with `empty_permitted=True` and no instance pk.
@@ -26,7 +26,7 @@ def cleanup_extra_initial(formset: BaseFormSet) -> None:
                 field.initial = None
 
 
-def wire_errors(form: BaseForm | BaseFormSet) -> dict[str, list[str]]:
+def wire_errors(form: BaseForm | BaseFormSet[BaseForm]) -> dict[str, list[str]]:
     """Return the wire-named errors of a form or a formset, its deleted rows skipped."""
     if not isinstance(form, BaseFormSet):
         return _messages(form, "")
@@ -40,12 +40,12 @@ def wire_errors(form: BaseForm | BaseFormSet) -> dict[str, list[str]]:
     return errors
 
 
-def error_message_count(form: BaseForm | BaseFormSet) -> int:
+def error_message_count(form: BaseForm | BaseFormSet[BaseForm]) -> int:
     """Count the error messages a form or a formset reports on the wire."""
     return sum(len(messages) for messages in wire_errors(form).values())
 
 
-def error_field_names(form: BaseForm | BaseFormSet) -> tuple[str, ...]:
+def error_field_names(form: BaseForm | BaseFormSet[BaseForm]) -> tuple[str, ...]:
     """List the wire names of the failed fields, formset rows prefixed."""
     return tuple(wire_errors(form))
 
@@ -58,7 +58,7 @@ def _messages(form: BaseForm, prefix: str) -> dict[str, list[str]]:
     }
 
 
-def _deleted(formset: BaseFormSet, row: BaseForm) -> bool:
+def _deleted(formset: BaseFormSet[BaseForm], row: BaseForm) -> bool:
     """Return True for a row marked DELETE, whose errors Django's `full_clean` skips."""
     if not formset.can_delete:
         return False

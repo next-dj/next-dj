@@ -938,7 +938,6 @@ describe("asset bridge pipeline", () => {
       },
       loadJs: () => order.push("js"),
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     const { applier } = makeApplier({ assets: () => assets });
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));
@@ -952,7 +951,6 @@ describe("asset bridge pipeline", () => {
       loadCss: (_m: Asset[], done) => done(),
       loadJs: () => undefined,
       versionMismatch: () => true,
-      acceptVersion: () => undefined,
     };
     const { applier } = makeApplier({ assets: () => assets });
     applier.apply(envelope([{ op: "inner", target: { zone: "z" }, html: "new" }]));

@@ -14,12 +14,12 @@ import type {
   VisitPatch,
 } from "./apply";
 import { unmarked } from "./links";
-import { isPlainActivation } from "./events";
 import { createHistory } from "./history";
 import type { History } from "./history";
 import type { Kernel } from "./kernel";
 import { ORDER_CLEAR } from "./kernel";
-import { layoutsOf, locate } from "./layout";
+import { layoutsOf, locate, readChain } from "./layout";
+import type { Sent } from "./layout";
 import type { Layout } from "./layout";
 import { between } from "./morph";
 import type { Bounds } from "./morph";
@@ -34,6 +34,8 @@ import {
   ATTR_ROUTER,
   ATTR_SCROLL,
   CONTENT_TYPE,
+  HEADER_ACCEPT,
+  entry,
   EVENT_STREAM,
   HEADER_LAYOUTS,
   HEADER_NAVIGATE,
@@ -43,26 +45,27 @@ import {
   ROUTER_NO_SNAPSHOT,
   ROUTER_OFF,
   STREAM_ACCEPT,
+  asUrl,
   bare,
   blank,
   isRecord,
   mime,
   says,
   uid,
+  webUrl,
 } from "./protocol";
+import type { Entry, PartialError } from "./protocol";
 import { isPage, readTable } from "./routes";
-import type { Table, Wire } from "./routes";
+import type { Table } from "./routes";
 import { submitUrl } from "./submit";
-import type { Outcome } from "./wire";
-
-export interface Entry {
-  next: 1;
-  kind: "nav" | "layer";
-  key: string;
-}
+import type { Answer } from "./navigation";
+import type { FetchAdapter, Outcome } from "./wire";
 
 export interface RouterHost {
+  fetch: FetchAdapter;
   listen(on: (event: Event) => void): () => void;
+  /** Call back each time the scroll height changes, until the signal aborts. */
+  grown(on: () => void, signal: AbortSignal): void;
   state(): unknown;
   replace(state: Entry, href: string): void;
   assign(href: string): void;
@@ -131,6 +134,7 @@ export interface Turn {
 export interface HistoryHost extends Pick<
   Kernel,
   | "headers"
+  | "version"
   | "parse"
   | "serve"
   | "served"
@@ -141,6 +145,7 @@ export interface HistoryHost extends Pick<
   | "rest"
 > {
   partial: Pick<PartialSurface, "apply" | "layers">;
+  fetch: FetchAdapter;
   settings: () => Settings;
   context: () => Readonly<Record<string, unknown>>;
   region: (target: Target) => Bounds | undefined;
@@ -187,11 +192,14 @@ export type RouterKernel = Pick<
   | "hook"
   | "fire"
   | "headers"
+  | "version"
   | "arm"
   | "parse"
   | "sweep"
   | "rested"
   | "rest"
+  | "activation"
+  | "inPlace"
 >;
 
 interface How extends VisitOptions {
@@ -230,8 +238,8 @@ interface State {
   // the same page leaves alone.
   active: AbortController | undefined;
   bound: string;
-  // Counts visits, so a pop queued before a newer visit does not run after it.
-  turns: number;
+  // Stop the scroll restore still waiting for the page to grow.
+  unscroll: () => void;
   // Clears the progress marks of the visits since the last commit.
   unmark: () => void;
   focus: RouterOptions["focus"];
@@ -264,8 +272,6 @@ interface Visit {
   from: string;
   status: string;
   lands: number;
-  // A scroll target below the end of a still streaming page is tried once more at the end.
-  retryScroll: () => unknown;
   clearProgress: () => void;
 }
 
@@ -288,7 +294,8 @@ export const PROGRESS =
   `@media (prefers-reduced-motion:reduce){html[${ATTR_NAVIGATING}]::before` +
   "{animation:none;transform:none}}";
 
-const currentPath = (): string => location.pathname + location.search;
+// The page identity of a URL, its path and query.
+const pathOf = (url: URL | Location): string => url.pathname + url.search;
 
 function plan(
   ops: readonly Steered[],
@@ -331,8 +338,8 @@ const emitRouter = (kit: Kit, name: string, detail: Record<string, unknown>): vo
   void kit.kernel.fire(`router:${name}`, detail);
 
 function leaveFor(kit: Kit, href: string): void {
-  const url = new URL(href, document.baseURI);
-  if (/^https?:$/.test(url.protocol)) kit.host().assign(url.href);
+  const url = webUrl(href, document);
+  if (url) kit.host().assign(url);
 }
 
 function flush(kit: Kit): void {
@@ -347,10 +354,16 @@ async function loadTable(kit: Kit): Promise<void> {
   const { routes } = kit.state.cfg;
   if (!routes) return;
   try {
-    const response = await fetch(routes, { mode: "same-origin" });
-    kit.state.table = readTable((await response.json()) as Wire);
-  } catch {
-    // Without its table the router leaves every link to the browser.
+    const response = await kit.host().fetch(routes, { mode: "same-origin" });
+    if (!response.ok) throw new Error(`route table answered ${response.status}`);
+    kit.state.table = readTable(await response.json());
+  } catch (error) {
+    // Without its table the router leaves every link to the browser, and says so.
+    kit.kernel.fire("partial:error", {
+      kind: "asset",
+      url: routes,
+      error,
+    } satisfies PartialError);
   }
 }
 
@@ -359,13 +372,13 @@ function owned(kit: Kit, url: URL, el?: Element): boolean {
   const inside = !!el?.closest(`[${ATTR_ROUTER}]`);
   return (
     url.origin === location.origin &&
-    !(url.hash && url.pathname + url.search === currentPath()) &&
+    !(url.hash && pathOf(url) === pathOf(location)) &&
     !el?.closest(OFF) &&
     ("routes" in cfg
       ? inside || isPage(table, url)
       : !el || cfg.scope !== "opt_in" || inside) &&
     !cfg.exclude?.some((excluded) => url.pathname.startsWith(excluded)) &&
-    !kit.history.foreign(url.pathname + url.search)
+    !kit.history.foreign(pathOf(url))
   );
 }
 
@@ -380,12 +393,14 @@ function requestPage(
   const { cfg, chain } = kit.state;
   const declared = chain.slice(0, MAX_LAYOUTS).map(([id, digest]) => `${id}.${digest}`);
   while (declared.join().length > 1024) declared.pop();
-  return fetch(href, {
+  return kit.host().fetch(href, {
     headers: kit.kernel.headers({
       [HEADER_NAVIGATE]: "1",
       [HEADER_LAYOUTS]: declared.join(),
-      [HEADER_ORIGIN]: currentPath(),
-      ...(cfg.boundaries || kit.kernel.served("read") ? { Accept: STREAM_ACCEPT } : {}),
+      [HEADER_ORIGIN]: pathOf(location),
+      ...(cfg.boundaries || kit.kernel.served("read")
+        ? { [HEADER_ACCEPT]: STREAM_ACCEPT }
+        : {}),
       ...extra,
     }),
     signal,
@@ -446,20 +461,39 @@ function visitHard(
 }
 
 // Record what a landed navigation envelope says about the page now on screen.
-function commit(kit: Kit, record: Record<string, unknown>, keepable: boolean): void {
+function commit(
+  kit: Kit,
+  record: Record<string, unknown>,
+  layouts: Sent[],
+  keepable: boolean,
+): void {
   const { state } = kit;
-  state.chain = (record.layouts as [string, string, string | null][]).map(
-    ([id, digest, responseId], index) => [
-      id,
-      digest,
-      responseId ?? state.chain[index]?.[2] ?? "",
-    ],
-  );
-  if (record.shared === true) kit.history.share(currentPath());
+  state.chain = layouts.map(([id, digest, responseId], index) => [
+    id,
+    digest,
+    responseId ?? state.chain[index]?.[2] ?? "",
+  ]);
+  if (record.shared === true) kit.history.share(pathOf(location));
   state.snap = keepable;
-  state.shown = currentPath();
+  state.shown = pathOf(location);
   state.key = entryKey(kit);
   kit.kernel.sweep();
+}
+
+// A scroll the page is still too short for lands as the page grows, until the page has
+// loaded, the visitor scrolls, presses or types, or another navigation starts.
+function settle(kit: Kit, restore: () => boolean): void {
+  const { state } = kit;
+  state.unscroll();
+  if (restore()) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stop = (state.unscroll = (): void => controller.abort());
+  kit.host().grown(() => {
+    if (restore()) stop();
+  }, signal);
+  for (const type of ["load", "wheel", "touchstart", "keydown", "mousedown"])
+    addEventListener(type, stop, { signal, capture: true });
 }
 
 // Move scroll and focus for the first envelope of a visit, as a full load would.
@@ -468,7 +502,7 @@ function arrive(kit: Kit, visit: Visit, nodes: readonly Element[]): void {
   const { pop, scroll } = visit.how;
   const restoreScroll = (): boolean =>
     pop ? history.place(visit.from) : history.top(visit.url.hash);
-  if (scroll !== false && !restoreScroll()) visit.retryScroll = restoreScroll;
+  if (scroll !== false) settle(kit, restoreScroll);
   if (pop || scroll === false || !(state.focus ?? history.focus)(nodes))
     (state.announce ?? history.announce)(document.title);
   visit.clearProgress();
@@ -489,7 +523,7 @@ function landEnvelope(
   return new Promise((resolve) => {
     const first = visit.lands++ === 0;
     const record: Record<string, unknown> = isRecord(raw) ? raw : {};
-    const { layouts } = record;
+    const layouts = readChain(record.layouts);
     const keepable = !says(response, ROUTER_NO_SNAPSHOT);
     const { slotted, away, broken, layer } = plan(
       Array.isArray(record.ops) ? (record.ops as Steered[]) : [],
@@ -498,7 +532,7 @@ function landEnvelope(
       visit.replace || pop === true || !first,
       visit.target.hash,
     );
-    const shaped = Array.isArray(layouts) || (layer && state.cfg.intercept === "links");
+    const shaped = layouts ?? (layer && state.cfg.intercept === "links");
     if (visit.signal.aborted || broken || !isRecord(raw) || !shaped) {
       if (says(response, ROUTER_CLEAR)) flush(kit);
       // Only a DEBUG server names the script that made it send the page to load.
@@ -518,7 +552,7 @@ function landEnvelope(
           : undefined;
       kernel.partial.apply(raw, {
         response,
-        owner: pop ? visit.target.pathname + visit.target.search : undefined,
+        owner: pop ? pathOf(visit.target) : undefined,
         isCurrent: () => !visit.signal.aborted,
         // The slot is saved and the transition held before the ops replace it.
         inspect: (detail) => {
@@ -538,12 +572,9 @@ function landEnvelope(
             return resolve(DROPPED);
           }
           resolve({ status: "ok", applied: true, envelope });
-          if (!Array.isArray(layouts)) return;
-          if (envelope.csrf) {
-            kernel.partial.setCsrf(envelope.csrf);
-            flush(kit);
-          }
-          commit(kit, record, keepable);
+          if (!layouts) return;
+          if (envelope.csrf) flush(kit);
+          commit(kit, record, layouts, keepable);
           if (first) arrive(kit, visit, nodes);
         },
       });
@@ -559,17 +590,17 @@ function landEnvelope(
 async function fetchPage(kit: Kit, visit: Visit, found?: Prefetched): Promise<void> {
   const { kernel, state, history } = kit;
   const { target, signal } = visit;
-  const path = target.pathname + target.search;
+  const path = pathOf(target);
   try {
     const plainly = history.plain(path);
     if (plainly) found?.flight?.stop();
     const response = plainly
-      ? await fetch(target.href, { signal, mode: "same-origin" })
+      ? await kit.host().fetch(target.href, { signal, mode: "same-origin" })
       : ((found?.flight && (await found.flight.answer)) ??
         (await requestPage(kit, target.href, signal)));
     visit.url = new URL(response.url || target.href);
     visit.url.hash = target.hash;
-    const at = visit.url.pathname + visit.url.search;
+    const at = pathOf(visit.url);
     const type = mime(response);
     const streamed = type === EVENT_STREAM;
     const markup = type === "text/html" && (plainly || state.cfg.foreign === "extract");
@@ -620,7 +651,7 @@ async function navigate(kit: Kit, target: URL, how: How = {}): Promise<void> {
     void Promise.resolve(hit).then((found) => found?.flight?.stop());
   if (!pop && !kernel.fire("router:before", detail, true)) return drop();
   state.active?.abort();
-  state.turns += 1;
+  state.unscroll();
   const controller = (state.active = new AbortController());
   const { signal } = controller;
   signal.addEventListener("abort", drop);
@@ -639,7 +670,6 @@ async function navigate(kit: Kit, target: URL, how: How = {}): Promise<void> {
     from: state.key,
     status: "complete",
     lands: 0,
-    retryScroll: () => 0,
     clearProgress: () => {
       disarm();
       if (state.active !== controller) return;
@@ -667,7 +697,6 @@ async function navigate(kit: Kit, target: URL, how: How = {}): Promise<void> {
       raw && response && landEnvelope(kit, visit, raw, response),
       whole || fetchPage(kit, visit, found),
     ]);
-    if (!signal.aborted) visit.retryScroll();
   } finally {
     visit.clearProgress();
     if (state.active === controller) {
@@ -686,24 +715,24 @@ const entryKey = (kit: Kit): string =>
   (kit.host().state() as Partial<Entry> | null | undefined)?.key ?? "";
 
 const stampEntry = (kit: Kit): void =>
-  kit.host().replace({ next: 1, kind: "nav", key: kit.state.key }, location.href);
+  kit.host().replace(entry("nav", kit.state.key), location.href);
 
 // The runtime asks the router first on popstate. A pop it owns restores the snapshot or
 // revisits the entry, and a hash move on the same document only scrolls.
-function popped(kit: Kit): string | undefined {
+function popped(kit: Kit): Answer | undefined {
   const { state, history } = kit;
   const entry = kit.host().state() as Partial<Entry> | null | undefined;
   const from = state.key;
+  // A traversal leaves the visit whose scroll may still wait for the page to grow.
+  state.unscroll();
   if (entry?.next === 1) state.key = entry.key ?? "";
-  if (currentPath() === state.shown) {
+  if (pathOf(location) === state.shown) {
     if (location.hash) history.top(location.hash);
     return undefined;
   }
   if (entry?.next !== 1) return undefined;
-  const path = (state.shown = currentPath());
-  const turn = state.turns;
-  queueMicrotask(() => {
-    if (turn !== state.turns) return;
+  const path = (state.shown = pathOf(location));
+  const land = (): void => {
     const fresh = history.pop(from, state.key, state.snap, path);
     if (fresh === true) {
       state.active?.abort();
@@ -713,8 +742,8 @@ function popped(kit: Kit): string | undefined {
         pop: true,
         scroll: fresh === undefined,
       });
-  });
-  return path;
+  };
+  return [path, land];
 }
 
 export function createRouter(
@@ -738,7 +767,7 @@ export function createRouter(
     snap: true,
     active: undefined,
     bound: "",
-    turns: 0,
+    unscroll: () => undefined,
     unmark: () => undefined,
     focus: undefined,
     announce: undefined,
@@ -746,18 +775,9 @@ export function createRouter(
     table: undefined,
   };
   const seams: HistoryHost = {
-    partial: kernel.partial,
-    headers: kernel.headers,
-    parse: kernel.parse,
-    serve: kernel.serve,
-    served: kernel.served,
-    hook: kernel.hook,
-    scripts: kernel.scripts,
-    nonce: kernel.nonce,
-    rested: kernel.rested,
-    rest: kernel.rest,
+    ...kernel,
+    fetch: (input, init) => host.fetch(input, init),
     settings: () => state.cfg,
-    context: kernel.context,
     region: (target) => region(kit, target),
     chain: (list) => (state.chain = list ?? state.chain),
     key: () => state.key,
@@ -779,15 +799,15 @@ export function createRouter(
     const el = event.target instanceof Element ? event.target : null;
     let trigger = el;
     let url: URL | undefined;
-    if (event.type === "submit") url = submitUrl(event);
+    if (event.type === "submit") url = submitUrl(event, kernel.inPlace);
     else {
       trigger = el?.closest("a[href]") ?? null;
       if (
         trigger instanceof HTMLAnchorElement &&
-        isPlainActivation(event, trigger) &&
+        kernel.activation(event, trigger) &&
         !trigger.matches("[rel~=external]")
       )
-        url = new URL(trigger.href);
+        url = asUrl(trigger.href);
     }
     if (!url || !trigger || !owned(kit, url, trigger)) return;
     event.preventDefault();
@@ -814,7 +834,7 @@ export function createRouter(
     state.cfg = isRecord(context.$router) ? context.$router : {};
     state.chain = layoutsOf(doc);
     state.snap = state.cfg.snapshot !== false;
-    state.shown = currentPath();
+    state.shown = pathOf(location);
     const entry = host.state() as Partial<Entry> | null | undefined;
     const kept = entry?.next === 1 ? (entry.key ?? "") : "";
     state.key = kept || uid();
@@ -822,10 +842,8 @@ export function createRouter(
     style();
     // A bundle that landed before the router booted is built at once.
     intent(kit);
-    // A reload of an entry the router wrote returns to its scroll, once more after the
-    // load when the page was still too short.
-    if (kept && !kit.history.place(kept))
-      addEventListener("load", () => kit.history.place(kept), { once: true });
+    // A reload of an entry the router wrote returns to its scroll.
+    if (kept) settle(kit, () => kit.history.place(kept));
     stop();
     stop = host.listen(onActivation);
     void loadTable(kit);
@@ -874,13 +892,16 @@ export function createRouter(
 
   return {
     visit(href, options = {}) {
-      const url = new URL(href, doc.baseURI);
+      const target = webUrl(href, doc);
+      if (target === undefined) return Promise.resolve();
+      const url = new URL(target);
       if (owned(kit, url)) return navigate(kit, url, options);
-      leaveFor(kit, url.href);
+      kit.host().assign(target);
       return Promise.resolve();
     },
     async prefetch(href) {
-      await (await loadIntent(kit))?.prefetch(new URL(href, doc.baseURI).href);
+      const target = webUrl(href, doc);
+      if (target !== undefined) await (await loadIntent(kit))?.prefetch(target);
     },
     flush: () => flush(kit),
     configure(options) {

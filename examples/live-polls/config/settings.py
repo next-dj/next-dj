@@ -7,20 +7,15 @@ from next.conf import extend_default_backend
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# `VITE_DEV_ORIGIN` wins when set, an empty value asking for the built manifest.
-_VITE_MANIFEST_PATH = BASE_DIR / "polls/static/polls/dist/.vite/manifest.json"
 VITE_DEV_ORIGIN = os.environ.get("VITE_DEV_ORIGIN", "")
-if "VITE_DEV_ORIGIN" not in os.environ:
-    if "pytest" in sys.modules:
-        VITE_DEV_ORIGIN = "http://test-vite.invalid"
-    elif not _VITE_MANIFEST_PATH.exists():
-        VITE_DEV_ORIGIN = "http://localhost:5173"
 
 SECRET_KEY = "django-insecure-live-polls-replace-me"
 
 DEBUG = True
 
 ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "testserver"]
+
+POLLS_EMBED_SITES: tuple[str, ...] = ("https://blog.example",)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -48,7 +43,7 @@ ROOT_URLCONF = "config.urls"
 
 TEMPLATES = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {
@@ -85,6 +80,11 @@ STATIC_URL = "static/"
 SHARED_DIR = BASE_DIR.parent / "_shared"
 sys.path.insert(0, str(SHARED_DIR))
 STATICFILES_DIRS = [SHARED_DIR / "static"]
+STATICFILES_FINDERS = [
+    "django.contrib.staticfiles.finders.FileSystemFinder",
+    "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+    "next.assets.NextStaticFilesFinder",
+]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -105,12 +105,14 @@ NEXT_FRAMEWORK = {
             "COMPONENTS_DIR": "_components",
         }
     ],
-    "STATIC_BACKENDS": [
+    "ASSET_BACKENDS": [
         {
-            "BACKEND": "polls.backends.ViteManifestBackend",
+            "BACKEND": "next_dj_examples_shared.vite.ViteManifestBackend",
             "OPTIONS": {
-                "DEDUP_STRATEGY": "next.static.collector.HashContentDedup",
-                "JS_CONTEXT_POLICY": "next.static.collector.DeepMergePolicy",
+                "KIND": "vue",
+                "DIST": "polls/dist",
+                "DEDUP_STRATEGY": "next.assets.collector.HashContentDedup",
+                "JS_CONTEXT_POLICY": "next.assets.collector.DeepMergePolicy",
                 "DEV_ORIGIN": VITE_DEV_ORIGIN,
                 "VITE_ROOT": str(BASE_DIR),
                 "MANIFEST_PATH": str(

@@ -359,6 +359,26 @@ class TestStoredRender:
         assert "<!--" in html.split("</o>")[1]
 
     @pytest.mark.usefixtures("deferring_project")
+    def test_a_call_inside_cache_of_a_loaded_template_settles_in_place(
+        self, site: ComponentSite
+    ) -> None:
+        site.add("card", "<c>C</c>", loading="L")
+        engine = template_engine(
+            {
+                "page.html": "{% load cache %}{% cache 0 loaded %}{% component\n"
+                "'card' %}{% endcache %}{% component 'card' %}"
+            },
+            dialect=True,
+        )
+        template = engine.get_template("page.html")
+        for _ in range(2):
+            with deferring() as held:
+                html = template.render(Context(site.context()))
+            assert _jobs(held) == 1
+            assert html.startswith('<div id="b-')
+            assert 'data-next-state="ready"><c>C</c></div>' in html
+
+    @pytest.mark.usefixtures("deferring_project")
     def test_an_include_inside_cache_settles_in_place(
         self, site: ComponentSite
     ) -> None:

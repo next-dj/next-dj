@@ -45,7 +45,9 @@ A request to a page URL is routed once, then answered as :ref:`internals-request
      - A navigation of the client router, while ``ROUTER["ENABLED"]`` holds.
 
 A partial request carries ``X-Next-Request: 1``, a header no cross-site form can set without a CORS preflight, so no request from another site reaches a boundary reload.
-``next.defer.lifecycle.boundary_token`` reads the token from the configured carrier once and drops the token field from the query string and a form body, so nothing the page renders echoes it, and the page gate of ``next.defer`` drops the field from every other page request.
+``next.defer.lifecycle.boundary_token`` reads the token from the configured carrier once and keeps it on ``request.next``.
+A reload renders its component against a GET visit of the page URL whose query and body carry no token field, so nothing the component renders echoes it.
+The gate of ``next.defer`` answers any other page request whose URL carries the field with a 307 redirect to ``?<query>`` less the field, a relative ``Location`` that keeps the path, the host, the method and the body, so no page reads the field and the address bar loses it.
 ``note_purpose`` records on ``request.next`` why the view renders, as ``purpose``, and how much of the page a router prefetch asks for, as ``depth``, see :ref:`ref-request-next`.
 ``purpose`` is ``document``, ``navigate``, ``prefetch``, or ``speculation`` for a browser prefetch.
 ``depth`` is ``PrefetchDepth.SHELL`` for a router prefetch that asks for the shell, ``PrefetchDepth.FULL`` for one sent at the press of a link, and ``None`` for any other request.

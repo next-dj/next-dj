@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from next.checks.common import forget_run_memos
 from next.components.manager import components_manager
+from next.components.modules import forget_component_modules
 from next.components.sources import reset_components_manager_cache
 from next.diagnostics import reset_failure_logs
 from next.discovery import reset_route_manager_cache
@@ -28,8 +29,9 @@ def reset_form_actions() -> None:
 
 
 def reset_components() -> None:
-    """Drop cached component backends so the next render reloads them."""
+    """Drop cached component backends and loaded modules so the next render reloads."""
     components_manager.reload()
+    forget_component_modules()
 
 
 def reset_form_registration_state() -> None:

@@ -27,7 +27,6 @@ const MAX_BOUND = 64;
 const MAX_CURSOR = 64;
 // The placeholder control before a real socket exists, and the lasting control of
 // a connection registered while paused whose socket resume opens.
-/* v8 ignore next */
 const NOOP: TransportControl = { close: () => undefined };
 const STREAM_SELECTOR = `[${ATTR_STREAM}]`;
 
@@ -179,42 +178,31 @@ export function createStream(deps: StreamDeps): Stream {
   const offsets: number[] = [];
   const listeners = new Set<Listener>();
   let currentMeta: StreamMeta | undefined;
-  const ElementType = doc.defaultView?.Element;
-  const MutationObserverType = doc.defaultView?.MutationObserver;
-  const observer =
-    ElementType === undefined || MutationObserverType === undefined
-      ? undefined
-      : new MutationObserverType((records) => {
-          for (const record of records) {
-            for (const node of record.removedNodes) {
-              if (!(node instanceof ElementType)) continue;
-              const removed = Array.from(node.querySelectorAll(STREAM_SELECTOR));
-              if (node.matches(STREAM_SELECTOR)) removed.unshift(node);
-              for (const owner of removed) {
-                if (owner.isConnected) continue;
-                const url = streamUrl(owner);
-                /* v8 ignore next */
-                if (url === null) continue;
-                const connection = connections.get(url);
-                connection?.owners.delete(owner);
-                if (connection?.owners.size === 0) {
-                  detachConnection(connection);
-                }
-              }
-            }
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (!(node instanceof Element)) continue;
+        const removed = Array.from(node.querySelectorAll(STREAM_SELECTOR));
+        if (node.matches(STREAM_SELECTOR)) removed.unshift(node);
+        for (const owner of removed) {
+          if (owner.isConnected) continue;
+          const connection = connections.get(streamUrl(owner));
+          connection?.owners.delete(owner);
+          if (connection?.owners.size === 0) {
+            detachConnection(connection);
           }
-        });
-  observer?.observe(doc.documentElement, { childList: true, subtree: true });
+        }
+      }
+    }
+  });
+  observer.observe(doc.documentElement, { childList: true, subtree: true });
 
   function offset(): number {
     if (offsets.length === 0) return 0;
     const sorted = [...offsets].sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    /* v8 ignore next */
-    const upper = sorted[middle] ?? 0;
-    if (sorted.length % 2 !== 0) return upper;
-    /* v8 ignore next */
-    return ((sorted[middle - 1] ?? upper) + upper) / 2;
+    // The one middle sample of an odd count, the two of an even one.
+    const middle = sorted.slice((sorted.length - 1) >> 1, (sorted.length >> 1) + 1);
+    return middle.reduce((sum, sample) => sum + sample, 0) / middle.length;
   }
 
   function sampleTime(serverTime: unknown): void {
@@ -355,9 +343,11 @@ export function createStream(deps: StreamDeps): Stream {
     cursor.delete(topic);
     cursor.set(topic, position);
     if (cursor.size <= MAX_CURSOR) return;
-    const oldest = cursor.keys().next().value;
-    /* v8 ignore next */
-    if (oldest !== undefined) cursor.delete(oldest);
+    // Insertion order makes the first key the oldest.
+    for (const oldest of cursor.keys()) {
+      cursor.delete(oldest);
+      break;
+    }
   }
 
   function control(data: string): Record<string, unknown> | undefined {
@@ -419,10 +409,10 @@ export function createStream(deps: StreamDeps): Stream {
     echo.delete(id);
     echo.set(id, undefined);
     if (echo.size <= ECHO_LIMIT) return;
-    // The map always holds one entry above the limit, so oldest is never undefined.
-    const oldest = echo.keys().next().value;
-    /* v8 ignore next */
-    if (oldest !== undefined) echo.delete(oldest);
+    for (const oldest of echo.keys()) {
+      echo.delete(oldest);
+      break;
+    }
   }
 
   function isEcho(connection: Connection, id: string | undefined): boolean {
@@ -585,8 +575,9 @@ export function createStream(deps: StreamDeps): Stream {
     return connection;
   }
 
-  function streamUrl(el: Element): string | null {
-    return el.getAttribute(ATTR_STREAM);
+  // An element the stream selector matched carries the attribute.
+  function streamUrl(el: Element): string {
+    return String(el.getAttribute(ATTR_STREAM));
   }
 
   function scan(root: ParentNode): void {
@@ -594,7 +585,7 @@ export function createStream(deps: StreamDeps): Stream {
       // A container a patch removed while the chunk was loading opens no stream.
       if (!el.isConnected) continue;
       const url = streamUrl(el);
-      if (url === null || url === "") continue;
+      if (url === "") continue;
       const existing = connections.get(url);
       if (existing !== undefined) {
         existing.owners.add(el);
@@ -676,7 +667,7 @@ export function createStream(deps: StreamDeps): Stream {
         cancelResync(connection);
       }
       connections.clear();
-      observer?.disconnect();
+      observer.disconnect();
       echo.clear();
       offsets.length = 0;
       listeners.clear();

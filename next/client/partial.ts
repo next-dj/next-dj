@@ -12,7 +12,7 @@ import type {
   MountCallback,
   OpHandler,
 } from "./apply";
-import { Wire, none, zoneKey } from "./wire";
+import { Wire, none } from "./wire";
 import type {
   Clock,
   CsrfPayload,
@@ -21,9 +21,11 @@ import type {
   Navigate,
   Outcome,
   ParseHook,
+  WireDeps,
   WireRequest,
 } from "./wire";
 import { createDirtyTracker } from "./dirty";
+import { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
 import type {
   DialogAdapter,
@@ -32,10 +34,10 @@ import type {
   PopStateAdapter,
 } from "./layers";
 import { createStack } from "./stack";
-import { createAssets } from "./assets";
+import { createAssets, createGuard } from "./assets";
 import type { LinkLoader, SessionStore } from "./assets";
 import { createTriggers } from "./triggers";
-import type { ConfirmAdapter, IntersectionAdapter } from "./triggers";
+import type { ConfirmAdapter, IntersectionAdapter, PageRequest } from "./triggers";
 import type { EventSourceAdapter, Sse, SseFactory, VisibilityAdapter } from "./sse";
 import type { SocketTransport, WebSocketAdapter, WsTransportFactory } from "./ws";
 import { createCsrf } from "./csrf";
@@ -46,7 +48,7 @@ import { createNavigation } from "./navigation";
 import type { NavigationState } from "./navigation";
 import { defaultHistory, defaultNavigate, defaultPopState } from "./adapters";
 import type { Handlers, Hooks, Kernel } from "./kernel";
-import { ORDER_LAYERS } from "./kernel";
+import { ORDER_LAYERS, ORDER_SETTLE } from "./kernel";
 import {
   ATTR_STREAM,
   CONTENT_TYPE,
@@ -187,8 +189,12 @@ export function createPartial(deps: PartialDeps): Runtime {
   // The handlers the chunks serve and the apply hooks they register, each list kept
   // in the order of the hooks, so the arrival of a bundle never decides it.
   const handlers: Partial<Handlers> = {};
-  const orders: { [K in keyof Hooks]: number[] } = { before: [], applied: [] };
-  const hooks: { [K in keyof Hooks]: Hooks[K][] } = { before: [], applied: [] };
+  const orders: { [K in keyof Hooks]: number[] } = { before: [], ops: [], applied: [] };
+  const hooks: { [K in keyof Hooks]: Hooks[K][] } = {
+    before: [],
+    ops: [],
+    applied: [],
+  };
   const readies: (() => void)[] = [];
 
   const dirty = createDirtyTracker();
@@ -207,6 +213,8 @@ export function createPartial(deps: PartialDeps): Runtime {
     layers.scan(root);
   };
 
+  // One guard for every leave of the page, the wire's, the assets' and a chunk's.
+  let guard = createGuard();
   let assets = createAssets(assetsDeps());
   let history: HistoryAdapter = defaultHistory();
   let navigate: Navigate = defaultNavigate();
@@ -254,7 +262,8 @@ export function createPartial(deps: PartialDeps): Runtime {
         return;
       const started = epoch;
       withBridge((factory) => {
-        if (started === epoch) live(factory).scan(root);
+        TEST: if (started !== epoch) return;
+        live(factory).scan(root);
       });
     },
     remember(id) {
@@ -273,7 +282,8 @@ export function createPartial(deps: PartialDeps): Runtime {
       let active = true;
       let unsubscribe: (() => void) | undefined;
       withBridge((factory) => {
-        if (active && started === epoch) {
+        TEST: if (started !== epoch) return;
+        if (active) {
           unsubscribe = live(factory).on(topic, name, (detail, meta) =>
             callback(detail, tag(meta)),
           );
@@ -308,6 +318,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   }
 
   hook("before", ORDER_LAYERS, (detail) => layers.before(detail));
+  hook("applied", ORDER_SETTLE, () => layers.applied());
 
   // Each deps object spreads the adapters first, since a module reads only the seams
   // it names, and the runtime's own keys follow so an adapter cannot shadow them.
@@ -329,7 +340,7 @@ export function createPartial(deps: PartialDeps): Runtime {
   }
 
   function assetsDeps(adapters?: PartialAdapters) {
-    return { ...adapters, dispatch: announce(adapters) };
+    return { ...adapters, guard, dispatch: announce(adapters) };
   }
 
   function applyDeps(adapters?: PartialAdapters): ApplyDeps {
@@ -352,6 +363,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       refresh: (request) => void wire.fetch(request),
       here: () => currentUrl(adapters?.document ?? document),
       slot: (target) => handlers.slot?.(target),
+      rotate: (token) => surface.setCsrf(token),
       hooks: hooks satisfies ApplyHooks,
     };
   }
@@ -381,6 +393,10 @@ export function createPartial(deps: PartialDeps): Runtime {
     return {
       ...adapters,
       fetch: (request: WireRequest) => wire.fetch(request),
+      // A pagination link sends through the pager once its chunk serves one.
+      page: (link: Element, request: PageRequest) =>
+        handlers.page ? handlers.page(link, request) : wire.fetch(request),
+      locked: (request: WireRequest) => wire.locked(request),
       abort: (key: string) => wire.abort(key),
       // The owning page of an element, so a base-page zone keeps GETting the
       // host URL while a modal layer holds the address bar.
@@ -420,27 +436,23 @@ export function createPartial(deps: PartialDeps): Runtime {
       parse: (body: string) => wire.parseStream(contentType, body),
       fetch: (request: WireRequest) => wire.fetch(request),
       cancel: (request: { url: string; zone: string }) =>
-        wire.abort(zoneKey(request.url, request.zone)),
+        wire.abort(wire.zoneKey(request.url, request.zone)),
       dispatch: announce(adapters),
       pageUrl: (el: Element) => layers.urlFor(el),
       release: (current: boolean) => assets.release(current),
     };
   }
 
-  function wireDeps(adapters?: PartialAdapters) {
-    const generation = wireGeneration;
-    return {
-      // The fetch, document, navigate, and the session store the asset guard uses.
+  function wireDeps(adapters?: PartialAdapters): WireDeps {
+    const made: WireDeps = {
+      // The fetch, the document and the navigate.
       ...adapters,
-      active: () => wireGeneration === generation,
+      guard,
       dispatch: announce(adapters),
       onEnvelope: (raw: unknown, options: EnvelopeOptions) =>
         new Promise<Applied>((done) => {
           // A mutation scopes no zones, but its meta op belongs to the submitting page.
-          const envelope = applier.apply(raw, { ...options, done });
-          // A csrf meta rotates the token so the next mutation submits the fresh
-          // one, not just the forms already in the document.
-          if (envelope.csrf) surface.setCsrf(envelope.csrf);
+          applier.apply(raw, { ...options, done });
         }),
       version: () => assets.version(),
       // Read per request, so the $timeout of the _init payload applies once it lands.
@@ -459,6 +471,12 @@ export function createPartial(deps: PartialDeps): Runtime {
         layers.resolveZone(name, root, page),
       reader: () => (deps.context().$stream === true ? handlers.read : undefined),
     };
+    TEST: {
+      // A reply from the outgoing seams must not apply to the replacement runtime.
+      const generation = wireGeneration;
+      made.active = () => wireGeneration === generation;
+    }
+    return made;
   }
 
   function fields(data: SubmitAction["data"], origin: string): FormData {
@@ -496,7 +514,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           ...sender,
           url: action.action,
           method: "POST",
-          uid: action.key ?? action.action,
+          uid: action.action,
           body: fields(data, sender.owner ?? currentUrl(document)),
           wait: action.key === undefined || "latest",
         });
@@ -568,14 +586,19 @@ export function createPartial(deps: PartialDeps): Runtime {
     rest,
     stamped,
     now,
-    headers: (headers) => wire.headers({ url: "", headers }, "GET"),
+    activation: isPlainActivation,
+    inPlace,
+    version: () => assets.version(),
+    headers: (headers) => wire.headers({ headers }, "GET"),
     arm: (controller) => wire.arm(controller),
     parse: (contentType, body) => wire.parseStream(contentType, body),
     sweep() {
       triggers.sweep();
       wire.sweep();
     },
+    amend: (href, action) => navigation.amend(href, action),
     abort: (key) => wire.abort(key),
+    leave: (cause, go) => guard.leave(cause, go),
     release: (current) => assets.release(current),
     watch: (el, send) => triggers.watch(el, send),
     fallbacks: new WeakMap(),
@@ -597,6 +620,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       if (adapters.navigate !== undefined) navigate = adapters.navigate;
       // The outgoing registry may still watch the old document's parse.
       assets._reset();
+      guard = createGuard(adapters.session);
       assets = createAssets(assetsDeps(adapters));
       detachLayers();
       detachTriggers();

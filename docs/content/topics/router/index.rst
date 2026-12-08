@@ -30,7 +30,8 @@ The router listens for clicks and ``GET`` form submits on the document and takes
 - The path starts with none of the excluded prefixes, which are the paths of ``STATIC_URL`` and ``MEDIA_URL``, the admin site when ``django.contrib.admin`` is installed and mounted, and every prefix ``ROUTER["EXCLUDE"]`` adds.
 - The tab has not already learned that the URL answers no navigation envelope, see `Answers that are no envelope`_.
 
-A ``GET`` form follows the same rules when its ``target`` stays in the page and the form carries no ``data-next-*`` attribute, and its fields become the query of the action URL.
+A ``GET`` form follows the same rules when its ``target`` stays in the page and the form itself carries none of ``data-next-action``, ``data-next-target``, ``data-next-trigger``, and ``data-next-validate``, the marks of a form that an action or a filter submits, and its fields become the query of the action URL.
+Any other ``data-next-*`` attribute leaves the form to the router, so a form may carry ``data-next-persist``, ``data-next-scroll="preserve"``, or ``data-next-router`` itself.
 The ``formmethod``, ``formtarget``, and ``formaction`` of the submit button win over the attributes of the form, and the name and value of the button join the query.
 A ``POST`` form is never a navigation, and an action goes through :doc:`/content/topics/forms/index`.
 Everything the router leaves alone loads as the browser would load it.
@@ -53,6 +54,8 @@ Which URLs the router owns
    Only a URL a page of the file router answers.
    The init payload names a route table, which the router bundle fetches once as it boots and the browser caches for good under the digest of its content.
    The table lists the routes of the URLconf in resolution order, past the script prefix, each page as exactly the paths Django sends to it, and each route that is no page and may take a path from a page.
+   A table that answers outside ``2xx`` or holds anything but a route table leaves every link outside ``data-next-router`` to the browser, and the router fires ``partial:error`` with the kind ``asset`` and the URL of the table.
+   Each visitor gets the table of the pages their access opens, see `The table of a visitor`_.
    The first row that matches a path decides, as Django resolves it, and a path without its trailing slash is read again with one while ``APPEND_SLASH`` and ``CommonMiddleware`` redirect it.
    Until the table loads no URL is owned, so a click in that moment loads a document.
    A link inside an element carrying ``data-next-router`` is owned whatever the table says.
@@ -88,7 +91,68 @@ A built-in converter, a regex with ASCII classes such as ``[0-9]`` in place of `
 
 A converter of its own whose ``to_python()`` raises ``ValueError`` for a value its pattern matched passes the path on to the next route, which the table cannot see, so the router still takes that link.
 A path longer than 512 characters, script prefix included, and a path holding a control character or a line separator are never owned, and a URLconf that does not include ``next.urls`` has no table, so the router owns no URL there.
-The table is fetched by every visitor, so it shows the shape of each page route and of each route that sits in front of a page.
+Each visitor fetches their own table, so it shows the shape of each page route they may open and of each route in front of one.
+
+.. _topics-router-visitor-table:
+
+The table of a visitor
+~~~~~~~~~~~~~~~~~~~~~~
+
+The table lists only the pages the visitor may open, judged by the part of each page rule that reads no row, so a stranger learns no route of a page behind a login or a permission.
+
+- A visitor who is not signed in gets the pages that ask no login, those under ``page.public()`` and, while no default login is on, those that declare nothing.
+- A signed-in visitor also gets the pages that ask a login and the pages whose model permissions they hold.
+  A permission on the row a URL names reads as the login alone, since the row is unknown until the page loads it.
+- A page whose ``page.py`` chain fails to import shows to no one.
+- A route the table cannot carry stands over its literal start only for a visitor who may open one of its pages, so the start of a hidden page never shows.
+  A cut include that also holds a view that is no page shows to everyone, and one holding several pages shows to a visitor who may open any one of them.
+- A route that is no page stays only while a page the visitor gets may take a path from it, which the router needs to load that path as a document.
+  A view of the project carries no rule the framework can read, so such a route is judged by the pages around it and not by its own access.
+- A route of a page backend that only guesses a page shows to everyone, since its rule is unknown.
+
+A page left out of the table loads as a document, and a page the visitor cannot open answers its login redirect or its ``403`` either way.
+When a later page of the table matches the path of a hidden page too, such as a catch-all, the router claims the path and fetches it, follows the login redirect of the hidden page to the login page, or loads its ``403`` as a document, see `Answers that are no envelope`_.
+The table keeps no row of the hidden page to stop it, since that row would show its route.
+
+The digest is taken over the table of the visitor, so the document names that table.
+The endpoint answers ``public`` only while every row shows to everyone, so the table is the same for all visitors, and ``private`` otherwise, so no shared cache hands one visitor's table to another.
+A document a shared cache may store names the table of a visitor who is not signed in, since its HTML must not show a visitor.
+After a sign-in through the router the table of the old session stays until the next document, so a page it lacks loads as a document once.
+
+.. _topics-router-visibility:
+
+Choosing the rows yourself
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``NEXT_FRAMEWORK["ROUTE_VISIBILITY"]`` names the class that decides which rows a visitor gets, ``"next.urls.PageRuleVisibility"`` by default.
+A project whose pages answer to roles, or to rules a permission backend such as ``django-rules`` judges, writes its own subclass of ``next.urls.RouteVisibility`` with two methods.
+
+``gate(row)``
+   Returns who gets a ``ScopeRow``, ``True`` for everyone, ``False`` for no one, or a set of sets of names.
+   A visitor who holds every name of any one of those sets gets the row, so a row standing for several pages names one set per page.
+   ``row.files`` names the ``page.py`` of every route the row stands for, and is empty for a route of no page file.
+   The gates are read again whenever a page module reloads, so a gate follows the code and never a visitor or the database.
+
+``held(request, sets)``
+   Returns the sets of ``sets`` the visitor of ``request`` holds, and ``request`` is ``None`` for a visitor read as signed out.
+   ``sets`` lists each set a gate of the table names, once.
+   The table is held per answer, so two visitors holding the same sets share one table and one digest.
+
+.. code-block:: python
+
+   from next.urls import RouteVisibility
+
+   class RoleVisibility(RouteVisibility):
+       def gate(self, row):
+           staff = any("staff" in file.parts for file in row.files)
+           return frozenset({frozenset({"staff"})}) if staff else True
+
+       def held(self, request, sets):
+           user = getattr(request, "user", None)
+           roles = {"staff"} if getattr(user, "is_staff", False) else set()
+           return frozenset(names for names in sets if names <= roles)
+
+The gate decides only what the table shows, so a page still answers its own access, and :checkcode:`next.urls.E023` reports a path that names no usable class.
 
 .. _topics-router-foreign:
 

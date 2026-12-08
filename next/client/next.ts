@@ -124,13 +124,6 @@ const record = ({ target, type }: Event): void => {
 };
 document.addEventListener("load", record, true);
 document.addEventListener("error", record, true);
-addEventListener("load", () => {
-  if (
-    document.querySelector(`[${ATTR_STREAMED}]`) &&
-    (window.$nx ?? []).push === [].push
-  )
-    markBusy([...document.querySelectorAll(LOADING)])("incomplete");
-});
 
 /** The window-exposed runtime facade, a static class since there is one per page. */
 class Next {
@@ -163,6 +156,16 @@ class Next {
       "intent",
     ].map((key) => [key, lazyChunk(Next.#chunk, key)]),
   ) as { [K in keyof Modules]: Lazy<Modules[K]> };
+
+  static {
+    addEventListener("load", () => {
+      if (
+        document.querySelector(`[${ATTR_STREAMED}]`) &&
+        !Next.#modules.boundaries.landed()
+      )
+        markBusy([...document.querySelectorAll(LOADING)])("incomplete");
+    });
+  }
 
   static #runtime = createPartial({
     dispatch: Next.#chunk.dispatch,

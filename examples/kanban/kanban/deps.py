@@ -8,14 +8,14 @@ from next.deps import (
     DDependencyBase,
     RegisteredParameterProvider,
     ResolutionContext,
-    resolver,
+    current_resolver,
 )
 
 
 CARD_PARAM = "card_id"
 
 
-@resolver.dependency("scope")
+@current_resolver().dependency("scope")
 def scope(request: HttpRequest) -> AbstractBaseUser | AnonymousUser:
     """Return the visitor, the one value `Board.objects.visible_to` could narrow by."""
     return request.user

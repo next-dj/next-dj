@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, override
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 
+from next.caches import KeyedMemo
 from next.utils import resolved_tree
 
 from .backends import FilePageBackend, is_plain_subdir
@@ -61,7 +62,9 @@ class _TreePatterns(MountedPatterns):
     def __init__(self, mount: Mount) -> None:
         """Hold the tree, with no patterns built yet."""
         self.mount = mount
-        self._cache: tuple[int, list[URLPattern | URLResolver]] | None = None
+        self._memo: KeyedMemo[int, list[URLPattern | URLResolver]] = KeyedMemo(
+            depends=()
+        )
 
     def version_token(self) -> tuple[int]:
         """Return the router version the patterns of the tree are built at."""
@@ -74,12 +77,10 @@ class _TreePatterns(MountedPatterns):
 
     @override
     def _patterns(self) -> list[URLPattern | URLResolver]:
-        cache = self._cache
-        if cache is not None and cache[0] == route_manager.version:
-            return cache[1]
-        patterns = _tree_patterns(self.mount)
-        self._cache = (route_manager.version, patterns)
-        return patterns
+        return self._memo.get(route_manager.version, self._built)
+
+    def _built(self, _version: int) -> list[URLPattern | URLResolver]:
+        return _tree_patterns(self.mount)
 
 
 class MountedTree(MountedPatterns):
@@ -90,7 +91,9 @@ class MountedTree(MountedPatterns):
     def __init__(self, mount: Mount) -> None:
         """Hold the tree, with no resolver built yet."""
         self.mount = mount
-        self._slot: tuple[int, tuple[URLPattern | URLResolver, ...]] | None = None
+        self._memo: KeyedMemo[int, tuple[URLPattern | URLResolver, ...]] = KeyedMemo(
+            depends=()
+        )
 
     @override
     def __repr__(self) -> str:
@@ -99,12 +102,10 @@ class MountedTree(MountedPatterns):
 
     @override
     def _patterns(self) -> tuple[URLPattern | URLResolver, ...]:
-        slot = self._slot
-        version = route_manager.version
-        if slot is None or slot[0] != version:
-            resolver = build_url_resolver(_TreePatterns(self.mount))
-            slot = self._slot = (version, (resolver,))
-        return slot[1]
+        return self._memo.get(route_manager.version, self._built)
+
+    def _built(self, _version: int) -> tuple[URLPattern | URLResolver, ...]:
+        return (build_url_resolver(_TreePatterns(self.mount)),)
 
     @override
     def __len__(self) -> int:

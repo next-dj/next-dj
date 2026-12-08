@@ -23,9 +23,10 @@ if TYPE_CHECKING:
     from next.consent.markers import Consent
     from next.defer.state import RequestState
     from next.forms.origin import OriginMatch
-    from next.pages.metadata.resolve import ResolvedMetadata
+    from next.pages.grants import Grant
+    from next.pages.metadata.markers import ResolvedMetadata
+    from next.pages.responses import SharedOffer
     from next.partial.headers import PartialIntent
-    from next.partial.intercept import Grant
     from next.site.config import DeclaredOrigin
 
 
@@ -116,9 +117,11 @@ class RequestNext:
         "nonce",
         "origin_match",
         "personal_render",
+        "realtime_visitor",
         "response_id",
         "root",
         "router_clear",
+        "shared_offer",
         "shared_render",
         "site_declared",
         "site_indexable",
@@ -137,7 +140,7 @@ class RequestNext:
         self.csrf_deferred = False
         self.csrf_payload: tuple[str | None, dict[str, str]] | None = None
         self.nonce: str | Unset | None = UNSET
-        self.component_csrf: SimpleLazyObject | None = None
+        self.component_csrf: SimpleLazyObject[str] | None = None
         self.component_lookups: dict[tuple[str, str], ComponentInfo] | None = None
         self.origin_match: OriginMatch | Unset | None = UNSET
         self.wizard_loads: dict[str, dict[str, Any]] | None = None
@@ -147,12 +150,14 @@ class RequestNext:
         self.site_declared: DeclaredOrigin | Unset = UNSET
         self.site_indexable: bool | Unset = UNSET
         self.shared_render = False
+        self.shared_offer: SharedOffer | None = None
         self.personal_render = False
         self.bound_render = False
         self.cookie_vary = False
         self.response_id: str | None = None
         self.metadata: ResolvedMetadata | None = None
         self.router_clear: str | None = None
+        self.realtime_visitor: str | None = None
 
     @property
     def purpose(self) -> Purpose:
@@ -172,7 +177,7 @@ class RequestNext:
     def fork(self) -> RequestNext:
         """Return the namespace of a visit, every slot by value and its root this one's.
 
-        The dependency cache, the boundary token and the origin match start afresh.
+        The dependency cache, the token, the origin match and the grants start afresh.
         """
         made = RequestNext.__new__(RequestNext)
         for name in RequestNext.__slots__:
@@ -180,6 +185,7 @@ class RequestNext:
         made.dep_cache = None
         made.boundary_token = None
         made.origin_match = UNSET
+        made.grants = None
         made.root = self.root or self
         return made
 
@@ -215,6 +221,11 @@ def next_of(request: object) -> RequestNext:
     if type(made) is not RequestNext:
         raise _foreign(made)
     return made
+
+
+def fork_next(request: object, visit: object) -> None:
+    """Give `visit` a fork of `request.next`, the namespace of a visit of its own."""
+    vars(visit)[NEXT_ATTR] = next_of(request).fork()
 
 
 def held_next(request: object) -> RequestNext | None:
@@ -272,6 +283,7 @@ __all__ = [
     "RequestKind",
     "RequestNext",
     "depth_of",
+    "fork_next",
     "held_next",
     "mark_purpose",
     "next_of",

@@ -25,6 +25,8 @@ def reverse_form_action(uid: str) -> str:
 
 ORIGIN_FIELD_NAME = "_next_form_origin"
 
+ORIGIN_HEADER = "X-Next-Origin"
+
 # Render-context key set on a wizard advance to override the form's _next_form_origin.
 FORM_ORIGIN_OVERRIDE_KEY = "form_origin_override"
 
@@ -32,18 +34,13 @@ FORM_ORIGIN_OVERRIDE_KEY = "form_origin_override"
 MAX_ORIGIN_LENGTH = 16384
 
 
-def current_origin_path(request: HttpRequest) -> str | None:
-    """Return the URL of `request` with its query string, or `None` without a path.
+def current_origin_path(request: HttpRequest) -> str:
+    """Return the URL of `request` with its query string.
 
     Percent-encoded like `get_full_path`, so a `?` inside a segment stays in its path.
     """
-    path = getattr(request, "path", None)
-    if not path:
-        return None
-    # A non-mapping META is a unit-test stand-in and would pollute the field value.
-    meta = getattr(request, "META", None)
-    query = meta.get("QUERY_STRING", "") if isinstance(meta, dict) else ""
-    encoded = escape_uri_path(str(path))
+    query = request.META.get("QUERY_STRING", "")
+    encoded = escape_uri_path(request.path)
     return f"{encoded}?{query}" if query else encoded
 
 
@@ -70,7 +67,7 @@ def validated_origin_path(raw: object) -> str | None:
 
 def posted_origin_path(request: HttpRequest) -> str | None:
     """Return the validated origin a POST carries, or `None` for any other request."""
-    if getattr(request, "method", None) != "POST":
+    if request.method != "POST":
         return None
     return validated_origin_path(request.POST.get(ORIGIN_FIELD_NAME))
 
@@ -87,6 +84,7 @@ __all__ = [
     "FORM_ORIGIN_OVERRIDE_KEY",
     "MAX_ORIGIN_LENGTH",
     "ORIGIN_FIELD_NAME",
+    "ORIGIN_HEADER",
     "URL_NAME_FORM_ACTION",
     "current_origin_path",
     "is_path_only",

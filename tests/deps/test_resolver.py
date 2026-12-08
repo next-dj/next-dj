@@ -1,5 +1,4 @@
 import copy
-import importlib
 import inspect
 import logging
 import sys
@@ -9,7 +8,9 @@ from typing import NamedTuple
 from unittest.mock import ANY
 
 import pytest
+from django.core.handlers.wsgi import WSGIRequest
 from django.http import HttpRequest
+from django.test import RequestFactory
 
 from next.caches import LruCache
 from next.deps import (
@@ -19,10 +20,11 @@ from next.deps import (
     Depends,
     RegisteredParameterProvider,
     ResolutionContext,
+    UnansweredParameterError,
     UnknownDependencyError,
+    current_resolver,
     introspect as _introspect_module,
     provider_registry,
-    resolver,
 )
 from next.deps.cache import _IN_PROGRESS, DependencyCache
 from next.deps.introspect import (
@@ -52,9 +54,6 @@ from tests.support.deps import UnhashableHandler
 
 
 _IN_PROGRESS_SENTINEL = _IN_PROGRESS
-
-# The package attribute `next.deps.resolver` is the singleton, not the module.
-_resolver_module = importlib.import_module("next.deps.resolver")
 
 
 def _takes_probe_key(probe_key: str = "unset") -> str:
@@ -148,15 +147,18 @@ class TestDependencyResolver:
         assert "cls" not in result
         assert result == {"request": request, "obj_id": 1}
 
-    def test_resolve_dependencies_unknown_param_without_default_gets_none(self) -> None:
-        """Params with no provider and no context value get None."""
+    def test_resolve_dependencies_unknown_param_without_default_raises(self) -> None:
+        """A param with no provider, no context value and no default is refused."""
 
         def fn(unknown: str) -> None:
             pass
 
         r = _minimal_resolver()
-        result = r.resolve_dependencies(fn)
-        assert result == {"unknown": None}
+        with pytest.raises(UnansweredParameterError, match='"unknown"') as caught:
+            r.resolve_dependencies(fn, unknowns="typo")
+        assert caught.value.func is fn
+        assert caught.value.suggestion == "unknowns"
+        assert 'Did you mean "unknowns"?' in str(caught.value)
 
     def test_resolve_dependencies_skips_var_positional_and_var_keyword(
         self, mock_http_request
@@ -229,11 +231,11 @@ class TestDependencyResolverConstruction:
         """A bare DependencyResolver() loads registry providers on first resolve."""
         instance = DependencyResolver()
 
-        def fn(unknown: str) -> None:
+        def fn(request) -> None:
             pass
 
-        result = instance.resolve_dependencies(fn)
-        assert result == {"unknown": None}
+        result = instance.resolve_dependencies(fn, request="incoming")
+        assert result == {"request": "incoming"}
 
 
 class TestDependencyResolverAddProvider:
@@ -366,7 +368,7 @@ class TestResolverErrorOwner:
 
 
 class TestResolverRegister:
-    """Tests for resolver.register decorator and method."""
+    """Tests for current_resolver().register decorator and method."""
 
     def test_register_decorator_adds_provider_class(self) -> None:
         """``@register`` on a class registers an instance. The next resolve uses it."""
@@ -393,7 +395,7 @@ class TestResolverRegister:
         assert r.resolve_dependencies(fn) == {"injected": "from_register"}
 
     def test_register_instance_adds_provider(self) -> None:
-        """resolver.register(MyProvider()) adds the instance."""
+        """current_resolver().register(MyProvider()) adds the instance."""
         r = _minimal_resolver()
 
         class MyProvider(RegisteredParameterProvider):
@@ -413,18 +415,18 @@ class TestResolverRegister:
 
 
 class TestResolverResolveDependencies:
-    """Tests for resolver.resolve_dependencies (global resolver)."""
+    """Tests for current_resolver().resolve_dependencies (global resolver)."""
 
     def test_resolve_dependencies_returns_resolved_dict(
         self, mock_http_request
     ) -> None:
-        """resolver.resolve_dependencies returns request when only request declared."""
+        """current_resolver().resolve_dependencies returns request when only request declared."""
 
         def fn(request: HttpRequest) -> None:
             pass
 
         request = mock_http_request()
-        result = resolver.resolve_dependencies(fn, request=request)
+        result = current_resolver().resolve_dependencies(fn, request=request)
         assert result == {"request": request}
 
     def test_resolve_dependencies_with_url_kwargs(self) -> None:
@@ -433,14 +435,16 @@ class TestResolverResolveDependencies:
         def fn(pk: int) -> None:
             pass
 
-        result = resolver.resolve_dependencies(fn, pk=5)
+        result = current_resolver().resolve_dependencies(fn, pk=5)
         assert result == {"pk": 5}
 
     def test_a_url_kwarg_named_func_is_not_the_callable(self) -> None:
         def fn(func: str) -> None:
             pass
 
-        assert resolver.resolve_dependencies(fn, func="deploy") == {"func": "deploy"}
+        assert current_resolver().resolve_dependencies(fn, func="deploy") == {
+            "func": "deploy"
+        }
 
     def test_resolve_dependencies_with_form(self) -> None:
         """Resolver passes form in context."""
@@ -449,14 +453,14 @@ class TestResolverResolveDependencies:
             pass
 
         form = AForm()
-        result = resolver.resolve_dependencies(fn, form=form)
+        result = current_resolver().resolve_dependencies(fn, form=form)
         assert result == {"form": form}
 
     def test_no_reserved_name_reaches_the_url_kwargs(self) -> None:
         """Every reserved name is taken out of the mapping the providers read."""
         seen: list[dict[str, object]] = []
 
-        def fn(plain) -> None:
+        def fn(plain=None) -> None:
             return None
 
         class _Recording(DeferringProvider):
@@ -476,7 +480,7 @@ class TestResolverResolveDependencies:
         """A reserved name the code does not pop by hand is taken out all the same."""
         seen: list[dict[str, object]] = []
 
-        def fn(plain) -> None:
+        def fn(plain=None) -> None:
             return None
 
         class _Recording(DeferringProvider):
@@ -676,7 +680,7 @@ class TestDependencyCycleError:
         assert exc_info.value.param_name is None
         assert str(exc_info.value) == (
             'Depends("nonexistent") names a dependency nothing registered. '
-            'Register it with resolver.dependency("nonexistent") or fix the name.'
+            'Register it with current_resolver().dependency("nonexistent") or fix the name.'
         )
 
     def test_resolve_callable_dependency_raises_when_cache_has_in_progress(
@@ -769,14 +773,14 @@ class TestDependencyResolverProvides:
         param = inspect.signature(fn).parameters["theme"]
         assert DependencyResolver().provides(fn, param, make_resolution_context())
 
-    def test_candidates_answer_from_the_context(self, mock_http_request) -> None:
-        def fn(theme: HttpRequest | None = None) -> None:
+    def test_candidates_answer_from_the_context(self) -> None:
+        def fn(theme: WSGIRequest | None = None) -> None:
             return None
 
         instance = DependencyResolver()
         param = inspect.signature(fn).parameters["theme"]
         assert instance.provides(fn, param, make_resolution_context()) is False
-        with_request = make_resolution_context(request=mock_http_request())
+        with_request = make_resolution_context(request=RequestFactory().get("/"))
         assert instance.provides(fn, param, with_request) is True
 
     def test_unclaimed_parameter_answers_false(self) -> None:
@@ -844,10 +848,10 @@ class TestBoundedCaches:
 
     @pytest.mark.usefixtures("_tiny_memos")
     def test_introspection_memos_drop_the_oldest_entry(self) -> None:
-        def first(a: int) -> None:
+        def first(a: int = 0) -> None:
             return None
 
-        def second(b: int) -> None:
+        def second(b: int = 0) -> None:
             return None
 
         cached_signature(first)
@@ -862,10 +866,10 @@ class TestBoundedCaches:
             assert introspect_key(second) in memo
 
     def test_plan_cache_drops_the_oldest_entry(self) -> None:
-        def first(a: int) -> None:
+        def first(a: int = 0) -> None:
             return None
 
-        def second(b: int) -> None:
+        def second(b: int = 0) -> None:
             return None
 
         instance = _minimal_resolver()
@@ -873,7 +877,7 @@ class TestBoundedCaches:
         instance.resolve_dependencies(first)
         instance.resolve_dependencies(second)
         assert list(instance._plan_cache) == [introspect_key(second)]
-        assert instance.resolve_dependencies(first) == {"a": None}
+        assert instance.resolve_dependencies(first) == {"a": 0}
         assert list(instance._plan_cache) == [introspect_key(first)]
 
 
@@ -947,12 +951,12 @@ class _MutatingProvider:
         return None
 
 
-def _deferred_request(request=None) -> object:
-    return request
+def _deferred_request(incoming=None) -> object:
+    return incoming
 
 
 # A name nothing defines yet, so `get_type_hints` raises until it exists.
-_deferred_request.__annotations__["request"] = "_LateRequest"
+_deferred_request.__annotations__["incoming"] = "_LateRequest"
 
 
 def _broken_annotation(value=1) -> object:
@@ -1072,10 +1076,10 @@ class TestMemoRecency:
     """Every memo moves an entry it served to the fresh end, so the bound is LRU."""
 
     def test_a_hit_makes_the_introspection_entry_the_freshest(self) -> None:
-        def first(a: int) -> None:
+        def first(a: int = 0) -> None:
             return None
 
-        def second(b: int) -> None:
+        def second(b: int = 0) -> None:
             return None
 
         for memo, read in (
@@ -1091,10 +1095,10 @@ class TestMemoRecency:
             assert list(memo)[-1] == introspect_key(first)
 
     def test_a_hit_makes_the_plan_the_freshest(self) -> None:
-        def first(a: int) -> None:
+        def first(a: int = 0) -> None:
             return None
 
-        def second(b: int) -> None:
+        def second(b: int = 0) -> None:
             return None
 
         instance = _minimal_resolver()
@@ -1116,7 +1120,7 @@ class TestProvisionalPlan:
         with caplog.at_level(logging.DEBUG, logger="next.deps.resolver"):
             assert instance.resolve_dependencies(
                 _deferred_request, request=request
-            ) == {"request": None}
+            ) == {"incoming": None}
         assert introspect_key(_deferred_request) not in instance._plan_cache
         assert "did not resolve" in caplog.text
 
@@ -1125,7 +1129,7 @@ class TestProvisionalPlan:
             resolved = instance.resolve_dependencies(_deferred_request, request=request)
         finally:
             del globals()["_LateRequest"]
-        assert resolved == {"request": request}
+        assert resolved == {"incoming": request}
         assert introspect_key(_deferred_request) in instance._plan_cache
 
     def test_an_annotation_the_parser_refuses_is_survived(self) -> None:
@@ -1146,6 +1150,49 @@ class TestPlanVersionStamp:
         instance.resolve_dependencies(fn)
         stamped, _plan = instance._plan_cache[introspect_key(fn)]
         assert stamped < instance._providers_version
+
+
+class TestResolverVersion:
+    """The version moves on any change of the providers or a binding, never else."""
+
+    def test_two_resolvers_never_share_a_version(self) -> None:
+        assert _minimal_resolver().version != _minimal_resolver().version
+
+    def test_a_read_leaves_the_version(self) -> None:
+        r = _minimal_resolver()
+        held = r.version
+        r.register_dependency("thing", lambda: 1)
+        moved = r.version
+        r.resolve_dependencies(lambda thing=Depends("thing"): thing)
+        r.remove_provider(HttpRequestProvider())
+        r.unregister_dependency("thing")
+        r.get_dependency("thing")
+        assert held != moved
+        assert r.version not in {held, moved}
+        assert r.version == r.version
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda r: r.add_provider(HttpRequestProvider()),
+            lambda r: r.prepend_provider(HttpRequestProvider()),
+            lambda r: r.remove_provider(r.providers[0]),
+            lambda r: r.register_dependency("thing", lambda: 1),
+            lambda r: r.unregister_dependency("thing"),
+        ],
+        ids=["add", "prepend", "remove", "bind", "unbind"],
+    )
+    def test_a_change_moves_the_version(self, change) -> None:
+        r = _minimal_resolver()
+        held = r.version
+        change(r)
+        assert r.version != held
+
+    def test_a_registry_move_moves_the_version_of_an_auto_resolver(self) -> None:
+        r = DependencyResolver()
+        held = r.version
+        provider_registry.replace(list(provider_registry))
+        assert r.version != held
 
 
 class TestSyncLocking:
@@ -1182,29 +1229,29 @@ class TestForgetDepCaches:
         def fn(a: int = 1) -> None:
             return None
 
-        resolver.resolve_dependencies(fn)
+        current_resolver().resolve_dependencies(fn)
         cached_accepts_var_keyword(fn)
         assert _signature_cache
         assert _type_hints_cache
         assert _var_keyword_cache
-        assert resolver._plan_cache
+        assert current_resolver()._plan_cache
 
         forget_dep_caches()
 
         assert not _signature_cache
         assert not _type_hints_cache
         assert not _var_keyword_cache
-        assert not resolver._plan_cache
+        assert not current_resolver()._plan_cache
 
     def test_the_leaf_dependencies_are_emptied(self) -> None:
         def fn(theme: str = Depends("theme")) -> None:
             return None
 
         with bound_dependency("theme", lambda: "dark"):
-            resolver.resolve_dependencies(fn)
-            assert resolver._leaf_dependencies == {"theme": ANY}
+            current_resolver().resolve_dependencies(fn)
+            assert current_resolver()._leaf_dependencies == {"theme": ANY}
             forget_dep_caches()
-            assert not resolver._leaf_dependencies
+            assert not current_resolver()._leaf_dependencies
 
 
 class TestLeafDependencies:

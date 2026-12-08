@@ -5,12 +5,8 @@ import pytest
 from django.contrib.auth.models import Group, Permission
 from django.http import HttpResponse
 
-from next.pages import page
-from next.pages.manager import (
-    bodies as manager_bodies,
-    gating as manager_gating,
-    render as manager_render,
-)
+from next.pages import gating as pages_gating, page
+from next.pages.manager import gating as manager_gating, render as manager_render
 from next.pages.signals import page_rendered
 from next.testing import capture_signals, envelope_of
 from next.views import pages as view_pages
@@ -117,7 +113,7 @@ def never_driven() -> Iterator[None]:
     """Fail any entry into the async bridge."""
     with (
         mock.patch.object(view_pages, "drive", side_effect=AssertionError),
-        mock.patch.object(manager_bodies, "bridged_scope", side_effect=AssertionError),
+        mock.patch.object(pages_gating, "bridged_scope", side_effect=AssertionError),
         mock.patch.object(manager_gating, "bridged_scope", side_effect=AssertionError),
         mock.patch.object(manager_render, "bridged_scope", side_effect=AssertionError),
     ):
@@ -244,7 +240,7 @@ class TestAsyncPages:
         view = unified_view(page, write_page(tmp_path, source=source))
         denial = HttpResponse(status=403)
 
-        with mock.patch.object(view_pages, "refusal", return_value=denial):
+        with mock.patch.object(page, "admission", return_value=denial):
             assert view(build_page_request()) is denial
 
     def test_a_module_broken_at_build_is_served_by_its_colour_now(

@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from next.components.info import ComponentInfo
-from next.components.modules import ModuleLoader
 from next.components.renderers import (
     COMPONENT_PROPS_CONTEXT_KEY,
     CachedComponentTemplateLoader,
@@ -55,10 +54,7 @@ class TestBenchCompositeRender:
         Disk and template compilation dominate, so it tracks the render as a whole.
         """
         info = _build_composite_component(tmp_path)
-        module_loader = ModuleLoader()
-        renderer = CompositeComponentRenderer(
-            module_loader, ComponentTemplateLoader(module_loader)
-        )
+        renderer = CompositeComponentRenderer(ComponentTemplateLoader())
         context = {"title": "Hi", COMPONENT_PROPS_CONTEXT_KEY: frozenset({"title"})}
         # The first render imports component.py once, not once per warmup iteration.
         renderer.render(info, context, None)
@@ -118,9 +114,7 @@ class TestBenchWarmRender:
     @pytest.mark.benchmark(group="components.render")
     def test_simple_render(self, tmp_path: Path, benchmark) -> None:
         info = _build_simple_component(tmp_path)
-        renderer = SimpleComponentRenderer(
-            CachedComponentTemplateLoader(ModuleLoader())
-        )
+        renderer = SimpleComponentRenderer(CachedComponentTemplateLoader())
         context = {"title": "Hi", COMPONENT_PROPS_CONTEXT_KEY: frozenset({"title"})}
         renderer.render(info, context, None)
 
@@ -129,10 +123,7 @@ class TestBenchWarmRender:
     @pytest.mark.benchmark(group="components.render")
     def test_composite_template_render(self, tmp_path: Path, benchmark) -> None:
         info = _build_plain_composite(tmp_path)
-        module_loader = ModuleLoader()
-        renderer = CompositeComponentRenderer(
-            module_loader, CachedComponentTemplateLoader(module_loader)
-        )
+        renderer = CompositeComponentRenderer(CachedComponentTemplateLoader())
         context = {"title": "Hi", COMPONENT_PROPS_CONTEXT_KEY: frozenset({"title"})}
         renderer.render(info, context, None)
 
@@ -143,10 +134,7 @@ class TestBenchWarmRender:
         self, tmp_path: Path, benchmark
     ) -> None:
         info = _build_composite_component(tmp_path)
-        module_loader = ModuleLoader()
-        renderer = CompositeComponentRenderer(
-            module_loader, CachedComponentTemplateLoader(module_loader)
-        )
+        renderer = CompositeComponentRenderer(CachedComponentTemplateLoader())
         context = {"title": "Hi", COMPONENT_PROPS_CONTEXT_KEY: frozenset({"title"})}
         renderer.render(info, context, None)
 

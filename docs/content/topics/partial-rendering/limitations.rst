@@ -63,7 +63,7 @@ A kind whose ``inline_tag`` names another element keeps its URL form on a patch 
 The full render and the patch therefore agree on which element holds a body, because an inline entry that carries no verb is dropped rather than wrapped in an element the full render would not build.
 What never runs is a ``<script>`` inside the patch HTML itself, which the applier strips before the markup reaches the document.
 Every asset executes once per page lifetime, so behaviour binds through the mount idioms rather than a load-time scan.
-See :doc:`co-located-js` and :doc:`/content/topics/static-assets/asset-kinds`.
+See :doc:`co-located-js` and :doc:`/content/topics/assets/asset-kinds`.
 
 Patch-inserted assets carry a fixed attribute set
 -------------------------------------------------
@@ -75,7 +75,7 @@ A script gets the page nonce, a module additionally ``type="module"``, and both 
 An attribute a project adds to its tag templates, such as ``media``, ``integrity``, ``crossorigin``, or ``defer``, therefore reaches the browser on a full render and not on a patch.
 Subresource Integrity in particular does not apply to a patch-inserted asset, so a deployment that relies on it treats the assets a patch brings as outside that guarantee.
 An asset the full render already emitted stays in the runtime's loaded registry and is never re-inserted, so the gap covers only assets that arrive for the first time through an envelope.
-See :doc:`/content/security/static-assets` for the backend-side SRI recipe and :doc:`/content/topics/static-assets/backends` for the tag templates.
+See :doc:`/content/security/assets` for the backend-side SRI recipe and :doc:`/content/topics/assets/backends` for the tag templates.
 
 Zone placement has a boundary
 -----------------------------

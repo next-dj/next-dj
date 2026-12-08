@@ -5,6 +5,7 @@ from contextvars import copy_context
 from unittest.mock import patch
 
 import pytest
+from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.sessions.backends.signed_cookies import SessionStore
 from django.db import transaction
 from django.test import RequestFactory, override_settings
@@ -280,6 +281,7 @@ class TestSettledRequest:
     def test_pool_jobs_of_a_shared_page_load_it_unmarked(self, rf) -> None:
         request = rf.get("/")
         request.session = SessionStore()
+        AuthenticationMiddleware(lambda _request: None).process_request(request)
         mark_shared_render(request)
         with forcing_pool():
             prepare(self._queued_session(), request)

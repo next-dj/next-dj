@@ -10,12 +10,12 @@ from django.core.exceptions import (
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 
+from next.assets import AssetCollector
+from next.assets.assets import CollectedAsset
 from next.boundaries import contain, scope
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, BoundaryFailure, ErrorKind
 from next.diagnostics import degraded
-from next.static import StaticCollector
-from next.static.assets import StaticAsset
 from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
 
 
@@ -70,10 +70,10 @@ class TestContain:
         assert degraded() is False
 
     def test_a_base_exception_passes_and_undoes_the_journal(self) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         def render() -> str:
-            collector.add(StaticAsset(url="/failed.css", kind="css"))
+            collector.add(CollectedAsset(url="/failed.css", kind="css"))
             raise KeyboardInterrupt
 
         with pytest.raises(KeyboardInterrupt):

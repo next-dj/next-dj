@@ -44,8 +44,8 @@ How NEXT_FRAMEWORK keys change
 ------------------------------
 
 :doc:`/content/ref/settings` lists every key, its default, and its accepted shape, and that page is the contract.
-The framework merges those defaults under the project dict, so a key a project never sets keeps the documented default and an upgrade that adds a key leaves an existing configuration working.
-``manage.py check`` validates the shape of ``NEXT_FRAMEWORK`` itself under four codes, and per-key checks add their own, see :doc:`/content/ref/system-checks`.
+The framework merges those defaults under the project dict, so a key a project never sets keeps the documented default.
+``manage.py check`` validates the shape of ``NEXT_FRAMEWORK`` itself under three codes, and per-key checks add their own, see :doc:`/content/ref/system-checks`.
 
 .. list-table:: Settings check codes
    :header-rows: 1
@@ -55,12 +55,10 @@ The framework merges those defaults under the project dict, so a key a project n
      - Reported for
    * - :checkcode:`next.conf.E001`
      - An unknown key, at the top level or inside a scope.
-   * - :checkcode:`next.conf.E002`
+   * - :checkcode:`next.conf.E005`
      - A value whose type the settings merge would discard.
-   * - :checkcode:`next.conf.E003`
+   * - :checkcode:`next.conf.E006`
      - A ``NEXT_FRAMEWORK`` that is no dict at all.
-   * - :checkcode:`next.conf.W001`
-     - A non-bool value for a bool flag.
 
 A misspelled or unknown key therefore fails a check run instead of degrading a deployment silently.
 See :doc:`/content/deployment/settings` for the values a production deployment sets explicitly.

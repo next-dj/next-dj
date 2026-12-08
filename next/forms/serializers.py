@@ -106,7 +106,7 @@ def field_spec(bound: BoundField, *, is_extra: bool = False) -> FieldSpec:
     )
 
 
-def formset_spec(formset: BaseFormSet) -> FormsetSpec:
+def formset_spec(formset: BaseFormSet[BaseForm]) -> FormsetSpec:
     """Build a `FormsetSpec` from a Django formset."""
     rows: list[FormsetRowSpec] = []
     for row_form in formset.forms:
@@ -130,7 +130,10 @@ def formset_spec(formset: BaseFormSet) -> FormsetSpec:
                 ),
                 hidden_html=hidden_html,
                 delete_field=delete_field,
-                errors={name: list(errs) for name, errs in row_form.errors.items()},
+                errors={
+                    name: [str(message) for message in errs]
+                    for name, errs in row_form.errors.items()
+                },
                 is_extra=is_extra,
             )
         )

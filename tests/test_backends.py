@@ -98,11 +98,15 @@ class TestResolveBackendClass:
         assert klass is AlphaBackend
 
     def test_class_outside_the_family_is_improperly_configured(self) -> None:
-        with pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"):
+        with pytest.raises(
+            ImproperlyConfigured, match="is not a subclass of FakeBackend"
+        ):
             resolve_backend_class({"BACKEND": FOREIGN}, base=FakeBackend)
 
     def test_dotted_path_naming_a_function_is_improperly_configured(self) -> None:
-        with pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"):
+        with pytest.raises(
+            ImproperlyConfigured, match="is not a subclass of FakeBackend"
+        ):
             resolve_backend_class({"BACKEND": NOT_A_CLASS}, base=FakeBackend)
 
 
@@ -232,7 +236,7 @@ class TestAbstractFamilyRoot:
 
     def test_resolve_names_the_abstract_root_in_its_messages(self) -> None:
         with pytest.raises(
-            ImproperlyConfigured, match="is not a AbstractFakeBackend subclass"
+            ImproperlyConfigured, match="is not a subclass of AbstractFakeBackend"
         ):
             resolve_backend_class({"BACKEND": ALPHA}, base=AbstractFakeBackend)
 
@@ -353,7 +357,9 @@ class TestFailuresPropagate:
     def test_backend_outside_the_family_escapes(self) -> None:
         with (
             override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": FOREIGN}}),
-            pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"),
+            pytest.raises(
+                ImproperlyConfigured, match="is not a subclass of FakeBackend"
+            ),
         ):
             _manager().get()
 
@@ -464,6 +470,15 @@ class TestConfigReader:
         backend = manager.get()
         assert type(backend) is AlphaBackend
         assert backend.config == entry
+
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_a_sequence_reader_names_its_first_mapping(self, sequence) -> None:
+        manager = SingleBackendManager(
+            _UNKNOWN_SETTING,
+            base=FakeBackend,
+            config=lambda: sequence(["skip", {"BACKEND": ALPHA}]),
+        )
+        assert type(manager.get()) is AlphaBackend
 
     @pytest.mark.parametrize("read", [lambda: "not an entry", lambda: None])
     def test_a_reader_without_an_entry_takes_the_default(self, read) -> None:

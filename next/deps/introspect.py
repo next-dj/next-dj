@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import inspect
-from types import MethodType
-from typing import TYPE_CHECKING, Any, get_type_hints
+from types import MethodType, UnionType
+from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
 
 from next.caches import ROUTES, LruCache
 
@@ -126,6 +126,16 @@ def prepared_parameter(
     return param, None if param.default is _EMPTY else param.default
 
 
+def union_arms(annotation: object) -> tuple[object, ...] | None:
+    """Return the arms of a union annotation, None for any other annotation.
+
+    `Literal[...] | None` is a `typing.Union` before 3.14, so both spellings count.
+    """
+    if isinstance(annotation, UnionType) or get_origin(annotation) is Union:
+        return get_args(annotation)
+    return None
+
+
 def forget_introspection_caches() -> None:
     """Drop every memo keyed by a callable, so a reloaded module leaves none behind."""
     _signature_cache.clear()
@@ -142,4 +152,5 @@ __all__ = [
     "forget_introspection_caches",
     "introspect_key",
     "prepared_parameter",
+    "union_arms",
 ]

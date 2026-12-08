@@ -10,6 +10,7 @@ from django.core.checks import CheckMessage
 from django.utils.module_loading import import_string
 
 from next.checks import NEXT, register
+from next.forms.base import BaseModelForm, unscoped_lookup
 from next.forms.codes import (
     E_FORMS_ACTION_NAME_COLLISION,
     E_FORMS_ACTION_ON_CLASS,
@@ -18,19 +19,19 @@ from next.forms.codes import (
     E_FORMS_DECLARATION_WITHOUT_PAGE,
     E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM,
     E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD,
+    E_FORMS_INSTANCE_FROM_URL_UNSCOPED,
     E_FORMS_META_SCOPE_INVALID,
     E_FORMS_SHARED_ACTION_COLLISION,
     E_FORMS_TRANSPORT_INVALID,
     W_FORMS_ACTION_ACCESS_UNDECLARED,
-    W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY,
     W_FORMS_EMPTY_BRANCH,
+    W_FORMS_OUTSIDE_ACTION_UNGUARDED,
     W_FORMS_OUTSIDE_BASE_DIR,
     W_FORMS_PERMISSION_WITHOUT_AUTH,
     W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES,
     W_FORMS_TUNNELED_COOKIE_MESSAGES,
 )
 from next.forms.dispatch.permissions import COMPONENT_MODULE, owner_rule
-from next.pages.access import render_guard
 from next.pages.checks.access import access_in_use, load_declarations, tree_pages
 from next.pages.checks.branches import EmptyBranch, empty_branches
 from next.pages.checks.modules import declares_without_page, load_page
@@ -172,6 +173,44 @@ def check_instance_from_url_on_non_model_form(
     ]
 
 
+def _url_lookups() -> list[type[BaseModelForm]]:
+    """Return every registered model form that declares `Meta.instance_from_url`."""
+    found: dict[type[BaseModelForm], None] = {}
+    for meta in iter_registered_actions():
+        form_class = meta.get("form_class")
+        if not (isinstance(form_class, type) and issubclass(form_class, BaseModelForm)):
+            continue
+        if getattr(getattr(form_class, "Meta", None), "instance_from_url", None):
+            found[form_class] = None
+    return list(found)
+
+
+@register(NEXT)
+def check_instance_from_url_unscoped(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Error when a Meta.instance_from_url row would load without a scope."""
+    messages: list[CheckMessage] = []
+    for form_class in _url_lookups():
+        model = form_class._meta.model
+        gap = unscoped_lookup(model)
+        if gap is None:
+            continue
+        messages.append(
+            E_FORMS_INSTANCE_FROM_URL_UNSCOPED.emit(
+                f"Form class {form_class.__qualname__!r} loads the row its "
+                f"Meta.instance_from_url names through {gap}",
+                hint=f"Give the default manager of {model._meta.label} a method "
+                "visible_to(self, scope) returning the rows the scope may see, or "
+                "returning self.all() for a lookup open to every visitor on purpose, "
+                "and register the scope in the deps.py of an app with "
+                '@current_resolver().dependency("scope").',
+                obj=form_class,
+            )
+        )
+    return messages
+
+
 @register(NEXT)
 def check_action_guard_permissions(
     *args: object, **kwargs: object
@@ -197,13 +236,11 @@ def check_action_guard_permissions(
 def _open_actions() -> dict[Path, list[str]]:
     """Return the actions of each page tree file that nothing guards, by file.
 
-    An action declared outside a tree answers to the rule of its origin page alone.
+    An action declared outside every tree is left to `next.forms.W016`.
     """
     found: dict[Path, list[str]] = {}
     for meta in iter_registered_actions():
-        if meta.get("guard") is not None:
-            continue
-        if render_guard(meta["file_path"], meta["scope"]) is not None:
+        if meta.get("guard") is not None or meta.get("public"):
             continue
         source = Path(meta["file_path"])
         owner = owner_rule(source)
@@ -217,7 +254,7 @@ def _open_actions() -> dict[Path, list[str]]:
 
 @register(NEXT)
 def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an action of a page tree that nothing guards (`next.forms.W013`).
+    """Warn about an action of a page tree that nothing guards (`next.forms.W018`).
 
     It waits for the project to declare access, and the default login or a guard counts.
     """
@@ -232,8 +269,8 @@ def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
                 "Declare page.login_required() or permission_required(), with "
                 "inherit=True in a page.py above to guard a whole directory, set "
                 "login_required on the action Meta, turn on "
-                'NEXT_FRAMEWORK["LOGIN_REQUIRED"], or declare page.public() if the '
-                "actions are meant for everyone."
+                'NEXT_FRAMEWORK["LOGIN_REQUIRED"], or declare page.public(), or public '
+                "on the action itself, if the actions are meant for everyone."
             ),
             obj=str(source),
         )
@@ -241,40 +278,43 @@ def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
     ]
 
 
-def _render_guarded_actions() -> dict[Path, list[str]]:
-    """Return the actions whose owner page has a `render()` and declares no rule."""
+def _outside_actions() -> dict[Path, list[str]]:
+    """Return the actions declared outside every page tree that nothing guards, by file.
+
+    A `component.py` that declares a requirement owns its actions, so it is not here.
+    """
     found: dict[Path, list[str]] = {}
     for meta in iter_registered_actions():
-        if meta.get("guard") is not None:
-            continue
-        if render_guard(meta["file_path"], meta["scope"]) is None:
+        if meta.get("guard") is not None or meta.get("public"):
             continue
         source = Path(meta["file_path"])
-        owner = owner_rule(source)
-        if owner is not None and (owner.rule.requirements or owner.rule.public):
+        if owner_rule(source) is not None or declared(source).public:
             continue
         found.setdefault(source, []).append(meta["name"])
     return found
 
 
 @register(NEXT)
-def check_render_guarded_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about actions a page `render()` guards undeclared (`next.forms.W015`)."""
-    if login_by_default():
+def check_outside_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Warn about an unguarded action outside every page tree (`next.forms.W016`).
+
+    It waits for the project to declare access, like `next.forms.W018` for a tree file.
+    """
+    if login_by_default() or not access_in_use():
         return []
     return [
-        W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY.emit(
-            f"{source} declares the actions {', '.join(map(repr, names))} beside a "
-            "render() and no access declaration, so only that render() guards them "
-            "and each POST needs an origin inside the page's directory.",
+        W_FORMS_OUTSIDE_ACTION_UNGUARDED.emit(
+            f"{source} declares the actions {', '.join(map(repr, names))} outside "
+            "every page tree with no guard, so only the rule of the origin page a "
+            "client names guards them.",
             hint=(
-                "Declare page.login_required() or permission_required() for the "
-                "page, set login_required on the action Meta, or declare "
-                "page.public() if the actions are meant for everyone."
+                "Set login_required or permission_required on the form Meta or the "
+                "@action, or declare the action public, with Meta.public = True or "
+                "@action(public=True), if it is meant for everyone."
             ),
             obj=str(source),
         )
-        for source, names in _render_guarded_actions().items()
+        for source, names in _outside_actions().items()
     ]
 
 
@@ -467,7 +507,9 @@ __all__ = [
     "check_forms_outside_base_dir",
     "check_instance_from_url_on_non_model_form",
     "check_instance_from_url_unknown_field",
+    "check_instance_from_url_unscoped",
     "check_invalid_form_meta_scope",
+    "check_outside_actions",
     "check_public_actions",
     "check_shared_action_name_collisions",
     "check_success_message_framework",

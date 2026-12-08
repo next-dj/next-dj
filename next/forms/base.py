@@ -4,8 +4,10 @@ import inspect
 import os
 import re
 import sys
-from pathlib import Path
-from typing import Any, ClassVar, Final, Protocol, cast, override
+import warnings
+from collections.abc import Callable, Iterable
+from itertools import takewhile
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django import forms as django_forms
 from django.conf import settings
@@ -14,14 +16,18 @@ from django.db.models import Model
 from django.forms.forms import BaseForm as DjangoBaseForm, DeclarativeFieldsMetaclass
 from django.forms.models import BaseModelForm as DjangoBaseModelForm, ModelFormMetaclass
 from django.forms.renderers import DjangoTemplates
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
-from django.shortcuts import get_object_or_404
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
-from next.caches import BoundedCache
 from next.conf import next_framework_settings
 from next.deps import render_dep_cache
-from next.deps.objects import scoped_model, scoped_row
-from next.introspect import defining_file, refuse_async
+from next.deps.objects import (
+    SCOPE_DEPENDENCY,
+    scoped_query,
+    scoped_row,
+    unscoped_reason,
+)
+from next.deps.resolver import current_resolver
+from next.introspect import ModuleLoad, current_load, refuse_async
 from next.transactions import AtomicOverride
 
 from .backends import (
@@ -38,6 +44,12 @@ from .transport import Transport, checked_transport
 from .uid import redirect_to_origin
 
 
+if TYPE_CHECKING:
+    _DjangoModelForm = DjangoBaseModelForm[Model]
+else:
+    _DjangoModelForm = DjangoBaseModelForm
+
+
 def _root_prefix(root: str) -> str:
     """Return the root with one trailing separator so prefix tests respect segments."""
     return root if root.endswith(os.sep) else root + os.sep
@@ -45,18 +57,7 @@ def _root_prefix(root: str) -> str:
 
 _ANCHOR_FILE_NAMES: frozenset[str] = frozenset({"page.py", "component.py"})
 _SELF_REGISTERED_ATTR: Final[str] = "__next_registered__"
-_FRAMEWORK_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
-_DJANGO_FORMS_ROOT: Final[Path] = Path(inspect.getfile(django_forms)).resolve().parent
-_FRAMEWORK_ROOT_STR: Final[str] = str(_FRAMEWORK_ROOT)
-_FRAMEWORK_ROOT_PREFIX: Final[str] = _root_prefix(_FRAMEWORK_ROOT_STR)
-# A type()-built class in foreign code lands on a root, so only the stack names it.
-_FOREIGN_ROOTS: Final[tuple[tuple[str, str], ...]] = (
-    (str(_DJANGO_FORMS_ROOT), _root_prefix(str(_DJANGO_FORMS_ROOT))),
-    (_FRAMEWORK_ROOT_STR, _FRAMEWORK_ROOT_PREFIX),
-)
-
-# Both roots are constants, but settings repoint BASE_DIR so that stays uncached.
-_foreign_file_cache: BoundedCache[str, bool] = BoundedCache(depends=())
+_PROGRAM_MODULE: Final[str] = "__main__"
 
 # HttpResponseRedirect subclasses HttpResponse, so a login redirect needs no arm.
 type PermissionOutcome = bool | HttpResponse | None
@@ -69,19 +70,6 @@ _CASE_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(r"([a-z\d])([A-Z])")
 def _to_snake_case(name: str) -> str:
     s1 = _ACRONYM_BOUNDARY_RE.sub(r"\1_\2", name)
     return _CASE_BOUNDARY_RE.sub(r"\1_\2", s1).lower()
-
-
-def _is_foreign_file(file_path: str) -> bool:
-    """Return True when file_path resolves inside django.forms or the framework."""
-    cached = _foreign_file_cache.get(file_path)
-    if cached is None:
-        resolved = _resolved_path_str(file_path)
-        cached = any(
-            resolved == root or resolved.startswith(prefix)
-            for root, prefix in _FOREIGN_ROOTS
-        )
-        _foreign_file_cache[file_path] = cached
-    return cached
 
 
 def _compute_scope(file_path: str) -> str:
@@ -156,59 +144,108 @@ def _validate_instance_from_url(cls: type, *, is_model_form: bool) -> None:
             )
 
 
-def _find_frame_outside() -> str:
-    """Walk the stack for the first frame outside django.forms and the framework."""
-    depth = 1
-    while True:
-        try:
-            frame = sys._getframe(depth)
-        except ValueError:
-            return ""
-        filename = frame.f_code.co_filename
-        if _is_foreign_file(filename):
-            depth += 1
-            continue
-        return filename
+def unscoped_lookup(model: type[Model]) -> str | None:
+    """Return why an `instance_from_url` row of `model` cannot load scoped, else None.
 
-
-def _module_declared_file(cls: type) -> str | None:
-    """Return the file of the module that still binds cls under its own name.
-
-    A module imported under the router's throwaway `page.py` name must not answer.
+    The lookup reads through `visible_to(scope)` as a `DObject` does, never unscoped.
     """
-    module = sys.modules.get(getattr(cls, "__module__", "") or "")
-    if module is None or getattr(module, cls.__name__, None) is not cls:
+    if scoped_query(model) is None:
+        return unscoped_reason(model)
+    if current_resolver().get_dependency(SCOPE_DEPENDENCY) is None:
+        return (
+            f"{model._meta.label}._default_manager.visible_to(scope), and nothing "
+            f'registers the "{SCOPE_DEPENDENCY}" dependency. Register it in the '
+            "deps.py of an app with "
+            f'@current_resolver().dependency("{SCOPE_DEPENDENCY}").'
+        )
+    return None
+
+
+def declares_abstract(cls: type) -> bool:
+    """Return True when the own `Meta` of cls sets `abstract`, never an inherited one.
+
+    Every other `Meta` key is inherited, so `abstract` alone ends at its own class.
+    """
+    meta = cls.__dict__.get("Meta")
+    return bool(getattr(meta, "__dict__", {}).get("abstract", False))
+
+
+def _builder_module(cls: type) -> str | None:
+    """Return the module of the metaclass code that ran `type.__new__` for cls.
+
+    A class built without its own `__module__` takes the module of that code.
+    """
+    metas = takewhile(lambda meta: meta is not type, inspect.getmro(type(cls)))
+    builders = [meta for meta in metas if "__new__" in vars(meta)]
+    return builders[-1].__module__ if builders else None
+
+
+def _module_file_of(cls: type) -> str | None:
+    """Return the file of the module that declared cls, or None when no module did.
+
+    Neither the program module nor the module of a metaclass declares a form of the app.
+    """
+    name = cls.__module__
+    if name in (_PROGRAM_MODULE, _builder_module(cls)):
         return None
     try:
-        return str(defining_file(cls))
+        return inspect.getfile(cls)
     except (OSError, TypeError):
-        # A module without __file__, such as an interactive one, names no file.
         return None
 
 
-def _definition_file_of(cls: type) -> str:
-    """Return the file where cls was declared, empty when no frame names one.
+def _register_owned[C: type](
+    cls: C, file_path: str | None, register: Callable[[C, str], None]
+) -> None:
+    """Call `register` with cls and its owning file, or warn that cls serves none."""
+    if file_path is not None:
+        register(cls, file_path)
+        return
+    warnings.warn(
+        f"Class {cls.__qualname__!r} of module {cls.__module__!r} serves no "
+        "action, since no module file declares it. Write it as a class statement at "
+        "the top of a module, or build it while a page.py or component.py loads.",
+        RuntimeWarning,
+        stacklevel=1,
+    )
 
-    `__init_subclass__` runs with the declaring frame on the stack, so the walk works.
+
+def _held_by_module(cls: type) -> bool:
+    """Return whether the module cls names holds it under its qualified name."""
+    target: object = sys.modules.get(cls.__module__)
+    for part in cls.__qualname__.split("."):
+        target = getattr(target, part, None)
+    return target is cls
+
+
+def _built_file_of(cls: type, load: ModuleLoad) -> str | None:
+    """Return the owner of a class another module built while `load` ran.
+
+    A module holding it declared it, and anything else was built for the loading file.
     """
-    file_path = _module_declared_file(cls)
-    if file_path is None or _is_foreign_file(file_path):
-        return _find_frame_outside()
-    return file_path
+    return _module_file_of(cls) if _held_by_module(cls) else str(load.file)
 
 
-def _registration_gate(cls: type) -> tuple[str, str, str] | None:
+def _when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
+    """Call `register` with cls and the file that owns it, unless cls is abstract.
+
+    A class another module builds during a load waits for the end of that load.
+    """
+    if declares_abstract(cls):
+        return
+    load = current_load()
+    if load is None:
+        _register_owned(cls, _module_file_of(cls), register)
+    elif cls.__module__ == load.module_name:
+        register(cls, str(load.file))
+    else:
+        load.defer(
+            cls, lambda: _register_owned(cls, _built_file_of(cls, load), register)
+        )
+
+
+def _registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
     """Run the shared registration policy, returning (scope, name, file_path)."""
-    # Like Django model Meta, abstract never inherits, only the own namespace opts out.
-    if getattr(cls.__dict__.get("Meta"), "abstract", False):
-        return None
-
-    file_path = _definition_file_of(cls)
-
-    # Skip virtual frames (importlib bootstrap, interactive shell, etc.)
-    if not file_path or file_path.startswith("<"):
-        return None
-
     base = getattr(settings, "BASE_DIR", None)
     if base is not None:
         resolved = _resolved_path_str(file_path)
@@ -228,13 +265,31 @@ def _registration_gate(cls: type) -> tuple[str, str, str] | None:
     return scope, _to_snake_case(cls.__name__), _resolved_path_str(file_path)
 
 
+def _meta_access(cls: type, key: str) -> object:
+    """Return the access key the nearest `Meta` along the MRO states, else None.
+
+    An own `Meta` overrides only the access keys it states, so a heir never drops one.
+    """
+    for klass in cls.__mro__:
+        meta = vars(klass).get("Meta")
+        if meta is not None and hasattr(meta, key):
+            return getattr(meta, key)
+    return None
+
+
 def _meta_guard(cls: type) -> ActionGuard | None:
-    """Build the access guard declared by Meta, inherited unlike Meta.abstract."""
-    meta = getattr(cls, "Meta", None)
+    """Build the access guard the `Meta` classes along the MRO declare."""
     return build_action_guard(
-        login_required=bool(getattr(meta, "login_required", False)),
-        permission_required=getattr(meta, "permission_required", None),
+        login_required=bool(_meta_access(cls, "login_required")),
+        permission_required=cast(
+            "str | Iterable[str] | None", _meta_access(cls, "permission_required")
+        ),
     )
+
+
+def _meta_public(cls: type) -> bool:
+    """Return Meta.public, the statement that the action is open, read like a guard."""
+    return bool(_meta_access(cls, "public"))
 
 
 def _meta_requires_runtime(cls: type) -> bool:
@@ -273,14 +328,25 @@ def _format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
 
 
 def _is_self_registered(cls: type) -> bool:
-    """Return True when auto-registration stamped this exact class."""
+    """Return True when auto-registration stamped this exact class.
+
+    A class still waiting for the end of its load is settled first.
+    """
+    load = current_load()
+    if load is not None:
+        load.settle(cls)
     # Own-dict on purpose, a subclass of a registered base must not inherit the marker.
     return _SELF_REGISTERED_ATTR in cls.__dict__
 
 
 def _auto_register_form_class(cls: type) -> None:
-    """Register a form subclass with form_action_manager."""
-    gate = _registration_gate(cls)
+    """Register a form subclass with form_action_manager once a file owns it."""
+    _when_owned(cls, _register_form_class)
+
+
+def _register_form_class(cls: type, file_path: str) -> None:
+    """Register a form class as the action of the file that owns it."""
+    gate = _registration_gate(cls, file_path)
     if gate is None:
         return
     setattr(cls, _SELF_REGISTERED_ATTR, True)
@@ -292,6 +358,7 @@ def _auto_register_form_class(cls: type) -> None:
             scope=scope,
             form_class=cls,
             guard=_meta_guard(cls),
+            public=_meta_public(cls),
             requires_runtime=_meta_requires_runtime(cls),
             transport=_meta_transport(cls),
             atomic=_meta_atomic(cls),
@@ -435,7 +502,7 @@ class BaseForm(_FormKwargsHook, _PermissionHooks, DjangoBaseForm):
         return redirect_to_origin(request)
 
 
-class BaseModelForm(_FormKwargsHook, _PermissionHooks, DjangoBaseModelForm):
+class BaseModelForm(_FormKwargsHook, _PermissionHooks, _DjangoModelForm):
     """Custom `BaseModelForm` with `get_initial` and `on_valid` support."""
 
     default_renderer = _div_form_renderer
@@ -454,20 +521,29 @@ class BaseModelForm(_FormKwargsHook, _PermissionHooks, DjangoBaseModelForm):
     def get_initial(
         cls, request: HttpRequest | None = None, **url_kwargs: object
     ) -> dict[str, Any] | Model:
-        """Return a model instance loaded from the URL, or an empty dict.
+        """Return the instance `Meta.instance_from_url` names, else an empty dict.
 
-        A `visible_to` manager and a `scope` make it load as `DObject` does.
+        A URL that captures no such kwarg is a 404, so the form never runs as a create.
         """
         spec = getattr(getattr(cls, "Meta", None), "instance_from_url", None)
         if not spec:
             return {}
         lookup = _instance_lookup_from_spec(spec, url_kwargs)
         if lookup is None:
-            return {}
+            msg = (
+                f"{cls.__qualname__} edits the row its Meta.instance_from_url names, "
+                "and this URL captures none."
+            )
+            raise Http404(msg)
         model: type[Model] = cls._meta.model
-        if scoped_model(model):
-            return scoped_row(model, lookup, request)
-        return get_object_or_404(model, **lookup)
+        gap = unscoped_lookup(model)
+        if gap is not None:
+            msg = (
+                f"{cls.__qualname__} loads the row its Meta.instance_from_url names "
+                f"through {gap}"
+            )
+            raise TypeError(msg)
+        return scoped_row(model, lookup, request)
 
     def get_success_message(self, cleaned_data: dict[str, Any]) -> str:
         """Return the flash message for a valid submission, empty string for none."""
@@ -485,9 +561,19 @@ class BaseModelForm(_FormKwargsHook, _PermissionHooks, DjangoBaseModelForm):
 class Form(BaseForm, metaclass=DeclarativeFieldsMetaclass):
     """A collection of fields with `get_initial` and `on_valid` support."""
 
+    class Meta:
+        """Options of the base, which serves no action itself."""
+
+        abstract = True
+
 
 class ModelForm(BaseModelForm, metaclass=ModelFormMetaclass):
     """Form for editing a model instance with `get_initial` and `on_valid` support."""
+
+    class Meta:
+        """Options of the base, which serves no action itself."""
+
+        abstract = True
 
 
 CharField = django_forms.CharField

@@ -44,9 +44,9 @@ Subsystems
    * - Forms
      - Form action registry, dispatch, validation, formsets.
      - ``next.forms``
-   * - Static
+   * - Assets
      - Asset discovery, collector, kinds, backends, JS context.
-     - ``next.static``
+     - ``next.assets``
    * - Partial
      - Zones, patches, SSE streams, partial protocol backend.
      - ``next.partial``
@@ -96,7 +96,7 @@ Subsystems
      - Test client, signal recorder, isolation.
      - ``next.testing``
    * - App
-     - Django ``AppConfig`` that wires autoreload, template-tag builtins, staticfiles integration, app module autodiscovery of ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals``, component bootstrap, and every port slot during ``ready()``.
+     - Django ``AppConfig`` that applies every area manifest during ``ready()``, its receivers, port slots, and startup steps, then runs app module autodiscovery of ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` and the component bootstrap.
      - ``next.apps``
 
 Bootstrap
@@ -112,7 +112,8 @@ The framework system checks are registered by then, since ``next.apps.areas`` im
 1. The receiver pass connects every signal receiver of every manifest, the ordered tables for ``setting_changed``, ``settings_reloaded``, and ``routes_reloaded`` and the explicit connections, each with a ``dispatch_uid`` of its module and qualified name, so no module connects a receiver at import time.
 2. The composition pass walks the manifests again and for each one binds its ``next.ports`` slots, runs its startup steps, registers its page declarations, its lifecycle participants, and its page script providers.
    The dependency resolver setting applies in the startup step of ``deps``, ahead of every area that imports user modules.
-3. The installers install autoreload, template-tag builtins, and staticfiles integration into the Django runtime, then ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every installed application, in that order, so providers, object permissions, shared forms, upstream handlers, and receivers register before the first request arrives.
+3. The installers come last, the development server's reloader having been connected in the receiver pass through ``autoreload_started`` of the ``server`` manifest.
+   ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every installed application, in that order, so providers, object permissions, shared forms, upstream handlers, and receivers register before the first request arrives.
    The last, ``components.install()``, bootstraps the components into the Django runtime, after the providers a ``component.py`` may need are in place.
 
 Adding a feature touches its own manifest and one line of ``next.apps.areas``, and no central table.
@@ -135,19 +136,24 @@ Process state
 
 Every memo of the framework is built on a primitive of ``next.caches`` and names the sources its value follows.
 ``SETTINGS`` moves on any Django setting change and on every framework settings reload, ``FRAMEWORK`` on a framework reload only, ``ROUTES`` when the page routers reload, and ``FORK`` in a forked child.
-A ``BoundedCache``, ``PageCache`` or ``LruCache`` takes ``depends=``, ``memo(*sources)`` wraps a function in a ``functools`` cache the sources clear, ``Memo`` holds one value, and ``Source.attach`` runs a reset of a manager or a registry on every move.
+A ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``KeyedMemo``, ``Lazy`` or ``PerThread`` takes ``depends=``, ``memo(*sources)`` wraps a function in a ``functools`` cache the sources clear, and ``Source.attach`` runs a reset of a manager or a registry on every move.
 A move runs every reset attached to the source in the order each attached, so one move per source replaces a receiver written for each memo, and a memo that compares on read, like a page plan, reads ``Source.version`` instead.
-``pure_cache`` marks a function whose result follows only from its arguments and the code, ``IdentityMemo`` holds a value while the object it was built from stays the same, and ``instance_dict`` reads the instance dict of a lazy holder or of ``LazySettings``, which the owner's own resets keep current.
+``Memo`` holds one value built on first read, and ``KeyedMemo`` holds one value while every read asks with a key equal to the one it was built for, such as a registry version or the root URL resolver.
+A ``KeyedMemo`` build that answers ``Unkept(value)`` serves its caller and keeps nothing, which is how a walk of a URLconf whose includes fail to import stays unmemoised.
+``Lazy`` holds the value its build makes on first read or the one ``put`` places, which is how ``current_resolver()`` of ``next.deps`` and ``get_asset_manager()`` of ``next.assets`` answer the object in force after a swap, read at each use rather than bound once at import.
+``PerThread`` holds one value per thread, built on the first read on that thread, and a move drops the value of every thread at once, which is how ``FORK`` hands a forked child fresh thread state.
+``SERIALS`` draws numbers no other draw of the process returns, so two holders of a version never share one.
+``pure_cache`` marks a function whose result follows only from its arguments and the code, and ``IdentityMemo`` holds a value while the object it was built from stays the same.
 A cache whose entries carry the mtime stamp they were read under declares ``depends=()``, since the stamp revalidates each entry on read.
 
-``tests/test_state.py`` scans ``next/`` with ``ast`` and fails on a bare ``functools`` cache, a cache without ``depends=``, a module-level container or private holder the module writes without a reset attached to a source, a rebound global and a bare ``vars()`` view, naming the file, the line and the primitive to use.
+``tests/test_state.py`` scans ``next/`` with ``ast`` and fails on a bare ``functools`` cache, a cache or memo without ``depends=``, a module-level container or private holder the module writes without a reset attached to a source, a rebound global, a bare ``vars()`` view and a module-level ``itertools.count``, naming the file, the line and the primitive to use.
 Its list of known exceptions only shrinks.
 The leak guard of the test suite names a test that leaves a framework receiver of ``setting_changed``, ``settings_reloaded`` or ``routes_reloaded`` disconnected, since every later memo would then outlive a settings change.
 
 How they compose
 ----------------
 
-A request passes from ``next.urls`` through ``next.pages`` and ``next.deps`` to ``next.static`` and ``next.components`` before the final HTML returns to the client.
+A request passes from ``next.urls`` through ``next.pages`` and ``next.deps`` to ``next.assets`` and ``next.components`` before the final HTML returns to the client.
 Form submissions take a parallel path through ``next.forms``, which on validation failure reuses the same render pipeline.
 Partial requests take a zone-patch path through ``next.partial``, which renders the targeted zones through the same render pipeline and returns patches instead of a full page.
 :doc:`request-lifecycle` traces the render and form paths end to end.
@@ -167,7 +173,7 @@ The diagram below sketches which subsystem emits each signal and the typical rec
        Components["next.components"]
        URLs["next.urls"]
        Forms["next.forms"]
-       Static["next.static"]
+       Assets["next.assets"]
        Partial["next.partial"]
        Realtime["next.realtime"]
        Seo["next.seo"]
@@ -190,7 +196,7 @@ The diagram below sketches which subsystem emits each signal and the typical rec
        URLs -- "route_registered, intercept_registered, routes_reloaded, page_backend_loaded" --> Watch
        Forms -- "action_registered, action_dispatched, form_validation_failed, form_access_denied, wizard_step_submitted, wizard_completed, form_backend_loaded, wizard_backend_loaded" --> Audit
        Forms -- "action_dispatched" --> Cache
-       Static -- "asset_registered, collector_finalized, html_injected, static_backend_loaded" --> Audit
+       Assets -- "asset_registered, collector_finalized, html_injected, asset_backend_loaded" --> Audit
        Partial -- "zone_registered, zone_rendered, patch_op_registered, intercept_access_denied, field_validated, sse_stream_opened, sse_stream_closed, partial_backend_loaded" --> Audit
        Realtime -- "broker_backend_loaded, message_published, stream_subscribed, stream_unsubscribed, upstream_received, upstream_rejected" --> Audit
        Scripts -- "scripts_registered" --> Audit
@@ -226,15 +232,15 @@ Its list of known exceptions is empty, so a new import that breaks a contract fa
    * - Layer
      - Areas
    * - foundation
-     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.diagnostics``, ``next.discovery``, ``next.errors``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
+     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
    * - kernel
-     - ``next.bridge``, ``next.permissions``, ``next.csrf``, ``next.transactions``, and ``next.compression`` at the bottom, then ``next.deps``, ``next.boundaries``, ``next.components``, ``next.pages``, ``next.static``, ``next.forms``, and ``next.urls`` in that order.
+     - ``next.bridge``, ``next.permissions``, ``next.csrf``, ``next.transactions``, and ``next.compression`` at the bottom, then ``next.deps``, ``next.boundaries``, ``next.components``, ``next.pages``, ``next.assets``, ``next.forms``, and ``next.urls`` in that order.
    * - protocol
      - ``next.partial``, the transport the router, realtime, and defer features stand on.
    * - features
      - ``next.defer``, ``next.router``, ``next.realtime``, ``next.seo``, ``next.scripts``, and ``next.consent``.
    * - composition
-     - ``next.views``, ``next.templatetags``, ``next.middleware``, ``next.server``, ``next.management``, ``next.signals``, ``next.apps``, and the lazy façade of ``next`` itself.
+     - ``next.views``, ``next.templates``, ``next.templatetags``, ``next.middleware``, ``next.server``, ``next.management``, ``next.signals``, ``next.apps``, and the lazy façade of ``next`` itself.
    * - testing
      - ``next.testing``, which may import every other layer.
 
@@ -278,7 +284,7 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
      - ``manager``, ``manifest``, ``ports``, ``backends``, ``dispatcher``, ``parser``, ``resolver``, ``markers``, ``mount``, ``routes``, ``reverse``, ``urlconf``, ``errors``, ``checks``, ``signals``.
    * - ``next.forms``
      - ``manager``, ``manifest``, ``dispatch`` (``build``, ``permissions``, ``responses``, ``wizard``), ``backends``, ``decorators``, ``base``, ``markers``, ``nodes``, ``serializers``, ``formsets``, ``uid``, ``rendering``, ``autodiscover``, ``wizard``, ``widgets``, ``origin``, ``registration``, ``transport``, ``ports``, ``errors``, ``checks`` (``actions``, ``config``, ``csrf``, ``sources``, ``widgets``, ``wizards``), ``signals``.
-   * - ``next.static``
+   * - ``next.assets``
      - ``manager``, ``manifest``, ``collector``, ``discovery``, ``backends``, ``assets``, ``runtime``, ``protocol``, ``nonce``, ``inject``, ``serializers``, ``defaults``, ``finders``, ``ports``, ``errors``, ``checks``, ``signals``.
    * - ``next.partial``
      - ``manager``, ``manifest``, ``lifecycle``, ``registry`` (``ops``, ``zones``), ``backends``, ``zone``, ``render``, ``envelope``, ``errors``, ``patches``, ``guards``, ``shaping`` (``csrf``, ``outcomes``, ``responses``, ``scrub``, ``shaper``, ``targets``, ``validate``), ``more``, ``paging``, ``layers``, ``release``, ``sse``, ``stream``, ``intercept``, ``view``, ``headers``, ``keys``, ``origin``, ``checks`` (``backends``, ``codes``, ``forms``, ``intercepts``, ``more``, ``nodes``, ``ops``, ``templates``, ``zones``), ``signals``.
@@ -313,7 +319,7 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
    * - ``next.consent``
      - ``markers``, ``backends``, ``manager``, ``manifest``, ``providers``, ``checks``, ``signals``.
    * - ``next.csrf``
-     - A single flat module deciding where a page puts its CSRF token and serving ``/_next/csrf/``, read by the static, form, partial, and page areas.
+     - A single flat module deciding where a page puts its CSRF token and serving ``/_next/csrf/``, read by the assets, form, partial, and page areas.
    * - ``next.deps``
      - ``resolver``, ``linear``, ``plan``, ``runner``, ``providers``, ``registry``, ``cache``, ``scope``, ``context``, ``markers``, ``objects``, ``loader``, ``introspect``, ``manifest``, ``errors``, ``checks``, ``signals``.
    * - ``next.permissions``
@@ -335,11 +341,12 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
      - A single flat module that provides ``load_backends``, ``backend_entries``, ``resolve_backend_class``, ``resolve_setting_class``, ``BackendListManager``, ``SingleBackendManager``, and ``BackendRoot`` for every settings-driven backend family.
    * - ``next.ports``
      - A single flat module holding the protocols and slots one subsystem calls another through, each bound in ``AppConfig.ready`` to the implementation its owning area keeps, see :doc:`/content/ref/ports`.
-       ``ActionOwners`` lets the body-source check read the directories that declare actions without importing ``next.forms``, ``FormRoutes`` lets the URL checks read the form action routes without importing ``next.forms``, ``RouteAccess`` lets the page watcher and the checks build routers without importing ``next.urls``, ``StaticAssets`` lets the render path reach the static manager without importing ``next.static``, ``PageScan`` lets the checks execute the routed ``page.py`` modules without closing the loop back into ``next.pages.scan``, ``SeoRoutes`` lets the lazy urlpatterns append the SEO routes without importing ``next.seo``, ``page_scripts`` lets the release, the realtime offer, the stream flag, the client router and the third-party scripts add to a page head and init payload without the static injector importing any of them, ``DeferralSink`` lets the template tags and the render paths queue a deferred component call without importing ``next.defer``, and ``RouterStamp`` and ``ZoneMarking`` let a form or action response carry the client router directives and the active-link marks without importing ``next.router``.
+       ``ActionOwners`` lets the body-source check read the directories that declare actions without importing ``next.forms``, ``FormRoutes`` lets the URL checks read the form action routes without importing ``next.forms``, ``RouteAccess`` lets the page watcher and the checks build routers without importing ``next.urls``, ``Assets`` lets the render path reach the asset manager without importing ``next.assets``, ``PageScan`` lets the checks execute the routed ``page.py`` modules without closing the loop back into ``next.pages.scan``, ``SeoRoutes`` lets the lazy urlpatterns append the SEO routes without importing ``next.seo``, ``page_scripts`` lets the release, the realtime offer, the stream flag, the client router and the third-party scripts add to a page head and init payload without the asset injector importing any of them, ``DeferralSink`` lets the template tags and the render paths queue a deferred component call without importing ``next.defer``, and ``RouterStamp`` and ``ZoneMarking`` let a form or action response carry the client router directives and the active-link marks without importing ``next.router``.
    * - ``next.utils``
      - A single flat module holding the path helpers, the ``PageRoot`` value object, the directory-name grammars and the page-tree walk, the ``template_edits_watched`` predicate, the ``TreeSource`` loader of a file at the top of a page tree, ``redirect_or_fallback``, and the lexical HTML scan, ``open_elements`` for the elements a markup prefix leaves open and ``misrooted`` for a body without a single root, with the void and raw-text element sets the router's link pass and the boundary wrappers share, and ``parse_duration``, the one reader of a duration setting or option.
    * - ``next.identity``
-     - A single flat module holding the subject a request proves, which realtime tickets and boundary tokens share.
+     - A single flat module holding the subject a request proves, which realtime tickets and boundary tokens share, and ``SessionView``, the one delegate over a request's session that the tunnel, an SSE stream, the socket loads, and the deferred jobs read through without touching the store's class or salt.
+       The delegate is its own type, not the store's, and names the store through ``store_class`` and drops its writes through ``discard()``.
    * - ``next.requests``
      - A single flat module holding ``RequestKind``, the kinds of request a view routes by and the transaction rule receives, spelled once for every layer, ``PrefetchDepth``, how much of a page a router prefetch asks for, and ``RequestNext``, the one namespace under ``request.next`` that every area keeps its per-request state in, see :ref:`ref-request-next`.
    * - ``next.intercept``
@@ -351,7 +358,7 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
    * - ``next.stamps``
      - A single flat module holding the freshness stamps of files, which never trust an mtime written in the current clock tick.
    * - ``next.caches``
-     - A single flat module holding the sources of process state and the memo primitives built on them, ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``memo``, ``pure_cache``, and ``IdentityMemo``, so every memo carries its own bound and names what drops it, see :ref:`internals-process-state`.
+     - A single flat module holding the sources of process state and the memo primitives built on them, ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``KeyedMemo``, ``Lazy``, ``PerThread``, ``memo``, ``pure_cache``, and ``IdentityMemo``, so every memo carries its own bound and names what drops it, see :ref:`internals-process-state`.
    * - ``next.introspect``
      - A single flat module naming a callable and the file it was declared in, which every area that registers a decorated object reads.
    * - ``next.seeding``
@@ -376,6 +383,10 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
      - A single flat module holding the active-link pass a rendered fragment runs and the container node that marks its own links, see :doc:`router-pipeline`.
    * - ``next.wire``
      - A single flat module holding the wire names the areas below the partial protocol spell, which ``next.partial.keys`` and ``next.partial.headers`` re-export.
+   * - ``next.djx``
+     - A single flat module holding the ``.djx`` dialect, its lexers, parser, template class, loaders, and the backend base every framework template compiles on, see :ref:`ref-template-tags-backend`.
+   * - ``next.templates``
+     - A single flat module holding ``NextTemplates``, the backend a project names in ``TEMPLATES``, whose builtins are every tag library of ``next.templatetags``.
    * - ``next.templatetags``
      - ``boundaries``, ``components``, ``forms``, ``next_static``, ``pages``, ``partial``, ``permissions``, ``scripts``.
        Each module registers its tags and parses their syntax, and the nodes the component and page boundary tags compile to live with their owners in ``next.components.tags`` and ``next.pages.nodes``.

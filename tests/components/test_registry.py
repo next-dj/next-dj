@@ -20,7 +20,7 @@ from next.components.info import (
     boundary_files,
     paths_from_component_info,
 )
-from next.components.modules import ModuleLoader
+from next.components.modules import load_component_module
 from next.components.registry import DeferredComponents, ErrorFiles, may_defer
 from next.introspect import DeclaringSite
 
@@ -858,7 +858,7 @@ class TestDeferredComponents:
         module_path.write_text(
             "from next.components import component\ncomponent.defer()\n"
         )
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
         assert fresh_deferred_components.held is True
 
     def test_a_declaration_holds_for_good(

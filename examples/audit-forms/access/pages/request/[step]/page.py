@@ -1,5 +1,6 @@
 from typing import Any, ClassVar
 
+from access.backends import note_filing
 from access.forms import POLICY_FIELD, AcknowledgedStep
 from access.models import AccessRequest
 from access.services import create_access_request
@@ -10,6 +11,7 @@ from next import page
 from next.forms import ComponentWidget, FormWizard, PermissionOutcome
 from next.pages import MetadataDict
 from next.partial import Patches, PatchResponse, partial_intent
+from next.urls import page_reverse, with_query
 
 
 metadata: MetadataDict = {"title": "Request access", "robots": {"index": False}}
@@ -57,7 +59,7 @@ class AccessRequestWizard(FormWizard):
             ("approval", ApprovalStep),
         ]
         url_param = "step"
-        atomic = False
+        shared_fields = POLICY_FIELD
 
     @classmethod
     def check_permissions(cls, request: HttpRequest) -> PermissionOutcome:
@@ -72,14 +74,16 @@ class AccessRequestWizard(FormWizard):
     def done(
         self, request: HttpRequest, cleaned_data: dict[str, Any]
     ) -> PatchResponse | HttpResponse:
-        """Create the request, close the wizard layer, and link the next dispatch."""
+        """File the request, name it for the audit row, and close the wizard layer."""
         fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
         access_request = create_access_request(**fields)
-        request.session["access_request_just_created"] = access_request.pk
-        request.session.modified = True
+        note_filing(request, access_request)
+        trail = page_reverse(
+            "request/[int:access_request]/audit", access_request=access_request.pk
+        )
         return (
             Patches(request)
             .layer_close(result={"id": access_request.pk})
             .toast("Access request submitted", variant="success")
-            .response(fallback=f"/request/{access_request.pk}/audit/?just=1")
+            .response(fallback=with_query(trail, just=1))
         )

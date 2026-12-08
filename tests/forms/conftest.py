@@ -1,8 +1,13 @@
+from collections.abc import Generator
+
 import pytest
+from django.contrib.auth.models import Group
+from django.db.models import QuerySet
 from django.test import Client
 
+from next.deps.objects import SCOPE_DEPENDENCY
 from tests.forms import actions
-from tests.support import GuardedTenantForm, isolated_form_registries
+from tests.support import GuardedTenantForm, bound_dependency, isolated_form_registries
 
 
 # `actions` registers baseline form actions on import, so bind it for the snapshot.
@@ -34,3 +39,17 @@ def _clear_guarded_tenant_resolutions():
     GuardedTenantForm.resolutions.clear()
     yield
     GuardedTenantForm.resolutions.clear()
+
+
+def _every_group(scope: object) -> QuerySet[Group]:
+    return Group.objects.all()
+
+
+@pytest.fixture()
+def open_groups(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None, None]:
+    """Show every group to every scope, the `visible_to` of a lookup public on purpose."""
+    monkeypatch.setattr(
+        Group._default_manager, "visible_to", _every_group, raising=False
+    )
+    with bound_dependency(SCOPE_DEPENDENCY, lambda: None):
+        yield

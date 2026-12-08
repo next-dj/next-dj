@@ -48,7 +48,7 @@ def _theme_processor(request) -> dict[str, object]:
 def _processors(*names: str) -> list[dict]:
     return [
         {
-            "BACKEND": "django.template.backends.django.DjangoTemplates",
+            "BACKEND": "next.templates.NextTemplates",
             "OPTIONS": {"context_processors": [f"{__name__}.{n}" for n in names]},
         }
     ]

@@ -202,7 +202,7 @@ Rename the key, or register the value under an explicit ``@component.context("ke
 The error leaves the render instead of degrading to an empty string, so neither ``STRICT_LOADING`` nor ``DEBUG`` suppresses it.
 See :doc:`/content/topics/components` for the reserved set.
 
-Static
+Assets
 ------
 
 CSS or JS not loaded
@@ -216,58 +216,58 @@ Hashed URL does not change
 
 Hashed URLs come from the staticfiles manifest, so re-run ``collectstatic`` after the file content changes.
 The backend memoises each resolved asset URL for the life of the process, so restart the development server to pick up the new hash.
-A URL written by hand as ``/static/...`` never carries a hash at all, because it is a finished URL and the pipeline leaves it alone, see :doc:`/content/topics/static-assets/name-resolution`.
+A URL written by hand as ``/static/...`` never carries a hash at all, because it is a finished URL and the pipeline leaves it alone, see :doc:`/content/topics/assets/name-resolution`.
 
 A logical name does not resolve
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``StaticAssetNotFoundError`` names a reference the staticfiles manifest does not hold, and the render aborts rather than dropping the tag.
+``AssetNotFoundError`` names a reference the staticfiles manifest does not hold, and the render aborts rather than dropping the tag.
 Run ``uv run python manage.py findstatic <name>`` to see which file the name maps to, and re-run ``collectstatic`` when the manifest predates the file.
 
 A name spelled with a leading ``/`` or with a scheme is not a name and renders as written, which is the usual reason a tag shows the literal string instead of a resolved URL.
 A name that starts with the ``STATIC_URL`` prefix resolves under that prefix twice, so ``static/app.css`` with ``STATIC_URL = "static/"`` becomes ``/static/static/app.css``.
 A name resolving under the development server and failing in production points at a file that ``collectstatic`` never copied, because the plain storage resolves any name without checking that a file exists.
 
-A name that climbs above the staticfiles root, such as ``a/../../media/x.css``, raises ``StaticAssetTraversalError`` and the request answers HTTP 400.
+A name that climbs above the staticfiles root, such as ``a/../../media/x.css``, raises ``AssetTraversalError`` and the request answers HTTP 400.
 Spell the reference as a name inside the root, or pass the finished URL when the file is served from somewhere else.
 
-next.static.W001 empty static backends
+next.assets.W001 empty asset backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``manage.py check`` warns when ``STATIC_BACKENDS`` is empty.
+``manage.py check`` warns when ``ASSET_BACKENDS`` is empty.
 The framework falls back to the bundled ``StaticFilesBackend``, but you should either restore an explicit backend entry or accept that no custom chain is configured.
 
-next.static.E003 duplicate BACKEND entries
+next.assets.E003 duplicate BACKEND entries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Two identical ``BACKEND`` dotted paths appear in ``STATIC_BACKENDS``.
+Two identical ``BACKEND`` dotted paths appear in ``ASSET_BACKENDS``.
 Remove or rename one entry so each backend class appears once.
 
-next.static.W003 JS_CONTEXT_SERIALIZER is not a string
+next.assets.W003 JS_CONTEXT_SERIALIZER is not a string
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``JS_CONTEXT_SERIALIZER`` holds a class object, a list, or any other non-string value.
 The key takes a dotted path string, so write the path rather than the imported object.
 
-next.static.W007 JS_CONTEXT_SERIALIZER does not import
+next.assets.W007 JS_CONTEXT_SERIALIZER does not import
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dotted path is a string, but importing it raises ``ImportError`` and the report carries the message.
 Fix the path, or install the optional dependency the module needs, such as ``pydantic`` for ``PydanticJsContextSerializer``.
 
-next.static.W008 JS_CONTEXT_SERIALIZER is not a class
+next.assets.W008 JS_CONTEXT_SERIALIZER is not a class
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dotted path imports, but it names a function, a module attribute, or an instance rather than a class.
 Point the path at the serializer class itself.
 
-next.static.W009 JS_CONTEXT_SERIALIZER does not instantiate
+next.assets.W009 JS_CONTEXT_SERIALIZER does not instantiate
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The class imports, but calling it with no arguments raises ``TypeError`` or ``ImportError``.
 The framework builds the serializer without arguments, so give every constructor parameter a default.
 
-next.static.W010 JS_CONTEXT_SERIALIZER has no dumps
+next.assets.W010 JS_CONTEXT_SERIALIZER has no dumps
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The instance does not implement the ``JsContextSerializer`` protocol, which needs a ``dumps(value) -> str`` method.
@@ -279,14 +279,14 @@ next.partial.W003 manifest version without manifest storage
 A partial backend sets ``VERSION`` to ``"manifest"`` explicitly while the staticfiles storage does not hash files into a manifest.
 The sentinel asks for a version stamp derived from a hashed manifest, so without one the asset-version guard stays silent and a deploy of new assets cannot ask an open client to reload.
 Switch the storage to a ``ManifestStaticFilesStorage``, or pin ``VERSION`` to an explicit string you bump on a deploy.
-An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``STATIC_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as :checkcode:`next.partial.W006`.
+An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``ASSET_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as :checkcode:`next.partial.W006`.
 
 next.partial.W006 the asset version cannot move between deploys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-No ``PARTIAL_BACKENDS`` entry names a ``VERSION``, ``STATIC_VERSION`` is unset, and the staticfiles storage hashes nothing into a manifest, so the asset version every partial response stamps is the same constant on every deploy.
+No ``PARTIAL_BACKENDS`` entry names a ``VERSION``, ``ASSET_VERSION`` is unset, and the staticfiles storage hashes nothing into a manifest, so the asset version every partial response stamps is the same constant on every deploy.
 The guard then cannot ask an open client to reload, and a tab left open across a release patches new HTML into a page running the previous bundle.
-Set ``STATIC_VERSION`` to the build id the deploy carries, or switch the storage to a ``ManifestStaticFilesStorage``.
+Set ``ASSET_VERSION`` to the build id the deploy carries, or switch the storage to a ``ManifestStaticFilesStorage``.
 The check carries ``deploy=True``, so a development checkout never sees it and ``manage.py check --deploy`` does.
 
 Partial rendering
@@ -322,11 +322,11 @@ next.partial.W005 extra PARTIAL_BACKENDS entries
 ``PARTIAL_BACKENDS`` lists more than one entry.
 Partial rendering activates only the first entry and ignores the rest, so remove the extra entries or merge their options into one.
 
-next.partial.E006 PARTIAL_BACKENDS is not a list
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+next.partial.E020 PARTIAL_BACKENDS is not a list or a tuple
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``PARTIAL_BACKENDS`` holds a tuple, a bare dict, or a dotted path rather than a list of config dicts.
-The framework merges the key only from a list, so the configured backend never loads and the default protocol backend serialises the wire format instead.
+``PARTIAL_BACKENDS`` holds a bare dict or a dotted path rather than a list or a tuple of config dicts.
+The configured backend never loads, the default protocol backend stays in place, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the value is fixed.
 Wrap the entry in a list.
 
 Dependency injection
@@ -345,24 +345,29 @@ UnknownDependencyError
 The resolver raises ``UnknownDependencyError`` when ``Depends("name")`` or a bare ``Depends()`` names a dependency nothing has registered.
 The message carries the dependency name, the parameter, and the callable with its source path.
 When a registered name is close to the missing one, the message ends with a ``Did you mean`` hint naming it.
-Register the callable with ``resolver.dependency("name")`` in the ``deps.py`` of an app, which the framework imports at startup, or fix the name at the ``Depends`` site.
+Register the callable with ``current_resolver().dependency("name")`` in the ``deps.py`` of an app, which the framework imports at startup, or fix the name at the ``Depends`` site.
 
-DI parameter resolves to None
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+UnansweredParameterError
+~~~~~~~~~~~~~~~~~~~~~~~~
 
+The resolver raises ``UnansweredParameterError`` when a parameter with no default is one no provider fills.
+The message names the parameter, the callable, and the closest context key or URL kwarg the call received, and ``manage.py check`` reports the parameter as :checkcode:`next.deps.E008` before a request arrives.
+A default in the signature marks a value that may be absent, so such a parameter takes its default instead.
 Four common causes explain this.
+
+- The parameter name is a typo of a context key or a URL kwarg.
+  Fix the name, or read the value through a marker such as ``DUrl["id", int]`` that names it explicitly.
 
 - The parameter annotation is a string the resolver cannot evaluate, which happens under ``from __future__ import annotations`` when the annotated type is not importable at runtime, a ``TYPE_CHECKING``-only import being the usual case.
   Drop that import in ``page.py``, the ``page.py`` modules that declare inherited context, ``component.py``, and provider modules if markers stop resolving.
 
-- No registered provider covers the marker type.
-  The resolver passes ``None``, or the declared default when one exists, so the callable receives the parameter and fails only when its body cannot handle ``None``.
+- No registered provider covers the marker type, see `Custom marker not handled`_.
 
-- The callable asks for data that is not in the request-scoped cache yet (for example the wrong phase of a form re-render).
-  Compare your scenario with the lifecycle discussion in :doc:`/content/topics/dependency-injection`.
+- The parameter reads the key of a context callable bound to another zone, which a zone request for a different zone skips, see :checkcode:`next.pages.E052` and :doc:`/content/topics/context`.
 
-- The parameter names a request class the running server does not produce, such as ``request: ASGIRequest`` under a WSGI server.
-  The request provider tests a concrete subclass annotation against the request in flight, so annotate ``HttpRequest`` unless the handler genuinely needs one concrete class.
+A ``DUrl`` parameter is the one marker that receives ``None`` rather than raising, when the route never captured its segment, see :doc:`/content/topics/dependency-injection`.
+A parameter annotated with a request class the running server does not produce, such as ``request: ASGIRequest`` under a WSGI server, takes its default, and raises without one.
+Annotate ``HttpRequest``, or name the parameter ``request`` with no annotation, unless the handler genuinely needs one concrete class.
 
 To inspect what the resolver would actually inject, use ``resolve_call`` from ``next.testing.deps`` in a shell or test.
 The snippet below resolves a callable shaped like ``fetch_note``, the ``@context("note")`` callable from the :doc:`tutorial </content/intro/tutorial02>` detail page.
@@ -465,9 +470,10 @@ See :doc:`/content/howto/reload-routes-from-code`.
 Template tags look undefined
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The framework registers ``{% form %}``, ``{% component %}``, ``{% collect_styles %}``, and related tags as Django builtins during ``AppConfig.ready``.
-You normally **do not** ``{% load %}`` the ``next.templatetags.*`` libraries.
-If the template engine reports ``Invalid block tag`` on one of these names, confirm ``next.apps.NextFrameworkConfig`` is listed in ``INSTALLED_APPS`` and run ``manage.py check`` before chasing import paths.
+The ``next.templates.NextTemplates`` backend adds ``{% form %}``, ``{% component %}``, ``{% collect_styles %}``, and related tags to the builtins of its engine.
+A template of that engine never ``{% load %}`` the ``next.templatetags.*`` libraries.
+If the template engine reports ``Invalid block tag`` on one of these names, confirm that a ``TEMPLATES`` entry names ``next.templates.NextTemplates`` as its ``BACKEND`` and run ``manage.py check``, which reports a missing entry as :checkcode:`next.apps.E005`.
+A template rendered by another engine has none of these tags, see :ref:`ref-template-tags-backend`.
 
 ``template.djx`` edits and hot reload
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -22,7 +22,7 @@ htmx drives the form only when that runtime is off the page, so a project that h
    }
 
 The two runtimes never claim the same ``data-next-action`` form.
-See :ref:`Runtime script options <topics-static-js-runtime-script-options>` for the other injection policies.
+See :ref:`Runtime script options <topics-assets-js-runtime-script-options>` for the other injection policies.
 
 Solution
 --------

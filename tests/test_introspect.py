@@ -1,4 +1,5 @@
 import functools
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -8,10 +9,12 @@ from asgiref.sync import async_to_sync
 from next.errors import AsyncCallableError
 from next.introspect import (
     callable_name,
+    current_load,
     declared_file,
     defining_file,
     is_async_callable,
     is_coroutine_callable,
+    loading,
     refuse_async,
     registering_file,
 )
@@ -320,11 +323,16 @@ class TestRefuseAsync:
     def test_sync_callable_passes(self) -> None:
         refuse_async(_sync_view, "page.py render")
 
-    def test_async_generator_raises(self) -> None:
+    def test_async_generator_raises_naming_the_kind(self) -> None:
         with pytest.raises(
             AsyncCallableError, match=r'The page\.py render "_async_stream"'
-        ):
+        ) as caught:
             refuse_async(_async_stream, "page.py render")
+        assert caught.value.generator is True
+        assert '"_async_stream"' in str(caught.value)
+        assert ") is an async generator, which its call cannot take." in str(
+            caught.value
+        )
 
     def test_async_callable_raises_naming_role_and_file(self) -> None:
         with pytest.raises(AsyncCallableError) as caught:
@@ -333,5 +341,103 @@ class TestRefuseAsync:
         message = str(caught.value)
         assert message.startswith('The page.py render "_async_view"')
         assert __file__ in message
-        assert "next.dj pages, context and actions are sync" in message
+        assert "may be 'async def' and return its value, but never an async" in message
+        assert "An action handler, a form hook and a form factory are plain" in message
         assert caught.value.role == "page.py render"
+        assert caught.value.generator is False
+        assert ") is an 'async def' function, which its call cannot take." in message
+
+
+class TestLoading:
+    """`loading` names the file a loader executes, with the work its end settles."""
+
+    def test_no_load_is_under_way_outside_a_block(self) -> None:
+        assert current_load() is None
+
+    def test_the_innermost_load_answers_and_the_outer_one_returns(
+        self, tmp_path
+    ) -> None:
+        page, card = tmp_path / "page.py", tmp_path / "component.py"
+
+        with loading(page, "page_module") as outer:
+            with loading(card, "component_module") as inner:
+                assert current_load() is inner
+            assert current_load() is outer
+
+        assert (outer.file, outer.module_name) == (page, "page_module")
+        assert current_load() is None
+
+    def test_a_load_on_another_thread_is_not_seen(self, tmp_path) -> None:
+        entered, read = threading.Event(), threading.Event()
+        seen: list[object] = []
+
+        def other() -> None:
+            entered.wait()
+            seen.append(current_load())
+            read.set()
+
+        thread = threading.Thread(target=other)
+        thread.start()
+        with loading(tmp_path / "page.py", "page_module") as load:
+            entered.set()
+            read.wait()
+            assert current_load() is load
+        thread.join()
+
+        assert seen == [None]
+
+    def test_deferred_work_runs_at_the_end_in_the_order_deferred(
+        self, tmp_path
+    ) -> None:
+        ran: list[str] = []
+
+        with loading(tmp_path / "page.py", "page_module") as load:
+            load.defer("first", lambda: ran.append("first"))
+            load.defer("second", lambda: ran.append("second"))
+            assert ran == []
+
+        assert ran == ["first", "second"]
+
+    def test_work_settled_early_runs_once(self, tmp_path) -> None:
+        ran: list[str] = []
+
+        with loading(tmp_path / "page.py", "page_module") as load:
+            load.defer("only", lambda: ran.append("only"))
+            load.settle("only")
+            load.settle("only")
+            load.settle("never deferred")
+            assert ran == ["only"]
+
+        assert ran == ["only"]
+
+    def test_the_end_runs_the_work_past_a_body_that_raises(self, tmp_path) -> None:
+        ran: list[str] = []
+
+        def body() -> None:
+            with loading(tmp_path / "page.py", "page_module") as load:
+                load.defer("kept", lambda: ran.append("kept"))
+                msg = "boom"
+                raise RuntimeError(msg)
+
+        with pytest.raises(RuntimeError, match="boom"):
+            body()
+
+        assert ran == ["kept"]
+        assert current_load() is None
+
+    def test_the_end_runs_the_work_past_a_piece_that_raises(self, tmp_path) -> None:
+        ran: list[str] = []
+
+        def refuse() -> None:
+            msg = "refused"
+            raise ValueError(msg)
+
+        def body() -> None:
+            with loading(tmp_path / "page.py", "page_module") as load:
+                load.defer("refused", refuse)
+                load.defer("kept", lambda: ran.append("kept"))
+
+        with pytest.raises(ValueError, match="refused"):
+            body()
+
+        assert ran == ["kept"]

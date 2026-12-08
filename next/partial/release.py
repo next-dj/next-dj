@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from next.assets.runtime import PROTOCOL_PAYLOAD_KEY, VERSION_PAYLOAD_KEY, payload_entry
 from next.caches import pure_cache
 from next.ports import ScriptShare
-from next.static.runtime import PROTOCOL_PAYLOAD_KEY, VERSION_PAYLOAD_KEY, payload_entry
 
 from .manager import asset_version
 from .stream import PROTOCOL

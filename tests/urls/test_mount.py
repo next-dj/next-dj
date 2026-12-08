@@ -466,7 +466,7 @@ class TestRoutedPages:
             _status("/audit/log/", "/about/")
             builds = {
                 getattr(build, "app", build): len(patterns)
-                for build, patterns in routed_pages._builds.items()
+                for build, patterns in routed_pages.builds().items()
             }
 
         assert builds == {"next": 1, "audit": 2}

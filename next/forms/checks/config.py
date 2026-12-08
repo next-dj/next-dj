@@ -9,15 +9,17 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached
+from next.conf.checks import error_for_misfit, error_for_wrong_shape
+from next.conf.shapes import misfits, shown
 from next.forms.backends import FormActionBackend, ResponseShaper
 from next.forms.codes import (
-    E_FORMS_ANCHOR_FILES_NOT_LIST,
+    E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE,
     E_FORMS_ANCHOR_FILES_NOT_STRINGS,
     E_FORMS_BACKEND_ENTRY_NOT_DICT,
     E_FORMS_BACKEND_NOT_IMPORTABLE,
     E_FORMS_BACKEND_NOT_STRING,
     E_FORMS_BACKEND_WRONG_BASE,
-    E_FORMS_BACKENDS_NOT_LIST,
+    E_FORMS_BACKENDS_NOT_A_SEQUENCE,
     E_FORMS_RENDER_INVALID_PAGE_NO_UID,
     E_FORMS_SHAPER_INVALID,
     E_FORMS_WIZARD_BACKEND_NOT_DICT,
@@ -26,7 +28,13 @@ from next.forms.codes import (
     E_FORMS_WIZARD_BACKEND_WRONG_BASE,
 )
 from next.forms.manager import form_action_manager
-from next.forms.wizard import FormWizardBackend
+from next.forms.wizard import (
+    CACHE_OPTIONS,
+    WIZARD_OPTIONS,
+    CacheFormWizardBackend,
+    FormWizardBackend,
+    usable_options,
+)
 
 
 _FORM_ACTION_BACKEND_SETTINGS_KEY = "FORM_ACTION_BACKENDS"
@@ -45,11 +53,11 @@ def check_form_action_backends_configuration(
     configs = raw.get(_FORM_ACTION_BACKEND_SETTINGS_KEY)
     if configs is None:
         return []
-    if not isinstance(configs, list):
+    if not isinstance(configs, list | tuple):
         key = _FORM_ACTION_BACKEND_SETTINGS_KEY
         return [
-            E_FORMS_BACKENDS_NOT_LIST.emit(
-                f"NEXT_FRAMEWORK[{key!r}] must be a list.", obj=settings
+            E_FORMS_BACKENDS_NOT_A_SEQUENCE.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must be a list or a tuple.", obj=settings
             )
         ]
     errors: list[CheckMessage] = []
@@ -192,7 +200,20 @@ def _validate_form_wizard_backend(config: object) -> list[CheckMessage]:
                 obj=settings,
             )
         ]
+    if issubclass(cls, CacheFormWizardBackend):
+        return _cache_option_errors(config.get("OPTIONS", {}))
     return []
+
+
+def _cache_option_errors(options: object) -> list[CheckMessage]:
+    """Return the `OPTIONS` misfits `CacheFormWizardBackend` refuses when built."""
+    if not usable_options(options):
+        return [error_for_wrong_shape(WIZARD_OPTIONS, "a dict", shown(options))]
+    return [
+        error_for_misfit(WIZARD_OPTIONS, misfit)
+        for misfit in misfits(options, CACHE_OPTIONS)
+        if not misfit.unknown
+    ]
 
 
 @register(NEXT)
@@ -205,11 +226,10 @@ def check_form_anchor_files(*args: object, **kwargs: object) -> list[CheckMessag
     if value is None:
         return []
     key = _FORM_ANCHOR_FILES_SETTINGS_KEY
-    # Only a list round-trips the settings merge, so tuples and sets are rejected here.
-    if not isinstance(value, list):
+    if not isinstance(value, list | tuple):
         return [
-            E_FORMS_ANCHOR_FILES_NOT_LIST.emit(
-                f"NEXT_FRAMEWORK[{key!r}] must be None or a list of strings.",
+            E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must be None, a list or a tuple of strings.",
                 obj=settings,
             )
         ]

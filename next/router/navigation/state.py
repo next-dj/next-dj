@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from next.assets.runtime import ROUTER_PAYLOAD_KEY
 from next.conf.router import router_enabled
 from next.marks import fragment_marks
 from next.pages.layouts import mint_response_id
@@ -13,7 +14,6 @@ from next.router.backends import ChromeDigest
 from next.router.declarations import page_router
 from next.router.manager import client_router
 from next.router.render import RouterRender, router_render
-from next.static.runtime import ROUTER_PAYLOAD_KEY
 
 from .marking import fragment_pass, marked_links, page_marking
 from .shell import NONE_FIXED, NOTHING, layout_entries, relocated, scanned_layouts
@@ -75,7 +75,7 @@ class Routing:
         self.fixed = fixed
         self.file_path = file_path
         self.purpose = purpose
-        entry, speculation = client_router.document()
+        entry, speculation = client_router.document(request)
         self.render = RouterRender(
             mint_response_id(request),
             entry,

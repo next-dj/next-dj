@@ -152,7 +152,10 @@ def _codec_entry(config: Mapping[str, Any]) -> CodecEntry:
 
 @dataclass(frozen=True, slots=True)
 class CompressionSettings:
-    """The `COMPRESSION` scope read once, each omitted key at its default."""
+    """The `COMPRESSION` scope read once, each omitted key at its default.
+
+    `written` names the keys the project wrote, so a default never counts as its choice.
+    """
 
     enabled: bool
     backends: tuple[CodecEntry, ...]
@@ -166,12 +169,21 @@ class CompressionSettings:
     coalesce: float
     respect_no_transform: bool
     exclude: str | None
+    written: frozenset[str]
 
 
 def read_settings(scope: Mapping[str, object]) -> CompressionSettings:
-    """Return the settings `scope` asks for, refusing a value outside its shape."""
+    """Return the settings `scope` asks for, refusing a value outside its shape.
+
+    The merge hands the default scope itself over when the project writes none.
+    """
     defaults: Mapping[str, Any] = FROZEN_DEFAULTS[SCOPE]
     enforce(f"NEXT_FRAMEWORK[{SCOPE!r}]", scope, SHAPE)
+    written = (
+        frozenset[str]()
+        if scope is defaults
+        else frozenset(SHAPE.keys).intersection(scope)
+    )
     return CompressionSettings(
         enabled=pick(scope, "ENABLED", flag, defaults),
         backends=tuple(map(_codec_entry, pick(scope, "BACKENDS", _entries, defaults))),
@@ -185,6 +197,7 @@ def read_settings(scope: Mapping[str, object]) -> CompressionSettings:
         coalesce=parse_duration(scope.get("COALESCE", defaults["COALESCE"])),
         respect_no_transform=pick(scope, "RESPECT_NO_TRANSFORM", flag, defaults),
         exclude=pick(scope, "EXCLUDE", optional_text, defaults),
+        written=written,
     )
 
 

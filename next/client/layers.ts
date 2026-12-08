@@ -15,7 +15,6 @@ import {
   ATTR_ZONE,
   HEADER_ORIGIN,
   HEADER_ZONE,
-  cssEscape,
   currentUrl as pageUrl,
   fire,
   pageKey,
@@ -138,6 +137,8 @@ export interface LayerStack {
 export interface Layers extends Omit<LayerStack, "toast"> {
   /** Close every layer above the address bar's URL after a popstate. */
   popstate(): void;
+  /** Settle the layers an envelope opened, once its ops have filled them. */
+  applied(): void;
   /** Harness seam, absent from the shipped bundles. */
   _reset(): void;
 }
@@ -149,6 +150,7 @@ export function createLayers(deps: LayerDeps): Layers {
   const doc = deps.document ?? document;
   const dialogAdapter = deps.dialog ?? nativeDialog();
   const stack: Layer[] = [];
+  const settling: (() => void)[] = [];
   let serial = 0;
 
   function topLayer(): Layer | undefined {
@@ -176,7 +178,7 @@ export function createLayers(deps: LayerDeps): Layers {
   // A page-scoped lookup searches only that page's subtree, an unmatched page
   // (its layer closed mid-flight) degrades to the top-down walk.
   function resolveZone(name: string, root: ParentNode, page?: string): Element | null {
-    const selector = `[${ATTR_ZONE}="${cssEscape(name)}"]`;
+    const selector = `[${ATTR_ZONE}="${CSS.escape(name)}"]`;
     if (page !== undefined) {
       const owner = topDown().find((layer) => layer.pushedUrl === page);
       if (owner !== undefined) return findIn(owner.root, selector);
@@ -319,8 +321,7 @@ export function createLayers(deps: LayerDeps): Layers {
           );
       }
       emit("partial:layer-opened", { opener, root });
-      // A server open fills its zone later in the envelope, whose ops end this task.
-      if (seed === undefined) queueMicrotask(settle);
+      if (seed === undefined) settling.push(settle);
       else {
         await deps.fetch({
           url: seed.href,
@@ -458,6 +459,9 @@ export function createLayers(deps: LayerDeps): Layers {
     head,
     size: () => stack.length,
     popstate,
+    applied() {
+      for (const settle of settling.splice(0)) settle();
+    },
   } satisfies Omit<Layers, "_reset"> as Layers;
 
   TEST: exposed._reset = () => {

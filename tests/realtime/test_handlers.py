@@ -8,6 +8,7 @@ from typing import cast
 from unittest.mock import call, create_autospec, patch
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next import realtime
@@ -16,9 +17,9 @@ from next.realtime.checks import check_realtime_settings, check_upstream_handler
 from next.realtime.errors import PoolFullError
 from next.realtime.handlers import (
     MAX_PATTERN_LENGTH,
+    EventRoute,
     Handler,
     HandlerRegistry,
-    Route,
     autodiscover_handlers,
     compile_pattern,
     dispatch,
@@ -193,19 +194,21 @@ class TestBinding:
     """A binding matches its own name and topic."""
 
     def test_an_invalid_name_leaves_no_matcher(self) -> None:
-        bound = Route.bind("room:{code}", "bad name", _first)
+        bound = EventRoute.bind("room:{code}", "bad name", _first)
         assert bound.valid is False
         assert bound.placeholders == 0
         assert bound.match("room:a", "bad name") is None
 
     def test_a_literal_pattern_matches_without_params(self) -> None:
-        bound = Route.bind("lobby", "typing", _first)
+        bound = EventRoute.bind("lobby", "typing", _first)
         assert bound.match("lobby", "typing") == {}
         assert bound.match("lobby", "cursor") is None
         assert bound.match("hall", "typing") is None
 
     def test_params_are_read_only(self) -> None:
-        params = Route.bind("room:{code}", "typing", _first).match("room:a", "typing")
+        params = EventRoute.bind("room:{code}", "typing", _first).match(
+            "room:a", "typing"
+        )
         assert params == {"code": "a"}
         with pytest.raises(TypeError):
             cast("dict[str, str]", params)["code"] = "b"
@@ -216,31 +219,31 @@ class TestRegistry:
 
     def test_add_keeps_registration_order_and_bumps_the_version(self) -> None:
         held = HandlerRegistry()
-        first = held.add(Route.bind("a:{x}", "typing", _first))
-        second = held.add(Route.bind("b:{x}", "typing", _second))
+        first = held.add(EventRoute.bind("a:{x}", "typing", _first))
+        second = held.add(EventRoute.bind("b:{x}", "typing", _second))
         assert list(held) == [first, second]
         assert len(held) == 2
         assert held.version == 2
 
     def test_the_same_function_again_replaces_its_pair(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _first))
-        again = held.add(Route.bind("a", "typing", _first))
+        held.add(EventRoute.bind("a", "typing", _first))
+        again = held.add(EventRoute.bind("a", "typing", _first))
         assert list(held) == [again]
         assert held.duplicates() == ()
 
     def test_a_redefined_function_replaces_its_pair(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _first))
+        held.add(EventRoute.bind("a", "typing", _first))
         reloaded = types.FunctionType(_first.__code__, globals(), "_first")
-        redefined = held.add(Route.bind("a", "typing", reloaded))
+        redefined = held.add(EventRoute.bind("a", "typing", reloaded))
         assert list(held) == [redefined]
         assert held.duplicates() == ()
 
     def test_another_function_is_kept_aside_as_a_duplicate(self) -> None:
         held = HandlerRegistry()
-        first = held.add(Route.bind("a", "typing", _first))
-        other = Route.bind("a", "typing", _second)
+        first = held.add(EventRoute.bind("a", "typing", _first))
+        other = EventRoute.bind("a", "typing", _second)
         assert held.add(other) is first
         assert list(held) == [first]
         assert held.duplicates() == ((first, other),)
@@ -248,49 +251,49 @@ class TestRegistry:
 
     def test_a_shared_decorator_keeps_two_modules_apart(self) -> None:
         held = HandlerRegistry()
-        first = held.add(Route.bind("a", "typing", _shared(_defined_in("one.py"))))
-        other = Route.bind("a", "typing", _shared(_defined_in("two.py")))
+        first = held.add(EventRoute.bind("a", "typing", _shared(_defined_in("one.py"))))
+        other = EventRoute.bind("a", "typing", _shared(_defined_in("two.py")))
         assert held.add(other) is first
         assert held.duplicates() == ((first, other),)
 
     def test_a_shared_decorator_over_a_redefinition_replaces_its_pair(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _shared(_defined_in("one.py"))))
-        again = held.add(Route.bind("a", "typing", _shared(_defined_in("one.py"))))
+        held.add(EventRoute.bind("a", "typing", _shared(_defined_in("one.py"))))
+        again = held.add(EventRoute.bind("a", "typing", _shared(_defined_in("one.py"))))
         assert list(held) == [again]
         assert held.duplicates() == ()
 
     def test_two_definitions_in_one_file_are_duplicates(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _defined_in("one.py")))
-        held.add(Route.bind("a", "typing", _defined_in("one.py", line=9)))
+        held.add(EventRoute.bind("a", "typing", _defined_in("one.py")))
+        held.add(EventRoute.bind("a", "typing", _defined_in("one.py", line=9)))
         assert len(held.duplicates()) == 1
 
     def test_a_closure_without_wraps_is_a_duplicate(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _unnamed(_first)))
-        held.add(Route.bind("a", "typing", _unnamed(_second)))
+        held.add(EventRoute.bind("a", "typing", _unnamed(_first)))
+        held.add(EventRoute.bind("a", "typing", _unnamed(_second)))
         assert len(held.duplicates()) == 1
 
     def test_a_wrapper_cycle_is_a_duplicate(self) -> None:
         looped = _shared(_first)
         looped.__wrapped__ = looped
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", looped))
-        held.add(Route.bind("a", "typing", _shared(_first)))
+        held.add(EventRoute.bind("a", "typing", looped))
+        held.add(EventRoute.bind("a", "typing", _shared(_first)))
         assert len(held.duplicates()) == 1
 
     def test_a_handler_without_code_is_a_duplicate(self) -> None:
         held = HandlerRegistry()
-        first = held.add(Route.bind("a", "typing", print))
-        assert held.add(Route.bind("a", "typing", repr)) is first
+        first = held.add(EventRoute.bind("a", "typing", print))
+        assert held.add(EventRoute.bind("a", "typing", repr)) is first
         assert len(held.duplicates()) == 1
 
     def test_the_fewest_placeholders_win_then_the_first(self) -> None:
         held = HandlerRegistry()
-        wide = held.add(Route.bind("room:{code}", "typing", _first))
-        held.add(Route.bind("{kind}:{code}", "typing", _second))
-        exact = held.add(Route.bind("room:lobby", "typing", _second))
+        wide = held.add(EventRoute.bind("room:{code}", "typing", _first))
+        held.add(EventRoute.bind("{kind}:{code}", "typing", _second))
+        exact = held.add(EventRoute.bind("room:lobby", "typing", _second))
         assert held.resolve("room:lobby", "typing") == (exact, {})
         assert held.resolve("room:abc", "typing") == (wide, {"code": "abc"})
         assert held.resolve("room:abc", "cursor") is None
@@ -301,24 +304,24 @@ class TestRegistry:
             ("{kind}:lobby", "room:{code}"),
         ):
             held = HandlerRegistry()
-            first = held.add(Route.bind(patterns[0], "typing", _first))
-            held.add(Route.bind(patterns[1], "typing", _second))
+            first = held.add(EventRoute.bind(patterns[0], "typing", _first))
+            held.add(EventRoute.bind(patterns[1], "typing", _second))
             resolved = held.resolve("room:lobby", "typing")
             assert resolved is not None
             assert resolved[0] is first
 
     def test_fewer_placeholders_beat_an_earlier_binding_with_more(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("{kind}:{code}", "typing", _first))
-        narrow = held.add(Route.bind("room:{code}", "typing", _second))
+        held.add(EventRoute.bind("{kind}:{code}", "typing", _first))
+        narrow = held.add(EventRoute.bind("room:{code}", "typing", _second))
         resolved = held.resolve("room:abc", "typing")
         assert resolved is not None
         assert resolved[0] is narrow
 
     def test_resolve_reads_only_the_routes_of_the_event_name(self) -> None:
         held = HandlerRegistry()
-        cursor = held.add(Route.bind("{kind}:{code}", "cursor", _first))
-        typing = held.add(Route.bind("{kind}:{code}", "typing", _second))
+        cursor = held.add(EventRoute.bind("{kind}:{code}", "cursor", _first))
+        typing = held.add(EventRoute.bind("{kind}:{code}", "typing", _second))
         assert held.resolve("room:abc", "typing") == (
             typing,
             {"kind": "room", "code": "abc"},
@@ -331,16 +334,16 @@ class TestRegistry:
 
     def test_a_replaced_pair_resolves_to_the_new_route(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("room:{code}", "typing", _first))
-        again = held.add(Route.bind("room:{code}", "typing", _first))
+        held.add(EventRoute.bind("room:{code}", "typing", _first))
+        again = held.add(EventRoute.bind("room:{code}", "typing", _first))
         resolved = held.resolve("room:abc", "typing")
         assert resolved is not None
         assert resolved[0] is again
 
     def test_reset_drops_everything(self) -> None:
         held = HandlerRegistry()
-        held.add(Route.bind("a", "typing", _first))
-        held.add(Route.bind("a", "typing", _second))
+        held.add(EventRoute.bind("a", "typing", _first))
+        held.add(EventRoute.bind("a", "typing", _second))
         held.reset()
         assert len(held) == 0
         assert held.duplicates() == ()
@@ -467,7 +470,7 @@ class TestPoolThreads:
         def typing(event: Upstream) -> None:
             threads.append(threading.current_thread().name)
 
-        asyncio.run(Route.bind("lobby", "typing", typing)(_upstream()))
+        asyncio.run(EventRoute.bind("lobby", "typing", typing)(_upstream()))
         assert threads[0].startswith("next-handler")
         assert permits.acquire(blocking=False)
 
@@ -527,7 +530,7 @@ class TestPoolThreads:
     def test_an_async_handler_behind_a_wrapper_runs_on_the_loop(
         self, handler: Handler
     ) -> None:
-        assert Route.bind("lobby", "typing", handler).pooled is False
+        assert EventRoute.bind("lobby", "typing", handler).pooled is False
 
     def test_a_sync_handler_returning_a_coroutine_is_awaited(
         self, permits: threading.BoundedSemaphore
@@ -540,7 +543,7 @@ class TestPoolThreads:
         def typing(event: Upstream) -> Awaitable[None]:
             return finish(event)
 
-        route = Route.bind("lobby", "typing", typing)
+        route = EventRoute.bind("lobby", "typing", typing)
         asyncio.run(route(_upstream()))
         assert route.pooled is True
         assert done == ["typing"]
@@ -592,13 +595,17 @@ class TestModules:
             autodiscover_handlers()
         imported.assert_has_calls([call("a"), call("b.c")])
 
-    def test_an_invalid_value_imports_nothing(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "a.b"}}):
-            assert handler_modules() == ()
+    def test_an_invalid_value_refuses_the_read(self) -> None:
+        with (
+            override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "a.b"}}),
+            pytest.raises(ImproperlyConfigured, match=r"\['HANDLERS'\] must be None"),
+        ):
+            handler_modules()
 
     @pytest.mark.parametrize(
         ("modules", "expected"),
         [
+            (None, True),
             ([], True),
             (("a", "a.b_c"), True),
             ("a.b", False),
@@ -618,12 +625,12 @@ class TestChecks:
     @pytest.mark.parametrize("value", ["a.b", ["a b"], 3])
     def test_an_invalid_handlers_setting_is_an_error(self, value: object) -> None:
         with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": value}}):
-            assert "next.realtime.E021" in check_ids(check_realtime_settings())
+            assert "next.realtime.E043" in check_ids(check_realtime_settings())
 
     @pytest.mark.parametrize("value", [None, [], ["a.realtime"]])
     def test_a_valid_handlers_setting_passes(self, value: object) -> None:
         with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": value}}):
-            assert "next.realtime.E021" not in check_ids(check_realtime_settings())
+            assert "next.realtime.E043" not in check_ids(check_realtime_settings())
 
     def test_a_clean_registry_passes(self, registry: HandlerRegistry) -> None:
         realtime.on("room:{code}", "typing")(_first)

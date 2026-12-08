@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
     from .context import ResolutionContext
     from .plan import AsyncParameterFiller, ParameterFiller, Reach
-    from .resolver import DependencyResolver
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +130,6 @@ class RegisteredParameterProvider(ABC):
     A provider that only reads the context in memory sets `blocking` to False.
     """
 
-    resolver: ClassVar[DependencyResolver]
     priority: ClassVar[int] = 100
     blocking: ClassVar[bool] = True
 

@@ -26,7 +26,7 @@ First full-stack app
 5. :doc:`/content/topics/forms/index`
 6. :doc:`/content/topics/partial-rendering/index`
 7. :doc:`/content/topics/boundaries/index` and :doc:`/content/topics/router/index`
-8. :doc:`/content/topics/static-assets/index`
+8. :doc:`/content/topics/assets/index`
 9. :doc:`/content/topics/access` and :doc:`/content/topics/permissions`
 10. :doc:`/content/topics/seo/index`
 11. :doc:`/content/topics/realtime`
@@ -37,7 +37,7 @@ Customize the pipeline
 ~~~~~~~~~~~~~~~~~~~~~~
 
 1. :doc:`/content/topics/extending`
-2. :doc:`/content/topics/static-assets/backends`
+2. :doc:`/content/topics/assets/backends`
 3. :doc:`/content/topics/forms/backends`
 4. :doc:`/content/topics/signals`
 5. :doc:`/content/internals/overview`

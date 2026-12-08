@@ -14,34 +14,27 @@ import {
   ATTR_URL,
   ATTR_ZONE,
   LESS_SUFFIX,
+  MORE_SUFFIX,
   RESTORE_PARAM,
-  cssEscape,
+  asUrl,
 } from "./protocol";
-import type { Settled } from "./wire";
+import type { Outcome } from "./wire";
 
 const BATCH = ATTR_BATCH;
 
-export type MoreHost = Pick<Kernel, "partial">;
-
-// A `{% more %}` or `{% less %}` request in flight, the list it grows and its page.
-interface Run {
-  list: string;
-  link: HTMLAnchorElement;
-  param: string;
-  token: string;
-}
+export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
 
 // The page token a batch of rows came with, null for the first page.
 type Token = string | null | undefined;
 
 export function createMore(
-  { partial }: MoreHost,
+  { partial, serve, amend }: MoreHost,
   listening: AddEventListenerOptions = {},
 ): void {
   const doc = document;
-  const runs = new Map<string, Run>();
-  // The failed loads of each list in a row, so a deferred sentinel retries with backoff.
-  const failures = new Map<string, number>();
+  // The latest load of each link target still in flight or waiting to retry, so the
+  // link its answer mounts stamps no row ahead of the batch.
+  const loading = new Map<string, object>();
   // The page token each batch of rows came with, read back when pruning moves the
   // "less" link to the oldest batch still on screen.
   const backs = new Map<Token, Token>();
@@ -82,10 +75,11 @@ export function createMore(
     scrollBy(0, zone.getBoundingClientRect().bottom - bottom);
     const back = backs.get(stamps[cut]);
     const less = doc.querySelector<HTMLAnchorElement>(
-      `[${ATTR_ZONE}="${cssEscape(`${list}${LESS_SUFFIX}`)}"] a[href]`,
+      `[${ATTR_ZONE}="${CSS.escape(`${list}${LESS_SUFFIX}`)}"] a[href]`,
     );
     if (less === null || !back) return;
-    const href = new URL(less.href);
+    const href = asUrl(less.href);
+    if (href === undefined) return;
     href.searchParams.set(param, back);
     href.searchParams.delete(RESTORE_PARAM);
     less.href = href.href;
@@ -95,81 +89,72 @@ export function createMore(
     }
   }
 
-  function settle(
-    sentinel: string,
-    { list, link, param, token }: Run,
-    status: string,
-  ): void {
-    const zone = zoneOf(list);
-    if (status === "error" && link.hasAttribute(ATTR_DEFER)) {
-      const failed = (failures.get(list) ?? 0) + 1;
-      failures.set(list, failed);
-      if (failed < 4)
-        setTimeout(
-          () => !listening.signal?.aborted && link.isConnected && link.click(),
-          500 * 2 ** failed,
-        );
+  // The list a link pages and the zone holding the link, as its target names them.
+  const listOf = (target: string): string => target.replace(/,.*/, "");
+  const pages = (target: string, suffix: string): boolean =>
+    target === `${listOf(target)},${listOf(target)}${suffix}`;
+
+  // Send until an answer lands, a failure loading again with backoff while it may.
+  async function load(
+    send: () => Promise<Outcome>,
+    retries: number,
+    may: () => boolean,
+  ): Promise<Outcome> {
+    let outcome = await send();
+    for (let failed = 1; outcome.status === "error" && failed <= retries; failed++) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** failed));
+      if (!may()) break;
+      outcome = await send();
     }
-    if (status !== "ok" || zone === null) return;
-    failures.delete(list);
-    if (sentinel.endsWith(LESS_SUFFIX)) {
+    return outcome;
+  }
+
+  serve("page", async (link, request) => {
+    const target = request.zone;
+    const list = listOf(target);
+    const less = pages(target, LESS_SUFFIX);
+    const param = link.getAttribute(ATTR_PARAM) ?? "page";
+    const token = asUrl(request.url, location.href)?.searchParams.get(param);
+    if ((!less && !pages(target, MORE_SUFFIX)) || typeof token !== "string")
+      return partial.fetch(request);
+    // Read before the send, as the answer may morph this link into the next one.
+    const back = link.getAttribute(ATTR_BACK);
+    const mode = link.getAttribute(ATTR_URL);
+    const limit = Number(link.getAttribute(ATTR_PRUNE));
+    const run = {};
+    loading.set(target, run);
+    const latest = (): boolean => loading.get(target) === run;
+    // A sentinel that failed loads again, unless it left or a newer load took over.
+    const outcome = await load(
+      () => partial.fetch(request),
+      link.hasAttribute(ATTR_DEFER) ? 3 : 0,
+      () => !listening.signal?.aborted && link.isConnected && latest(),
+    );
+    if (latest()) loading.delete(target);
+    const zone = zoneOf(list);
+    if (outcome.status !== "ok" || zone === null) return outcome;
+    if (less) {
       const top = zone.querySelector(`:scope>[${BATCH}]`);
       if (top) backs.set(top.getAttribute(BATCH), token);
       stamp(zone, [null]);
-      return;
+      return outcome;
     }
-    stamp(zone, [link.getAttribute(ATTR_BACK)]);
-    const mode = link.getAttribute(ATTR_URL);
-    const limit = Number(link.getAttribute(ATTR_PRUNE));
+    stamp(zone, [back]);
     if (mode !== null) {
       const url = new URL(location.href);
       url.searchParams.set(param, token);
       // The value names the pager, so the server reads back that pager alone.
       url.searchParams.set(RESTORE_PARAM, param);
-      const href = url.pathname + url.search + url.hash;
-      partial.apply({
-        version: "",
-        ops: [{ op: "url", href, action: mode, quiet: true }],
-      });
+      amend(url.pathname + url.search + url.hash, mode === "replace" ? mode : "push");
     }
     if (limit > 0) prune(zone, list, param, limit);
-  }
+    return outcome;
+  });
 
-  function onRequest(event: Event): void {
-    const { url, intent } = (
-      event as CustomEvent<{ url: string; intent: { zone?: string } }>
-    ).detail;
-    const zones = intent.zone ?? "";
-    const sentinel = zones.split(",")[1] ?? "";
-    if (!/-(more|less)$/.test(sentinel)) return;
-    const link = doc.querySelector<HTMLAnchorElement>(
-      `[${ATTR_ZONE}="${cssEscape(sentinel)}"] a[${ATTR_TARGET}]`,
-    );
-    if (link?.getAttribute("href") !== url || link.getAttribute(ATTR_TARGET) !== zones)
-      return;
-    const param = link.getAttribute(ATTR_PARAM) ?? "page";
-    const token = new URL(url, location.href).searchParams.get(param);
-    if (token !== null)
-      runs.set(sentinel, { list: zones.replace(/,.*/, ""), link, param, token });
-  }
-
-  function onSettled(event: Event): void {
-    const { zones, status } = (event as CustomEvent<Settled>).detail;
-    for (const name of zones) {
-      const run = runs.get(name);
-      runs.delete(name);
-      if (run !== undefined) settle(name, run, status);
-    }
-  }
-
-  doc.addEventListener("partial:before-request", onRequest, listening);
-  doc.addEventListener("partial:settled", onSettled, listening);
   partial.onMount(`a[${ATTR_URL}],a[${ATTR_PRUNE}]`, (link) => {
     const target = link.getAttribute(ATTR_TARGET) ?? "";
-    const list = target.replace(/,.*/, "");
-    const zone = zoneOf(list);
-    const sentinel = `${list}-more`;
-    if (zone === null || target !== `${list},${sentinel}` || runs.has(sentinel)) return;
+    const zone = zoneOf(listOf(target));
+    if (zone === null || !pages(target, MORE_SUFFIX) || loading.has(target)) return;
     stamp(zone, [null, ...(link.getAttribute(ATTR_BACKS)?.split(" ") ?? [])]);
   });
 }

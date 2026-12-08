@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, Final
 
 from django.apps import apps
 from django.conf import settings
-from django.utils.functional import Promise
 
 from next.checks import NEXT, SEO, register
 from next.checks.common import errors_for_unknown_keys, raw_scope, takes_request
@@ -18,7 +17,7 @@ from .codes import (
     W_SITE_URL_UNSET,
     W_SITE_URL_UNSET_WILDCARD_HOSTS,
 )
-from .config import SITE_KEYS, url_rule
+from .config import SITE_KEYS, indexable_usable, name_usable, url_rule, url_usable
 
 
 if TYPE_CHECKING:
@@ -33,16 +32,8 @@ _PREFIX: Final = f"NEXT_FRAMEWORK[{_SCOPE!r}]"
 _SITES_APP: Final = "django.contrib.sites"
 
 
-def _url_usable(value: object) -> bool:
-    return value is None or url_rule(value) is not None
-
-
-def _indexable_usable(value: object) -> bool:
-    return value == AUTO or isinstance(value, bool) or callable(value)
-
-
 def _signature_error(key: str, func: Callable[..., Any]) -> CheckMessage:
-    """Return `next.site.E001` for a callable that cannot take the request alone."""
+    """Return `next.site.E002` for a callable that cannot take the request alone."""
     return E_SITE_VALUE_INVALID.emit(
         f"{_PREFIX}[{key!r}] is {describe_callable(func)}, which cannot be called "
         "with the request as its one positional argument, so every call raises. "
@@ -61,7 +52,7 @@ def _site_error(key: str, value: object, expected: str) -> CheckMessage:
 
 @register(NEXT, SEO)
 def check_site_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate the `SITE` values (`next.site.E001`) and its keys (`next.conf.E001`)."""
+    """Validate the `SITE` values (`next.site.E002`) and its keys (`next.conf.E001`)."""
     scope = raw_scope(_SCOPE)
     if scope is None:
         return []
@@ -70,7 +61,7 @@ def check_site_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
     rule = url_rule(url)
     if callable(rule) and not takes_request(rule):
         errors.append(_signature_error("URL", rule))
-    elif not _url_usable(url):
+    elif not url_usable(url):
         errors.append(
             _site_error(
                 "URL",
@@ -80,12 +71,12 @@ def check_site_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
             )
         )
     name = scope.get("NAME")
-    if name is not None and not isinstance(name, str | Promise):
+    if not name_usable(name):
         errors.append(_site_error("NAME", name, "the site name as text"))
     indexable = scope.get("INDEXABLE", AUTO)
     if callable(indexable) and not takes_request(indexable):
         errors.append(_signature_error("INDEXABLE", indexable))
-    elif not _indexable_usable(indexable):
+    elif not indexable_usable(indexable):
         errors.append(
             _site_error(
                 "INDEXABLE",

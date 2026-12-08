@@ -68,9 +68,9 @@ def release_connections(discarded: set[str]) -> None:
 
 
 def _discard(conn: BaseDatabaseWrapper, discarded: set[str]) -> None:
-    """Close `conn`, which ends its transaction, so no next task inherits it.
+    """Close `conn`, ending its transaction, and drop it so the thread opens a new one.
 
-    No public call exits a block whose `Atomic` the task dropped, so the flag goes.
+    Closed inside a block whose `Atomic` the task dropped, the old wrapper stays marked.
     """
     if conn.alias not in discarded:
         discarded.add(conn.alias)
@@ -79,9 +79,8 @@ def _discard(conn: BaseDatabaseWrapper, discarded: set[str]) -> None:
             "pool closed it, which rolls its transaction back.",
             conn.alias,
         )
-    conn.in_atomic_block = False
-    conn.closed_in_transaction = False
     close(conn)
+    del connections[conn.alias]
 
 
 __all__ = [

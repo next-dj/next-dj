@@ -193,6 +193,7 @@ class ActionMeta(_ActionIdentity, total=False):
     form_class: "type[django_forms.Form] | Callable[..., Any] | None"
     wizard_class: "type[FormWizard] | None"
     guard: ActionGuard | None
+    public: bool
     requires_runtime: bool
     transport: "Transport"
     atomic: AtomicOverride
@@ -221,6 +222,8 @@ class ActionRegistration:
     form_class: "type[django_forms.Form] | Callable[..., Any] | None" = None
     wizard_class: "type[FormWizard] | None" = None
     guard: ActionGuard | None = None
+    public: bool = False
+    """Whether the action is declared open to everyone its origin page admits."""
     requires_runtime: bool = False
     """Whether every form posting here submits through the client runtime."""
     transport: "Transport" = "http"
@@ -252,14 +255,14 @@ class ResponseShaper(Protocol):
         backend: "FormActionBackend",
         request: "HttpRequest",
         outcome: ActionOutcome,
-    ) -> "HttpResponse | None":
+    ) -> "HttpResponseBase | None":
         """Return the response for one outcome, `None` to leave it to the default."""
 
     def validate(
         self,
         backend: "FormActionBackend",
         request: "HttpRequest",
-        form: "BaseForm | BaseFormSet",
+        form: "BaseForm | BaseFormSet[BaseForm]",
         *,
         action_name: str,
         uid: str,
@@ -385,7 +388,7 @@ class FormActionBackend(ABC):
         self,
         request: "HttpRequest",
         action_name: str,
-        form: "BaseForm | BaseFormSet | None",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,
@@ -401,7 +404,7 @@ class FormActionBackend(ABC):
 
     def shape_response(
         self, request: "HttpRequest", outcome: ActionOutcome
-    ) -> "HttpResponse":
+    ) -> "HttpResponseBase":
         """Turn one pipeline outcome into the HTTP response.
 
         The response shaper answers first, the default envelope takes what it declines.
@@ -438,6 +441,8 @@ def _action_meta(registration: ActionRegistration, uid: str) -> ActionMeta:
         meta["wizard_class"] = registration.wizard_class
     if registration.guard is not None:
         meta["guard"] = registration.guard
+    if registration.public:
+        meta["public"] = True
     if registration.requires_runtime:
         meta["requires_runtime"] = True
     if registration.transport != "http":
@@ -700,7 +705,7 @@ class RegistryFormActionBackend(FormActionBackend):
         self,
         request: "HttpRequest",
         action_name: str,
-        form: "BaseForm | BaseFormSet | None",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,

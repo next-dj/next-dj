@@ -1,5 +1,4 @@
 import asyncio
-import importlib
 import logging
 import threading
 from collections.abc import Awaitable, Iterator
@@ -7,12 +6,14 @@ from collections.abc import Awaitable, Iterator
 import pytest
 from django.http import Http404
 
+import next.deps.resolver as resolver_module
 from next.caches import BoundedCache
 from next.deps import (
     DependencyCycleError,
     DependencyResolver,
     Depends,
     RegisteredParameterProvider,
+    UnansweredParameterError,
     UnknownDependencyError,
 )
 from next.deps.cache import DependencyCache, RequestMemo, request_memo
@@ -27,8 +28,6 @@ from next.testing import make_resolution_context
 from tests.support import inspect_parameter
 from tests.support.deps import UnhashableHandler
 
-
-_resolver_module = importlib.import_module("next.deps.resolver")
 
 PURE = "pure"
 BLOCKING = Colour.BLOCKING
@@ -511,22 +510,20 @@ class TestAresolve:
         assert pure.threads == [loop_thread]
         assert runner.calls == 0
 
-    @pytest.mark.parametrize(
-        ("claims", "expected"),
-        [
-            pytest.param(True, "D", id="claimed"),
-            pytest.param(False, None, id="fallback"),
-        ],
-    )
-    def test_a_blocking_candidate_is_asked_inside_the_segment(
-        self, claims, expected
-    ) -> None:
-        instance = DependencyResolver(Deferring("x", "D", claims=claims))
+    def test_a_blocking_candidate_is_asked_inside_the_segment(self) -> None:
+        instance = DependencyResolver(Deferring("x", "D", claims=True))
         runner = InlineRunner()
         context = make_resolution_context()
-        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {
-            "x": expected
-        }
+        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {"x": "D"}
+        assert runner.calls == 1
+
+    def test_a_declining_blocking_candidate_leaves_the_segment_raising(self) -> None:
+        instance = DependencyResolver(Deferring("x", "D", claims=False))
+        runner = InlineRunner()
+        context = make_resolution_context()
+        with pytest.raises(UnansweredParameterError, match='"x"') as caught:
+            _drive(runner, lambda: instance.aresolve(_one, context))
+        assert caught.value.func is _one
         assert runner.calls == 1
 
     def test_each_segment_is_one_runner_call_in_signature_order(self) -> None:
@@ -955,7 +952,7 @@ class TestNamedAsyncDependencies:
         async def feed() -> str:
             return "async"
 
-        monkeypatch.setattr(_resolver_module, "bridge", counting)
+        monkeypatch.setattr(resolver_module, "bridge", counting)
         instance.register_dependency("feed", feed)
         cache: dict[str, object] = {}
         for _ in range(3):
@@ -976,7 +973,7 @@ class TestNamedAsyncDependencies:
         async def feed() -> str:
             return "async"
 
-        monkeypatch.setattr(_resolver_module, "bridge", counting)
+        monkeypatch.setattr(resolver_module, "bridge", counting)
         instance.register_dependency("feed", feed)
         cache = DependencyCache()
         cache.mark_in_progress("feed")
@@ -1239,8 +1236,8 @@ class TestAsyncDependencyError:
         assert error.role == "dependency-injected callable"
         assert "_atarget" in error.subject
         message = str(error)
-        assert "await resolver.aresolve(func, context)" in message
-        assert "await resolver.acall(func, context)" in message
+        assert "await current_resolver().aresolve(func, context)" in message
+        assert "await current_resolver().acall(func, context)" in message
 
     def test_an_async_generator_is_told_to_return_its_value(self) -> None:
         message = str(AsyncDependencyError(_agen, name="feed"))
@@ -1251,10 +1248,18 @@ class TestAsyncDependencyError:
     def test_a_named_bind_is_named_in_the_role(self) -> None:
         assert AsyncDependencyError(_afactory, name="feed").role == "dependency 'feed'"
 
+    @pytest.mark.parametrize(
+        ("func", "generator"),
+        [(_atarget, False), (_agen, True)],
+        ids=["coroutine", "generator"],
+    )
+    def test_the_generator_flag_names_the_kind(self, func, generator) -> None:
+        assert AsyncDependencyError(func).generator is generator
+
     @pytest.mark.parametrize("func", [_atarget, _agen], ids=["coroutine", "generator"])
     def test_the_sync_compile_refuses_an_async_target(self, func) -> None:
         instance = DependencyResolver()
-        with pytest.raises(AsyncDependencyError, match=r"resolver\.acall"):
+        with pytest.raises(AsyncDependencyError, match=r"current_resolver\(\)\.acall"):
             instance.resolve_dependencies(func)
         assert introspect_key(func) not in instance._plan_cache
 

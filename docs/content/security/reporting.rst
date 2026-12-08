@@ -21,7 +21,7 @@ What to include
 A complete report contains the following.
 
 - Include dependency versions that match your environment, for example a lock file or the output of ``pip freeze``.
-- Name the affected subsystem, for example pages, components, forms, urls, partial, permissions, realtime, seo, site, static, deps, server, or conf.
+- Name the affected subsystem, for example pages, components, forms, urls, partial, permissions, realtime, seo, site, assets, deps, server, or conf.
 - Add a reproducible test case or at minimum a step by step description.
 - Describe the observed impact, including any account or data exposure.
 - Suggest mitigations if you have any.

@@ -178,6 +178,15 @@ class TestResultRedirectBecomesVisit:
         ops = envelope_of(response).ops
         assert ops == [{"op": "visit", "href": "/done/"}]
 
+    def test_returned_row_travels_as_a_visit_to_its_canonical_url(
+        self, next_client: NextClient
+    ) -> None:
+        response = next_client.post_action(
+            "instance_redirect_form", {"name": "ok"}, origin="/", partial="form"
+        )
+        assert response.status_code == 200
+        assert envelope_of(response).ops == [{"op": "visit", "href": "/groups/ok/"}]
+
     def test_external_redirect_carries_full_navigation_marker(
         self, next_client: NextClient
     ) -> None:

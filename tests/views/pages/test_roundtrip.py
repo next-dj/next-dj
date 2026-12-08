@@ -1020,12 +1020,26 @@ class TestPageGuards:
     def test_the_default_binding_refuses_a_token_another_visitor_replays(
         self, pages: Path, url: str
     ) -> None:
+        other = User.objects.create_user("other", password="x", is_staff=True)
         with _routed(pages):
             _html, (found,) = _shell(_logged(_staff()), url)
             host.RUNS.clear()
-            replayed = _logged(_user("other")).get(url, headers=_sent(found))
+            replayed = _logged(other).get(url, headers=_sent(found))
         assert (replayed.status_code, replayed.content) == (403, b"")
         assert replayed.get("X-Next-Reload") == "refused"
+        assert host.RUNS == []
+
+    @pytest.mark.parametrize(("url", "status"), [("/gp/", 403), ("/gn/", 404)])
+    def test_a_replay_the_guard_refuses_never_reaches_its_token(
+        self, pages: Path, url: str, status: int
+    ) -> None:
+        with _routed(pages):
+            _html, (found,) = _shell(_logged(_staff()), url)
+            host.RUNS.clear()
+            other = _logged(_user("other"))
+            page = other.get(url)
+            replayed = other.get(url, headers=_sent(found))
+        assert (replayed.status_code, replayed.content) == (status, page.content)
         assert host.RUNS == []
 
     def test_the_visitor_the_guard_admits_gets_the_component(self, pages: Path) -> None:
@@ -1035,18 +1049,21 @@ class TestPageGuards:
             response = staff.get("/gp/", headers=_sent(found))
         assert _op(response)["html"] == "<p>secret 7</p>"
 
-    def test_a_garbage_token_is_refused_before_any_guard(self, pages: Path) -> None:
+    def test_a_garbage_token_meets_the_guard_of_the_page_first(
+        self, pages: Path
+    ) -> None:
+        headers = {
+            "X-Next-Request": "1",
+            "X-Next-Zone": "b-0a0b0c0d-0",
+            "X-Next-Boundary": "garbage",
+        }
         with _routed(pages):
-            response = Client().get(
-                "/gp/",
-                headers={
-                    "X-Next-Request": "1",
-                    "X-Next-Zone": "b-0a0b0c0d-0",
-                    "X-Next-Boundary": "garbage",
-                },
-            )
-        assert response.status_code == 403
-        assert response.content == b""
+            page = Client().get("/gp/")
+            refused = Client().get("/gp/", headers=headers)
+            opened = _logged(_staff()).get("/gp/", headers=headers)
+        assert (refused.status_code, refused.content) == (403, page.content)
+        assert (opened.status_code, opened.content) == (403, b"")
+        assert refused.get("X-Next-Reload") == opened.get("X-Next-Reload") == "refused"
 
     def test_a_page_refusal_that_raises_is_sent_private(self, pages: Path) -> None:
         with _routed(pages):
@@ -1208,7 +1225,11 @@ class TestReflection:
         self, pages: Path
     ) -> None:
         with _routed(pages, CARRIER="query"):
-            response = Client().get("/echo/?q=1&_nb=SENTINEL")
+            client = Client()
+            redirect = client.get("/echo/?q=1&_nb=SENTINEL")
+            response = client.get(f"/echo/{redirect['Location']}")
+        assert (redirect.status_code, redirect["Location"]) == (307, "?q=1")
+        assert _private_headers(redirect) == _PRIVATE_HEADERS
         assert response.status_code == 200
         assert response["Content-Type"].startswith("text/html")
         assert "SENTINEL" not in response.content.decode()
@@ -1219,9 +1240,9 @@ class TestReflection:
         with _routed(pages, CARRIER="query"):
             reload = Client().get("/private/?q=1&_nb=SENTINEL", headers=headers)
             plain = Client().get("/private/?q=1&_nb=SENTINEL")
-        assert reload.status_code == plain.status_code == 302
+        assert (reload.status_code, plain.status_code) == (302, 307)
         assert "SENTINEL" not in reload["Location"]
-        assert "SENTINEL" not in plain["Location"]
+        assert plain["Location"] == "?q=1"
         assert _private_headers(reload) == _PRIVATE_HEADERS
 
     def test_a_body_token_without_the_switch_is_ignored(self, pages: Path) -> None:

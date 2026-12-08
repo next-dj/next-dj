@@ -10,6 +10,7 @@ import {
   ATTR_TRIGGER,
   ATTR_VALIDATE,
   HEADER_VALIDATE,
+  asUrl,
   currentUrl,
 } from "./protocol";
 import { targetZone, transportOf } from "./triggers";
@@ -27,6 +28,8 @@ export interface FormsDeps {
   clock?: Clock;
   history?: HistoryAdapter;
   rewrite?: (el: Element, href: string) => boolean;
+  // The owning page of an element. Absent, it is the page in the address bar.
+  pageUrl?: (el: Element) => string;
 }
 
 /** The forms handle, installed with the triggers. */
@@ -44,63 +47,44 @@ export function createForms(deps: FormsDeps): Forms {
   const clock = deps.clock ?? defaultClock();
   const history = deps.history ?? defaultHistory();
   const rewrite = deps.rewrite ?? ((): boolean => true);
-  // Per-element debounce handles, keyed by the element.
-  const timers = new WeakMap<Element, number>();
-  // A form's pending validation. The debounce timer and the POST it would send share
-  // one controller, so a submit cancels whichever of the two is pending.
-  const validations = new WeakMap<HTMLFormElement, AbortController>();
+  const pageUrl = deps.pageUrl ?? ((): string => currentUrl(doc));
+  // The deferred send of a form. The debounce timer and the request it sends share one
+  // controller, so a newer event or a submit cancels whichever of the two is pending.
+  const pending = new WeakMap<HTMLFormElement, AbortController>();
 
   // The abortable queue key of inline validation, shared by sender and canceller.
   function validateQueue(uid: string | null): string {
     return `validate:${uid ?? ""}`;
   }
 
-  // Drop the form's pending validation, timer and in-flight request alike.
+  // Drop the form's pending send, timer and in-flight request alike.
   function cancel(form: HTMLFormElement): void {
-    const pending = validations.get(form);
-    if (pending === undefined) return;
-    validations.delete(form);
-    pending.abort();
+    pending.get(form)?.abort();
+    pending.delete(form);
   }
 
-  // Arm the next validation of a form, superseding the one before it.
-  function armValidation(form: HTMLFormElement): AbortSignal {
+  // Arm the next send of a form past the debounce its trigger names, superseding the
+  // one before it. A form that left the page while it waited sends nothing.
+  function defer(
+    form: HTMLFormElement,
+    trigger: Element,
+    send: () => void,
+    queue?: string,
+  ): void {
     cancel(form);
     const controller = new AbortController();
-    const queue = validateQueue(form.getAttribute(ATTR_ACTION));
-    controller.signal.addEventListener("abort", () => deps.abort(queue), {
-      once: true,
-    });
-    validations.set(form, controller);
-    return controller.signal;
-  }
-
-  // The debounce of a validation, held by the same signal as its request, so an
-  // abort before the timer fires leaves nothing behind to send.
-  function afterDelay(ms: number, signal: AbortSignal, run: () => void): void {
-    if (ms === 0) {
-      run();
-      return;
-    }
+    const { signal } = controller;
+    pending.set(form, controller);
+    if (queue)
+      signal.addEventListener("abort", () => deps.abort(queue), { once: true });
+    const raw = trigger.closest(`[${ATTR_DEBOUNCE}]`)?.getAttribute(ATTR_DEBOUNCE);
+    const ms = Number.parseInt(raw ?? "", 10);
+    const run = (): void => {
+      if (form.isConnected) send();
+    };
+    if (!(ms > 0)) return run();
     const handle = clock.setTimeout(run, ms);
     signal.addEventListener("abort", () => clock.clearTimeout(handle), { once: true });
-  }
-
-  function debounceMs(el: Element): number {
-    const raw = el.closest(`[${ATTR_DEBOUNCE}]`)?.getAttribute(ATTR_DEBOUNCE);
-    const ms = raw === null || raw === undefined ? 0 : Number.parseInt(raw, 10);
-    return Number.isFinite(ms) && ms > 0 ? ms : 0;
-  }
-
-  // A fresh event clears the element's pending timer, so only the last of a burst runs.
-  function debounced(el: Element, ms: number, run: () => void): void {
-    const pending = timers.get(el);
-    if (pending !== undefined) clock.clearTimeout(pending);
-    if (ms === 0) {
-      run();
-      return;
-    }
-    timers.set(el, clock.setTimeout(run, ms));
   }
 
   // A filter form auto-submits as a zone GET, replaceState syncs the bar, not a visit.
@@ -113,10 +97,14 @@ export function createForms(deps: FormsDeps): Forms {
     }
     // An absent or empty action resolves to the page itself, query included, and
     // assigning the search then drops whatever the old query held.
-    const target = new URL(form.getAttribute("action") ?? "", doc.baseURI);
+    const target = asUrl(form.getAttribute("action") ?? "", doc.baseURI);
+    if (target === undefined) return;
     target.search = new URLSearchParams(pairs).toString();
     const url = target.pathname + target.search;
-    if (rewrite(form, url)) history.replace(url);
+    // A form that outlived its page, as a persisted one does, filters a page that is
+    // no longer on screen, so the address of the one that is stays as it is.
+    const shown = asUrl(pageUrl(form), doc.baseURI)?.pathname;
+    if (shown === target.pathname && rewrite(form, url)) history.replace(url);
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
     void deps.fetch({ url, zone });
   }
@@ -157,7 +145,7 @@ export function createForms(deps: FormsDeps): Forms {
     if (zone === null) return;
     const form = trigger.closest("form");
     if (!(form instanceof HTMLFormElement)) return;
-    debounced(form, debounceMs(trigger), () => submitFilter(form, zone));
+    defer(form, trigger, () => submitFilter(form, zone));
   }
 
   function onBlur(event: Event): void {
@@ -167,7 +155,12 @@ export function createForms(deps: FormsDeps): Forms {
     if (!(form instanceof HTMLFormElement)) return;
     const name = el.getAttribute("name");
     if (name === null || name === "") return;
-    afterDelay(debounceMs(form), armValidation(form), () => validateField(form, name));
+    defer(
+      form,
+      form,
+      () => validateField(form, name),
+      validateQueue(form.getAttribute(ATTR_ACTION)),
+    );
   }
 
   return {

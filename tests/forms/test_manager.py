@@ -7,8 +7,9 @@ from django.http import HttpRequest, HttpResponse
 
 from next.errors import AsyncCallableError
 from next.forms import Form, FormWizard
+from next.forms.backends import RegistryFormActionBackend
 from next.forms.decorators import action
-from next.forms.manager import form_action_manager
+from next.forms.manager import FormActionManager, form_action_manager
 
 
 class _StepForm(django_forms.Form):
@@ -128,3 +129,11 @@ class TestAsyncActionRefusal:
                 return HttpResponse()
 
         assert form_action_manager.default_backend.get_meta("tour_wizard") is not None
+
+
+class TestManagerRepr:
+    """The debug representation counts the backends the manager holds."""
+
+    def test_repr_names_the_backend_count(self) -> None:
+        manager = FormActionManager([RegistryFormActionBackend()])
+        assert repr(manager) == "<FormActionManager backends=1>"

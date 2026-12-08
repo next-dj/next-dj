@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from django.conf import settings
@@ -13,14 +14,16 @@ from next.forms.checks.actions import (
     check_declarations_without_page,
     check_empty_branches,
     check_public_actions,
-    check_render_guarded_actions,
 )
 from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
+from next.pages.checks import access as access_checks
 from next.pages.checks.access import (
     check_declaring_modules,
     check_public_beside_requirements,
+    check_render_refusals,
     passes_down,
+    tree_pages,
 )
 from next.pages.checks.modules import check_page_functions, check_page_module_imports
 from next.pages.loaders import load_page_module, load_python_module_memo
@@ -608,7 +611,7 @@ def _open_actions(declared: str = "", guard: str = "") -> str:
 
 @pytest.mark.usefixtures("form_registries")
 class TestPublicActions:
-    """next.forms.W013 warns once per file about the actions nothing guards."""
+    """next.forms.W018 warns once per file about the actions nothing guards."""
 
     @pytest.fixture(autouse=True)
     def _guard_elsewhere(self, root) -> None:
@@ -622,7 +625,7 @@ class TestPublicActions:
         with routed(root):
             [warning] = check_public_actions()
 
-        assert (warning.id, warning.obj) == ("next.forms.W013", str(page_path))
+        assert (warning.id, warning.obj) == ("next.forms.W018", str(page_path))
         assert "'first_open', 'second_open'" in warning.msg
 
     def test_a_meta_guard_leaves_the_other_action(self, root) -> None:
@@ -690,7 +693,7 @@ class TestPublicActions:
 
 @pytest.mark.usefixtures("form_registries")
 class TestPublicActionsBeforeAccess:
-    """next.forms.W013 waits for the project to declare access somewhere."""
+    """next.forms.W018 waits for the project to declare access somewhere."""
 
     def test_open_actions_are_silent(self, root) -> None:
         write_page(root, "a", _open_actions())
@@ -705,66 +708,7 @@ class TestPublicActionsBeforeAccess:
         write_page(root, "a", _open_actions())
         with routed(root, COMPONENT_BACKENDS=COMPONENTS):
             [warning] = check_public_actions()
-        assert warning.id == "next.forms.W013"
-
-
-_RENDER = "\ndef render(request):\n    return 'ok'\n"
-
-
-@pytest.mark.usefixtures("form_registries")
-class TestRenderGuardedActions:
-    """next.forms.W015 warns about actions whose page guards them only in `render()`."""
-
-    def test_actions_beside_a_render_warn_once_per_file(self, root) -> None:
-        page_path = write_page(root, "a", _open_actions() + _RENDER)
-
-        with routed(root):
-            [warning] = check_render_guarded_actions()
-
-        assert (warning.id, warning.obj) == ("next.forms.W015", str(page_path))
-        assert "'first_open', 'second_open'" in warning.msg
-
-    def test_a_meta_guard_leaves_the_other_action(self, root) -> None:
-        write_page(root, "a", _open_actions(guard=", login_required=True") + _RENDER)
-
-        with routed(root):
-            [warning] = check_render_guarded_actions()
-
-        assert "'second_open'" not in warning.msg
-
-    @pytest.mark.parametrize(
-        ("declared", "render"),
-        [("page.login_required()\n", _RENDER), ("page.public()\n", _RENDER), ("", "")],
-        ids=["declared", "public", "no-render"],
-    )
-    def test_a_declaration_or_no_render_is_silent(
-        self, root, declared: str, render: str
-    ) -> None:
-        write_page(root, "a", _open_actions(declared) + render)
-
-        with routed(root):
-            assert check_render_guarded_actions() == []
-
-    def test_the_setting_is_silent(self, root) -> None:
-        write_page(root, "a", _open_actions() + _RENDER)
-
-        with routed(root, LOGIN_REQUIRED=True):
-            assert check_render_guarded_actions() == []
-
-    def test_a_shared_action_is_left_to_its_own_check(self, root) -> None:
-        source = _open_actions().replace(
-            '@action("first_open")', '@action("first_open", scope="shared")'
-        )
-        write_page(root, "a", source + _RENDER)
-        write_guard(root / "elsewhere", _LOGIN_INHERIT)
-
-        with routed(root):
-            [warning] = check_render_guarded_actions()
-            assert "'first_open'" not in warning.msg
-            [public] = check_public_actions()
-
-        assert "'first_open'" in public.msg
-        assert "'second_open'" not in public.msg
+        assert warning.id == "next.forms.W018"
 
 
 class TestGuardImports:
@@ -825,7 +769,7 @@ class TestComponentActions:
         warnings, errors = self._check(root, card, "")
 
         assert [(item.id, item.obj) for item in warnings] == [
-            ("next.forms.W013", str(card))
+            ("next.forms.W018", str(card))
         ]
         assert errors == []
 
@@ -982,3 +926,130 @@ class TestActionPages:
         assert error.id == "next.pages.E005"
         assert error.msg.startswith("Root pages: b/page.py has no body source")
         assert "its directory declares an action" in error.hint
+
+
+_REFUSING = (
+    "from django.http import HttpResponseRedirect\n\n\n"
+    "def render(request):\n"
+    "    if not request.user.is_authenticated:\n"
+    "        return HttpResponseRedirect('/login/')\n"
+    "    return 'ok'\n"
+)
+_SERVING = "\n\ndef render(request):\n    return 'ok'\n"
+_GUARD_STEP = (
+    "from next.pages import context\n\n\n"
+    "@context('gate', guard=True)\n"
+    "def gate():\n"
+    "    return True\n\n\n"
+)
+_ZONED_LAYOUT = '{% zone "side" %}<i>side</i>{% endzone %}{% template %}'
+
+
+_NOT_FOUND = (
+    "from django.http import Http404\n\n\n"
+    "def render(request):\n"
+    "    if not request.user.is_staff:\n"
+    "        raise Http404\n"
+    "    return 'ok'\n"
+)
+_OWNED_ROW = (
+    "from django.contrib.auth.models import Group\n"
+    "from django.shortcuts import get_object_or_404\n\n\n"
+    "def render(request):\n"
+    "    get_object_or_404(Group, pk=1)\n"
+    "    return 'ok'\n"
+)
+
+
+@pytest.mark.usefixtures("form_registries")
+class TestRenderRefusals:
+    """next.pages.E050 flags a refusing `render()` on a page that runs no guard step."""
+
+    def test_a_refusal_beside_an_action_is_an_error(self, root) -> None:
+        page_path = write_page(root, "a", _open_actions() + _REFUSING)
+
+        with routed(root):
+            [error] = check_render_refusals()
+
+        assert (error.id, error.obj) == ("next.pages.E050", str(page_path))
+        assert "hosts a form action while" in error.msg
+        assert "returns the response the render() returned" in error.hint
+
+    def test_a_refusal_over_a_zone_is_an_error(self, root) -> None:
+        (root / "layout.djx").write_text(_ZONED_LAYOUT)
+        write_page(root, "a", _REFUSING)
+
+        with routed(root):
+            [error] = check_render_refusals()
+
+        assert "hosts a zone while" in error.msg
+
+    def test_a_page_hosting_both_names_both(self, root) -> None:
+        (root / "layout.djx").write_text(_ZONED_LAYOUT)
+        write_page(root, "a", _open_actions() + _REFUSING)
+
+        with routed(root):
+            [error] = check_render_refusals()
+
+        assert "hosts a form action and a zone while" in error.msg
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            _open_actions("page.login_required()\n") + _REFUSING,
+            _open_actions("page.public()\n") + _REFUSING,
+            _open_actions() + _NOT_FOUND,
+            _open_actions() + _OWNED_ROW,
+        ],
+        ids=["declared", "public", "raises-404", "object-or-404"],
+    )
+    def test_a_refusal_whatever_the_rule_is_an_error(self, root, source) -> None:
+        write_page(root, "a", source)
+
+        with routed(root):
+            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+
+    def test_a_rule_passed_down_the_chain_is_an_error(self, root) -> None:
+        write_guard(root, _LOGIN_INHERIT)
+        write_page(root, "a", _open_actions() + _REFUSING)
+
+        with routed(root):
+            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+
+    def test_the_default_login_is_an_error(self, root) -> None:
+        write_page(root, "a", _open_actions() + _REFUSING)
+
+        with routed(root, LOGIN_REQUIRED=True):
+            assert _ids(check_render_refusals()) == [("next.pages.E050", "page.py")]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            _REFUSING,
+            _open_actions() + _SERVING,
+            _GUARD_STEP + _open_actions() + _REFUSING,
+        ],
+        ids=["hosts-nothing", "serves", "guard-step"],
+    )
+    def test_any_other_page_is_silent(self, root, source: str) -> None:
+        write_page(root, "a", source)
+
+        with routed(root):
+            assert check_render_refusals() == []
+
+    def test_a_broken_chain_is_left_to_its_own_error(self, root) -> None:
+        write_guard(root, "raise RuntimeError\n")
+        write_page(root, "a", _open_actions() + _REFUSING)
+
+        with routed(root):
+            assert check_render_refusals() == []
+
+
+class TestNoRouteManager:
+    """The access checks read no tree while the routers fail to build."""
+
+    def test_no_tree_is_read(self) -> None:
+        unbuilt = (None, ["x"])
+        with patch.object(access_checks, "get_route_manager", return_value=unbuilt):
+            assert tree_pages() == ()
+            assert check_public_beside_requirements() == []

@@ -20,7 +20,7 @@ Terms used throughout the next.dj documentation.
       See :doc:`/content/topics/router/active-links`.
 
    asset
-      A file registered with the static pipeline.
+      A file registered with the asset pipeline.
       Has a stem, an extension, and an owner (page, layout, or component).
 
    asset kind
@@ -29,7 +29,7 @@ Terms used throughout the next.dj documentation.
 
    logical name
       The path under which the pipeline publishes a co-located asset, for example ``components/note_card``, served below the ``next/`` staticfiles namespace.
-      See :doc:`/content/topics/static-assets/name-resolution`.
+      See :doc:`/content/topics/assets/name-resolution`.
 
    object permission
       A predicate registered in ``permissions.py`` that ``ObjectPermissionBackend`` answers for ``user.has_perm(perm, obj)``.
@@ -38,11 +38,11 @@ Terms used throughout the next.dj documentation.
    asset name
       An asset reference carrying no scheme, no host, no query, and no fragment, whose path is relative.
       The pipeline resolves it through Django staticfiles, while every other reference reaches the document as written.
-      See :doc:`/content/topics/static-assets/name-resolution`.
+      See :doc:`/content/topics/assets/name-resolution`.
 
    backend
       A subsystem implementation named by a dotted path in ``NEXT_FRAMEWORK``.
-      Used for the router, the components backend, the static backend chain, the form action chain, the form wizard drafts, the partial protocol, the sitemap sections, the consent store, the realtime broker, and the ticket binding.
+      Used for the router, the components backend, the asset backend chain, the form action chain, the form wizard drafts, the partial protocol, the sitemap sections, the consent store, the realtime broker, and the ticket binding.
 
    boundary
       A page body or a component call that owns a loading UI, an error UI, or both, through the ``loading.djx`` and ``error.djx`` beside it.
@@ -72,7 +72,7 @@ Terms used throughout the next.dj documentation.
       Selected through ``NEXT_FRAMEWORK["REALTIME"]["BROKER"]``, see :ref:`topics-realtime`.
 
    collector slot
-      A named collection inside the static collector.
+      A named collection inside the asset collector.
       ``{% collect_styles %}`` emits the ``styles`` slot, ``{% collect_scripts %}`` emits the ``scripts`` slot.
 
    collector
@@ -184,7 +184,7 @@ Terms used throughout the next.dj documentation.
 
    JS context policy
       Algorithm class that resolves duplicate serialised keys for ``window.Next.context``.
-      Selected through ``JS_CONTEXT_POLICY`` inside static backend ``OPTIONS``, see :doc:`/content/topics/static-assets/js-context`.
+      Selected through ``JS_CONTEXT_POLICY`` inside asset backend ``OPTIONS``, see :doc:`/content/topics/assets/js-context`.
 
    NextScriptBuilder
       Constructs the ``next.min.js`` tag, preload link, and ``Next._init`` shell.
@@ -350,7 +350,7 @@ Terms used throughout the next.dj documentation.
       See :doc:`/content/topics/forms/actions`.
 
    scope dependency
-      The named dependency a project registers with ``@resolver.dependency("scope")``, which ``DObject`` passes to ``visible_to`` on the default manager of a model.
+      The named dependency a project registers with ``@current_resolver().dependency("scope")``, which ``DObject`` passes to ``visible_to`` on the default manager of a model.
       See :ref:`topics-di-dobject`.
 
    signal
@@ -358,7 +358,7 @@ Terms used throughout the next.dj documentation.
       Subscribers react without subclassing.
 
    JS context serializer
-      Implementations of ``next.static.JsContextSerializer`` that encode values for ``window.Next.context``.
+      Implementations of ``next.assets.JsContextSerializer`` that encode values for ``window.Next.context``.
       Not the frozen form specs in ``next.forms.serializers``.
 
    shell
@@ -369,27 +369,27 @@ Terms used throughout the next.dj documentation.
    slot
       A named area inside a component template filled with caller content through the block form ``{% #component "name" %}`` … ``{% /component %}``, see :doc:`/content/topics/components`.
       The bare word means this mechanism and no other.
-      The static collector's named collections are :term:`collector slots <collector slot>`, and the ``{% template %}`` opening a layout leaves for the page body is a layout placeholder, see :doc:`/content/topics/layouts`.
+      The asset collector's named collections are :term:`collector slots <collector slot>`, and the ``{% template %}`` opening a layout leaves for the page body is a layout placeholder, see :doc:`/content/topics/layouts`.
 
    stem
       The filename without the extension.
       The recognised stem is ``component`` for a component file, ``layout`` for a layout file, and ``template`` for a page template file.
       No ``page`` stem is registered by default.
-      A project adds one under the ``template`` role, see :doc:`/content/topics/static-assets/custom-stems`.
+      A project adds one under the ``template`` role, see :doc:`/content/topics/assets/custom-stems`.
 
    template loader
       A ``TemplateLoader`` subclass registered through ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]`` that supplies template text for a ``page.py`` path.
       See :doc:`/content/howto/add-a-custom-template-loader`.
 
    strategy
-      A swappable algorithm such as ``DedupStrategy`` for static deduplication.
+      A swappable algorithm such as ``DedupStrategy`` for asset deduplication.
 
    UID
       The 16 character hash of an action's scope key and name that becomes part of the dispatch URL.
 
    virtual route
       A directory with only ``template.djx`` and no ``page.py``.
-      No Python module is invoked for the route itself, but ancestor ``layout.djx`` files still wrap it and co-located static assets are still collected.
+      No Python module is invoked for the route itself, but ancestor ``layout.djx`` files still wrap it and co-located assets are still collected.
 
    zone
       A named slice of a page template wrapped in ``{% zone %}``.

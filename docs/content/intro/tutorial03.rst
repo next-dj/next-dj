@@ -1,13 +1,13 @@
 .. _intro-tutorial03:
 
-Components and static assets
+Components and assets
 ============================
 
 Goal
 ----
 
 By the end of this part the index page renders each note through a reusable component.
-The component ships its own CSS and JS, and both files load through the static collector without any manual ``<link>`` or ``<script>`` plumbing.
+The component ships its own CSS and JS, and both files load through the asset collector without any manual ``<link>`` or ``<script>`` plumbing.
 
 Prerequisites
 -------------
@@ -67,7 +67,7 @@ The markup of each note now lives in the component and the loop keeps only the `
 Add co-located CSS
 ~~~~~~~~~~~~~~~~~~
 
-Place a CSS file next to ``component.djx`` and the :doc:`static pipeline </content/topics/static-assets/index>` picks it up automatically.
+Place a CSS file next to ``component.djx`` and the :doc:`asset pipeline </content/topics/assets/index>` picks it up automatically.
 
 .. code-block:: css
    :caption: notes/pages/_components/note_card/component.css
@@ -96,7 +96,7 @@ Place a CSS file next to ``component.djx`` and the :doc:`static pipeline </conte
    }
 
 The framework finds ``component.css`` by :term:`stem`, the filename without its extension.
-When a page renders a component that has co-located styles, the static collector adds the file to the styles :term:`collector slot` of the current request.
+When a page renders a component that has co-located styles, the asset collector adds the file to the styles :term:`collector slot` of the current request.
 See :doc:`/content/topics/components` for the full component model.
 
 Reloading the page now changes nothing, and that is expected.
@@ -140,26 +140,28 @@ Add co-located JavaScript
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Co-located scripts work the same way.
-Add a small enhancement that toggles a class when the note title is clicked.
+Add a small enhancement that toggles a class when a card is clicked outside its title link.
 
 .. code-block:: javascript
    :caption: notes/pages/_components/note_card/component.js
 
-   document.addEventListener("DOMContentLoaded", () => {
-     for (const card of document.querySelectorAll(".note-card")) {
-       const title = card.querySelector("header a");
-       if (!title) continue;
-       title.addEventListener("click", (event) => {
-         event.preventDefault();
-         card.classList.toggle("note-card--expanded");
-         setTimeout(() => {
-           window.location.href = title.href;
-         }, 150);
-       });
-     }
+   const wired = new WeakSet();
+
+   Next.partial.onMount(".note-card", (card) => {
+     if (wired.has(card)) return;
+     wired.add(card);
+     card.addEventListener("click", (event) => {
+       if (event.target.closest("a")) return;
+       card.classList.toggle("note-card--expanded");
+     });
    });
 
 The collector emits one ``<script>`` tag for the file at the location of ``{% collect_scripts %}``.
+The script registers its callback with ``Next.partial.onMount`` rather than on ``DOMContentLoaded``.
+The client router swaps the page on a link click without loading a new document, so ``DOMContentLoaded`` fires once per tab and the cards a navigation brings would stay unwired.
+``onMount`` runs the callback over the document when the runtime is ready and again over every subtree a navigation or a zone update inserts.
+The callback can run twice for the same element, so the ``WeakSet`` keeps a card from gaining a second listener.
+:doc:`/content/topics/partial-rendering/co-located-js` covers the mount hook in full.
 
 Composite components with component context
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -226,12 +228,13 @@ Your project tree now looks like this.
 
 The index lists notes through the ``note_card`` component.
 The component carries its own template, Python context, CSS, and JS.
-The layout pulls both ``{% collect_styles %}`` and ``{% collect_scripts %}`` from the static pipeline.
+The layout pulls both ``{% collect_styles %}`` and ``{% collect_scripts %}`` from the asset pipeline.
 
 Common pitfalls
 ---------------
 
 Component is not found.
+   ``manage.py check`` reports the tag with a name no component answers as :checkcode:`next.components.E016`, with the closest name as a hint.
    Search the served HTML for ``next: component``, the comment names the typo.
    Check that the folder name matches the argument and that ``_components/`` sits inside ``pages/``, see the first section of this part.
    With ``DEBUG`` off and ``STRICT_LOADING`` left at its default the tag logs a warning and renders empty output instead, and with ``STRICT_LOADING`` set to ``True`` it raises ``TemplateSyntaxError`` on either setting of ``DEBUG``.
@@ -258,4 +261,4 @@ The next part adds forms and actions for creating, editing, and deleting notes.
 
    :doc:`tutorial04` adds forms and dispatch.
    :doc:`/content/topics/components` covers component composition and slots.
-   :doc:`/content/topics/static-assets/index` covers deduplication, asset kinds, and serializers.
+   :doc:`/content/topics/assets/index` covers deduplication, asset kinds, and serializers.

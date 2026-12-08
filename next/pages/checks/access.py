@@ -20,12 +20,16 @@ from next.pages.access import page_access
 from next.pages.codes import (
     E_PAGE_ACCESS_DECLARATION_UNBOUND,
     E_PAGE_PUBLIC_BESIDE_REQUIREMENT,
+    E_PAGE_RENDER_REFUSES_UNGUARDED,
 )
-from next.pages.loaders import PAGE_MODULE, in_page_tree
+from next.pages.guards import scans_as_refusal
+from next.pages.loaders import PAGE_MODULE, in_page_tree, layout_chain, load_page_module
 from next.pages.manager import page
+from next.pages.skeletons import PAGE_BODY, declared_zones
 from next.permissions.access import declarations, declared, declared_files
 from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN
+from next.ports import action_owners_slot
 
 
 if TYPE_CHECKING:
@@ -158,10 +162,70 @@ def check_declaring_modules(*args: object, **kwargs: object) -> list[CheckMessag
     ]
 
 
+def _hosts_zone(page_path: Path) -> bool:
+    """Return whether the body of a page or a layout over it declares a zone."""
+    directory = page_path.parent
+    sources = (directory / PAGE_BODY, page_path, *layout_chain(page_path))
+    return any(declared_zones(source) for source in sources)
+
+
+def _refusing_renders() -> list[tuple[Path, str]]:
+    """Return each page whose `render()` refuses, with what a refusal skips.
+
+    A rule refuses no visitor the `render()` does, so only a guard step stands in.
+    """
+    owners = action_owners_slot.get().page_files()
+    found: list[tuple[Path, str]] = []
+    for page_path, access in tree_pages():
+        if access.broken is not None:
+            continue
+        module, _error = load_page_module(page_path)
+        render = getattr(module, "render", None)
+        if not callable(render) or not scans_as_refusal(render):
+            continue
+        hosted = [
+            name
+            for name, hosts in (
+                ("a form action", page_path in owners),
+                ("a zone", _hosts_zone(page_path)),
+            )
+            if hosts
+        ]
+        if hosted and not page.guarded(page_path):
+            found.append((page_path, " and ".join(hosted)))
+    return found
+
+
+@register(NEXT)
+def check_render_refusals(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Flag a `render()` that refuses on a page with no guard step (`next.pages.E050`).
+
+    Only the view of the page runs its `render()`, so no other entry meets the refusal.
+    """
+    return [
+        E_PAGE_RENDER_REFUSES_UNGUARDED.emit(
+            f"render() in {page_path} refuses a visitor with a redirect, a status "
+            "of 300 or above, or a 404, 403 or 400 it raises, and the page hosts "
+            f"{hosted} while it runs no guard step. render() runs only when the page "
+            "itself is visited, so an action POST, a zone morph and a boundary "
+            "reload never meet that refusal, whatever access rule the page declares.",
+            hint=(
+                "Move the check into a @context(..., guard=True) callable, which "
+                "every entry runs. It raises the 404 or 403 the render() raised, or "
+                "returns the response the render() returned, which then answers "
+                "every entry."
+            ),
+            obj=str(page_path),
+        )
+        for page_path, hosted in sorted(_refusing_renders())
+    ]
+
+
 __all__ = [
     "access_in_use",
     "check_declaring_modules",
     "check_public_beside_requirements",
+    "check_render_refusals",
     "declares_for_itself",
     "load_declarations",
     "passes_down",

@@ -58,8 +58,8 @@ Review these when a page root carries a ``sitemap.py``, a ``robots.py``, or a ``
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
 - A page a CDN caches declares ``cache`` with ``public`` or ``s_maxage``, and the CDN bypasses requests that carry ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
-- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, or else ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie, which :checkcode:`next.pages.W020` reports, see :doc:`/content/topics/caching`.
-- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.static.W013` report.
+- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, since no page reaches a shared cache without it, which :checkcode:`next.apps.E001` and :checkcode:`next.apps.E002` report, see :doc:`/content/topics/caching`.
+- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.assets.W013` report.
 
 See :doc:`/content/topics/seo/sitemaps` and :doc:`/content/topics/seo/robots` for the two files.
 
@@ -92,7 +92,7 @@ Review these when the project serves partial responses.
 
 - Run ``collectstatic`` before the first worker of the new release accepts traffic, so the version a response stamps names assets the browser can already fetch.
 - Plan for the window in a rolling deploy where a client that loaded its page from the old release asks the new one for a zone.
-- Set ``STATIC_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
+- Set ``ASSET_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
 - Confirm the version a deployed response stamps changes between releases, because a version that never moves leaves the guard silent.
 
 A client on the old assets answers HTTP 409 and does one full visit, and a version that never moves leaves the guard silent, which ``manage.py check --deploy`` reports as :checkcode:`next.partial.W006`.
@@ -185,7 +185,7 @@ A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py``
 
 - :checkcode:`next.defer.E003` reports a boundary token storage whose ``CACHE_ALIAS`` names a ``LocMemCache``.
 - :checkcode:`next.partial.W006` reports an asset version that never moves.
-- :checkcode:`next.static.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
+- :checkcode:`next.assets.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
 - :checkcode:`next.site.W001` reports a missing ``SITE["URL"]``.
 - :checkcode:`next.site.W002` reports a missing ``SITE["URL"]`` while ``ALLOWED_HOSTS`` holds ``'*'``.
 - :checkcode:`next.seo.W014` reports a closed site that still publishes crawler documents.

@@ -189,7 +189,7 @@ class StreamingPageResponse(StreamingHttpResponse):
         ]
         self["Cache-Control"] = ", ".join(kept)
         patch_cache_control(self, private=True, no_cache=True)
-        unshare(self)
+        unshare(self._request)
         for name in _DROPPED:
             if self.has_header(name):
                 del self[name]

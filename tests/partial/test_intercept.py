@@ -9,17 +9,10 @@ from django.test import RequestFactory, override_settings
 from django.urls import resolve
 
 from next.intercept import Intercept, intercepts
-from next.pages import page
+from next.pages import access as pages_access, page
 from next.pages.errors import PageModuleImportError
-from next.partial import ForeignPageNotAuthorizedError, intercept as partial_intercept
-from next.partial.intercept import (
-    admit,
-    pick_intercept,
-    refuse_access,
-    refuse_intercept,
-    resolve_served_page,
-)
-from next.requests import next_of
+from next.partial import ForeignPageNotAuthorizedError
+from next.partial.intercept import pick_intercept, refuse_intercept, resolve_served_page
 from tests.support import routed, write_page
 from tests.support.access import PAGE_HEAD, login_required_middleware, page_source
 from tests.support.cases.intercepts import PICK_CASES, PickCase, zone_body
@@ -55,6 +48,15 @@ def _request(codenames: tuple[str, ...] | None = None):
         user.user_permissions.add(Permission.objects.get(codename=codename))
     request.user = user
     return request
+
+
+_REDIRECTING_GUARD = (
+    "from django.http import HttpResponseRedirect\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> HttpResponseRedirect:\n"
+    '    return HttpResponseRedirect("/elsewhere/")\n'
+)
 
 
 class TestPickIntercept:
@@ -145,32 +147,6 @@ class TestResolveServedPage:
         assert (caught.value.page_path, caught.value.status_code) == (rule, status)
 
 
-class TestRefuseAccess:
-    """A page owes the request what its own view would, a failed import included."""
-
-    def test_an_open_page_admits(self, root: Path) -> None:
-        page_file = _page(root, "open", "x", page_source())
-
-        with _mounted(root, "/open/"):
-            assert refuse_access(page_file, _request(), {}) is None
-
-    def test_a_holder_of_the_permission_admits(self, root: Path) -> None:
-        page_file = _page(
-            root, "shut", "x", f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
-        )
-
-        with _mounted(root, "/shut/"):
-            assert refuse_access(page_file, _request(("add_user",)), {}) is None
-
-    def test_a_broken_page_raises_its_import_failure(self, root: Path) -> None:
-        page_file = _page(
-            root, "broken", "x", f"{PAGE_HEAD}raise RuntimeError('boom')\n"
-        )
-
-        with _mounted(root, "/broken/"), pytest.raises(PageModuleImportError):
-            refuse_access(page_file, _request(), {})
-
-
 class TestRefuseIntercept:
     """An intercept is refused as its routed page would be, its body never run."""
 
@@ -203,6 +179,17 @@ class TestRefuseIntercept:
 
         assert caught.value.status_code == 302
 
+    def test_a_guard_redirect_is_a_302(self, root: Path) -> None:
+        page_file = _page(root, "away", "x", f"{PAGE_HEAD}{_REDIRECTING_GUARD}")
+
+        with (
+            _mounted(root, "/away/"),
+            pytest.raises(ForeignPageNotAuthorizedError) as caught,
+        ):
+            refuse_intercept(page_file, _request(), {})
+
+        assert caught.value.status_code == 302
+
     def test_a_denial_is_a_403(self, root: Path) -> None:
         page_file = _page(
             root, "shut", "x", f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
@@ -217,126 +204,48 @@ class TestRefuseIntercept:
         assert caught.value.status_code == 403
 
 
-class TestGrantsWithinOneRequest:
-    """A grant kept on the request spares only the same page, kwargs and user."""
+class TestAskedOnceARequest:
+    """The rule of an intercept is asked once a request, a refusal every time."""
+
+    _SHUT = f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
 
     @pytest.fixture()
-    def calls(self, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-        seen: list[Path] = []
-        original = partial_intercept.refusal
+    def asked(self, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        seen: list[object] = []
+        original = pages_access.enforce
 
-        def spy(page_path, *args, **kwargs):
-            seen.append(page_path)
-            return original(page_path, *args, **kwargs)
+        def spy(rule, *args, **kwargs):
+            seen.append(rule)
+            return original(rule, *args, **kwargs)
 
-        monkeypatch.setattr(partial_intercept, "refusal", spy)
+        monkeypatch.setattr(pages_access, "enforce", spy)
         return seen
 
-    def test_the_same_check_runs_once(self, root: Path, calls: list[Path]) -> None:
-        page_file = _page(root, "open/[int:pk]", "x", page_source())
-        request = _request()
-
-        with _mounted(root, "/open/3/"):
-            refuse_access(page_file, request, {"pk": 3})
-            refuse_access(page_file, request, {"pk": 3})
-
-        assert calls == [page_file]
-
-    def test_the_zone_get_and_the_raising_paths_share_one_grant(
-        self, root: Path, calls: list[Path]
-    ) -> None:
+    def test_an_open_page_admits_unasked(self, root: Path, asked) -> None:
         page_file = _page(root, "open", "x", page_source())
-        request = _request()
 
         with _mounted(root, "/open/"):
-            assert admit(page_file, request, {}, {}) is None
-            refuse_intercept(page_file, request, {})
-            refuse_access(page_file, request, {})
+            refuse_intercept(page_file, _request(), {})
 
-        assert calls == [page_file]
+        assert asked == []
 
-    def test_a_refusal_keeps_no_grants(self, root: Path) -> None:
-        page_file = _page(
-            root, "shut", "x", f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
-        )
-        request = _request(())
-
-        with _mounted(root, "/shut/"), pytest.raises(ForeignPageNotAuthorizedError):
-            refuse_intercept(page_file, request, {})
-
-        assert next_of(request).grants is None
-
-    def test_an_admission_keeps_a_grant(self, root: Path) -> None:
-        page_file = _page(root, "open", "x", page_source())
-        request = _request()
-
-        with _mounted(root, "/open/"):
-            admit(page_file, request, {}, {})
-
-        assert len(next_of(request).grants) == 1
-
-    def test_other_kwargs_are_checked_again(
-        self, root: Path, calls: list[Path]
-    ) -> None:
-        page_file = _page(root, "open/[int:pk]", "x", page_source())
-        request = _request()
-
-        with _mounted(root, "/open/3/"):
-            refuse_access(page_file, request, {"pk": 3})
-            refuse_access(page_file, request, {"pk": 4})
-
-        assert calls == [page_file, page_file]
-
-    def test_another_page_is_checked_again(self, root: Path, calls: list[Path]) -> None:
-        first = _page(root, "one", "x", page_source())
-        second = _page(root, "two", "x", page_source())
-        request = _request()
-
-        with _mounted(root, "/one/"):
-            refuse_access(first, request, {})
-            refuse_access(second, request, {})
-
-        assert calls == [first, second]
-
-    def test_a_user_switched_mid_request_is_checked_again(
-        self, root: Path, calls: list[Path]
-    ) -> None:
-        page_file = _page(
-            root, "shut", "x", f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
-        )
+    def test_a_holder_is_asked_once(self, root: Path, asked) -> None:
+        page_file = _page(root, "shut", "x", self._SHUT)
         request = _request(("add_user",))
 
         with _mounted(root, "/shut/"):
-            refuse_access(page_file, request, {})
-            request.user = AnonymousUser()
-            with pytest.raises(ForeignPageNotAuthorizedError):
-                refuse_access(page_file, request, {})
+            refuse_intercept(page_file, request, {})
+            refuse_intercept(page_file, request, {})
 
-        assert calls == [page_file, page_file]
+        assert len(asked) == 1
 
-    def test_a_refusal_is_never_remembered(self, root: Path, calls: list[Path]) -> None:
-        page_file = _page(
-            root, "shut", "x", f'{PAGE_HEAD}page.permission_required("auth.add_user")\n'
-        )
+    def test_a_refusal_is_never_remembered(self, root: Path, asked) -> None:
+        page_file = _page(root, "shut", "x", self._SHUT)
         request = _request(())
 
         with _mounted(root, "/shut/"):
             for _ in range(2):
                 with pytest.raises(ForeignPageNotAuthorizedError):
-                    refuse_access(page_file, request, {})
+                    refuse_intercept(page_file, request, {})
 
-        assert calls == [page_file, page_file]
-
-    def test_another_request_of_the_same_user_is_checked_again(
-        self, root: Path, calls: list[Path]
-    ) -> None:
-        page_file = _page(root, "open", "x", page_source())
-        first = _request()
-        second = RequestFactory().get("/photo/3/")
-        second.user = first.user
-
-        with _mounted(root, "/open/"):
-            refuse_access(page_file, first, {})
-            refuse_access(page_file, second, {})
-
-        assert calls == [page_file, page_file]
+        assert len(asked) == 2

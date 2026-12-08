@@ -8,6 +8,7 @@ from django import forms as django_forms
 from django.forms import formset_factory
 from django.template import Context
 
+from next.assets import AssetCollector
 from next.forms import Form as NextForm
 from next.forms.manager import form_action_manager
 from next.forms.widgets import ComponentWidget, bind_component_widgets
@@ -17,7 +18,6 @@ from next.seeding import (
     TEMPLATE_PATH_KEY,
     RenderFrame,
 )
-from next.static import StaticCollector
 from next.testing import override_component_backends
 from tests.support.components import components_config
 from tests.support.forms import echo_form, register_page_action
@@ -104,14 +104,14 @@ class TestComponentWidgetComposition:
     def test_nested_component_assets_reach_the_collector(
         self, nested_components: Path
     ) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         widget = ComponentWidget("outer")
         widget._frame = RenderFrame(
             template_path=nested_components, collector=collector
         )
 
         with mock.patch(
-            "next.static.backends.staticfiles_storage.url",
+            "next.assets.backends.staticfiles_storage.url",
             return_value="/static/next/components/inner.css",
         ):
             widget.render("slug", "v", attrs={})
@@ -132,7 +132,7 @@ class TestComponentWidgetComposition:
     def test_serialized_context_reaches_the_collector(
         self, serializing_component: Path
     ) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         widget = ComponentWidget("themed")
         widget._frame = RenderFrame(
             template_path=serializing_component, collector=collector

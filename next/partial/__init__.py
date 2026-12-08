@@ -10,7 +10,6 @@ from .errors import (
     UnknownZoneError,
 )
 from .headers import is_partial_request, partial_intent
-from .origin import resolve_partial_origin
 from .paging import (
     KeysetPager,
     NumberPager,
@@ -58,7 +57,6 @@ __all__ = [
     "partial_intent",
     "register_patch_op",
     "render_zone",
-    "resolve_partial_origin",
     "shape_partial",
     "signals",
     "zone_requested",

@@ -79,6 +79,33 @@ const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_
 
 type Styled = Element & Partial<ElementCSSInlineStyle>;
 
+const isPath = (item: unknown): item is string => typeof item === "string";
+
+const isRow = (item: unknown): item is Row =>
+  Array.isArray(item) &&
+  isPath(item[0]) &&
+  Array.isArray(item[1]) &&
+  item[1].every((offset) => typeof offset === "number");
+
+// The list a session key holds, without the entries of another shape, and empty
+// while the store cannot be read.
+function stored<T>(key: string, is: (item: unknown) => item is T): T[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    return Array.isArray(saved) ? saved.filter(is) : [];
+  } catch {
+    return [];
+  }
+}
+
+function keep(key: string, list: unknown[]): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // A full or blocked storage only costs the next page this list.
+  }
+}
+
 // Each element of the copy matching the selector, paired with its live original.
 function pairs<T extends Element>(
   bounds: Bounds,
@@ -122,6 +149,8 @@ function freeze(bounds: Bounds): HTMLTemplateElement {
       );
     else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
     else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
+    // A clone carries the live value of its field, and a typed password stays out.
+    else if (live.type === "password") copy.value = "";
     else copy.setAttribute("value", live.value);
   }
   return content;
@@ -136,35 +165,18 @@ export function createHistory(
   const snapshots = new Map<string, Snapshot>();
   const plain = new Set<string>();
   const bound = (): number => host.settings().snapshots ?? 10;
-  const foreign = ((): Set<string> => {
-    try {
-      return new Set(JSON.parse(sessionStorage.getItem(FOREIGN) ?? "[]") as string[]);
-    } catch {
-      return new Set();
-    }
-  })();
-  const write = (): void => {
-    try {
-      sessionStorage.setItem(FOREIGN, JSON.stringify([...foreign]));
-    } catch {
-      // A full or blocked storage only costs the next page this list.
-    }
-  };
+  const foreign = new Set(stored(FOREIGN, isPath));
+  const write = (): void => keep(FOREIGN, [...foreign]);
 
   const regions = (): Element[] => [...doc.querySelectorAll(`[${ATTR_SCROLL_REGION}]`)];
   const scroll = (key: string, value?: number[]): number[] | undefined => {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(SCROLL) ?? "[]") as Row[];
-      const rows = saved.filter((row) => row[0] !== key || !value);
-      if (value) {
-        const kept = [...rows, [key, value]];
-        kept.splice(0, kept.length - bound());
-        sessionStorage.setItem(SCROLL, JSON.stringify(kept));
-      }
-      return rows.find((row) => row[0] === key)?.[1];
-    } catch {
-      return undefined;
+    const rows = stored(SCROLL, isRow).filter((row) => row[0] !== key || !value);
+    if (value) {
+      const kept = [...rows, [key, value]];
+      kept.splice(0, kept.length - bound());
+      keep(SCROLL, kept);
     }
+    return rows.find((row) => row[0] === key)?.[1];
   };
   const save = (key: string): unknown =>
     scroll(key, [scrollY, ...regions().map((el) => el.scrollTop)]);
@@ -211,7 +223,7 @@ export function createHistory(
   );
 
   return {
-    ...createSwap(host),
+    ...createSwap(host, listening),
     flush() {
       snapshots.clear();
       foreign.clear();

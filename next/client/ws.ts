@@ -3,14 +3,16 @@
 import { defaultWebSocket } from "./adapters";
 import type { StreamMeta, Transport, TransportControl } from "./stream";
 import {
+  HEADER_ACCEPT,
   HEADER_TRANSPORT,
   PROTOCOL,
   REFUSAL_DISABLED,
   REFUSAL_STALE,
   asString,
+  asUrl,
   isRecord,
 } from "./protocol";
-import type { FetchAdapter } from "./wire";
+import type { FetchAdapter, Reply } from "./wire";
 
 const MAX_FAILURES = 3;
 const NEGOTIATION_MS = 5000;
@@ -76,7 +78,7 @@ export interface SocketTransport extends Transport {
     target: string,
     init: RequestInit,
     csrf?: string,
-  ): Promise<Response | string | undefined> | undefined;
+  ): Promise<Reply | string | undefined> | undefined;
   renew(token: string | undefined): void;
   tag<T extends StreamMeta | undefined>(meta: T): T;
 }
@@ -271,7 +273,7 @@ export function createWebSocketTransport(
           const response = await fetcher(url, {
             method: "GET",
             credentials: "same-origin",
-            headers: { [HEADER_TRANSPORT]: "ws", Accept: "application/json" },
+            headers: { [HEADER_TRANSPORT]: "ws", [HEADER_ACCEPT]: "application/json" },
             signal: controller.signal,
           });
           if (stopped()) return;
@@ -508,7 +510,7 @@ function tunnelBody(
   return new URLSearchParams(fields).toString();
 }
 
-function tunnelResponse(reply: Frame, url: URL): Response {
+function tunnelResponse(reply: Frame, url: URL): Reply {
   if (typeof reply.status !== "number")
     throw new Error(`tunnel refused the request: ${String(reply.error)}`);
   const headers = new Headers(
@@ -523,16 +525,11 @@ function tunnelResponse(reply: Frame, url: URL): Response {
     },
   );
   const location = headers.get("location");
-  if (location !== null && reply.status >= 300 && reply.status < 400) {
-    const next = new URL(location, url);
-    if (next.origin !== url.origin)
-      throw new TypeError("cross-origin redirect refused");
-    Object.defineProperties(response, {
-      redirected: { value: true },
-      url: { value: next.href },
-    });
-  }
-  return response;
+  if (location === null || reply.status < 300 || reply.status >= 400)
+    return { response, url: "", redirected: false };
+  const next = asUrl(location, url.href);
+  if (next?.origin !== url.origin) throw new TypeError("cross-origin redirect refused");
+  return { response, url: next.href, redirected: true };
 }
 
 function socketAdapter(socket: WebSocketAdapter | undefined): WebSocketAdapter {
@@ -553,18 +550,14 @@ function websocketUrl(
     typeof value.url !== "string"
   )
     return undefined;
-  try {
-    const target = new URL(value.url, origin);
-    if (
-      target.origin !== origin ||
-      (target.protocol !== "http:" && target.protocol !== "https:")
-    )
-      return undefined;
-    target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-    return { url: target.href, ticket: value.ticket };
-  } catch {
+  const target = asUrl(value.url, origin);
+  if (
+    target?.origin !== origin ||
+    (target.protocol !== "http:" && target.protocol !== "https:")
+  )
     return undefined;
-  }
+  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+  return { url: target.href, ticket: value.ticket };
 }
 
 export { defaultWebSocket };

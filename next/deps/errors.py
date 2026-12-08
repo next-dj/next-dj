@@ -21,20 +21,21 @@ class AsyncDependencyError(AsyncCallableError):
         role = (
             "dependency-injected callable" if name is None else f"dependency {name!r}"
         )
-        super().__init__(role, describe_callable(func))
-        if is_coroutine_callable(func):
+        coroutine = is_coroutine_callable(func)
+        super().__init__(role, describe_callable(func), generator=not coroutine)
+        if coroutine:
             message = (
                 f"The {role} {self.subject} is async, so the sync resolver would hand "
                 "back a coroutine nobody awaits. Resolve it on the async path instead, "
-                "await resolver.aresolve(func, context) for its arguments or await "
-                "resolver.acall(func, context) for its value."
+                "await current_resolver().aresolve(func, context) for its arguments "
+                "or await current_resolver().acall(func, context) for its value."
             )
         else:
             message = (
                 f"The {role} {self.subject} is an async generator, so either "
                 "resolver would hand back a stream nobody iterates. Declare it with "
-                "'async def' and return the value, then await resolver.acall(func, "
-                "context) for it."
+                "'async def' and return the value, then await "
+                "current_resolver().acall(func, context) for it."
             )
         self.args = (message,)
 
@@ -97,13 +98,50 @@ class UnknownDependencyError(LookupError):
         where = "" if self.param_name is None else f' on parameter "{self.param_name}"'
         owner = "" if self.func is None else f" of {describe_callable(self.func)}"
         advice = (
-            f'Register it with resolver.dependency("{self.name}") or fix the name.'
+            f'Register it with current_resolver().dependency("{self.name}") '
+            "or fix the name."
             if self.suggestion is None
             else f'Did you mean "{self.suggestion}"?'
         )
         return (
             f'Depends("{self.name}"){where}{owner} names a dependency nothing '
             f"registered. {advice}"
+        )
+
+
+class UnansweredParameterError(LookupError):
+    """Raised when no provider fills a parameter that declares no default.
+
+    A `None` in its place would hide a typo until the value is read far from the call.
+    """
+
+    def __init__(self, param_name: str, *, offered: Iterable[str] = ()) -> None:
+        """Record the parameter and the closest name the call did receive."""
+        self.param_name = param_name
+        self.func: Callable[..., Any] | None = None
+        others = [name for name in offered if name != param_name]
+        matches = get_close_matches(param_name, others, n=1)
+        self.suggestion: str | None = str(matches[0]) if matches else None
+        super().__init__(param_name)
+
+    def attribute_to(self, func: Callable[..., Any]) -> None:
+        """Name `func` as the owner unless an inner resolve already named one."""
+        if self.func is None:
+            self.func = func
+
+    @override
+    def __str__(self) -> str:
+        """Compose the message from the parameter, the owner, and a near-miss name."""
+        owner = "" if self.func is None else f" of {describe_callable(self.func)}"
+        advice = (
+            "Rename it after a context key or URL kwarg the call receives, annotate "
+            "it with a marker, or give it a default."
+            if self.suggestion is None
+            else f'Did you mean "{self.suggestion}"?'
+        )
+        return (
+            f'Parameter "{self.param_name}"{owner} has no default, and no provider '
+            f"fills it here. {advice}"
         )
 
 
@@ -153,6 +191,7 @@ __all__ = [
     "AsyncDependencyError",
     "DependencyCycleError",
     "MissingKeyError",
+    "UnansweredParameterError",
     "UnboundObjectError",
     "UnknownDependencyError",
 ]

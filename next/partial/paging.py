@@ -36,6 +36,8 @@ from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from next.deps import RegisteredParameterProvider
 from next.deps.markers import unwrap_annotated
 
+from .headers import SLUG
+
 
 if TYPE_CHECKING:
     import inspect
@@ -52,7 +54,6 @@ MAX_TOKEN: Final = 512
 MAX_RESTORE: Final = 10
 """The most windows a restored list renders back at once, unless its pager says."""
 
-_SLUG: Final = re.compile(r"[A-Za-z0-9_-]+")
 _DIGITS: Final = re.compile(r"[0-9]+")
 _MAX_DIGITS: Final = 19
 _MAX_OFFSET: Final = 2**63 - 2
@@ -66,7 +67,7 @@ def valid_param(param: object) -> bool:
     """Return whether a query parameter name is a slug the window does not reserve."""
     return (
         isinstance(param, str)
-        and _SLUG.fullmatch(param) is not None
+        and SLUG.fullmatch(param) is not None
         and param != RESTORE_PARAM
     )
 
@@ -609,7 +610,7 @@ class KeysetPager(Pager):
 
     def decode(self, token: str) -> tuple[bool, tuple[object, ...]] | None:
         """Return the direction and the raw values of a token, `None` if malformed."""
-        if _SLUG.fullmatch(token) is None:
+        if SLUG.fullmatch(token) is None:
             return None
         try:
             payload = json.loads(urlsafe_base64_decode(token))

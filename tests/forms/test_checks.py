@@ -1,12 +1,24 @@
+from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django import forms as django_forms
+from django.contrib.auth.models import Group
 from django.test import override_settings
 
-from next.forms import ActionRegistration, FormWizard, RegistryFormActionBackend
-from next.forms.backends import _handler_fingerprint, record_possible_collision
+from next.forms import (
+    ActionRegistration,
+    Form,
+    FormWizard,
+    ModelForm,
+    RegistryFormActionBackend,
+)
+from next.forms.backends import (
+    ActionGuard,
+    _handler_fingerprint,
+    record_possible_collision,
+)
 from next.forms.checks import (
     check_action_applied_to_class,
     check_form_action_backends_configuration,
@@ -18,6 +30,8 @@ from next.forms.checks import (
     check_form_wizard_steps,
     check_forms_outside_base_dir,
     check_invalid_form_meta_scope,
+    check_outside_actions,
+    check_public_actions,
     check_render_invalid_page_signature,
     check_shared_action_name_collisions,
     check_wizard_step_actions,
@@ -29,6 +43,9 @@ from next.forms.decorators import action
 from next.forms.manager import FormActionManager, form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.forms.signals import action_registered
+from next.permissions.access import declare_public, require_login
+from tests.support import routed, write_page
+from tests.support.access import login_required_setting
 from tests.support.checks import written
 from tests.support.forms import DECLINING_SHAPER, DecliningShaper
 
@@ -241,11 +258,17 @@ class TestFormActionBackendsConfigurationCheck:
         assert check_form_action_backends_configuration() == []
 
     def test_non_list_setting_is_an_error(self, settings) -> None:
-        """Top-level value must be a list."""
+        """Top-level value must be a list or a tuple."""
         with written({"FORM_ACTION_BACKENDS": "x"}):
             errors = check_form_action_backends_configuration()
         assert len(errors) == 1
-        assert errors[0].id == "next.forms.E002"
+        assert errors[0].id == "next.forms.E028"
+
+    def test_a_tuple_of_entries_is_read_like_a_list(self, settings) -> None:
+        """A tuple merges like a list, so its entries are checked the same way."""
+        settings.NEXT_FRAMEWORK = {"FORM_ACTION_BACKENDS": ("nope",)}
+        errors = check_form_action_backends_configuration()
+        assert [e.id for e in errors] == ["next.forms.E013"]
 
     def test_non_dict_entry_is_an_error(self, settings) -> None:
         """Each entry must be a dict."""
@@ -555,6 +578,29 @@ class TestCheckFormWizardBackend:
     def test_default_config_is_clean(self) -> None:
         """The default cache backend config passes the check."""
         assert check_form_wizard_backend() == []
+
+    @pytest.mark.parametrize(
+        ("options", "where"),
+        [
+            pytest.param("garbage", "['OPTIONS'] must be a dict", id="options"),
+            pytest.param({"CACHE_ALIAS": 5}, "['CACHE_ALIAS'] must be", id="alias"),
+            pytest.param({"TIMEOUT": "30"}, "['TIMEOUT'] must be", id="timeout"),
+        ],
+    )
+    def test_a_misfit_cache_option_is_an_error(
+        self, options: object, where: str
+    ) -> None:
+        """The check reports what building the backend refuses, on the same shape."""
+        entry = {"BACKEND": "next.forms.CacheFormWizardBackend", "OPTIONS": options}
+        with written({"FORM_WIZARD_BACKEND": entry}):
+            errors = check_form_wizard_backend()
+        assert [error.id for error in errors] == ["next.conf.E005"]
+        assert where in errors[0].msg
+
+    def test_the_options_of_another_backend_are_its_own(self) -> None:
+        entry = {"BACKEND": "next.forms.SessionFormWizardBackend", "OPTIONS": "any"}
+        with written({"FORM_WIZARD_BACKEND": entry}):
+            assert check_form_wizard_backend() == []
 
     def test_non_dict_config_is_an_error(self) -> None:
         """A non-dict config triggers next.forms.E009."""
@@ -896,20 +942,53 @@ class _DisjointWizard(FormWizard):
 
 
 class TestCheckWizardStepFieldCollisions:
-    """next.forms.W007 warns about field names shared across steps."""
+    """next.forms.W017 warns about field names shared across steps."""
 
     def test_colliding_field_warns_with_step_names(self, monkeypatch) -> None:
-        """A field declared by two steps produces one next.forms.W007 naming both."""
+        """A field declared by two steps produces one next.forms.W017 naming both."""
         _isolated_backend_with(
             monkeypatch, _wizard_registration("colliding_wizard", _CollidingWizard)
         )
         warnings = check_wizard_step_field_collisions()
         assert len(warnings) == 1
-        assert warnings[0].id == "next.forms.W007"
+        assert warnings[0].id == "next.forms.W017"
         assert "_CollidingWizard" in warnings[0].msg
         assert "'email'" in warnings[0].msg
         assert "'identity', 'scope'" in warnings[0].msg
         assert "get_cleaned_data_for_step()" in warnings[0].msg
+        assert "Meta.shared_fields" in warnings[0].hint
+
+    @pytest.mark.parametrize(
+        ("shared", "warned"),
+        [
+            ("email", False),
+            (("email",), False),
+            (["email", "team"], False),
+            ({"email"}, False),
+            (("team",), True),
+            ((), True),
+            (True, True),
+        ],
+        ids=["name", "tuple", "list", "set", "another-field", "empty", "not-names"],
+    )
+    def test_shared_fields_clears_the_fields_it_names(
+        self, monkeypatch, shared, warned
+    ) -> None:
+        """`Meta.shared_fields` acknowledges the collision for that wizard alone."""
+        options = {"abstract": True, "shared_fields": shared}
+        meta = type("Meta", (_CollidingWizard.Meta,), options)
+        wizard = type("AcknowledgingWizard", (_CollidingWizard,), {"Meta": meta})
+        _isolated_backend_with(
+            monkeypatch,
+            _wizard_registration("acknowledging_wizard", wizard),
+            _wizard_registration("colliding_wizard", _CollidingWizard),
+        )
+
+        warnings = check_wizard_step_field_collisions()
+
+        named = [warning.msg.split(":")[0] for warning in warnings]
+        assert ("Wizard 'AcknowledgingWizard'" in named) is warned
+        assert "Wizard '_CollidingWizard'" in named
 
     @pytest.mark.parametrize(
         "registration",
@@ -1044,7 +1123,7 @@ class TestCheckWizardUrlParamRoute:
 
 
 class TestCheckFormAnchorFiles:
-    """next.forms.E010 and next.forms.E020 fire for a malformed FORM_ANCHOR_FILES."""
+    """next.forms.E029 and next.forms.E020 fire for a malformed FORM_ANCHOR_FILES."""
 
     def test_settings_not_dict_yields_no_errors(self, settings) -> None:
         """`NEXT_FRAMEWORK` not being a dict short-circuits cleanly."""
@@ -1061,32 +1140,213 @@ class TestCheckFormAnchorFiles:
         """An explicit None is valid and yields no errors."""
         assert check_form_anchor_files() == []
 
-    @override_settings(NEXT_FRAMEWORK={"FORM_ANCHOR_FILES": ["page.py", "view.py"]})
-    def test_list_of_strings_is_clean(self) -> None:
-        """A list of strings is valid and yields no errors."""
-        assert check_form_anchor_files() == []
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_sequence_of_strings_is_clean(self, sequence) -> None:
+        """A list or a tuple of strings is valid and yields no errors."""
+        with written({"FORM_ANCHOR_FILES": sequence(["page.py", "view.py"])}):
+            assert check_form_anchor_files() == []
 
     @pytest.mark.parametrize(
         "value",
         [
             pytest.param("page.py", id="bare-string"),
-            pytest.param(("page.py",), id="tuple-not-merged"),
             pytest.param({"page.py"}, id="set-not-merged"),
             pytest.param(7, id="non-collection"),
         ],
     )
-    def test_non_list_value_is_an_error(self, value: object) -> None:
-        """Only a list round-trips the settings merge, anything else is rejected."""
+    def test_non_sequence_value_is_an_error(self, value: object) -> None:
+        """Only a list or a tuple survives the settings merge, anything else is refused."""
         with written({"FORM_ANCHOR_FILES": value}):
             errors = check_form_anchor_files()
         assert len(errors) == 1
-        assert errors[0].id == "next.forms.E010"
-        assert "list of strings" in errors[0].msg
+        assert errors[0].id == "next.forms.E029"
+        assert "a list or a tuple of strings" in errors[0].msg
 
-    @override_settings(NEXT_FRAMEWORK={"FORM_ANCHOR_FILES": ["page.py", 7]})
-    def test_non_string_member_is_an_error(self) -> None:
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_non_string_member_is_an_error(self, sequence) -> None:
         """A collection with a non-string member is rejected."""
-        errors = check_form_anchor_files()
+        with written({"FORM_ANCHOR_FILES": sequence(["page.py", 7])}):
+            errors = check_form_anchor_files()
         assert len(errors) == 1
         assert errors[0].id == "next.forms.E020"
         assert "only strings" in errors[0].msg
+
+
+@pytest.mark.usefixtures("form_registries")
+class TestOutsideActions:
+    """next.forms.W016 warns about an unguarded action outside every page tree."""
+
+    @pytest.fixture(autouse=True)
+    def _shared_file(self, settings, tmp_path) -> None:
+        settings.BASE_DIR = tmp_path
+        app_dir = tmp_path / "myapp"
+        app_dir.mkdir()
+        (app_dir / "__init__.py").write_text("")
+        self.file_path = str(app_dir / "forms.py")
+        (app_dir / "forms.py").write_text("")
+
+    @pytest.fixture(autouse=True)
+    def _access_declared(self):
+        # The baseline actions of the suite sit outside every tree, so they go first.
+        form_action_manager.clear_registries()
+        with patch("next.forms.checks.actions.access_in_use", return_value=True):
+            yield
+
+    @pytest.fixture(params=["form", "model_form", "wizard"])
+    def kind(self, request) -> tuple[type, dict[str, object]]:
+        """Return a registrable parent class and the Meta body it needs."""
+        if request.param == "form":
+            return Form, {}
+        if request.param == "model_form":
+            return ModelForm, {"model": Group, "fields": "__all__"}
+        return FormWizard, {"steps": [("identity", _StepActionForm)]}
+
+    def _declare(self, name: str, parent: type, **meta: object) -> type:
+        """Declare a class in the shared file whose Meta extends the parent's."""
+        body = {"Meta": type("Meta", (parent.Meta,), meta)} if meta else {}
+        with patch("next.forms.base._module_file_of", return_value=self.file_path):
+            return type(name, (parent,), body)
+
+    def _handler(self, **options: object) -> None:
+        form_action_manager.default_backend.register_action(
+            ActionRegistration(
+                name="handler_only",
+                file_path=self.file_path,
+                scope="shared",
+                handler=lambda: None,
+                **options,
+            )
+        )
+
+    def test_an_unguarded_class_warns_once_per_file(self, kind) -> None:
+        parent, needs = kind
+        self._declare("FirstForm", parent, **needs, title="x")
+        self._declare("SecondForm", parent, **needs, title="x")
+
+        [warning] = check_outside_actions()
+
+        assert (warning.id, warning.obj) == ("next.forms.W016", self.file_path)
+        assert "'first_form', 'second_form'" in warning.msg
+        assert "Meta.public = True" in warning.hint
+
+    @pytest.mark.parametrize("meta", [{}, {"title": "x"}], ids=["no_meta", "own_key"])
+    def test_the_heir_of_an_abstract_base_warns(self, kind, meta) -> None:
+        parent, needs = kind
+        base = self._declare("AbstractBase", parent, abstract=True, **needs)
+        self._declare("HeirForm", base, **meta)
+
+        [warning] = check_outside_actions()
+
+        assert "'heir_form'" in warning.msg
+        assert "abstract_base" not in warning.msg
+
+    def test_a_handler_warns(self) -> None:
+        self._handler()
+
+        [warning] = check_outside_actions()
+
+        assert "'handler_only'" in warning.msg
+
+    def test_a_page_scoped_action_outside_a_tree_warns(self) -> None:
+        self._declare("ScopedForm", Form, scope="page")
+
+        [warning] = check_outside_actions()
+
+        assert "'scoped_form'" in warning.msg
+
+    @pytest.mark.parametrize(
+        "meta",
+        [{"login_required": True}, {"permission_required": "auth.x"}, {"public": True}],
+        ids=["login", "permission", "public"],
+    )
+    @pytest.mark.parametrize("inherited", [False, True], ids=["own", "inherited"])
+    def test_a_guard_or_a_public_statement_is_silent(
+        self, kind, meta, inherited
+    ) -> None:
+        parent, needs = kind
+        if inherited:
+            base = self._declare("AbstractBase", parent, abstract=True, **needs, **meta)
+            self._declare("HeirForm", base, title="x")
+        else:
+            self._declare("OwnForm", parent, **needs, **meta)
+
+        assert check_outside_actions() == []
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"guard": ActionGuard(login_required=True)}, {"public": True}],
+        ids=["guard", "public"],
+    )
+    def test_a_guarded_or_public_handler_is_silent(self, options) -> None:
+        self._handler(**options)
+
+        assert check_outside_actions() == []
+
+    def test_the_public_keyword_of_the_decorator_is_silent(self) -> None:
+        @action("open_to_all", public=True)
+        def open_to_all() -> None:
+            return None
+
+        assert check_outside_actions() == []
+
+    def test_a_public_component_is_silent(self) -> None:
+        declare_public(Path(self.file_path))
+        self._handler()
+
+        assert check_outside_actions() == []
+
+    def test_an_owner_is_left_to_the_tree_check(self) -> None:
+        require_login(Path(self.file_path).with_name("component.py"))
+        form_action_manager.default_backend.register_action(
+            ActionRegistration(
+                name="component_action",
+                file_path=str(Path(self.file_path).with_name("component.py")),
+                scope="page",
+                handler=lambda: None,
+            )
+        )
+
+        assert check_outside_actions() == []
+
+    def test_the_default_login_is_silent(self) -> None:
+        self._handler()
+
+        with login_required_setting():
+            assert check_outside_actions() == []
+
+    def test_a_project_declaring_no_access_is_silent(self) -> None:
+        self._handler()
+
+        with patch("next.forms.checks.actions.access_in_use", return_value=False):
+            assert check_outside_actions() == []
+
+
+@pytest.mark.usefixtures("form_registries")
+class TestPublicActionInATree:
+    """A `public` statement on one action clears next.forms.W018 for that action."""
+
+    @pytest.mark.parametrize(("public", "warned"), [(False, True), (True, False)])
+    def test_a_public_action_of_a_tree_file_is_not_reported(
+        self, root, public, warned
+    ) -> None:
+        page_file = write_page(root, "a")
+        form_action_manager.clear_registries()
+        form_action_manager.default_backend.register_action(
+            ActionRegistration(
+                name="tree_action",
+                file_path=str(page_file),
+                scope="page",
+                handler=lambda: None,
+                public=public,
+            )
+        )
+
+        with (
+            routed(root),
+            patch("next.forms.checks.actions.access_in_use", return_value=True),
+        ):
+            found = check_public_actions()
+
+        assert [warning.obj for warning in found] == (
+            [str(page_file)] if warned else []
+        )

@@ -5,15 +5,15 @@ from pathlib import Path
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
 
+from next.assets import get_asset_manager
+from next.assets.inject import split_of
+from next.assets.nonce import CSP_MIDDLEWARE, request_nonce, resolve_nonce
 from next.conf.defer import defer_option
 from next.defer.ledger import ResponseJobs
 from next.defer.policy import DeliveryDecision
 from next.defer.response import Chunks, StreamingPageResponse, dress
 from next.partial.headers import BOUNDARIES, STREAM
 from next.partial.keys import NOSCRIPT_PARAM
-from next.static import get_static_manager
-from next.static.inject import split_of
-from next.static.nonce import CSP_MIDDLEWARE, request_nonce, resolve_nonce
 from next.utils import middleware_installed
 
 from .delivery import PageRender
@@ -66,7 +66,7 @@ def _stream(
         request,
         shell=rendering.shell,
         collector=collector,
-        builder=get_static_manager().script_builder(),
+        builder=get_asset_manager().script_builder(),
         nonce=nonce,
     )
     response = StreamingPageResponse(

@@ -36,7 +36,7 @@ def refusing_rule(request: object) -> bool:
 
 NO_APP_DIRS = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": False,
         "OPTIONS": {},

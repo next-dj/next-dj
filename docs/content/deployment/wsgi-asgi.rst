@@ -212,7 +212,7 @@ Health checks
 -------------
 
 Add a health check page that returns ``200`` quickly.
-A pure ``render`` function avoids the layout chain and the static collector.
+A pure ``render`` function avoids the layout chain and the asset collector.
 
 .. code-block:: python
    :caption: notes/pages/healthz/page.py

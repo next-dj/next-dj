@@ -31,12 +31,13 @@ The job of the boundary runs the ``@context`` callables of the directories below
 The callables of the boundary's directory and above run in the shell, and the ``loading.djx`` renders over their context.
 
 Before the first byte only a callable declared ``@context(..., guard=True)`` runs, and one with a parameter whose provider answers a status by contract, such as a ``DObject`` row that answers 404, and everything else under the ``loading.djx`` is deferred.
-Such a guard runs in the shell with every callable before it, so its 404, 403, or 400 keeps the status a plain render gives it.
+Such a guard runs in the shell with every callable before it, so its 404, 403, or 400 keeps the status a plain render gives it, and a response it returns answers the request in place of the page.
 A deferred callable that raises ``Http404``, ``PermissionDenied``, or ``BadRequest`` renders the error UI of the boundary with the matching kind under the ``200`` the stream already sent, adds ``noindex`` to the page for a 404, and logs a ``WARNING`` that names ``guard=True``, see :doc:`errors`.
 A ``SuspiciousOperation`` renders the same error UI and is logged as an ``ERROR`` on the ``django.security`` logger of its class, where Django logs one.
 
 The status is honest whenever the page does not stream, since an inline assembly runs the jobs before the response, which is what a bot, a ``POST``, and a buffering server get.
-A boundary reload runs the guards before its component the way the shell runs them, so a status check of the page in a callable without ``guard=True`` does not hold on a reload of a client-trip boundary, which :checkcode:`next.pages.W031` reports for such a page too.
+A boundary reload runs the guards before its component the way the shell runs them, and so do an action POST, a zone morph, and a wizard step before they serve anything.
+A status check of the page in a callable without ``guard=True`` therefore does not hold on a reload of a client-trip boundary, which :checkcode:`next.pages.W031` reports for such a page too.
 ``manage.py check`` reports a deferred callable that a static scan sees answer a status as :checkcode:`next.pages.W031`, and a layout, a loading UI, or the page metadata that reads a key only the job provides as :checkcode:`next.pages.W028`.
 
 .. code-block:: python
@@ -135,6 +136,7 @@ The modes
      - The same, fetched when a ``data-next-fetch`` control inside the loading UI is clicked.
    * - ``inline``
      - The component renders in place on the first paint, inside the wrapper and the error boundary of a deferred one, so a zone reload can show its loading UI.
+       The rendered content stays in the document, hidden beside the loading UI, and returns to its place before the answer morphs it.
 
 A call inside a tag that stores rendered output, such as ``{% cache %}``, and a call inside a loading UI render in place, since a stored loading UI would outlive its job.
 A ``load`` or ``visible`` boundary the visitor left before its content arrived fetches it again when the client router brings the page back on Back or Forward, and a ``manual`` one waits for its control again, see :doc:`/content/topics/router/browser`.
@@ -164,7 +166,7 @@ The default seal signs the token without hiding it, so the browser can read the 
 A token lives ``MAX_AGE`` seconds, ten minutes by default, and the server refuses an expired one with a 409 and ``X-Next-Reload: token_expired``, which reloads the page once.
 
 The fetch is a GET of the page URL that carries the token in the ``X-Next-Boundary`` header by default.
-The page refusal runs before the token is read, and the page guards, the access rule of the component, and the literal permissions of the ``{% has_perm %}`` tags around the call run before the component renders.
+The access rule of the page and its guard steps run before the token is read, and the access rule of the component and the literal permissions of the ``{% has_perm %}`` tags around the call run before the component renders.
 A guard counts wherever it opens, in a parent template the template of the call extends, in a template that includes it, or in the template of a component around the call.
 A client-trip call under a ``{% has_perm %}`` whose permission is a variable or that names an object raises ``TemplateSyntaxError`` when it renders, since the token cannot carry that guard for the reload to check.
 
@@ -175,7 +177,10 @@ A call shown under a template condition that the component does not repeat as an
 
 A reload never renders the page template, so a condition around the call, such as ``{% if user.is_staff %}`` or a ``{% for %}`` over the visitor's own rows, holds only when the token is minted.
 A visitor who loses that access keeps loading the component with the token already in the page until it expires after ``MAX_AGE``.
-The access a client-trip boundary needs is therefore written where a reload checks it, as an access rule of the component or as a page callable declared ``@context(..., guard=True)``, and each of them refuses the reload of a visitor who no longer passes it.
+The access a client-trip boundary needs is therefore written where a reload checks it, as an access rule of the component, as an access rule of the page, or as a page callable declared ``@context(..., guard=True)``, and each of them refuses the reload of a visitor who no longer passes it.
+A reload asks the page rule and runs the guard steps against a GET visit of the page URL, before it opens the token, and it never runs the ``render()`` of the page.
+A login redirect of the rule and a response a guard step returns reach the client as they are, any 403 carries ``X-Next-Reload: refused``, and a 404 or a 400 a guard step raises answers the reload as the page answers a visit.
+The component itself renders against that visit too, so its request is a ``GET`` whose query and body carry no token.
 
 What reaches the client
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -242,7 +247,7 @@ Binding the token
 
 A token is bound to the visitor's user by default, ``"auto"``, wherever ``AuthenticationMiddleware`` sets ``request.user``, and to nobody on a request without one.
 Every anonymous visitor proves one subject, so a shell minted for anonymous visitors stays shareable and one token serves all of them, while a token minted for a signed-in user opens the boundary for that user alone.
-The page refusal, the page guards, the access rule of the component, and the recorded ``{% has_perm %}`` permissions run again on every reload, so a client that obtains a token sees only what its own account may see.
+The access rule of the page, its guard steps, the access rule of the component, and the recorded ``{% has_perm %}`` permissions run again on every reload, so a client that obtains a token sees only what its own account may see.
 Within ``MAX_AGE`` the token still opens the boundary for any client that holds it, so the props and the URL it carries reach whoever replays it, see `What reaches the client`_.
 
 ``"auto"`` and ``"user"`` bind the token to the primary key and the session auth hash of a signed-in user, so a logout or a password change revokes it, and ``"session"`` binds it to the session key.

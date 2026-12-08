@@ -71,7 +71,7 @@ Name the bundle from the root layout
      </body>
    </html>
 
-The reference is a staticfiles name, so it resolves through ``STATIC_URL`` and through the configured storage, see :doc:`/content/topics/static-assets/name-resolution`.
+The reference is a staticfiles name, so it resolves through ``STATIC_URL`` and through the configured storage, see :doc:`/content/topics/assets/name-resolution`.
 The root layout wraps every page, so one tag covers the site.
 
 For a raw attribute, such as a preload hint the collector has no slot for, ``{% asset %}`` returns the same URL as a string.
@@ -134,6 +134,6 @@ See also
 .. seealso::
 
    :doc:`ship-a-site-wide-stylesheet` for the three spellings of a site-wide stylesheet.
-   :doc:`/content/topics/static-assets/name-resolution` for the rule that decides a name from a URL.
+   :doc:`/content/topics/assets/name-resolution` for the rule that decides a name from a URL.
    :doc:`/content/deployment/static-files` for ``collectstatic`` and the manifest.
    :doc:`/content/howto/build-a-custom-asset-backend` for resolving URLs through a bundler manifest instead.

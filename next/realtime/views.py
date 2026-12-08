@@ -12,7 +12,8 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
 
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting
+from next.conf.shapes import optional_text
 
 from .binding import ticket_binding
 from .errors import InvalidTicketError
@@ -57,8 +58,10 @@ class TicketIntrospectionView(View):
 
     def authorize(self, request: HttpRequest) -> bool:
         """Accept the `REALTIME['GATEWAY_TOKEN']` bearer, compared in constant time."""
-        token = scope_value("REALTIME", "GATEWAY_TOKEN")
-        if not isinstance(token, str) or not token:
+        token = scope_setting(
+            "REALTIME", "GATEWAY_TOKEN", optional_text, "a non-empty string or None"
+        )
+        if token is None:
             return False
         scheme, _, supplied = request.headers.get("Authorization", "").partition(" ")
         return scheme.lower() == "bearer" and constant_time_compare(

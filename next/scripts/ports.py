@@ -2,8 +2,8 @@
 
 from typing import Final
 
+from next.assets.runtime import CHUNK_PAYLOAD_KEYS
 from next.ports import ScriptRender, ScriptShare
-from next.static.runtime import CHUNK_PAYLOAD_KEYS
 
 from .manager import scripts_manager
 

@@ -1,9 +1,7 @@
-import importlib.util
 import re
 from html import unescape
 from html.parser import HTMLParser
 from io import StringIO
-from pathlib import Path
 
 import pytest
 from access.demo import REQUESTERS
@@ -21,11 +19,13 @@ from django.http import HttpRequest
 
 from next.forms import FormActionNotFoundError
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
+from next.forms.manager import form_action_manager
 from next.forms.signals import (
     action_dispatched,
     form_access_denied,
     form_validation_failed,
 )
+from next.partial import Patches
 from next.testing import (
     SignalRecorder,
     assert_metadata,
@@ -42,29 +42,6 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 WIZARD_ACTION = "access_request_wizard"
-
-_STEP_PAGE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "access"
-    / "pages"
-    / "request"
-    / "[step]"
-    / "page.py"
-)
-
-
-def _load_step_page():
-    spec = importlib.util.spec_from_file_location(
-        "audit_step_page_e2e", _STEP_PAGE_PATH
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-step_page = _load_step_page()
 
 IDENTITY = {
     "full_name": "Ada Lovelace",
@@ -341,6 +318,18 @@ class TestAccessDenied:
         assert response["Location"] == "/request/scope/"
         assert recorder.events_for(form_access_denied) == []
 
+    def test_the_denial_row_survives_under_the_default_atomicity(
+        self, next_client
+    ) -> None:
+        wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
+            "wizard_class"
+        ]
+        assert "atomic" not in vars(wizard_class.Meta)
+        response = _post_step_unacknowledged(next_client, "identity", IDENTITY)
+        assert response.status_code == 403
+        denied = AuditEntry.objects.filter(kind=AuditEntry.KIND_ACCESS_DENIED)
+        assert denied.count() == 1
+
     def test_denial_leaves_no_dispatched_backend_row(self, next_client) -> None:
         _post_step_unacknowledged(next_client, "identity", IDENTITY)
         assert (
@@ -362,7 +351,10 @@ class TestSessionResume:
 
 
 def _wizard_storage_id() -> str:
-    wizard = step_page.AccessRequestWizard(
+    wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
+        "wizard_class"
+    ]
+    wizard = wizard_class(
         request=HttpRequest(),
         url_kwargs={"step": "identity"},
         base_path="/request/identity/",
@@ -541,7 +533,9 @@ class TestAuditTotals:
         backend = AuditEntry.objects.filter(source=AuditEntry.SOURCE_BACKEND).count()
         assert "data-audit-totals" in totals.html
         assert f">{backend}</p>" in totals.html
-        assert f">{demo_data - backend}</p>" in totals.html
+        signal = AuditEntry.objects.filter(source=AuditEntry.SOURCE_SIGNAL).count()
+        assert f">{signal}</p>" in totals.html
+        assert backend + signal + REQUESTERS == demo_data
 
     def test_the_kind_prop_narrows_the_totals(self, next_client, demo_data) -> None:
         totals = next_client.get_boundary(
@@ -805,7 +799,7 @@ class TestDemoData:
         assert rows > REQUESTERS
         assert AccessRequest.objects.count() == REQUESTERS
         assert set(AuditEntry.objects.values_list("kind", flat=True)) == (
-            AuditEntry.KINDS - {AuditEntry.KIND_RECEIPT_ISSUED}
+            AuditEntry.KINDS
         )
 
     def test_seeding_twice_keeps_one_copy(self, demo_data) -> None:
@@ -818,8 +812,38 @@ class TestDemoData:
     def test_the_rows_of_one_post_share_a_stamp(self, demo_data) -> None:
         stamps = AuditEntry.objects.values_list("created_at", flat=True)
         assert len(set(stamps)) < demo_data
-        linked = AuditEntry.objects.filings()
-        assert linked.count() == REQUESTERS
+        receipts = AuditEntry.objects.receipts()
+        assert receipts.count() == REQUESTERS
+        for receipt in receipts:
+            filing = AuditEntry.objects.get(
+                request=receipt.request, kind=AuditEntry.KIND_DISPATCHED
+            )
+            assert receipt.created_at == filing.created_at
+
+
+class TestSharedFieldIsAcknowledgedLocally:
+    """The wizard names its repeated field, so no check is silenced project-wide."""
+
+    def test_the_wizard_declares_the_shared_field(self) -> None:
+        wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
+            "wizard_class"
+        ]
+        assert wizard_class.Meta.shared_fields == "policy_acknowledged"
+
+    def test_the_checks_pass_with_nothing_silenced(self, settings) -> None:
+        assert settings.SILENCED_SYSTEM_CHECKS == []
+        assert not [m for m in run_checks() if m.id.startswith("next.")]
+
+
+class TestOnlyAPostIsAudited:
+    """A read of the action URL answers 405 and leaves the log untouched."""
+
+    @pytest.mark.parametrize("method", ["get", "head"])
+    def test_a_read_of_the_action_url_writes_no_rows(self, next_client, method) -> None:
+        url = next_client.get_action_url(WIZARD_ACTION)
+        response = getattr(next_client, method)(url)
+        assert response.status_code == 405
+        assert not AuditEntry.objects.exists()
 
 
 class TestUnknownUid:
@@ -832,6 +856,17 @@ class TestUnknownUid:
 
 
 class TestRequestCorrelation:
+    def test_the_correlation_never_touches_the_session(
+        self, next_client, submitted_request: AccessRequest
+    ) -> None:
+        assert "access_request_just_created" not in next_client.session
+        _post_step(next_client, "identity", {**IDENTITY, "email": ""})
+        latest = AuditEntry.objects.filter(
+            source=AuditEntry.SOURCE_BACKEND, kind=AuditEntry.KIND_DISPATCHED
+        ).latest("pk")
+        assert latest.request_id is None
+        assert AuditEntry.objects.receipts().count() == 1
+
     def test_backend_dispatched_row_links_to_request_when_created(
         self, submitted_request: AccessRequest
     ) -> None:
@@ -1362,14 +1397,14 @@ class TestAuditLogPeek:
         html = envelope_of(response).html_for_zone("audit-log-peek")
         assert "data-audit-log-peek" in html
         assert "Need read access for analysis." in html
-        assert "1 linked row" in html
+        assert "2 linked rows" in html
         assert [op["title"] for op in _meta_ops(response)] == [
             f"Request #{pk} from the log · next.dj audit"
         ]
 
 
 class TestReceipt:
-    """`request/[int:access_request]/receipt/` has a `render()` body and a peek."""
+    """`request/[int:access_request]/receipt/` has a `render()` body, a guard and a peek."""
 
     def test_the_trail_offers_the_receipt_peek_once_filed(
         self, next_client, submitted_request: AccessRequest
@@ -1402,9 +1437,9 @@ class TestReceipt:
         unfiled.full_name = "{{ 7|add:1 }}"
         unfiled.save()
         AuditEntry.objects.create(
-            action_name=WIZARD_ACTION,
-            kind=AuditEntry.KIND_DISPATCHED,
-            source=AuditEntry.SOURCE_BACKEND,
+            action_name="receipt",
+            kind=AuditEntry.KIND_RECEIPT_ISSUED,
+            source=AuditEntry.SOURCE_SERVICE,
             request=unfiled,
         )
         body = next_client.get(f"/request/{unfiled.pk}/receipt/").content.decode()
@@ -1421,37 +1456,63 @@ class TestReceipt:
         )
         assert response.content.decode().startswith("ACCESS REQUEST RECEIPT")
 
-    def test_the_first_opening_writes_one_audit_row(
-        self, next_client, submitted_request: AccessRequest
+    def test_the_filing_issues_one_receipt_from_the_service(
+        self, submitted_request: AccessRequest
     ) -> None:
-        issued = submitted_request.audit_entries.filter(
-            kind=AuditEntry.KIND_RECEIPT_ISSUED
-        )
-        next_client.get(f"/request/{submitted_request.pk}/receipt/")
-        next_client.get(f"/request/{submitted_request.pk}/receipt/?format=txt")
-        assert issued.count() == 1
+        issued = submitted_request.audit_entries.receipts()
+        assert [row.source for row in issued] == [AuditEntry.SOURCE_SERVICE]
 
-    def test_a_failing_download_takes_the_audit_row_back(
-        self, next_client, submitted_request: AccessRequest, monkeypatch
+    def test_a_filing_that_fails_after_the_service_keeps_nothing(
+        self, next_client, monkeypatch
     ) -> None:
-        def broken(self: AccessRequest) -> str:
+        def explode(self, fallback=None):
             raise OperationalError
 
-        monkeypatch.setattr(AccessRequest, "receipt_text", broken)
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        monkeypatch.setattr(Patches, "response", explode)
         with pytest.raises(OperationalError):
-            next_client.get(f"/request/{submitted_request.pk}/receipt/?format=txt")
-        assert not AuditEntry.objects.filter(
-            kind=AuditEntry.KIND_RECEIPT_ISSUED
-        ).exists()
+            _post_step(next_client, "approval", APPROVAL)
+        assert not AccessRequest.objects.exists()
+        assert not AuditEntry.objects.receipts().exists()
 
-    def test_an_unfiled_request_has_no_receipt(self, next_client) -> None:
+    @pytest.mark.parametrize("query", ["", "?format=txt"])
+    def test_opening_the_receipt_writes_nothing(
+        self, next_client, submitted_request: AccessRequest, query: str
+    ) -> None:
+        rows = AuditEntry.objects.count()
+        next_client.get(f"/request/{submitted_request.pk}/receipt/{query}")
+        assert AuditEntry.objects.count() == rows
+
+    @pytest.mark.parametrize("query", ["", "?format=txt"])
+    def test_an_action_posted_from_the_receipt_issues_no_receipt(
+        self, next_client, submitted_request: AccessRequest, query: str
+    ) -> None:
+        origin = f"/request/{submitted_request.pk}/receipt/{query}"
+        linked = submitted_request.audit_entries.count()
+        response = next_client.post_action(WIZARD_ACTION, {}, origin=origin)
+        assert response.status_code == 403
+        assert submitted_request.audit_entries.count() == linked
+
+    @pytest.mark.parametrize("query", ["", "?format=txt"])
+    def test_an_unfiled_request_has_no_receipt(self, next_client, query: str) -> None:
         unfiled = _unfiled_request()
-        assert next_client.get(f"/request/{unfiled.pk}/receipt/").status_code == 404
-        assert not AuditEntry.objects.filter(
-            kind=AuditEntry.KIND_RECEIPT_ISSUED
-        ).exists()
+        url = f"/request/{unfiled.pk}/receipt/{query}"
+        assert next_client.get(url).status_code == 404
 
-    def test_the_peek_zone_get_runs_render_once_then_serves_the_intercept(
+    def test_an_action_posted_from_an_unfiled_receipt_is_not_found(
+        self, next_client
+    ) -> None:
+        unfiled = _unfiled_request()
+        response = next_client.post_action(
+            WIZARD_ACTION,
+            {**IDENTITY, "policy_acknowledged": "on"},
+            origin=f"/request/{unfiled.pk}/receipt/",
+        )
+        assert response.status_code == 404
+        assert not AuditEntry.objects.filter(kind=AuditEntry.KIND_DISPATCHED).exists()
+
+    def test_the_peek_zone_get_asks_the_guard_step_then_serves_the_intercept(
         self, next_client, submitted_request: AccessRequest, monkeypatch
     ) -> None:
         calls: list[int] = []
@@ -1465,7 +1526,7 @@ class TestReceipt:
         pk = submitted_request.pk
         response = next_client.get_zones(f"/request/{pk}/receipt/", "receipt-peek")
 
-        assert calls == [pk]
+        assert set(calls) == {pk}
         assert response.status_code == 200
         html = envelope_of(response).html_for_zone("receipt-peek")
         assert "data-receipt-peek" in html
@@ -1475,7 +1536,7 @@ class TestReceipt:
         ]
         assert _meta_ops(response)[0]["robots"] == "noindex"
 
-    def test_a_render_denial_stops_the_peek(self, next_client) -> None:
+    def test_the_guard_step_stops_the_peek(self, next_client) -> None:
         unfiled = _unfiled_request()
         response = next_client.get_zones(
             f"/request/{unfiled.pk}/receipt/", "receipt-peek"

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Final, Self, override
 from weakref import WeakSet
 
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
-from django.core.signals import got_request_exception
+from django.core.signals import got_request_exception, request_started
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 
@@ -54,6 +54,17 @@ def watch_degraded() -> None:
     _DEGRADED.set(_CLEAN)
 
 
+def watch_request(**kwargs: object) -> None:
+    """Start a request clean, so no mark of an earlier one on its thread lasts.
+
+    The first mark connects it, so a process that contains no failure pays nothing.
+    """
+    _DEGRADED.set(_CLEAN)
+
+
+_WATCH: Final = f"{watch_request.__module__}.{watch_request.__qualname__}"
+
+
 def degraded() -> bool:
     """Return whether a failure was contained since the last `watch_degraded` call.
 
@@ -73,6 +84,7 @@ def mark_degraded(status: int | None = None) -> None:
 
     A plain mark keeps a status an earlier failure of the same render set.
     """
+    request_started.connect(watch_request, dispatch_uid=_WATCH)
     if status is not None:
         _DEGRADED.set(status)
     elif _DEGRADED.get() == _CLEAN:
@@ -430,4 +442,5 @@ __all__ = [
     "status_kept",
     "type_name",
     "watch_degraded",
+    "watch_request",
 ]

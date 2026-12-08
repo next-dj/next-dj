@@ -1,6 +1,7 @@
 """Partial-request headers, intent parsing, and Vary stamping."""
 
 import enum
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -8,7 +9,7 @@ from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 
 from next.caches import pure_cache
-from next.forms.uid import validated_origin_path
+from next.forms.uid import ORIGIN_HEADER as ORIGIN, validated_origin_path
 from next.requests import PrefetchDepth, next_of
 from next.transactions.policy import SAFE_METHODS
 from next.utils import meta_key
@@ -25,10 +26,9 @@ MERGE = "X-Next-Merge"
 VERSION = "X-Next-Version"
 PROTOCOL = "X-Next-Protocol"
 REQUEST_ID = "X-Next-Request-Id"
-ORIGIN = "X-Next-Origin"
 
-# The response echoes the version under the same name the request asserts it.
-RESPONSE_VERSION = VERSION
+SLUG: Final = re.compile(r"[A-Za-z0-9_-]+")
+"""The ASCII name a zone or a pager takes, kept whole in a comma-joined header."""
 
 CONTENT_TYPE = "application/vnd.next.patches+json"
 ACCEPT = "application/vnd.next.patches+json, text/html;q=0.9"
@@ -250,9 +250,12 @@ __all__ = [
     "EVENT_STREAM",
     "LAYOUTS",
     "NAVIGATE",
+    "ORIGIN",
     "PREFETCH",
+    "REQUEST_FLAG",
     "ROUTER",
     "SEC_FETCH_SITE",
+    "SLUG",
     "STREAM_ACCEPT",
     "STREAM_VARY",
     "VARY_HEADERS",

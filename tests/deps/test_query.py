@@ -1,10 +1,11 @@
 from unittest.mock import MagicMock
 
 import pytest
+from django.core.exceptions import BadRequest
 from django.http import HttpRequest, QueryDict
 
 from next.deps import DependencyResolver
-from next.urls import DQuery, QueryParamProvider, get_multi_values
+from next.urls import DQuery, ParameterValueError, QueryParamProvider, get_multi_values
 from tests.support import _ctx, inspect_parameter
 
 
@@ -45,7 +46,7 @@ class TestQueryParamProviderCanHandle:
             (DQuery[str], True, True),
             (DQuery[int], True, True),
             (DQuery[list[str]], True, True),
-            (DQuery[str], False, False),
+            (DQuery[str], False, True),
             (str, True, False),
             (int, True, False),
             (list[str], True, False),
@@ -63,7 +64,7 @@ class TestQueryParamProviderCanHandle:
     def test_can_handle_matrix(
         self, provider, make_request, annotation, request_present, expected
     ) -> None:
-        """Match `DQuery[...]` annotations only when a request is attached."""
+        """Match every `DQuery[...]` annotation, a call without a request included."""
         request = make_request() if request_present else None
         ctx = _ctx(request=request)
         param = inspect_parameter("q", annotation)
@@ -84,8 +85,6 @@ class TestQueryParamProviderResolveScalar:
             ("active=no", DQuery[bool], False),
             ("active=0", DQuery[bool], False),
             ("ratio=1.5", DQuery[float], 1.5),
-            ("page=abc", DQuery[int], "abc"),
-            ("ratio=oops", DQuery[float], "oops"),
         ],
     )
     def test_scalar_value(
@@ -96,6 +95,28 @@ class TestQueryParamProviderResolveScalar:
         param_name = query.split("=", 1)[0]
         param = inspect_parameter(param_name, annotation)
         assert provider.resolve(param, ctx) == expected
+
+    @pytest.mark.parametrize(
+        ("query", "annotation", "expected"),
+        [("page=abc", DQuery[int], int), ("ratio=oops", DQuery[float], float)],
+    )
+    def test_malformed_value_is_refused_under_the_default_too(
+        self, provider, request_ctx, query, annotation, expected
+    ) -> None:
+        """Refuse a value the type cannot read, never handing on the default."""
+        name = query.split("=", 1)[0]
+        param = inspect_parameter(name, annotation, default=1)
+        with pytest.raises(ParameterValueError) as refused:
+            provider.resolve(param, request_ctx(query))
+        assert (refused.value.name, refused.value.expected) == (name, expected)
+
+    def test_empty_value_reads_as_the_missing_key(self, provider, request_ctx) -> None:
+        """Return the default for a key whose value is empty, unless it reads text."""
+        ctx = request_ctx("page=&q=")
+        page = inspect_parameter("page", DQuery[int], default=1)
+        text = inspect_parameter("q", DQuery[str], default="all")
+        assert provider.resolve(page, ctx) == 1
+        assert provider.resolve(text, ctx) == ""
 
     def test_missing_key_with_default(self, provider, request_ctx) -> None:
         """Return the parameter default when the query key is absent."""
@@ -129,11 +150,12 @@ class TestQueryParamProviderResolveScalar:
         param = inspect_parameter("q", DQuery)
         assert provider.resolve(param, ctx) == "hello"
 
-    def test_non_type_inner_hint_treated_as_string(self, provider, request_ctx) -> None:
-        """Coerce as `str` when the inner hint is a string literal rather than a type."""
+    def test_an_unresolved_inner_hint_is_refused(self, provider, request_ctx) -> None:
+        """An inner hint left a string names no type a value is read as."""
         ctx = request_ctx("q=hello")
         param = inspect_parameter("q", DQuery["ignored"])
-        assert provider.resolve(param, ctx) == "hello"
+        with pytest.raises(TypeError, match="reads its DQuery value as ForwardRef"):
+            provider.resolve(param, ctx)
 
 
 class TestQueryParamProviderResolveMultiValue:
@@ -170,6 +192,16 @@ class TestQueryParamProviderResolveMultiValue:
         param = inspect_parameter(query.split("=", 1)[0].rstrip("[]"), annotation)
         assert provider.resolve(param, ctx) == expected
 
+    @pytest.mark.parametrize("query", ["ids=1&ids=x", "ids=1,x", "ids[]=1&ids[]=x"])
+    def test_malformed_entry_refuses_the_list(
+        self, provider, request_ctx, query
+    ) -> None:
+        """Refuse the whole parameter when one entry is no value of its type."""
+        param = inspect_parameter("ids", DQuery[list[int]], default=())
+        with pytest.raises(ParameterValueError) as refused:
+            provider.resolve(param, request_ctx(query))
+        assert (refused.value.name, refused.value.expected) == ("ids", int)
+
     def test_repeated_plain_form_skips_comma_split(self, provider, request_ctx) -> None:
         """Treat each repeated value as atomic when the plain form has multiple entries."""
         ctx = request_ctx("brand=Acme,Inc&brand=Globex")
@@ -204,13 +236,12 @@ class TestQueryParamProviderResolveMultiValue:
         param = inspect_parameter("brand", DQuery[list[str]], default=("fallback",))
         assert provider.resolve(param, ctx) == ("fallback",)
 
-    def test_nested_list_hint_falls_back_to_string_coercion(
-        self, provider, request_ctx
-    ) -> None:
-        """Coerce list elements as strings when the inner hint is a generic alias."""
+    def test_a_nested_list_hint_is_refused(self, provider, request_ctx) -> None:
+        """An element type that is itself a list reads no single text value."""
         ctx = request_ctx("brand=Acme&brand=Globex")
         param = inspect_parameter("brand", DQuery[list[list[str]]])
-        assert provider.resolve(param, ctx) == ["Acme", "Globex"]
+        with pytest.raises(TypeError, match=r"reads its DQuery value as list\[str\]"):
+            provider.resolve(param, ctx)
 
 
 class TestQueryParamProviderEndToEnd:
@@ -231,6 +262,16 @@ class TestQueryParamProviderEndToEnd:
         assert resolved["page"] == 2
         assert resolved["brand"] == ["Acme", "Globex"]
         assert view(**resolved) == ("hello", 2, ["Acme", "Globex"])
+
+    def test_malformed_value_raises_through_the_resolver(self, make_request) -> None:
+        """Let the refusal out of the resolver, so Django answers it with a 400."""
+        resolver = DependencyResolver(QueryParamProvider())
+
+        def view(page: DQuery[int] = 1) -> int:
+            return page
+
+        with pytest.raises(BadRequest, match="'page'"):
+            resolver.resolve_dependencies(view, request=make_request("page=abc"))
 
     def test_resolves_qs_bracket_form(self, make_request) -> None:
         """Resolve multi-value params written in the qs-style bracket syntax."""

@@ -6,7 +6,7 @@ from e2e_support.browser import (
     mark_document,
     wait_for_runtime,
 )
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Page, Route, expect
 
 
 pytestmark = pytest.mark.e2e
@@ -16,6 +16,9 @@ META_BAR = "article header div"
 BODY = "article > div.prose"
 TRAIL = "nav[aria-label='Breadcrumb']"
 LANDING = "[data-landing]"
+TALL = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="4000"></svg>'
+FULL_HEIGHT = "<style>html, body { height: 100%; }</style>"
+TALL_IMAGE = '<img src="/tall.svg" alt="">'
 
 
 def open_post(page: Page, base_url: str, slug: str) -> None:
@@ -176,3 +179,45 @@ def test_only_a_post_opened_as_a_document_greets_the_reader(
     expect(page.locator(f"{BODY} pre code")).to_have_count(1)
     expect(page.locator(LANDING)).to_have_count(0)
     assert_same_document(page)
+
+
+def serve_tall(route: Route) -> None:
+    route.fulfill(
+        content_type="image/svg+xml", headers={"cache-control": "no-store"}, body=TALL
+    )
+
+
+def test_a_return_to_a_full_height_page_restores_its_scroll_as_the_page_grows(
+    page: Page, base_url: str
+) -> None:
+    held: list[Route] = []
+
+    def hold(route: Route) -> None:
+        held.append(route)
+
+    def inject(route: Route) -> None:
+        body = route.fetch().text()
+        body = body.replace("</head>", f"{FULL_HEIGHT}</head>")
+        body = body.replace("</body>", f"{TALL_IMAGE}</body>")
+        route.fulfill(content_type="text/html", body=body)
+
+    page.route(f"{base_url}/", inject)
+    page.route(f"{base_url}/tall.svg", serve_tall)
+    page.goto(base_url)
+    wait_for_runtime(page)
+    page.wait_for_function("() => document.documentElement.scrollHeight > 3000")
+    page.evaluate("() => scrollTo(0, 2000)")
+    page.wait_for_function("() => scrollY === 2000")
+
+    page.unroute(f"{base_url}/tall.svg", serve_tall)
+    page.route(f"{base_url}/tall.svg", hold)
+    page.goto(f"{base_url}/posts/welcome/")
+    wait_for_runtime(page)
+    page.go_back(wait_until="commit")
+    page.wait_for_function("() => window.Next?.router !== undefined")
+    expect(page.locator("img[src='/tall.svg']")).to_have_count(1)
+    assert page.evaluate("() => document.documentElement.scrollHeight") < 2000
+
+    for route in held:
+        serve_tall(route)
+    page.wait_for_function("() => scrollY === 2000")

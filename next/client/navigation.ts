@@ -5,7 +5,7 @@
 import { defaultHistory, defaultReload } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import { normTitle } from "./head";
-import { currentUrl, fire, uid } from "./protocol";
+import { currentUrl, entry, fire, uid } from "./protocol";
 import type { PartialError } from "./protocol";
 
 export type NavigationAction = "push" | "replace" | "pop" | "none";
@@ -26,7 +26,6 @@ export interface NavigatedDetail extends NavigationState {
 export interface Intent {
   href: string;
   action: "push" | "replace";
-  quiet?: boolean;
 }
 
 /** The history writes of one envelope, announced together by end. */
@@ -51,6 +50,8 @@ export interface Navigation {
   begin(): Commit;
   /** A HistoryAdapter whose writes are announced like any other. */
   asHistory(): HistoryAdapter;
+  /** Write the address of the page on screen, which no page view announces. */
+  amend(href: string, action: Intent["action"]): void;
   /**
    * Run the popstate handling in during, then announce the change as a pop.
    *
@@ -61,13 +62,16 @@ export interface Navigation {
   popped(during: () => string | undefined): void;
 }
 
+/** The page a popstate lands on and what to do once the navigation has recorded it. */
+export type Answer = [path: string, then: () => void];
+
 export interface NavigationDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   document?: Document;
   history?: HistoryAdapter;
   // The full reload a Back or Forward onto unrendered content falls back to.
   reload?: () => void;
-  answer?: () => string | undefined;
+  answer?: () => Answer | undefined;
 }
 
 interface Move {
@@ -104,7 +108,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
   // A pushState that throws (a browser rate limit) loses the entry and is reported.
   function record(intent: Intent, kind = "nav"): boolean {
     try {
-      history[intent.action](intent.href, { next: 1, kind, key: uid() });
+      history[intent.action](intent.href, entry(kind, uid()));
       here = currentUrl(doc);
       wrote = true;
       return true;
@@ -146,9 +150,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
         entry.onCommit();
       },
       write(intent) {
-        if (!record(intent)) return;
-        if (!intent.quiet) moved(move, intent.action);
-        else if (move.action === undefined) move.from = current();
+        if (record(intent)) moved(move, intent.action);
       },
       end() {
         if (nested) return;
@@ -200,15 +202,22 @@ export function createNavigation(deps: NavigationDeps): Navigation {
       push: (href) => write(href, "push"),
       replace: (href) => write(href, "replace"),
     }),
+    amend(href, action) {
+      if (!record({ href, action })) return;
+      if (open === undefined) known = here;
+      else if (open.action === undefined) open.from = current();
+    },
     popped(during) {
       const move: Move = { action: "pop", from: { ...current(), path: known } };
       const commit = frame(move);
       taken = undefined;
       let own: string | undefined;
       let answered: string | undefined;
+      let then: (() => void) | undefined;
       try {
         own = during();
-        answered = own ?? deps.answer?.();
+        if (own === undefined) [answered, then] = deps.answer?.() ?? [];
+        else answered = own;
       } finally {
         const shown = answered ?? here;
         if (open === move && own === undefined && answered === currentUrl(doc)) {
@@ -223,6 +232,8 @@ export function createNavigation(deps: NavigationDeps): Navigation {
           reload();
         }
       }
+      // The answerer acts only now, with the commit it left open already put away.
+      then?.();
     },
   };
 }

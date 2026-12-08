@@ -12,6 +12,9 @@ from django.db import connections
 from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
 
+from next.assets.assets import CollectedAsset
+from next.assets.collector import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE, URGENT_NOTE, NextScriptBuilder
 from next.boundaries.calls import Addressing, BoundarySite
 from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.boundaries.options import DeferMode
@@ -48,11 +51,13 @@ from next.defer.response import (
 )
 from next.diagnostics import degraded_status, reset_failure_logs, watch_degraded
 from next.middleware import CompressionMiddleware
-from next.pages.responses import ResponsePolicy, cache_control, finish_response
+from next.pages.responses import (
+    ResponsePolicy,
+    cache_control,
+    finish_response,
+    settle_shared_cache,
+)
 from next.partial import keys
-from next.static.assets import StaticAsset
-from next.static.collector import StaticCollector
-from next.static.runtime import BUNDLE_NOTE, URGENT_NOTE, NextScriptBuilder
 from next.testing import capture_signals, override_next_settings
 from tests.support.boundaries import COMPONENT_SITE, make_call, make_job, open_session
 from tests.support.waits import WAIT, until_loop
@@ -61,9 +66,9 @@ from tests.support.waits import WAIT, until_loop
 _PAGE = BoundarySite(
     Addressing.PAGE, "shop/loading.djx", DeferMode.STREAM, "layout.djx"
 )
-_CSS = StaticAsset(url="/static/card.css", kind="css")
-_DEFER = StaticAsset(url="/static/next/next.boundaries.min.js", kind="js")
-_RELOAD = StaticAsset(url="/static/next/next.reload.min.js", kind="js")
+_CSS = CollectedAsset(url="/static/card.css", kind="css")
+_DEFER = CollectedAsset(url="/static/next/next.boundaries.min.js", kind="js")
+_RELOAD = CollectedAsset(url="/static/next/next.reload.min.js", kind="js")
 _BUILDER = NextScriptBuilder("/static/next/next.min.js")
 _LINE = chr(0x2028)
 _PARAGRAPH = chr(0x2029)
@@ -94,7 +99,7 @@ def make_chunks(rf: RequestFactory) -> Callable[..., Chunks]:
     """Build the chunks of a shell, over a plain GET request."""
 
     def build(
-        session: ResponseJobs, html: str, collector: StaticCollector | None = None
+        session: ResponseJobs, html: str, collector: AssetCollector | None = None
     ) -> Chunks:
         return Chunks(
             rf.get("/"),
@@ -301,8 +306,8 @@ class TestChunks:
         html = shell(first.id, make_call("div", "a"), "") + shell(
             second.id, make_call("div", "b"), ""
         )
-        shared = StaticAsset(url="/static/shared.css", kind="css")
-        held = StaticCollector()
+        shared = CollectedAsset(url="/static/shared.css", kind="css")
+        held = AssetCollector()
         held.add(_CSS)
         chunks = make_chunks(session, html, held)
         delta = Delta((Added(_CSS), Added(shared), Merged("count", 1)))
@@ -372,7 +377,7 @@ class TestChunks:
             shell(job.id, make_call("div", job.key), "")
             for job in (first, second, third)
         )
-        held = StaticCollector()
+        held = AssetCollector()
         held.add(_RELOAD)
         chunks = make_chunks(session, html, held)
         delta = Delta(
@@ -786,15 +791,18 @@ class TestStreamingPageResponse:
         )
         assert decoder.eof is True
 
-    def test_a_shared_stream_stays_revalidated_past_a_late_cookie(
-        self, make_stream, rf, tmp_path
+    @pytest.mark.parametrize(
+        "cache", [60, {"public": True, "no_cache": True}], ids=["fresh", "no_cache"]
+    )
+    def test_a_stream_of_a_shared_page_is_never_granted_its_cache(
+        self, make_stream, rf, tmp_path, cache
     ) -> None:
         request = rf.get("/")
         stream, _ = make_stream(_Batches(()), request=request)
-        policy = ResponsePolicy(cache_control(60))
+        policy = ResponsePolicy(cache_control(cache))
         finish_response(stream, policy, request, tmp_path / "page.py")
         stream.settle()
-        stream.set_cookie("lang", "en")
+        settle_shared_cache(request, stream)
         stream.close()
         assert stream["Cache-Control"] == "private, no-cache"
 

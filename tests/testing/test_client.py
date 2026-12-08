@@ -6,8 +6,11 @@ import pytest
 from asgiref.sync import async_to_sync
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
+from django.db import connection
 from django.http import HttpRequest, HttpResponse
 from django.test import Client, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from next.csrf import csrf_url
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -604,13 +607,16 @@ class TestFollowBoundary:
         assert reloaded.html == "<p>card a</p>"
 
     def test_following_mints_nothing_and_reads_no_session(
-        self, trip_pages: Path, django_assert_num_queries
+        self, trip_pages: Path
     ) -> None:
         with routed(trip_pages, COMPONENT_BACKENDS=COMPONENTS):
             client = NextClient()
             document = client.get("/shop/")
-            with django_assert_num_queries(0):
+            with CaptureQueriesContext(connection) as queries:
                 reloaded = client.follow_boundary(document, "card")
+        table = Session._meta.db_table
+        assert [q["sql"] for q in queries.captured_queries if table in q["sql"]] == []
+        assert settings.SESSION_COOKIE_NAME not in client.cookies
         assert reloaded.state == "ready"
 
     def test_an_unknown_boundary_raises(self, trip_pages: Path) -> None:

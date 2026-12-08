@@ -7,10 +7,10 @@ from next.pages import MetadataDict
 
 
 @context("peek")
-def peek(category: Category, slug: str) -> Product:
+def peek(current_category: Category, slug: str) -> Product:
     """Return the product the quick view covers, 404 when the category lacks it."""
     try:
-        return product_in(category, slug)
+        return product_in(current_category, slug)
     except Product.DoesNotExist as exc:
         raise Http404 from exc
 

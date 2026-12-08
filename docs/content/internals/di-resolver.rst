@@ -12,7 +12,7 @@ The dependency resolver inspects a callable, picks providers, fills parameters, 
 Overview
 --------
 
-The resolver is the ``DependencyResolver`` the shared ``resolver`` holder of ``next.deps`` stands for.
+The resolver is the ``DependencyResolver`` that ``current_resolver()`` of ``next.deps`` returns.
 It compiles each callable once into an injection plan and replays that plan on every call.
 Every page context function, every page render, and every component context function is invoked through the resolver.
 The form dispatch adds its own call sites.
@@ -44,13 +44,12 @@ Modules
 -------
 
 ``next.deps.resolver``.
-   ``DependencyResolver``, the ``resolver`` holder every reference points at, and the ``current_resolver`` accessor.
+   ``DependencyResolver`` and the ``current_resolver`` accessor.
    Exposes ``resolve``, ``resolve_dependencies``, and ``resolve_with_template_context`` to run a callable with resolved parameters, and ``resolve_callable_dependency(name, context, *, param=None)`` to fill one named dependency with the cycle guard and the pass cache.
    The ``dependency`` decorator stands on ``register_dependency``, beside the ``get_dependency``, ``unregister_dependency``, and ``dependencies`` accessors of the named-dependency table, and ``forget_caches`` drops the compiled plans when ``forget_dep_caches``, attached to the ``ROUTES`` source of ``next.caches``, calls it.
-   ``resolver`` is a Django ``SimpleLazyObject`` holding nothing at import time, and the first read builds the class ``DEPENDENCY_RESOLVER`` names.
-   ``apply_resolver_setting`` puts a fresh instance of the configured class behind that holder on every ``settings_reloaded``, and it returns early when the object already behind it has the configured class, so an unrelated reload keeps the resolver in force.
-   A reference taken before a swap therefore reads the object that replaced it rather than going stale, which is what lets a framework module, a provider, and a test helper all import ``resolver`` once.
-   ``current_resolver`` returns the object behind the holder, building it on first read, for a caller on a render path where each attribute taken off the holder is a forwarded call.
+   The resolver lives in a ``Lazy`` of ``next.caches`` that holds nothing at import time, and a read before startup builds a plain ``DependencyResolver``.
+   ``apply_resolver_setting`` puts a fresh instance of the class ``DEPENDENCY_RESOLVER`` names in that ``Lazy`` at startup and on every ``settings_reloaded``, and it returns early when the object already held has the configured class, so an unrelated reload keeps the resolver in force.
+   ``current_resolver`` returns the object held now, building it on first read, so a framework module, a provider, and a test helper that call it at each use never read a resolver a swap replaced.
    ``resolve_with_template_context`` is the component entry point.
    It hands the template context over as it is, without copying it, and the reserved names stay invisible to the providers that read the context by name.
    A context key called ``request`` or ``form`` therefore cannot shadow the dedicated provider, on the component path and on the page path alike.
@@ -92,7 +91,8 @@ Modules
 ``next.deps.plan``.
    ``compile_plan``, the ``ParameterPlan`` entry, and the ``InjectionPlan`` tuple the resolver replays.
    An entry carries the parameter name, the runtime candidates, the fallback value, the parameter with its annotation already resolved, and the filler the terminal provider compiled.
-   The filler stands for that provider, so a parameter no signature settled is exactly one whose filler is ``None``.
+   The filler stands for that provider, and a parameter no signature settled holds ``None`` when it has a default and an ``Unanswered`` filler when it has none.
+   The replay calls a filler only once every runtime candidate declined, so the ``Unanswered`` one raises ``UnansweredParameterError`` at no cost to a call its candidates answer.
    The resolved annotation keeps the metadata of an ``Annotated[...]`` hint, so a provider matching on a marker looks past that wrapper and one matching on the metadata reads it.
 
 The signature, type-hint, and plan caches are bounded and evict the least recently used entry once they are full, and a hit moves its entry back to the fresh end.
@@ -110,7 +110,7 @@ Every ``RegisteredParameterProvider`` subclass carries a ``priority`` class attr
 The thirteen built-in providers pin the values ``0`` through ``1000``, which yields ``ObjectProvider``, ``DependsProvider``, ``ContextByDefaultProvider``, ``PagingProvider``, ``ContextByNameProvider``, ``FormProvider``, ``CleanedDataProvider``, ``HttpRequestProvider``, ``ConsentProvider``, ``UrlByAnnotationProvider``, ``UrlKwargsProvider``, ``QueryParamProvider``, and ``UnservedObjectProvider``.
 ``ObjectProvider`` at ``0`` claims every annotation that names ``DObject``, unions included, and ``UnservedObjectProvider`` at ``1000`` claims the same annotations last and raises :exc:`~django.core.exceptions.ImproperlyConfigured`, so a ``DObject`` parameter that no provider loads fails rather than receiving the raw URL kwarg.
 ``ContextByNameProvider`` and ``UrlKwargsProvider`` rule a ``DObject`` annotation out in ``static_can_handle`` and ``can_handle`` both, so a context value or a URL kwarg of the same name never fills it around ``visible_to``.
-A resolver built over an explicit provider list sees no auto-registered provider, so a ``DObject`` there without ``ObjectProvider`` resolves to ``None`` rather than to the raw kwarg.
+A resolver built over an explicit provider list sees no auto-registered provider, so a ``DObject`` there without ``ObjectProvider`` raises ``UnansweredParameterError`` rather than receiving the raw kwarg.
 ``FormProvider`` and ``CleanedDataProvider`` share priority ``40``, and ``HttpRequestProvider`` and ``ConsentProvider`` share ``50``.
 
 See :doc:`/content/topics/dependency-injection` for the single source of truth on this order and what each provider matches.
@@ -222,7 +222,8 @@ Unknown names
 ``UnknownDependencyError`` is raised when the string branch of ``Depends`` names a dependency nothing has registered.
 Both ``Depends("name")`` and the bare ``Depends()`` that reads the parameter name take that branch.
 It subclasses ``LookupError`` and its message names the dependency, the parameter, and the callable being resolved with its source path.
-Every other parameter that no provider claims keeps the declared default, or ``None`` without one, because an optional parameter is a legitimate pattern.
+Every other parameter that no provider claims keeps the declared default, because an optional parameter is a legitimate pattern.
+One without a default raises ``UnansweredParameterError``, a ``LookupError`` whose message names the parameter, the callable, and the closest name the call received.
 
 Signals
 -------
@@ -240,7 +241,7 @@ Extension points
   The ``RegisteredParameterProvider`` default returns ``None``, which keeps the provider as a runtime candidate for every parameter, so a subclass that does not override it is consulted on every resolve.
 - Override ``compile_resolve`` on a provider that claims parameters with ``True`` to fold the work its ``resolve`` repeats into a call the plan holds.
   The default returns ``None``, which leaves the parameter on the plain ``resolve`` path.
-- Use ``resolver.dependency("name")`` to register a callable for ``Depends("name")``.
+- Use ``current_resolver().dependency("name")`` to register a callable for ``Depends("name")``.
 - Raise ``UnknownDependencyError`` from a provider that resolves by name.
   The resolve that was replaying the plan attaches the callable it was filling, so the message names the innermost one of a nested chain.
 

@@ -12,12 +12,7 @@ from django.test.utils import CaptureQueriesContext
 
 from next.components.sources import import_component_modules
 from next.deps.objects import SCOPE_DEPENDENCY
-from next.forms.dispatch.permissions import (
-    OwnerRule,
-    _Tree as _DispatchTree,
-    _tree,
-    owner_rule,
-)
+from next.forms.dispatch.permissions import OwnerRule, _owner, owner_rule
 from next.forms.signals import form_access_denied
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import _load_python_module, load_page_module
@@ -279,46 +274,43 @@ class TestActionOutsideTheTree:
         _outside(tmp_path)
         _assert_status(_post(root, kind, "loose_note", origin), status, origin)
 
-    def test_an_action_outside_every_tree_answers_an_open_rule(self) -> None:
-        held = _tree("/elsewhere/forms.py", None)
+    def test_an_action_outside_every_tree_answers_to_no_page(self) -> None:
+        held = _owner("/elsewhere/forms.py")
 
-        assert (held.rule, held.broken, held.deferred) == (OPEN, None, True)
+        assert (held.page, held.own) == (None, OPEN)
 
 
-class TestTreeMemo:
-    """The joined rule over an action is read once while no declaration changes."""
+class TestOwnerMemo:
+    """What an action file answers to is read once while no declaration changes."""
 
     def _page(self, tmp_path: Path) -> Path:
         root = _Tree({"notes": _action("note")}).write(tmp_path / "pages")
         return root / "notes" / "page.py"
 
-    def _read(self, page_path: Path) -> _DispatchTree:
-        return _tree(str(page_path), page_path)
-
     def test_a_second_read_returns_the_memo(self, tmp_path: Path) -> None:
         page_path = self._page(tmp_path)
 
         with routed(page_path.parent.parent):
-            self._read(page_path)
-            held = self._read(page_path)
-            again = self._read(page_path)
+            _owner(str(page_path))
+            held = _owner(str(page_path))
+            again = _owner(str(page_path))
 
         assert held.stamp is not None
+        assert held.page == page_path
         assert again is held
 
-    def test_a_redeclared_file_of_the_chain_rebuilds_the_rule(
-        self, tmp_path: Path
-    ) -> None:
-        page_path = self._page(tmp_path)
-        login = Requirement("login", page_path)
+    def test_a_redeclared_component_is_read_again(self, tmp_path: Path) -> None:
+        self._page(tmp_path)
+        module = tmp_path / "pages" / "notes" / "component.py"
+        login = Requirement("login", module)
 
-        with routed(page_path.parent.parent):
-            self._read(page_path)
-            held = self._read(page_path)
-            declarations.declare(page_path, login)
-            again = self._read(page_path)
+        with routed(tmp_path / "pages"):
+            _owner(str(module))
+            held = _owner(str(module))
+            declarations.declare(module, login)
+            again = _owner(str(module))
 
-        assert (held.rule.requirements, again.rule.requirements) == ((), (login,))
+        assert (held.own.requirements, again.own.requirements) == ((), (login,))
         assert again.stamp is not None
         assert again.stamp != held.stamp
 
@@ -397,6 +389,90 @@ class TestLoginByDefault:
     ) -> None:
         root = _DEFAULTS.write(tmp_path / "pages")
         _assert_status(_post(root, "anonymous", "open_note", "/open/"), 200, "/open/")
+
+
+_PUBLIC_HANDLER = """
+from django.http import HttpResponse
+
+from next.forms import action
+
+
+@action("{name}_handler", public=True)
+def {name}_handler() -> HttpResponse:
+    return HttpResponse("saved")
+"""
+
+_PUBLIC_FORM = """
+from django import forms
+from django.http import HttpResponse
+
+from next.forms import Form
+
+
+class StatedForm(Form):
+    name = forms.CharField()
+
+    class Meta:
+        public = True
+
+    def on_valid(self) -> HttpResponse:
+        return HttpResponse("saved")
+"""
+
+_STATED = _Tree(
+    {
+        "shown": _plain(_PUBLIC),
+        "hidden": _plain(),
+        "members": _plain(_LOGIN),
+        "stated": _PUBLIC_FORM,
+    },
+    beside={
+        "hidden": _PUBLIC_HANDLER.format(name="kept"),
+        "members": _PUBLIC_HANDLER.format(name="held"),
+    },
+)
+
+
+@pytest.mark.django_db()
+class TestPublicAction:
+    """An action stated public lifts the default login of its owner, as a page does."""
+
+    @pytest.fixture(autouse=True)
+    def _owned_files(self, settings, tmp_path: Path) -> None:
+        settings.BASE_DIR = tmp_path
+
+    def _write(self, tmp_path: Path) -> Path:
+        root = _STATED.write(tmp_path / "pages")
+        module = tmp_path / "elsewhere" / "forms.py"
+        module.parent.mkdir()
+        module.write_text(_PUBLIC_HANDLER.format(name="free"))
+        _load_python_module(module)
+        return root
+
+    @pytest.mark.parametrize(
+        ("action", "origin", "kind", "status"),
+        [
+            pytest.param("stated_form", "/shown/", "anonymous", 200, id="meta"),
+            pytest.param("free_handler", "/shown/", "anonymous", 200, id="handler"),
+            pytest.param("kept_handler", "/shown/", "anonymous", 200, id="in-a-tree"),
+            pytest.param(
+                "free_handler", "/hidden/", "anonymous", 302, id="closed-origin"
+            ),
+            pytest.param(
+                "stated_form", "/stated/", "anonymous", 302, id="its-own-closed-page"
+            ),
+            pytest.param(
+                "held_handler", "/shown/", "anonymous", 302, id="declared-login"
+            ),
+            pytest.param("held_handler", "/shown/", "visitor", 200, id="signed-in"),
+        ],
+    )
+    @pytest.mark.parametrize("by", ["middleware", "setting"])
+    def test_status(
+        self, tmp_path: Path, action: str, origin: str, kind: str, status: int, by
+    ) -> None:
+        root = self._write(tmp_path)
+        _assert_status(_closed(root, kind, action, origin, by), status, origin)
 
 
 _LIFTED = _Tree(
@@ -628,3 +704,71 @@ class TestComponentAction:
 
         assert held == OwnerRule(AccessRule((login,), sources=(module,)), None)
         assert owner_rule(tmp_path / "elsewhere" / "forms.py") is None
+
+
+_CLUB = """
+from django.core.exceptions import PermissionDenied
+from django.http import HttpRequest
+
+from next.pages import context, page
+
+page.public(inherit=True)
+
+
+@context("member", guard=True, inherit_context=True)
+def member(request: HttpRequest) -> bool:
+    if not request.user.is_authenticated:
+        raise PermissionDenied
+    return True
+"""
+
+_CARD = '{% component "card" %}'
+
+
+def _club_tree(root: Path) -> Path:
+    write_page(root, "open", _plain(_PUBLIC), body="open")
+    load_page_module(write_page(root, "club", _CLUB, body=_CARD))
+    write_page(root, "club/inner", _plain(), body=_CARD)
+    folder = root / "club" / "_components" / "card"
+    folder.mkdir(parents=True)
+    (folder / "component.djx").write_text("card")
+    module = folder / "component.py"
+    module.write_text(_COMPONENT_ACTION.format(declaration=""))
+    return module
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("form_registries")
+class TestComponentActionUnderAGuardStep:
+    """A component action answers the guard steps of the pages that see the component."""
+
+    @pytest.mark.parametrize(
+        ("origin", "kind", "status"),
+        [
+            ("/club/", "visitor", 200),
+            ("/club/", "anonymous", 403),
+            ("/club/inner/", "visitor", 200),
+            ("/club/inner/", "anonymous", 403),
+            ("/open/", "visitor", 403),
+            ("/open/", "anonymous", 403),
+        ],
+    )
+    def test_status(self, tmp_path: Path, origin: str, kind: str, status: int) -> None:
+        root = tmp_path / "pages"
+        _club_tree(root)
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+            import_component_modules()
+            response = client_as(kind).post_action("card_save", {}, origin=origin)
+        _assert_status(response, status, origin)
+
+    def test_the_component_reaches_the_directory_above_its_folder(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        module = _club_tree(root)
+        stray = root / "club" / "component.py"
+
+        with routed(root, COMPONENT_BACKENDS=COMPONENTS):
+            reaches = (_owner(str(module)).reach, _owner(str(stray)).reach)
+
+        assert reaches == (root / "club", root / "club")

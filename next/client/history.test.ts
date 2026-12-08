@@ -13,7 +13,8 @@ import { createPartial } from "./partial";
 import type { PartialSurface } from "./partial";
 import { CONTENT_TYPE, markBusy } from "./protocol";
 import { createRouter } from "./router";
-import type { Entry, RouterHost } from "./router";
+import type { Entry } from "./protocol";
+import type { RouterHost } from "./router";
 import { chunkModules, historyHost } from "./test-doubles";
 
 type Detail = Record<string, unknown>;
@@ -45,6 +46,8 @@ let listening: AbortController;
 let surface: PartialSurface;
 let calls: Headers[];
 let scrolled: ReturnType<typeof vi.fn>;
+// Report a change of the page height to the router of the case.
+let grow: () => void = () => undefined;
 
 beforeEach(() => {
   listening = new AbortController();
@@ -125,7 +128,12 @@ function setup(options: Options = {}) {
   surface = own(runtime.partial);
   surface._configure({ reload: () => undefined });
   const host: RouterHost = {
+    fetch: (input, init) => fetch(input, init),
     listen: () => () => undefined,
+    grown: (on, signal) => {
+      grow = on;
+      signal.addEventListener("abort", () => (grow = () => undefined));
+    },
     state: () => history.state as unknown,
     replace: (entry, href) => history.replaceState(entry, "", href),
     assign: () => undefined,
@@ -215,6 +223,26 @@ describe("snapshots", () => {
     expect((document.getElementById("t") as HTMLTextAreaElement).value).toBe("notes");
     expect((document.getElementById("s") as HTMLSelectElement).selectedIndex).toBe(1);
     expect(calls).toHaveLength(1);
+  });
+
+  it("carries no typed password into the snapshot it restores", async () => {
+    const page =
+      "<!--nx:s L1 S1--><main><h1>Home</h1>" +
+      '<input id="u" name="u"><input id="p" type="password" name="p">' +
+      "</main><!--/nx:s L1 S1-->";
+    const { router } = setup({ page });
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    const input = (id: string) => document.getElementById(id) as HTMLInputElement;
+    input("u").value = "ada";
+    input("p").value = "hunter";
+    await router.visit("/b/");
+    await pop(home);
+    expect(heading()).toBe("Home");
+    expect(input("u").value).toBe("ada");
+    expect(input("p").value).toBe("");
+    expect(input("p").hasAttribute("value")).toBe(false);
+    expect(document.body.innerHTML).not.toContain("hunter");
   });
 
   it("revalidates a restored snapshot older than the prefetch lifetime", async () => {
@@ -829,17 +857,50 @@ describe("scroll positions", () => {
     expect(saved.map(([key]) => key)).toEqual(kept);
   });
 
-  it("scrolls once more at the end when the page was too short", async () => {
+  async function shortPage(): Promise<ReturnType<typeof setup>["router"]> {
     sessionStorage.setItem("nx:scroll", JSON.stringify([["k1", [500]]]));
     const { router } = setup({ router: { scope: "all" } });
     serve(answer(envelope()), answer(envelope("<main><h1>X</h1></main>", "/x/")));
     await router.visit("/b/");
     scrolled.mockClear();
     await back({ next: 1, kind: "nav", key: "k1" }, "/x/");
-    expect(scrolled.mock.calls).toEqual([
-      [0, 500],
-      [0, 500],
-    ]);
+    return router;
+  }
+
+  it("scrolls again as a page that was too short grows, until the scroll lands", async () => {
+    await shortPage();
+    expect(scrolled.mock.calls).toEqual([[0, 500]]);
+    grow();
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    vi.stubGlobal("scrollY", 500);
+    grow();
+    expect(scrolled).toHaveBeenCalledTimes(3);
+    grow();
+    expect(scrolled).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["wheel", "touchstart", "keydown", "mousedown"])(
+    "leaves the scroll to a visitor whose %s came before the page grew",
+    async (type) => {
+      await shortPage();
+      window.dispatchEvent(new Event(type));
+      grow();
+      expect(scrolled.mock.calls).toEqual([[0, 500]]);
+    },
+  );
+
+  it("drops a scroll still waiting once another navigation starts", async () => {
+    const router = await shortPage();
+    const stopped = vi.fn();
+    const waiting = grow;
+    grow = stopped;
+    serve(answer(envelope()));
+    await router.visit("/b/");
+    expect(grow).not.toBe(stopped);
+    expect(grow).not.toBe(waiting);
+    scrolled.mockClear();
+    grow();
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it("navigates when the session store is unreadable or refuses writes", async () => {
@@ -864,13 +925,90 @@ describe("an unreadable memo of foreign paths", () => {
   });
 });
 
+describe("what the session store holds in another shape", () => {
+  it.each(['{"/b/":1}', '"paths"', "7"])(
+    "reads a memo of foreign paths holding %s as an empty one",
+    (stored) => {
+      sessionStorage.setItem("nx:foreign", stored);
+      const history = createHistory(historyHost(), { signal: listening.signal });
+      expect(history.foreign("/b/")).toBe(false);
+    },
+  );
+
+  it("keeps the paths of a memo and drops its entries that are none", () => {
+    sessionStorage.setItem("nx:foreign", '["/a/", 7, null, ["/b/"], "/c/"]');
+    const history = createHistory(historyHost(), { signal: listening.signal });
+    expect(["/a/", "/b/", "/c/", "7"].map((path) => history.foreign(path))).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    history.remember("/d/");
+    expect(JSON.parse(sessionStorage.getItem("nx:foreign")!)).toEqual([
+      "/a/",
+      "/c/",
+      "/d/",
+    ]);
+  });
+
+  it.each([
+    ["no list", '{"k1":[500]}'],
+    ["a row that is no pair", '["k1", [["k1"]], [7, [500]]]'],
+    ["offsets that are no numbers", '[["k1", "500"], ["k1", ["500"]], ["k1", [null]]]'],
+  ])("restores no scroll from rows holding %s", (_name, stored) => {
+    sessionStorage.setItem("nx:scroll", stored);
+    const history = createHistory(historyHost(), { signal: listening.signal });
+    expect(history.place("k1")).toBe(true);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it("restores the scroll of a well-formed row beside rows that are none", () => {
+    sessionStorage.setItem("nx:scroll", '[["k0", "x"], ["k1", [500]], 3]');
+    const history = createHistory(historyHost(), { signal: listening.signal });
+    history.place("k1");
+    expect(scrolled).toHaveBeenCalledWith(0, 500);
+    history.leave("k2");
+    expect(JSON.parse(sessionStorage.getItem("nx:scroll")!)).toEqual([
+      ["k1", [500]],
+      ["k2", [0]],
+    ]);
+  });
+});
+
 describe("the scroll of a reloaded entry", () => {
-  it("is placed once more after the load when the page was too short", () => {
+  it("is placed again as the page grows, until the page has loaded", () => {
     sessionStorage.setItem("nx:scroll", JSON.stringify([["k9", [120]]]));
     setup({ state: { next: 1, kind: "nav", key: "k9" } });
     expect(scrolled).toHaveBeenCalledWith(0, 120);
     scrolled.mockClear();
-    window.dispatchEvent(new Event("load"));
+    grow();
     expect(scrolled).toHaveBeenCalledWith(0, 120);
+    scrolled.mockClear();
+    window.dispatchEvent(new Event("load"));
+    grow();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+});
+
+describe("the markup of a visited slot", () => {
+  afterEach(() => {
+    delete document.body.dataset.ran;
+  });
+
+  it("is parsed once, so a leading newline survives and its trusted script runs in place", async () => {
+    const { router } = setup();
+    const html =
+      "<main><h1>B</h1><textarea>\n\nfoo</textarea><pre>\n\nbar</pre>" +
+      '<template id="t"></template>' +
+      '<script nonce="n1">document.body.dataset.ran = "b"</script></main>';
+    serve(answer(envelope(html, "/b/", { nonce: "n1" })));
+    await router.visit("/b/");
+    expect(heading()).toBe("B");
+    expect(document.querySelector("textarea")!.value).toBe("\nfoo");
+    expect(document.querySelector("pre")!.textContent).toBe("\nbar");
+    expect(document.body.dataset.ran).toBe("b");
+    expect(document.querySelector("main")!.lastElementChild!.tagName).toBe("SCRIPT");
+    expect(document.querySelector("next-run")).toBeNull();
   });
 });

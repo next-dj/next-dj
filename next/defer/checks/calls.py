@@ -11,13 +11,14 @@ from django.core.checks import CheckMessage, Tags
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError
 from django.http import HttpRequest
-from django.template import Engine, Template, TemplateSyntaxError
+from django.template import Template, TemplateSyntaxError
 from django.template.base import Node, NodeList, TextNode
 from django.template.defaulttags import ForNode, IfNode, WithNode
 
+from next import djx
 from next.boundaries.options import DeferMode
 from next.checks import NEXT, register
-from next.checks.common import RunMemo, get_route_manager, iter_scanned_pages
+from next.checks.common import get_route_manager, iter_scanned_pages
 from next.components.context import component
 from next.components.defer import defer_declarations
 from next.components.info import BoundaryFiles, ComponentInfo
@@ -40,7 +41,11 @@ from next.deps.introspect import cached_signature, cached_type_hints, prepared_p
 from next.deps.providers import ParameterProvider
 from next.deps.resolver import current_resolver
 from next.discovery import iter_scanned_intercepts
-from next.pages.checks.composed import iter_composed_pages
+from next.pages.checks.composed import (
+    component_templates,
+    components,
+    iter_composed_pages,
+)
 from next.pages.context import ContextByNameProvider
 from next.pages.processors import context_processors
 from next.permissions.access import declared
@@ -63,21 +68,6 @@ _PROCESSOR_FAILURES: Final = (
     TypeError,
     ValueError,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class _Sources:
-    """The components of one check run and the compiled template of each that has one.
-
-    A template that fails to read or compile is left out, its own check names it.
-    """
-
-    components: tuple[ComponentInfo, ...]
-    templates: dict[Path, Template]
-
-
-_sources: RunMemo[_Sources] = RunMemo()
-_NO_SOURCES: Final = _Sources((), {})
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,40 +159,11 @@ def _calls(template: Template, anchor: Path) -> Iterator[TemplateCall]:
         yield TemplateCall(node, info, _mode(node, info), anchor, guarded)
 
 
-def _compiled(infos: tuple[ComponentInfo, ...]) -> dict[Path, Template]:
-    """Return the compiled template of every component, skipping one that fails."""
-    templates: dict[Path, Template] = {}
-    for info in infos:
-        path = info.template_path
-        if path is None or path in templates:
-            continue
-        try:
-            templates[path] = Template(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, TemplateSyntaxError):
-            continue
-    return templates
-
-
-def _collect() -> _Sources:
-    """Import every `component.py` of the listed backends and compile each template."""
-    infos: list[ComponentInfo] = []
-    for backend in get_components_manager().backends:
-        backend.import_component_modules()
-        infos.extend(backend.iter_components())
-    components = tuple(infos)
-    return _Sources(components, _compiled(components))
-
-
-def _read() -> _Sources:
-    """Return the components and templates of this run, read once per run."""
-    if not next_framework_settings.COMPONENT_BACKENDS:
-        return _NO_SOURCES
-    return _sources.get(get_components_manager(), _collect)
-
-
 def _components() -> tuple[ComponentInfo, ...]:
     """Return every component of the listed backends, each `component.py` imported."""
-    return _read().components
+    if not next_framework_settings.COMPONENT_BACKENDS:
+        return ()
+    return components()
 
 
 def deferred_components() -> Iterator[ComponentInfo]:
@@ -218,7 +179,7 @@ def deferred_components() -> Iterator[ComponentInfo]:
 
 def _component_templates() -> Iterable[tuple[Path, Template]]:
     """Return the compiled template of every component, compiled once per run."""
-    return _read().templates.items()
+    return component_templates().items()
 
 
 def client_calls() -> Iterator[TemplateCall]:
@@ -445,10 +406,7 @@ def check_prop_types(*args: object, **kwargs: object) -> list[CheckMessage]:
 def processor_names() -> frozenset[str] | None:
     """Return every name the context processors give, `None` when one cannot say."""
     names: set[str] = set()
-    processors = (
-        *Engine.get_default().template_context_processors,
-        *context_processors(),
-    )
+    processors = (*djx.engine().template_context_processors, *context_processors())
     for processor in dict.fromkeys(processors):
         try:
             given = processor(HttpRequest())
@@ -481,7 +439,7 @@ def _stray_reads(template: Template, known: frozenset[str]) -> list[str]:
 def _stray(info: ComponentInfo, known: frozenset[str]) -> list[str]:
     """Return the variables the template of `info` reads that nothing gives it."""
     path = info.template_path
-    template = None if path is None else _read().templates.get(path)
+    template = None if path is None else component_templates().get(path)
     return [] if template is None else _stray_reads(template, known)
 
 
@@ -494,7 +452,7 @@ def _error_stray(info: ComponentInfo, known: frozenset[str]) -> list[str]:
     if path is None:
         return []
     try:
-        template = Template(path.read_text(encoding="utf-8"))
+        template = djx.Template(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, TemplateSyntaxError):
         return []
     return _stray_reads(template, known | {"error"})

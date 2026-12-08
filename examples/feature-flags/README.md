@@ -1,6 +1,6 @@
 # Feature flags admin
 
-A small feature-flag console built on **next-dj**. Toggle flags in an admin panel and watch them gate content on a demo page. Values live in `LocMemCache` with a `post_save` receiver invalidating each entry on write, and every page render bumps a counter so you can see the `page_rendered` signal firing in real time.
+A small feature-flag console built on **next-dj**. Toggle flags in an admin panel and watch them gate content on a demo page. Values live in `LocMemCache` with a `post_save` receiver invalidating each entry once the write commits, and every page render bumps a counter so you can see the `page_rendered` signal firing in real time.
 
 The example focuses on the signal / receiver / cache layer of the framework: a composite component with a Python `render()` that returns empty to hide gated content, a custom DI provider that resolves a `Flag` by name, a bulk-toggle form whose view-level `check_permissions` hook is gated by a feature flag and whose success redirect and flash use the declarative `success_url` / `success_message` contract, a nested admin layout, and four kinds of receiver (`post_save` / `post_delete` for cache invalidation, `page_rendered` and `component_rendered` for metrics, `form_access_denied` for the gated action).
 
@@ -137,7 +137,7 @@ Two call sites drive the same provider:
 
 When the flag does not exist, the provider returns a **disabled placeholder** (`Flag(name=..., enabled=False)`) instead of `None`. Guard components can then blindly check `flag.enabled` without three-way `None` logic at every usage site. It is a deliberate choice. A `None` would force every call site to handle a ternary (on / off / unknown), and "unknown" is always treated as off here.
 
-The component modules never start with `from __future__ import annotations`, the rule every DI-inspected module in this repository follows, and they import `Flag` and `DFlag` at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the parameter silently falls through to another provider.
+The component modules never start with `from __future__ import annotations`, the rule every DI-inspected module in this repository follows, and they import `Flag` and `DFlag` at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the marker's provider never claims the parameter. A provider that claims it by name, such as a URL kwarg of the same name, then fills it, and with none the call raises `UnansweredParameterError`, which `manage.py check` reports ahead as `next.deps.E008` wherever it knows every name the callable can receive.
 
 ### 4. Composite `feature_guard`: Python `render()` returns empty to hide
 
@@ -229,7 +229,7 @@ class BulkToggleForm(Form):
 [`flags/deps.py`](flags/deps.py) registers the injected service as a named dependency:
 
 ```python
-@resolver.dependency("flag_service")
+@current_resolver().dependency("flag_service")
 def flag_service() -> FlagService:
     return FlagService()
 ```
@@ -240,7 +240,7 @@ The return contract mirrors a Django permission check. `None` or `True` allows. 
 
 A denial emits `next.signals.form_access_denied` with `action_name`, `uid`, `request`, `layer` (`"view"` here), and `reason` (`"raised"` for the `PermissionDenied` path). The `_count_access_denied` receiver in [`flags/signals.py`](flags/signals.py) bumps a counter, and the `/admin/metrics/` page surfaces it as a stat card next to the render counters.
 
-The flag is the one rule on the action. The example signs nobody in, so [`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares `page.public()`, the statement that the action is open to every visitor on purpose, and `manage.py permissions` lists it as `public`. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+The flag is the one rule on the action. The example signs nobody in, so [`flags/pages/admin/page.py`](flags/pages/admin/page.py) declares `page.public()`, the statement that the action is open to every visitor on purpose, and `manage.py permissions` lists it as `public`. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 ### 8. Receivers: `post_save`, `post_delete`, `page_rendered`, `component_rendered`
 
@@ -249,12 +249,12 @@ The flag is the one rule on the action. The example signs nobody in, so [`flags/
 ```python
 @receiver(post_save, sender=Flag)
 def _invalidate_on_save(instance: Flag, **kwargs) -> None:
-    invalidate_flag(instance.name)
+    transaction.on_commit(partial(invalidate_flag, instance.name))
 
 
 @receiver(post_delete, sender=Flag)
 def _invalidate_on_delete(instance: Flag, **kwargs) -> None:
-    invalidate_flag(instance.name)
+    transaction.on_commit(partial(invalidate_flag, instance.name))
 
 
 @receiver(page_rendered)
@@ -263,15 +263,17 @@ def _count_page_render(file_path: Path, **kwargs) -> None:
 
 
 @receiver(component_rendered)
-def _count_feature_guard(info: object, **kwargs) -> None:
-    if getattr(info, "name", None) != "feature_guard":
+def _count_feature_guard(info: ComponentInfo, **kwargs) -> None:
+    if info.name != "feature_guard":
         return
-    _bump(GUARD_COUNT_KEY, _guard_lock)
+    record_event(GUARD_EVENT)
 ```
+
+`record_render` and `record_event` in [`flags/metrics.py`](flags/metrics.py) count through `CacheCounters` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)), one store for the per-page render counters and one for the two event counters. The store seeds a counter with `cache.add`, increments it with `cache.incr`, and keeps the index of its keys under one lock.
 
 Django sends `sender` as a keyword like every other argument, so a receiver that does not use it simply lets `**kwargs` absorb it and declares only the fields it reads.
 
-The two database receivers mean the cache and the DB can never drift apart. Toggle a flag, the row saves, the cache entry disappears, the next read refetches, in that order, in under a millisecond.
+The two database receivers keep the cache behind the database, never ahead of it. Each hands the invalidation to `transaction.on_commit`, so the entry is dropped once the write is visible to other connections. Dropping it inside the transaction would open a window: a concurrent request misses the cache, reads the row as it was before the commit, and caches that stale value for the whole TTL, which for the `admin_writes` gate means a gate switched off stays open for five minutes. A save that rolls back drops nothing. Outside a transaction `on_commit` runs at once. The integration suite runs under `django_db(transaction=True)`, so each request commits as it does under `runserver`, and `TestInvalidationWaitsForTheCommit` pins all three cases. Every receiver declares the arguments it reads with their real types, `Flag`, `Path`, `ComponentInfo`, so a signal payload that changes shape fails at the first send instead of counting nothing.
 
 `page_rendered` is a `next.pages.signals` signal, not a Django one. It fires at the end of every page render and carries the full `file_path` of the `page.py` that produced it. Because every page file is named `page.py`, the receiver derives the key from the directory segments _under_ `PAGES_ROOT`, the app's own `pages/` directory. The root page becomes `"/"`, `admin/page.py` becomes `"admin"`, and `admin/metrics/page.py` becomes `"admin/metrics"`. The `/admin/metrics/` page reads the counters through `render_counts()`, and because the signal fires _after_ rendering, the metrics page's own entry only appears on the next visit.
 
@@ -308,7 +310,7 @@ A dict is inherited by every page below it, so [`admin/metrics/page.py`](flags/p
 
 ### `DFlag` needs the annotation at runtime
 
-`FlagProvider.static_can_handle` decides from the annotation, so a module that declares `flag: DFlag[Flag]` must not start with `from __future__ import annotations` and must import both names at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the parameter silently falls through to another provider.
+`FlagProvider.static_can_handle` decides from the annotation, so a module that declares `flag: DFlag[Flag]` must not start with `from __future__ import annotations` and must import both names at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the marker's provider never claims the parameter. A provider that claims it by name, such as a URL kwarg of the same name, then fills it, and with none the call raises `UnansweredParameterError`, which `manage.py check` reports ahead as `next.deps.E008` wherever it knows every name the callable can receive.
 
 ### `{% component %}` props resolve against the template context
 

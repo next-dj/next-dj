@@ -27,6 +27,18 @@ Mark the page as shared
    cache: CacheDict = {"public": True, "max_age": 60, "s_maxage": 3600, "stale_while_revalidate": 86400}
 
 Browsers keep the page for a minute, the CDN for an hour, and the CDN serves a stale copy for a day while it revalidates.
+The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   MIDDLEWARE = [
+       "next.middleware.SharedCacheGuardMiddleware",
+       "django.middleware.security.SecurityMiddleware",
+       # ...
+   ]
+
+Without the guard every shared page is sent ``private`` and ``manage.py check`` fails with :checkcode:`next.apps.E001`.
 ``cache`` applies to that one page, so every public page declares its own.
 A CDN-targeted header such as ``CDN-Cache-Control`` or ``Surrogate-Control`` cannot be set through ``headers``, since it would remain on a response the framework makes private, see :doc:`/content/topics/caching`.
 
@@ -50,7 +62,8 @@ Keep the render anonymous
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A shared page renders nothing about the visitor.
-A layout that reads ``request.user``, a ``@context`` that reads the session, a template that sets a cookie, a CSP nonce, or consent rendered on the server makes the response personal, and the framework then sends it ``private`` and logs one warning per page.
+A layout that reads ``request.user``, a ``@context`` that reads the session, a template that sets a cookie, a CSP nonce, or consent rendered on the server makes the response personal, and the guard then leaves it ``private`` and logs one warning per page.
+A cookie any middleware sets on the way out does the same, on a 304 as on a 200.
 A request that carries an ``Authorization`` header is answered ``private`` as well.
 Only a ``GET`` or a ``HEAD`` carries the declared cache at all, so a ``POST`` the page answers is never shared.
 Move the account menu into a component that loads on its own request, which the browser sends with its own cookies after the cached page loads.
@@ -125,7 +138,7 @@ A page whose boundaries are all ``stream`` or ``inline`` mints no token and stay
        "DEFER": {"TOKENS": {"OPTIONS": {"BINDING": "none"}}},
    }
 
-Every reload still runs the page refusal, the page guards, the access rule of the component, and the recorded permissions for the visitor who sends it, so a replayed token shows its holder only what the holder's own account may see.
+Every reload still asks the access rule of the page, its guard steps, the access rule of the component, and the recorded permissions for the visitor who sends it, so a replayed token shows its holder only what the holder's own account may see.
 Within ``MAX_AGE`` it opens the boundary for whoever holds it, and the props and the URL it carries reach that holder, see :doc:`/content/security/overview`.
 :checkcode:`next.defer.W014` reports ``"none"`` in a project that runs ``AuthenticationMiddleware``, and a project that made this choice lists it in ``SILENCED_SYSTEM_CHECKS``.
 

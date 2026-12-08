@@ -6,6 +6,8 @@ from django.template.base import Template
 from django.template.defaulttags import ForNode, IfNode
 from django.test import RequestFactory
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.partial.zone import (
     DELAY_ATTR,
     POLL_ATTR,
@@ -20,8 +22,6 @@ from next.partial.zone import (
 )
 from next.permissions.nodes import HasPermNode
 from next.seeding import COLLECTOR_KEY, TEMPLATE_PATH_KEY
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 
 
 def _render(source: str, **ctx) -> str:
@@ -128,9 +128,13 @@ class TestZoneTagSyntax:
         with pytest.raises(TemplateSyntaxError):
             Template("{% zone %}body{% endzone %}")
 
-    def test_empty_name(self) -> None:
-        with pytest.raises(TemplateSyntaxError):
-            Template('{% zone "" %}body{% endzone %}')
+    @pytest.mark.parametrize("name", ["", "a,b", "зона", "a b"])
+    def test_name_outside_the_slug_rule(self, name: str) -> None:
+        with pytest.raises(TemplateSyntaxError, match="must be an ASCII slug"):
+            Template(f'{{% zone "{name}" %}}body{{% endzone %}}')
+
+    def test_slug_name_compiles(self) -> None:
+        assert Template('{% zone "side-bar_2" %}b{% endzone %}') is not None
 
     def test_lazy_is_an_unknown_option(self) -> None:
         with pytest.raises(TemplateSyntaxError) as raised:
@@ -285,10 +289,6 @@ class TestZoneTagSyntax:
     def test_an_unquoted_option_value_is_refused(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="reload= must be a quoted"):
             Template('{% zone "z" reload=loading %}b{% endzone %}')
-
-    def test_an_escaped_quote_survives_the_name_literal(self) -> None:
-        template = Template('{% zone "a\\"b" %}body{% endzone %}')
-        assert template.nodelist.get_nodes_by_type(ZoneNode)[0].name == 'a"b'
 
 
 _LOADING_ZONE = '{% zone "rows" reload="loading" %}<p>{{ n }}</p>{% endzone %}'
@@ -558,7 +558,7 @@ class TestReloadBundleNeed:
     def test_a_page_render_records_the_need(
         self, reload: str, needs: list[str]
     ) -> None:
-        collector = StaticCollector(
+        collector = AssetCollector(
             bundle_url=lambda name: f"/static/next/next.{name}.min.js"
         )
         _render(

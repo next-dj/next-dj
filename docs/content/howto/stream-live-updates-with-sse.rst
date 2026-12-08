@@ -15,7 +15,7 @@ Publish a ``refresh`` patch after the mutation and return a ``TopicStream`` from
 Each browser refetches the zone through its own page view, guards, and session cookies.
 The page template declares the zone and a stream container that points at the stream page.
 
-The recipe needs a root layout that renders ``{% collect_scripts %}``, because the client runtime rides that slot, see :doc:`/content/topics/static-assets/js-context`.
+The recipe needs a root layout that renders ``{% collect_scripts %}``, because the client runtime rides that slot, see :doc:`/content/topics/assets/js-context`.
 SSE runs under WSGI and ASGI alike, so the development server is enough.
 
 The models

@@ -7,6 +7,8 @@ import django
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 
+from next.assets.nonce import CSP_MIDDLEWARE
+from next.assets.runtime import ScriptInjectionPolicy
 from next.checks import NEXT, register
 from next.compression.manager import FLUSHING_GZIP, GZIP_MIDDLEWARE, encodes_documents
 from next.conf import next_framework_settings
@@ -21,8 +23,6 @@ from next.pages.checks.composed import iter_composed_pages
 from next.partial.checks.nodes import zone_nodes
 from next.partial.more import MoreNode
 from next.partial.zone import LOADING
-from next.static.nonce import CSP_MIDDLEWARE
-from next.static.runtime import ScriptInjectionPolicy
 from next.utils import middleware_listed
 
 from .calls import mints_tokens

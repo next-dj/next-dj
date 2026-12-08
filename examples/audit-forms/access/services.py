@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Count, Q
 
 from access.models import AccessRequest, AuditEntry, AuditEntryQuerySet
@@ -12,15 +13,23 @@ def create_access_request(
     reason: str,
     expires_in_days: int,
 ) -> AccessRequest:
-    """Store a request the wizard collected, pending until someone reviews it."""
-    return AccessRequest.objects.create(
-        full_name=full_name,
-        email=email,
-        team=team,
-        project_slug=project_slug,
-        reason=reason,
-        expires_in_days=expires_in_days,
-    )
+    """Store a request the wizard collected and issue its receipt, both or neither."""
+    with transaction.atomic():
+        access_request = AccessRequest.objects.create(
+            full_name=full_name,
+            email=email,
+            team=team,
+            project_slug=project_slug,
+            reason=reason,
+            expires_in_days=expires_in_days,
+        )
+        AuditEntry.objects.create(
+            action_name="receipt",
+            kind=AuditEntry.KIND_RECEIPT_ISSUED,
+            source=AuditEntry.SOURCE_SERVICE,
+            request=access_request,
+        )
+    return access_request
 
 
 def recent_audit(limit: int) -> list[AuditEntry]:
@@ -39,17 +48,3 @@ def audit_totals(*, kind: str) -> dict[str, int]:
         backend=Count("pk", filter=Q(source=AuditEntry.SOURCE_BACKEND)),
         signal=Count("pk", filter=Q(source=AuditEntry.SOURCE_SIGNAL)),
     )
-
-
-def issue_receipt(access_request: AccessRequest) -> bool:
-    """Record the first opening of a receipt and report whether this call wrote it."""
-    issued = access_request.audit_entries.filter(kind=AuditEntry.KIND_RECEIPT_ISSUED)
-    if issued.exists():
-        return False
-    AuditEntry.objects.create(
-        action_name="receipt",
-        kind=AuditEntry.KIND_RECEIPT_ISSUED,
-        source=AuditEntry.SOURCE_BACKEND,
-        request=access_request,
-    )
-    return True

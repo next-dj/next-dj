@@ -3,23 +3,28 @@ import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urljoin
 
 import pytest
 from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
 from django.contrib.sessions.backends.signed_cookies import SessionStore as SignedStore
+from django.core.exceptions import DisallowedRedirect
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.response import HttpResponseBase
 from django.middleware.csrf import get_token, rotate_token
 from django.test import override_settings
 
+from next.assets.runtime import html_finish
 from next.caches import ROUTES
 from next.forms.dispatch import FormActionDispatch
+from next.identity import SessionView
 from next.intercept import Intercept, intercepts
 from next.marks import fragment_marks
 from next.pages import page
 from next.pages.layouts import SLOT, enclosed
 from next.pages.loaders import layout_ids
+from next.partial.errors import UnsafeHrefError
 from next.partial.patches import Envelope
 from next.requests import Purpose, next_of
 from next.router import Cut, CutKind, Divergence, router_clear, router_cleared
@@ -54,9 +59,9 @@ from next.router.navigation import (
     zone_marking,
 )
 from next.router.render import router_render
-from next.static.runtime import html_finish
 from next.testing import capture_signals, override_next_settings
 from tests.support import unified_view
+from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
 from tests.support.navigation import NAVIGATION, declared_by, get_page, navigate, ops
 
 
@@ -639,6 +644,17 @@ class TestActionMarking:
     def test_no_origin_binds_no_pass(self, rf) -> None:
         assert self._marks(rf.post("/_next/form/x/")) is None
 
+    def test_a_named_path_wins_over_the_origin(self, rf) -> None:
+        request = rf.post(
+            "/_next/form/x/",
+            {"_next_form_origin": "/docs/"},
+            headers={"X-Next-Request": "1", "X-Next-Origin": "/docs/"},
+        )
+        with action_marking(request, "/photo/1/"):
+            marks = html_finish.get()
+        assert marks is not None
+        assert marks(NAV) == PHOTO_MARKED
+
     def test_off_binds_no_pass(self, rf) -> None:
         request = rf.post("/_next/form/x/", {"_next_form_origin": "/docs/"})
         with override_next_settings(ROUTER=LINKS_OFF):
@@ -698,6 +714,36 @@ class TestPassed:
         assert ops(response) == [
             {"op": "visit", "href": "https://id.example.com/a", "external": True}
         ]
+
+    @pytest.mark.parametrize(
+        "case",
+        [case for case in UNSAFE_HREFS if case.header_safe],
+        ids=lambda case: case.id,
+    )
+    def test_an_unsafe_target_is_refused(self, rf, case: HrefCase) -> None:
+        request = rf.get("/x/")
+        router_clear(request, "login")
+        response = HttpResponse(status=302)
+        response["Location"] = case.href
+        with pytest.raises(UnsafeHrefError):
+            passed(response, request)
+
+    def test_a_refused_target_answers_like_a_disallowed_redirect(self, rf) -> None:
+        request = rf.get("/x/")
+        router_clear(request, "login")
+        response = HttpResponse(status=302)
+        response["Location"] = "https://[::1"
+        with pytest.raises(DisallowedRedirect):
+            passed(response, request)
+
+    @pytest.mark.parametrize("case", SAFE_HREFS, ids=lambda case: case.id)
+    def test_a_web_target_is_taken(self, rf, case: HrefCase) -> None:
+        request = rf.get("/x/")
+        router_clear(request, "login")
+        response = HttpResponse(status=302)
+        response["Location"] = case.href
+        (op,) = ops(passed(response, request))
+        assert (op["op"], op["href"]) == ("visit", urljoin("/x/", case.href))
 
     def test_a_cleared_refusal_is_stamped(self, rf) -> None:
         request = rf.get("/x/")
@@ -785,6 +831,7 @@ class TestDirectives:
             pytest.param(None, id="no-session"),
             pytest.param(mock.Mock(session_key="same"), id="same-key"),
             pytest.param(SignedStore(), id="signed-cookies"),
+            pytest.param(SessionView(SignedStore()), id="viewed-signed-cookies"),
         ],
     )
     def test_an_unchanged_session_does_not(self, session: object, rf) -> None:

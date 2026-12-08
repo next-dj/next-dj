@@ -1,6 +1,7 @@
 """Drive realtime streams in tests, over ASGI, a memory port or a streaming response."""
 
 import asyncio
+import contextvars
 import itertools
 import json
 from collections import deque
@@ -12,8 +13,12 @@ from typing import Self, cast
 from urllib.parse import unquote, urlparse
 
 from asgiref.sync import sync_to_async
-from asgiref.testing import ApplicationCommunicator
-from asgiref.typing import ASGIApplication, WebSocketScope
+from asgiref.typing import (
+    ASGI3Application,
+    ASGIReceiveEvent,
+    ASGISendEvent,
+    WebSocketScope,
+)
 from django.conf import settings
 from django.contrib.sessions.backends.base import SessionBase
 from django.core.signals import request_finished
@@ -48,7 +53,7 @@ def _json_object(text: object) -> dict[str, object]:
             raise AssertionError(msg)
 
 
-class WebSocketCommunicator(ApplicationCommunicator):
+class WebSocketCommunicator:
     """Drive any ASGI application through one WebSocket connection in a test.
 
     Frames passed over while waiting for a hello, ack or reply stay for later receives.
@@ -56,7 +61,7 @@ class WebSocketCommunicator(ApplicationCommunicator):
 
     def __init__(
         self,
-        application: ASGIApplication,
+        application: ASGI3Application,
         path: str,
         headers: Iterable[tuple[bytes, bytes]] = (),
         subprotocols: Iterable[str] = (),
@@ -83,32 +88,81 @@ class WebSocketCommunicator(ApplicationCommunicator):
             "subprotocols": list(subprotocols),
             "extensions": {},
         }
-        super().__init__(application, scope)
+        self.application = application
+        self.scope = scope
         self.timeout = timeout
+        self._input: asyncio.Queue[ASGIReceiveEvent] = asyncio.Queue()
+        self._output: asyncio.Queue[ASGISendEvent] = asyncio.Queue()
+        self._task: asyncio.Task[None] | None = None
         self._held: deque[dict[str, object]] = deque()
         self._ids = itertools.count(1)
 
+    @property
+    def future(self) -> asyncio.Task[None]:
+        """Return the task running the application, started in a context of its own."""
+        if self._task is None:
+            self._task = contextvars.Context().run(asyncio.create_task, self._run())
+        return self._task
+
+    async def _run(self) -> None:
+        await self.application(self.scope, self._input.get, self._output.put)
+
+    def _raise_finished(self) -> None:
+        """Raise what the application ended with, once it ended."""
+        if self.future.done():
+            self.future.result()
+
+    async def _send(self, message: ASGIReceiveEvent) -> None:
+        """Hand the application one event, raising first what it already raised."""
+        self._raise_finished()
+        await self._input.put(message)
+
+    async def _receive(self, deadline: float) -> ASGISendEvent:
+        """Return the next event the application sends by the loop time `deadline`.
+
+        A wait that runs out ends the application, raising its own error if it failed.
+        """
+        self._raise_finished()
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self._output.get()
+        except TimeoutError:
+            self._raise_finished()
+            self.future.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.future
+            raise
+
+    async def wait(self) -> None:
+        """Wait for the application to end within `timeout`, raising what it raised.
+
+        One still running then is cancelled, and the wait raises `TimeoutError`.
+        """
+        async with asyncio.timeout(self.timeout):
+            await self.future
+
+    def _deadline(self) -> float:
+        """Return the loop time one wait of `timeout` seconds runs out at."""
+        return asyncio.get_running_loop().time() + self.timeout
+
     async def connect(self) -> tuple[bool, int | str | None]:
         """Return True and the accepted subprotocol, or False and the close code."""
-        await self.send_input({"type": "websocket.connect"})
-        response = await self.receive_output(self.timeout)
+        await self._send({"type": "websocket.connect"})
+        response = await self._receive(self._deadline())
         if response["type"] == "websocket.close":
             return False, response.get("code", 1000)
         if response["type"] != "websocket.accept":
             msg = f"Expected websocket.accept, got {response!r}."
             raise AssertionError(msg)
-        return True, response.get("subprotocol")
+        return True, response["subprotocol"]
 
     async def send_to(
         self, text_data: str | None = None, bytes_data: bytes | None = None
     ) -> None:
         """Send one text or binary frame to the application."""
-        message: dict[str, object] = {"type": "websocket.receive"}
-        if text_data is not None:
-            message["text"] = text_data
-        if bytes_data is not None:
-            message["bytes"] = bytes_data
-        await self.send_input(message)
+        await self._send(
+            {"type": "websocket.receive", "text": text_data, "bytes": bytes_data}
+        )
 
     async def send_json_to(self, data: object) -> None:
         """Send one JSON text frame to the application."""
@@ -187,7 +241,7 @@ class WebSocketCommunicator(ApplicationCommunicator):
         """Return the oldest held output, or wait for the next one."""
         if self._held:
             return self._held.popleft()
-        return cast("dict[str, object]", await self.receive_output(self.timeout))
+        return dict(await self._receive(self._deadline()))
 
     async def _reply_to(self, kind: str, frame_id: str | None) -> dict[str, object]:
         """Wait for the frame of `kind` and id, holding every other frame meanwhile.
@@ -200,10 +254,9 @@ class WebSocketCommunicator(ApplicationCommunicator):
             if frame is not None:
                 del self._held[index]
                 return frame
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.timeout
+        deadline = self._deadline()
         while True:
-            output = await self.receive_output(max(deadline - loop.time(), 0))
+            output = dict(await self._receive(deadline))
             frame = _answer(output, kind, frame_id)
             if frame is not None:
                 return frame
@@ -215,7 +268,7 @@ class WebSocketCommunicator(ApplicationCommunicator):
 
         An error the application exits with is raised here, as `wait` raises it.
         """
-        await self.send_input({"type": "websocket.disconnect", "code": code})
+        await self._send({"type": "websocket.disconnect", "code": code, "reason": None})
         future = self.future
         await asyncio.wait((future,), timeout=self.timeout)
         if not future.done():

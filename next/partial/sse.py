@@ -15,6 +15,7 @@ from django.core.handlers.asgi import ASGIRequest
 from django.http import StreamingHttpResponse
 
 from next.conf.merge import FROZEN_DEFAULTS
+from next.conf.shapes import require
 from next.utils import positive_number
 
 from .envelope import Envelope
@@ -427,10 +428,9 @@ class PatchStreamWriter(EventWriter["EventItem"]):
         return None
 
 
-def _sse_option(option: str) -> object:
-    """Return one raw SSE option of the active backend, or None when it is unset."""
-    sse = partial_backend_manager.get().options.get(SSE_OPTION)
-    return sse.get(option) if isinstance(sse, dict) else None
+def sse_options_valid(value: object) -> TypeGuard[dict[str, object] | None]:
+    """Whether `value` is a usable `OPTIONS["SSE"]`, a dict or None for the defaults."""
+    return value is None or isinstance(value, dict)
 
 
 def retry_ms_valid(value: object) -> TypeGuard[int]:
@@ -443,18 +443,39 @@ def heartbeat_seconds_valid(value: object) -> TypeGuard[float]:
     return positive_number(value, math.inf)
 
 
+def _sse_option[T](
+    option: str, usable: "Callable[[object], TypeGuard[T]]", expected: str, default: T
+) -> T:
+    """Return one SSE option of the active backend, its default when it is None.
+
+    A value outside its shape raises, as the stream must not hide a misconfiguration.
+    """
+    where = f"PARTIAL_BACKENDS OPTIONS[{SSE_OPTION!r}]"
+    options = partial_backend_manager.get().options.get(SSE_OPTION)
+    sse = require(where, options, sse_options_valid, "a dict or None")
+    value = None if sse is None else sse.get(option)
+    if value is None:
+        return default
+    return require(f"{where}[{option!r}]", value, usable, expected)
+
+
 def _retry_ms() -> int:
-    """Return the EventSource retry hint, the default for an invalid `RETRY_MS`."""
-    value = _sse_option(RETRY_OPTION)
-    return value if retry_ms_valid(value) else _DEFAULT_RETRY_MS
+    """Return the EventSource retry hint, refusing a `RETRY_MS` outside its shape."""
+    return _sse_option(
+        RETRY_OPTION, retry_ms_valid, "an int of milliseconds from 0", _DEFAULT_RETRY_MS
+    )
 
 
 def sse_heartbeat_seconds() -> float:
-    """Return the SSE heartbeat interval from the active backend options."""
-    value = _sse_option(HEARTBEAT_OPTION)
-    if heartbeat_seconds_valid(value):
-        return float(value)
-    return _DEFAULT_HEARTBEAT_SECONDS
+    """Return the SSE heartbeat interval, refusing a misfit `HEARTBEAT_SECONDS`."""
+    return float(
+        _sse_option(
+            HEARTBEAT_OPTION,
+            heartbeat_seconds_valid,
+            "a finite number above 0",
+            _DEFAULT_HEARTBEAT_SECONDS,
+        )
+    )
 
 
 class PatchEventStream(PatchStreamWriter):
@@ -484,4 +505,5 @@ __all__ = [
     "heartbeat_seconds_valid",
     "retry_ms_valid",
     "sse_heartbeat_seconds",
+    "sse_options_valid",
 ]

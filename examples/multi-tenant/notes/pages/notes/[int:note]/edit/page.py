@@ -23,10 +23,12 @@ class NoteEditForm(ModelForm):
             "body": ComponentWidget("markdown_textarea", rows=8),
         }
 
-    @classmethod
-    def check_permissions(cls, tenant: Tenant = Depends("scope")) -> PermissionOutcome:
-        """View-level gate. A suspended tenant may not edit any note."""
-        return tenant.is_active
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Disable every field of a locked note, so the editor reads as read-only."""
+        super().__init__(*args, **kwargs)
+        if self.instance.locked:
+            for field in self.fields.values():
+                field.disabled = True
 
     @classmethod
     def get_initial(cls, note: DObject[Note]) -> Note:

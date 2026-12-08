@@ -5,14 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from next.assets.nonce import resolve_nonce
+from next.assets.runtime import dropped_script
 from next.pages.loaders import layout_ids
 from next.router.backends import ChromeDigest, VerifiedCut
 from next.router.digest import regions
 from next.router.manager import client_router
 from next.router.markers import Cut, CutKind, Divergence, ScannedLayout, ScannedPage
 from next.router.render import ASSETS_MARK
-from next.static.nonce import resolve_nonce
-from next.static.runtime import dropped_script
 
 from .clearing import clearing
 from .intent import declaration

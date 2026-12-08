@@ -10,9 +10,9 @@ This is the example to read first. It is the smallest complete project in the ca
 | --- | --- |
 | `/` | Form to shorten a URL, badge with the unflushed click total, list of the latest five entries. |
 | `/s/<slug>/` | 302 redirect to the original URL, bumps the click counter. |
-| `/admin/` | Top ten links with an inline edit form and a delete button per row, plus the unflushed click counters. Nested admin layout with a subnav. |
+| `/admin/` | Top ten links with a delete button per row, plus the unflushed click counters. Nested admin layout with a subnav. |
 | `/admin/stats/` | Totals for links, persisted clicks, and pending clicks, plus the live per-action dispatch counters. |
-| `/admin/links/<slug>/` | Link detail, resolved through a custom `DLink[Link]` DI provider. Resets the cached clicks for that slug. The `View details` link on `/admin/` opens it as a quick look modal over the list. |
+| `/admin/links/<slug>/` | Link detail, resolved through a custom `DBySlug[Link]` DI provider. Edits the destination of that link and resets its cached clicks. The `View details` link on `/admin/` opens it as a quick look modal over the list. |
 | `/robots.txt` | Served as written from a static `robots.txt`, keeps crawlers off the `/s/` redirects. |
 
 ## How to run
@@ -54,9 +54,9 @@ NEXT_FRAMEWORK = {
 
 The router walks two roots. `DIRS` names the project-level page root [`host/`](host/), which owns the single outermost `layout.djx`. `APP_DIRS = True` adds the `pages/` tree of every installed app, so the pages themselves live in [`shortener/pages/`](shortener/pages/). Component lookup is layered the same way: the shared shadcn kit in [`../_shared/_components/`](../_shared/_components/) through `DIRS`, plus any `_components/` folder the page walk meets inside a page tree.
 
-The app keeps the canonical next.dj layout. The page tree sits in `pages/` with its components in `pages/_components/`, the DI provider in [`deps.py`](shortener/deps.py) and the signal receiver in [`signals.py`](shortener/signals.py), both imported from [`apps.py`](shortener/apps.py). The two directory names stay settings, so a project that already has its own keeps them.
+The app keeps the canonical next.dj layout. The page tree sits in `pages/` with its components in `pages/_components/`, and the signal receiver in [`signals.py`](shortener/signals.py), which the framework imports at startup. The DI provider of the row a URL slug names comes from the shared kit (section 10), and [`deps.py`](shortener/deps.py) registers only the `scope` the edit form of section 5 loads its row under. The two directory names stay settings, so a project that already has its own keeps them.
 
-Every read and write of a `Link` lives in [`services.py`](shortener/services.py), `latest_links`, `top_links`, `find_link`, `link_totals`, `create_link` and `delete_link`, and the pages call them. A link has no owner to narrow it by, so the pages ask the services instead of reaching for `.objects` themselves.
+Every read and write of a `Link` lives in [`services.py`](shortener/services.py), `latest_links`, `top_links`, `link_totals`, `create_link` and `delete_link`, and the pages call them. A link has no owner to narrow it by, so the pages ask the services instead of reaching for `.objects` themselves.
 
 ### 2. Page, template, layout: how a URL is rendered
 
@@ -103,11 +103,11 @@ Renders as `{{ recent_links }}` in the template.
 ```python
 # pages/admin/links/[slug]/page.py
 @context
-def link_context(link: DLink[Link]) -> dict[str, object]:
+def link_context(link: DBySlug[Link]) -> dict[str, object]:
     return {"link": link, "cache_key": f"{CLICK_PREFIX}{link.slug}"}
 ```
 
-`@context("link")` + `@context("cache_key")` would each trigger the `DLink` provider and hit the database twice. The unkeyed form runs the dependency once, merges the dict into the template context. A `dict` is the whole contract of the unkeyed form, so a callable that returns anything else is refused with `next.pages.PageContextShapeError` naming the callable and the page, rather than failing anonymously inside the merge.
+`@context("link")` + `@context("cache_key")` would each trigger the `DBySlug` provider and hit the database twice. The unkeyed form runs the dependency once, merges the dict into the template context. A `dict` is the whole contract of the unkeyed form, so a callable that returns anything else is refused with `next.pages.PageContextShapeError` naming the callable and the page, rather than failing anonymously inside the merge.
 
 **Reusing a shared helper**, wrapped in the page module that needs it:
 
@@ -172,22 +172,26 @@ Creating the row is its own problem: [`create_link`](shortener/services.py) trie
 
 The `{% form "name" %}` tag resolves the form to its stable UID endpoint, injects a CSRF token, and exposes the bound `form` in the block.
 
-> `{% form %}`, `{% component %}`, `{% collect_styles %}`, `{% url %}` etc. are all globally loaded template tags. **Do not** write `{% load forms components next_static %}`, because `next.apps.templates.install()` registers them as Django builtins at startup.
+> `{% form %}`, `{% component %}`, `{% collect_styles %}`, `{% url %}` etc. are all globally loaded template tags. **Do not** write `{% load forms components next_static %}`, because the `next.templates.NextTemplates` backend in `TEMPLATES` adds them as Django builtins.
 
-The admin list edits each link inline. The same form renders once per row, so each carries `key=link.slug` (`data-next-key`) and an invalid submit re-renders the submitted row, not the first:
+The destination of a link is edited on its detail page, `/admin/links/<slug>/`, so the row being edited is named by the URL and nothing in the form body:
 
-```djx
-{% form "edit_link_form" key=link.slug %}
-  <input type="hidden" name="slug" value="{{ link.slug }}">
-  <input name="url" value="{{ link.url }}" type="url">
-  {% if form.url.errors %}<span>{{ form.url.errors|join:", " }}</span>{% endif %}
-  <button type="submit">Save</button>
-{% endform %}
+```python
+class EditLinkForm(ModelForm):
+    url = forms.URLField(max_length=2000, assume_scheme="https")
+
+    class Meta:
+        model = Link
+        fields = ("url",)
+        instance_from_url = "slug"
+        success_message = "Destination updated."
 ```
 
-[`EditLinkForm`](shortener/pages/admin/page.py) is a `ModelForm` over `Link` and resolves the edited row from the posted `slug` in `get_initial`, so one registered form serves every row. A looped `{% form %}` without `key=` or `zone=` raises `next.partial.W004`.
+[`EditLinkForm`](shortener/pages/admin/links/%5Bslug%5D/page.py) is a `ModelForm` over `Link`, and `Meta.instance_from_url = "slug"` binds it to the row the origin URL names. The dispatcher resolves the posted origin URL, reads the `slug` it captured and loads the link, and an origin that names no link, an unknown slug or a page without a `[slug]` segment, answers `404`. The form therefore edits and never creates. The row loads through `Link.objects.visible_to(scope)`, never unscoped, so [`models.py`](shortener/models.py) gives `Link` a `LinkQuerySet` whose `visible_to` returns every link and [`deps.py`](shortener/deps.py) registers the visitor as the `scope` with `@current_resolver().dependency("scope")`. The panel is open to every visitor on purpose, as the next paragraph explains, so the lookup is open too, and without either half `manage.py check` reports `next.forms.E026`. A deployment with accounts narrows `visible_to` to the rows the user owns. A hidden `slug` field as the row id would do the opposite: a miss would save a new row with an empty slug, and the second such POST would fail on the unique constraint with a `500`. `TestLinkEdit` pins all three origins.
 
-The example signs nobody in, the `/admin/` panel included, so the three pages that declare actions, the home page, [`pages/admin/page.py`](shortener/pages/admin/page.py) and the link detail page, call `page.public()`, which declares the actions open on purpose, and `manage.py permissions` lists the three pages and their four actions as `public`. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard. A deployment with accounts swaps the `page.public()` of `pages/admin/page.py` for `page.login_required(inherit=True)`, which closes the panel and every page below it, and drops the one of the link detail page, which would lift that requirement again for its own page.
+The admin list keeps one form per row, the delete button. The same form renders once per row, so each carries `key=link.slug` (`data-next-key`) and a response lands on the submitted row, not the first. A looped `{% form %}` without `key=` or `zone=` raises `next.partial.W004`.
+
+The example signs nobody in, the `/admin/` panel included, so the three pages that declare actions, the home page, [`pages/admin/page.py`](shortener/pages/admin/page.py) and the link detail page, call `page.public()`, which declares the actions open on purpose, and `manage.py permissions` lists the three pages and their four actions as `public`. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard. A deployment with accounts swaps the `page.public()` of `pages/admin/page.py` for `page.login_required(inherit=True)`, which closes the panel and every page below it, and drops the one of the link detail page, which would lift that requirement again for its own page.
 
 ### 6. Patch envelopes: `prepend`, `remove`, and an out-of-band foreign morph
 
@@ -199,7 +203,7 @@ Three actions author their own patch envelopes through `Patches(request)` and fa
 
 The row markup ships from one place. `on_valid` renders the same [`link_row`](shortener/pages/_components/link_row/component.djx) component the page render uses, passing the page's `template.djx` path as `current_template_path` so the component resolver finds a page-scoped `_components/` name outside a page render.
 
-Every partial response carries the asset version so the client can tell a stale tab from a fresh deploy. These examples serve assets straight off disk with no hashed manifest to derive a version from, so `config/settings.py` names the release tag itself with `"STATIC_VERSION": "v1"`. The same string stamps every asset URL and every partial response, and bumping it is what asks an open tab to reload.
+Every partial response carries the asset version so the client can tell a stale tab from a fresh deploy. These examples serve assets straight off disk with no hashed manifest to derive a version from, so `config/settings.py` names the release tag itself with `"ASSET_VERSION": "v1"`. The same string stamps every asset URL and every partial response, and bumping it is what asks an open tab to reload.
 
 ### 7. Components: simple, composite, and shared
 
@@ -257,29 +261,31 @@ Every anchor in the project goes through `{% url %}`. File-router URLs sit under
 
 Use them as `{% url 'next:page_admin' %}` or with args: `{% url 'next:page_admin_links_slug' slug=link.slug %}`. Rename files freely. Templates stay correct because they never hardcode paths.
 
-### 10. Custom DI provider: `DLink[Link]`
+### 10. Custom DI provider: `DBySlug[Link]`
 
-[`deps.py`](shortener/deps.py) implements a typed injection marker that fetches the matching `Link` from the URL `slug`:
+The shared kit's [`next_dj_examples_shared/slugs.py`](../_shared/next_dj_examples_shared/slugs.py) implements a typed injection marker that fetches the row of any model from the URL `slug`, and the wiki resolves its articles through the same class:
 
 ```python
-class DLink[T](DDependencyBase[T]):
+class DBySlug[T](DDependencyBase[T]):
     __slots__ = ()
 
 
 def _by_url_slug(model_cls, context):
-    slug = context.url_kwargs["slug"]
+    slug = context.url_kwargs.get("slug")
+    if slug is None:
+        raise Http404
     try:
         return model_cls.objects.get(slug=str(slug))
     except model_cls.DoesNotExist as exc:
         raise Http404 from exc
 
 
-class LinkProvider(RegisteredParameterProvider):
+class SlugRowProvider(RegisteredParameterProvider):
     def can_handle(self, param, _context) -> bool:
         return self.static_can_handle(param)
 
     def static_can_handle(self, param) -> bool:
-        return get_origin(param.annotation) is DLink
+        return get_origin(param.annotation) is DBySlug
 
     def resolve(self, param, context):
         (model_cls,) = get_args(param.annotation)
@@ -292,21 +298,23 @@ class LinkProvider(RegisteredParameterProvider):
 
 Three non-obvious details:
 
-1. **Python 3.12 generic syntax is required.** `class DLink[T](DDependencyBase[T])` makes `DLink[Link]` a parameterised generic whose origin is `DLink`. Writing `class DLink(DDependencyBase[Link])` instead gives you a non-generic class and `get_origin(DLink[Link])` returns `None`.
-2. **The provider registers itself on import.** The framework imports the `deps.py` of every installed app at startup, before the first request compiles a plan, and the `RegisteredParameterProvider.__init_subclass__` hook records the class at that import, so `ShortenerConfig` carries no `ready()` and the class is part of the resolver snapshot from the start.
-3. **The verdict is static and the lookup is compiled.** `static_can_handle` answers from the annotation alone, so the plan compiler names `LinkProvider` the owner of that parameter once per callable instead of polling every provider on every request, and `compile_resolve` unpacks the model out of `DLink[Link]` once per plan so a request pays for the query alone. Both paths call the same `_by_url_slug`, so the compiled filler can never drift from `resolve`.
+1. **Python 3.12 generic syntax is required.** `class DBySlug[T](DDependencyBase[T])` makes `DBySlug[Link]` a parameterised generic whose origin is `DBySlug`. Writing `class DBySlug(DDependencyBase[Link])` instead gives you a non-generic class and `get_origin(DBySlug[Link])` returns `None`.
+2. **The provider registers itself on import.** The `RegisteredParameterProvider.__init_subclass__` hook records the class when its module is imported, and every page that declares a `DBySlug` parameter imports the marker from that module, so the class is registered before the plan of that page compiles. A provider that lives in the app goes into its `deps.py`, which the framework imports at startup. Either way `ShortenerConfig` carries no `ready()`.
+3. **The verdict is static and the lookup is compiled.** `static_can_handle` answers from the annotation alone, so the plan compiler names `SlugRowProvider` the owner of that parameter once per callable instead of polling every provider on every request, and `compile_resolve` unpacks the model out of `DBySlug[Link]` once per plan so a request pays for the query alone. Both paths call the same `_by_url_slug`, so the compiled filler can never drift from `resolve`.
 
 Use it anywhere:
 
 ```python
 @context("link")
-def current_link(link: DLink[Link]) -> Link:
+def current_link(link: DBySlug[Link]) -> Link:
     return link
 ```
 
+A URL that captures no `slug` is a `404` rather than a `KeyError`. A page route always captures it, but a form action reads the kwargs of the origin URL the client posted, and that URL may be any page of the site.
+
 ### 11. A plain Django view beside the file router: `/s/<slug>/`
 
-`/s/<slug>/` answers with a redirect and never renders HTML. It could live under `pages/`: a module-level `render()` outranks the composed template, and returning any `HttpResponseBase` from it short-circuits the layout and static pipelines entirely. The example keeps the redirect as a plain view in [`views.py`](shortener/views.py) instead, to show that both routing styles share one URLconf:
+`/s/<slug>/` answers with a redirect and never renders HTML. It could live under `pages/`: a module-level `render()` outranks the composed template, and returning any `HttpResponseBase` from it short-circuits the layout and asset pipelines entirely. The example keeps the redirect as a plain view in [`views.py`](shortener/views.py) instead, to show that both routing styles share one URLconf:
 
 ```python
 urlpatterns = [
@@ -345,13 +353,12 @@ uv run python manage.py flush_clicks
 ```python
 @receiver(action_dispatched)
 def _on_action_dispatched(action_name: str, **kwargs) -> None:
-    key = _key(action_name)
-    cache.add(key, 0)
-    cache.incr(key)
-    _remember(action_name)
+    ACTIONS.bump(action_name)
 ```
 
-The framework imports `signals.py` at startup, so the receiver connects with no `ready()` code, and [`admin/stats/page.py`](shortener/pages/admin/stats/page.py) exposes `action_counts()` as the `form_actions` context. Submitting the create form, an inline edit, a delete, or a clicks reset moves a row in that card without any of those handlers knowing the counter exists.
+`ACTIONS` is a `CacheCounters("shortener:action:")` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)). `bump` seeds the counter with `cache.add`, increments it with `cache.incr`, and records the key in an index it updates under one lock, and `action_counts()` reads every indexed counter back through `ACTIONS.read()`.
+
+The framework imports `signals.py` at startup, so the receiver connects with no `ready()` code, and [`admin/stats/page.py`](shortener/pages/admin/stats/page.py) exposes `action_counts()` as the `form_actions` context. Submitting the create form, an edit of a destination, a delete, or a clicks reset moves a row in that card without any of those handlers knowing the counter exists.
 
 ### 14. A static `robots.txt` at the page root
 
@@ -377,7 +384,7 @@ URL                       Name  File                                            
 /admin/links/<str:slug>/  -     shortener/pages/admin/(.)links/[slug]/page.py  public  link-peek
 ```
 
-The intercept [`page.py`](shortener/pages/admin/%28.%29links/%5Bslug%5D/page.py) declares `page.public()` like every page of this example, resolves the row through `DLink[Link]` from the `slug` of the target URL, and adds the clicks still waiting in the cache. Its metadata titles the tab `Quick look · peeked · next.dj shortener` until the modal closes. The [`template.djx`](shortener/pages/admin/%28.%29links/%5Bslug%5D/template.djx) wraps the `link_card` and two `stat_card` tiles in `{% zone "link-peek" %}` and leaves the reset form out, so the destructive action lives on the full page only.
+The intercept [`page.py`](shortener/pages/admin/%28.%29links/%5Bslug%5D/page.py) declares `page.public()` like every page of this example, resolves the row through `DBySlug[Link]` from the `slug` of the target URL, and adds the clicks still waiting in the cache. Its metadata titles the tab `Quick look · peeked · next.dj shortener` until the modal closes. The [`template.djx`](shortener/pages/admin/%28.%29links/%5Bslug%5D/template.djx) wraps the `link_card` and two `stat_card` tiles in `{% zone "link-peek" %}` and leaves the reset form out, so the destructive action lives on the full page only.
 
 `TestLinkPeek` pins the server side and [`tests/e2e/test_peek.py`](tests/e2e/test_peek.py) drives the modal in a browser, the URL and title on open and close, Back, Escape, reload and the link to the full page.
 
@@ -396,7 +403,7 @@ Every response of that page goes out plain, the full page and its zone answers a
 
 ### PEP 563 and DI annotations
 
-The DI resolver reads the resolved type hints of a callable, so deferred annotations do not break a `DLink[Link]` parameter by themselves. They make the failure silent and total instead. A single name the resolver cannot evaluate drops the whole callable back to its raw annotations, where every parameter is a **string**, `typing.get_origin(string)` returns `None`, and `LinkProvider` never claims the parameter.
+The DI resolver reads the resolved type hints of a callable, so deferred annotations do not break a `DBySlug[Link]` parameter by themselves. They make the failure silent and total instead. A single name the resolver cannot evaluate drops the whole callable back to its raw annotations, where every parameter is a **string**, `typing.get_origin(string)` returns `None`, and `SlugRowProvider` never claims the parameter.
 
 Two rules:
 
@@ -410,7 +417,7 @@ Two rules:
 ## Further reading
 
 - [next/urls/backends.py](../../next/urls/backends.py): file router implementation.
-- [next/deps/providers.py](../../next/deps/providers.py): DI base classes used by `DLink`.
+- [next/deps/providers.py](../../next/deps/providers.py): DI base classes used by `DBySlug`.
 - [next/forms/dispatch/](../../next/forms/dispatch/): form action dispatch pipeline.
 - [next/components/context.py](../../next/components/context.py): `@component.context` mechanics.
 - [next/pages/loaders.py](../../next/pages/loaders.py): layout composition logic.

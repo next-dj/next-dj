@@ -9,8 +9,8 @@ import type { DialogAdapter } from "./layers";
 import { ACCEPT, CONTENT_TYPE, MAX_LAYOUTS, STREAM_ACCEPT } from "./protocol";
 import { createReader } from "./reader";
 import { PROGRESS, createRouter } from "./router";
+import type { Entry } from "./protocol";
 import type {
-  Entry,
   HistoryHost,
   Prefetched,
   Prefetcher,
@@ -25,6 +25,9 @@ import type { StreamReader } from "./wire";
 import { chunkModules } from "./test-doubles";
 
 interface Host extends RouterHost {
+  // Report a change of the page height to whoever waits for the page to grow.
+  grow(): void;
+  watching: number;
   states: Entry[];
   assigned: string[];
   listens: number;
@@ -150,6 +153,17 @@ function serve(...replies: Reply[]) {
 
 function fakeHost(): Host {
   const host: Host = {
+    fetch: (input, init) => fetch(input, init),
+    grow: () => undefined,
+    watching: 0,
+    grown(on, signal) {
+      host.watching += 1;
+      host.grow = on;
+      signal.addEventListener("abort", () => {
+        host.watching -= 1;
+        host.grow = () => undefined;
+      });
+    },
     states: [],
     assigned: [],
     listens: 0,
@@ -357,14 +371,18 @@ describe("link ownership", () => {
     ["an excluded prefix", '<a id="l" href="/static/app.css">x</a>', {}],
     ["another scheme", '<a id="l" href="mailto:a@b.c">x</a>', {}],
     ["another origin", '<a id="l" href="https://elsewhere.example/b/">x</a>', {}],
+    ["a malformed href", '<a id="l" href="https://[::1">x</a>', {}],
     ["a modified click", '<a id="l" href="/b/">x</a>', { ctrlKey: true }],
     ["a middle click", '<a id="l" href="/b/">x</a>', { button: 1 }],
     ["an svg link", '<svg><a id="l" href="/b/"><text>x</text></a></svg>', {}],
   ])("leaves %s to the browser", (_name, markup, init) => {
     setup({ page: markup });
     const fetch = serve();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
     expect(click(document.getElementById("l")!, init)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("ignores a click that reaches no element", () => {
@@ -433,8 +451,9 @@ describe("the pages scope", () => {
     '<a id="feed" href="/b/feed/">Feed</a><a id="bare" href="/c">C</a>' +
     '<div data-next-router><a id="in" href="/accounts/x/">X</a></div>';
 
-  const table = (body: unknown = TABLE) =>
+  const table = (body: unknown = TABLE, status = 200) =>
     new Response(JSON.stringify(body), {
+      status,
       headers: { "content-type": "application/json" },
     });
 
@@ -499,6 +518,25 @@ describe("the pages scope", () => {
     expect(host.assigned).toEqual([at("/accounts/logout/")]);
   });
 
+  it.each([
+    ["a malformed host", "https://[::1"],
+    ["a script URL", "javascript:alert(1)"],
+  ])("goes nowhere on a visit to %s", async (_label, href) => {
+    const { router, host } = await loaded();
+    const fetch = serve();
+    await expect(router.visit(href)).resolves.toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.assigned).toEqual([]);
+  });
+
+  it("loads a visit to another origin hard", async () => {
+    const { router, host } = await loaded();
+    const fetch = serve();
+    await router.visit("https://other.example/");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.assigned).toEqual(["https://other.example/"]);
+  });
+
   it("prefetches no route that is no page", async () => {
     const { seams } = await loaded();
     vi.useFakeTimers();
@@ -514,10 +552,25 @@ describe("the pages scope", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("owns nothing while the table does not load", async () => {
-    serve(new Response("nope", { status: 500 }));
+  it.each([
+    ["answers an error", () => new Response("nope", { status: 500 })],
+    ["answers an error that carries a table", () => table(TABLE, 404)],
+    ["answers markup", () => new Response("<html></html>")],
+    ["answers no table", () => table({ routes: ["+b/$"] })],
+    ["answers a table without rows", () => table({ base: "/" })],
+    ["answers a row that is no pattern", () => table({ base: "/", routes: ["+("] })],
+  ])("owns nothing and reports it while the table %s", async (_name, reply) => {
+    serve(reply());
+    const errors: unknown[] = [];
+    document.addEventListener(
+      "partial:error",
+      (event) => errors.push((event as CustomEvent).detail),
+      { signal: listening.signal },
+    );
     const { seams } = setup({ router: PAGES, page: LINKS });
-    await wait(0);
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(errors[0]).toMatchObject({ kind: "asset", url: ROUTES });
+    expect((errors[0] as { error: unknown }).error).toBeInstanceOf(Error);
     expect(seams.owned(new URL(at("/b/")))).toBe(false);
   });
 
@@ -660,6 +713,23 @@ describe("links the partial runtime handles", () => {
   });
 });
 
+describe("the fetch of the host", () => {
+  it("sends the page request through the seam it is handed, not the global", async () => {
+    const { router, host, seams } = setup();
+    const sent = vi.fn<RouterHost["fetch"]>(() => Promise.resolve(answer(envelope())));
+    host.fetch = sent;
+    const global = serve();
+    await router.visit("/b/");
+    expect(heading()).toBe("B");
+    await seams.fetch("/c/", {});
+    expect(sent.mock.calls.map(([url]) => url)).toEqual([
+      `${location.origin}/b/`,
+      "/c/",
+    ]);
+    expect(global).not.toHaveBeenCalled();
+  });
+});
+
 describe("plain GET forms", () => {
   function formPage(page: string): void {
     setup({ page });
@@ -710,8 +780,29 @@ describe("plain GET forms", () => {
   it.each([
     ["a POST form", '<form id="f" method="post" action="/b/"></form>', null],
     [
-      "a form with a runtime attribute",
-      '<form id="f" data-next-target="z"></form>',
+      "an action form a button submits as a GET",
+      '<form id="f" action="/b/" data-next-action="u">' +
+        '<button id="s" formmethod="get">x</button></form>',
+      "s",
+    ],
+    [
+      "a form that filters a zone",
+      '<form id="f" action="/b/" data-next-target="z"></form>',
+      null,
+    ],
+    [
+      "a form that submits on a trigger",
+      '<form id="f" action="/b/" data-next-trigger="change"></form>',
+      null,
+    ],
+    [
+      "a form that validates inline",
+      '<form id="f" action="/b/" data-next-validate></form>',
+      null,
+    ],
+    [
+      "a form that opts out of the router",
+      '<form id="f" action="/b/" data-next-router="off"></form>',
       null,
     ],
     [
@@ -720,6 +811,11 @@ describe("plain GET forms", () => {
       null,
     ],
     ["a submit outside a form", '<div id="f"></div>', null],
+    [
+      "a form with a malformed action",
+      '<form id="f" action="https://[::1"></form>',
+      null,
+    ],
     [
       "a button that posts",
       '<form id="f" action="/b/"><button id="s" formmethod="post">x</button></form>',
@@ -733,9 +829,43 @@ describe("plain GET forms", () => {
   ])("leaves %s alone", (_name, markup, button) => {
     formPage(markup);
     const fetch = serve();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
     const submitter = button === null ? null : document.getElementById(button);
     expect(submit(document.getElementById("f")!, submitter)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a persisted form", 'data-next-persist="search"'],
+    ["a form that keeps the scroll", 'data-next-scroll="preserve"'],
+    ["a form that opts into the router", "data-next-router"],
+    ["a keyed form", 'data-next-key="k"'],
+    ["a form the visit focuses", "data-next-focus"],
+  ])("navigates %s, whose mark names no other owner", async (_name, mark) => {
+    formPage(
+      `<form id="f" action="/search/" ${mark}><input name="q" value="1"></form>`,
+    );
+    serve();
+    const done = settled();
+    expect(submit(document.getElementById("f")!)).toBe(true);
+    await done;
+    expect(calls[0]!.url).toBe(`${location.origin}/search/?q=1`);
+  });
+
+  it("keeps the scroll for a routed form that asks to preserve it", async () => {
+    formPage(
+      '<form id="f" action="/search/" data-next-scroll="preserve">' +
+        '<input name="q" value="1"></form>',
+    );
+    serve();
+    const scrolled = vi.fn();
+    vi.stubGlobal("scrollTo", scrolled);
+    const done = settled();
+    submit(document.getElementById("f")!);
+    await done;
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it("leaves a submit another handler already took", () => {
@@ -963,6 +1093,10 @@ describe("the visit pipeline", () => {
       () => answer({ version: "", ops: [{ op: "visit" }], layouts: [] }),
     ],
     ["an answer without layouts", () => answer({ version: "", ops: [] })],
+    [
+      "an answer whose layouts hold a row that is no layout",
+      () => answer({ ...envelope(), layouts: [["L1", "D1", null], "L2"] }),
+    ],
     ["a body that is no envelope", () => answer([1])],
     ["an envelope without a version", () => answer({ ops: [], layouts: [] })],
     [
@@ -1305,7 +1439,7 @@ describe("the visit pipeline", () => {
     const csrf = { header: "X-CSRFToken", token: "t2" };
     serve(answer(envelope(undefined, "/b/", { csrf })));
     await router.visit("/b/");
-    expect(setCsrf).toHaveBeenCalledWith(csrf);
+    expect(setCsrf).toHaveBeenCalledExactlyOnceWith(csrf);
     expect(keeper.flush).toHaveBeenCalledTimes(1);
   });
 
@@ -1671,15 +1805,63 @@ describe("history and the pop answer", () => {
     expect(scrolled.mock.calls).toEqual([[0, 0]]);
   });
 
-  it("scrolls to the top and once more at the end when the fragment is missing", async () => {
-    const { router } = setup();
+  it("scrolls to a missing fragment once a later growth of the page brings it", async () => {
+    const { router, host } = setup();
     serve(answer(envelope()));
-    await router.visit("/b/#gone");
-    expect(scrolled.mock.calls).toEqual([
-      [0, 0],
-      [0, 0],
-    ]);
+    await router.visit("/b/#late");
+    expect(scrolled.mock.calls).toEqual([[0, 0]]);
+    expect(host.watching).toBe(1);
+    host.grow();
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    const into = vi.fn();
+    document
+      .querySelector("main")!
+      .insertAdjacentHTML("beforeend", '<p id="late">x</p>');
+    document.getElementById("late")!.scrollIntoView = into;
+    host.grow();
+    expect(into).toHaveBeenCalledTimes(1);
+    expect(host.watching).toBe(0);
   });
+
+  it("drops the wait of the visit it leaves when a pop restores a snapshot", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    await router.visit("/b/#late");
+    expect(host.watching).toBe(1);
+    pop(home);
+    await wait(0);
+    expect(heading()).toBe("Home");
+    expect(host.watching).toBe(0);
+    scrolled.mockClear();
+    host.grow();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it("drops the wait of the visit it leaves on a same-path pop", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    const entry = history.state as Entry;
+    await router.visit("/b/#late");
+    expect(host.watching).toBe(1);
+    pop(entry, "/b/");
+    expect(host.watching).toBe(0);
+    scrolled.mockClear();
+    host.grow();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it.each(["load", "wheel", "keydown"])(
+    "stops waiting for the page to grow on %s",
+    async (type) => {
+      const { router, host } = setup();
+      serve(answer(envelope()));
+      await router.visit("/b/#late");
+      expect(host.watching).toBe(1);
+      dispatchEvent(new Event(type));
+      expect(host.watching).toBe(0);
+    },
+  );
 });
 
 describe("the navigated event of a pop", () => {
@@ -1778,16 +1960,20 @@ describe("the navigated event of a pop", () => {
     expect(details).toEqual([{ path: "/c/", title: "Page /c/", action: "push" }]);
   });
 
-  it("drops a pop a visit of the same task overtakes", async () => {
+  it("lands a pop within its popstate, ahead of a visit the same task starts", async () => {
     const { router, events } = setup();
     serve(answer(envelope()), answer(envelope("<main><h1>C</h1></main>", "/c/")));
     const home = await left(router, events);
     const details = recorded(events);
     pop(home);
+    expect(heading()).toBe("Home");
     await router.visit("/c/");
     await wait(0);
     expect(calls).toHaveLength(2);
-    expect(details).toEqual([{ path: "/c/", title: "Page /c/", action: "push" }]);
+    expect(details).toEqual([
+      { path: "/", title: "Home", action: "pop" },
+      { path: "/c/", title: "Page /c/", action: "push" },
+    ]);
   });
 });
 
@@ -1828,14 +2014,27 @@ describe("focus, announcement and progress", () => {
         ],
       });
     serve(answer(empty("/b/")), answer(empty("/c/")));
-    await router.visit("/b/");
-    await wait(60);
     const region = document.querySelector("[aria-live=polite]")!;
+    expect(region.textContent).toBe("");
+    expect(region.parentElement).toBe(document.documentElement);
+    await router.visit("/b/");
     expect(region.textContent).toBe("Page /b/");
+    const said = region.firstChild;
     await router.visit("/c/");
-    await wait(60);
     expect(document.querySelectorAll("[aria-live=polite]")).toHaveLength(1);
     expect(region.textContent).toBe("Page /c/");
+    expect(region.firstChild).not.toBe(said);
+  });
+
+  it("keeps the region that announces a page through a morph of the whole body", async () => {
+    const { router } = setup();
+    const region = document.querySelector("[aria-live=polite]")!;
+    serve(answer(bodied("<!--all new-->", "/b/")));
+    await router.visit("/b/");
+    expect(document.body.innerHTML).toBe("<!--all new-->");
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(document.title);
+    expect(document.title).not.toBe("");
   });
 
   it("keeps the scroll and focus of a link that asks to preserve them", async () => {
@@ -2028,6 +2227,16 @@ describe("the router API", () => {
   it("prefetches nothing while the intent chunk cannot load", async () => {
     const { router } = setup();
     await expect(router.prefetch("/c/")).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ["a malformed host", "https://[::1"],
+    ["a script URL", "javascript:alert(1)"],
+  ])("prefetches nothing for %s", async (_label, href) => {
+    const keeper = stubKeeper();
+    const { router } = setup({ keeper });
+    await expect(router.prefetch(href)).resolves.toBeUndefined();
+    expect(keeper.prefetch).not.toHaveBeenCalled();
   });
 
   it("builds the prefetch of the intent chunk once", async () => {

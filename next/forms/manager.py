@@ -1,12 +1,12 @@
 """Manager for form action backends and routing."""
 
-import itertools
 import types
 from typing import TYPE_CHECKING, Any, Final, override
 
 from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import BackendListManager, backend_entries, load_backends
+from next.caches import SERIALS
 from next.introspect import refuse_async
 
 from .backends import FormActionBackend, declaring_files
@@ -27,10 +27,6 @@ if TYPE_CHECKING:
 
 type ActionsSnapshot = tuple[tuple[FormActionBackend, object], ...]
 """Per-backend opaque tokens, each paired with the backend that minted it."""
-
-
-_version_counter = itertools.count(1)
-"""Process-wide source of form-action versions, so no two managers share one."""
 
 
 _PLAIN_FORM_HOOKS: Final = ("get_initial", "get_success_message")
@@ -63,7 +59,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
 
     def __init__(self, backends: "list[FormActionBackend] | None" = None) -> None:
         """Initialise with explicit backends or defer loading to settings."""
-        self._version = next(_version_counter)
+        self._version = SERIALS.draw()
         super().__init__(backends)
 
     @property
@@ -75,7 +71,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         return self._version
 
     def _bump(self) -> None:
-        self._version = next(_version_counter)
+        self._version = SERIALS.draw()
 
     @override
     def __repr__(self) -> str:

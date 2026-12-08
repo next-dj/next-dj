@@ -1,13 +1,15 @@
 """Framework-level defaults for the `settings.NEXT_FRAMEWORK` mapping.
 
 Only the top level is read-only, so a nested value must never be mutated, and the
-runtime reads the deep-frozen `FROZEN_DEFAULTS`. Nothing here imports the framework.
+runtime reads the deep-frozen `FROZEN_DEFAULTS`. Only `next.wire` is imported.
 """
 
 from __future__ import annotations
 
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
+
+from next.wire import NAV_ATTR
 
 
 if TYPE_CHECKING:
@@ -32,6 +34,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         ],
         "URL_NAME_TEMPLATE": "page_{name}",
         "URL_RESOLVER": "next.urls.TrieURLResolver",
+        "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",
         "DEPENDENCY_RESOLVER": "next.deps.DependencyResolver",
         "LOADER": {"WINDOW": 0.001, "MAX_BATCH": 500},
         "COMPONENT_BACKENDS": [
@@ -42,11 +45,11 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             }
         ],
         "COMPONENT_TEMPLATE_LOADER": "next.components.CachedComponentTemplateLoader",
-        "STATIC_BACKENDS": [
-            {"BACKEND": "next.static.StaticFilesBackend", "OPTIONS": {}}
+        "ASSET_BACKENDS": [
+            {"BACKEND": "next.assets.StaticFilesBackend", "OPTIONS": {}}
         ],
-        "STATIC_DISCOVERY_CACHE": True,
-        "STATIC_VERSION": None,
+        "ASSET_DISCOVERY_CACHE": True,
+        "ASSET_VERSION": None,
         "FORM_ACTION_BACKENDS": [
             {
                 "BACKEND": "next.forms.RegistryFormActionBackend",
@@ -255,7 +258,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "ACTIVE_LINKS": {
                 "ENABLED": True,
                 "PASS": "template",
-                "CONTAINERS": ("nav", "[role=navigation]", "[data-next-nav]"),
+                "CONTAINERS": ("nav", "[role=navigation]", f"[{NAV_ATTR}]"),
             },
         },
     }

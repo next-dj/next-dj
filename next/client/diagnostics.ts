@@ -114,10 +114,9 @@ function zoneOf(patch: {
   return inTarget;
 }
 
-// An element matched by an attribute selector has it, so the null arm cannot occur.
+// An element matched by an attribute selector has it, so the value is a string.
 function attrOf(el: Element, name: string): string {
-  /* v8 ignore next */
-  return el.getAttribute(name) ?? "";
+  return String(el.getAttribute(name));
 }
 
 function warnAttr(attr: string, value: string, allowed: Set<string>): void {

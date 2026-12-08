@@ -4,12 +4,15 @@ from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import Group
+from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import override_settings
 
+from next.assets.serializers import JsonJsContextSerializer
 from next.deps import Depends, DObject
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.deps.resolver import current_resolver
+from next.pages import gating
 from next.pages.gating import (
     GATE_KEY,
     SLOW_SHELL,
@@ -19,12 +22,13 @@ from next.pages.gating import (
     answers_by_contract,
     guard_steps,
     note_slow,
+    page_guards,
     plan_gating,
+    run_guards,
 )
 from next.pages.graph import Blame, Phase, merged, run_phase
 from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
-from next.static.serializers import JsonJsContextSerializer
 from next.testing import NextClient
 from tests.support import bound_dependency, file_router_config_entry, routed, write_page
 from tests.support.streams import streaming
@@ -316,23 +320,26 @@ class TestContract:
 
 
 class TestGuardSteps:
-    """A reload runs every step up to the last guard, whatever the boundaries."""
+    """An admission runs the guard steps and what they read, whatever the boundaries."""
 
     def test_a_graph_without_a_guard_runs_nothing(self, layered_registry) -> None:
         assert guard_steps(layered_registry.graph(LEAF)) == frozenset()
 
-    def test_every_step_up_to_the_last_guard_runs(self, layered_registry) -> None:
+    def test_a_guard_reading_nothing_runs_alone(self, layered_registry) -> None:
         _guard(layered_registry, "body_found", _missing)
         graph = layered_registry.graph(LEAF)
 
         steps = guard_steps(graph)
 
-        assert {graph.steps[index].key for index in steps} == {
-            "site",
-            "section",
-            "body",
-            "body_found",
-        }
+        assert {graph.steps[index].key for index in steps} == {"body_found"}
+
+    def test_a_guard_runs_with_the_steps_it_reads(self, layered_registry) -> None:
+        _guard(layered_registry, "body_found", lambda body: body)
+        graph = layered_registry.graph(LEAF)
+
+        steps = guard_steps(graph)
+
+        assert {graph.steps[index].key for index in steps} == {"body", "body_found"}
 
     def test_an_inherited_guard_runs_alone_before_the_page(
         self, layered_registry
@@ -343,6 +350,83 @@ class TestGuardSteps:
         steps = guard_steps(graph)
 
         assert {graph.steps[index].key for index in steps} == {"site"}
+
+
+async def _refused() -> str:
+    raise PermissionDenied
+
+
+class TestRunGuards:
+    """The guard steps of a page run alone, read once per graph of its path."""
+
+    def test_a_page_without_a_guard_runs_nothing(self, layered_registry, rf) -> None:
+        ran: list[str] = []
+        layered_registry.register_context(LEAF, "seen", lambda: ran.append("seen"))
+        graph = layered_registry.graph(LEAF)
+
+        assert run_guards(graph, LEAF, rf.get("/"), {}, {}) == {}
+
+        assert ran == []
+        assert page_guards(graph, LEAF) == frozenset()
+
+    def test_a_guard_raises_what_it_raises_in_a_render(
+        self, layered_registry, rf
+    ) -> None:
+        _guard(layered_registry, "body_found", _missing)
+        graph = layered_registry.graph(LEAF)
+
+        with pytest.raises(Http404):
+            run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+    def test_a_step_past_the_last_guard_never_runs(self, layered_registry, rf) -> None:
+        ran: list[str] = []
+        _guard(layered_registry, "found", lambda: ran.append("guard"))
+        layered_registry.register_context(LEAF, "late", lambda: ran.append("late"))
+        graph = layered_registry.graph(LEAF)
+
+        run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+        assert ran == ["guard"]
+
+    def test_an_async_guard_runs_through_the_bridge(self, layered_registry, rf) -> None:
+        _guard(layered_registry, "refused", _refused)
+        graph = layered_registry.graph(LEAF)
+
+        with pytest.raises(PermissionDenied):
+            run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+    def test_an_async_guard_that_passes_returns_what_ran(
+        self, layered_registry, rf
+    ) -> None:
+        ran: list[str] = []
+
+        async def passed() -> None:
+            ran.append("guard")
+
+        _guard(layered_registry, "passed", passed)
+        graph = layered_registry.graph(LEAF)
+
+        taken = run_guards(graph, LEAF, rf.get("/"), {}, {})
+
+        assert ran == ["guard"]
+        assert set(taken) == page_guards(graph, LEAF)
+
+    def test_the_steps_are_read_once_a_graph(
+        self, layered_registry, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _guard(layered_registry, "body_found", _missing)
+        graph = layered_registry.graph(LEAF)
+        read: list[object] = []
+        steps = guard_steps(graph)
+        monkeypatch.setattr(
+            gating, "guard_steps", lambda held: read.append(held) or steps
+        )
+
+        assert page_guards(graph, MID) == page_guards(graph, MID) == steps
+        layered_registry.register_context(LEAF, "more", lambda: "x")
+        assert page_guards(layered_registry.graph(LEAF), MID) == steps
+
+        assert len(read) == 2
 
 
 class TestMetadata:

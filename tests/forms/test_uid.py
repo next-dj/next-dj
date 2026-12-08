@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock
+from urllib.parse import urlencode
 
 import pytest
 from django.test import RequestFactory
@@ -18,17 +18,23 @@ _LONG_QUERY_ORIGIN = "/items/?q=" + "x" * MAX_URL_LENGTH
 _OVERSIZE_ORIGIN = "/search/?q=" + "\u044f" * 3000
 
 
+def _posting(origin: str):
+    """Return a urlencoded POST whose origin field keeps its control characters."""
+    return RequestFactory().post(
+        "/",
+        urlencode({ORIGIN_FIELD_NAME: origin}),
+        content_type="application/x-www-form-urlencoded",
+    )
+
+
 class TestRedirectToOrigin:
     @pytest.mark.parametrize(
         "origin",
         ["/admin/library/book/", "/admin/library/book/?q=wiz"],
         ids=("path", "path_with_query"),
     )
-    def test_valid_same_site_path(self, mock_http_request, origin) -> None:
-        post = MagicMock()
-        post.get.return_value = origin
-        request = mock_http_request(method="POST", POST=post)
-        response = redirect_to_origin(request)
+    def test_valid_same_site_path(self, origin) -> None:
+        response = redirect_to_origin(_posting(origin))
         assert response.status_code == 302
         assert response.url == origin
 
@@ -65,25 +71,14 @@ class TestRedirectToOrigin:
             "tab_inside_query",
         ),
     )
-    def test_rejects_open_redirect_attempts(self, mock_http_request, origin) -> None:
-        post = MagicMock()
-        post.get.return_value = origin
-        request = mock_http_request(method="POST", POST=post)
-        response = redirect_to_origin(request, fallback="/safe/")
+    def test_rejects_open_redirect_attempts(self, origin) -> None:
+        response = redirect_to_origin(_posting(origin), fallback="/safe/")
         assert response.url == "/safe/"
 
-    def test_missing_post_attribute_uses_fallback(self, mock_http_request) -> None:
-        request = mock_http_request(method="GET")
-        delattr(request, "POST") if hasattr(request, "POST") else None
+    def test_get_request_uses_fallback(self) -> None:
+        request = RequestFactory().get("/", {ORIGIN_FIELD_NAME: "/items/"})
         response = redirect_to_origin(request, fallback="/home/")
         assert response.url == "/home/"
-
-    def test_non_string_origin_uses_fallback(self, mock_http_request) -> None:
-        post = MagicMock()
-        post.get.return_value = ["list", "value"]
-        request = mock_http_request(method="POST", POST=post)
-        response = redirect_to_origin(request, fallback="/x/")
-        assert response.url == "/x/"
 
     def test_origin_past_the_length_cap_is_kept(self) -> None:
         request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: _LONG_QUERY_ORIGIN})
@@ -112,12 +107,9 @@ class TestPostedOriginPath:
         request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: "//evil.example/"})
         assert posted_origin_path(request) is None
 
-    def test_non_post_request_yields_none(self, mock_http_request) -> None:
-        post = MagicMock()
-        post.get.return_value = "/items/"
-        request = mock_http_request(method="GET", POST=post)
+    def test_non_post_request_yields_none(self) -> None:
+        request = RequestFactory().get("/", {ORIGIN_FIELD_NAME: "/items/"})
         assert posted_origin_path(request) is None
-        post.get.assert_not_called()
 
 
 class TestCurrentOriginPath:
@@ -146,16 +138,6 @@ class TestCurrentOriginPath:
     def test_question_mark_in_a_segment_stays_in_the_path(self) -> None:
         request = RequestFactory().get("/groups/a%3Fb/", {"q": "1"})
         assert current_origin_path(request) == "/groups/a%3Fb/?q=1"
-
-    def test_request_without_a_path_yields_none(self, mock_http_request) -> None:
-        request = mock_http_request(method="GET", path="")
-        assert current_origin_path(request) is None
-
-    def test_stand_in_request_without_a_real_meta_carries_no_query(
-        self, mock_http_request
-    ) -> None:
-        request = mock_http_request(method="GET", path="/items/")
-        assert current_origin_path(request) == "/items/"
 
 
 class TestValidatedOriginPath:

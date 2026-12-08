@@ -46,7 +46,6 @@ class Command(StaticfilesRunserverCommand):
 
     addr: str
     port: str
-    _raw_ipv6: bool
 
     help = (
         "Start a development server, over ASGI with the realtime WebSocket when "
@@ -113,7 +112,7 @@ class Command(StaticfilesRunserverCommand):
         """Print the banner of Django's server, naming ASGI and a mounted socket."""
         offered = offers_websocket()
         speaks = speaks_websocket()
-        host = display_host(self.addr, ipv6=self._raw_ipv6)
+        host = display_host(self.addr)
         url = f"{self.protocol}://{host}:{self.port}/"
         self.stdout.write(banner(url, websocket=offered and speaks))
         if warning := development_warning():

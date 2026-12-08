@@ -20,6 +20,7 @@ from django.contrib.auth import (
 )
 from django.contrib.auth.models import Group
 from django.contrib.sessions.backends.base import SessionBase
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.db import connection, connections, transaction
 from django.http import (
     HttpRequest,
@@ -48,7 +49,6 @@ from next.forms.transport import (
     DispatchMark,
     SessionPin,
     Transport,
-    discard_session,
     http_only,
     mark_dispatched,
     pin_session,
@@ -56,6 +56,7 @@ from next.forms.transport import (
     tunneled,
 )
 from next.forms.uid import ORIGIN_FIELD_NAME
+from next.identity import SessionView
 from tests.support import check_ids
 
 
@@ -319,7 +320,7 @@ def _pinned_request(session: SessionBase) -> tuple[HttpRequest, SessionPin]:
 
 @pytest.mark.django_db()
 class TestPinnedSession:
-    """A pinned session refuses every rotation and flush before the store writes."""
+    """A pinned session refuses every rotation before the store writes."""
 
     @pytest.mark.parametrize("engine", _ENGINES)
     def test_any_engine_keeps_its_key_and_data(self, engine: str) -> None:
@@ -328,16 +329,24 @@ class TestPinnedSession:
         session["seed"] = "kept"
         session.save()
         key = session.session_key
-        _, pin = _pinned_request(session)
-        for refused in (session.cycle_key, session.flush):
+        request, pin = _pinned_request(session)
+        pinned = request.session
+        for refused in (pinned.cycle_key, pinned.flush, pinned.create, pinned.delete):
             with pytest.raises(SessionRotationError):
                 refused()
-        for refused_async in (session.acycle_key, session.aflush):
+        for refused_async in (
+            pinned.acycle_key,
+            pinned.aflush,
+            pinned.acreate,
+            pinned.adelete,
+        ):
             with pytest.raises(SessionRotationError):
                 async_to_sync(refused_async)()
-        assert type(session) is store
-        assert session.session_key == key
-        assert session["seed"] == "kept"
+        assert type(pinned) is SessionView
+        assert pinned.store_class is store
+        assert pinned.session_key == key
+        assert pinned["seed"] == "kept"
+        assert store(key)["seed"] == "kept"
         assert pin.rotated is True
 
     @pytest.mark.parametrize("engine", _ENGINES)
@@ -348,26 +357,64 @@ class TestPinnedSession:
         seeded.save()
         session = store(seeded.session_key)
         salt = session.key_salt
-        _pinned_request(session)
-        assert session["seed"] == "kept"
-        session["added"] = "new"
-        session.save()
-        assert session.key_salt == salt
-        assert dict(store(session.session_key).items()) == {
+        request, pin = _pinned_request(session)
+        pinned = request.session
+        assert pinned["seed"] == "kept"
+        pinned["added"] = "new"
+        pinned.save()
+        assert pinned.key_salt == salt
+        assert type(session) is store
+        assert dict(store(pinned.session_key).items()) == {
             "seed": "kept",
             "added": "new",
         }
+        assert pin.rotated is (engine == _ENGINES[-1])
 
-    def test_a_pinned_session_pickles_and_keeps_its_refusals(self) -> None:
+    def test_a_pinned_session_pickles_and_copies_as_its_store(self) -> None:
         session = import_module(settings.SESSION_ENGINE).SessionStore()
         session["seed"] = "kept"
-        _pinned_request(session)
-        assert pickle.dumps(session)
-        clone = copy.deepcopy(session)
-        assert type(clone) is type(session)
-        assert clone["seed"] == "kept"
-        with pytest.raises(SessionRotationError):
+        request, _ = _pinned_request(session)
+        assert pickle.dumps(request.session)
+        rebuild, args = request.session.__reduce_ex__(pickle.HIGHEST_PROTOCOL)
+        for clone in (
+            rebuild(*args),
+            copy.copy(request.session),
+            copy.deepcopy(request.session),
+        ):
+            assert type(clone) is type(session)
+            assert clone["seed"] == "kept"
             clone.cycle_key()
+            assert clone.session_key != session.session_key
+
+    def test_a_direct_key_change_is_refused(self) -> None:
+        session = import_module(settings.SESSION_ENGINE).SessionStore()
+        session.create()
+        request, pin = _pinned_request(session)
+        with pytest.raises(SessionRotationError):
+            request.session._session_key = "a-key-the-browser-never-got"
+        assert request.session.session_key == session.session_key
+        assert pin.rotated is True
+
+    def test_a_replaced_session_counts_as_rotated(self) -> None:
+        session = import_module(settings.SESSION_ENGINE).SessionStore()
+        session.create()
+        request, pin = _pinned_request(session)
+        assert pin.rotated is False
+        replacement = import_module(settings.SESSION_ENGINE).SessionStore()
+        replacement.create()
+        request.session = replacement
+        assert pin.refused is False
+        assert pin.rotated is True
+
+    def test_a_write_keeps_the_key(self) -> None:
+        session = import_module(settings.SESSION_ENGINE).SessionStore()
+        session.create()
+        request, pin = _pinned_request(session)
+        request.session["cart"] = ["sku-1"]
+        request.session.modified = True
+        assert request.session.modified is True
+        assert session.modified is True
+        assert pin.rotated is False
 
     def test_django_auth_paths_raise_before_writing(self) -> None:
         user = get_user_model().objects.create_user("pinned-user")
@@ -379,18 +426,14 @@ class TestPinnedSession:
             async_to_sync(alogin)(request, user)
         with pytest.raises(SessionRotationError):
             async_to_sync(alogout)(request)
-        session[SESSION_KEY] = str(user.pk)
-        session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
-        session[HASH_SESSION_KEY] = "stale"
+        request.session[SESSION_KEY] = str(user.pk)
+        request.session[BACKEND_SESSION_KEY] = (
+            "django.contrib.auth.backends.ModelBackend"
+        )
+        request.session[HASH_SESSION_KEY] = "stale"
         with pytest.raises(SessionRotationError):
             async_to_sync(aget_user)(request)
         assert session.exists(key)
-
-    def test_pinning_twice_keeps_one_pin(self) -> None:
-        session = import_module(settings.SESSION_ENGINE).SessionStore()
-        request, pin = _pinned_request(session)
-        assert pin_session(request) is pin
-        assert pin.rotated is False
 
     def test_a_request_without_a_session_is_left_alone(self) -> None:
         request = RequestFactory().post("/")
@@ -453,8 +496,8 @@ class TestRollBack:
 
 
 @pytest.mark.django_db()
-class TestDiscardSession:
-    """`discard_session` leaves the request a session nothing has written to."""
+class TestPinDiscard:
+    """`SessionPin.discard` leaves the request its pinned view with nothing written."""
 
     @pytest.mark.parametrize("engine", _ENGINES)
     def test_a_written_session_gives_way_to_its_stored_copy(self, engine: str) -> None:
@@ -462,17 +505,66 @@ class TestDiscardSession:
         session["seed"] = "kept"
         session.save()
         session["cart"] = ["sku-1"]
-        request = RequestFactory().post("/")
-        request.session = session
-        discard_session(request)
-        assert request.session is not session
+        request, pin = _pinned_request(session)
+        pin.discard()
+        assert type(request.session) is SessionView
+        assert request.session is pin.view
         assert request.session.session_key == session.session_key
         assert request.session.modified is False
         assert dict(request.session.items()) == {"seed": "kept"}
 
+    @pytest.mark.parametrize("engine", _ENGINES)
+    @pytest.mark.parametrize("save_every_request", [False, True])
+    def test_a_pinned_session_keeps_its_view_and_saves_no_tunneled_write(
+        self, engine: str, *, save_every_request: bool
+    ) -> None:
+        store = import_module(engine).SessionStore
+        session = store()
+        session["seed"] = "kept"
+        session.save()
+        request, pin = _pinned_request(store(session.session_key))
+        request.COOKIES[settings.SESSION_COOKIE_NAME] = pin.key
+        view = request.session
+        request.session["cart"] = ["sku-1"]
+        with pytest.raises(SessionRotationError):
+            request.session.cycle_key()
+        pin.discard()
+        with override_settings(
+            SESSION_ENGINE=engine, SESSION_SAVE_EVERY_REQUEST=save_every_request
+        ):
+            response = SessionMiddleware(HttpResponse).process_response(
+                request, HttpResponse()
+            )
+        assert type(request.session) is SessionView
+        assert request.session is view
+        assert request.session.session_key == pin.key
+        assert dict(store(pin.key).load()) == {"seed": "kept"}
+        cookie = response.cookies.get(settings.SESSION_COOKIE_NAME)
+        assert cookie is None or cookie.value == pin.key
+        with pytest.raises(SessionRotationError):
+            request.session.flush()
+
+    def test_an_action_store_gives_way_to_the_pinned_view(self) -> None:
+        store = import_module(settings.SESSION_ENGINE).SessionStore
+        session = store()
+        session.save()
+        request, pin = _pinned_request(session)
+        view = request.session
+        request.session = store()
+        request.session["cart"] = ["sku-1"]
+        assert pin.rotated is True
+        pin.discard()
+        assert request.session is view
+        assert request.session.modified is False
+        assert request.session.session_key == session.session_key
+        with pytest.raises(SessionRotationError):
+            request.session.cycle_key()
+
     def test_a_request_without_a_session_is_left_alone(self) -> None:
         request = RequestFactory().post("/")
-        discard_session(request)
+        pin = pin_session(request)
+        pin.discard()
+        assert pin.view is None
         assert not hasattr(request, "session")
 
 
@@ -499,11 +591,32 @@ def socket_swallow_write(request: HttpRequest) -> HttpResponse:
     return HttpResponse("written")
 
 
-def _tunneled(name: str) -> HttpResponseBase:
+_REPLACED: dict[str, object] = {}
+
+
+@action("socket_replace_session", transport="any")
+def socket_replace_session(request: HttpRequest) -> HttpResponse:
+    _REPLACED["pinned"] = request.session
+    _REPLACED["key"] = request.session.session_key
+    request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+    request.session["cart"] = ["sku-1"]
+    return HttpResponse("replaced")
+
+
+def _tunneled_request(
+    name: str, *, saved: bool = False
+) -> tuple[HttpRequest, HttpResponseBase]:
     request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: "/"})
     request.scope = {TRANSPORT_SCOPE_KEY: "ws"}
     request.session = import_module(settings.SESSION_ENGINE).SessionStore()
-    return form_action_manager.default_backend.dispatch(request, _meta(name)["uid"])
+    if saved:
+        request.session.save()
+    uid = _meta(name)["uid"]
+    return request, form_action_manager.default_backend.dispatch(request, uid)
+
+
+def _tunneled(name: str) -> HttpResponseBase:
+    return _tunneled_request(name)[1]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -520,3 +633,17 @@ class TestSwallowedRotation:
         assert response.status_code == MISDIRECTED
         assert response[TRANSPORT_HEADER] == ROTATION
         assert not Group.objects.filter(name="tunnel-write").exists()
+
+    def test_a_replaced_session_gives_way_to_the_pinned_view(self) -> None:
+        request, response = _tunneled_request("socket_replace_session", saved=True)
+        key = _REPLACED["key"]
+        assert isinstance(key, str)
+        assert response[TRANSPORT_HEADER] == ROTATION
+        assert type(request.session) is SessionView
+        assert request.session is _REPLACED["pinned"]
+        assert request.session.session_key == key
+        assert request.session.modified is False
+        SessionMiddleware(HttpResponse).process_response(request, HttpResponse())
+        assert "cart" not in import_module(settings.SESSION_ENGINE).SessionStore(key)
+        with pytest.raises(SessionRotationError):
+            request.session.cycle_key()

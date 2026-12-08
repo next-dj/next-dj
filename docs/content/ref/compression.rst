@@ -52,7 +52,7 @@ A zstd stream flushes with ``FLUSH_BLOCK`` and ends with ``FLUSH_FRAME``.
 A buffered zstd body reuses one compression context per thread and level.
 
 Every zstd frame, streamed or buffered, uses a window of at most ``windowLog`` 23, 8 MB, the most the ``zstd`` content coding asks a browser to decode.
-A high level never raises it, and a ``WINDOW`` above it is reported as :checkcode:`next.compression.E002`.
+A high level never raises it, and a ``WINDOW`` above it is reported as :checkcode:`next.compression.E004`.
 Each backend also answers ``decoder()``, a function that decodes one of its streams write by write, which tests and tools read responses with.
 ``deflate`` is not offered.
 
@@ -196,7 +196,7 @@ A proxy or a CDN in front of the application has to keep ``Accept-Encoding`` in 
 Checks and signals
 ------------------
 
-``next.compression.checks`` reports the ``COMPRESSION`` shape as :checkcode:`next.conf.E001` and :checkcode:`next.conf.E002`, unusable paths as :checkcode:`next.conf.E004`, and codec problems as :checkcode:`next.compression.E002`, see :doc:`system-checks`.
+``next.compression.checks`` reports the ``COMPRESSION`` shape as :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005`, unusable paths as :checkcode:`next.conf.E004`, and codec problems as :checkcode:`next.compression.E004`, see :doc:`system-checks`.
 It reports both compressing middleware listed together as :checkcode:`next.compression.E001`, the middleware listed too low as :checkcode:`next.compression.W001`, and ``STREAMS`` of ``"middleware"`` without the middleware as :checkcode:`next.compression.W003`.
 Cross-site cookies while compression is on draw :checkcode:`next.compression.W002`.
 ``compression_backend_loaded`` is sent once per backend the manager builds, with the backend class as the sender, the ``BACKENDS`` entry as ``config``, and the backend as ``instance``.

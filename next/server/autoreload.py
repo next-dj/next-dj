@@ -1,4 +1,4 @@
-"""Custom `StatReloader` that also watches the discovered route set.
+"""Restart the development server when a page joins or leaves the route set.
 
 A `.djx` edit re-reads on render, so only a template that appears or goes restarts.
 """
@@ -7,19 +7,24 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, override
-
-from django.utils.autoreload import StatReloader
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Final
 
 from next.components import component_watch_roots, refresh_component_files
 from next.discovery import get_pages_directories_for_watch
 from next.pages.loaders import has_body
 from next.urls.dispatcher import scan_pages_tree
 
+from .watcher import iter_all_autoreload_watch_specs
+
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterator
+    from collections.abc import Iterator
+
+    from django.utils.autoreload import BaseReloader
 
     from next.utils import InterceptPage
 
@@ -27,6 +32,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 type _Signatures = dict[Path, tuple[float, int]]
+type _Routes = set[tuple[str, Path, bool]]
+
+_SENTINEL: Final = "routes"
+_STEP_NS: Final = 1_000_000_000
 
 
 def _tree_dir_signature(root: Path) -> tuple[float, int]:
@@ -69,29 +78,82 @@ def _scan_with_intercepts(pages_path: Path) -> Iterator[tuple[str, Path]]:
         yield hit.target_trail, hit.file
 
 
-class NextStatReloader(StatReloader):
-    """Reload on route set changes in addition to `.py` mtime changes."""
+def _touch(sentinel: Path) -> None:
+    """Move the mtime of `sentinel` a second ahead, past any filesystem resolution."""
+    stamp = sentinel.stat().st_mtime_ns + _STEP_NS
+    os.utime(sentinel, ns=(stamp, stamp))
+
+
+class RouteObserver:
+    """Compare the route set and the component trees from one pass to the next.
+
+    A change touches a sentinel file the reloader watches, so any Django reloader acts.
+    """
+
+    SLEEP_TIME = 1
 
     def __init__(self) -> None:
-        """Initialise the cached route set used for tick-to-tick diffs."""
-        super().__init__()
-        self._previous_routes: set[tuple[str, Path, bool]] | None = None
+        """Start before the first pass, which takes the route set to compare against."""
+        self._previous_routes: _Routes | None = None
         self._dir_signatures: _Signatures = {}
-        self._cached_routes: set[tuple[str, Path, bool]] | None = None
+        self._cached_routes: _Routes | None = None
         self._component_shape: tuple[_Signatures, _Signatures] | None = None
 
-    def _check_routes(self, current: set[tuple[str, Path, bool]]) -> None:
-        """Notify the reloader when the discovered route set changed."""
-        prev = self._previous_routes
-        if prev is None or current == prev:
-            self._previous_routes = current
-            return
-        # The sets differ, so one side of the difference always holds a route.
-        diff = (current - prev) or (prev - current)
-        self.notify_file_changed(next(iter(diff))[1])
-        self._previous_routes = current
+    def changed(self) -> Path | None:
+        """Return a page that joined or left the route set since the last pass.
 
-    def _collect_routes(self) -> set[tuple[str, Path, bool]]:
+        A pass also swaps in the component boundary files, which no render stats.
+        """
+        try:
+            routes = self._collect_routes()
+        except (OSError, ImportError, ValueError) as e:
+            logger.debug("next route set check skipped: %s", e)
+            self._refresh_components(None)
+            return None
+        page = self._diff(routes)
+        self._refresh_components(self._dir_signatures)
+        return page
+
+    def watch(self, reloader: BaseReloader) -> threading.Thread:
+        """Have `reloader` watch a sentinel, then touch it from a thread on a change.
+
+        The first pass runs here, so a page that appears once the reloader runs counts.
+        """
+        directory = TemporaryDirectory(prefix="next-routes-")
+        sentinel = Path(directory.name) / _SENTINEL
+        sentinel.touch()
+        reloader.watch_dir(sentinel.parent, sentinel.name)
+        self.changed()
+        thread = threading.Thread(
+            target=self._run,
+            args=(reloader, directory, sentinel),
+            name="next-route-observer",
+            daemon=True,
+        )
+        thread.start()
+        return thread
+
+    def _run(
+        self, reloader: BaseReloader, directory: TemporaryDirectory[str], sentinel: Path
+    ) -> None:
+        with directory:
+            while not reloader.should_stop:
+                time.sleep(self.SLEEP_TIME)
+                page = self.changed()
+                if page is not None:
+                    logger.info("%s joined or left the route set.", page)
+                    _touch(sentinel)
+
+    def _diff(self, current: _Routes) -> Path | None:
+        """Return a page of the difference from the previous set, none on the first."""
+        prev = self._previous_routes
+        self._previous_routes = current
+        if prev is None or current == prev:
+            return None
+        diff = (current - prev) or (prev - current)
+        return next(iter(diff))[1]
+
+    def _collect_routes(self) -> _Routes:
         """Return the routes and their loader bodies, cached while signatures match.
 
         A body in `page.py` changes with the file, which the `.py` watch restarts on.
@@ -123,21 +185,15 @@ class NextStatReloader(StatReloader):
         self._component_shape = shape
         refresh_component_files()
 
-    @override
-    def tick(self) -> Generator[None, None, None]:
-        """Recompute routes, compare to the previous tick, then delegate.
 
-        A tick also swaps in the component boundary files, which no render stats.
-        """
-        parent_ticker = super().tick()
-        while True:
-            try:
-                routes = self._collect_routes()
-            except (OSError, ImportError, ValueError) as e:
-                # Narrow on purpose, the watch helpers absorb what a router raises.
-                logger.debug("next route set check skipped: %s", e)
-                self._refresh_components(None)
-            else:
-                self._check_routes(routes)
-                self._refresh_components(self._dir_signatures)
-            yield next(parent_ticker)
+def watch_next_filesystem(sender: BaseReloader, **kwargs: object) -> None:
+    """Hand a starting reloader the next-dj watch specs and a route observer.
+
+    Both ride `autoreload_started`, so any reloader Django picks serves them.
+    """
+    for path, glob in iter_all_autoreload_watch_specs():
+        sender.watch_dir(path, glob)
+    RouteObserver().watch(sender)
+
+
+__all__ = ["RouteObserver", "watch_next_filesystem"]

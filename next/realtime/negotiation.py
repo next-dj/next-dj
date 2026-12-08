@@ -25,8 +25,7 @@ _COMPACT = {"separators": (",", ":")}
 
 def wants_websocket(request: HttpRequest) -> bool:
     """Whether the client asked to negotiate the WebSocket transport."""
-    headers = getattr(request, "headers", {})
-    return str(headers.get(TRANSPORT_HEADER, "")).lower() == "ws"
+    return request.headers.get(TRANSPORT_HEADER, "").lower() == "ws"
 
 
 def negotiate(
@@ -57,7 +56,7 @@ def _reply(
     request: HttpRequest, topics: tuple[str, ...], refs: _Grant | str
 ) -> tuple[int, dict[str, object], dict[str, str]]:
     """Return the status, JSON body and headers of a ticket or SSE fallback reply."""
-    if getattr(request, "method", "GET") != "GET":
+    if request.method != "GET":
         return HTTPStatus.METHOD_NOT_ALLOWED, {"error": "method"}, {"Allow": "GET"}
     if "ws" not in active_transports():
         return HTTPStatus.NOT_ACCEPTABLE, {"error": "transport_unavailable"}, {}

@@ -53,7 +53,7 @@ A ``Script`` takes these fields.
    * - ``name``
      - The key ``{% script %}``, the runtime, and the ``data-next-script`` attribute know the script by, unique in the tree.
    * - ``src``
-     - An absolute ``http`` or ``https`` URL or a staticfiles name, which the static pipeline resolves to its public URL, and ``manage.py check --deploy`` warns about plain ``http``.
+     - An absolute ``http`` or ``https`` URL or a staticfiles name, which the asset pipeline resolves to its public URL, and ``manage.py check --deploy`` warns about plain ``http``.
    * - ``init``
      - Trusted inline JavaScript that runs before ``src`` loads, such as a vendor's queue stub.
    * - ``strategy``

@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from django.template import Origin, Template
 
+from next import djx
 from next.caches import PageCache
 from next.components.registry import deferred_components
 from next.deps.cache import render_dep_cache
-from next.pages.access import PageDeclarations
+from next.pages.access import PageAdmission, PageDeclarations
 from next.pages.boundaries import Caught, boundary_scope
 from next.pages.declarations import page_declarations
 from next.pages.gating import GATE_KEY, SplitPlan
@@ -33,7 +34,7 @@ from next.pages.paths import clear_page_path_info, forget_page_path_info
 from next.pages.processors import page_context
 from next.pages.registry import PageContextRegistry
 from next.pages.signals import page_rendered, template_loaded
-from next.ports import render_deferred, static_assets_slot
+from next.ports import assets_slot, render_deferred
 from next.requests import depth_of, purpose_of
 from next.seeding import seed_collector
 
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
     from django.template import Context
     from django.urls import URLPattern
 
-    from next.static import StaticCollector
+    from next.assets import AssetCollector
     from next.urls import URLPatternParser
 
 
@@ -75,7 +76,14 @@ def defers(chain: BoundaryChain | None = None) -> bool:
     return deferred_components.held or (chain is not None and bool(chain.deferred))
 
 
-class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, DeclaringCalls):
+class Page(
+    PageRegistrations,
+    PageGating,
+    PageBodies,
+    PageDeclarations,
+    PageAdmission,
+    DeclaringCalls,
+):
     """Coordinate template loading, context, layouts, rendering, and URL wiring.
 
     Its access declarations bind its own page, and the pages below under `inherit=True`.
@@ -121,7 +129,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         forget_layout_texts()
         clear_page_path_info()
 
-    def render_with_static_assets(
+    def render_with_assets(
         self,
         file_path: Path,
         template: Renderable | str,
@@ -129,13 +137,13 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         *,
         request: HttpRequest | None = None,
         deferred: bool = False,
-    ) -> tuple[str, StaticCollector]:
+    ) -> tuple[str, AssetCollector]:
         """Render `template`, or the part of a page it stands for, and inject assets.
 
         Deferred calls settle first, so the assets their jobs add are injected too.
         """
         collector = seed_collector(file_path, context_data)
-        compiled = Template(template) if isinstance(template, str) else template
+        compiled = djx.Template(template) if isinstance(template, str) else template
         context = page_context(context_data, request)
         if deferred or deferred_components.held:
             layer = context.update({})
@@ -147,7 +155,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
             )
         else:
             html = compiled.render(context)
-        assets = static_assets_slot.get()
+        assets = assets_slot.get()
         result = assets.inject(html, collector, page_path=file_path, request=request)
         return result, collector
 
@@ -192,7 +200,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
             context_data = built
         else:
             context_data = basis
-        result, collector = self.render_with_static_assets(
+        result, collector = self.render_with_assets(
             file_path,
             template,
             context_data,
@@ -208,7 +216,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         file_path: Path,
         start: float,
         request: HttpRequest | None,
-        collector: StaticCollector,
+        collector: AssetCollector,
         context_data: dict[str, object],
     ) -> None:
         """Send `page_rendered` for a render that began at `start`."""
@@ -241,7 +249,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         start = time.perf_counter() if started is None else started
         chain = page_boundaries(file_path) if chain is None else chain
         composed = self._layout_loader.compose_failure(file_path, caught.boundary)
-        template = Template(
+        template = djx.Template(
             composed, origin=Origin(str(file_path)), name=str(file_path)
         )
         context = self.caught_context(
@@ -328,8 +336,11 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         compiled = templates.compiled.get(file_path)
         if compiled is None:
             # The origin makes compile errors name the page path.
-            compiled = Template(
-                composed, origin=Origin(str(file_path)), name=str(file_path)
+            compiled = djx.Template(
+                composed,
+                origin=Origin(str(file_path)),
+                name=str(file_path),
+                passes=True,
             )
             templates.compiled[file_path] = compiled
         return compiled
@@ -351,13 +362,13 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         """
         start = time.perf_counter()
         if isinstance(template, str):
-            template = Template(self._layout_loader.fill_skeleton(template, body))
+            template = djx.Template(self._layout_loader.fill_skeleton(template, body))
         context_data = self._render_context(
             file_path, request, url_kwargs, None, dep_cache
         )
         collector = seed_collector(file_path, context_data)
         html = template.render(page_context(context_data, request))
-        result = static_assets_slot.get().inject(
+        result = assets_slot.get().inject(
             html, collector, page_path=file_path, request=request
         )
         if page_rendered.has_listeners(Page):
@@ -373,7 +384,7 @@ class Page(PageRegistrations, PageGating, PageBodies, PageDeclarations, Declarin
         dep_cache: dict[str, Any] | None = None,
         template: Renderable | None = None,
     ) -> str:
-        """Render the page with Django `Template` and the static collector.
+        """Render the page with Django `Template` and the asset collector.
 
         The body comes from `template` or a loader, so `render()` is never invoked here.
         A part of the page stands for its template, as a navigation keeping chrome asks.

@@ -10,9 +10,9 @@ from django.core.signals import setting_changed
 from next.conf.signals import settings_reloaded
 from next.lifecycle import register_participant
 from next.pages.declarations import register_declaration
-from next.ports import page_scripts
+from next.ports import page_passes, page_scripts
 
-from . import autodiscover, autoreload, components, staticfiles, templates
+from . import autodiscover, components
 from .areas import CHECK_MODULES, MANIFESTS
 
 
@@ -54,10 +54,12 @@ def _composed(manifest: Manifest) -> None:
         register_participant(participant)
     for provider in manifest.providers:
         page_scripts.register(provider)
+    for page_pass in manifest.passes:
+        page_passes.register(page_pass)
 
 
 class NextFrameworkConfig(AppConfig):
-    """Apply the area manifests, then connect autoreload, templates and finders."""
+    """Apply the area manifests, then install discovery."""
 
     name = "next"
     verbose_name = "Next Django Framework"
@@ -73,9 +75,6 @@ class NextFrameworkConfig(AppConfig):
             _receivers(manifest)
         for manifest in MANIFESTS:
             _composed(manifest)
-        autoreload.install()
-        templates.install()
-        staticfiles.install()
         autodiscover.install()
         components.install()
 

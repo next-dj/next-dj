@@ -3,6 +3,8 @@ import logging
 import pytest
 from django.test import override_settings
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.boundaries import contain
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import (
@@ -21,8 +23,6 @@ from next.boundaries.markup import (
     wrapped,
     wrapper_tag,
 )
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
 
 
@@ -282,8 +282,8 @@ class TestSharedMarkup:
 DEFER_URL = "/static/next/next.boundaries.min.js"
 
 
-def _bundled() -> StaticCollector:
-    return StaticCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
+def _bundled() -> AssetCollector:
+    return AssetCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
 
 
 class TestRetryBundle:

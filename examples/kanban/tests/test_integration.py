@@ -508,7 +508,7 @@ class TestJsContext:
         payload = init_payload(body)
         assert payload["board"]["id"] == board.pk
         assert payload["board"]["title"] == board.title
-        assert "csrf" in payload["board"]
+        assert "csrf" not in payload["board"]
 
     def test_next_init_carries_both_action_urls(
         self, next_client: NextClient, board: Board
@@ -974,7 +974,7 @@ class TestBoardBroadcast:
     ) -> None:
         Card.objects.create(column=progress, title="Fill", position=1)
         with (
-            patch("kanban.forms._is_full", side_effect=[False, True]),
+            patch.object(Column, "is_full", side_effect=[False, True]),
             memory_broker(),
             capture_published() as published,
         ):

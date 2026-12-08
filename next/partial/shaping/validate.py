@@ -34,7 +34,7 @@ class ActionRef:
 def shape_validate(
     backend: "FormActionBackend",
     request: "HttpRequest",
-    form: "BaseForm | BaseFormSet",
+    form: "BaseForm | BaseFormSet[BaseForm]",
     intent: "PartialIntent",
     action: ActionRef,
     *,
@@ -71,7 +71,7 @@ def _emit_field_validated(
     request: "HttpRequest",
     action: ActionRef,
     requested: frozenset[str],
-    form: "BaseForm | BaseFormSet",
+    form: "BaseForm | BaseFormSet[BaseForm]",
 ) -> None:
     """Announce a validated pass, counting the errors only for a listener."""
     sender = type(partial_backend_manager.get())

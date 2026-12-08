@@ -274,17 +274,9 @@ def _texts(*, tests: bool) -> tuple[tuple[str, str], ...]:
 
 @functools.cache
 def _live() -> frozenset[str]:
-    """Return every declared id that no codes module has retired."""
-    retired = {
-        check_id
-        for module in CODE_MODULES
-        for check_id in getattr(module, "RETIRED", frozenset())
-    }
+    """Return every id a codes module declares."""
     return frozenset(
-        code.id
-        for module in CODE_MODULES
-        for code in declared_codes(module).values()
-        if code.id not in retired
+        code.id for module in CODE_MODULES for code in declared_codes(module).values()
     )
 
 
@@ -297,11 +289,7 @@ def _judged(text: str, allowed: frozenset[str]) -> Iterator[tuple[int, str, str]
     for match in _FLAT_ID.finditer(text):
         check_id = match[0].replace("\\", "")
         if check_id not in allowed:
-            yield (
-                match.start(),
-                check_id,
-                f"holds {match[0]}, an id of the retired flat form.",
-            )
+            yield (match.start(), check_id, f"holds {match[0]}, an id without an area.")
 
 
 def _unnamed_ids(*, tests: bool) -> list[str]:

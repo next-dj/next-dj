@@ -5,7 +5,7 @@ They install as builtins under a `next:` name and compile to `next.pages.nodes`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final
 
 from django import template
 from django.template.base import TokenType
@@ -47,7 +47,22 @@ def _opens_with_extends(parser: Parser) -> bool:
 
     Opening boundary and slot tags are looked past, as each holds the same content.
     """
-    for token in reversed(cast("list[Token]", parser.tokens)):
+    read: list[Token] = []
+    try:
+        return _reads_extends(parser, read)
+    finally:
+        for token in reversed(read):
+            parser.prepend_token(token)
+
+
+def _reads_extends(parser: Parser, read: list[Token]) -> bool:
+    """Take tokens into `read` until one decides whether `{% extends %}` opens."""
+    while True:
+        try:
+            token = parser.next_token()
+        except IndexError:
+            return False
+        read.append(token)
         if token.token_type in _PASSED:
             continue
         if token.token_type is not TokenType.BLOCK:
@@ -55,7 +70,6 @@ def _opens_with_extends(parser: Parser) -> bool:
         command = token.contents.split(maxsplit=1)[:1]
         if not command or command[0] not in _OPENINGS:
             return command == [_EXTENDS]
-    return False
 
 
 @register.tag(name=SLOT_TAG)

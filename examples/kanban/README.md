@@ -26,37 +26,30 @@ Three demo boards and two demo members live in `kanban/demo.py` and load through
 cd examples/kanban
 uv run python manage.py migrate
 uv run python manage.py seed_demo
-uv run python manage.py runserver     # http://127.0.0.1:8000/
+npm install
+npm run dev                            # terminal A: http://localhost:5173
+VITE_ORIGIN=http://localhost:5173 uv run python manage.py runserver   # terminal B: http://127.0.0.1:8000/
 uv run pytest
 ```
 
 `seed_demo` writes the three demo boards and the two members. Migrations carry schema only, so a database without that command is empty and the index shows its empty state. Open the index to land on the board list.
 
-The React layer loads from the Vite dev server, so start it next to Django:
+The React layer needs one of two things, a Vite dev server or a build, and `VITE_ORIGIN` says which. The commands above name the dev server. A `runserver` with no origin serves the build of the next block, and without a build the board page raises `ViteBuildError` rather than ship a script no browser can run.
 
-```bash
-npm install
-npm run dev                            # http://localhost:5173
-```
-
-Django resolves every `.jsx` asset to a dev-server URL, and the React Refresh preamble plus the `@vite/client` HMR script load through the `collector_finalized` signal. `VITE_ORIGIN` overrides that origin for the asset URLs and the HMR client.
+Django resolves every `.jsx` asset to a dev-server URL, and the React Refresh preamble plus the `@vite/client` HMR script load through the `collector_finalized` signal.
 
 Without the dev server running, those `<script type="module">` tags point at a port nobody is listening on and the browser drops them. The board keeps working: the columns, the cards, and the per-column "New card" form all come from the server, and only drag-and-drop and the optimistic create are missing. Section 6 covers that fallback in full.
 
 A typed route segment such as `[int:board]` puts a colon in the directory name, and the Vite dev server refuses to serve a path holding one before it consults `server.fs.allow`. Co-locating assets under a typed segment therefore needs `server: { fs: { strict: false } }`, which both `vite.config.ts` and `vitest.config.ts` carry. Only the dev server applies that guard, so the production build and Django static serving stay untouched.
 
-For a production-shaped build, hand the backend an empty origin so it resolves through the manifest instead of the dev server:
+For a production-shaped run, build once and start Django with no origin:
 
 ```bash
 npm run build                          # writes hashed files into kanban/static/kanban/dist/
-VITE_ORIGIN= uv run python manage.py runserver
+uv run python manage.py runserver
 ```
 
-The origin decides the mode on its own rather than following the presence of a build, so a stale `dist/` never silently changes how `runserver` behaves.
-
-The backend reads `dist/.vite/manifest.json` and delegates URL resolution to Django staticfiles. If the manifest file is missing, the backend logs a single warning and falls back to staticfiles so dev workflows stay unblocked.
-
-The Vite output is served through plain staticfiles rather than a hashed manifest storage, so the asset-version guard has nothing to derive a stamp from and the example names a release tag by hand. Bumping it after a rebuild is what tells an open tab its bundle is stale. The [examples README](../README.md#conventions-every-example-follows) covers the convention.
+The origin decides the mode on its own rather than following the presence of a build, so a stale `dist/` never silently changes how `runserver` behaves. With no origin the backend reads `dist/.vite/manifest.json` and hands the hashed file to Django staticfiles. A missing manifest, or a manifest without the file a page asks for, raises `ViteBuildError` naming the command that fixes it. A `.jsx` source cannot run in a browser, so serving it unbuilt would be a page that loads and does nothing.
 
 `manage.py runserver` is the command of next.dj here, because `next` sits above `django.contrib.staticfiles` in `INSTALLED_APPS` and Django runs the command of the app listed first. With uvicorn installed, as in the dev dependencies, it serves the application `ASGI_APPLICATION` names, [`config/asgi.py`](config/asgi.py), which wraps Django with `next.realtime.application`, so the board negotiates a WebSocket with SSE as the fallback. A production-shaped server runs the same module:
 
@@ -123,44 +116,51 @@ class KanbanConfig(AppConfig):
 
 ### 3. `ViteManifestBackend`
 
-The custom backend resolves URLs only and delegates rendering to the built-in `render_module_tag`:
+The backend is shared kit code, [`next_dj_examples_shared/vite.py`](../_shared/next_dj_examples_shared/vite.py), the same class the live polls serve their Vue files through. It resolves URLs only and leaves rendering to the built-in `render_module_tag`. `config/settings.py` names the kind and the build directory:
+
+```python
+"ASSET_BACKENDS": [
+    {
+        "BACKEND": "next_dj_examples_shared.vite.ViteManifestBackend",
+        "OPTIONS": {
+            "KIND": "jsx",
+            "DIST": "kanban/dist",
+            "DEV_ORIGIN": os.environ.get("VITE_ORIGIN", ""),
+            "VITE_ROOT": str(BASE_DIR),
+            "MANIFEST_PATH": str(VITE_MANIFEST),
+        },
+    }
+],
+```
 
 ```python
 class ViteManifestBackend(StaticFilesBackend):
     def register_file(self, source_path, logical_name, kind):
-        if kind != "jsx":
+        if kind != self._kind:
             return super().register_file(source_path, logical_name, kind)
+        entry = self._entry(source_path)
         if self._dev_origin:
-            return self._build_dev_url(source_path)
-        if self._manifest_path:
-            return self._resolve_from_manifest(source_path, logical_name)
-        return super().register_file(source_path, logical_name, kind)
+            return f"{self._dev_origin}/{entry}"
+        built = self._built().get(entry)
+        if built is None:
+            raise ViteBuildError(...)
+        return str(staticfiles_storage.url(f"{self._dist}/{built['file']}"))
 ```
 
-Three resolution modes: a Vite dev-server URL when `DEV_ORIGIN` is set, a hashed manifest entry in production, or unmodified Django staticfiles when neither applies. Missing manifest emits a single warning and falls back to staticfiles.
+Two resolution modes and no third: a Vite dev-server URL when `DEV_ORIGIN` is set, a hashed manifest entry otherwise. Every other kind goes to Django staticfiles untouched.
 
 ### 4. React Refresh preamble and `@vite/client` via a guarded signal
 
 ```python
-def inject_vite_dev_assets(sender: object, **kwargs) -> None:
-    origin = _dev_origin()
-    if not origin or not _has_module_assets(sender):
-        return
-    preamble_url = (
-        "data:text/javascript;base64,"
-        + base64.b64encode(preamble_code.encode()).decode()
-    )
-    sender.add(StaticAsset(url=preamble_url, kind="module"), prepend=True)
-    sender.add(StaticAsset(url=f"{origin}/@vite/client", kind="module"), prepend=True)
-
-
-if settings.DEBUG:
-    collector_finalized.connect(inject_vite_dev_assets)
+@receiver(collector_finalized)
+def inject_vite_dev_assets(*, collector: AssetCollector, **_) -> None:
+    origin = dev_origin()
+    prepend_dev_client(collector, origin, "jsx", _react_refresh_preamble(origin))
 ```
 
-`sender` is the collector instance. Three guards stack up so no dev plumbing ever escapes into a built page. The `connect` call itself only runs under `DEBUG`. `_dev_origin()` reads `DEV_ORIGIN` back out of the static backend's `OPTIONS`, so `VITE_ORIGIN=` empties the origin and the receiver returns before adding anything, exactly as it flips the backend into manifest mode. `_has_module_assets` keeps the preamble off pages that carry no jsx at all, such as the board index.
+The signal names the page collector in its `collector` keyword and is sent by the asset manager, so the receiver declares `collector: AssetCollector` and reads nothing off `sender`. `dev_origin()` and `prepend_dev_client()` come from the shared Vite module. The first reads `DEV_ORIGIN` back out of the asset backend's `OPTIONS`, so the receiver and the backend can never disagree about the mode. The second does nothing without an origin and nothing on a page that carries no jsx script, so a built deployment and the board index get no dev plumbing, and otherwise it prepends what it is given and then the `@vite/client` module. The receiver stays connected in every environment, because the origin is the one switch.
 
-Both assets go in as URL-form module scripts rather than inline bodies. `@vitejs/plugin-react` requires its refresh preamble to execute before any jsx module loads, and the collector force-appends inline assets, so an inline preamble would land after the modules it has to precede. Encoding the preamble source into a `data:text/javascript;base64,` URL keeps it a single self-contained module script that obeys `prepend=True`. Prepends stack, so the final order is preamble, `@vite/client`, page modules.
+Both assets go in as URL-form module scripts rather than inline bodies. `@vitejs/plugin-react` requires its refresh preamble to execute before any jsx module loads, and the collector force-appends inline assets, so an inline preamble would land after the modules it has to precede. Encoding the preamble source into a `data:text/javascript;base64,` URL keeps it a single self-contained module script that obeys `prepend=True`. Prepended assets keep the order they are added in, so the final order is preamble, `@vite/client`, page modules.
 
 ### 5. React receives data from `window.Next.context.board`
 
@@ -168,16 +168,15 @@ Both assets go in as URL-form module scripts rather than inline bodies. `@vitejs
 
 ```python
 @context("board", inherit_context=True, serialize=True)
-def board_payload(board: DObject[Board], request: HttpRequest) -> dict[str, object]:
-    return board_snapshot(board, request)
+def board_payload(board: DObject[Board]) -> dict[str, object]:
+    return board_snapshot(board)
 
 
-def board_snapshot(board, request):
+def board_snapshot(board: Board) -> dict[str, object]:
     cols = board.columns.prefetch_related("cards").order_by("position")
     return {
         "id": board.pk,
         "topic": board_topic(board.pk),
-        "csrf": get_token(request),
         "move_card_url": form_action_manager.get_action_url("move_card_form"),
         "create_card_url": form_action_manager.get_action_url("create_card_form"),
         "columns": [{..., "wip_limit": col.wip_limit, "cards": [
@@ -187,7 +186,7 @@ def board_snapshot(board, request):
     }
 ```
 
-`page.jsx` reads it at mount time, never owns URL constants, CSRF tokens or topic names, and re-uses the same payload to drive optimistic updates. The move action answers with the same snapshot, which is why it lives outside the page module.
+`page.jsx` reads it at mount time, never owns URL constants or topic names, and re-uses the same payload to drive optimistic updates. The payload carries no CSRF token either: the island posts through `Next.partial.submit`, which sends the token itself, so reading one into the snapshot would only set the CSRF cookie and `Vary: Cookie` on every board GET. The move action answers with the same snapshot, which is why it lives outside the page module.
 
 The React root follows the framework-island contract. `Next.partial.onMount("#kanban-board", ...)` mounts the board when the element appears, a `WeakMap` guard keeps repeated `onMount` passes from creating a second root on a live element, and a delegated `next:removed` listener unmounts the root when the mount point detaches, whether the event fires on the element itself or on an ancestor whose subtree contains it.
 
@@ -227,7 +226,7 @@ const outcome = await partial.submit({
 
 ### 8. WIP-limit invariant in two layers
 
-`CreateCardForm` binds its column through `ModelChoiceField`, so an unknown id fails on the field instead of in a hand-written lookup, and `clean()` performs a best-effort count check so common posts surface a friendly error before the save runs. The authoritative check sits inside `CreateCardForm.on_valid()` under `Column.objects.select_for_update()` and returns a plain-text `HttpResponseBadRequest` with the same `WIP_LIMIT_REACHED` sentence if a concurrent post fills the slot between form validation and insertion. All seven form classes live in the app-level [`kanban/forms.py`](kanban/forms.py) picked up by autodiscover, because every one of them is shared across pages or components. The React layer reflects the limit live through the WIP badge that turns red when `cards.length` exceeds `wip_limit`, and a rejected create rolls its optimistic card back out.
+`CreateCardForm` binds its column through `ModelChoiceField`, so an unknown id fails on the field instead of in a hand-written lookup, and `clean()` performs a best-effort count check so common posts surface a friendly error before the save runs. The authoritative check sits in `create_card` in [`kanban/services.py`](kanban/services.py), which locks the column with `select_for_update()`, asks `Column.is_full()` again and raises `ColumnFullError` if a concurrent post filled the slot between form validation and insertion, and `on_valid` answers that with a plain-text `HttpResponseBadRequest` carrying the same `WIP_LIMIT_REACHED` sentence. Every write of the example goes the same way: a form validates and calls `move_card`, `create_card`, `add_column`, `rename_board` or `set_archived`, and no form or page touches `.objects` to change a row. All seven form classes live in the app-level [`kanban/forms.py`](kanban/forms.py) picked up by autodiscover, because every one of them is shared across pages or components. The React layer reflects the limit live through the WIP badge that turns red when `cards.length` exceeds `wip_limit`, and a rejected create rolls its optimistic card back out.
 
 ### 9. Every board through one scope
 
@@ -236,7 +235,7 @@ Every board a page or a settings form loads by URL arrives as `DObject[Board]` f
 `scope` is a named dependency the project registers itself, in [`kanban/deps.py`](kanban/deps.py):
 
 ```python
-@resolver.dependency("scope")
+@current_resolver().dependency("scope")
 def scope(request: HttpRequest) -> AbstractBaseUser | AnonymousUser:
     return request.user
 ```
@@ -264,7 +263,7 @@ The `?moved=<card_id>` flag of section 7 reads its card the same way. The `moved
 
 The provider behind `DObject` and `CardProvider` answer `static_can_handle` differently, and the difference is the point. The framework settles a `DObject[...]` parameter from the annotation alone, so it becomes the terminal of that parameter in the compiled injection plan and reads the model and its `visible_to` once per plan. `CardProvider` needs a POST `card_id` before it owns anything, so it returns `False` for a foreign annotation and `None` for `DCard[...]`, which keeps it a runtime candidate whose `can_handle` runs per request, and the compiler never asks it for a filler.
 
-Modules that use these markers never start with `from __future__ import annotations` and import both the marker and the model at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the parameter silently falls through to another provider.
+Modules that use these markers never start with `from __future__ import annotations` and import both the marker and the model at runtime. The resolver does evaluate string hints through `get_type_hints`, but a single name it cannot evaluate, such as a marker or a model imported only under `if TYPE_CHECKING`, drops the whole callable back to its raw annotations, where `get_origin` sees a string and the marker's provider never claims the parameter. A provider that claims it by name, such as a URL kwarg of the same name, then fills it, and with none the call raises `UnansweredParameterError`, which `manage.py check` reports ahead as `next.deps.E008` wherever it knows every name the callable can receive. A `DObject` parameter on such a callable is reported as `next.deps.E006` in either case.
 
 ### 10. One title for the board and its settings page
 
@@ -382,7 +381,7 @@ The integration tests cover the authorizer, the member and guest profiles, the s
 
 ### The asset-version guard needs an explicit version
 
-Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and the example sets no `STATIC_VERSION`. The partial guard still wants a stamp that moves, and with no `STATIC_VERSION` to derive from and no hashed manifest storage behind staticfiles it would resolve to a constant, so the example pins a release tag in `PARTIAL_BACKENDS` instead. Bumping it after a rebuild is what tells an open tab its bundle is stale. The [examples README](../README.md#conventions-every-example-follows) covers the convention.
+Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and the example sets no `ASSET_VERSION`. The partial guard still wants a stamp that moves, and with no `ASSET_VERSION` to derive from and no hashed manifest storage behind staticfiles it would resolve to a constant, so the example pins a release tag in `PARTIAL_BACKENDS` instead. Bumping it after a rebuild is what tells an open tab its bundle is stale. The [examples README](../README.md#conventions-every-example-follows) covers the convention.
 
 ### Two moves at once need an immediate SQLite transaction
 
@@ -395,19 +394,19 @@ The settings page hosts three independent `<form>` blocks. Each one posts to its
 ## Further reading
 
 - [`kanban/apps.py`](kanban/apps.py): `KanbanConfig.ready()` with the two registry calls.
-- [`kanban/signals.py`](kanban/signals.py): `inject_vite_dev_assets` receiver wired in `DEBUG` mode.
-- [`kanban/backends.py`](kanban/backends.py): `ViteManifestBackend` dev/prod URL routing.
+- [`kanban/signals.py`](kanban/signals.py): `inject_vite_dev_assets`, the receiver that adds the dev client while a dev origin is set.
+- [`next_dj_examples_shared/vite.py`](../_shared/next_dj_examples_shared/vite.py): `ViteManifestBackend` dev/prod URL routing, shared with the live polls.
 - [`kanban/deps.py`](kanban/deps.py): the `scope` dependency and the `DCard` marker with its `CardProvider`.
 - [`kanban/realtime.py`](kanban/realtime.py): the board topic, its authorizer, the presence profile, and the `dragging` upstream handler.
 - [`kanban/signals.py`](kanban/signals.py): the `action_dispatched` receiver that publishes the board refresh and the `stream_unsubscribed` receiver that releases a closed socket's drags.
 - [`docs/content/topics/realtime.rst`](../../docs/content/topics/realtime.rst): topics, presence, upstream events, and form actions over WebSocket.
 - [`vite.config.ts`](vite.config.ts): glob multi-entry build that discovers all co-located `.jsx` files.
 - [`vitest.config.ts`](vitest.config.ts): Vitest setup targeting `kanban/**/*.test.{jsx,tsx}`.
-- [`next/static/assets.py`](../../next/static/assets.py): the public `KindRegistry` API used by `apps.py`.
-- [`next/static/defaults.py`](../../next/static/defaults.py): the framework bootstrap that registers `css`, `js`, and `module` through the same call.
-- [`next/static/collector.py`](../../next/static/collector.py): `HashContentDedup`, `DeepMergePolicy`, and the slot-keyed buckets.
-- [`next/static/signals.py`](../../next/static/signals.py): `collector_finalized` signal fired after collection completes.
-- [`next/static/manager.py`](../../next/static/manager.py): placeholder-driven injection that dispatches per-asset renderers through `getattr` on the active backend.
+- [`next/assets/assets.py`](../../next/assets/assets.py): the public `KindRegistry` API used by `apps.py`.
+- [`next/assets/defaults.py`](../../next/assets/defaults.py): the framework bootstrap that registers `css`, `js`, and `module` through the same call.
+- [`next/assets/collector.py`](../../next/assets/collector.py): `HashContentDedup`, `DeepMergePolicy`, and the slot-keyed buckets.
+- [`next/assets/signals.py`](../../next/assets/signals.py): `collector_finalized` signal fired after collection completes.
+- [`next/assets/manager.py`](../../next/assets/manager.py): placeholder-driven injection that dispatches per-asset renderers through `getattr` on the active backend.
 - [`next/components/context.py`](../../next/components/context.py): `@component.context` and the `serialize=True` flag.
 - [`next/forms/manager.py`](../../next/forms/manager.py): `form_action_manager.get_action_url(...)` used by the page to lift the move and create endpoint URLs into the React layer.
 - [`next/deps/providers.py`](../../next/deps/providers.py): `RegisteredParameterProvider` ABC used by `CardProvider`.

@@ -3,18 +3,27 @@ from urllib.parse import quote
 
 import pytest
 
-from next.partial import ForeignPageNotAuthorizedError, Patches, resolve_partial_origin
+from next.forms import OriginSource, resolve_origin
+from next.partial import ForeignPageNotAuthorizedError, Patches
 from next.partial.errors import DynamicForeignPageError
-from next.partial.origin import OriginSource
 from tests.partial.urls_origin import CAFE_PAGE
 from tests.support import partial_request
+from tests.support.pages import loaded_page
 
 
 _PAGES_ROOT = Path(__file__).resolve().parent.parent / "site_pages"
 _ZONED_PAGE = _PAGES_ROOT / "zoned" / "page.py"
-_REDIRECTING_PAGE = _PAGES_ROOT / "redirecting" / "page.py"
+_GUARDED_PAGE = _PAGES_ROOT / "guarded" / "page.py"
 _DYNAMIC_PAGE = _PAGES_ROOT / "dynamic" / "page.py"
 _GROUP_PAGE = _PAGES_ROOT / "groups" / "[name]" / "page.py"
+
+_ANSWERING = """
+from django.http import HttpResponse, JsonResponse
+
+
+def render():
+    return {answer}
+"""
 
 
 class TestForeignZoneByPath:
@@ -57,18 +66,18 @@ class TestForeignZoneByUrl:
 
 
 class TestForeignZoneAuthorization:
-    """A foreign page that short-circuits never morphs an empty zone."""
+    """A foreign page whose guard step refuses never morphs its zone."""
 
-    def test_redirecting_page_raises_not_authorized(self) -> None:
+    def test_refusing_page_raises_not_authorized(self) -> None:
         with pytest.raises(ForeignPageNotAuthorizedError) as exc:
-            Patches(partial_request()).morph(zone="alpha", page=_REDIRECTING_PAGE)
-        assert exc.value.page_path == _REDIRECTING_PAGE
-        assert exc.value.status_code == 302
+            Patches(partial_request()).morph(zone="guarded-zone", page=_GUARDED_PAGE)
+        assert exc.value.page_path == _GUARDED_PAGE
+        assert exc.value.status_code == 403
 
     def test_no_partial_zone_op_is_recorded_on_denial(self) -> None:
         patches = Patches(partial_request())
         with pytest.raises(ForeignPageNotAuthorizedError):
-            patches.morph(zone="alpha", page=_REDIRECTING_PAGE)
+            patches.morph(zone="guarded-zone", page=_GUARDED_PAGE)
         assert patches.envelope().ops == ()
 
 
@@ -84,6 +93,15 @@ class TestForeignZoneDynamicBody:
         with pytest.raises(DynamicForeignPageError):
             Patches(partial_request()).morph(zone="ghost", page="/dynamic/")
 
+    @pytest.mark.parametrize(
+        "answer",
+        ["JsonResponse({})", 'HttpResponse("paywall")', "HttpResponse(status=403)"],
+    )
+    def test_a_page_answering_by_itself_raises_unrun(self, tmp_path, answer) -> None:
+        page_file = loaded_page(tmp_path, _ANSWERING.format(answer=answer))
+        with pytest.raises(DynamicForeignPageError):
+            Patches(partial_request()).morph(zone="ghost", page=page_file)
+
     def test_no_op_is_recorded_on_dynamic_refusal(self) -> None:
         patches = Patches(partial_request())
         with pytest.raises(DynamicForeignPageError):
@@ -91,46 +109,36 @@ class TestForeignZoneDynamicBody:
         assert patches.envelope().ops == ()
 
 
-class TestResolvePartialOrigin:
-    """`resolve_partial_origin` prefers the host header over the form origin."""
+def _host(request):
+    return resolve_origin(request, OriginSource.HEADER)
 
-    def test_header_origin_wins(self) -> None:
-        request = partial_request(origin="/zoned/", host="/zoned/")
-        origin = resolve_partial_origin(request)
+
+class TestResolveOriginSources:
+    """`resolve_origin` reads only the source it is asked for, never a fallback."""
+
+    def test_header_source_reads_the_header(self) -> None:
+        origin = _host(partial_request(origin="/counted/", host="/zoned/"))
         assert origin is not None
         assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.HEADER
 
-    def test_form_origin_is_the_fallback(self) -> None:
-        request = partial_request(origin="/zoned/")
-        origin = resolve_partial_origin(request)
+    def test_form_source_reads_the_posted_field(self) -> None:
+        origin = resolve_origin(partial_request(origin="/zoned/", host="/counted/"))
         assert origin is not None
         assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.FORM
 
-    def test_unresolvable_origin_returns_none(self) -> None:
-        request = partial_request(origin="/no/such/url/")
-        assert resolve_partial_origin(request) is None
+    def test_header_source_without_the_header_is_none(self) -> None:
+        assert _host(partial_request(origin="/zoned/")) is None
 
-    def test_offsite_header_is_rejected_and_falls_back_to_the_form(self) -> None:
-        # An off-site X-Next-Origin is dropped, so the posted form origin wins.
+    def test_unresolvable_header_is_none(self) -> None:
+        assert _host(partial_request(origin="/zoned/", host="/no/such/url/")) is None
+
+    def test_offsite_header_is_none(self) -> None:
         request = partial_request(origin="/zoned/", host="//evil.example.com/")
-        origin = resolve_partial_origin(request)
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.FORM
-
-    def test_header_that_does_not_resolve_falls_back_to_the_form(self) -> None:
-        # A same-site header naming no page leaves the form origin to win.
-        request = partial_request(origin="/zoned/", host="/no/such/url/")
-        origin = resolve_partial_origin(request)
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.FORM
+        assert _host(request) is None
 
     def test_host_header_morphs_the_named_page(self) -> None:
         request = partial_request(origin="/zoned/", host="/zoned/")
-        origin = resolve_partial_origin(request)
+        origin = _host(request)
         assert origin is not None
         envelope = (
             Patches(request)
@@ -144,87 +152,63 @@ class TestEncodedOriginHeader:
     """The header path decodes the way Django decodes `request.path`."""
 
     def test_encoded_kwarg_resolves_decoded(self) -> None:
-        request = partial_request(origin="/counted/", host="/groups/a%20b/")
-        origin = resolve_partial_origin(request)
+        origin = _host(partial_request(origin="/counted/", host="/groups/a%20b/"))
         assert origin is not None
         assert origin.page_path == _GROUP_PAGE
         assert origin.url_kwargs == {"name": "a b"}
         assert origin.origin == "/groups/a%20b/"
-        assert origin.source is OriginSource.HEADER
 
     def test_encoded_question_mark_stays_in_its_segment(self) -> None:
-        request = partial_request(origin=None, host="/groups/a%3Fb/?q=1")
-        origin = resolve_partial_origin(request)
+        origin = _host(partial_request(origin=None, host="/groups/a%3Fb/?q=1"))
         assert origin is not None
         assert origin.page_path == _GROUP_PAGE
         assert origin.url_kwargs == {"name": "a?b"}
         assert origin.origin == "/groups/a%3Fb/?q=1"
-        assert origin.source is OriginSource.HEADER
 
     def test_non_ascii_static_route_resolves(self) -> None:
         request = partial_request(origin=None, host=quote("/café/"))
         request.urlconf = "tests.partial.urls_origin"
-        origin = resolve_partial_origin(request)
+        origin = _host(request)
         assert origin is not None
         assert origin.page_path == CAFE_PAGE
         assert origin.origin == quote("/café/")
-        assert origin.source is OriginSource.HEADER
 
     def test_query_stays_encoded(self) -> None:
-        origin = resolve_partial_origin(partial_request(host="/zoned/?q=a%20b"))
+        origin = _host(partial_request(host="/zoned/?q=a%20b"))
         assert origin is not None
         assert origin.origin == "/zoned/?q=a%20b"
-        assert origin.source is OriginSource.HEADER
 
     @pytest.mark.parametrize(
         "host",
         ["/%2F/evil.example.com/", "/%5C/evil.example.com/", "/%09/evil.example.com/"],
     )
-    def test_encoded_offsite_trick_falls_back_to_the_form(self, host: str) -> None:
-        origin = resolve_partial_origin(partial_request(origin="/zoned/", host=host))
-        assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.FORM
+    def test_encoded_offsite_trick_is_none(self, host: str) -> None:
+        assert _host(partial_request(origin="/zoned/", host=host)) is None
 
-    def test_invalid_utf8_falls_back_to_the_form(self) -> None:
-        origin = resolve_partial_origin(partial_request(origin="/zoned/", host="/%FF/"))
-        assert origin is not None
-        assert origin.source is OriginSource.FORM
+    def test_invalid_utf8_is_none(self) -> None:
+        assert _host(partial_request(origin="/zoned/", host="/%FF/")) is None
 
 
 class TestNonPageHeaderOrigin:
-    """A header naming a view that is not a page leaves the form origin to win."""
+    """A header naming a view that is not a page resolves without a page path."""
 
-    def test_non_page_view_falls_back_to_the_form(self) -> None:
-        request = partial_request(origin="/zoned/", host="/_next/form/x/")
-        origin = resolve_partial_origin(request)
+    def test_non_page_view_has_no_page_path(self) -> None:
+        origin = _host(partial_request(origin="/zoned/", host="/_next/form/x/"))
         assert origin is not None
-        assert origin.page_path == _ZONED_PAGE
-        assert origin.url_kwargs == {}
-        assert origin.source is OriginSource.FORM
-
-    def test_non_page_view_without_form_origin_returns_none(self) -> None:
-        request = partial_request(origin=None, host="/_next/form/x/")
-        assert resolve_partial_origin(request) is None
+        assert origin.page_path is None
 
 
 class TestLayerOriginMorphsTheHostNotTheStep:
-    """A layer carries its host in `X-Next-Origin`, the OOB morph renders it.
-
-    The header beats the form origin, so the host page's zone is re-rendered.
-    """
+    """A layer carries its host in `X-Next-Origin`, the OOB morph renders it."""
 
     def test_header_host_renders_the_host_pages_zone_body(self) -> None:
-        # The layer host header outranks the step page named by the form origin.
-        request = partial_request(origin="/counted/", host="/zoned/")
-        origin = resolve_partial_origin(request)
+        origin = _host(partial_request(origin="/counted/", host="/zoned/"))
         assert origin is not None
         assert origin.page_path == _ZONED_PAGE
-        assert origin.source is OriginSource.HEADER
 
     def test_done_morphs_the_host_zone_html_over_the_step_page(self) -> None:
         request = partial_request(origin="/counted/", host="/zoned/")
-        origin = resolve_partial_origin(request)
+        origin = _host(request)
         assert origin is not None
         envelope = (
             Patches(request)

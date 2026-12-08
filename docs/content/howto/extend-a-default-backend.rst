@@ -31,8 +31,8 @@ Pick the backend list.
      - File router and layout chain.
    * - ``COMPONENT_BACKENDS``
      - Component discovery and rendering.
-   * - ``STATIC_BACKENDS``
-     - Static collector and asset rendering.
+   * - ``ASSET_BACKENDS``
+     - Asset collector and asset rendering.
    * - ``FORM_ACTION_BACKENDS``
      - Form action dispatch.
    * - ``PARTIAL_BACKENDS``

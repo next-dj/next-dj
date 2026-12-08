@@ -23,12 +23,13 @@ from next.components.checks import (
     check_duplicate_component_names,
     check_keyless_context_props,
     check_next_components_configuration,
+    check_unknown_component_names,
 )
 from next.components.context import ComponentContextRegistry, component
 from next.components.defer import defer_declarations
 from next.components.info import BoundaryFiles
 from next.components.manager import components_manager
-from next.components.modules import ModuleLoader
+from next.components.modules import forget_component_modules, load_component_module
 from next.components.sources import get_components_manager
 from tests.support import (
     file_router_config_entry,
@@ -36,6 +37,8 @@ from tests.support import (
     next_framework_settings_stand_in as _stand_in,
     patch_checks_components_manager,
 )
+from tests.support.access import COMPONENTS
+from tests.support.checks import located, run_check, write_files
 
 
 class TestChecks:
@@ -654,7 +657,7 @@ class TestComponentConfigurationCodes:
                         "COMPONENTS_DIR": "_components",
                     }
                 ],
-                ["next.components.E009"],
+                ["next.components.E017"],
             ),
         ],
         ids=["empty", "missing_keys", "non_string", "wrong_class", "dirs"],
@@ -666,6 +669,19 @@ class TestComponentConfigurationCodes:
         with patch("next.components.checks.next_framework_settings", mock_ns):
             errors = check_next_components_configuration()
         assert [e.id for e in errors] == expected
+
+    def test_a_tuple_of_dirs_passes(self) -> None:
+        mock_ns = _stand_in(
+            COMPONENT_BACKENDS=[
+                {
+                    "BACKEND": "next.components.FileComponentsBackend",
+                    "DIRS": ("templates",),
+                    "COMPONENTS_DIR": "_components",
+                }
+            ]
+        )
+        with patch("next.components.checks.next_framework_settings", mock_ns):
+            assert check_next_components_configuration() == []
 
 
 class TestComponentChecksEdgeCases:
@@ -1059,7 +1075,7 @@ class TestKeylessContextProps:
 
     def test_a_returned_declared_prop_yields_a_warning(self, module_path: Path) -> None:
         module_path.write_text(_KEYLESS)
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
         (message,) = self._messages(module_path)
         assert message.id == "next.components.W004"
         assert message.msg == (
@@ -1068,14 +1084,95 @@ class TestKeylessContextProps:
             "raises ComponentContextConflictError."
         )
 
-    def test_silent_without_props_or_readable_source(self, module_path: Path) -> None:
-        module_path.write_text(_KEYLESS.replace('component.props("x", "y")', ""))
-        ModuleLoader().load(module_path)
-        assert self._messages(module_path) == []
+    def _rewritten(self, module_path: Path, source: str) -> None:
         component.registry.unregister(module_path)
-        module_path.write_text(
-            'from next.components import component\n\ncomponent.props("x")\n'
+        defer_declarations.reset()
+        forget_component_modules()
+        module_path.write_text(source)
+        load_component_module(module_path)
+
+    def test_silent_without_props(self, module_path: Path) -> None:
+        self._rewritten(module_path, _KEYLESS.replace('component.props("x", "y")', ""))
+        assert self._messages(module_path) == []
+
+    def test_silent_on_an_unreadable_source(self, module_path: Path) -> None:
+        self._rewritten(
+            module_path,
+            'from next.components import component\n\ncomponent.props("x")\n',
         )
-        ModuleLoader().load(module_path)
         component.registry.register(module_path, None, _Opaque())
         assert self._messages(module_path) == []
+
+    def test_silent_when_no_returned_key_is_a_prop(self, module_path: Path) -> None:
+        self._rewritten(
+            module_path,
+            _KEYLESS.replace('component.props("x", "y")', 'component.props("w")'),
+        )
+        assert self._messages(module_path) == []
+
+
+def _named_tree(root: Path, body: str, **files: str) -> None:
+    write_files(
+        root,
+        {
+            "home/page.py": "title = 'home'\n",
+            "home/template.djx": body,
+            "_components/card/component.djx": "<p>card</p>",
+            **files,
+        },
+    )
+
+
+class TestUnknownComponentNames:
+    """next.components.E016 names a `{% component %}` no component answers."""
+
+    def test_a_page_naming_an_unknown_component_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        _named_tree(root, "{% component 'cardd' %}{% component 'card' %}")
+
+        messages = run_check(
+            check_unknown_component_names, root, COMPONENT_BACKENDS=COMPONENTS
+        )
+
+        assert located(messages, root) == [("next.components.E016", "home/page.py")]
+        assert "'cardd'" in messages[0].msg
+        assert "'card'" in messages[0].hint
+
+    def test_a_component_template_naming_an_unknown_component_is_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        _named_tree(
+            root,
+            "{% component 'outer' %}",
+            **{"_components/outer/component.djx": "{% component 'nowhere' %}"},
+        )
+
+        messages = run_check(
+            check_unknown_component_names, root, COMPONENT_BACKENDS=COMPONENTS
+        )
+
+        assert located(messages, root) == [
+            ("next.components.E016", "_components/outer/component.djx")
+        ]
+        assert messages[0].hint is None
+
+    def test_known_names_are_quiet(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        _named_tree(
+            root,
+            "{% component 'outer' %}",
+            **{
+                "_components/outer/component.djx": "{% component 'card' %}",
+                "_components/broken/component.djx": "{% if %}",
+            },
+        )
+
+        assert (
+            run_check(
+                check_unknown_component_names, root, COMPONENT_BACKENDS=COMPONENTS
+            )
+            == []
+        )

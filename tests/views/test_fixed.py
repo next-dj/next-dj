@@ -4,16 +4,17 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
-from django.template import Context, Template
+from django.template import Context
 from django.test import RequestFactory
 
+from next.djx import Template
 from next.paths import ANCESTOR_MARK, PAGE_MARK
 from next.router.digest import normalise
 from next.router.links import TemplateLinks
 from next.router.manager import client_router
 from next.router.navigation import foresee
-from next.views.containers import compile_containers
-from next.views.fixed import SlotView, fixed_digests, slot_view
+from next.views.containers import compiled_containers
+from next.views.fixed import SlotView, SlotViews, fixed_digests
 from tests.support import routed
 from tests.support.navigation import (
     declared_by,
@@ -118,14 +119,16 @@ class TestSlotView:
             "{% load next_static pages %}"
             + chrome.replace(
                 "SLOT", "{% next:slot " + ROOT + " %}<p>{{ x }}</p>{% /next:slot %}"
-            )
+            ),
+            passes=True,
         )
 
     def test_the_slot_renders_alone_with_the_chrome_effects(self) -> None:
         template = self._template("<head>{% metadata %}</head><nav>n</nav>SLOT")
-        view = slot_view(template, ROOT)
+        views = SlotViews(template)
+        view = views(ROOT)
         assert view is not None
-        assert slot_view(template, ROOT) is view
+        assert views(ROOT) is view
         assert view.render(Context({"x": "in"})) == "<p>in</p>"
 
     @pytest.mark.parametrize(
@@ -139,11 +142,11 @@ class TestSlotView:
     def test_a_chrome_that_writes_what_a_navigation_sends_has_none(
         self, chrome: str
     ) -> None:
-        assert slot_view(self._template(chrome), ROOT) is None
+        assert SlotViews(self._template(chrome))(ROOT) is None
 
     def test_an_effect_after_the_slot_runs_too(self) -> None:
         template = self._template("SLOT{% csrf_token %}")
-        view = slot_view(template, ROOT)
+        view = SlotViews(template)(ROOT)
         assert view is not None
         assert view.render(Context({"x": "in"})) == "<p>in</p>"
 
@@ -152,16 +155,16 @@ class TestSlotView:
             "{% load next_static pages %}{% next:slot " + ROOT + " %}<p>{{ user }}</p>"
             "{% next:slot " + INNER + " %}<p>in</p>{% /next:slot %}{% /next:slot %}"
         )
-        assert slot_view(template, INNER) is None
+        assert SlotViews(template)(INNER) is None
 
     def test_a_slot_inside_a_container_has_none(self) -> None:
         template = self._template("<nav>SLOT</nav>")
-        assert compile_containers(template, TemplateLinks())
-        assert slot_view(template, ROOT) is None
+        assert compiled_containers(template, TemplateLinks())
+        assert SlotViews(template)(ROOT) is None
 
     def test_a_bound_template_keeps_its_binding(self) -> None:
         template = self._template("SLOT")
-        view = slot_view(template, ROOT)
+        view = SlotViews(template)(ROOT)
         assert view is not None
         context = Context({"x": "kept"})
         with context.bind_template(template):

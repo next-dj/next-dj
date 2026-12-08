@@ -3,9 +3,10 @@
 import time
 from typing import TYPE_CHECKING, Any
 
-from django.http import HttpResponse, HttpResponseBadRequest
+from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseBase
 
 from next.deps.resolver import current_resolver
+from next.pages.grants import spend_grants
 
 from .permissions import _enforce_object_permissions
 from .responses import (
@@ -13,6 +14,7 @@ from .responses import (
     ActionOutcome,
     ActionOutcomeKind,
     _flash_success_before_rerender,
+    _normalize_handler_response,
     _send_success_message,
 )
 
@@ -80,8 +82,7 @@ def _bind_wizard_step(
     if form_class is None:
         return HttpResponseBadRequest("Unknown wizard step")
     form_kwargs = wizard.get_form_kwargs(step_name)
-    files = request.FILES if hasattr(request, "FILES") else None
-    form = form_class(request.POST, files, **form_kwargs)
+    form = form_class(request.POST, request.FILES, **form_kwargs)
     denial = _enforce_object_permissions(form, request, state)
     if denial is not None:
         return denial
@@ -99,7 +100,7 @@ def _dispatch_wizard(
     action_name: str,
     wizard_class: "type[FormWizard]",
     state: "_DispatchState",
-) -> HttpResponse:
+) -> HttpResponseBase:
     """Validate the current wizard step, then route forward or finalise."""
     bound = _bind_wizard_step(backend, request, action_name, wizard_class, state)
     if isinstance(bound, HttpResponse):
@@ -121,6 +122,7 @@ def _dispatch_wizard(
             ),
         )
 
+    spend_grants(request)
     cleaned = dict(form.cleaned_data)
     wizard.save_step(step_name, cleaned)
     state.emit_wizard_step_submitted(request, wizard_class, step_name, cleaned)
@@ -142,8 +144,9 @@ def _dispatch_wizard(
         start = time.perf_counter()
         raw = wizard.done(**resolved)
         duration_ms = (time.perf_counter() - start) * 1000
+        result = _normalize_handler_response(raw, wizard.done)
         flashed = _flash_success_before_rerender(
-            request, wizard, merged, raw, state.page_path
+            request, wizard, merged, result, state.page_path
         )
         response = backend.shape_response(
             request,
@@ -151,7 +154,7 @@ def _dispatch_wizard(
                 kind=ActionOutcomeKind.RESULT,
                 action_name=action_name,
                 uid=state.uid,
-                raw=raw,
+                raw=result,
                 form=form,
                 wizard=wizard,
             ),

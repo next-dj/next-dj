@@ -11,6 +11,11 @@ import string
 from dataclasses import dataclass
 from typing import Final
 
+from next.caches import pure_cache
+
+
+PARAMETER: Final = re.compile(r"<(?:(?P<converter>[^>:]+):)?(?P<parameter>[^>]+)>")
+"""A parameter of a `path()` route, its converter when one is named and its name."""
 
 _PUNCTUATION: Final = frozenset(string.punctuation)
 _FIRST: Final = 0x20
@@ -53,6 +58,11 @@ def _number(text: str) -> bool:
     return text.isascii() and text.isdigit()
 
 
+def _slashed(atom: str) -> bool:
+    """Return whether `atom`, which matches one character, matches a slash."""
+    return re.fullmatch(atom, _SLASH) is not None
+
+
 class _Reader:
     """Read a regex once, left to right, into its JavaScript source."""
 
@@ -62,6 +72,7 @@ class _Reader:
         self.at = 0
         self.end = False
         self.forked = False
+        self.slash = False
         self.spans = 0
         self.run = 0
 
@@ -113,7 +124,7 @@ class _Reader:
 
     def repeat(self, atom: str) -> None:
         """Count an unbounded repeat of `atom`, refusing a third within one segment."""
-        if atom[0] == "(" or re.fullmatch(atom, _SLASH) is not None:
+        if atom[0] == "(" or _slashed(atom):
             self.spans += 1
             return
         self.run += 1
@@ -126,14 +137,17 @@ class _Reader:
         if char == "(":
             return self.group()
         if char == "[":
-            return self.charset(), False
-        if char == "\\":
-            return self.escape(), False
-        if char == ".":
-            return char, False
-        if char in _SYNTAX or not _plain(char):
+            found = self.charset()
+        elif char == "\\":
+            found = self.escape()
+        elif char == ".":
+            found = char
+        elif char in _SYNTAX or not _plain(char):
             raise _RefusedError
-        return (f"\\{char}" if char in {"]", "}"} else char), False
+        else:
+            found = f"\\{char}" if char in {"]", "}"} else char
+        self.slash = self.slash or _slashed(found)
+        return found, False
 
     def escape(self) -> str:
         """Read an escape, carried only for ASCII punctuation."""
@@ -232,4 +246,15 @@ def translate(regex: str) -> Portable | None:
     return Portable(source, start, reader.end, reader.spans)
 
 
-__all__ = ["Portable", "translate"]
+@pure_cache(64)
+def slashless(regex: str) -> bool:
+    """Return whether no text `regex` matches holds a slash, `False` where unsure."""
+    reader = _Reader(regex)
+    try:
+        reader.alternation(top=True)
+    except _RefusedError:
+        return False
+    return reader.at == len(reader.text) and not reader.slash
+
+
+__all__ = ["PARAMETER", "Portable", "slashless", "translate"]

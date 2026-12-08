@@ -4,7 +4,14 @@ import asyncio
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass
 from typing import Final, TypeGuard, cast
 
@@ -16,6 +23,7 @@ from django.utils.cache import patch_vary_headers
 from next.caches import FRAMEWORK, pure_cache
 from next.conf.compression import (
     OPT_OUT,
+    SCOPE,
     CodecEntry,
     CompressionSettings,
     StreamOwner,
@@ -29,6 +37,8 @@ from next.conf.imports import (
     import_target,
 )
 from next.conf.settings import fail_loudly
+from next.conf.shapes import require
+from next.errors import SettingShapeError
 from next.utils import middleware_installed
 
 from .backends import CompressionBackend, Compressor, Decoder
@@ -56,6 +66,7 @@ _ANY: Final = "*"
 _ANY_SUFFIXED: Final = "*+"
 _HTML: Final = "text/html"
 _GZIP: Final = "gzip"
+_ORDER: Final = "ORDER"
 _ACCEPTS_GZIP: Final = re.compile(r"\bgzip\b")
 
 type Exclude = Callable[[HttpRequest, HttpResponseBase], object]
@@ -108,25 +119,65 @@ def _load_exclude(dotted: str | None) -> Exclude | None:
     return target
 
 
-def in_range(value: object, bounds: tuple[int, int] | None) -> TypeGuard[int]:
-    """Whether `value` is an integer within the inclusive `bounds`."""
-    return (
-        isinstance(value, int)
-        and bounds is not None
-        and bounds[0] <= value <= bounds[1]
-    )
+def _within(bounds: tuple[int, int] | None) -> Callable[[object], TypeGuard[int]]:
+    """Return the predicate passing an integer within the inclusive `bounds`."""
+
+    def usable(value: object) -> TypeGuard[int]:
+        return (
+            isinstance(value, int)
+            and bounds is not None
+            and bounds[0] <= value <= bounds[1]
+        )
+
+    return usable
 
 
-def _level(backend: CompressionBackend, entry: CodecEntry) -> int:
-    """Return the `LEVEL` option of the entry, the codec default when out of range."""
+def _option(index: int, key: str) -> str:
+    """Return the path of the `key` option of the `index` entry of `BACKENDS`."""
+    return f"NEXT_FRAMEWORK[{SCOPE!r}]['BACKENDS'][{index}]['OPTIONS'][{key!r}]"
+
+
+def codec_level(index: int, entry: CodecEntry, backend: CompressionBackend) -> int:
+    """Return the `LEVEL` of the entry or the codec default, refusing a misfit."""
     level = entry.level
-    return level if in_range(level, backend.levels) else backend.level
+    if level is None:
+        return backend.level
+    low, high = backend.levels
+    expected = f"an integer from {low} to {high} for the {backend.coding!r} codec"
+    return require(_option(index, "LEVEL"), level, _within(backend.levels), expected)
 
 
-def _window(backend: CompressionBackend, entry: CodecEntry) -> int | None:
-    """Return the `WINDOW` option of the entry, the codec default when out of range."""
+def codec_window(
+    index: int, entry: CodecEntry, backend: CompressionBackend
+) -> int | None:
+    """Return the `WINDOW` of the entry or the codec default, refusing a misfit."""
     window = entry.window
-    return window if in_range(window, backend.windows) else backend.window
+    if window is None:
+        return backend.window
+    span = backend.windows
+    expected = (
+        f"left out for the {backend.coding!r} codec, whose window is fixed"
+        if span is None
+        else f"an integer from {span[0]} to {span[1]} for the {backend.coding!r} codec"
+    )
+    return require(_option(index, "WINDOW"), window, _within(span), expected)
+
+
+def unserved_codings(
+    settings: CompressionSettings, served: Collection[str], *, skipped: bool
+) -> list[str]:
+    """Return a sentence per coding a written `ORDER` names that no backend serves.
+
+    A skipped `BACKENDS` entry may serve any coding, so its logged warning stands alone.
+    """
+    if skipped or _ORDER not in settings.written:
+        return []
+    return [
+        f"NEXT_FRAMEWORK[{SCOPE!r}]['ORDER'] names the coding {coding!r}, which no "
+        "BACKENDS entry serves."
+        for coding in dict.fromkeys(settings.order)
+        if coding not in served
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,12 +205,21 @@ def _build(settings: CompressionSettings) -> _State:
     loaded: dict[str, CompressionBackend] = {}
     levels: dict[str, int] = {}
     windows: dict[str, int | None] = {}
-    for entry in settings.backends:
+    skipped = False
+    for index, entry in enumerate(settings.backends):
         backend = _load_backend(entry)
-        if backend is not None and backend.coding not in loaded:
+        if backend is None:
+            skipped = True
+            continue
+        level = codec_level(index, entry, backend)
+        window = codec_window(index, entry, backend)
+        if backend.coding not in loaded:
             loaded[backend.coding] = backend
-            levels[backend.coding] = _level(backend, entry)
-            windows[backend.coding] = _window(backend, entry)
+            levels[backend.coding] = level
+            windows[backend.coding] = window
+    unserved = unserved_codings(settings, loaded, skipped=skipped)
+    if unserved:
+        raise SettingShapeError(unserved)
     chosen = (loaded.get(coding) for coding in dict.fromkeys(settings.order))
     usable = [b for b in chosen if b is not None and b.available()]
     return _State(
@@ -559,14 +619,16 @@ __all__ = [
     "OPT_OUT",
     "CompressionManager",
     "acompress_response",
+    "codec_level",
+    "codec_window",
     "compress_response",
     "compressible",
     "compression_manager",
     "decode_response",
     "encodes_documents",
     "forget_compression",
-    "in_range",
     "offloads",
     "prepare_stream",
     "response_decoder",
+    "unserved_codings",
 ]

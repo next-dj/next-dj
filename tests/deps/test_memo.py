@@ -11,7 +11,7 @@ import pytest
 from django.contrib.auth.models import Group, Permission
 
 from next.components import components_manager
-from next.components.modules import ModuleLoader
+from next.components.modules import load_component_module
 from next.deps import Depends, DObject, RegisteredParameterProvider, provider_registry
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.objects import SCOPE_DEPENDENCY
@@ -419,7 +419,7 @@ class TestComponentUnit:
             tmp_path / "badge", name="badge", template="<b>{{ upper }}</b>"
         )
         module_path.write_text(COUNTING_COMPONENT)
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
         source = (
             COUNTING_PAGE.replace("def title", "async def title")
             if awaited

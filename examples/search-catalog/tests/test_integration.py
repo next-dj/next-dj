@@ -601,7 +601,7 @@ class TestPresetFilterPushUrl:
         )
         assert response.status_code == 200
         envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["url", "meta", *["morph"] * len(LISTING_ZONES)]
+        assert envelope.op_verbs() == ["url", *["morph"] * len(LISTING_ZONES), "meta"]
         assert envelope.zone_targets() == list(LISTING_ZONES)
 
     def test_preset_bar_targets_the_full_listing_zone_set(

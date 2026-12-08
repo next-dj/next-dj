@@ -20,7 +20,7 @@ from next.deps.scope import render_scope
 from next.diagnostics import watch_degraded
 from next.introspect import is_coroutine_callable
 from next.lifecycle import PageCall, ResponseSource, lifecycle
-from next.pages.access import page_access, refusal, routed
+from next.pages.access import page_access, routed
 from next.pages.boundaries import Caught, boundary_scope
 from next.pages.loaders import load_page_module, load_python_module_memo, serves
 from next.pages.manager import Built
@@ -122,7 +122,7 @@ def _called(
     return PageCall(request, file_path, kwargs, kind, render_dep_cache(request))
 
 
-def _admission(call: PageCall, gates: Gates) -> HttpResponseBase | None:
+def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None:
     """Settle every access decision of a request, `None` to serve it.
 
     It runs before the page is read and before the transaction opens, so a refused
@@ -134,7 +134,7 @@ def _admission(call: PageCall, gates: Gates) -> HttpResponseBase | None:
             return early
     if gates.answers:
         return None
-    denied = refusal(call.file_path, call.request, call.kwargs, call.dep_cache)
+    denied = page.admission(call.file_path, call.request, call.kwargs, call.dep_cache)
     if denied is None:
         return None
     denial: HttpResponseBase = denied
@@ -268,7 +268,7 @@ def _static_view(page: Page, file_path: Path) -> Callable[..., HttpResponseBase]
     def view(request: HttpRequest, **kwargs: object) -> HttpResponseBase:
         call = _called(request, file_path, kwargs)
         gates = lifecycle.gates(call.kind)
-        denied = _admission(call, gates)
+        denied = _admission(page, call, gates)
         if denied is not None:
             return denied
         safe = request.method in SAFE_METHODS
@@ -338,7 +338,7 @@ def _resolving_view(
             raise Http404
         call = _called(request, file_path, kwargs)
         gates = lifecycle.gates(call.kind)
-        denied = _admission(call, gates)
+        denied = _admission(page, call, gates)
         if denied is not None:
             return denied
         safe = request.method in SAFE_METHODS
@@ -367,7 +367,7 @@ def _resolved(
     *,
     plain: bool,
 ) -> HttpResponseBase:
-    """Resolve the body sync or in one drive, then answer it as the plan says.
+    """Resolve the body, then answer it as the plan says.
 
     A plain body resolves outside the page boundaries, which its plan found none of.
     """

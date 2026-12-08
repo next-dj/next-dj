@@ -68,7 +68,7 @@ How do I add context processors to pages
 ----------------------------------------
 
 Add a ``context_processors`` list to the ``OPTIONS`` dict of the relevant page backend entry.
-The list merges with the processors from the first ``DjangoTemplates`` entry of ``TEMPLATES`` in Django settings.
+The list merges with the processors from the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates`` in Django settings.
 Duplicates are dropped.
 See :doc:`/content/topics/context` for the merge order and a full settings example.
 
@@ -104,9 +104,8 @@ The ``DQuery`` marker then reads every filter from the query string on the GET r
 Can a form action return a custom HTTP status code
 --------------------------------------------------
 
-Return an ``HttpResponse`` or a subclass of it.
+Return any :class:`~django.http.HttpResponseBase`, an ``HttpResponse`` with its own status or a :class:`~django.http.StreamingHttpResponse` or :class:`~django.http.FileResponse` for an export.
 A string becomes the body, a model instance with ``get_absolute_url`` becomes a redirect, and ``None`` re-renders the origin page.
-A streaming or file response is not accepted.
 
 .. code-block:: python
    :caption: notes/forms.py

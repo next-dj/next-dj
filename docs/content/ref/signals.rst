@@ -22,8 +22,8 @@ A receiver that raises behaves differently by signal, and :ref:`topics-signals` 
 Most of the catalog is built with ``use_caching=True``, which makes Django key the receiver lookup on a weak reference to the sender.
 Code that sends one of those signals itself has to pass a weak-referenceable sender, so ``None``, a string, and an instance of a slots class without ``__weakref__`` all raise ``TypeError``.
 The realtime signals ``message_published``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` accept a sender without ``__weakref__``, because their receiver cache skips such a sender and looks its receivers up again.
-Four signals stay uncached and accept any sender.
-``asset_registered`` sends the ``StaticAsset`` itself, which carries no ``__weakref__``, ``collector_finalized`` sends a collector built for a single render, and ``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing.
+Two signals stay uncached and accept any sender.
+``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing.
 
 The dispatch-time form signals (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share two keyword arguments.
 ``uid`` is the registry identity of the action, the value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
@@ -57,8 +57,8 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        Exactly one of ``handler``, ``form_class``, or ``wizard_class`` identifies the target, except the ``@action(form_class=...)`` path which supplies a handler and a form factory together.
        ``file_path`` is the module the form, wizard, or handler was declared in and ``scope`` is ``"page"`` or ``"shared"``, which together give a receiver a grouping key under the file-scoped model.
    * - ``asset_registered``
-     - The ``StaticAsset`` instance
-     - ``collector``, ``backend``
+     - The asset backend that registered the file
+     - ``asset``, ``collector``
      - After a file is registered with a backend and added to the collector.
    * - ``boundary_failed``
      - The ``next.boundaries.contain`` function
@@ -102,9 +102,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``reason`` is a ``TokenRejection``, one of ``malformed``, ``signature``, ``expired``, ``version``, ``binding``, ``url_mismatch``, ``too_large``, ``storage_miss``, and ``storage_down``, and ``component`` the component the server resolved the request to.
        The client is told only whether the token expired, so the reason reaches logs and receivers alone.
    * - ``collector_finalized``
-     - The static collector
-     - ``page_path``, ``request``
-     - When the static manager begins injection, after template rendering completes.
+     - The asset manager
+     - ``collector``, ``page_path``, ``request``
+     - When the asset manager begins injection, after template rendering completes.
        ``page_path`` is the file path of the rendered page.
        A standalone zone render does not fire this signal.
        ``request`` may be ``None`` outside a request.
@@ -152,8 +152,8 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - Right after a stream enters its broker subscription.
        ``transport`` is ``"sse"`` or ``"ws"``, ``topics`` the tuple of topics the subscription joined, and ``connection`` the ``TopicStream`` or ``TopicSocket`` itself.
        An SSE stream carries its ``HttpRequest``, the ``user`` of that request, which is ``None`` without ``AuthenticationMiddleware``, and a ``subject`` of ``None``.
-       When the request has a session key and its user is the lazy user of Django's ``AuthenticationMiddleware``, still unloaded, the stream swaps it for the user of the stored session on the request too, so a receiver reading ``request.user`` never loads Django's, which may rotate the session key.
-       A lazy user set by another middleware stays untouched.
+       The stream puts the request's session behind a view that ignores a rotation and a flush, so a receiver that loads ``request.user`` leaves the session key as it is.
+       A user set by any middleware stays on the request untouched.
        A WebSocket carries the opaque ``subject`` and the ``user`` of its handshake and a ``request`` of ``None``.
        No argument carries the credential, though ``connection`` is the ``TopicSocket``, so server code reaches ``connection.handshake.credential`` only on purpose.
        The request must not be retained past the receiver call.
@@ -197,7 +197,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``action_name``, ``uid``, ``request``, ``layer``, ``reason``
      - When the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission checked on the bound form denies a request, never on the static guard path.
        ``layer`` is ``"page"``, ``"view"``, or ``"object"``, and a registered permission refused on the bound form is ``"object"`` with ``"denied"``.
-       ``reason`` is ``"raised"``, ``"denied"``, or ``"response"``, and a ``"page"`` denial is ``"denied"`` for a refused access rule or an origin outside the directory of an owner page with a ``render()``, a route with no page included, and ``"response"`` for a ``render()`` that answered.
+       ``reason`` is ``"raised"``, ``"denied"``, or ``"response"``, and a ``"page"`` denial is always ``"denied"``, for a refused access rule, a guard step that raised a 403, or an origin outside the directory of an owner page that runs a guard step, a route with no page included.
        It is sent outside any transaction of the dispatch, once a refusal on the bound row has rolled back, so a receiver's writes and its :func:`~django.db.transaction.on_commit` hooks persist.
    * - ``form_backend_loaded``
      - The form action backend class
@@ -208,7 +208,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``action_name``, ``uid``, ``request``, ``error_count``, ``field_names``
      - When the bound form fails validation during dispatch.
    * - ``html_injected``
-     - A ``StaticManager`` instance
+     - An ``AssetManager`` instance
      - ``html_before``, ``html_after``, ``collector``, ``placeholders_replaced``, ``injected_bytes``, ``request``
      - After placeholder replacement completes.
        ``placeholders_replaced`` is the tuple of replaced slot names.
@@ -218,7 +218,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``file_path``, ``target_file``, ``request``, ``status``, ``reason``
      - When the access chain of an intercept page refuses a zone GET over its target, after the refusal is rendered.
        ``file_path`` is the page of the intercept and ``target_file`` the ``page.py`` of the target.
-       ``status`` is the status code of the answer, and ``reason`` is ``"raised"`` for a ``PermissionDenied`` or an ``Http404`` the project handler rendered and ``"redirect"`` for a login redirect.
+       ``status`` is the status code of the answer, and ``reason`` is ``"raised"`` for a ``PermissionDenied`` or an ``Http404`` the project handler rendered and ``"response"`` for a login redirect or a response a guard step returned.
        A refusal on the form or action path raises ``PermissionDenied`` instead and sends nothing.
    * - ``intercept_registered``
      - ``FilePageBackend``
@@ -241,7 +241,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``page_rendered``
      - ``Page``
      - ``file_path``, ``duration_ms``, ``styles_count``, ``scripts_count``, ``context_keys``, ``purpose``, ``depth``
-     - After ``Page.render`` produces HTML and injects static assets.
+     - After ``Page.render`` produces HTML and injects assets.
        ``duration_ms`` times the render.
        ``context_keys`` is the tuple of context keys.
        ``purpose`` is the ``Purpose`` of ``request.next``, ``document`` by default, ``navigate``, ``prefetch`` or ``speculation``.
@@ -346,10 +346,10 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``request``
      - When iteration starts and the first stream frame is about to be sent.
        A streamed partial response sends ``page_stream_opened`` instead.
-   * - ``static_backend_loaded``
-     - The static backend class
+   * - ``asset_backend_loaded``
+     - The asset backend class
      - ``config``, ``instance``
-     - After one ``STATIC_BACKENDS`` entry is instantiated.
+     - After one ``ASSET_BACKENDS`` entry is instantiated.
        An empty setting falls back to one default entry, which is announced the same way.
    * - ``template_loaded``
      - ``Page``
@@ -490,10 +490,10 @@ Forms
 .. automodule:: next.forms.signals
    :members:
 
-Static
+Assets
 ~~~~~~
 
-.. automodule:: next.static.signals
+.. automodule:: next.assets.signals
    :members:
 
 Realtime

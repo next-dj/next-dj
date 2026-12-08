@@ -29,8 +29,8 @@ Never interpolate into queries.
 URL parameters
 --------------
 
-``DUrl[T]`` coerces the captured value to ``T`` for ``int``, ``float``, ``bool``, ``UUID``, ``Decimal``, ``date``, and ``datetime``.
-A value that fails to parse falls through as the raw string instead of raising, so the callable can receive a ``str`` where the annotation names an ``int``.
+``DUrl[T]`` coerces the captured value to ``T`` for ``int``, ``float``, ``bool``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values.
+A value the type cannot read, one outside the ``Enum`` or the ``Literal`` included, answers ``400`` before the callable runs, so the callable never receives a ``str`` where the annotation names an ``int``.
 Use a directory named with the typed segment form such as ``[int:id]`` or ``[uuid:id]`` to reject a malformed capture with ``404`` before the page module runs.
 
 ``DUrl[str]`` accepts any non slash value.
@@ -52,8 +52,8 @@ Always validate the string before passing it into ORM lookups or external servic
 The ``is_public`` filter prevents an attacker from reading a private note by guessing the slug.
 
 The same scoping rule applies to the ModelForm ``Meta.instance_from_url`` key.
-Its default ``get_initial`` reads through ``visible_to(scope)`` once the default manager of the model defines ``visible_to`` and the project registers ``scope``, so a row the scope cannot see answers 404, see :ref:`topics-di-dobject`.
-Without both it runs an unscoped ``get_object_or_404(model, slug=<value>)``, and a form that edits a per-user row then overrides ``get_initial`` with a scoped query such as ``get_object_or_404(Note, slug=slug, owner=request.user)``.
+Its default ``get_initial`` reads through ``visible_to(scope)``, so a row the scope cannot see answers 404, see :ref:`topics-di-dobject`.
+Without a ``visible_to`` on the default manager or a registered ``scope`` it raises rather than look the row up unscoped, and :checkcode:`next.forms.E026` reports the form.
 A row addressed by its primary key also loads scoped through ``DObject`` in ``get_form_kwargs``.
 See :doc:`/content/topics/forms/modelforms` for the full pattern.
 
@@ -65,7 +65,7 @@ The dispatcher recovers them by resolving the hidden ``_next_form_origin`` field
 
 The origin field is user-controlled.
 A client can replace it with the path of any other routed page before posting, so the recovered kwargs carry the same trust level as the path itself, not the higher trust of a server-set value.
-They are the mechanism behind the insecure direct object reference of an unscoped ``instance_from_url``, because the value that selects the row to edit travels in the request body.
+They are why ``instance_from_url`` always reads through ``visible_to(scope)``, because the value that selects the row to edit travels in the request body.
 The posted origin cannot loosen access, since the rule of the page it names joins the rule of the page tree that declares the action, see :doc:`actions`.
 
 Validate or scope every lookup that reads a URL kwarg, whether the value arrived in the live path or through the posted origin.
@@ -74,13 +74,13 @@ Query strings
 -------------
 
 ``DQuery[T]`` coerces the value to ``T`` for the same scalar set as ``DUrl``, and reads the key that matches the parameter name.
-A value that fails to parse falls back to the raw query string in the same way, so the annotated type is a hint and not a guarantee.
-``?page=abc``, ``?page=1.5``, and an empty ``?page=`` all reach a ``DQuery[int]`` parameter as a ``str``.
-``DQuery[str]`` returns the raw string, and ``DQuery[list[T]]`` coerces each value on its own, so one unparsable entry leaves a string inside a list of integers.
+A value the type cannot read answers ``400`` in the same way, so a value that reaches the callable is of the annotated type.
+``?page=abc`` and ``?page=1.5`` both answer ``400`` for a ``DQuery[int]`` parameter, and an empty ``?page=`` reads as an absent key.
+``DQuery[str]`` returns the raw string, and ``DQuery[list[T]]`` coerces each value on its own, so one unreadable entry refuses the whole request.
 
-The parameter default covers the absent key only.
+The parameter default covers the absent key and the empty value of a type other than ``str``, never a malformed value.
 A missing parameter with no default arrives as ``None`` for the scalar forms and as an empty list for ``DQuery[list[T]]``.
-Check the injected value before comparing or computing with it, because a crafted query string otherwise raises ``TypeError`` inside the callable.
+Bound the injected value before computing with it, because its type says nothing of its range.
 
 .. code-block:: python
    :caption: notes/pages/page.py
@@ -90,11 +90,8 @@ Check the injected value before comparing or computing with it, because a crafte
 
    @context("page")
    def page_number(page: DQuery[int] = 1) -> int:
-       if not isinstance(page, int):
-           return 1
        return max(1, min(page, 1000))
 
-The ``isinstance`` guard absorbs the raw string that a non numeric ``page`` value produces.
 The clamp keeps the page number in a range that prevents denial of service through huge offsets.
 
 Form bodies
@@ -138,32 +135,35 @@ A custom provider that reads from external state (database, cache, HTTP) must va
 The ``url_kwargs`` dict and ``request.GET`` are both untrusted.
 
 .. code-block:: python
-   :caption: notes/deps.py
+   :caption: notes/slugs.py
 
    import inspect
    import re
-   from typing import get_origin
+   from typing import get_args, get_origin
 
    from django.http import Http404
-   from notes.models import Link
 
    from next.deps import DDependencyBase, RegisteredParameterProvider, ResolutionContext
 
-   class DLink[T](DDependencyBase[T]):
+   class DBySlug[T](DDependencyBase[T]):
        __slots__ = ()
 
-   class LinkProvider(RegisteredParameterProvider):
+   class SlugRowProvider(RegisteredParameterProvider):
        def can_handle(self, param: inspect.Parameter, _context: ResolutionContext) -> bool:
-           return get_origin(param.annotation) is DLink
+           return get_origin(param.annotation) is DBySlug
 
-       def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> Link:
-           slug = str(context.url_kwargs["slug"])
-           if not re.fullmatch(r"[a-zA-Z0-9-]{1,50}", slug):
+       def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
+           slug = context.url_kwargs.get("slug")
+           if slug is None or not re.fullmatch(r"[a-zA-Z0-9-]{1,50}", str(slug)):
                raise Http404
+           (model_cls,) = get_args(param.annotation)
            try:
-               return Link.objects.get(slug=slug)
-           except Link.DoesNotExist:
+               return model_cls.objects.get(slug=slug)
+           except model_cls.DoesNotExist:
                raise Http404 from None
+
+A parameter annotated ``DBySlug[Link]`` receives the ``Link`` row the URL names.
+A URL that captures no ``slug`` answers 404 as well, because the URL a form action names as its origin is client input.
 
 The explicit length and character check make the validation visible to readers and to security audits.
 The resolver does not wrap or swallow provider exceptions, so ``Http404`` raised here propagates unchanged through to Django's view layer.
@@ -180,7 +180,8 @@ Browsers read a leading double slash as a protocol relative URL and treat ``//ev
 Django ships ``url_has_allowed_host_and_scheme`` in ``django.utils.http`` for this task.
 
 A ``DQuery`` marker reads ``request.GET``, which is empty on the POST that ``{% form %}`` sends to the dispatch endpoint rather than to the page URL, the same rule :doc:`/content/faq/usage` states for reconstructing a redirect's query string from ``cleaned_data``.
-The one call that does read the origin's query string is the ``render()`` the dispatcher runs to authorize the origin page, because that call asks the page as a GET of the origin URL, see :doc:`/content/topics/pages`.
+The calls that do read the origin's query string are the access rule and the guard steps of the origin page, because the dispatcher asks them against a GET visit of the origin URL, see :doc:`/content/topics/pages`.
+That visit ends before the handler runs, so the handler itself still sees an empty ``request.GET``.
 A login page needs the destination to survive that hop, so forward it as a hidden form field populated from the page's own query string, or read it from the origin page's query string through the already-resolved origin ``next.forms.resolve_origin`` returns, instead of relying on ``DQuery`` directly.
 The field below is the hidden-field form, rendered by the login page as ``{{ form.next_url }}`` with its initial value read from ``request.GET.get("next", "/")``.
 

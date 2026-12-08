@@ -54,9 +54,6 @@ class TestLeafPackage:
         }
         assert framework == {"next.errors"}
 
-    def test_check_functions_no_longer_resolve_off_the_package(self) -> None:
-        assert not hasattr(checks_package, "check_next_pages_configuration")
-
 
 @pytest.fixture()
 def local_registry(monkeypatch) -> CheckRegistry:

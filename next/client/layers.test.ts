@@ -1719,8 +1719,12 @@ describe("a layer moves focus into its body and closes from a dismiss control", 
     const opened = layers.open(null, undefined, "cart");
     document.querySelector('[data-next-zone="cart"]')!.innerHTML = "<h2>Cart</h2>";
     await opened;
-    await Promise.resolve();
+    expect(document.activeElement).not.toBe(document.querySelector("dialog h2"));
+    layers.applied();
     expect(document.activeElement).toBe(document.querySelector("dialog h2"));
+    document.querySelector<HTMLElement>("dialog h2")!.blur();
+    layers.applied();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it.each([

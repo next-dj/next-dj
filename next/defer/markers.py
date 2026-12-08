@@ -16,10 +16,10 @@ from next.conf.settings import next_framework_settings
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from next.assets.assets import CollectedAsset
+    from next.assets.collector import AssetCollector
+    from next.assets.serializers import JsContextSerializer
     from next.boundaries.options import BoundaryOptions
-    from next.static.assets import StaticAsset
-    from next.static.collector import StaticCollector
-    from next.static.serializers import JsContextSerializer
 
 
 class Delivery(enum.StrEnum):
@@ -109,7 +109,7 @@ class Effects:
 class Added:
     """One asset a job added, `prepend` placing it before the others of its slot."""
 
-    asset: StaticAsset
+    asset: CollectedAsset
     prepend: bool = False
 
 
@@ -139,7 +139,7 @@ class Delta:
 
     steps: tuple[Step, ...] = ()
 
-    def apply(self, collector: StaticCollector) -> None:
+    def apply(self, collector: AssetCollector) -> None:
         """Replay every step onto `collector`, whose dedup and merge policy decide."""
         for step in self.steps:
             if isinstance(step, Added):

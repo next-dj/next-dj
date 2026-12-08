@@ -5,8 +5,8 @@ import re
 from html import escape
 from typing import Final
 
-from next.static import StaticAsset
-from next.static.runtime import nonce_attr
+from next.assets import CollectedAsset
+from next.assets.runtime import nonce_attr
 
 from .markers import SCRIPT_ATTR, Script, Strategy
 
@@ -70,7 +70,7 @@ def manifest_entry(script: Script, src: str | None) -> dict[str, object]:
 
 
 def asset_entry(
-    asset: StaticAsset, category: str, src: str | None
+    asset: CollectedAsset, category: str, src: str | None
 ) -> dict[str, object]:
     """Return the `$scripts` entry of an asset a gated block held back.
 

@@ -1,6 +1,6 @@
 """System check for a `@context` reading a key another callable binds to a zone.
 
-It warns on the reader, which is what silently receives `None`.
+It reports the reader, which raises `UnansweredParameterError` outside that zone.
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ from django.core.checks import CheckMessage, Tags
 from django.http import HttpRequest
 
 from next.checks import NEXT, register
-from next.deps import RESERVED_KEYS, ResolutionContext, resolver
+from next.deps import RESERVED_KEYS, ResolutionContext, current_resolver
 from next.deps.cache import DependencyCache
-from next.pages.codes import W_PAGE_ZONE_CONTEXT_MISSED
+from next.pages.codes import E_PAGE_ZONE_CONTEXT_UNANSWERED
 from next.ports import route_access_slot
 
 from .contexts import loaded_page_contexts
@@ -39,42 +39,42 @@ class _BoundProvider(NamedTuple):
 def check_context_reads_foreign_zone(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a `@context` reads a key bound to a zone it misses (`next.pages.W004`).
+    """Refuse a `@context` reading a key bound to a zone it misses (`next.pages.E052`).
 
-    A zone request not naming the bound zone skips the provider, the reader gets `None`.
+    A zone request not naming the bound zone skips the provider, so the reader raises.
     """
-    warnings: list[CheckMessage] = []
+    errors: list[CheckMessage] = []
     for entry in loaded_page_contexts():
-        warnings.extend(
+        errors.extend(
             _foreign_zone_reads(entry.page_path, entry.url_path, entry.bindings)
         )
-    return warnings
+    return errors
 
 
 def _foreign_zone_reads(
     page_path: Path, url_path: str, bindings: tuple[ZoneBinding, ...]
 ) -> list[CheckMessage]:
-    """Return a warning for each parameter reading a key bound to a foreign zone."""
+    """Return an error for each parameter reading a key bound to a foreign zone."""
     providers = _zone_bound_providers(bindings)
     if not providers:
         return []
     context = _zone_request_context(url_path)
-    warnings: list[CheckMessage] = []
+    errors: list[CheckMessage] = []
     for binding in bindings:
         for param in _context_parameters(binding.func):
             provider = providers.get(param.name)
             if provider is None or param.name == binding.key:
                 continue
-            if resolver.provides(binding.func, param, context):
+            if current_resolver().provides(binding.func, param, context):
                 continue
             if binding.zones is not None and not binding.zones.isdisjoint(
                 provider.zones
             ):
                 continue
-            warnings.append(
-                _foreign_zone_warning(page_path, binding.name, param.name, provider)
+            errors.append(
+                _foreign_zone_error(page_path, binding.name, param.name, provider)
             )
-    return warnings
+    return errors
 
 
 def _zone_request_context(url_path: str) -> ResolutionContext:
@@ -117,7 +117,7 @@ def _context_parameters(func: Callable[..., Any]) -> list[inspect.Parameter]:
         param
         for param in parameters.values()
         if param.default is inspect.Parameter.empty
-        and not resolver.skips(param)
+        and not current_resolver().skips(param)
         and param.name not in RESERVED_KEYS
     ]
 
@@ -140,19 +140,19 @@ def _url_parser() -> URLPatternParser:
     return route_access_slot.get().url_parser()
 
 
-def _foreign_zone_warning(
+def _foreign_zone_error(
     page_path: Path, reader: str, param_name: str, provider: _BoundProvider
 ) -> CheckMessage:
-    """Return the `next.pages.W004` warning naming the reader and the bound provider."""
+    """Return the `next.pages.E052` error naming the reader and the bound provider."""
     provider_name = provider.name
     joined = ", ".join(repr(zone) for zone in sorted(provider.zones))
-    return W_PAGE_ZONE_CONTEXT_MISSED.emit(
+    return E_PAGE_ZONE_CONTEXT_UNANSWERED.emit(
         f"Context callable {reader} in {page_path} takes the parameter "
         f"'{param_name}', which {provider_name} provides under that key while "
         f"bound to zone {joined}. A zone request that names another zone skips "
-        f"{provider_name}, so {reader} runs with {param_name}=None. Bind "
-        f"{reader} to the same zone with zone=, or have it handle the None it "
-        "receives outside that zone.",
+        f"{provider_name}, so {reader} raises UnansweredParameterError there. Bind "
+        f"{reader} to the same zone with zone=, or give {param_name} a default "
+        "it takes outside that zone.",
         obj=str(page_path),
     )
 

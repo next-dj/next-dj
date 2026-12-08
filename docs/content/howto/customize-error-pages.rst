@@ -45,7 +45,7 @@ A ``500.html`` template renders with an empty context because the failure may ha
 
    TEMPLATES = [
        {
-           "BACKEND": "django.template.backends.django.DjangoTemplates",
+           "BACKEND": "next.templates.NextTemplates",
            "DIRS": [BASE_DIR / "templates"],
            "APP_DIRS": True,
            "OPTIONS": {
@@ -128,13 +128,13 @@ The exception propagates out of the page to Django's URL resolver, which then in
    from django.http import Http404
    from notes.models import Note
 
-   from next import context
+   from next import Depends, context
    from next.urls import DUrl
 
    @context("note")
-   def note(note_id: DUrl[int]) -> Note:
+   def note(note_id: DUrl[int], scope=Depends("scope")) -> Note:
        try:
-           return Note.objects.get(pk=note_id)
+           return Note.objects.visible_to(scope).get(pk=note_id)
        except Note.DoesNotExist as exc:
            raise Http404("No note with that id") from exc
 

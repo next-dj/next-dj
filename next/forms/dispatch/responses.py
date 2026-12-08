@@ -1,6 +1,5 @@
 """Outcome types and response coercion for the form action dispatch pipeline."""
 
-import warnings
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -8,12 +7,16 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from django.contrib import messages
 from django.core.exceptions import BadRequest
 from django.db.models import Model
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.origin import resolve_origin
+from next.introspect import callable_name, code_filename
+from next.pages import page
+from next.pages.responses import frame_page_response
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
     from typing import Protocol
 
@@ -80,7 +83,7 @@ def _flash_success_before_rerender(
     request: "HttpRequest",
     source: object,
     cleaned_data: dict[str, Any],
-    raw: "HttpResponse | None",
+    raw: HttpResponseBase | str | None,
     page_path: "Path | None",
 ) -> bool:
     """Flash the success message ahead of an in-place origin re-render."""
@@ -91,27 +94,33 @@ def _flash_success_before_rerender(
     return False
 
 
+def _handler_label(handler: "Callable[..., object] | str") -> str:
+    """Return how a refused return names its handler, with the file it lives in."""
+    if isinstance(handler, str):
+        return handler
+    name = getattr(handler, "__qualname__", None) or callable_name(handler)
+    filename = code_filename(handler)
+    label = f"form action handler {name}"
+    return label if filename is None else f"{label} ({filename})"
+
+
 def _normalize_handler_response(
-    raw: "HttpResponse | str | object | None",
-) -> "HttpResponse | str | None":
-    """Coerce handler output to a string, response, redirect, or `None`."""
-    if raw is None or isinstance(raw, (HttpResponse, str)):
+    raw: object, handler: "Callable[..., object] | str"
+) -> HttpResponseBase | str | None:
+    """Coerce handler output to a response, a string or `None`, refusing any other."""
+    if raw is None or isinstance(raw, (HttpResponseBase, str)):
         return raw
     if isinstance(raw, Model):
         get_absolute_url = getattr(raw, "get_absolute_url", None)
         if get_absolute_url is not None:
             # Mirrors Django's CreateView convention for a returned instance.
             return HttpResponseRedirect(str(get_absolute_url()))
-    # Every shipped rich return type subclasses HttpResponse, so `.url` is a fallback.
-    if hasattr(raw, "url") and (url := getattr(raw, "url", None)):
-        return HttpResponseRedirect(url)
-    warnings.warn(
-        f"form action handler returned unsupported {type(raw).__name__}, "
-        "treating it as None (origin re-render or 204)",
-        RuntimeWarning,
-        stacklevel=2,
+    msg = (
+        f"{_handler_label(handler)} returned {type(raw).__name__}, return an "
+        "HttpResponseBase such as HttpResponse, StreamingHttpResponse or "
+        "FileResponse, a str, None, or a model instance with get_absolute_url()."
     )
-    return None
+    raise TypeError(msg)
 
 
 def _origin_rerender_response(
@@ -137,24 +146,31 @@ def _origin_rerender_response(
         dict(origin_match.url_kwargs),
         uid=uid,
     )
-    return HttpResponse(html)
+    response = HttpResponse(html)
+    frame_page_response(page, origin_match.page_path, request, response)
+    return response
 
 
 def ensure_http_response(
-    response: "HttpResponse | str | None",
+    response: HttpResponseBase | str | None,
     request: "HttpRequest | None" = None,
     action_name: str | None = None,
     backend: "FormActionBackend | None" = None,
     uid: str | None = None,
-) -> HttpResponse:
-    """Coerce `None`, `str`, or `HttpResponse` into an `HttpResponse`."""
-    response = _normalize_handler_response(response)
+) -> HttpResponseBase:
+    """Coerce `None` or a `str` into an `HttpResponse`, passing any response as is."""
+    handler = (
+        "a form action handler"
+        if action_name is None
+        else f"the handler of action {action_name!r}"
+    )
+    response = _normalize_handler_response(response, handler)
 
     if response is None:
         if request and action_name and backend:
             return _origin_rerender_response(backend, request, action_name, uid)
         return HttpResponse(status=204)
-    if isinstance(response, HttpResponse):
+    if isinstance(response, HttpResponseBase):
         return response
     return HttpResponse(response)
 

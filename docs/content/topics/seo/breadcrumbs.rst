@@ -68,7 +68,7 @@ A ``breadcrumb`` declared in the metadata of a group ``page.py`` is dropped, and
 The crumbs of a page below a group link to the group-free URLs.
 
 An intercept page builds no breadcrumbs, since its zone response renders no layout.
-:checkcode:`next.pages.W025` reports a ``breadcrumb`` declared on one.
+:checkcode:`next.pages.W032` reports a ``breadcrumb`` declared on one.
 
 The tag
 -------

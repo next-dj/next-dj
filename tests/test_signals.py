@@ -1,11 +1,12 @@
 import ast
-import weakref
 from pathlib import Path
 
 import pytest
 from django.dispatch import Signal
 
 from next import signals as framework_signals
+from next.assets import signals as assets_signals
+from next.assets.assets import CollectedAsset
 from next.components import signals as component_signals
 from next.compression import signals as compression_signals
 from next.consent import signals as consent_signals
@@ -15,10 +16,6 @@ from next.partial import signals as partial_signals
 from next.realtime import signals as realtime_signals
 from next.router import signals as router_signals
 from next.seo import signals as seo_signals
-from next.static import signals as static_signals
-from next.static.assets import StaticAsset
-from next.static.manager import default_manager
-from next.static.signals import asset_registered
 from next.testing import capture_signals
 from next.urls import signals as url_signals
 
@@ -33,7 +30,7 @@ _SIGNAL_AREAS = (
     realtime_signals,
     router_signals,
     seo_signals,
-    static_signals,
+    assets_signals,
     url_signals,
 )
 
@@ -43,14 +40,7 @@ def _area_signals(name: str):
     return next(area for area in _SIGNAL_AREAS if hasattr(area, name))
 
 
-UNCACHED_SIGNALS = frozenset(
-    {
-        "asset_registered",
-        "collector_finalized",
-        "provider_registered",
-        "settings_reloaded",
-    }
-)
+UNCACHED_SIGNALS = frozenset({"provider_registered", "settings_reloaded"})
 
 CACHED_SIGNALS = frozenset(framework_signals.__all__) - UNCACHED_SIGNALS
 
@@ -67,7 +57,7 @@ BACKEND_LOADED_SIGNALS = frozenset(
         "page_backend_loaded",
         "router_backend_loaded",
         "sitemap_backend_loaded",
-        "static_backend_loaded",
+        "asset_backend_loaded",
         "wizard_backend_loaded",
     }
 )
@@ -144,46 +134,11 @@ class TestEveryBackendFamilyAnnouncesItsLoad:
         signal = _signal(name)
         config = {"BACKEND": "myapp.Backend"}
         with capture_signals(signal) as recorder:
-            signal.send(sender=StaticAsset, config=config, instance=None)
+            signal.send(sender=CollectedAsset, config=config, instance=None)
 
         event = recorder.first_for(signal)
-        assert event.sender is StaticAsset
+        assert event.sender is CollectedAsset
         assert event.kwargs == {"config": config, "instance": None}
-
-
-class TestAssetRegisteredStaysUncached:
-    """`asset_registered` sends the `StaticAsset` itself, which has no `__weakref__`.
-
-    `use_caching=True` would turn every discovery emission into a `TypeError`.
-    """
-
-    def test_static_asset_cannot_be_weak_referenced(self) -> None:
-        asset = StaticAsset(url="/static/next/x.css", kind="css")
-        with pytest.raises(TypeError, match="weak reference"):
-            weakref.ref(asset)
-
-    def test_send_reaches_a_listener_with_the_asset_as_sender(self) -> None:
-        asset = StaticAsset(url="/static/next/x.css", kind="css")
-        collector = default_manager.create_collector()
-        with capture_signals(asset_registered) as recorder:
-            asset_registered.send(sender=asset, collector=collector, backend=None)
-        assert recorder.first_for(asset_registered).sender is asset
-
-
-class TestCollectorFinalizedStaysUncached:
-    """`collector_finalized` sends a collector built for one render.
-
-    Caching would not raise but would add a dictionary write no later send reads.
-    """
-
-    def test_each_render_gets_its_own_collector(self) -> None:
-        first = default_manager.create_collector()
-        second = default_manager.create_collector()
-        assert first is not second
-
-    def test_a_collector_is_weak_referenceable(self) -> None:
-        collector = default_manager.create_collector()
-        assert weakref.ref(collector)() is collector
 
 
 class TestCachedSignalSenderContract:
@@ -199,13 +154,13 @@ class TestCachedSignalSenderContract:
 
     def test_has_listeners_answers_false_for_a_weak_referenceable_sender(self) -> None:
         signal = Signal(use_caching=True)
-        assert signal.has_listeners(StaticAsset) is False
+        assert signal.has_listeners(CollectedAsset) is False
 
     def test_has_listeners_answers_true_once_a_receiver_connects(self) -> None:
         signal = Signal(use_caching=True)
         with capture_signals(signal):
-            assert signal.has_listeners(StaticAsset) is True
-        assert signal.has_listeners(StaticAsset) is False
+            assert signal.has_listeners(CollectedAsset) is True
+        assert signal.has_listeners(CollectedAsset) is False
 
 
 class TestNoReceiverListIntrospection:

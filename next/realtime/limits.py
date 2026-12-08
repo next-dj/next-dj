@@ -9,7 +9,7 @@ from typing import Final, Self, TypeGuard
 from django.core.exceptions import ImproperlyConfigured
 
 from next.conf.merge import FROZEN_DEFAULTS
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting, scope_value
 from next.utils import int_between, positive_number
 
 from .frames import MAX_INBOUND_BYTES
@@ -17,7 +17,6 @@ from .frames import MAX_INBOUND_BYTES
 
 _UPSTREAM: Final[Mapping[str, int | float]] = FROZEN_DEFAULTS["REALTIME"]["UPSTREAM"]
 _TUNNEL: Final[Mapping[str, int | float]] = FROZEN_DEFAULTS["REALTIME"]["TUNNEL"]
-_HEARTBEAT: Final[float] = FROZEN_DEFAULTS["REALTIME"]["HEARTBEAT"]
 UPSTREAM_KEYS: Final = frozenset(_UPSTREAM)
 TUNNEL_KEYS: Final = frozenset(_TUNNEL)
 MAX_RATE: Final = 1000
@@ -33,9 +32,15 @@ def valid_heartbeat(value: object) -> TypeGuard[float]:
 
 
 def heartbeat_seconds() -> float:
-    """Return the WebSocket ping interval of `HEARTBEAT`, the default for a bad one."""
-    value = scope_value("REALTIME", "HEARTBEAT")
-    return float(value) if valid_heartbeat(value) else _HEARTBEAT
+    """Return the WebSocket ping interval of `HEARTBEAT`, refusing a misfit one."""
+    return float(
+        scope_setting(
+            "REALTIME",
+            "HEARTBEAT",
+            valid_heartbeat,
+            "a positive finite number of seconds",
+        )
+    )
 
 
 def valid_rate(value: object) -> bool:

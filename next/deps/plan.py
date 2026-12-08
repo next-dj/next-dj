@@ -10,9 +10,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from .context import ResolutionContext
+from .errors import UnansweredParameterError
 from .introspect import prepared_parameter
 from .providers import ParameterProvider
 from .runner import run_isolated
@@ -34,9 +35,9 @@ type ParameterPlan = tuple[
 ]
 """Name, candidates, fallback, parameter, and filler, replayed per call.
 
-A filler stands for the terminal provider that compiled it, so a parameter no signature
-settled is exactly one whose filler is None. A plain tuple rather than a named one,
-because `UNPACK_SEQUENCE` takes its fast path only for an exact tuple.
+A filler stands for the terminal provider that compiled it, or is an `Unanswered` for a
+parameter with no default that no signature settled, and None for one with a default.
+A plain tuple rather than a named one, as `UNPACK_SEQUENCE` is fast only on a tuple.
 """
 
 type InjectionPlan = tuple[ParameterPlan, ...]
@@ -135,6 +136,29 @@ def _filler(provider: ParameterProvider, param: inspect.Parameter) -> ParameterF
     return partial(provider.resolve, param)
 
 
+class Unanswered:
+    """The filler of a parameter with no default that no provider claims for good.
+
+    The replay calls it only once every deferring provider declined, so it raises.
+    """
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        """Hold the name of the parameter the error names."""
+        self.name = name
+
+    def __call__(self, context: ResolutionContext) -> NoReturn:
+        """Raise for the parameter, naming the closest key the call received."""
+        offered = (*context.context_data, *context.url_kwargs)
+        raise UnansweredParameterError(self.name, offered=offered)
+
+
+def _unclaimed(param: inspect.Parameter) -> ParameterFiller | None:
+    """Return the filler of an unclaimed parameter, None for one with a default."""
+    return Unanswered(param.name) if param.default is inspect.Parameter.empty else None
+
+
 def _claim(
     name: str, param: inspect.Parameter, providers: Sequence[ParameterProvider]
 ) -> tuple[tuple[ParameterProvider, ...], ParameterProvider | None]:
@@ -174,7 +198,7 @@ def compile_plan(
             continue
         param, fallback = prepared_parameter(name, raw, hints)
         candidates, terminal = _claim(name, param, providers)
-        filler = None if terminal is None else _filler(terminal, param)
+        filler = _unclaimed(param) if terminal is None else _filler(terminal, param)
         entries.append((name, candidates, fallback, param, filler))
     return tuple(entries)
 
@@ -396,7 +420,7 @@ def compile_async_plan(
         if afiller is not None:
             _awaited_after(steps, (name, _awaiting(param, candidates, afiller)))
             continue
-        filler = None if terminal is None else _filler(terminal, param)
+        filler = _unclaimed(param) if terminal is None else _filler(terminal, param)
         entry: ParameterPlan = (name, candidates, fallback, param, filler)
         blocking = any(_blocks(provider, param) for provider in candidates) or (
             terminal is not None and _blocks(terminal, param)
@@ -425,6 +449,7 @@ __all__ = [
     "Planner",
     "Reach",
     "Source",
+    "Unanswered",
     "compile_async_plan",
     "compile_plan",
     "edge_deferred",

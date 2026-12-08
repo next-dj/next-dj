@@ -14,6 +14,7 @@ from next.caches import FRAMEWORK
 from next.checks import NEXT, SEO, register
 from next.checks.common import (
     WALK_HINT,
+    class_problem,
     errors_for_unknown_keys,
     get_page_roots,
     get_route_manager,
@@ -24,16 +25,27 @@ from next.csrf import csrf_url, csrf_view
 from next.forms.uid import URL_NAME_FORM_ACTION, reverse_form_action
 from next.pages.access import routed_pages
 from next.ports import form_routes_slot
-from next.utils import UNMOUNTED, PageRoot, is_route_group
+from next.utils import (
+    UNMOUNTED,
+    PageRoot,
+    is_route_group,
+    missing_dirs_trees,
+    resolve_base_dir,
+)
 
-from .backends import FILE_ROUTER_CONFIG_KEYS, FilePageBackend, PageBackend
+from .backends import (
+    FILE_ROUTER_CONFIG_KEYS,
+    FilePageBackend,
+    PageBackend,
+    RouteVisibility,
+)
 from .codes import (
     E_URLS_APP_DIRS_MISSING,
     E_URLS_APP_DIRS_NOT_BOOL,
     E_URLS_BACKEND_ENTRY_NOT_DICT,
     E_URLS_BACKEND_MISSING,
     E_URLS_BACKEND_UNKNOWN,
-    E_URLS_CONTEXT_PROCESSORS_NOT_LIST,
+    E_URLS_CONTEXT_PROCESSORS_NOT_A_SEQUENCE,
     E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS,
     E_URLS_DIRS_INVALID,
     E_URLS_DUPLICATE_PARAMETER,
@@ -48,6 +60,7 @@ from .codes import (
     E_URLS_PATTERN_PARSE_REFUSED,
     E_URLS_RESERVED_SEGMENT,
     E_URLS_REVERSE_NAME_COLLISION,
+    E_URLS_ROUTE_VISIBILITY_UNUSABLE,
     E_URLS_ROUTER_FAILED_TO_START,
     E_URLS_ROUTER_LISTING_FAILED,
 )
@@ -169,22 +182,27 @@ def _validate_file_page_backend_fields(
 
 
 def _validate_dirs_field(config: dict[str, Any], prefix: str) -> list[CheckMessage]:
-    """Validate that `DIRS`, when present, is a list of paths and segment names.
-
-    The router drops an entry it cannot read, so only this check names the cause.
-    """
+    """Validate that `DIRS`, when present, is a sequence of trees and segment names."""
     if "DIRS" not in config:
         return []
     dirs = config["DIRS"]
-    if not isinstance(dirs, list):
-        return [
-            E_URLS_DIRS_INVALID.emit(f"{prefix}.DIRS must be a list.", obj=settings)
-        ]
+    if not isinstance(dirs, list | tuple):
+        msg = f"{prefix}.DIRS must be a list or a tuple."
+        return [E_URLS_DIRS_INVALID.emit(msg, obj=settings)]
     bad = [item for item in dirs if not isinstance(item, str | os.PathLike | None)]
     if bad:
         msg = f"{prefix}.DIRS holds {bad!r}, neither a path nor a segment name."
         return [E_URLS_DIRS_INVALID.emit(msg, obj=settings)]
-    return []
+    hint = "Point it at an existing directory or give a bare name to skip a folder."
+    return [
+        E_URLS_DIRS_INVALID.emit(
+            f"{prefix}.DIRS entry {entry!r} is spelled as a path but names no "
+            "directory, so the router reads no tree from it.",
+            hint=hint,
+            obj=settings,
+        )
+        for entry in missing_dirs_trees(dirs, resolve_base_dir())
+    ]
 
 
 def _validate_pages_dir_field(
@@ -244,15 +262,18 @@ def _validate_options_field(config: dict[str, Any], prefix: str) -> list[CheckMe
 def _validate_context_processors(
     opts: dict[str, Any], prefix: str
 ) -> list[CheckMessage]:
-    """Validate the `context_processors` option as a list of strings."""
+    """Validate the `context_processors` option as a list or a tuple of strings."""
     cp = opts.get("context_processors")
-    if cp is not None and not isinstance(cp, list):
+    if cp is None:
+        return []
+    if not isinstance(cp, list | tuple):
         return [
-            E_URLS_CONTEXT_PROCESSORS_NOT_LIST.emit(
-                f"{prefix}.OPTIONS['context_processors'] must be a list.", obj=settings
+            E_URLS_CONTEXT_PROCESSORS_NOT_A_SEQUENCE.emit(
+                f"{prefix}.OPTIONS['context_processors'] must be a list or a tuple.",
+                obj=settings,
             )
         ]
-    if isinstance(cp, list) and any(not isinstance(item, str) for item in cp):
+    if any(not isinstance(item, str) for item in cp):
         return [
             E_URLS_CONTEXT_PROCESSORS_NOT_STRINGS.emit(
                 f"{prefix}.OPTIONS['context_processors'] must contain only strings.",
@@ -272,8 +293,7 @@ def _validate_options_unknown_keys(
     return [
         E_URLS_OPTIONS_UNKNOWN_KEY.emit(
             f"{prefix}.OPTIONS contains unknown key {unknown!r}. "
-            "OPTIONS only supports context_processors. "
-            "Use top-level DIRS for extra page roots.",
+            "OPTIONS only supports context_processors.",
             obj=settings,
         )
     ]
@@ -317,7 +337,7 @@ def check_next_pages_configuration(
 ) -> list[CheckMessage]:
     """Validate `PAGE_BACKENDS` inside merged `NEXT_FRAMEWORK`.
 
-    A non-dict `NEXT_FRAMEWORK` is `next.conf.E003` elsewhere, so this reads defaults.
+    A non-dict `NEXT_FRAMEWORK` is `next.conf.E006` elsewhere, so this reads defaults.
     """
     next_pages = next_framework_settings.PAGE_BACKENDS
     if len(next_pages) == 0:
@@ -336,6 +356,26 @@ def check_next_pages_configuration(
             errors.extend(_validate_config_fields(config, i))
 
     return errors
+
+
+@register(NEXT)
+def check_route_visibility(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Report a `ROUTE_VISIBILITY` naming no usable class (`next.urls.E023`)."""
+    dotted = next_framework_settings.ROUTE_VISIBILITY
+    if not isinstance(dotted, str) or not dotted:
+        return []
+    problem = class_problem(dotted, RouteVisibility)
+    if problem is None:
+        return []
+    return [
+        E_URLS_ROUTE_VISIBILITY_UNUSABLE.emit(
+            f"NEXT_FRAMEWORK['ROUTE_VISIBILITY'] {dotted!r} {problem}, so every "
+            "routed document and route table fetch raises ImproperlyConfigured.",
+            hint="Name a concrete RouteVisibility subclass, such as "
+            "'next.urls.PageRuleVisibility'.",
+            obj=settings,
+        )
+    ]
 
 
 @register(Tags.urls, Tags.templates, NEXT, SEO)
@@ -701,6 +741,7 @@ __all__ = [
     "check_next_pages_configuration",
     "check_reserved_url_parameters",
     "check_reverse_name_collisions",
+    "check_route_visibility",
     "check_url_patterns",
     "reset_collected_patterns_cache",
 ]

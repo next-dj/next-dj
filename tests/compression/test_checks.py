@@ -109,13 +109,13 @@ class TestSettingsShape:
     ) -> None:
         with _compression(BACKENDS=backends):
             (message,) = check_compression_settings()
-        assert message.id == "next.conf.E002"
+        assert message.id == "next.conf.E005"
         assert "NEXT_FRAMEWORK['COMPRESSION']['BACKENDS'] must be" in message.msg
 
     def test_misfits_of_two_settings_yield_a_wrong_shape_error_each(self) -> None:
         with _compression(MIN_SIZE="1k", STREAMS="proxy"):
             messages = check_compression_settings()
-        assert _ids(messages) == ["next.conf.E002", "next.conf.E002"]
+        assert _ids(messages) == ["next.conf.E005", "next.conf.E005"]
         assert "NEXT_FRAMEWORK['COMPRESSION']['MIN_SIZE'] must be" in messages[0].msg
         assert "'self' or 'middleware'" in messages[1].msg
 
@@ -182,7 +182,7 @@ class TestCodecs:
     def test_a_named_zstd_without_its_library_is_refused(self, scope) -> None:
         with _compression(**scope):
             (message,) = check_compression_codecs()
-        assert message.id == "next.compression.E002"
+        assert message.id == "next.compression.E004"
         assert "names the 'zstd' codec" in message.msg
         assert "pip install 'next.dj[zstd]'" in message.hint
 
@@ -216,16 +216,27 @@ class TestCodecs:
         install(monkeypatch, zstandard=fake_zstandard(), brotli=fake_brotli())
         with _compression(ORDER=["gzip", "deflate", "deflate"]):
             (message,) = check_compression_codecs()
-        assert message.id == "next.compression.E002"
+        assert message.id == "next.compression.E004"
         assert "['ORDER'] names the coding 'deflate'" in message.msg
         assert "br, gzip, zstd" in message.hint
 
     def test_no_backend_at_all(self) -> None:
+        with _compression(BACKENDS=[], ORDER=["gzip"]):
+            (message,) = check_compression_codecs()
+        assert "['ORDER'] names the coding 'gzip'" in message.msg
+        assert "(none)" in message.hint
+
+    def test_a_skipped_entry_is_reported_by_its_path_alone(self) -> None:
         with _compression(
             BACKENDS=[{"BACKEND": "next.compression.Missing"}], ORDER=["gzip"]
         ):
-            (message,) = check_compression_codecs()
-        assert "(none)" in message.hint
+            assert check_compression_codecs() == []
+            (message,) = check_compression_paths()
+        assert message.id == "next.conf.E004"
+
+    def test_the_default_order_is_never_unserved(self) -> None:
+        with _compression(BACKENDS=GZIP):
+            assert check_compression_codecs() == []
 
     def test_levels_and_windows_out_of_range(self, monkeypatch) -> None:
         install(monkeypatch, zstandard=fake_zstandard(), brotli=fake_brotli())
@@ -238,18 +249,15 @@ class TestCodecs:
         ):
             messages = check_compression_codecs()
         texts = [message.msg for message in messages]
-        assert _ids(messages) == ["next.compression.E002"] * 4
-        assert "[0]['OPTIONS']['LEVEL'] is 10, outside 1 to 9" in texts[0]
-        assert "the 'gzip' codec keeps its level 4" in texts[0]
-        assert (
-            "[0]['OPTIONS']['WINDOW'] is 15, while the 'gzip' codec takes no"
-            in (texts[1])
-        )
-        assert (
-            "[1]['OPTIONS']['WINDOW'] is 25, while the 'br' codec takes 10 to 24"
-            in (texts[2])
-        )
-        assert "[2]['OPTIONS']['LEVEL'] is 0, outside 1 to 22" in texts[3]
+        assert _ids(messages) == ["next.compression.E004"] * 4
+        expected = [
+            "[0]['OPTIONS']['LEVEL'] must be an integer from 1 to 9 for the 'gzip'",
+            "[0]['OPTIONS']['WINDOW'] must be left out for the 'gzip' codec, whose",
+            "[1]['OPTIONS']['WINDOW'] must be an integer from 10 to 24 for the 'br'",
+            "[2]['OPTIONS']['LEVEL'] must be an integer from 1 to 22 for the 'zstd'",
+        ]
+        assert all(map(str.__contains__, texts, expected))
+        assert messages[0].hint == "Write a value the codec takes, or drop the option."
 
     def test_a_zstd_window_past_what_browsers_decode_is_refused(
         self, monkeypatch
@@ -257,7 +265,9 @@ class TestCodecs:
         install(monkeypatch, zstandard=fake_zstandard())
         with _compression(BACKENDS=[_entry(ZSTD, WINDOW=24), *GZIP]):
             (message,) = check_compression_codecs()
-        assert "['WINDOW'] is 24, while the 'zstd' codec takes 10 to 23" in message.msg
+        assert (
+            "['WINDOW'] must be an integer from 10 to 23 for the 'zstd'" in message.msg
+        )
 
     def test_reset_topics_need_a_resetting_codec(self, monkeypatch) -> None:
         install(monkeypatch, zstandard=fake_zstandard(), brotli=fake_brotli())
@@ -433,7 +443,7 @@ def test_the_checks_run_under_the_next_tag() -> None:
         found.update(_ids(run_checks(tags=[NEXT])))
     assert {
         "next.compression.E001",
-        "next.compression.E002",
+        "next.compression.E004",
         "next.compression.W001",
         "next.compression.W003",
     } <= found

@@ -1,8 +1,10 @@
-"""Exceptions the URL area raises for a route it cannot build."""
+"""Exceptions the URL area raises for a route it cannot build or a value it refuses."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Self, override
+from typing import TYPE_CHECKING, Literal, Self, get_args, get_origin, override
+
+from django.core.exceptions import BadRequest
 
 
 if TYPE_CHECKING:
@@ -97,9 +99,28 @@ class ReservedURLParameterError(InvalidURLParameterError):
         )
 
 
+class ParameterValueError(BadRequest):
+    """Raised when a request carries a value its parameter cannot read as its type.
+
+    Django answers it with a 400, and the message names the parameter, never the value.
+    """
+
+    def __init__(self, name: str, expected: object) -> None:
+        """Store the name of the parameter and the type or `Literal` it was read as."""
+        self.name = name
+        self.expected = expected
+        if get_origin(expected) is Literal:
+            choices = ", ".join(repr(choice) for choice in get_args(expected))
+            takes = f"one of {choices}"
+        else:
+            takes = f"a value of type {getattr(expected, '__name__', expected)}"
+        super().__init__(f"Parameter {name!r} takes {takes}.")
+
+
 __all__ = [
     "DuplicateURLParameterError",
     "InvalidURLParameterError",
+    "ParameterValueError",
     "ReservedURLParameterError",
     "URLParameterError",
 ]

@@ -4,8 +4,7 @@ from collections.abc import Iterator
 
 import pytest
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
-from django.core.handlers.exception import response_for_exception
-from django.core.signals import got_request_exception
+from django.core.signals import got_request_exception, request_started
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 from django.test import RequestFactory
@@ -26,8 +25,10 @@ from next.diagnostics import (
     reset_failure_logs,
     status_kept,
     watch_degraded,
+    watch_request,
 )
 from next.testing import override_next_settings
+from next.utils import exception_response
 
 
 class _Backend:
@@ -277,7 +278,7 @@ class TestFailureLog:
 
         assert caplog.records == []
         assert degraded() is False
-        assert response_for_exception(request, info.value).status_code == 400
+        assert exception_response(request, info.value).status_code == 400
 
     def test_an_empty_pass_through_contains_an_intended_exception(
         self, failures: FailureLog, caplog: pytest.LogCaptureFixture, settings
@@ -564,6 +565,44 @@ class TestDegraded:
             _contained(failures, "items")
         del info.value.__notes__
         assert degraded() is False
+
+
+_WATCH = f"{watch_request.__module__}.{watch_request.__qualname__}"
+
+
+@pytest.fixture()
+def unwatched() -> Iterator[None]:
+    """Start a test with no request reset connected, restoring the state it found."""
+    connected = request_started.disconnect(dispatch_uid=_WATCH)
+    try:
+        yield
+    finally:
+        request_started.disconnect(dispatch_uid=_WATCH)
+        if connected:
+            request_started.connect(watch_request, dispatch_uid=_WATCH)
+
+
+class TestWatchRequest:
+    """Every request starts clean, whatever entry point it reaches."""
+
+    @pytest.mark.django_db()
+    def test_a_started_request_clears_an_earlier_mark(self, unwatched) -> None:
+        mark_degraded(503)
+        request_started.send(sender=None, environ={})
+        assert degraded() is False
+        assert degraded_status() is None
+
+    def test_a_clean_render_asks_no_reset_of_a_request(self, unwatched) -> None:
+        watch_degraded()
+        assert degraded() is False
+        assert request_started.disconnect(dispatch_uid=_WATCH) is False
+
+    @pytest.mark.parametrize("status", [None, 503])
+    def test_a_mark_asks_the_next_request_to_start_clean(
+        self, unwatched, status: int | None
+    ) -> None:
+        mark_degraded(status)
+        assert request_started.disconnect(dispatch_uid=_WATCH) is True
 
 
 class TestDegradedStatus:

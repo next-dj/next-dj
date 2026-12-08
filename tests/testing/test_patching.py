@@ -1,21 +1,21 @@
 import pytest
 from django.conf import settings as django_settings
 
+from next.assets.collector import AssetCollector
+from next.assets.manager import AssetManager, get_asset_manager
 from next.components.manager import components_manager
-from next.deps import Depends, UnknownDependencyError, resolver
+from next.deps import Depends, UnknownDependencyError, current_resolver
 from next.forms import ActionRegistration, FormActionNotFoundError
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
-from next.static.collector import StaticCollector
-from next.static.manager import StaticManager, get_static_manager
 from next.testing.patching import (
-    StaticCollectorProxy,
+    AssetCollectorProxy,
     override_component_backends,
     override_dependency,
     override_form_action,
     override_next_settings,
     override_provider,
-    patch_static_collector,
+    patch_asset_collector,
 )
 from tests.support import DeferringProvider, bound_dependency
 
@@ -52,39 +52,39 @@ class TestOverrideDependency:
     """`override_dependency` binds `Depends(name)` for the block."""
 
     def test_sets_and_restores(self) -> None:
-        resolver.unregister_dependency("x_value")
+        current_resolver().unregister_dependency("x_value")
         with override_dependency("x_value", 42):
-            bound = resolver.get_dependency("x_value")
+            bound = current_resolver().get_dependency("x_value")
             assert bound is not None
             assert bound() == 42
-        assert resolver.get_dependency("x_value") is None
+        assert current_resolver().get_dependency("x_value") is None
 
     def test_preserves_existing_binding(self) -> None:
         with bound_dependency("y_value", lambda: "orig"):
             with override_dependency("y_value", "temp"):
-                inside = resolver.get_dependency("y_value")
+                inside = current_resolver().get_dependency("y_value")
                 assert inside is not None
                 assert inside() == "temp"
-            after = resolver.get_dependency("y_value")
+            after = current_resolver().get_dependency("y_value")
             assert after is not None
             assert after() == "orig"
 
     def test_restores_on_exception(self) -> None:
-        resolver.unregister_dependency("z")
+        current_resolver().unregister_dependency("z")
         with pytest.raises(RuntimeError), override_dependency("z", 1):
             raise _BOOM
-        assert resolver.get_dependency("z") is None
+        assert current_resolver().get_dependency("z") is None
 
     def test_resolves_inside_the_block_and_raises_outside(self) -> None:
-        resolver.unregister_dependency("w_value")
+        current_resolver().unregister_dependency("w_value")
 
         def view(w_value: int = Depends("w_value")) -> int:
             return w_value
 
         with override_dependency("w_value", 7):
-            assert resolver.resolve_dependencies(view) == {"w_value": 7}
+            assert current_resolver().resolve_dependencies(view) == {"w_value": 7}
         with pytest.raises(UnknownDependencyError):
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
 
 
 def _takes_flag(flag: str = "") -> None:
@@ -97,21 +97,23 @@ class TestOverrideProvider:
     def test_wins_over_default(self) -> None:
         stub = DeferringProvider()
         with override_provider(stub):
-            assert resolver.resolve_dependencies(_takes_flag) == {"flag": "STUB"}
-        assert resolver.resolve_dependencies(_takes_flag) == {"flag": ""}
+            assert current_resolver().resolve_dependencies(_takes_flag) == {
+                "flag": "STUB"
+            }
+        assert current_resolver().resolve_dependencies(_takes_flag) == {"flag": ""}
 
     def test_restores_on_exception(self) -> None:
         stub = DeferringProvider()
         with pytest.raises(RuntimeError), override_provider(stub):
             raise _BOOM
-        assert resolver.resolve_dependencies(_takes_flag) == {"flag": ""}
+        assert current_resolver().resolve_dependencies(_takes_flag) == {"flag": ""}
 
     def test_bumps_the_providers_version_on_enter_and_exit(self) -> None:
-        resolver._sync_providers()
-        version = resolver._providers_version
+        current_resolver()._sync_providers()
+        version = current_resolver()._providers_version
         with override_provider(DeferringProvider()):
-            assert resolver._providers_version == version + 1
-        assert resolver._providers_version == version + 2
+            assert current_resolver()._providers_version == version + 1
+        assert current_resolver()._providers_version == version + 2
 
 
 class TestOverrideFormAction:
@@ -204,31 +206,31 @@ class TestOverrideComponentBackends:
         assert components_manager.backends
 
 
-class TestPatchStaticCollector:
-    """`patch_static_collector` swaps `create_collector` and restores it."""
+class TestPatchAssetCollector:
+    """`patch_asset_collector` swaps `create_collector` and restores it."""
 
     def test_replaces_factory_and_captures_collector(self) -> None:
-        manager = get_static_manager()
-        with patch_static_collector() as proxy:
-            assert isinstance(proxy, StaticCollectorProxy)
+        manager = get_asset_manager()
+        with patch_asset_collector() as proxy:
+            assert isinstance(proxy, AssetCollectorProxy)
             collector = manager.create_collector()
             assert proxy.collector is collector
-        assert manager.create_collector.__func__ is StaticManager.create_collector
+        assert manager.create_collector.__func__ is AssetManager.create_collector
 
     def test_custom_factory(self) -> None:
-        sentinel = StaticCollector()
-        manager = get_static_manager()
-        with patch_static_collector(lambda: sentinel) as proxy:
+        sentinel = AssetCollector()
+        manager = get_asset_manager()
+        with patch_asset_collector(lambda: sentinel) as proxy:
             out = manager.create_collector()
             assert out is sentinel
             assert proxy.collector is sentinel
 
     def test_a_block_that_builds_nothing_leaves_the_proxy_empty(self) -> None:
-        with patch_static_collector() as proxy:
+        with patch_asset_collector() as proxy:
             assert proxy.collector is None
 
     def test_restores_after_exception(self) -> None:
-        manager = get_static_manager()
-        with pytest.raises(RuntimeError), patch_static_collector():
+        manager = get_asset_manager()
+        with pytest.raises(RuntimeError), patch_asset_collector():
             raise _BOOM
-        assert manager.create_collector.__func__ is StaticManager.create_collector
+        assert manager.create_collector.__func__ is AssetManager.create_collector

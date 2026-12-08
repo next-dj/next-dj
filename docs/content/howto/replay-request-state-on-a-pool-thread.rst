@@ -79,6 +79,9 @@ The backend below reads the schema the tenant middleware put on the request and 
 ``capture`` runs in the view once per database alias, and ``None`` replays nothing for that alias.
 ``apply`` runs on the pool thread right before the first statement of the job that reads or writes data, inside a transaction the replay opens and commits when the job ends, so a ``set_config(..., true)`` or ``SET LOCAL`` stays local to it and never leaks to the next job on that connection.
 A job that opens its own ``atomic`` block gets the state replayed inside that block instead.
+Django tells an execute wrapper nothing when a transaction ends, so the replay registers a no-op :func:`~django.db.transaction.on_commit` hook in that block and replays again once the hook is gone.
+A test that collects the commit hooks of such a job with :meth:`~django.test.TestCase.captureOnCommitCallbacks` sees that hook among them.
+The check reads the list of hooks Django keeps on the connection, and on a list of an unknown shape the state replays before every data statement instead.
 
 Replay a thread-local
 ~~~~~~~~~~~~~~~~~~~~~

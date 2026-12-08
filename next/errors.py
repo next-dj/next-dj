@@ -59,7 +59,7 @@ def _setting_address(setting: str, scope: str | None = None) -> str:
 
 
 class SettingError(ImproperlyConfigured):
-    """Raised for a `NEXT_FRAMEWORK` value a system check names as unusable.
+    """Raised for a setting value a system check names as unusable.
 
     A check that meets one yields to the check of that value, so it reports once.
     """
@@ -88,7 +88,7 @@ class BackendNotSubclassError(ImproperlyConfigured):
         """Store the named class and the family root it stands outside of."""
         self.dotted = dotted
         self.base_name = base_name
-        super().__init__(f"Backend {dotted!r} is not a {base_name} subclass.")
+        super().__init__(f"Backend {dotted!r} is not a subclass of {base_name}.")
 
 
 class SettingNotSubclassError(SettingError):
@@ -103,8 +103,8 @@ class SettingNotSubclassError(SettingError):
         self.dotted = dotted
         self.base_name = base_name
         super().__init__(
-            f"{_setting_address(setting, scope)} {dotted!r} is not a {base_name} "
-            "subclass."
+            f"{_setting_address(setting, scope)} {dotted!r} is not a subclass of "
+            f"{base_name}."
         )
 
 
@@ -134,16 +134,23 @@ class SettingShapeError(SettingError):
 
 
 class AsyncCallableError(ImproperlyConfigured):
-    """Raised when a page, context, action or form hook callable is `async def`."""
+    """Raised for an `async def` action or form hook, and for any async generator."""
 
-    def __init__(self, role: str, subject: str) -> None:
-        """Store the role and the described callable, naming the sync bridge."""
+    def __init__(self, role: str, subject: str, *, generator: bool = False) -> None:
+        """Store the role, the described callable and whether it is an async generator.
+
+        The message names the kind refused, then what each role takes.
+        """
         self.role = role
         self.subject = subject
+        self.generator = generator
+        kind = "an async generator" if generator else "an 'async def' function"
         super().__init__(
-            f"The {role} {subject} is async. next.dj pages, context and actions "
-            "are sync, so a call would hand back a coroutine nobody awaits. Declare "
-            "it with 'def' and reach async code through asgiref.sync.async_to_sync."
+            f"The {role} {subject} is {kind}, which its call cannot take. A render, "
+            "a context or a metadata callable may be 'async def' and return its "
+            "value, but never an async generator. An action handler, a form hook and "
+            "a form factory are plain 'def' functions that reach async code through "
+            "asgiref.sync.async_to_sync."
         )
 
 

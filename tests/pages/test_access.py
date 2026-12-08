@@ -18,9 +18,7 @@ from next.pages.access import (
     forget_page_access,
     owner_access,
     page_access,
-    refusal,
     refuse_broken,
-    render_guard,
     url_lookup,
 )
 from next.pages.errors import PageModuleImportError
@@ -690,7 +688,7 @@ class TestEnforce:
 
 
 class TestRefusal:
-    """`refusal()` redirects to login, raises a 403, or raises for a broken chain."""
+    """A rule alone redirects to login, raises a 403, or raises for a broken chain."""
 
     def test_a_denied_permission_raises_403(self, root, rf: RequestFactory) -> None:
         page_path = write_page(
@@ -700,7 +698,7 @@ class TestRefusal:
         request.user = PermissionHolder()
 
         with routed(root), pytest.raises(PermissionDenied):
-            refusal(page_path, request, {}, {})
+            page.admission(page_path, request, {}, {}, guards=False)
 
     def test_a_broken_page_above_raises_its_import_failure(
         self, root, rf: RequestFactory
@@ -713,7 +711,7 @@ class TestRefusal:
             routed(root),
             pytest.raises(PageModuleImportError, match="failed to import"),
         ):
-            refusal(page_path, request, {}, {})
+            page.admission(page_path, request, {}, {}, guards=False)
 
     def test_a_fixed_page_above_applies_on_the_next_request(self, root) -> None:
         declaring = write_guard(root, "raise RuntimeError('boom')\n")
@@ -864,48 +862,3 @@ class TestOwnerAccess:
     def test_a_file_outside_every_tree_has_no_owner(self, root, tmp_path) -> None:
         with routed(root):
             assert owner_access(tmp_path / "elsewhere" / "forms.py") is None
-
-
-_RENDERS = "def render(request):\n    return 'ok'\n"
-
-
-class TestRenderGuard:
-    """A page-scoped action answers to the `render()` of the page in its directory."""
-
-    @pytest.mark.parametrize("debug", [False, True])
-    def test_a_page_with_render_guards_the_files_beside_it(self, root, debug) -> None:
-        page_path = write_page(root, "a", _RENDERS)
-        beside = str(root / "a" / "forms.py")
-
-        with routed(root), override_settings(DEBUG=debug):
-            first = render_guard(beside, "page")
-            second = render_guard(beside, "page")
-
-        assert (first, second) == (page_path, page_path)
-
-    @pytest.mark.parametrize(
-        ("source", "scope"), [(_RENDERS, "shared"), ('template = "ok"\n', "page")]
-    )
-    def test_nothing_guards_without_a_page_render(self, root, source, scope) -> None:
-        page_path = write_page(root, "a", source)
-
-        with routed(root):
-            assert render_guard(str(page_path), scope) is None
-
-    def test_a_file_outside_every_tree_has_no_guard(self, root, tmp_path) -> None:
-        with routed(root):
-            assert (
-                render_guard(str(tmp_path / "elsewhere" / "forms.py"), "page") is None
-            )
-
-    def test_a_page_loaded_again_is_read_again(self, root) -> None:
-        page_path = write_page(root, "a", 'template = "ok"\n')
-
-        with routed(root):
-            before = render_guard(str(page_path), "page")
-            page_path.write_text(_RENDERS)
-            touch_later(page_path)
-            load_python_module_memo(page_path)
-            after = render_guard(str(page_path), "page")
-
-        assert (before, after) == (None, page_path)

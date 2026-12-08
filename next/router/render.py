@@ -9,10 +9,7 @@ import json
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Final
 
-from next.caches import SETTINGS, LruCache
-from next.conf.router import router_enabled
-from next.ports import ScriptShare
-from next.static.runtime import (
+from next.assets.runtime import (
     BOUNDARIES_CHUNK_KEY,
     INTENT_CHUNK_KEY,
     ROUTER_CHUNK_KEY,
@@ -20,14 +17,17 @@ from next.static.runtime import (
     nonce_attr,
     payload_entry,
 )
+from next.caches import SETTINGS, LruCache
+from next.conf.router import router_enabled
+from next.ports import ScriptShare
 from next.wire import ASSET_ATTR
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from next.assets.collector import AssetCollector
     from next.ports import ScriptRender
-    from next.static.collector import StaticCollector
 
 
 ASSETS_MARK: Final = "nx:a"
@@ -99,7 +99,7 @@ class RouterRender:
         self.intent: str | None = None
 
     @property
-    def collector(self) -> StaticCollector | None:
+    def collector(self) -> AssetCollector | None:
         """Return the collector of the injected page, `None` before the injection."""
         return None if self.page is None else self.page.collector
 

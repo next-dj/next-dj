@@ -46,8 +46,6 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "CompositeComponentRenderer",
             "ContextFunction",
             "FileComponentsBackend",
-            "ModuleCache",
-            "ModuleLoader",
             "SimpleComponentRenderer",
             "checks",
             "collect_visible_components",
@@ -85,6 +83,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "UNDECIDED",
             "Consent",
             "ConsentBackend",
+            "ConsentProvider",
             "CookieConsentBackend",
             "checks",
             "consent_categories",
@@ -116,12 +115,13 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "ReadingParameterProvider",
             "RegisteredParameterProvider",
             "ResolutionContext",
+            "UnansweredParameterError",
             "UnboundObjectError",
             "UnknownDependencyError",
             "bind_dep_cache",
+            "current_resolver",
             "provider_registry",
             "render_dep_cache",
-            "resolver",
             "rows",
             "signals",
         }
@@ -219,7 +219,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "ActionOwners",
             "DeferralSink",
             "FormRoutes",
-            "LayerLoading",
+            "PagePass",
             "PageScan",
             "PageScripts",
             "PageViews",
@@ -232,13 +232,14 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "ScriptShare",
             "SeoRoutes",
             "ServerLoad",
-            "StaticAssets",
+            "Assets",
+            "TemplatePass",
             "ZoneMarking",
             "action_owners_slot",
             "deferrals_slot",
             "form_routes_slot",
-            "layer_loading_slot",
             "marked_zones",
+            "page_passes",
             "page_scan_slot",
             "page_scripts",
             "page_views_slot",
@@ -249,8 +250,8 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "server_backlog",
             "server_load_slot",
             "stamp_router",
-            "stash_layer_loading",
-            "static_assets_slot",
+            "assets_slot",
+            "template_pass_slot",
             "zone_marking_slot",
         }
     ),
@@ -335,7 +336,6 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
     ),
     "next.server": frozenset(
         {
-            "NextStatReloader",
             "get_framework_filesystem_roots_for_linking",
             "iter_all_autoreload_watch_specs",
             "register_autoreload_watch_spec",
@@ -345,7 +345,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
     "next.site": frozenset(
         {"SiteOriginError", "site_indexable", "site_origin", "site_url"}
     ),
-    "next.static": frozenset(
+    "next.assets": frozenset(
         {
             "AssetDiscovery",
             "DedupStrategy",
@@ -358,7 +358,6 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "JsonJsContextSerializer",
             "KindRegistry",
             "LastWinsPolicy",
-            "NextAppDirectoriesFinder",
             "NextScriptBuilder",
             "NextStaticFilesFinder",
             "PlaceholderRegistry",
@@ -366,23 +365,22 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "PydanticJsContextSerializer",
             "RaiseOnConflictPolicy",
             "ScriptInjectionPolicy",
-            "StaticAsset",
-            "StaticAssetNotFoundError",
-            "StaticAssetTraversalError",
-            "StaticBackend",
-            "StaticCollector",
+            "AssetNotFoundError",
+            "AssetTraversalError",
+            "AssetBackend",
+            "AssetCollector",
+            "CollectedAsset",
             "StaticFilesBackend",
-            "StaticManager",
+            "AssetManager",
             "UrlDedup",
             "checks",
             "collect_component_assets",
             "default_kinds",
-            "default_manager",
             "default_placeholders",
             "default_stems",
-            "get_static_manager",
+            "get_asset_manager",
             "register_defaults",
-            "reset_default_manager",
+            "reset_asset_manager",
             "resolve_serializer",
             "signals",
             "static_name",
@@ -462,7 +460,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "SocketTicket",
             "SseEvent",
             "SseReader",
-            "StaticCollectorProxy",
+            "AssetCollectorProxy",
             "StreamedChunk",
             "StreamedPage",
             "WebSocketCommunicator",
@@ -477,7 +475,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "capture_framework_signals",
             "capture_published",
             "capture_signals",
-            "clear_loaded_dirs",
+            "reset_loaded_pages",
             "code_problems",
             "declared_layouts",
             "eager_load_components",
@@ -493,6 +491,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "init_payload",
             "issue_boundary_token",
             "issue_socket_ticket",
+            "loaded_module",
             "make_resolution_context",
             "memory_broker",
             "override_component_backends",
@@ -503,7 +502,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "override_websocket_mount",
             "parallel_boundaries",
             "parse_sitemap",
-            "patch_static_collector",
+            "patch_asset_collector",
             "read_stream",
             "render_component_by_name",
             "render_page",
@@ -529,6 +528,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
             "AtomicScope",
             "TransactionRule",
             "atomic_scope",
+            "on_commit",
             "request_atomic",
             "skip_atomic_requests",
         }
@@ -537,11 +537,7 @@ AREA_EXPORTS: dict[str, frozenset[str]] = {
 }
 
 # Class names two areas both export, each with why both stay. The list only shrinks.
-TWINS: dict[str, str] = {
-    "Position": "a realtime topic sequence and a component walk, both shipped before",
-    "Route": "a realtime handler binding and a routed page, both shipped before",
-    "Script": "a Redis broker script and a page script, both shipped before",
-}
+TWINS: dict[str, str] = {}
 
 
 def _exported(tree: ast.Module) -> set[str]:
@@ -692,7 +688,7 @@ class TestExportedTwins:
 
     def test_the_scan_reads_the_exports(self) -> None:
         found = exported_classes()
-        assert found["Route"] == {"realtime", "urls"}
+        assert found["EventRoute"] == {"realtime"}
         assert found["Source"] == {"caches"}
 
     def test_no_two_areas_export_one_class_name(self) -> None:

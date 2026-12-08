@@ -353,16 +353,17 @@ def _lazy_page(directory: Path, *, asynchronous: bool, fail: bool = False) -> Pa
     page_file.write_text(
         "from asgiref.sync import sync_to_async\n"
         "from django.contrib.auth.models import Group\n"
-        "from django.db import connection, transaction\n"
+        "from django.db import connection\n"
         "from next.pages import page\n"
+        "from next.transactions import on_commit\n"
         f"{_LAZY}\n"
         "EVENTS = []\n\n\n"
         "def _write():\n"
         "    EVENTS.append(f'before={connection.in_atomic_block}')\n"
-        "    transaction.on_commit(lambda: EVENTS.append('early'))\n"
+        "    on_commit(lambda: EVENTS.append('early'))\n"
         "    Group.objects.create(name='from-page')\n"
         "    EVENTS.append(f'after={connection.in_atomic_block}')\n"
-        "    transaction.on_commit(lambda: EVENTS.append('commit'))\n\n\n"
+        "    on_commit(lambda: EVENTS.append('commit'))\n\n\n"
         f"{render}"
     )
     return page_file

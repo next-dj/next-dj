@@ -48,7 +48,7 @@ gzip needs nothing, zstd comes from the standard library from Python 3.14 and fr
 
    uv add "next.dj[zstd,brotli]"
 
-A codec named in ``ORDER`` or ``BACKENDS`` whose library is missing is :checkcode:`next.compression.E002`, with the extra to install in its hint.
+A codec named in ``ORDER`` or ``BACKENDS`` whose library is missing is :checkcode:`next.compression.E004`, with the extra to install in its hint.
 With ``STREAMS`` set to ``"middleware"``, a ``MIDDLEWARE`` without this middleware is :checkcode:`next.compression.W003`, since no page stream is then compressed.
 
 Know what is compressed
@@ -81,8 +81,10 @@ Tune it
    }
 
 ``BACKENDS`` replaces the default list whole, so it names every codec the project offers.
+An ``ORDER`` written beside it names only codings of those entries, as a coding no entry serves is :checkcode:`next.compression.E004` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first response that negotiates a coding.
 ``LEVEL`` in the ``OPTIONS`` of an entry sets the compression level of that codec, and a ``WINDOW`` left out keeps the window of the codec.
-A level outside the range of the codec is :checkcode:`next.compression.E002`, and an option other than ``LEVEL`` and ``WINDOW`` is :checkcode:`next.conf.E002`.
+A level outside the range of the codec is :checkcode:`next.compression.E004` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` at the first response that negotiates a coding.
+An option other than ``LEVEL`` and ``WINDOW`` is :checkcode:`next.conf.E005`.
 ``MIN_SIZE`` is the smallest buffered body that is compressed.
 ``EXCLUDE`` names a callable that takes the request and the response and returns ``True`` to keep the response plain.
 

@@ -42,6 +42,26 @@ describe("the golden route table", () => {
 describe("the route decision", () => {
   const wire: Wire = { base: "/", slash: false, routes: ["-a/b/$", "+a/[^/]+/$"] };
 
+  it.each([
+    null,
+    [],
+    "table",
+    {},
+    { base: "/" },
+    { routes: [] },
+    { base: 1, routes: [] },
+  ])("refuses to read %j as a table", (answer) => {
+    expect(() => readTable(answer)).toThrow("malformed route table");
+  });
+
+  it("redirects no slash unless the table says so", () => {
+    expect(readTable({ base: "/", routes: [] })).toEqual({
+      base: "/",
+      slash: false,
+      rows: [],
+    });
+  });
+
   it("owns nothing before the table loads", () => {
     expect(isPage(undefined, at("/a/x/"))).toBe(false);
   });

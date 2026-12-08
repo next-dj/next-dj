@@ -280,7 +280,7 @@ class TestMisshapenSettings:
     @pytest.mark.parametrize(
         ("key", "value", "address"),
         [
-            ("STATIC_VERSION", 5, "['STATIC_VERSION']"),
+            ("ASSET_VERSION", 5, "['ASSET_VERSION']"),
             ("DEFER", {"MAX_DEPTH": 0}, "['DEFER']['MAX_DEPTH']"),
             ("BOUNDARIES", {"KINDS": "x"}, "['BOUNDARIES']['KINDS']"),
             ("ROUTER", {"PREFETCH": "hover"}, "['ROUTER']['PREFETCH']"),
@@ -297,8 +297,8 @@ class TestMisshapenSettings:
         ):
             _run(skip_checks=False)
         report = str(raised.value)
-        assert f"(next.conf.E002) NEXT_FRAMEWORK{address} must be" in report
-        assert re.findall(r"\((?:\w+\.)+E\d+\)", report) == ["(next.conf.E002)"]
+        assert f"(next.conf.E005) NEXT_FRAMEWORK{address} must be" in report
+        assert re.findall(r"\((?:\w+\.)+E\d+\)", report) == ["(next.conf.E005)"]
         assert uvicorn == []
 
 

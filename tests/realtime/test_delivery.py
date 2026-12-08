@@ -94,7 +94,7 @@ def test_publish_on_commit_registers_on_requested_alias(
     def capture(callback, using=None, **kwargs):
         registered.update(callback=callback, using=using, options=kwargs)
 
-    monkeypatch.setattr(delivery.transaction, "on_commit", capture)
+    monkeypatch.setattr(delivery.transactions, "on_commit", capture)
     publish("poll:db-alias", Patches(None).refresh(zone="results"), using="analytics")
     assert registered["using"] == "analytics"
     assert registered["options"] == {"robust": True}
@@ -152,7 +152,7 @@ def test_publish_deferred_payload_mutation_is_not_delivered(
 ) -> None:
     callbacks = []
     monkeypatch.setattr(
-        delivery.transaction,
+        delivery.transactions,
         "on_commit",
         lambda callback, **kwargs: callbacks.append(callback),
     )

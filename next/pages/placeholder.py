@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast
 from urllib.parse import quote, unquote
 
-from django.template.base import DebugLexer, TokenType
+from django.template.base import TokenType
+
+from next import djx
 
 
 if TYPE_CHECKING:
@@ -68,7 +70,7 @@ def unquote_source(bit: str) -> Path | None:
 
 def _tokens(content: str) -> Iterator[tuple[TokenType, str, int, int]]:
     """Yield the type, the contents and the bounds of every token Django lexes."""
-    for token in DebugLexer(content).tokenize():
+    for token in djx.DebugLexer(content).tokenize():
         # The debug lexer records token bounds that the plain lexer leaves unset.
         start, end = cast("tuple[int, int]", token.position)
         yield token.token_type, token.contents, start, end

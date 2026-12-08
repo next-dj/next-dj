@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from notes.models import Note, Tenant
 from notes.themes import DEFAULT_ACCENT
 
-from next.testing import assert_metadata
+from next.testing import assert_metadata, envelope_of
 
 
 pytestmark = pytest.mark.django_db
@@ -310,6 +310,8 @@ class TestNoteEditFormPermissionHooks:
         body = response.content.decode()
         assert "Locked note" in body
         assert re.search(r"<button[^>]*\sdisabled(?=[\s>])", body) is not None
+        assert re.search(r"<input[^>]*name=\"title\"[^>]*\sdisabled(?=[\s/>])", body)
+        assert re.search(r"<textarea[^>]*name=\"body\"[^>]*\sdisabled(?=[\s>])", body)
 
     @override_settings(DEBUG=False)
     def test_unlocked_note_editor_keeps_the_save_button_live(
@@ -318,7 +320,10 @@ class TestNoteEditFormPermissionHooks:
         response = next_client.get(f"/notes/{acme_note.pk}/edit/", HTTP_X_TENANT="acme")
         body = response.content.decode()
         assert "Locked note" not in body
-        assert re.search(r"<button[^>]*\sdisabled(?=[\s>])", body) is None
+        assert (
+            re.search(r"<(button|input|textarea)[^>]*\sdisabled(?=[\s/>])", body)
+            is None
+        )
 
     @override_settings(DEBUG=False)
     def test_suspended_tenant_is_denied_with_403(
@@ -336,7 +341,7 @@ class TestNoteEditFormPermissionHooks:
         assert acme_note.body != "tenant is suspended"
 
     @override_settings(DEBUG=False)
-    def test_view_hook_denies_before_get_initial_404(
+    def test_suspended_tenant_is_refused_before_the_note_lookup(
         self, next_client: NextClient, acme_note: Note, globex: Tenant
     ) -> None:
         Tenant.objects.filter(pk=globex.pk).update(is_active=False)
@@ -349,6 +354,30 @@ class TestNoteEditFormPermissionHooks:
         assert response.status_code == 403
         acme_note.refresh_from_db()
         assert acme_note.title != "hijack"
+
+    @override_settings(DEBUG=False)
+    def test_suspended_tenant_creates_no_note(
+        self, next_client: NextClient, acme: Tenant
+    ) -> None:
+        Tenant.objects.filter(pk=acme.pk).update(is_active=False)
+        response = next_client.post_action(
+            "note_create_form",
+            {"title": "from suspended", "body": "x"},
+            origin="/notes/new/",
+            HTTP_X_TENANT="acme",
+        )
+        assert response.status_code == 403
+        assert response.content == b"This workspace is suspended and read-only."
+        assert not Note.objects.filter(title="from suspended").exists()
+
+    @override_settings(DEBUG=False)
+    def test_suspended_tenant_still_reads(
+        self, next_client: NextClient, acme: Tenant, acme_note: Note
+    ) -> None:
+        Tenant.objects.filter(pk=acme.pk).update(is_active=False)
+        listing = next_client.get("/notes/", HTTP_X_TENANT="acme")
+        assert listing.status_code == 200
+        assert acme_note.title in listing.content.decode()
 
 
 class TestNoteEditFormErrorRerender:
@@ -382,7 +411,7 @@ class TestNoteCreate:
         assert response.status_code == 200
         body = response.content.decode()
         assert "Create note" in body
-        assert "Live preview" in body
+        assert "data-markdown-preview" in body
 
     @override_settings(DEBUG=False)
     def test_post_creates_note_and_redirects_to_edit(
@@ -453,20 +482,37 @@ class TestNoteEditPage:
         assert response.status_code == 200
         body = response.content.decode()
         assert acme_note.title in body
-        assert "Live preview" in body
+        assert "data-markdown-preview" in body
 
     @override_settings(DEBUG=False)
-    def test_edit_page_prefixes_component_module(
+    def test_edit_page_prefixes_component_stylesheet(
         self, next_client: NextClient, acme_note: Note
     ) -> None:
         response = next_client.get(f"/notes/{acme_note.pk}/edit/", HTTP_X_TENANT="acme")
         body = response.content.decode()
-        assert (
-            '<script type="module" '
-            f'src="/_t/acme/static/next/components/markdown_preview.mjs?v={BUILD_ID}">'
-            in body
+        prefixed = f"/_t/acme/static/next/components/markdown_preview.css?v={BUILD_ID}"
+        assert f'href="{prefixed}"' in body
+        assert 'href="/static/next/components/markdown_preview.css' not in body
+        assert "markdown_preview.mjs" not in body
+
+    @override_settings(DEBUG=False)
+    def test_a_blur_probe_morphs_the_zone_with_the_server_preview(
+        self, next_client: NextClient, acme_note: Note
+    ) -> None:
+        response = next_client.post_action(
+            "note_edit_form",
+            {"title": "", "body": "# Draft\n\n[x](java\nscript:alert(1))"},
+            origin=f"/notes/{acme_note.pk}/edit/",
+            partial=("note-form",),
+            headers={"X-Next-Validate": "body"},
+            HTTP_X_TENANT="acme",
         )
-        assert 'src="/static/next/components/markdown_preview.mjs"' not in body
+        zone = envelope_of(response).html_for_zone("note-form")
+        pane = zone.split("data-markdown-preview", 1)[1]
+        assert "<h1>Draft</h1>" in pane
+        assert "script:" not in pane
+        acme_note.refresh_from_db()
+        assert "Draft" not in acme_note.body
 
     @override_settings(DEBUG=False)
     def test_another_tenants_note_answers_404(

@@ -15,6 +15,8 @@ class Rule(StrEnum):
     HOLDER = "holder"
     GLOBAL = "global"
     VARS = "vars"
+    COUNTER = "counter"
+    LOCAL = "local"
 
 
 _ADVICE: dict[Rule, str] = {
@@ -38,13 +40,24 @@ _ADVICE: dict[Rule, str] = {
     ),
     Rule.GLOBAL: "a rebound global. Hold the value in `Memo(depends=...)` instead.",
     Rule.VARS: (
-        "a bare `vars()` view. Use `instance_dict()` from next.caches, which states "
-        "that the owner's resets keep it current."
+        "a bare `vars()` view of another object. Read its attributes, or hold the "
+        "value in a primitive of next.caches that names its sources."
+    ),
+    Rule.COUNTER: (
+        "a module-level `itertools.count`. Draw from `SERIALS` of next.caches, or "
+        "make the version a `Source` when memos compare it."
+    ),
+    Rule.LOCAL: (
+        "a module-level `threading.local`, which no source resets. Hold the value of a "
+        "thread in `PerThread(build, depends=...)` from next.caches, and a stack of "
+        "nested blocks in a `ContextVar` set and reset around them."
     ),
 }
 
 _FUNCTOOLS = frozenset({"cache", "lru_cache"})
-_CACHES = frozenset({"BoundedCache", "PageCache", "LruCache"})
+_CACHES = frozenset(
+    {"BoundedCache", "PageCache", "LruCache", "Memo", "KeyedMemo", "Lazy", "PerThread"}
+)
 _CONTAINERS = frozenset(
     {
         "dict",
@@ -201,6 +214,17 @@ def _assigned(statement: ast.stmt) -> tuple[list[str], ast.expr | None]:
     return [], None
 
 
+def _imported(tree: ast.Module, module: str, name: str) -> frozenset[str]:
+    """Name every alias the module imports `name` of `module` under."""
+    return frozenset(
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == module
+        for alias in node.names
+        if alias.name == name
+    )
+
+
 def _attach_targets(tree: ast.Module) -> tuple[list[str], set[str]]:
     """Return the functions and the objects whose resets the module attaches."""
     functions: list[str] = []
@@ -257,6 +281,10 @@ class _Module:
         self.classes = {
             node.name: node for node in self.tree.body if isinstance(node, ast.ClassDef)
         }
+        self.counts = _imported(self.tree, "itertools", "count")
+        self.locals = _imported(self.tree, "threading", "local")
+        self.local_classes: frozenset[str] = frozenset()
+        self.local_classes = self._local_classes()
 
     def units(self) -> list[Unit]:
         found = list(self._body(self.tree.body, "", module=True))
@@ -300,9 +328,61 @@ class _Module:
             return None if declared else Rule.UNDECLARED
         if _is_container(value):
             return Rule.CONTAINER if name in self.written else None
-        if module and called == "vars":
+        return self._module_rule(name, value, called) if module else None
+
+    def _module_rule(
+        self, name: str, value: ast.Call, called: str | None
+    ) -> Rule | None:
+        """Return the rule a module-level call other than a cache or container takes."""
+        if called == "vars":
             return Rule.VARS
-        return Rule.HOLDER if module and self._holds(name, called) else None
+        if self._counts(value):
+            return Rule.COUNTER
+        if self._thread_local(value.func):
+            return Rule.LOCAL
+        return Rule.HOLDER if self._holds(name, called) else None
+
+    def _counts(self, value: ast.Call) -> bool:
+        """Whether `value` calls `itertools.count`, by the module or by its own name."""
+        target = value.func
+        if isinstance(target, ast.Attribute):
+            return (
+                target.attr == "count"
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "itertools"
+            )
+        return isinstance(target, ast.Name) and target.id in self.counts
+
+    def _thread_local(self, target: ast.expr) -> bool:
+        """Whether `target` names `threading.local` or a class of the module on it."""
+        if isinstance(target, ast.Attribute):
+            return (
+                target.attr == "local"
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "threading"
+            )
+        return isinstance(target, ast.Name) and (
+            target.id in self.locals or target.id in self.local_classes
+        )
+
+    def _local_classes(self) -> frozenset[str]:
+        """Name every class of the module that `threading.local` underlies."""
+        found: set[str] = set()
+        grown = True
+        while grown:
+            grown = False
+            for cls in self.classes.values():
+                if cls.name in found:
+                    continue
+                if any(self._local_base(base, found) for base in cls.bases):
+                    found.add(cls.name)
+                    grown = True
+        return frozenset(found)
+
+    def _local_base(self, base: ast.expr, found: set[str]) -> bool:
+        return self._thread_local(base) or (
+            isinstance(base, ast.Name) and base.id in found
+        )
 
     def _holds(self, name: str, called: str | None) -> bool:
         cls = self.classes.get(called or "")

@@ -26,6 +26,8 @@ from django.urls import Resolver404, resolve
 from django.utils.http import parse_http_date_safe
 from django.utils.translation import get_language_from_path, override
 
+from next.caches import FORK
+from next.csrf import csrf_header_name
 from next.forms.transport import (
     DISPATCHED_SCOPE_KEY,
     ROTATION,
@@ -47,6 +49,7 @@ _TOKEN: Final = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _UNSAFE_VALUE: Final = re.compile(r"[\r\n\0]")
 _MARKER: Final = TRANSPORT_HEADER.lower()
 _LIVE: set["asyncio.Task[None]"] = set()
+FORK.attach(_LIVE.clear)
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,12 +103,10 @@ def cookie_header(scope: WebSocketScope) -> str:
     return "; ".join(value.rstrip("; ") for value in scope_headers(scope, b"cookie"))
 
 
-def csrf_header() -> str | None:
-    """Return the header name `CSRF_HEADER_NAME` stands for, None for a META key."""
-    name = settings.CSRF_HEADER_NAME
-    if not name.startswith("HTTP_"):
-        return None
-    return name.removeprefix("HTTP_").lower().replace("_", "-")
+def _csrf_header() -> str | None:
+    """Return the CSRF header in the lower case a scope carries, None when none is."""
+    name = csrf_header_name()
+    return None if name is None else name.lower()
 
 
 class _Exchange:
@@ -241,7 +242,7 @@ class DjangoTunnel:
 
     def hints(self) -> TunnelHints:
         """Return the request headers the frame may carry, the CSRF header included."""
-        return TunnelHints(self.request_headers, self.request_prefixes, csrf_header())
+        return TunnelHints(self.request_headers, self.request_prefixes, _csrf_header())
 
     async def __call__(self, request: Request, *, connection: str) -> Reply | Refusal:
         """Check the request, run it through the app and shape the reply.
@@ -311,7 +312,7 @@ class DjangoTunnel:
         """Keep the allowed request headers of a frame, None for a malformed one."""
         if len(headers) > self.max_headers:
             return None
-        csrf = csrf_header()
+        csrf = _csrf_header()
         kept: list[tuple[bytes, bytes]] = []
         for raw_name, value in headers.items():
             if _TOKEN.fullmatch(raw_name) is None:
@@ -370,7 +371,7 @@ class DjangoTunnel:
     ) -> HTTPScope:
         """Build the HTTP scope of a request from the handshake scope and headers."""
         source = self._scope
-        csrf = csrf_header()
+        csrf = _csrf_header()
         kept = [
             (name, value)
             for name, value in source.get("headers", ())
@@ -529,7 +530,6 @@ __all__ = [
     "Tunnel",
     "TunnelHints",
     "cookie_header",
-    "csrf_header",
     "drain",
     "scope_headers",
 ]

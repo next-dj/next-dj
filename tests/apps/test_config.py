@@ -15,28 +15,20 @@ from django.core.signals import setting_changed
 from django.db.backends.signals import connection_created
 from django.test import override_settings
 from django.urls import Resolver404, resolve
-from django.utils import autoreload
-from django.utils.autoreload import (
-    StatReloader as DjangoStatReloader,
-    autoreload_started,
-)
+from django.utils.autoreload import StatReloader, autoreload_started
 
 import next as next_package
-from next.apps import (
-    autodiscover as next_autodiscover,
-    autoreload as next_autoreload,
-    components as next_components,
-    staticfiles as next_staticfiles,
-    templates as next_templates,
-)
+from next.apps import autodiscover as next_autodiscover, components as next_components
 from next.apps.areas import CHECK_MODULES, MANIFESTS
+from next.assets import get_asset_manager, register_defaults
+from next.assets.ports import AssetsImpl
 from next.components import FileComponentsBackend, components_manager
 from next.conf import next_framework_settings
 from next.conf.signals import settings_reloaded
 from next.defer.assembly import inline_sink
 from next.defer.connections import connection_sources
 from next.defer.manager import defer_manager
-from next.deps import resolver
+from next.deps import current_resolver
 from next.deps.introspect import _signature_cache
 from next.deps.resolver import apply_resolver_setting
 from next.discovery import get_pages_directories_for_watch
@@ -45,6 +37,7 @@ from next.pages import loaders as pages_loaders
 from next.pages.ports import PageScanImpl
 from next.ports import (
     PortSlot,
+    assets_slot,
     deferrals_slot,
     page_scan_slot,
     page_scripts,
@@ -52,15 +45,12 @@ from next.ports import (
     route_access_slot,
     seo_routes_slot,
     server_load_slot,
-    static_assets_slot,
 )
 from next.seo.manager import seo_manager
 from next.seo.ports import SeoRoutesImpl
-from next.server import NextStatReloader
-from next.static import get_static_manager
-from next.static.ports import StaticAssetsImpl
+from next.server.autoreload import RouteObserver
 from next.urls import route_manager
-from next.urls.manager import seo_routes_version
+from next.urls.manager import SEO_ROUTES
 from next.urls.ports import RouteAccessImpl
 from next.urls.signals import routes_reloaded
 from next.views import page_view
@@ -80,12 +70,7 @@ if TYPE_CHECKING:
     from django.dispatch import Signal
 
 
-_PROCESS_SLOTS = (
-    page_scan_slot,
-    route_access_slot,
-    seo_routes_slot,
-    static_assets_slot,
-)
+_PROCESS_SLOTS = (page_scan_slot, route_access_slot, seo_routes_slot, assets_slot)
 
 
 def _page_backend_entry(
@@ -101,9 +86,11 @@ def _page_backend_entry(
     }
 
 
-def _page_watch_paths(sender: object) -> list[Path]:
+def _page_watch_paths(sender: StatReloader) -> list[Path]:
     """Return the directories registered for the ``page.py`` glob."""
-    return [path for path, glob in sender.watch_calls if glob == "**/page.py"]
+    return [
+        path for path, globs in sender.directory_globs.items() if "**/page.py" in globs
+    ]
 
 
 def _component_backend_config(
@@ -125,12 +112,12 @@ class TestNextFrameworkConfig:
     def test_the_config_holds_the_check_catalogue(self) -> None:
         assert apps.get_app_config("next").check_modules is CHECK_MODULES
 
-    def test_ready_patches_stat_reloader(self) -> None:
-        """After app load, django.utils.autoreload.StatReloader is NextStatReloader."""
-        assert autoreload.StatReloader is NextStatReloader
+    def test_ready_leaves_the_reloader_classes_of_django_alone(self) -> None:
+        """The observer rides the signal, so Django picks its reloader as it would."""
+        assert StatReloader.__module__ == "django.utils.autoreload"
 
     def test_autoreload_started_watches_the_configured_pages_directory(
-        self, mock_autoreload_sender, tmp_path
+        self, autoreload_sender, tmp_path
     ) -> None:
         """A ``DIRS`` root reaches ``watch_dir`` under the ``page.py`` glob."""
         root = tmp_path / "shell"
@@ -138,12 +125,12 @@ class TestNextFrameworkConfig:
         with override_settings(
             NEXT_FRAMEWORK={"PAGE_BACKENDS": [_page_backend_entry(dirs=[str(root)])]}
         ):
-            autoreload_started.send(sender=mock_autoreload_sender)
+            autoreload_started.send(sender=autoreload_sender)
 
-        assert _page_watch_paths(mock_autoreload_sender) == [root.resolve()]
+        assert _page_watch_paths(autoreload_sender) == [root.resolve()]
 
     def test_autoreload_started_watches_an_app_pages_tree(
-        self, mock_autoreload_sender, tmp_path, settings
+        self, autoreload_sender, tmp_path, settings
     ) -> None:
         """An installed app's tree reaches ``watch_dir`` when ``APP_DIRS`` is on."""
         app_pages = tmp_path / "shop" / "pages"
@@ -154,12 +141,12 @@ class TestNextFrameworkConfig:
             with override_settings(
                 NEXT_FRAMEWORK={"PAGE_BACKENDS": [_page_backend_entry(app_dirs=True)]}
             ):
-                autoreload_started.send(sender=mock_autoreload_sender)
+                autoreload_started.send(sender=autoreload_sender)
 
-        assert _page_watch_paths(mock_autoreload_sender) == [app_pages.resolve()]
+        assert _page_watch_paths(autoreload_sender) == [app_pages.resolve()]
 
     def test_autoreload_started_leaves_an_unrouted_app_tree_alone(
-        self, mock_autoreload_sender, tmp_path, settings
+        self, autoreload_sender, tmp_path, settings
     ) -> None:
         """Without ``APP_DIRS`` the app tree routes nothing and reaches no watch_dir."""
         app_pages = tmp_path / "shop" / "pages"
@@ -174,12 +161,12 @@ class TestNextFrameworkConfig:
                     "PAGE_BACKENDS": [_page_backend_entry(dirs=[str(root)])]
                 }
             ):
-                autoreload_started.send(sender=mock_autoreload_sender)
+                autoreload_started.send(sender=autoreload_sender)
 
-        assert _page_watch_paths(mock_autoreload_sender) == [root.resolve()]
+        assert _page_watch_paths(autoreload_sender) == [root.resolve()]
 
     def test_autoreload_started_survives_a_malformed_router(
-        self, mock_autoreload_sender, tmp_path
+        self, autoreload_sender, tmp_path
     ) -> None:
         """`runserver` boots through a backend that answers the wrong shape."""
         root = tmp_path / "shell"
@@ -204,12 +191,12 @@ class TestNextFrameworkConfig:
                 }
             ),
         ):
-            autoreload_started.send(sender=mock_autoreload_sender)
+            autoreload_started.send(sender=autoreload_sender)
 
-        assert _page_watch_paths(mock_autoreload_sender) == [root.resolve()]
+        assert _page_watch_paths(autoreload_sender) == [root.resolve()]
 
     def test_autoreload_started_survives_a_router_that_raises(
-        self, mock_autoreload_sender, tmp_path
+        self, autoreload_sender, tmp_path
     ) -> None:
         """`runserver` boots through a third-party backend whose tree listing fails."""
         root = tmp_path / "shell"
@@ -232,17 +219,24 @@ class TestNextFrameworkConfig:
                 }
             ),
         ):
-            autoreload_started.send(sender=mock_autoreload_sender)
+            autoreload_started.send(sender=autoreload_sender)
 
-        assert _page_watch_paths(mock_autoreload_sender) == [root.resolve()]
+        assert _page_watch_paths(autoreload_sender) == [root.resolve()]
 
     def test_autoreload_started_never_registers_djx_globs(
-        self, mock_autoreload_sender
+        self, autoreload_sender
     ) -> None:
         """``watch_dir`` patterns from next must not match ``.djx`` (lazy templates)."""
-        autoreload_started.send(sender=mock_autoreload_sender)
-        for _path, glob in mock_autoreload_sender.watch_calls:
-            assert ".djx" not in glob, f"unexpected djx glob: {glob!r}"
+        autoreload_started.send(sender=autoreload_sender)
+        for globs in autoreload_sender.directory_globs.values():
+            assert not any(".djx" in glob for glob in globs), globs
+
+    def test_autoreload_started_watches_the_route_sentinel(
+        self, autoreload_sender
+    ) -> None:
+        """The route observer hands the reloader the sentinel it touches."""
+        autoreload_started.send(sender=autoreload_sender)
+        assert {"routes"} in autoreload_sender.directory_globs.values()
 
 
 class TestARouterReloadDropsThePageRootMemos:
@@ -255,7 +249,7 @@ class TestARouterReloadDropsThePageRootMemos:
             DEBUG=False,
             NEXT_FRAMEWORK={"PAGE_BACKENDS": [_page_backend_entry()]},
         ):
-            manager = get_static_manager()
+            manager = get_asset_manager()
             assert get_pages_directories_for_watch() == []
             assert pages_loaders._page_roots() == ()
             assert manager.page_roots() == ()
@@ -274,87 +268,36 @@ class TestARouterReloadDropsThePageRootMemos:
         def fn(a: int = 1) -> None:
             return None
 
-        resolver.resolve_dependencies(fn)
+        current_resolver().resolve_dependencies(fn)
         assert _signature_cache
-        assert resolver._plan_cache
+        assert current_resolver()._plan_cache
         route_manager.reload()
         assert not _signature_cache
-        assert not resolver._plan_cache
+        assert not current_resolver()._plan_cache
 
 
-class TestAutoreloadInstallIdempotent:
-    """`install()` is safe to call repeatedly and logs unknown overrides."""
+class TestAutoreloadReceiver:
+    """The server manifest connects the watcher once, however often `ready` runs."""
 
-    def test_second_install_is_noop(self) -> None:
-
-        before = autoreload.StatReloader
-        next_autoreload.install()
-        assert autoreload.StatReloader is before
-
-    def test_install_warns_on_incompatible_override(self, caplog) -> None:
-
-        original = autoreload.StatReloader
-
-        class Unrelated:
-            pass
-
-        try:
-            autoreload.StatReloader = Unrelated  # type: ignore[misc]
-            with caplog.at_level("WARNING", logger="next.apps.autoreload"):
-                next_autoreload.install()
-            assert autoreload.StatReloader is Unrelated
-            assert any(
-                "not a StatReloader subclass" in rec.message for rec in caplog.records
-            )
-        finally:
-            autoreload.StatReloader = original  # type: ignore[misc]
-            assert issubclass(autoreload.StatReloader, DjangoStatReloader)
-
-    def test_uninstall_restores_original_and_disconnects(self) -> None:
-        """`uninstall()` puts back the previous `StatReloader` and detaches the signal."""
-        # `ready()` patched the module attribute, so read Django's class off the bases.
-        real_django_stat_reloader = NextStatReloader.__bases__[0]
-
-        class Placeholder(real_django_stat_reloader):  # type: ignore[misc,valid-type]
-            pass
-
-        original = autoreload.StatReloader
-        autoreload.StatReloader = Placeholder  # type: ignore[misc]
-        next_autoreload._state.original_reloader = None
-        next_autoreload._state.watcher_connected = False
-        try:
-            next_autoreload.install()
-            assert autoreload.StatReloader is NextStatReloader
-            assert next_autoreload._state.original_reloader is Placeholder
-            next_autoreload.uninstall()
-            assert autoreload.StatReloader is Placeholder
-            # Calling uninstall() a second time is a no-op (both guards fall through).
-            next_autoreload.uninstall()
-        finally:
-            autoreload.StatReloader = original  # type: ignore[misc]
-            next_autoreload._state.original_reloader = None
-            next_autoreload._state.watcher_connected = False
-            next_autoreload.install()
+    def test_a_second_ready_connects_nothing_twice(self, autoreload_sender) -> None:
+        apps.get_app_config("next").ready()
+        with patch.object(RouteObserver, "watch") as watch:
+            autoreload_started.send(sender=autoreload_sender)
+        watch.assert_called_once_with(autoreload_sender)
 
 
-class TestStaticfilesInstall:
-    """``next.apps.staticfiles.install`` wires the static files finder."""
+class TestStaticfilesUntouched:
+    """``ready()`` leaves the finders of the project as the project wrote them."""
 
-    def test_next_static_files_finder_in_finders(self) -> None:
-        """``NextStaticFilesFinder`` sits in ``STATICFILES_FINDERS`` after ready()."""
-        finders = getattr(settings, "STATICFILES_FINDERS", [])
-        assert "next.static.NextStaticFilesFinder" in finders
+    def test_ready_writes_no_finder_into_the_settings(self) -> None:
+        configured = ["django.contrib.staticfiles.finders.FileSystemFinder"]
+        with override_settings(STATICFILES_FINDERS=configured):
+            apps.get_app_config("next").ready()
+            assert configured == settings.STATICFILES_FINDERS
 
-
-class TestTemplatesInstall:
-    """``next.apps.templates.install`` adds template tag builtins."""
-
-    def test_template_builtins_include_next_tags(self) -> None:
-        """next.templatetags modules are present in ``TEMPLATES[0].OPTIONS.builtins``."""
-        builtins = settings.TEMPLATES[0].get("OPTIONS", {}).get("builtins", [])
-        assert "next.templatetags.components" in builtins
-        assert "next.templatetags.forms" in builtins
-        assert "next.templatetags.next_static" in builtins
+    def test_the_assets_area_registers_the_built_in_kinds(self) -> None:
+        [assets] = [manifest for manifest in MANIFESTS if manifest.name == "assets"]
+        assert assets.startup == (register_defaults,)
 
 
 class TestComponentsInstall:
@@ -488,13 +431,7 @@ def _recorded(made: list[str]) -> tuple[object, ...]:
 class TestDependencyResolverInstall:
     """``ready()`` composes every area before any step that imports user modules."""
 
-    INSTALLS: ClassVar[tuple[object, ...]] = (
-        next_autoreload,
-        next_templates,
-        next_staticfiles,
-        next_autodiscover,
-        next_components,
-    )
+    INSTALLS: ClassVar[tuple[object, ...]] = (next_autodiscover, next_components)
 
     def test_ready_applies_the_setting_before_it_imports_user_modules(self) -> None:
         """The resolver and every port come ahead of every step that imports user code."""
@@ -516,7 +453,7 @@ class TestDependencyResolverInstall:
         assert made[-len(installs) :] == installs
         assert "apply_resolver_setting" in composed
         assert composed.count("seo.port") == 1
-        assert composed.index("seo.port") < composed.index("SeoRoutesVersion.move")
+        assert composed.index("seo.port") < composed.index("Source.move")
 
     def test_the_deps_area_applies_the_resolver_setting(self) -> None:
         [deps] = [manifest for manifest in MANIFESTS if manifest.name == "deps"]
@@ -562,14 +499,14 @@ class TestDependencyResolverInstall:
             PageScanImpl,
             RouteAccessImpl,
             SeoRoutesImpl,
-            StaticAssetsImpl,
+            AssetsImpl,
         ]
 
     def test_ready_bumps_the_seo_routes_version(self) -> None:
         """URL patterns built before the SEO port was bound lack the SEO routes."""
-        before = seo_routes_version.value
+        before = SEO_ROUTES.version
         apps.get_app_config("next").ready()
-        assert seo_routes_version.value not in {0, before}
+        assert SEO_ROUTES.version > before
 
     def test_patterns_built_before_ready_gain_the_seo_routes(
         self, tmp_path: Path

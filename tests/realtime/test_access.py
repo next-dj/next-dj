@@ -16,10 +16,11 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.backends.file import SessionStore as FileStore
 from django.contrib.sessions.models import Session
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.utils import timezone
 
-from next.identity import read_only_store, session_user, stored_session
+from next.identity import session_user, stored_session
 from next.realtime.access import Access, AccessCheck
 from next.realtime.limits import heartbeat_seconds
 from next.realtime.pool import run_detached
@@ -33,15 +34,21 @@ _SIGNED = "django.contrib.sessions.backends.signed_cookies"
 _ENGINES = ("django.contrib.sessions.backends.db", _CACHE, _CACHED_DB, _FILE, _SIGNED)
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(5, 5.0), (0.5, 0.5), (0, 25.0), (-1, 25.0), (math.inf, 25.0), (True, 25.0)],
-)
-def test_heartbeat_seconds_invalid_value_falls_back_to_default(
+@pytest.mark.parametrize(("value", "expected"), [(5, 5.0), (0.5, 0.5)])
+def test_heartbeat_seconds_read_a_positive_value(
     value: object, expected: float
 ) -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": value}}):
         assert heartbeat_seconds() == expected
+
+
+@pytest.mark.parametrize("value", [0, -1, math.inf, True, "5"])
+def test_heartbeat_seconds_refuse_a_value_that_is_no_interval(value: object) -> None:
+    with (
+        override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": value}}),
+        pytest.raises(ImproperlyConfigured, match=r"\['HEARTBEAT'\] must be"),
+    ):
+        heartbeat_seconds()
 
 
 def test_heartbeat_seconds_read_the_default_of_a_non_mapping_setting() -> None:
@@ -538,7 +545,7 @@ def test_stored_session_of_a_file_session_has_no_deadline(file_sessions: Path) -
 
 
 @pytest.mark.django_db(transaction=True)
-def test_stored_session_of_an_expired_file_session_writes_no_new_file(
+def test_stored_session_of_an_expired_file_session_is_gone_as_the_engine_drops_it(
     file_sessions: Path,
 ) -> None:
     session = FileStore()
@@ -546,9 +553,8 @@ def test_stored_session_of_an_expired_file_session_writes_no_new_file(
     (path,) = file_sessions.iterdir()
     old = path.stat().st_mtime - session.get_session_cookie_age() - 10
     os.utime(path, (old, old))
-    files = _files(file_sessions)
     assert stored_session(session.session_key) is None
-    assert _files(file_sessions) == files
+    assert path.name not in _files(file_sessions)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -567,32 +573,6 @@ def test_stored_session_of_a_corrupt_file_session_is_anonymous_and_untouched(
 @pytest.mark.usefixtures("file_sessions")
 def test_stored_session_of_a_key_outside_the_file_alphabet_is_gone() -> None:
     assert stored_session("../../outside-the-store") is None
-
-
-@pytest.mark.django_db(transaction=True)
-def test_read_only_store_drops_every_write() -> None:
-    session = SessionStore()
-    session["note"] = "kept"
-    session.create()
-    key = session.session_key
-    stored = _stored_rows()
-    store = read_only_store(SessionStore)(key)
-    store["note"] = "changed"
-    store.save()
-    store.delete()
-    store.create()
-    assert store.session_key is None
-    assert _stored_rows() == stored
-
-
-class _Engines:
-    class SessionStore(SessionStore):
-        pass
-
-
-def test_read_only_store_keeps_the_signing_salt_of_a_nested_engine() -> None:
-    engine = _Engines.SessionStore
-    assert read_only_store(engine)().key_salt == engine().key_salt
 
 
 @pytest.fixture(params=_ENGINES)

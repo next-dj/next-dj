@@ -6,6 +6,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Final
 
+from next.assets.runtime import SCRIPT_ESCAPES
 from next.boundaries.markup import RETRY_ATTR
 from next.conf.router import RouterScope
 from next.partial.keys import (
@@ -18,7 +19,6 @@ from next.partial.keys import (
 from next.partial.layers import LAYER_ATTR
 from next.partial.more import MERGE_ATTR
 from next.partial.zone import RELOAD_ATTR, ZONE_ATTR
-from next.static.runtime import SCRIPT_ESCAPES
 
 
 if TYPE_CHECKING:

@@ -5,11 +5,9 @@ from django.contrib.admin.options import ModelAdmin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Model
 from django.http import Http404, HttpRequest
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from next.urls import page_reverse
-
-
-LOGIN_URL = "/admin/login/"
 
 
 def resolve_model_admin(
@@ -46,6 +44,15 @@ def resolve_object_or_404(
 def dashboard_url() -> str:
     """URL of the admin dashboard (`/admin/`)."""
     return page_reverse()
+
+
+def safe_next_url(request: HttpRequest, candidate: str | None) -> str:
+    """Return `candidate` when it stays on this host, the dashboard otherwise."""
+    if candidate and url_has_allowed_host_and_scheme(
+        candidate, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        return candidate
+    return dashboard_url()
 
 
 def logout_url() -> str:

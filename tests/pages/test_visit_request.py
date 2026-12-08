@@ -1,11 +1,19 @@
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from django.conf import settings
+from django.contrib import messages
+from django.contrib.messages.storage.cookie import CookieStorage
+from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.handlers.asgi import ASGIRequest
+from django.core.handlers.wsgi import WSGIRequest
 from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.test import RequestFactory
 from django.test.utils import override_script_prefix
+from django.utils.datastructures import MultiValueDict
 
 from next.conf.sentinels import UNSET
 from next.csrf import memoised_nonce, nonce_minted
@@ -17,6 +25,7 @@ from next.pages.responses import (
     cookie_varies,
     finish_response,
     personal_render,
+    settle_shared_cache,
 )
 from next.pages.visits import hand_back, visit_request, visiting
 from next.requests import NEXT_ATTR, next_of
@@ -29,10 +38,16 @@ _SHAPED_PAGE = _SITE_PAGES / "shaped" / "page.py"
 _ACTION_PATH = "/_next/form/uid/"
 
 
+@pytest.fixture(params=["rf", "async_rf"])
+def factory(request: pytest.FixtureRequest) -> RequestFactory:
+    """Return the request factory of one transport, WSGI then ASGI."""
+    return request.getfixturevalue(request.param)
+
+
 @pytest.fixture()
-def dispatch_post(rf: RequestFactory):
+def dispatch_post(factory: RequestFactory) -> HttpRequest:
     """Return a POST to the dispatch endpoint, the shape an origin is posted with."""
-    return rf.post(_ACTION_PATH, data={"note": "hi"}, QUERY_STRING="stale=1")
+    return factory.post(_ACTION_PATH, data={"note": "hi"}, QUERY_STRING="stale=1")
 
 
 class TestVisitRequestPresentsTheOriginUrl:
@@ -61,9 +76,19 @@ class TestVisitRequestPresentsTheOriginUrl:
     def test_post_is_empty(self, dispatch_post) -> None:
         assert visit_request(dispatch_post, "/notes/").POST.dict() == {}
 
-    def test_resolver_match_is_dropped(self, dispatch_post) -> None:
+    def test_the_match_of_the_endpoint_stays_behind(self, dispatch_post) -> None:
         dispatch_post.resolver_match = object()
         assert visit_request(dispatch_post, "/notes/").resolver_match is None
+
+    def test_a_path_past_ascii_reads_as_the_handler_reads_it(
+        self, dispatch_post
+    ) -> None:
+        visit = visit_request(dispatch_post, "/%C3%A9t%C3%A9/?q=%D1%8F")
+        assert (visit.path, visit.path_info) == ("/été/", "/été/")
+        assert visit.GET.dict() == {"q": "я"}
+
+    def test_an_unescaped_query_reads_as_text(self, dispatch_post) -> None:
+        assert visit_request(dispatch_post, "/notes/?q=я").GET.dict() == {"q": "я"}
 
     def test_meta_restates_the_visit(self, dispatch_post) -> None:
         visit = visit_request(dispatch_post, "/notes/?page=2")
@@ -108,6 +133,271 @@ class TestVisitRequestPresentsTheOriginUrl:
         assert vars(visit)[NEXT_ATTR].root is vars(dispatch_post)[NEXT_ATTR]
 
 
+def _upload_post(factory: RequestFactory) -> HttpRequest:
+    upload = SimpleUploadedFile("note.txt", b"secret")
+    return factory.post(_ACTION_PATH, data={"note": "hi", "file": upload})
+
+
+@pytest.fixture()
+def upload_post(factory: RequestFactory) -> HttpRequest:
+    """Return a multipart POST to the dispatch endpoint, WSGI and ASGI, with a file."""
+    return _upload_post(factory)
+
+
+class TestVisitRequestCarriesNoBody:
+    """A visit presents none of the payload of the POST it was built from."""
+
+    def test_the_body_is_empty(self, upload_post) -> None:
+        assert visit_request(upload_post, "/notes/").body == b""
+
+    def test_the_stream_is_empty(self, upload_post) -> None:
+        assert visit_request(upload_post, "/notes/").read() == b""
+
+    def test_the_files_are_empty(self, upload_post) -> None:
+        assert not visit_request(upload_post, "/notes/").FILES
+
+    def test_a_read_body_stays_off_the_visit(self, upload_post) -> None:
+        assert b"secret" in upload_post.body
+        assert visit_request(upload_post, "/notes/").body == b""
+
+    def test_the_files_of_a_plain_request_are_empty(self) -> None:
+        request = HttpRequest()
+        request.method = "POST"
+        request.FILES = MultiValueDict({"file": [SimpleUploadedFile("a", b"x")]})
+        visit = visit_request(request, "/notes/")
+        assert not visit.FILES
+        assert list(request.FILES) == ["file"]
+
+    def test_the_live_request_keeps_its_payload(self, upload_post) -> None:
+        visit = visit_request(upload_post, "/notes/")
+        assert visit.read() == b""
+        assert upload_post.POST["note"] == "hi"
+        assert upload_post.FILES["file"].read() == b"secret"
+
+    def test_no_content_header_describes_a_body(self, upload_post) -> None:
+        visit = visit_request(upload_post, "/notes/")
+        assert "CONTENT_TYPE" not in visit.META
+        assert "CONTENT_LENGTH" not in visit.META
+        assert (visit.content_type, visit.content_params) == ("", {})
+
+    def test_headers_read_before_the_visit_are_not_shared(self, upload_post) -> None:
+        assert "Content-Type" in upload_post.headers
+        visit = visit_request(upload_post, "/notes/")
+        assert "Content-Type" not in visit.headers
+        assert "Content-Length" not in visit.headers
+
+    def test_the_live_request_keeps_its_content_headers(self, upload_post) -> None:
+        visit_request(upload_post, "/notes/")
+        assert upload_post.content_type == "multipart/form-data"
+        assert "boundary" in upload_post.content_params
+        assert int(upload_post.META["CONTENT_LENGTH"]) > 0
+        assert "Content-Type" in upload_post.headers
+
+    def test_the_upload_handlers_are_the_visits_own(self, upload_post) -> None:
+        live = upload_post.upload_handlers
+        visit = visit_request(upload_post, "/notes/")
+        handlers = visit.upload_handlers
+        assert handlers is not live
+        assert not set(map(id, handlers)) & set(map(id, live))
+        handlers.clear()
+        assert upload_post.upload_handlers
+
+
+@pytest.fixture()
+def latin_post(factory: RequestFactory) -> HttpRequest:
+    """Return a POST whose body names its own charset, with a cookie and a query."""
+    return factory.post(
+        _ACTION_PATH,
+        data="note=hi",
+        content_type="text/plain; charset=latin-1",
+        QUERY_STRING="stale=1",
+        headers={"cookie": "flavour=plain"},
+    )
+
+
+class TestVisitIsBuiltAnew:
+    """A visit is a request of its own class over state of its own."""
+
+    def test_the_visit_is_of_the_class_of_the_request(self, dispatch_post) -> None:
+        assert type(visit_request(dispatch_post, "/notes/")) is type(dispatch_post)
+
+    def test_a_subclass_of_the_handler_request_is_kept(self, rf) -> None:
+        class Tenanted(WSGIRequest):
+            pass
+
+        request = Tenanted(rf.post(_ACTION_PATH).environ)
+        assert type(visit_request(request, "/notes/")) is Tenanted
+
+    def test_the_body_charset_stays_with_the_post(self, latin_post) -> None:
+        visit = visit_request(latin_post, "/notes/")
+        assert visit.encoding is None
+        assert latin_post.encoding == "latin-1"
+
+    def test_a_new_encoding_rereads_the_query_of_the_visit(self, latin_post) -> None:
+        visit = visit_request(latin_post, "/notes/?page=2")
+        visit.encoding = "utf-8"
+        assert visit.GET.dict() == {"page": "2"}
+
+    def test_cookies_are_read_again_from_the_same_header(self, latin_post) -> None:
+        live = latin_post.COOKIES
+        read = visit_request(latin_post, "/notes/").COOKIES
+        assert "flavour" in read
+        assert read == live
+        assert read is not live
+
+    def test_a_cookie_set_on_the_visit_stays_on_it(self, latin_post) -> None:
+        visit_request(latin_post, "/notes/").COOKIES["seen"] = "1"
+        assert list(latin_post.COOKIES) == ["flavour"]
+
+    def test_the_scheme_and_host_ride_along(self, dispatch_post) -> None:
+        visit = visit_request(dispatch_post, "/notes/?page=2")
+        assert visit.build_absolute_uri() == "http://testserver/notes/?page=2"
+
+    def test_what_a_used_request_derived_stays_behind(
+        self, factory: RequestFactory
+    ) -> None:
+        used = _upload_post(factory)
+        used.encoding = "utf-8"
+        assert used.body
+        assert used.POST
+        assert used.FILES
+        assert used.GET is not None
+        assert used.COOKIES is not None
+        assert used.headers
+        assert used.accepted_types
+        assert used.upload_handlers
+        assert used.build_absolute_uri()
+        used.tenant = "acme"
+        pristine = visit_request(_upload_post(factory), "/notes/")
+        assert set(vars(visit_request(used, "/notes/"))) - set(vars(pristine)) == {
+            "tenant"
+        }
+
+
+class TestVisitEnvironIsItsOwn:
+    """A WSGI visit reads an environ no write of which reaches the live request."""
+
+    def test_the_environ_is_the_meta_of_the_visit(self, rf) -> None:
+        live = rf.post(_ACTION_PATH)
+        visit = visit_request(live, "/notes/")
+        assert visit.environ is visit.META
+        assert visit.environ is not live.environ
+
+    def test_a_write_to_the_visit_stays_on_it(self, rf) -> None:
+        live = rf.post(_ACTION_PATH)
+        visit_request(live, "/notes/").environ["HTTP_X_MARK"] = "1"
+        assert "HTTP_X_MARK" not in live.environ
+        assert live.environ["REQUEST_METHOD"] == "POST"
+
+    def test_a_write_to_the_live_request_stays_on_it(self, rf) -> None:
+        live = rf.post(_ACTION_PATH)
+        visit = visit_request(live, "/notes/")
+        live.environ["HTTP_X_MARK"] = "1"
+        assert "HTTP_X_MARK" not in visit.environ
+
+    def test_the_input_of_the_post_is_not_the_visits(self, rf) -> None:
+        live = rf.post(_ACTION_PATH, data={"note": "hi"})
+        visit = visit_request(live, "/notes/")
+        assert visit.environ["wsgi.input"] is not live.environ["wsgi.input"]
+
+    def test_a_rewritten_url_of_the_endpoint_is_dropped(self, rf) -> None:
+        live = rf.post(_ACTION_PATH, SCRIPT_URL=_ACTION_PATH)
+        visit = visit_request(live, "/notes/")
+        assert "SCRIPT_URL" not in visit.environ
+        assert (visit.path, visit.path_info) == ("/notes/", "/notes/")
+
+
+class TestVisitScopeIsItsOwn:
+    """An ASGI visit reads a scope that restates the request line and drops the body."""
+
+    def test_the_scope_restates_the_visit(self, async_rf) -> None:
+        visit = visit_request(async_rf.post(_ACTION_PATH), "/notes/?page=2")
+        scope = visit.scope
+        assert (scope["method"], scope["path"]) == ("GET", "/notes/")
+        assert scope["query_string"] == b"page=2"
+
+    def test_the_scope_carries_no_body_header(self, async_rf) -> None:
+        live = async_rf.post(_ACTION_PATH, data={"note": "hi"})
+        names = {
+            name for name, _value in visit_request(live, "/notes/").scope["headers"]
+        }
+        assert b"host" in names
+        assert not names & {b"content-type", b"content-length"}
+
+    def test_the_raw_path_of_the_endpoint_is_dropped(self, async_rf) -> None:
+        live = async_rf.post(_ACTION_PATH)
+        live.scope["raw_path"] = _ACTION_PATH.encode()
+        assert "raw_path" not in visit_request(live, "/notes/").scope
+
+    def test_the_live_scope_is_untouched(self, async_rf) -> None:
+        live = async_rf.post(_ACTION_PATH, data={"note": "hi"})
+        visit_request(live, "/notes/").scope["mark"] = "1"
+        assert "mark" not in live.scope
+        assert (live.scope["method"], live.scope["path"]) == ("POST", _ACTION_PATH)
+
+    def test_the_mount_of_the_scope_splits_the_path(self, async_rf) -> None:
+        scope = {**async_rf.post("/app/x/").scope, "root_path": "/app"}
+        visit = visit_request(ASGIRequest(scope, BytesIO()), "/app/notes/")
+        assert (visit.path, visit.path_info) == ("/app/notes/", "/notes/")
+
+
+class TestVisitCarriesWhatMiddlewareSet:
+    """What a middleware attached to the live request reaches the visit by reference."""
+
+    @pytest.mark.parametrize(
+        "name", ["session", "user", "_messages", "urlconf", "site", "tenant"]
+    )
+    def test_an_attribute_rides_as_the_same_object(self, dispatch_post, name) -> None:
+        value = object()
+        setattr(dispatch_post, name, value)
+        assert getattr(visit_request(dispatch_post, "/notes/"), name) is value
+
+    def test_a_message_of_the_visit_lands_in_the_live_storage(
+        self, dispatch_post
+    ) -> None:
+        dispatch_post._messages = CookieStorage(dispatch_post)
+        messages.info(visit_request(dispatch_post, "/notes/"), "Saved")
+        assert [str(message) for message in dispatch_post._messages] == ["Saved"]
+
+    def test_a_method_patched_on_the_request_rides(self, dispatch_post) -> None:
+        dispatch_post.get_host = lambda: "tenant.example"
+        assert visit_request(dispatch_post, "/notes/").get_host() == "tenant.example"
+
+    def test_a_key_written_into_meta_rides(self, dispatch_post) -> None:
+        dispatch_post.META["CSRF_COOKIE"] = "secret"
+        assert visit_request(dispatch_post, "/notes/").META["CSRF_COOKIE"] == "secret"
+
+    def test_a_key_rewritten_in_meta_keeps_its_new_value(self, dispatch_post) -> None:
+        dispatch_post.META["REMOTE_ADDR"] = "203.0.113.9"
+        visit = visit_request(dispatch_post, "/notes/")
+        assert visit.META["REMOTE_ADDR"] == "203.0.113.9"
+
+
+class _SecureRequest(HttpRequest):
+    def _get_scheme(self) -> str:
+        return "https"
+
+
+class TestVisitOfARequestNoHandlerBuilt:
+    """A request built by hand is visited as a WSGI request over its `META`."""
+
+    def test_the_visit_is_a_wsgi_request(self) -> None:
+        assert type(visit_request(HttpRequest(), "/notes/?page=2")) is WSGIRequest
+
+    def test_the_visit_reads_the_url(self) -> None:
+        visit = visit_request(HttpRequest(), "/notes/?page=2")
+        assert (visit.method, visit.path) == ("GET", "/notes/")
+        assert visit.GET.dict() == {"page": "2"}
+
+    def test_the_scheme_of_the_request_rides(self) -> None:
+        assert visit_request(_SecureRequest(), "/notes/").scheme == "https"
+
+    def test_what_was_attached_rides(self) -> None:
+        request = HttpRequest()
+        request.tenant = "acme"
+        assert visit_request(request, "/notes/").tenant == "acme"
+
+
 class TestVisitRequestWithoutAUrl:
     """A caller that knows no URL still asks the page as a GET."""
 
@@ -124,10 +414,16 @@ class TestVisitRequestWithoutAUrl:
 class TestVisitRequestUnderAScriptPrefix:
     """A sub-path deployment strips its mount point from `path_info`."""
 
-    def test_path_info_drops_the_prefix(self, dispatch_post) -> None:
+    def test_path_info_drops_the_prefix(self, rf) -> None:
         with override_script_prefix("/app/"):
-            visit = visit_request(dispatch_post, "/app/notes/")
+            visit = visit_request(rf.post("/app/x/"), "/app/notes/")
         assert (visit.path, visit.path_info) == ("/app/notes/", "/notes/")
+        assert visit.META["SCRIPT_NAME"] == "/app/"
+
+    def test_a_path_outside_the_mount_is_left_whole(self, rf) -> None:
+        with override_script_prefix("/app/"):
+            visit = visit_request(rf.post("/app/x/"), "/other/")
+        assert (visit.path, visit.path_info) == ("/other/", "/other/")
 
 
 @pytest.fixture()
@@ -145,14 +441,14 @@ def _post_note(client: NextClient, origin: str, **kwargs) -> HttpResponse:
 
 @pytest.mark.django_db()
 class TestShapeGuardedOriginAnswersAsOnAVisit:
-    """A `render()` reading the request shape sees the origin page, not the endpoint."""
+    """A guard step reading the request shape sees the origin page, not the endpoint."""
 
     def test_the_open_origin_is_served(self, shaped_client: NextClient) -> None:
         response = _post_note(shaped_client, "/shaped/?token=open")
         assert response.status_code == 200
         assert response["X-Next-Form"] == "invalid"
 
-    def test_the_open_origin_re_renders_the_page_context(
+    def test_the_re_render_takes_the_answer_of_the_visit(
         self, shaped_client: NextClient
     ) -> None:
         assert b"classified" in _post_note(shaped_client, "/shaped/?token=open").content
@@ -165,9 +461,7 @@ class TestShapeGuardedOriginAnswersAsOnAVisit:
         assert envelope_of(response).zone_targets() == ["shaped-zone"]
 
     def test_the_closed_origin_is_refused(self, shaped_client: NextClient) -> None:
-        response = _post_note(shaped_client, "/shaped/")
-        assert response.status_code == 302
-        assert response["Location"] == "/closed/"
+        assert _post_note(shaped_client, "/shaped/").status_code == 403
 
     def test_the_closed_origin_leaks_no_page_context(
         self, shaped_client: NextClient
@@ -175,25 +469,36 @@ class TestShapeGuardedOriginAnswersAsOnAVisit:
         assert b"classified" not in _post_note(shaped_client, "/shaped/").content
 
 
-_MARKING_RENDER = """
-from django.http import HttpRequest, HttpResponseRedirect
+_MARKING_GUARD = """
+from django.core.exceptions import PermissionDenied
+from django.http import HttpRequest
 from django.middleware.csrf import get_token
 
 from next.csrf import memoise_nonce
+from next.pages import context
 from next.pages.responses import mark_bound_render, vary_on_cookie
 
+template = "marked"
 
-def render(request: HttpRequest) -> HttpResponseRedirect:
+
+@context("mark", guard=True)
+def mark(request: HttpRequest) -> str:
     get_token(request)
     vary_on_cookie(request)
     mark_bound_render(request)
     memoise_nonce(request, "visit-nonce")
-    return HttpResponseRedirect("/closed/")
+    raise PermissionDenied
 """
 
-_QUIET_RENDER = """
-def render() -> str:
-    return "<p>open</p>"
+_QUIET_GUARD = """
+from next.pages import context
+
+template = "open"
+
+
+@context("mark", guard=True)
+def mark() -> str:
+    return "open"
 """
 
 
@@ -203,19 +508,19 @@ def _fail_a_visit(request: HttpRequest) -> None:
         raise LookupError
 
 
-def _authorize(file_path: Path, request: HttpRequest) -> HttpResponse:
-    denial, _dynamic = page.authorization_outcome(file_path, request, "/marked/")
-    assert isinstance(denial, HttpResponse)
-    return denial
+def _refused(file_path: Path, request: HttpRequest) -> HttpResponse:
+    with pytest.raises(PermissionDenied):
+        page.admission(file_path, request, {}, {}, visit_url="/marked/")
+    return HttpResponse("refused", status=403)
 
 
-class TestVisitHandsBackWhatItsRenderMarked:
-    """A flag the render of a visit sets reaches the response of the live request."""
+class TestVisitHandsBackWhatItsGuardMarked:
+    """A flag a guard step of a visit sets reaches the response of the live request."""
 
     def test_every_render_flag_reaches_the_live_request(
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
-        _authorize(write_page(tmp_path, "", _MARKING_RENDER), dispatch_post)
+        _refused(write_page(tmp_path, "", _MARKING_GUARD), dispatch_post)
         live = next_of(dispatch_post)
         assert (live.personal_render, live.bound_render, live.cookie_vary) == (
             True,
@@ -228,15 +533,15 @@ class TestVisitHandsBackWhatItsRenderMarked:
     def test_the_minted_nonce_reaches_the_live_request(
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
-        _authorize(write_page(tmp_path, "", _MARKING_RENDER), dispatch_post)
+        _refused(write_page(tmp_path, "", _MARKING_GUARD), dispatch_post)
         assert memoised_nonce(dispatch_post) == "visit-nonce"
         assert nonce_minted(dispatch_post)
 
     def test_a_read_token_sets_the_cookie_of_the_live_response(
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
-        file_path = write_page(tmp_path, "", _MARKING_RENDER)
-        middleware = CsrfViewMiddleware(lambda request: _authorize(file_path, request))
+        file_path = write_page(tmp_path, "", _MARKING_GUARD)
+        middleware = CsrfViewMiddleware(lambda request: _refused(file_path, request))
         response = middleware(dispatch_post)
         assert settings.CSRF_COOKIE_NAME in response.cookies
         assert "Cookie" in response["Vary"]
@@ -244,19 +549,19 @@ class TestVisitHandsBackWhatItsRenderMarked:
     def test_a_shared_cache_of_the_live_response_turns_private(
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
-        file_path = write_page(tmp_path, "", _MARKING_RENDER)
-        _authorize(file_path, dispatch_post)
+        file_path = write_page(tmp_path, "", _MARKING_GUARD)
+        _refused(file_path, dispatch_post)
         policy = ResponsePolicy(cache=cache_control({"public": True, "max_age": 60}))
         response = finish_response(HttpResponse("x"), policy, dispatch_post, file_path)
+        settle_shared_cache(dispatch_post, response)
         assert "private" in response["Cache-Control"]
         assert "Cookie" in response["Vary"]
 
-    def test_a_render_that_marks_nothing_leaves_the_live_request_alone(
+    def test_a_guard_that_marks_nothing_leaves_the_live_request_alone(
         self, tmp_path: Path, dispatch_post: HttpRequest
     ) -> None:
-        denial, _dynamic = page.authorization_outcome(
-            write_page(tmp_path, "", _QUIET_RENDER), dispatch_post, "/marked/"
-        )
+        file_path = write_page(tmp_path, "", _QUIET_GUARD)
+        denial = page.admission(file_path, dispatch_post, {}, {}, visit_url="/marked/")
         assert denial is None
         live = next_of(dispatch_post)
         assert (live.personal_render, live.bound_render, live.cookie_vary) == (

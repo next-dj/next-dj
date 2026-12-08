@@ -27,7 +27,6 @@ const mockBoard = {
     { id: 2, title: "Done", wip_limit: null, cards: [] },
   ],
   topic: "board:1",
-  csrf: "test-csrf-token",
   move_card_url: "/actions/kanban/move_card",
   create_card_url: "/actions/kanban/create_card",
 };

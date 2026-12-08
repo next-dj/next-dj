@@ -3,7 +3,7 @@
 ModelForms
 ==========
 
-On a :doc:`ModelForm <django:topics/forms/modelforms>`, ``Meta.instance_from_url`` loads the row the URL addresses, so one class serves both create and edit pages.
+On a :doc:`ModelForm <django:topics/forms/modelforms>`, ``Meta.instance_from_url`` loads the row the URL addresses, so an edit form carries no lookup of its own.
 The `Before and after`_ section below shows the delta against the hand-written lookup.
 
 next.dj supports ModelForms anywhere a plain ``Form`` works.
@@ -83,25 +83,40 @@ Lookup behaviour
 
 The declarative key has two boundary behaviours worth stating plainly.
 
-A missing URL kwarg yields an unbound form.
-On a create page with no ``[slug]`` segment, the captured kwarg is absent, ``get_initial`` returns an empty dict, and the form renders fresh.
+A missing URL kwarg yields a 404.
+A page whose route captures no ``[slug]`` segment addresses no row, so ``get_initial`` raises ``Http404`` both when the form renders there and when a submission names that page as its origin.
+The form never runs as a create, see `Create and edit forms`_.
 
 A not-found object yields a 404.
 When the kwarg is present but no row matches, the lookup raises ``Http404`` and the request returns the standard 404 response.
 
 The field named by ``instance_from_url`` should be unique.
-A scoped lookup takes the first matching row, and an unscoped one runs :func:`~django.shortcuts.get_object_or_404`, which turns only the not-found case into a 404, so a lookup matching several rows surfaces as a server error there.
+The lookup takes the first matching row the scope sees, so a field that repeats across rows loads whichever comes first.
 
 Scoping the lookup
 ~~~~~~~~~~~~~~~~~~
 
-The lookup reads through ``visible_to(scope)`` as ``DObject`` does once both halves exist, a ``visible_to`` on the default manager of the model and a ``scope`` dependency the project registers, see :ref:`topics-di-dobject`.
+The lookup reads through ``visible_to(scope)`` as ``DObject`` does, so it needs both halves, a ``visible_to`` on the default manager of the model and a ``scope`` dependency the project registers, see :ref:`topics-di-dobject`.
 A row the scope cannot see then answers 404 exactly like a missing one, and a lookup by the primary key shares the row a ``DObject`` of the same render loaded.
 An override that reaches the default through ``super()`` passes the request on, as ``super().get_initial(request, **url_kwargs)``, since the scope resolves from it and a call without it raises ``TypeError``.
 
-.. warning::
+Without either half the lookup never runs unscoped, the default ``get_initial`` raises ``TypeError`` and :checkcode:`next.forms.E026` reports the form at ``manage.py check``.
+A lookup open to every visitor on purpose states it on the manager, with a ``visible_to(scope)`` that returns every row.
 
-   Without both halves the default ``get_initial`` runs an unscoped :func:`~django.shortcuts.get_object_or_404` on a value that the URL, or on a POST the hidden ``_next_form_origin`` path, supplies, so any user who reaches the action can load and save a row they do not own by sending another value.
+.. code-block:: python
+   :caption: notes/models.py
+
+   from django.db import models
+
+   class PageQuerySet(models.QuerySet):
+       def visible_to(self, scope):
+           return self.all()
+
+
+   class Page(models.Model):
+       slug = models.SlugField(unique=True)
+
+       objects = PageQuerySet.as_manager()
 
 A form can also load the row through ``DObject`` in ``get_form_kwargs``.
 ``DObject`` reads the row through ``visible_to(scope)`` and answers 404 for a row the scope cannot see, see :ref:`topics-di-dobject`.
@@ -180,44 +195,39 @@ Every piece of that plumbing exists only to relocate the instance the page alrea
 The default ``get_initial`` loads the article and the default ``on_valid`` saves it.
 A real ModelForm still carries whatever genuine logic the page needs, such as a custom ``on_valid``, a ``clean_slug`` validator, or widget overrides under ``Meta.widgets``.
 
-Create and edit with one class
-------------------------------
+.. _topics-forms-modelforms-separate:
 
-The same ModelForm class can drive both a create page and an edit page.
-The URL shape encodes the intent.
-A route that captures the lookup kwarg means edit, and a route without it means create.
-The route shape decides which mode the form runs in, with no branching in the form.
+Create and edit forms
+---------------------
 
-On a create page the route has no captured kwarg, so the form renders unbound and ``self.save()`` inserts a new row.
-
-On an edit page the route captures the kwarg named by ``instance_from_url``, so the form loads the existing row and ``self.save()`` updates it.
+A class that declares ``instance_from_url`` is an edit form on every page.
+It runs only where the URL addresses a row, and a route that captures no such kwarg answers 404 rather than turning the form into a create.
+A create page therefore takes a class of its own, without the key, so ``self.save()`` inserts a new row.
 
 .. code-block:: python
-   :caption: notes/forms.py, shared scope, one class for both pages
+   :caption: notes/forms.py, one abstract base carries what both forms share
 
    from notes.models import Note
 
    import next.forms
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteForm(next.forms.ModelForm):
        class Meta:
+           abstract = True
            model = Note
            fields = ["slug", "title", "body"]
+
+   class NoteCreateForm(NoteForm):
+       class Meta(NoteForm.Meta):
+           pass
+
+   class NoteEditForm(NoteForm):
+       class Meta(NoteForm.Meta):
            instance_from_url = "slug"
 
-The class above behaves as a create form on ``notes/new/`` and as an edit form on ``notes/edit/[slug]/``, with no per-page branching.
-One action name and one action URL for both pages require shared scope.
-Declare the class outside ``page.py`` and ``component.py`` as above, or set ``Meta.scope = "shared"`` inside a page module.
-A page-scoped class works differently.
-Declaring a copy in each ``page.py`` keeps the shared action name, but every per-file registration gets its own action URL.
-See :doc:`actions` for the scope derivation and the UID rules.
+``NoteCreateForm`` serves ``notes/new/`` and ``NoteEditForm`` serves ``notes/edit/[slug]/``, each under its own action name.
+Both heirs register, see :ref:`topics-forms-actions-abstract`.
 
-.. _topics-forms-modelforms-separate:
-
-Separate create and edit forms
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Split the create and edit forms when their fields diverge, when validation differs, or when the edit form loads its row through ``DObject``, which needs the kwarg on every page the form serves.
 In a project whose scope is the user, the create form hands the owner to the new row from its own ``get_form_kwargs``.
 
 .. code-block:: python
@@ -248,8 +258,8 @@ Override it only when the redirect target differs or extra logic must run after 
 
 .. warning::
 
-   An action answers to the access of its page, the ``inherit=True`` declarations of every ``page.py`` above included, and an action nothing guards lets any visitor who can POST to it reach ``on_valid`` and ``self.save()``, which :checkcode:`next.forms.W013` reports in a project that declares access, see :doc:`/content/security/actions`.
-   Check the row's ownership before saving, especially when ``instance_from_url`` loads the instance unscoped from a user-controlled value.
+   An action answers to the access of its page, the ``inherit=True`` declarations of every ``page.py`` above included, and an action nothing guards lets any visitor who can POST to it reach ``on_valid`` and ``self.save()``, which :checkcode:`next.forms.W018` reports in a project that declares access, see :doc:`/content/security/actions`.
+   Check the row's ownership before saving, since ``visible_to(scope)`` decides which rows a user may read, not which they may change.
    The ``has_object_permission`` hook is the first-class place for that check, since it runs after binding with ``self.instance`` set to the loaded row, see :ref:`topics-forms-actions-dynamic-guards` and the :ref:`howto-enforce-object-level-permissions` recipe.
    See :doc:`/content/security/overview` for access control and :doc:`/content/howto/require-login-on-pages` for a project-wide login requirement.
 
@@ -316,14 +326,16 @@ See :doc:`validation-rerender` for the re-render pipeline.
 System checks
 -------------
 
-Two checks guard ``Meta.instance_from_url``.
-Both run statically when the class is declared, so ``uv run python manage.py check`` surfaces them before a request ever arrives.
+Three checks guard ``Meta.instance_from_url``, and ``uv run python manage.py check`` surfaces them before a request ever arrives.
 
 :checkcode:`next.forms.E006` fires when ``instance_from_url`` names a field that does not exist on the model.
 Correct the field name, or use the dict form to map the URL kwarg to the real model field.
 
 :checkcode:`next.forms.E007` fires when ``instance_from_url`` is set on a class that is not a ModelForm.
 The key only loads model instances, so move the declaration onto a ``next.forms.ModelForm`` subclass.
+
+:checkcode:`next.forms.E026` fires when the model of the lookup has no ``visible_to`` on its default manager or the project registers no ``scope``.
+Add the missing half, or a ``visible_to`` that returns every row for a lookup open on purpose.
 
 See also
 --------

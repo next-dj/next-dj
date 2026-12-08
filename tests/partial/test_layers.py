@@ -6,10 +6,10 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory
 from django.test.utils import override_script_prefix
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.forms.origin import resolve_url_to_page
 from next.partial.layers import LAYER_ATTR, stash_layers
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 from next.testing import NextClient, envelope_of
 from tests.support import routed, write_page
 from tests.support.access import PAGE_HEAD
@@ -30,12 +30,10 @@ def _site(root: Path, home: str = _LINK, *, sheet: str = PAGE_HEAD) -> None:
     (root / "sheet" / "[int:pk]" / "loading.sheet.djx").write_text(_SKELETON)
 
 
-def _stashed(
-    root: Path, html: str, path: str = "/home/"
-) -> tuple[str, StaticCollector]:
+def _stashed(root: Path, html: str, path: str = "/home/") -> tuple[str, AssetCollector]:
     request = RequestFactory().get(path)
     request.user = AnonymousUser()
-    collector = StaticCollector()
+    collector = AssetCollector()
     with routed(root):
         return stash_layers(html, collector, request), collector
 
@@ -56,7 +54,7 @@ class TestStash:
         assert _stashed(root, "<p>no layer</p>")[0] == "<p>no layer</p>"
 
     def test_a_render_without_a_request_is_left_alone(self) -> None:
-        assert stash_layers(_LINK, StaticCollector(), None) == _LINK
+        assert stash_layers(_LINK, AssetCollector(), None) == _LINK
 
     @pytest.mark.parametrize(
         "link",
@@ -108,6 +106,13 @@ class TestStash:
                 id="foreign",
             ),
             pytest.param(
+                '<a href="//[/x" data-next-layer="sheet">o</a>', id="malformed"
+            ),
+            pytest.param(
+                '<a href="javascript:/sheet/1/" data-next-layer="sheet">o</a>',
+                id="script",
+            ),
+            pytest.param(
                 '<a href="/nowhere/" data-next-layer="sheet">o</a>', id="unrouted"
             ),
             pytest.param(
@@ -130,7 +135,7 @@ class TestStash:
 
     def test_a_stash_needs_the_reload_bundle(self, root: Path) -> None:
         _site(root)
-        collector = StaticCollector(bundle_url=lambda name: f"/static/{name}.js")
+        collector = AssetCollector(bundle_url=lambda name: f"/static/{name}.js")
         request = RequestFactory().get("/home/")
         with routed(root):
             stash_layers(_LINK, collector, request)
@@ -155,8 +160,8 @@ class TestStash:
                 "next.partial.layers.resolve_url_to_page", wraps=resolve_url_to_page
             ) as resolving,
         ):
-            first = stash_layers(_LINK, StaticCollector(), request)
-            again = stash_layers(_LINK, StaticCollector(), request)
+            first = stash_layers(_LINK, AssetCollector(), request)
+            again = stash_layers(_LINK, AssetCollector(), request)
         assert first == again == _STASH + _LINK
         assert resolving.call_count == 1
 
@@ -166,8 +171,8 @@ class TestStash:
         other = RequestFactory().get("/home/")
         other.urlconf = "tests.partial.urls_origin"
         with routed(root):
-            assert stash_layers(_LINK, StaticCollector(), request) == _STASH + _LINK
-            assert stash_layers(_LINK, StaticCollector(), other) == _LINK
+            assert stash_layers(_LINK, AssetCollector(), request) == _STASH + _LINK
+            assert stash_layers(_LINK, AssetCollector(), other) == _LINK
 
     def test_another_script_prefix_resolves_the_path_again(self, root: Path) -> None:
         _site(root)
@@ -178,9 +183,9 @@ class TestStash:
                 "next.partial.layers.resolve_url_to_page", wraps=resolve_url_to_page
             ) as resolving,
         ):
-            stash_layers(_LINK, StaticCollector(), request)
+            stash_layers(_LINK, AssetCollector(), request)
             with override_script_prefix("/app/"):
-                stash_layers(_LINK, StaticCollector(), request)
+                stash_layers(_LINK, AssetCollector(), request)
         assert resolving.call_count == 2
 
 

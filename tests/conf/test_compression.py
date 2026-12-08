@@ -69,6 +69,18 @@ class TestReadSettings:
         assert current.coalesce == 0.5
         assert current.exclude == "myapp.rules.exclude"
 
+    def test_written_names_the_keys_the_project_wrote(self) -> None:
+        assert read_settings({}).written == frozenset()
+        assert read_settings({"ORDER": ["gzip"], "SSE": True}).written == {
+            "ORDER",
+            "SSE",
+        }
+
+    def test_the_default_scope_counts_as_nothing_written(self) -> None:
+        assert compression_settings().written == frozenset()
+        with override_next_settings(COMPRESSION={"MIN_SIZE": 0}):
+            assert compression_settings().written == {"MIN_SIZE"}
+
     def test_a_misfit_raises_naming_every_value(self) -> None:
         with pytest.raises(ImproperlyConfigured) as raised:
             read_settings({"MIN_SIZE": -1, "ORDER": "gzip"})

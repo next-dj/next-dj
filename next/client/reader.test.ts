@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Applier } from "./apply";
 import type { Applied, AssetBridge } from "./apply";
+import { createGuard } from "./assets";
 import type { Fill } from "./drain";
 import { createPartial } from "./partial";
 import {
@@ -16,7 +17,7 @@ import {
 import { createReader, frames } from "./reader";
 import type { ReaderHost } from "./reader";
 import { chunkModules, fill, manualFrames, manualPollClock } from "./test-doubles";
-import { Wire, zoneKey } from "./wire";
+import { Wire } from "./wire";
 import type { Outcome, StreamReader, WireRequest } from "./wire";
 
 interface Dispatched {
@@ -164,7 +165,8 @@ function harness(
     serve: (_name, handler) => void (read = handler as StreamReader),
     onReady: (listener) => void ready.push(listener),
   } as ReaderHost;
-  createReader(host, { signal: listening.signal });
+  const left: string[] = [];
+  createReader(host, { signal: listening.signal }, (el) => void left.push(el.id));
   const clock = manualPollClock();
   const responses: (() => Promise<Response>)[] = [];
   const calls: RequestInit[] = [];
@@ -177,11 +179,11 @@ function harness(
     },
     clock,
     navigate: (url) => void navigated.push(url),
-    session: {
+    guard: createGuard({
       get: (key) => store.get(key) ?? null,
       set: (key, value) => void store.set(key, value),
       remove: (key) => void store.delete(key),
-    },
+    }),
     dispatch: (event, detail) => fire(document, record, event, detail),
     onEnvelope: (raw, seen) =>
       new Promise<Applied>((done) => applier.apply(raw, { ...seen, done })),
@@ -200,6 +202,7 @@ function harness(
   const accept = (index: number): string | null =>
     new Headers(calls[index]!.headers).get("Accept");
   return {
+    left,
     wire,
     clock,
     calls,
@@ -404,6 +407,7 @@ describe("a streamed partial answer", () => {
     frame();
     await expect(sent).resolves.toMatchObject({ status: "ok", applied: true });
     expect(marks("b-1")).toEqual(INCOMPLETE);
+    expect(h.left).toEqual(["b-1"]);
     expect(document.querySelector("section")!.getAttribute("data-next-state")).toBe(
       "ready",
     );
@@ -646,7 +650,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale"));
     await flush();
-    h.wire.abort(zoneKey("/p/", "z"));
+    h.wire.abort(h.wire.zoneKey("/p/", "z"));
     await expect(sent).resolves.toEqual({ status: "dropped", applied: false });
     expect(source.cancel).toHaveBeenCalled();
     frame();
@@ -666,7 +670,7 @@ describe("cancelling a stream", () => {
     const sent = h.load();
     source.send(HELLO + opening("b-1") + patch("b-1", "stale") + end("complete"));
     await flush();
-    h.wire.abort(zoneKey("/p/", "z"));
+    h.wire.abort(h.wire.zoneKey("/p/", "z"));
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     frame();
     expect(text("b-1")).toBe("loading b-1");
@@ -701,7 +705,6 @@ describe("cancelling a stream", () => {
       },
       loadJs: () => undefined,
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     const h = harness({ assets });
     const source = body();
@@ -721,7 +724,7 @@ describe("cancelling a stream", () => {
     );
     await flush();
     frame();
-    h.wire.abort(zoneKey("/p/", "z"));
+    h.wire.abort(h.wire.zoneKey("/p/", "z"));
     await expect(sent).resolves.toMatchObject({ status: "dropped" });
     loaded();
     expect(text("b-1")).toBe("loading b-1");

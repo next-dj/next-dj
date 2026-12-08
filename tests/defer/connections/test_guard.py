@@ -3,7 +3,6 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 from django.contrib.auth.models import Group
@@ -46,6 +45,10 @@ _SAVEPOINT_NAME = re.compile(r'"s\d+_x\d+"')
 
 def _statement(sql: str) -> str:
     return _SAVEPOINT_NAME.sub("sp", sql)
+
+
+def _unreadable(connection: BaseDatabaseWrapper, hook: object) -> None:
+    return None
 
 
 @contextmanager
@@ -316,7 +319,7 @@ class TestLazyConnectionState:
     def test_unreadable_commit_hooks_replay_before_every_data_statement(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(guard, "_HOOK_FIELDS", 4)
+        monkeypatch.setattr(guard, "hook_waits", _unreadable)
         hooks: list[int] = []
 
         def body() -> None:
@@ -333,11 +336,7 @@ class TestLazyConnectionState:
             "SELECT 2",
             "COMMIT",
         ]
-        assert hooks == [1]
-
-    def test_commit_hooks_held_in_no_list_read_as_unknown(self) -> None:
-        unknown = SimpleNamespace(run_on_commit=None)
-        assert guard._pending(unknown, None) is None
+        assert hooks == [0]
 
     def test_a_session_statement_between_blocks_marks_the_state_stale(self) -> None:
         def body() -> None:

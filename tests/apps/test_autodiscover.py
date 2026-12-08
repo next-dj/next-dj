@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from django.apps import apps as django_apps
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next.apps import autodiscover
@@ -120,9 +121,14 @@ class TestHandlerSwitch:
         assert _loads(listed) == [f"{listed}.live"]
         assert _loads(skipped) == []
 
-    def test_an_invalid_value_imports_no_realtime_module(self, make_app) -> None:
+    def test_an_invalid_value_refuses_discovery_before_any_realtime_module(
+        self, make_app
+    ) -> None:
         app = _full_app(make_app)
-        with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "x.y"}}):
+        with (
+            override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "x.y"}}),
+            pytest.raises(ImproperlyConfigured, match=r"\['HANDLERS'\] must be None"),
+        ):
             autodiscover.install()
         assert f"{app}.realtime" not in _loads(app)
 

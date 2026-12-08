@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Self
 from urllib.parse import urlsplit
 
@@ -22,9 +23,10 @@ from asgiref.typing import (
 )
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
-from django.core.handlers.asgi import ASGIHandler, get_script_prefix
-from django.http import HttpRequest, parse_cookie
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest, get_script_prefix
+from django.http import HttpRequest, HttpResponse, parse_cookie
 from django.http.request import split_domain_port
+from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.http import is_same_domain
 
 from next.caches import SETTINGS, memo
@@ -48,11 +50,14 @@ class _Origins:
     """Origins in the `CSRF_TRUSTED_ORIGINS` format, exact or with a `*.` subdomain."""
 
     exact: frozenset[str]
-    subdomains: Mapping[str, tuple[str, ...]]
+    subdomains: Mapping[str, Sequence[str]]
 
     @classmethod
     def parse(cls, origins: Iterable[str]) -> Self:
-        """Split entries the way Django's CSRF middleware does."""
+        """Split an explicit allowlist the way Django splits `CSRF_TRUSTED_ORIGINS`.
+
+        Django reads only its setting, so an allowlist of the app needs its own split.
+        """
         exact: set[str] = set()
         subdomains: defaultdict[str, list[str]] = defaultdict(list)
         for origin in origins:
@@ -103,19 +108,12 @@ def _explicit_origins(origins: Sequence[str]) -> _Origins:
 
 @memo(SETTINGS)
 def _trusted_origins() -> _Origins:
-    """Parse `CSRF_TRUSTED_ORIGINS` once per settings state."""
-    return _Origins.parse(settings.CSRF_TRUSTED_ORIGINS)
-
-
-class _SocketRequest(HttpRequest):
-    """A bodiless request whose scheme follows the socket scope, like `ASGIRequest`."""
-
-    def __init__(self, scheme: str) -> None:
-        super().__init__()
-        self._socket_scheme = scheme
-
-    def _get_scheme(self) -> str:
-        return self._socket_scheme
+    """Return `CSRF_TRUSTED_ORIGINS` as Django's CSRF middleware splits it."""
+    middleware = CsrfViewMiddleware(lambda _request: HttpResponse())
+    return _Origins(
+        frozenset(middleware.allowed_origins_exact),
+        middleware.allowed_origin_subdomains,
+    )
 
 
 def _origin(scope: WebSocketScope) -> str | None:
@@ -123,30 +121,26 @@ def _origin(scope: WebSocketScope) -> str | None:
     return ",".join(scope_headers(scope, b"origin")) or None
 
 
-def _request(scope: WebSocketScope) -> HttpRequest:
-    """Build a bodiless request from the scope headers and scheme, like ASGIRequest."""
+def _request(scope: WebSocketScope) -> ASGIRequest:
+    """Return the request of a GET over the handshake scope, as Django builds one.
+
+    The cookie headers arrive joined, which Django 5.2 does not do on its own.
+    """
     secure = scope.get("scheme") in {"wss", "https"}
-    request = _SocketRequest("https" if secure else "http")
-    headers: defaultdict[str, list[str]] = defaultdict(list)
-    for raw_name, raw_value in scope.get("headers", ()):
-        name = raw_name.decode("latin1")
-        if "_" in name:
-            continue
-        key = f"HTTP_{name.upper().replace('-', '_')}"
-        if key != "HTTP_COOKIE":
-            headers[key].append(raw_value.decode("latin1"))
+    headers = [
+        (name, value) for name, value in scope.get("headers", ()) if name != b"cookie"
+    ]
     cookies = cookie_header(scope)
     if cookies:
-        request.META["HTTP_COOKIE"] = cookies
-    request.META.update({key: ",".join(value) for key, value in headers.items()})
-    server = scope.get("server")
-    if server is not None:
-        request.META["SERVER_NAME"] = server[0]
-        request.META["SERVER_PORT"] = str(server[1] or 0)
-    else:
-        request.META["SERVER_NAME"] = "unknown"
-        request.META["SERVER_PORT"] = "0"
-    return request
+        headers.append((b"cookie", cookies.encode("latin1")))
+    request = {
+        **scope,
+        "type": "http",
+        "method": "GET",
+        "scheme": "https" if secure else "http",
+        "headers": headers,
+    }
+    return ASGIRequest(request, BytesIO())
 
 
 def _same_origin(origin: str, request: HttpRequest) -> bool:

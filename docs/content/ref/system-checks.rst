@@ -15,7 +15,7 @@ Check registration
 
 Each subsystem ``checks`` module registers its checks with ``@register`` on import, and Django imports them all while it loads ``INSTALLED_APPS``.
 ``next.apps`` imports ``next.apps.checks``, and the manifest of every other area names its own in its ``checks`` field, which ``CHECK_MODULES`` of ``next.apps.areas`` collects and ``NextFrameworkConfig.check_modules`` holds.
-The modules are ``next.apps.checks``, ``next.bridge.checks``, ``next.components.checks``, ``next.conf.checks``, ``next.consent.checks``, ``next.deps.checks``, ``next.forms.checks``, ``next.pages.checks``, ``next.partial.checks``, ``next.permissions.checks``, ``next.realtime.checks``, ``next.scripts.checks``, ``next.seo.checks``, ``next.server.checks``, ``next.site.checks``, ``next.static.checks``, and ``next.urls.checks``, beside ``next.compression.checks``, ``next.router.checks``, ``next.defer.checks``, and ``next.transactions.checks``.
+The modules are ``next.apps.checks``, ``next.bridge.checks``, ``next.components.checks``, ``next.conf.checks``, ``next.consent.checks``, ``next.deps.checks``, ``next.forms.checks``, ``next.pages.checks``, ``next.partial.checks``, ``next.permissions.checks``, ``next.realtime.checks``, ``next.scripts.checks``, ``next.seo.checks``, ``next.server.checks``, ``next.site.checks``, ``next.assets.checks``, and ``next.urls.checks``, beside ``next.compression.checks``, ``next.router.checks``, ``next.defer.checks``, and ``next.transactions.checks``.
 
 ``next.pages.checks``, ``next.forms.checks``, ``next.partial.checks``, ``next.router.checks``, ``next.seo.checks``, and ``next.defer.checks`` are packages rather than single modules, and importing the package imports every submodule that carries a check.
 ``next.pages.checks.metadata`` is a package inside the pages one and splits the same way.
@@ -47,7 +47,7 @@ Ten checks are deployment checks and carry ``deploy=True``, so ``manage.py check
      - :checkcode:`next.partial.W006`
      - Every development checkout has the configuration it describes.
    * - ``check_runtime_bundles_deployed``
-     - :checkcode:`next.static.W011`
+     - :checkcode:`next.assets.W011`
      - A source checkout builds the client runtime only on demand.
    * - ``check_shared_broker``
      - :checkcode:`next.realtime.W007`
@@ -98,24 +98,26 @@ Silencing a check
 ~~~~~~~~~~~~~~~~~
 
 Django's ``SILENCED_SYSTEM_CHECKS`` setting takes a list of check ids and drops those messages from every run, framework ids included.
-An id is the exact string the message carries, :checkcode:`next.forms.W007` rather than a tag, a module path, or an area label, so one entry silences one condition and leaves every other framework check in place.
+An id is the exact string the message carries, :checkcode:`next.forms.W017` rather than a tag, a module path, or an area label, so one entry silences one condition and leaves every other framework check in place.
 Django compares the entry with the id of each message by exact string equality, so a wrong case, a stray space, or a prefix silences nothing.
 Django also ignores an entry it does not know and says nothing about it.
 next.dj reports an entry that starts with ``next.`` and is no declared code as :checkcode:`next.apps.W003`, so a mistyped framework id shows up on the next ``manage.py check`` rather than staying silent for good.
-An entry may be the ``CheckCode`` constant itself, ``W_FORMS_WIZARD_FIELD_COLLISION``, since a code compares and hashes as its id, so it silences the same messages as the literal :checkcode:`next.forms.W007`.
+An entry may be the ``CheckCode`` constant itself, ``W_FORMS_WIZARD_FIELD_COLLISION``, since a code compares and hashes as its id, so it silences the same messages as the literal :checkcode:`next.forms.W017`.
 An entry that does not start with ``next.`` is left to Django, which means a mistyped id of a third-party check or of Django itself still silences nothing, and no check reports it.
 The :doc:`Django settings reference <django:ref/settings>` documents the setting itself, and :doc:`django:ref/checks` covers the rest of the check framework.
 
 Silencing answers a deliberate shape the check cannot recognise as intended, and it is the wrong answer to a defect the check names correctly.
-The :repo:`audit-forms <tree/main/examples/audit-forms>` example triggers :checkcode:`next.forms.W007`, which reports that two static wizard steps declare the same field name and that ``get_all_cleaned_data()`` keeps only the last value.
-That wizard repeats one acknowledgement field across its three steps on purpose and reads the answer per step rather than out of the merged mapping, so the collapse the warning describes costs the project nothing and the id sits in ``SILENCED_SYSTEM_CHECKS`` beside a comment naming the reason.
+Where a check offers a declared opt-out, the opt-out is the narrower answer, because it clears one object and leaves the check running for the rest of the project.
+:checkcode:`next.forms.W017` reports that two static wizard steps declare the same field name and that ``get_all_cleaned_data()`` keeps only the last value.
+A wizard that repeats a field on purpose names it in ``Meta.shared_fields``, and the check passes that field for that wizard alone, while a ``SILENCED_SYSTEM_CHECKS`` entry would mute the warning for every wizard of the project.
+The :repo:`audit-forms <tree/main/examples/audit-forms>` example repeats one acknowledgement field across the three steps of its wizard this way.
 
 A silenced check stays visible in the run.
 ``manage.py check`` counts the messages it dropped and closes with that number, so the setting hides the text of a message and never the fact that the project runs against the advice of a check.
 
 .. warning::
 
-   Silencing :checkcode:`next.conf.E003` hides the one condition that means the whole ``NEXT_FRAMEWORK`` setting is ignored, so every value the project set in it is lost and the process runs on the framework defaults.
+   Silencing :checkcode:`next.conf.E006` hides the one condition that means the whole ``NEXT_FRAMEWORK`` setting is unusable, so startup and the checks run on the framework defaults while every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the setting is a dict.
 
 Declaring a code
 ~~~~~~~~~~~~~~~~
@@ -131,16 +133,16 @@ A project declares codes of its own under its own label the same way, see :doc:`
 
 .. autofunction:: next.checks.declared_codes
 
-``next.testing.code_problems`` holds a codes module to the numbering rules, see :doc:`testing`.
+``next.testing.code_problems`` holds a codes module to its rules, see :doc:`testing`.
 
 Shared helpers
 ~~~~~~~~~~~~~~
 
 ``next.checks.common`` holds helpers reused across subsystem check modules.
 The area checks modules import it directly and the area manifests reach it only through them, while the route manager and the page-tree walk it passes on live in ``next.discovery``, outside this package, because production code reads them too.
-The unknown-key probe behind :checkcode:`next.conf.E001`, ``errors_for_unknown_keys``, and the nested-shape error behind :checkcode:`next.conf.E002`, ``error_for_wrong_shape``, live in ``next.conf.checks``, the lowest layer every area's checks reach, and ``next.checks.common`` passes them on.
-``raw_scope(name)`` answers a ``NEXT_FRAMEWORK`` scope as written, ``None`` where :checkcode:`next.conf.E002` reports its shape, and ``takes_request(func)`` whether a callable setting can take the request alone, read off its signature without a call.
-``RunMemo`` holds one value a check run builds once, kept while its key is the same object, and ``forget_run_memos`` drops every such value, which ``reset_check_caches`` calls.
+The unknown-key probe behind :checkcode:`next.conf.E001`, ``errors_for_unknown_keys``, and the nested-shape error behind :checkcode:`next.conf.E005`, ``error_for_wrong_shape``, live in ``next.conf.checks``, the lowest layer every area's checks reach, and ``next.checks.common`` passes them on.
+``raw_scope(name)`` answers a ``NEXT_FRAMEWORK`` scope as written, ``None`` where :checkcode:`next.conf.E005` reports its shape, and ``takes_request(func)`` whether a callable setting can take the request alone, read off its signature without a call.
+``RunMemo`` holds one value a check run builds once, kept while its key is the same object and dropped when the ``CHECK_RUN`` source of ``next.checks.common`` moves, which ``forget_run_memos`` does and ``reset_check_caches`` calls.
 
 ``class_problem(dotted, base)`` and ``callable_problem(dotted)`` answer why a dotted path of a setting names no subclass of ``base`` or no callable, which every check of a seam path words its error from.
 They live in ``next.conf.imports`` beside the imports they probe, so a runtime loader such as the compression manager reads them without the checks layer, and ``next.checks.common`` passes them on.
@@ -216,8 +218,8 @@ Scripts and consent
 ~~~~~~~~~~~~~~~~~~~
 
 ``next.scripts.checks`` reads every ``scripts.py``, the consent categories, and the composed pages that render ``{% #consented %}``, and ``next.consent.checks`` the rest of the ``CONSENT`` scope.
-``next.static.checks`` owns :checkcode:`next.static.W012` for the tag templates the nonce reaches and :checkcode:`next.static.W013` for the shared pages a nonce makes private, since the nonce is a static option.
-It also owns :checkcode:`next.static.E007` for the injection policy, :checkcode:`next.static.E008` for a tag template ``.format`` cannot fill, :checkcode:`next.static.E010` for two co-located files that share one static name, :checkcode:`next.static.W011` for a runtime bundle the storage cannot serve, :checkcode:`next.static.W014` for a page tree that has no static key, and :checkcode:`next.static.W015` for the co-located assets of a layout above the page tree root.
+``next.assets.checks`` owns :checkcode:`next.assets.W012` for the tag templates the nonce reaches and :checkcode:`next.assets.W013` for the shared pages a nonce makes private, since the nonce is a static option.
+It also owns :checkcode:`next.assets.E007` for the injection policy, :checkcode:`next.assets.E008` for a tag template ``.format`` cannot fill, :checkcode:`next.assets.E010` for two co-located files that share one static name, :checkcode:`next.assets.W011` for a runtime bundle the storage cannot serve, :checkcode:`next.assets.W014` for a page tree that has no static key, and :checkcode:`next.assets.W015` for the co-located assets of a layout above the page tree root.
 
 .. automodule:: next.scripts.checks
    :members:
@@ -248,10 +250,10 @@ The package splits into ``actions`` for the registered form classes and ``@actio
 .. automodule:: next.forms.checks
    :members:
 
-Static
+Assets
 ~~~~~~
 
-.. automodule:: next.static.checks
+.. automodule:: next.assets.checks
    :members:
 
 Partial rendering
@@ -269,7 +271,7 @@ Permissions
 
 ``next.permissions.checks`` reads the registered predicates, ``AUTHENTICATION_BACKENDS``, and every permission name the project writes, the literal name of a ``{% has_perm %}`` tag in a composed page or a component template, the ``permission_required()`` declarations of every ``page.py`` and ``component.py``, and the guard of every form action.
 It also owns :checkcode:`next.permissions.W002` and :checkcode:`next.permissions.W003` for the ``LOGIN_REQUIRED`` setting.
-:checkcode:`next.forms.W013` for an action nothing guards, :checkcode:`next.forms.W015` for an action only the ``render()`` of its page guards, :checkcode:`next.forms.E021` for an action of a ``component.py`` whose permission names a context, :checkcode:`next.forms.E022` for a ``page.py`` without a body whose declaration binds neither a page nor an action, and :checkcode:`next.forms.W012` for a directory with no page and no action live in ``next.forms.checks.actions``, and :checkcode:`next.partial.E011` for a zone under a ``{% has_perm %}`` or in the body of a component that decides what it shows lives in ``next.partial.checks.zones``, beside the other zone placement checks.
+:checkcode:`next.forms.W018` for an action nothing guards, :checkcode:`next.forms.W016` for an unguarded action outside every page tree, :checkcode:`next.forms.E021` for an action of a ``component.py`` whose permission names a context, :checkcode:`next.forms.E022` for a ``page.py`` without a body whose declaration binds neither a page nor an action, and :checkcode:`next.forms.W012` for a directory with no page and no action live in ``next.forms.checks.actions``, and :checkcode:`next.partial.E011` for a zone under a ``{% has_perm %}`` or in the body of a component that decides what it shows lives in ``next.partial.checks.zones``, beside the other zone placement checks.
 
 .. automodule:: next.permissions.checks
    :members:
@@ -324,7 +326,7 @@ Deferred boundaries
 Realtime
 ~~~~~~~~
 
-``next.realtime.checks`` validates the ``REALTIME`` settings mapping, the ticket binding, the broker capabilities, the ``@on`` handlers that ``REALTIME['HANDLERS']`` imports, and a routed introspection endpoint (:checkcode:`next.realtime.E012`), and at deploy it flags a process-local broker (:checkcode:`next.realtime.W007`) and a ``RedisBroker`` without a connection limit (:checkcode:`next.realtime.W008`).
+``next.realtime.checks`` validates the ``REALTIME`` settings mapping, the ticket binding, the broker capabilities, the ``@on`` handlers that ``REALTIME['HANDLERS']`` imports, and a routed introspection endpoint (:checkcode:`next.realtime.E042`), and at deploy it flags a process-local broker (:checkcode:`next.realtime.W007`) and a ``RedisBroker`` without a connection limit (:checkcode:`next.realtime.W008`).
 The broker ``OPTIONS`` codes come from the ``check_options`` classmethod of the configured ``BrokerBackend`` class, which the check calls with the ``OPTIONS`` mapping.
 
 .. automodule:: next.realtime.checks
@@ -332,6 +334,10 @@ The broker ``OPTIONS`` codes come from the ``check_options`` classmethod of the 
 
 Apps
 ~~~~
+
+``next.apps.checks`` reports the template engine wiring and a silenced id no check declares, and it holds the checks of the wiring a response leaves the server by.
+A page that declares a shared ``cache`` needs ``next.middleware.SharedCacheGuardMiddleware`` in ``MIDDLEWARE`` (:checkcode:`next.apps.E001`), first or directly below ``UpdateCacheMiddleware`` (:checkcode:`next.apps.E002`).
+Django's ``get_token`` must set the request state a read token is told by (:checkcode:`next.apps.E003`), and ``CSRF_HEADER_NAME`` must be a ``META`` key a request header sets (:checkcode:`next.apps.E004`).
 
 .. automodule:: next.apps.checks
    :members:
@@ -345,25 +351,26 @@ Configuration
 Dependency injection
 ~~~~~~~~~~~~~~~~~~~~
 
-The layer contributes the ``DObject`` checks of ``next.deps.checks``, listed under `next.deps`_, and apart from :checkcode:`next.deps.E005` for the ``scope`` dependency there is no code for a missing provider, a bad marker graph, or an unregistered ``Depends`` name.
+The layer contributes the checks of ``next.deps.checks``, listed under `next.deps`_, among them :checkcode:`next.deps.E008` for a parameter no provider answers and :checkcode:`next.deps.E009` for a ``DUrl`` or ``DQuery`` type no text reads as, while a bad marker graph and an unregistered ``Depends`` name have no code.
 
 .. automodule:: next.deps.checks
    :members:
 
 .. note::
 
-   Expect this class of misconfiguration at **runtime**.
-   Unresolved parameters become ``None``, cycles raise ``DependencyCycleError``, and a ``Depends`` name nothing registered raises ``UnknownDependencyError`` with a ``Did you mean`` hint.
+   Expect a cycle and an unregistered ``Depends`` name at **runtime**.
+   A cycle raises ``DependencyCycleError``, and a ``Depends`` name nothing registered raises ``UnknownDependencyError`` with a ``Did you mean`` hint.
+   A parameter no provider answers at a site the check cannot see raises ``UnansweredParameterError`` at call time rather than receiving ``None``.
    The exception reaches every injection site, which a check walking the page tree cannot.
    Troubleshooting lives in :doc:`/content/topics/dependency-injection` and :doc:`/content/faq/troubleshooting`.
 
 Check code reference
 --------------------
 
-An id reads ``next.<area>.<level letter><number>``, as in :checkcode:`next.static.W004`.
+An id reads ``next.<area>.<level letter><number>``, as in :checkcode:`next.assets.W016`.
 The area is the label of the next.dj area whose checks emit the code, the letter is ``E`` for an error or ``W`` for a warning, and the number has three digits.
 Each area numbers its errors and its warnings from ``001`` apart from one another.
-A number is never issued twice, so a code a project silenced keeps naming the condition it named, and a retired code keeps its number out of circulation.
+A condition that changes takes a new number past the last one of its level, and the id of a removed code is never reused, so a code a project silenced keeps naming the condition it named.
 One code stands for one condition, so silencing it through ``SILENCED_SYSTEM_CHECKS`` never takes an unrelated failure down with it.
 
 Every code is declared once, as a ``CheckCode`` constant in ``next/<area>/codes.py``, with the condition written as the docstring under the constant.
@@ -373,12 +380,17 @@ To find the module that builds a message, open ``next/<area>/codes.py`` of the a
 
 The areas are
 
-`next.apps`_, `next.bridge`_, `next.components`_, `next.compression`_, `next.conf`_, `next.consent`_, `next.defer`_, `next.deps`_, `next.forms`_, `next.pages`_, `next.partial`_, `next.permissions`_, `next.realtime`_, `next.router`_, `next.scripts`_, `next.seo`_, `next.server`_, `next.site`_, `next.static`_, `next.transactions`_, and `next.urls`_.
+`next.apps`_, `next.assets`_, `next.bridge`_, `next.components`_, `next.compression`_, `next.conf`_, `next.consent`_, `next.defer`_, `next.deps`_, `next.forms`_, `next.pages`_, `next.partial`_, `next.permissions`_, `next.realtime`_, `next.router`_, `next.scripts`_, `next.seo`_, `next.server`_, `next.site`_, `next.transactions`_, and `next.urls`_.
 
 ``next.apps``
 ~~~~~~~~~~~~~
 
 .. check-codes:: apps
+
+``next.assets``
+~~~~~~~~~~~~~~~
+
+.. check-codes:: assets
 
 ``next.bridge``
 ~~~~~~~~~~~~~~~
@@ -464,11 +476,6 @@ The areas are
 ~~~~~~~~~~~~~
 
 .. check-codes:: site
-
-``next.static``
-~~~~~~~~~~~~~~~
-
-.. check-codes:: static
 
 ``next.transactions``
 ~~~~~~~~~~~~~~~~~~~~~

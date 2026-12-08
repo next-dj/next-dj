@@ -56,8 +56,7 @@ def _construct_form(
     """Build a form from complete constructor kwargs, bound to POST for a request."""
     if request is None:
         return form_class(**form_kwargs)
-    files = request.FILES if hasattr(request, "FILES") else None
-    return form_class(data=request.POST, files=files, **form_kwargs)
+    return form_class(data=request.POST, files=request.FILES, **form_kwargs)
 
 
 def _accepts_var_keyword(func: "Callable[..., Any]") -> bool:

@@ -55,7 +55,12 @@ _FLAGS = (
     "cookie_vary",
 )
 
-_RESET = {"dep_cache": None, "origin_match": UNSET, "boundary_token": None}
+_RESET = {
+    "dep_cache": None,
+    "origin_match": UNSET,
+    "boundary_token": None,
+    "grants": None,
+}
 
 
 class _Shadowed:
@@ -101,7 +106,7 @@ class TestNamespace:
 
 
 class TestFork:
-    """The namespace of a visit shares the boundary state and resets three slots."""
+    """The namespace of a visit shares the boundary state and resets four slots."""
 
     def test_each_slot_follows_its_rule(self) -> None:
         space = RequestNext()

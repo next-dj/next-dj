@@ -97,12 +97,12 @@ def logged_request_error(caplog: pytest.LogCaptureFixture) -> BaseException | No
     return record.exc_info[1]
 
 
-def build_post_request(mock_http_request, *, origin: str = "/") -> HttpRequest:
+def build_post_request(http_request, *, origin: str = "/") -> HttpRequest:
     """Return a POST request carrying a name field and a validated origin."""
     post = QueryDict(mutable=True)
     post["name"] = "Ada"
     post[ORIGIN_FIELD_NAME] = origin
-    return mock_http_request(method="POST", POST=post, FILES=None)
+    return http_request(method="POST", POST=post, FILES=None)
 
 
 class DecliningShaper:

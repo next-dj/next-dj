@@ -137,6 +137,26 @@ class TestWebSocketCommunicator:
         assert asyncio.run(scenario()) < 1
         assert exited == [True]
 
+    def test_wait_ends_an_app_that_outlives_the_timeout(self) -> None:
+        exited: list[bool] = []
+
+        async def hung(
+            scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
+        ) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                exited.append(True)
+
+        async def scenario() -> None:
+            communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
+            with pytest.raises(TimeoutError):
+                await communicator.wait()
+            assert communicator.future.cancelled()
+
+        asyncio.run(scenario())
+        assert exited == [True]
+
     def test_disconnect_raises_the_error_the_app_exits_with(self) -> None:
         async def failing(
             scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable

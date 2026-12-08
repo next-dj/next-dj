@@ -14,7 +14,7 @@ from next.conf.scopes import scope_value
 from next.pages.loaders import load_python_module_memo
 from next.pages.scan import iter_existing_scanned_pages
 
-from .backends import BrokerBackend, MemoryBroker
+from .backends import BrokerBackend, MemoryBroker, valid_broker_options
 from .binding import binding_class
 from .codes import (
     E_REALTIME_BROKER_BACKEND_INVALID,
@@ -55,7 +55,7 @@ from .frames import MAX_INBOUND_BYTES
 from .handlers import (
     MAX_NAME_LENGTH,
     MAX_PATTERN_LENGTH,
-    Route,
+    EventRoute,
     handler_registry,
     valid_modules,
     valid_name,
@@ -98,6 +98,7 @@ from .roster import (
 )
 from .tickets import MAX_TICKET_AGE, valid_ticket_age, valid_ws_path
 from .topics import TopicStream
+from .transports import valid_transports
 from .views import TicketIntrospectionView
 
 
@@ -291,8 +292,7 @@ def _presence_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
 
 def _handler_module_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     """Require `HANDLERS` to be None or a list of dotted module names."""
-    modules = realtime.get("HANDLERS")
-    if modules is None or valid_modules(modules):
+    if valid_modules(realtime.get("HANDLERS")):
         return []
     return [
         E_REALTIME_HANDLERS_INVALID.emit(
@@ -444,26 +444,15 @@ def _presence_warnings(
 
 def _transport_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     """Validate the explicit transport list or tuple the runtime reads."""
-    transports = realtime.get("TRANSPORTS")
-    if transports is None:
+    if valid_transports(realtime.get("TRANSPORTS")):
         return []
-    if (
-        not isinstance(transports, list | tuple)
-        or not transports
-        or any(
-            not isinstance(item, str) or item not in {"sse", "ws"}
-            for item in transports
+    return [
+        E_REALTIME_TRANSPORTS_INVALID.emit(
+            f"{_PREFIX}['TRANSPORTS'] must be a unique non-empty list or tuple of "
+            "only 'sse' and 'ws'.",
+            obj=settings,
         )
-        or len(set(transports)) != len(transports)
-    ):
-        return [
-            E_REALTIME_TRANSPORTS_INVALID.emit(
-                f"{_PREFIX}['TRANSPORTS'] must be a unique non-empty list or tuple of "
-                "only 'sse' and 'ws'.",
-                obj=settings,
-            )
-        ]
-    return []
+    ]
 
 
 def _deployment_warnings(realtime: Mapping[str, object]) -> list[CheckMessage]:
@@ -484,7 +473,7 @@ def _broker_errors(broker: Mapping[str, object]) -> list[CheckMessage]:
     )
     backend_class = _broker_class(broker)
     options = broker.get("OPTIONS")
-    if options is not None and not isinstance(options, Mapping):
+    if not valid_broker_options(options):
         errors.append(
             E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING.emit(
                 f"{_PREFIX}['BROKER']['OPTIONS'] must be a mapping.", obj=settings
@@ -648,7 +637,7 @@ def check_upstream_handlers(*args: object, **kwargs: object) -> list[CheckMessag
     return messages
 
 
-def _invalid_route(entry: Route) -> str:
+def _invalid_route(entry: EventRoute) -> str:
     """Describe why a route can never match."""
     if not valid_name(entry.name):
         return (
@@ -663,7 +652,7 @@ def _invalid_route(entry: Route) -> str:
     )
 
 
-def _handler_label(entry: Route) -> str:
+def _handler_label(entry: EventRoute) -> str:
     """Return the dotted name of a route's handler."""
     handler = entry.handler
     module = getattr(handler, "__module__", None) or "?"

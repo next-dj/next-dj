@@ -2,6 +2,7 @@ import json
 
 import pytest
 from django import forms
+from django.core.exceptions import NON_FIELD_ERRORS
 from django.core.validators import MinLengthValidator, RegexValidator
 from django.http import HttpResponse, HttpResponseRedirect
 from django.middleware.csrf import rotate_token
@@ -13,10 +14,12 @@ from next.forms.formsets import error_message_count
 from next.forms.manager import form_action_manager
 from next.partial import Patches, shape_partial
 from next.partial.envelope import Envelope
+from next.partial.errors import UnsafeHrefError
 from next.partial.headers import VARY_HEADERS
 from next.partial.manager import partial_backend_manager
 from next.partial.shaping import ActionRef
-from next.partial.shaping.csrf import _CSRF_ROTATED_FLAG, _csrf_rotated, _stamp_csrf
+from next.partial.shaping.csrf import _csrf_rotated, _stamp_csrf
+from next.partial.shaping.outcomes import _redirect_as_visit
 from next.partial.shaping.scrub import (
     _file_field_names,
     _form_meta,
@@ -32,6 +35,8 @@ from next.partial.shaping.targets import (
 )
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 from tests.support import partial_request
+from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
+from tests.support.navigation import ops
 
 
 class _MemberForm(forms.Form):
@@ -194,6 +199,23 @@ class TestFormsetScrubbing:
         _scrub_errors(formset, frozenset({"form-0-code"}))
         assert error_message_count(formset) == 2
 
+    def test_cross_form_errors_leave_the_rendered_formset(self) -> None:
+        class _Crossed(forms.BaseFormSet):
+            def clean(self) -> None:
+                msg = "no cross-form on blur"
+                raise forms.ValidationError(msg)
+
+        factory = forms.formset_factory(_MemberForm, formset=_Crossed, extra=1)
+        formset = factory(
+            {"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "0", "form-0-email": "a"}
+        )
+        formset.is_valid()
+        assert formset.non_form_errors()
+        _scrub_errors(formset, frozenset({"form-0-email"}))
+        assert list(formset.non_form_errors()) == []
+        assert "no cross-form on blur" not in str(formset.non_form_errors())
+        assert NON_FIELD_ERRORS not in _form_meta("uid", formset).errors
+
 
 class TestPlainFormScrubbing:
     """A plain form scrub drops non-field and unrequested errors."""
@@ -226,10 +248,13 @@ class TestPlainFormScrubbing:
 class TestCsrfRotation:
     """The CSRF meta is attached only when the token rotated."""
 
-    def test_non_dict_meta_reads_as_not_rotated(self) -> None:
+    def test_a_request_that_read_no_token_did_not_rotate(self) -> None:
+        assert _csrf_rotated(RequestFactory().post("/")) is False
+
+    def test_a_rotated_token_is_told(self) -> None:
         request = RequestFactory().post("/")
-        request.META = None  # type: ignore[assignment]
-        assert _csrf_rotated(request) is False
+        rotate_token(request)
+        assert _csrf_rotated(request) is True
 
     def test_rotated_request_stamps_the_csrf_payload(self) -> None:
         request = RequestFactory().post("/")
@@ -244,19 +269,6 @@ class TestCsrfRotation:
         patches = Patches.versioned("1")
         _stamp_csrf(request, patches, rotated=False)
         assert "csrf" not in patches.envelope().as_dict()
-
-
-class TestCsrfRotationFlagCanary:
-    """Django still sets the private rotation marker `_csrf_rotated` reads.
-
-    A Django rename of this private key would silently break rotation.
-    """
-
-    def test_rotate_token_sets_the_named_meta_flag(self) -> None:
-        request = RequestFactory().post("/")
-        rotate_token(request)
-        assert request.META.get(_CSRF_ROTATED_FLAG) is True
-        assert _csrf_rotated(request) is True
 
 
 class TestResultRichResponseFallThrough:
@@ -357,3 +369,26 @@ class TestBuilderRenderHelpersRequireAResolvablePage:
         builder = Patches(partial_request(origin=None))
         with pytest.raises(RuntimeError, match="does not resolve to a page"):
             builder.morph(zone="alpha")
+
+
+class TestRedirectAsVisitScheme:
+    """A handler redirect to an unsafe href is refused, never packed into a visit."""
+
+    @pytest.mark.parametrize(
+        "case",
+        [case for case in UNSAFE_HREFS if case.header_safe],
+        ids=lambda case: case.id,
+    )
+    def test_an_unsafe_location_raises(self, case: HrefCase) -> None:
+        redirect = HttpResponseRedirect("/ok/")
+        redirect["Location"] = case.href
+        with pytest.raises(UnsafeHrefError):
+            _redirect_as_visit(partial_request(), redirect, rotated=False)
+
+    @pytest.mark.parametrize("case", SAFE_HREFS, ids=lambda case: case.id)
+    def test_a_web_location_rides_a_visit(self, case: HrefCase) -> None:
+        redirect = HttpResponseRedirect("/ok/")
+        redirect["Location"] = case.href
+        response = _redirect_as_visit(partial_request(), redirect, rotated=False)
+        (op,) = ops(response)
+        assert (op["op"], op["href"]) == ("visit", case.href)

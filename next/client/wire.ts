@@ -1,5 +1,5 @@
 // The fetch layer: intent headers, CSRF, response classification, per-target
-// GET queues with latest-wins aborts, and the per-uid mutation lock.
+// GET queues with latest-wins aborts, and the mutation lock per form instance.
 
 import {
   ACCEPT,
@@ -11,7 +11,6 @@ import {
   HEADER_REQUEST_ID,
   HEADER_VERSION,
   HEADER_ZONE,
-  NAVIGATED_FLAG,
   PROTOCOL,
   REFUSAL_HTTP_ONLY,
   REQUEST_FLAG,
@@ -27,15 +26,10 @@ import {
   stamped,
 } from "./protocol";
 import type { PartialError, WireTransport } from "./protocol";
-import {
-  defaultClock,
-  defaultFetch,
-  defaultNavigate,
-  defaultReload,
-  defaultSession,
-} from "./adapters";
+import { defaultClock, defaultFetch, defaultNavigate, defaultReload } from "./adapters";
 import type { Applied, BeforeApply, Envelope } from "./apply";
-import type { SessionStore } from "./assets";
+import { createGuard } from "./assets";
+import type { Guard } from "./assets";
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
 
@@ -76,9 +70,6 @@ const zonesOf = (request: WireRequest): string[] => [
   ),
 ];
 
-export const zoneKey = (url: string, zone: string): string =>
-  `${url.split("?")[0]} ${zone}`;
-
 /** Fetch stand-in so vitest can drive requests deterministically. */
 export type FetchAdapter = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -117,8 +108,8 @@ export interface CsrfSource {
 export interface WireRequest {
   url: string;
   method?: string;
-  // A mutation locks on the form uid, and a safe GET queues on its named queue or on
-  // url and zone. Absent both, the request runs unqueued and unlocked.
+  // A mutation locks on the form uid and key, and a safe GET queues on its named queue
+  // or on url and zone. Absent both, the request runs unqueued and unlocked.
   uid?: string;
   // The X-Next-Zone value, absent when the answer addresses the whole page.
   zone?: string;
@@ -176,6 +167,18 @@ export interface StreamTake {
 
 export type StreamReader = (response: Response, take: StreamTake) => Promise<Outcome>;
 
+/**
+ * An answer as the wire classifies it, the response and where it came from.
+ *
+ * A transport that builds its response by hand names the final URL and the redirect
+ * beside it, since a constructed Response carries neither.
+ */
+export interface Reply {
+  response: Response;
+  url: string;
+  redirected: boolean;
+}
+
 /** Turns a foreign content-type body into a JSON-ish envelope before apply. */
 export type ParseHook = (response: Response, body: string) => unknown;
 
@@ -189,16 +192,17 @@ export interface WireDeps {
   reload?: () => void;
   // The deadline in ms, read per request, zero waiting forever and absent the default.
   timeout?: () => number;
-  // The navigate-once store of the non-envelope fallback. Absent, the default
-  // wraps sessionStorage, the same store the version guard writes to.
-  session?: SessionStore;
+  // The leave guard of the non-envelope fallback, the one the version guard shares.
+  // Absent, one is built over sessionStorage.
+  guard?: Guard;
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   onEnvelope: EnvelopeHandler;
   version?: () => string;
   csrf: CsrfSource;
   // The dirty counter read at fetch time, threaded to apply with the response.
   dirtySnapshot?: () => number;
-  // Invalidates in-flight work when the owning partial runtime is rebuilt.
+  // Harness seam: invalidates in-flight work when the owning runtime is rebuilt. Every
+  // read of it is a TEST statement, so no shipped bundle carries the check.
   active?: () => boolean;
   // Every mutating request stamps X-Next-Request-Id and reports it here so the
   // SSE echo ring drops the matching stream event. Absent, no id is stamped.
@@ -210,10 +214,18 @@ export interface WireDeps {
     target: string,
     init: RequestInit,
     csrf?: string,
-  ) => Promise<Response | string | undefined> | undefined;
+  ) => Promise<Reply | string | undefined> | undefined;
   resolveZone?: (name: string, root: ParentNode, page?: string) => Element | null;
   reader?: () => StreamReader | undefined;
 }
+
+// The lock identity of a mutation, its action and the instance of the form posting it,
+// so the rows of a repeated form post side by side. A space appears in neither part.
+const lockOf = ({
+  uid,
+  key = "",
+}: Pick<WireRequest, "uid" | "key">): string | undefined =>
+  uid === undefined ? undefined : `${uid} ${key}`;
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
@@ -227,7 +239,7 @@ export class Wire {
   readonly #clock: Clock;
   readonly #reload: () => void;
   readonly #timeout: () => number;
-  readonly #session: SessionStore;
+  readonly #guard: Guard;
   readonly #dispatch: (event: string, detail: Record<string, unknown>) => void;
   readonly #onEnvelope: EnvelopeHandler;
   readonly #version: () => string;
@@ -240,8 +252,8 @@ export class Wire {
   readonly #resolveZone: NonNullable<WireDeps["resolveZone"]>;
   readonly #reader: NonNullable<WireDeps["reader"]>;
 
-  // Latest-wins per-target GET queues and the per-uid mutation lock. A queue holds
-  // only its in-flight request, so a key is removed once it settles or is aborted.
+  // Latest-wins per-target GET queues and the mutation lock per uid and key. A queue
+  // holds only its in-flight request, so a key goes once it settles or is aborted.
   readonly #queues = new Map<string, AbortController>();
   readonly #claims = new Map<string, (zone: string) => void>();
   readonly #busy = new Map<string, ((go: boolean) => void)[]>();
@@ -258,7 +270,7 @@ export class Wire {
     this.#clock = deps.clock ?? defaultClock();
     this.#reload = deps.reload ?? defaultReload();
     this.#timeout = deps.timeout ?? (() => REQUEST_TIMEOUT_MS);
-    this.#session = deps.session ?? defaultSession();
+    this.#guard = deps.guard ?? createGuard();
     this.#dispatch = deps.dispatch;
     this.#onEnvelope = deps.onEnvelope;
     this.#version = deps.version ?? (() => "");
@@ -296,6 +308,16 @@ export class Wire {
     return hook === undefined ? JSON.parse(body) : hook(response, body);
   }
 
+  /** Whether a mutation of the same action and form instance is still in flight. */
+  locked(request: Pick<WireRequest, "uid" | "key">): boolean {
+    return this.#busy.has(lockOf(request) ?? "");
+  }
+
+  /** The queue identity of a zone, the path of its page on this origin and its name. */
+  zoneKey(url: string, zone: string): string {
+    return `${pageKey(url, this.#document).split("?")[0]} ${zone}`;
+  }
+
   /**
    * Abort the in-flight request on a queue without starting a new one, so a form submit
    * can cancel its own inline validation and a late reply to it is dropped.
@@ -331,13 +353,17 @@ export class Wire {
       boundaries.push(...(outcome.boundaries ?? []));
       return outcome;
     } finally {
-      if (this.#active())
-        this.#dispatch("partial:settled", { zones, boundaries, status });
+      this.#settled({ zones, boundaries, status });
     }
   }
 
+  #settled(detail: Settled): void {
+    TEST: if (!this.#active()) return;
+    this.#dispatch("partial:settled", { ...detail });
+  }
+
   async #send(request: WireRequest, zones: string[]): Promise<Outcome> {
-    if (!this.#active()) return none("dropped");
+    TEST: if (!this.#active()) return none("dropped");
     const target = sameOrigin(request.url, this.#document);
     if (target === undefined) {
       return this.#fail(zones, {
@@ -348,12 +374,12 @@ export class Wire {
     }
     const method = (request.method ?? "GET").toUpperCase();
     const safe = SAFE_METHODS.has(method);
-    const uid = request.uid;
+    const lock = lockOf(request);
     // An abortable POST (inline validation) queues like a safe GET, taking no lock.
     let unlock: (() => void) | undefined;
-    if (!safe && !request.abortable && uid !== undefined) {
+    if (!safe && !request.abortable && lock !== undefined) {
       // A second submit is dropped while busy, so a double click sends one fetch.
-      const busy = this.#busy.get(uid);
+      const busy = this.#busy.get(lock);
       if (busy) {
         if (!request.wait) return none("dropped");
         if (request.wait === "latest")
@@ -361,13 +387,13 @@ export class Wire {
         if (!(await new Promise<boolean>((resume) => busy.push(resume))))
           return none("dropped");
       }
-      if (!this.#active()) return none("dropped");
+      TEST: if (!this.#active()) return none("dropped");
       const waiters = busy ?? [];
-      if (!busy) this.#busy.set(uid, waiters);
+      if (!busy) this.#busy.set(lock, waiters);
       unlock = () => {
         const next = waiters.shift();
         if (next) next(true);
-        else this.#busy.delete(uid);
+        else this.#busy.delete(lock);
       };
     }
     // Queued before a token wait, so a submit can still abort its own validation.
@@ -393,21 +419,24 @@ export class Wire {
       release(fault);
       for (const [zone, settle] of held) {
         settle(fault);
-        const key = zoneKey(request.url, zone);
+        const key = this.zoneKey(request.url, zone);
         if (this.#claims.get(key) === lose) this.#claims.delete(key);
       }
     };
     entry?.signal.addEventListener("abort", () => free(), { once: true });
     let started = 0;
-    const isCurrent = (zone?: string): boolean =>
-      (zone === undefined || held.has(zone)) &&
-      this.#active() &&
-      entry?.signal.aborted !== true &&
-      !request.boundaries?.some((el) => stamped(el) > started);
+    const isCurrent = (zone?: string): boolean => {
+      TEST: if (!this.#active()) return false;
+      return (
+        (zone === undefined || held.has(zone)) &&
+        entry?.signal.aborted !== true &&
+        !request.boundaries?.some((el) => stamped(el) > started)
+      );
+    };
     let fault: string | null | undefined;
     try {
       for (const zone of zones) {
-        const key = zoneKey(request.url, zone);
+        const key = this.zoneKey(request.url, zone);
         const owner = claiming ? this.#claims.get(key) : undefined;
         if (background && owner !== undefined) continue;
         owner?.(zone);
@@ -457,7 +486,7 @@ export class Wire {
     }
   }
 
-  // A token fetch that never answers fails on the deadline, so it frees the uid lock.
+  // A token fetch that never answers fails on the deadline, so it frees the lock.
   // A missing token or the deadline answers the Error the csrf failure carries.
   async #ensureCsrf(): Promise<CsrfPayload | null | Error> {
     const controller = new AbortController();
@@ -493,14 +522,14 @@ export class Wire {
 
   // A zone GET queues per path+zone so two pages sharing a zone name run
   // independently while a re-filtered GET of the same page supersedes its
-  // predecessor. The space separator cannot appear in either part. A named queue
-  // stays bare, the key abort() addresses.
+  // predecessor, however each caller spelled the URL. The space separator cannot
+  // appear in either part. A named queue stays bare, the key abort() addresses.
   #queueKey(request: WireRequest, safe: boolean): string | undefined {
     if (request.queue !== undefined) {
       return safe || request.abortable === true ? request.queue : undefined;
     }
     if (request.zone === undefined) return undefined;
-    if (safe) return zoneKey(request.url, request.zone);
+    if (safe) return this.zoneKey(request.url, request.zone);
     return request.abortable === true ? request.zone : undefined;
   }
 
@@ -574,10 +603,14 @@ export class Wire {
         return failed;
       }
       disarm = this.arm(deadline);
-      const response =
-        tunneled instanceof Response
-          ? tunneled
-          : await bounded((request.send ?? this.#fetch)(target, init), deadline.signal);
+      let reply = typeof tunneled === "object" ? tunneled : undefined;
+      if (reply === undefined) {
+        const response = await bounded(
+          (request.send ?? this.#fetch)(target, init),
+          deadline.signal,
+        );
+        reply = { response, url: response.url, redirected: response.redirected };
+      }
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
       return await this.#classify(
@@ -585,7 +618,7 @@ export class Wire {
         zones,
         target,
         method,
-        response,
+        reply,
         snapshot,
         isCurrent,
         page,
@@ -622,7 +655,7 @@ export class Wire {
     zones: string[],
     target: string,
     method: string,
-    response: Response,
+    { response, url, redirected }: Reply,
     snapshot: number,
     isCurrent: (zone?: string) => boolean,
     page: string | undefined,
@@ -630,11 +663,11 @@ export class Wire {
     open: () => void,
   ): Promise<Outcome> {
     const safe = SAFE_METHODS.has(method);
-    const navigates = request.boundaries === undefined && (response.redirected || safe);
+    const navigates = request.boundaries === undefined && (redirected || safe);
     // A 409 on a safe method means an asset version mismatch with an empty body. The
     // runtime then does a full visit of the current URL and nothing else.
     if (response.status === 409 && safe && navigates)
-      return this.#fallbackNavigate(zones, response.url || target);
+      return this.#fallbackNavigate(zones, url || target);
     const crashed = response.status >= 500;
     const contentType = response.headers.get("content-type") ?? "";
     const baseType = contentType.replace(/;.*$/, "").trim();
@@ -644,19 +677,18 @@ export class Wire {
     const foreign =
       !crashed &&
       hook === undefined &&
-      ((baseType !== CONTENT_TYPE && read === undefined) || response.redirected);
-    if (foreign && (response.redirected || (response.status < 400 && navigates)))
+      ((baseType !== CONTENT_TYPE && read === undefined) || redirected);
+    if (foreign && (redirected || (response.status < 400 && navigates)))
       return request.navigate === false
-        ? { ...none("ok"), location: response.url || target }
-        : this.#fallbackNavigate(zones, response.url || target);
+        ? { ...none("ok"), location: url || target }
+        : this.#fallbackNavigate(zones, url || target);
     // A body the hook or JSON cannot parse, or an envelope apply rejects as malformed,
     // is a parse error rather than an unhandled rejection of a fire-and-forget fetch.
     const land: StreamTake["land"] = async (body, parse, inspect) => {
       try {
         const raw = parse();
-        // Cleared once the body parses, so a later non-envelope reply on this page
-        // navigates once more.
-        this.#session.remove(NAVIGATED_FLAG);
+        // An address that answers an envelope again may be left for once more.
+        this.#guard.heal(url || target);
         const { envelope, ok, stale, nodes } = await this.#onEnvelope(raw, {
           response,
           snapshot,
@@ -685,7 +717,7 @@ export class Wire {
     if (!isCurrent()) return none("dropped");
     if (crashed || foreign) {
       const failed = this.#fail(zones, { kind: "http", status: response.status, body });
-      if (foreign && navigates) this.#fallbackNavigate(zones, response.url || target);
+      if (foreign && navigates) this.#fallbackNavigate(zones, url || target);
       return failed;
     }
     return land(body, () =>
@@ -695,24 +727,23 @@ export class Wire {
 
   // Guarded so a page that keeps replying with a non-envelope (login redirect, WAF
   // stub, maintenance) cannot loop navigation, since a `defer="load"` trigger requests
-  // again on every page. The first navigates and sets the flag, and a second while it
-  // is set fires a partial:error and leaves the page in place.
+  // again on every page. The page a navigation to this address produced fires a
+  // partial:error for the same address and stays in place.
   #fallbackNavigate(zones: string[], url: string): Outcome {
-    if (this.#session.get(NAVIGATED_FLAG) === "1") {
-      this.#session.remove(NAVIGATED_FLAG);
-      return this.#fail(zones, {
-        kind: "network",
-        error: new Error("zone answered non-envelope after a navigation"),
-      });
-    }
-    this.#session.set(NAVIGATED_FLAG, "1");
-    this.#navigate(url);
-    return none("ok");
+    if (this.#guard.leave(url, () => this.#navigate(url))) return none("ok");
+    return this.#fail(zones, {
+      kind: "network",
+      error: new Error("zone answered non-envelope after a navigation"),
+    });
   }
 
   // Headers, not a plain record, so a caller writing a name in another case still
   // matches the runtime's header of that name and each header is set exactly once.
-  headers(request: WireRequest, method: string, csrf?: CsrfPayload): Headers {
+  headers(
+    request: Pick<WireRequest, "headers" | "zone">,
+    method: string,
+    csrf?: CsrfPayload,
+  ): Headers {
     const headers = new Headers({
       [REQUEST_FLAG]: "1",
       [HEADER_ACCEPT]: method === "GET" && this.#reader() ? STREAM_ACCEPT : ACCEPT,

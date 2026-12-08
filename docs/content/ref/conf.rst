@@ -61,7 +61,7 @@ Scope shapes and typed readers
 A ``Shape`` holds the predicate a key must pass and the words an error names the key by, and a ``Section`` is a nested mapping of shapes.
 A section owned by a backend other than its default may hold keys of its own, so the walk names no unknown key there, and still checks every key the framework reads.
 ``misfits(scope, section, defaults)`` walks a scope against its section and answers a ``Misfit`` for every value outside its shape and every key the section does not know, and ``pick(scope, key, usable, defaults)`` reads one value, its default when the predicate refuses it.
-The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E002` report the misfits, and the readers below read the same shapes, so a value a check refuses reads as its default at runtime.
+The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` report the misfits, and the readers below read the same shapes, so a value a check refuses reads as its default at runtime.
 
 ``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, and ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, each read again once the merged mapping moves.
 ``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and the atomic modes ``TRANSACTIONS`` and ``BOUNDARIES`` share.

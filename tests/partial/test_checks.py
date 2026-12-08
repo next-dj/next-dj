@@ -15,12 +15,7 @@ from next import forms as next_forms
 from next.components import ComponentInfo, FileComponentsBackend
 from next.forms.backends import FormActionBackend, RegistryFormActionBackend
 from next.pages.manager import page
-from next.partial import (
-    Envelope,
-    JsonPartialProtocolBackend,
-    PartialProtocolBackend,
-    checks,
-)
+from next.partial import Envelope, PartialProtocolBackend, checks
 from next.partial.registry import register_patch_op
 from next.testing import reset_check_caches
 from tests.support import (
@@ -107,25 +102,6 @@ class TestDuplicateZoneCheck:
         )
         with _composed_pages((page_file, body)):
             assert checks.check_duplicate_zone_names() == []
-
-
-class TestZoneSlugCheck:
-    """`next.partial.E002` fires when a zone name is not an ASCII slug."""
-
-    def test_non_ascii_name(self, tmp_path: Path) -> None:
-        page_file = _page_dir(tmp_path, "slug")
-        with _composed_pages(
-            (page_file, '{% zone "зона" %}<p>{{ a }}</p>{% endzone %}')
-        ):
-            ids = [m.id for m in checks.check_zone_name_is_slug()]
-        assert ids == ["next.partial.E002"]
-
-    def test_ascii_slug_is_silent(self, tmp_path: Path) -> None:
-        page_file = _page_dir(tmp_path, "slug_ok")
-        with _composed_pages(
-            (page_file, '{% zone "side-bar_2" %}<p>{{ a }}</p>{% endzone %}')
-        ):
-            assert checks.check_zone_name_is_slug() == []
 
 
 class TestZoneInLoopCheck:
@@ -1192,9 +1168,9 @@ class TestAssetVersionMovesBetweenDeploysCheck:
             ids = [m.id for m in checks.check_asset_version_moves_between_deploys()]
         assert ids == ["next.partial.W006"]
 
-    def test_project_static_version_is_silent(self) -> None:
+    def test_project_asset_version_is_silent(self) -> None:
         with override_settings(
-            NEXT_FRAMEWORK={"STATIC_VERSION": "build-42"},
+            NEXT_FRAMEWORK={"ASSET_VERSION": "build-42"},
             STORAGES={"staticfiles": {"BACKEND": _PLAIN_STORAGE}},
         ):
             assert checks.check_asset_version_moves_between_deploys() == []
@@ -1337,24 +1313,30 @@ class TestBackendPathCheck:
 
 
 class TestBackendsShapeCheck:
-    """`next.partial.E006` fires when PARTIAL_BACKENDS holds anything but a list."""
+    """`next.partial.E020` fires when PARTIAL_BACKENDS is no list or tuple."""
 
     @pytest.mark.parametrize(
         "configs",
-        [(_BACKEND_DICT,), _BACKEND_DICT, "next.partial.JsonPartialProtocolBackend"],
-        ids=["tuple", "bare_dict", "dotted_path"],
+        [_BACKEND_DICT, "next.partial.JsonPartialProtocolBackend"],
+        ids=["bare_dict", "dotted_path"],
     )
     def test_non_list_value_errors(self, configs: object) -> None:
         with written({"PARTIAL_BACKENDS": configs}):
             ids = [m.id for m in checks.check_partial_backends_is_a_list()]
-        assert ids == ["next.partial.E006"]
+        assert ids == ["next.partial.E020"]
 
     @pytest.mark.parametrize(
         "framework",
-        [{"PARTIAL_BACKENDS": [_BACKEND_DICT]}, {"PARTIAL_BACKENDS": []}, {}, "broken"],
-        ids=["list_entry", "empty_list", "key_absent", "settings_not_a_dict"],
+        [
+            {"PARTIAL_BACKENDS": [_BACKEND_DICT]},
+            {"PARTIAL_BACKENDS": (_BACKEND_DICT,)},
+            {"PARTIAL_BACKENDS": []},
+            {},
+            "broken",
+        ],
+        ids=["list_entry", "tuple", "empty_list", "key_absent", "settings_not_a_dict"],
     )
-    def test_list_or_absent_value_is_silent(self, framework: object) -> None:
+    def test_sequence_or_absent_value_is_silent(self, framework: object) -> None:
         with override_settings(NEXT_FRAMEWORK=framework):
             assert checks.check_partial_backends_is_a_list() == []
 
@@ -1389,7 +1371,6 @@ class TestChecksSilentOnValidComposite:
         )
         with _composed_pages((page_file, body)):
             assert checks.check_duplicate_zone_names() == []
-            assert checks.check_zone_name_is_slug() == []
             assert checks.check_zone_not_in_loop() == []
             assert checks.check_zone_not_in_if() == []
             assert checks.check_zone_not_in_has_perm() == []
@@ -1400,7 +1381,6 @@ class TestChecksSilentOnValidComposite:
 
 _ZONE_CHECKS = (
     checks.check_duplicate_zone_names,
-    checks.check_zone_name_is_slug,
     checks.check_zone_not_in_loop,
     checks.check_zone_not_in_if,
     checks.check_repeated_form_has_key,
@@ -1420,9 +1400,9 @@ def _counting_collect() -> Generator[MagicMock]:
 
 
 class TestComposedPagesMemo:
-    """The seven zone checks share one walk of the composed-page tree."""
+    """The zone checks share one walk of the composed-page tree."""
 
-    def test_seven_checks_collect_pages_once(self, tmp_path: Path) -> None:
+    def test_the_zone_checks_collect_pages_once(self, tmp_path: Path) -> None:
         page_file = _page_dir(tmp_path, "shared")
         body = '{% zone "z" %}<p>{{ a }}</p>{% endzone %}'
         with _composed_pages((page_file, body)), _counting_collect() as compose:
@@ -1449,7 +1429,6 @@ class TestComposedPagesMemo:
         body = '{% zone "z" %}<p>{{ a }}</p>{% endzone %}'
         with _composed_pages((page_file, body)), _counting_collect() as compose:
             checks.check_duplicate_zone_names()
-            checks.check_zone_name_is_slug()
             assert compose.call_count == 1
             reset_check_caches()
             checks.check_zone_not_in_loop()
@@ -1469,7 +1448,7 @@ def _sse_entry(sse: object) -> dict[str, object]:
 
 
 class TestSseOptionsCheck:
-    """`next.partial.E014` fires on an SSE option the stream replaces by default."""
+    """`next.partial.E021` fires on an SSE option the stream replaces by default."""
 
     @pytest.mark.parametrize(
         "sse",
@@ -1486,13 +1465,17 @@ class TestSseOptionsCheck:
             assert checks.check_partial_backend_sse_options() == []
 
     @pytest.mark.parametrize(
-        "configs",
-        [["x"], [_BACKEND_DICT], [{**_BACKEND_DICT, "OPTIONS": "x"}]],
-        ids=["non_dict_entry", "no_options", "options_not_a_dict"],
+        "configs", [["x"], [_BACKEND_DICT]], ids=["non_dict_entry", "no_options"]
     )
     def test_entries_without_sse_options_are_silent(self, configs: object) -> None:
         with _partial_backends(configs):
             assert checks.check_partial_backend_sse_options() == []
+
+    def test_options_that_are_no_dict_are_an_error(self) -> None:
+        with _partial_backends([{**_BACKEND_DICT, "OPTIONS": "x"}]):
+            [error] = checks.check_partial_backend_sse_options()
+        assert error.id == "next.partial.E021"
+        assert "the backend raises when it is built" in error.msg
 
     @pytest.mark.parametrize(
         ("sse", "count"),
@@ -1518,19 +1501,12 @@ class TestSseOptionsCheck:
     def test_unusable_options_error(self, sse: object, count: int) -> None:
         with _partial_backends([_sse_entry(sse)]):
             messages = checks.check_partial_backend_sse_options()
-        assert [m.id for m in messages] == ["next.partial.E014"] * count
+        assert [m.id for m in messages] == ["next.partial.E021"] * count
         assert all(m.hint for m in messages)
 
 
-class _RetiredHookBackend(JsonPartialProtocolBackend):
-    """A JSON backend overriding the hook no stream calls any more."""
-
-    def sse_event(self, envelope: Envelope) -> str:
-        return ""
-
-
 class _MissingStreamBackend(PartialProtocolBackend):
-    """A backend on the retired contract, abstract for want of `stream_data`."""
+    """A backend that stays abstract for want of `stream_data`."""
 
     content_type = "text/plain"
 
@@ -1542,15 +1518,15 @@ class _MissingStreamBackend(PartialProtocolBackend):
 
 
 class TestStreamDataContractCheck:
-    """`next.partial.E015` fires on a backend written to the `sse_event` contract."""
+    """`next.partial.E022` fires on a backend that leaves `stream_data` abstract."""
 
-    @pytest.mark.parametrize("name", ["_RetiredHookBackend", "_MissingStreamBackend"])
-    def test_retired_contract_errors_with_a_hint(self, name: str) -> None:
-        entry = {"BACKEND": f"tests.partial.test_checks.{name}"}
+    def test_an_abstract_stream_data_errors_with_a_hint(self) -> None:
+        entry = {"BACKEND": "tests.partial.test_checks._MissingStreamBackend"}
         with _partial_backends([entry]):
             (message,) = checks.check_partial_backend_implements_stream_data()
-        assert message.id == "next.partial.E015"
-        assert "stream_data(envelope, meta)" in message.hint
+        assert message.id == "next.partial.E022"
+        assert "does not implement stream_data()" in message.msg
+        assert message.hint.startswith("Implement stream_data(envelope, meta)")
 
     @pytest.mark.parametrize(
         "configs",

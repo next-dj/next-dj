@@ -32,7 +32,9 @@ User = get_user_model()
 
 pytestmark = [
     pytest.mark.django_db(),
-    pytest.mark.usefixtures("isolated_permissions", "object_permission_backend"),
+    pytest.mark.usefixtures(
+        "isolated_permissions", "object_permission_backend", "open_groups"
+    ),
 ]
 
 _EDIT = "auth.edit_group"

@@ -135,20 +135,17 @@ class FormNode(template.Node):
         inputs: list[str] = []
         if not token_deferred(request):
             inputs.append(format_html(_CSRF_INPUT, get_token(request)))
-        origin = self._origin_path(context, request)
-        if origin:
-            inputs.append(
-                format_html(
-                    '<input type="hidden" name="{}" value="{}">',
-                    ORIGIN_FIELD_NAME,
-                    origin,
-                )
+        inputs.append(
+            format_html(
+                '<input type="hidden" name="{}" value="{}">',
+                ORIGIN_FIELD_NAME,
+                self._origin_path(context, request),
             )
-
+        )
         return "\n".join(inputs)
 
     @staticmethod
-    def _origin_path(context: template.Context, request: "HttpRequest") -> str | None:
+    def _origin_path(context: template.Context, request: "HttpRequest") -> str:
         """Return the page URL the form belongs to, query string included.
 
         `FORM_ORIGIN_OVERRIDE_KEY` wins over both the posted origin and the current URL.

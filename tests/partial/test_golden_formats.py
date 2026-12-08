@@ -7,6 +7,7 @@ from unittest import mock
 import pytest
 from django.test import RequestFactory, override_settings
 
+from next.assets.runtime import NextScriptBuilder
 from next.boundaries.calls import Addressing, BoundarySite
 from next.boundaries.failures import DebugBoundaryFailure, ErrorKind
 from next.boundaries.options import DeferMode
@@ -16,7 +17,6 @@ from next.defer.ledger import ResponseJobs
 from next.defer.markers import Caps, Delta, Job, Piece, Rendered
 from next.defer.response import Chunks, Payloads, shell, wrappers
 from next.partial.envelope import Envelope, Patch
-from next.static.runtime import NextScriptBuilder
 from next.testing import NextClient, declared_layouts
 from tests.partial.golden_support import GOLDEN_DIR
 from tests.support import routed

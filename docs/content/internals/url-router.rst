@@ -50,7 +50,7 @@ Modules
    It is a ``Sequence`` rather than a ``list``, so a root URLconf hands it to ``include()`` and never concatenates or appends to it.
 
 ``next.urls.resolver``.
-   ``TrieURLResolver`` narrows each ``resolve()`` call to a few candidates through a static route map and a segment trie, with the inherited linear scan as fallback.
+   ``TrieURLResolver`` narrows each ``resolve()`` call to a few candidates through a static route map and a segment trie, and a plain Django ``URLResolver`` over those candidates resolves the path.
 
 ``next.urls.dispatcher``.
    ``FilesystemTreeDispatcher`` walks the pages directory tree and yields ``(url_path, page_file)`` pairs that the router turns into URL patterns.
@@ -102,8 +102,8 @@ Resolution algorithm
 
 ``include("next.urls")`` hands Django a single ``TrieURLResolver`` that wraps the lazy sequence of CSRF, form-action, router, and SEO patterns, in that order.
 The SEO source is read through the ``SeoRoutes`` port, because ``next.seo`` imports ``next.urls`` and the manager cannot import it back, and it holds the sitemap routes only while the project serves a sitemap and the robots route only while its source exists at the top of a page root, see :doc:`seo-pipeline`.
-The sequence caches the concatenated pattern list against a three-part version token, one counter bumped by ``route_manager.reload()``, one bumped when form actions register or clear through the form-action manager, and ``seo_routes_version`` for the SEO routes.
-``seo_routes_version`` lives in ``next.urls.manager``, ``NextFrameworkConfig.ready()`` moves it right after it binds the SEO port and the seo manager moves it on every reset of its sources, so the token is read as a plain attribute and never through the port.
+The sequence caches the concatenated pattern list against a three-part version token, one counter bumped by ``route_manager.reload()``, one bumped when form actions register or clear through the form-action manager, and the version of the ``SEO_ROUTES`` source for the SEO routes.
+``SEO_ROUTES`` lives in ``next.urls.manager``, ``NextFrameworkConfig.ready()`` moves it right after it binds the SEO port and the seo manager moves it on every reset of its sources, so the token is read as a plain attribute and never through the port.
 A sequence read before the port is bound leaves the seo routes out and caches nothing.
 The counters are read after the pattern build, because expanding page modules can register form actions mid-build, so the cache stays valid for the post-registration state.
 A registration that writes into a backend directly, bypassing the manager, is not tracked.
@@ -112,17 +112,24 @@ The resolver builds a route index from the same sequence and versions it with th
 
 - A route without parameters lands in a static map keyed by the full route string, so a static hit is one dictionary lookup.
 - A parameterised route becomes a path through a segment trie.
-  A literal segment becomes a literal edge, and a segment whose converters all match within one segment, ``int``, ``str``, ``slug``, or ``uuid``, becomes a param edge.
-- A segment that can span slashes, such as ``<path:...>`` or a custom converter, stops indexing at its node, and the candidate matches any remaining tail from there.
-- A pattern that is not a route-string pattern, such as one built with :func:`~django.urls.re_path`, is never indexed and joins the candidate list of every lookup.
+  A literal segment becomes a literal edge, and a segment whose converters all match within one segment becomes a param edge.
+  A converter matches within one segment when no atom of its ``regex`` matches a slash, which ``next.urls.regex.slashless`` reads off the regex, so ``int``, ``str``, ``slug``, ``uuid`` and a converter of the project such as ``[0-9]{4}`` are told apart from ``path`` without a list of names.
+- A segment that can span slashes, such as ``<path:...>``, or one whose regex the reader cannot follow, stops indexing at its node, and the candidate matches any remaining tail from there.
+- A pattern that is not a plain ``URLPattern`` over a ``RoutePattern``, such as one built with :func:`~django.urls.re_path` or an ``include()``, is never indexed and joins the candidate list of every lookup.
+  A ``URLPattern`` is read as the endpoint :func:`~django.urls.path` builds, which matches its whole route and nothing longer.
+  A ``URLPattern`` built by hand over a ``RoutePattern`` that is no endpoint matches every path under its route in plain Django, and the index does not follow that, so a page backend that needs such a pattern builds it with :func:`~django.urls.re_path`, which is never indexed, or the project names the stock resolver in ``URL_RESOLVER``.
 
-``resolve()`` collects candidates from the static map and a depth-first walk over the trie, following the literal edge before the param edge at every node and picking up tail candidates along the way.
-The candidates are sorted by their original position in the pattern list and tried with the standard ``pattern.resolve()``, so overlapping routes keep Django's first-match-wins rule and converters run unchanged.
-When no candidate matches, the resolver falls back to the inherited linear scan, which raises the canonical ``Resolver404`` with the complete ``tried`` list.
-The fallback also covers any pattern the trie could not index.
+``resolve()`` matches the pattern of the resolver itself, then collects candidates for the rest of the path from the static map and a walk over the trie, level by level, taking the literal edge and the param edge of every node it stands on and picking up tail candidates along the way.
+The candidates are sorted by their original position in the pattern list and handed to a plain Django ``URLResolver`` built over them with the pattern, the default kwargs, the app name and the namespace of the trie resolver.
+That resolver is held per set of candidates, at most 1024 of them per index, and its ``resolve()`` is the one Django ships, so the ``ResolverMatch``, the merge of outer captures and the ``Resolver404`` are built by Django and overlapping routes keep its first-match-wins rule.
+No second pass runs over the full list on a match, nor on a miss while ``DEBUG`` is off.
 
-On a successful match ``ResolverMatch.tried`` contains only the candidates that were actually tried, not every pattern that precedes the winner in the list.
-A 404 goes through the fallback, so its ``tried`` is identical to the linear scan.
+``ResolverMatch.tried`` and the ``tried`` list of a ``Resolver404`` therefore contain only the candidates, not every pattern of the list.
+Under ``DEBUG`` a miss also runs the inherited linear scan, whose ``Resolver404`` names every pattern for the technical 404 page.
+A path the candidates miss stays a miss there too, so ``DEBUG`` changes the list and never the answer.
+
+The index is held per active language, since a route written with :func:`~django.utils.translation.gettext_lazy` reads differently in each, and languages that read every route alike share one index.
+A sequence without ``version_token()``, such as a plain list, is indexed once.
 
 Setting ``URL_RESOLVER`` in ``NEXT_FRAMEWORK`` to ``"django.urls.resolvers.URLResolver"`` replaces the trie resolver with the stock Django class and routes every call through the plain linear scan.
 The resolver is rebuilt on settings reload, so the swap takes effect without a restart.
@@ -197,7 +204,7 @@ Trees placed by pages()
 It records the route ``next.urls`` is included under and every ``pages()`` include with its route joined through the enclosing includes.
 Both include targets are ``MountedPatterns`` sequences, and the walk notes them without iterating, because iterating one builds page routes and the build itself reads the walk.
 
-The trees the walk finds through ``pages()`` drop out of the auto-assembly of ``next.urls``, and ``page_roots`` reports them beside the auto-assembled ones with their ``prefix`` set, so component registration, static discovery, and the checks see every tree the router serves.
+The trees the walk finds through ``pages()`` drop out of the auto-assembly of ``next.urls``, and ``page_roots`` reports them beside the auto-assembled ones with their ``prefix`` set, so component registration, asset discovery, and the checks see every tree the router serves.
 
 A ``pages()`` tree builds tree-relative patterns through the first ``FilePageBackend``, wraps them in the ``URL_RESOLVER`` class, and rebuilds them when the router version moves, while Django joins in the outer route.
 Every page view the file router builds, of ``next.urls`` and of a ``pages()`` tree alike, carries ``next_route_trail``, its route relative to its tree.
@@ -253,7 +260,7 @@ It answers ``True`` for a view the file router built and ``None`` for any other,
 
 ``page_roots`` reports the page trees the system checks walk as ``PageRoot`` entries, each pairing a directory with the label the reports name it by.
 Implement ``page_roots`` when the backend has page trees.
-Give each ``PageRoot`` a ``key``, because the co-located ``layout`` and ``template`` assets of a tree without one are not served and :checkcode:`next.static.W014` warns about it, see :ref:`topics-static-name-resolution-colocated`.
+Give each ``PageRoot`` a ``key``, because the co-located ``layout`` and ``template`` assets of a tree without one are not served and :checkcode:`next.assets.W014` warns about it, see :ref:`topics-assets-name-resolution-colocated`.
 The base returns an empty list, so a backend that does not implement it is not checked and not watched, which is the right answer for a backend routing from a database or another source that is no tree on disk.
 
 A subclass of ``FilePageBackend`` inherits the file router's own implementation and is checked as it stands.
@@ -274,7 +281,7 @@ A backend that raises, or that answers something other than ``PageRoot`` entries
 The ``scripts.py`` and SEO source discovery a request runs reads ``page_roots`` inside ``FailureLog.guard`` instead, so a failure there costs that backend its trees under :ref:`topics-failure-containment`.
 
 ``skip_dir_names`` is guarded the same way, and a backend that raises there or answers anything but a collection of names refuses no directory to the check walk.
-These paths run per reloader tick and per static lookup, so the failure is logged at the FailureLog rate, a backend that raised with its traceback and one that answered the wrong type by that type, see :ref:`topics-failure-containment`.
+These paths run per route observer pass and per static lookup, so the failure is logged at the FailureLog rate, a backend that raised with its traceback and one that answered the wrong type by that type, see :ref:`topics-failure-containment`.
 ``manage.py check`` reports the same failure once as :checkcode:`next.pages.E011`, with the traceback, which is where a human is reading output on purpose.
 :checkcode:`next.pages.E011` covers the report itself, a ``page_roots`` that raises or answers something other than ``PageRoot`` entries.
 A tree the backend reports successfully but the check walk then cannot read, an unreadable directory among them, is a separate report, :checkcode:`next.pages.E017`.
@@ -294,7 +301,7 @@ Extension points
 - Reference a custom backend through its dotted path under ``PAGE_BACKENDS``, and take the entry as the single constructor argument.
 - Name a resolver class in ``NEXT_FRAMEWORK["URL_RESOLVER"]`` to replace the trie dispatch.
   The value is a dotted path to a Django ``URLResolver`` subclass, which the manager instantiates with an empty route pattern and the lazy pattern sequence.
-  ``"django.urls.resolvers.URLResolver"`` restores the plain linear scan, and a subclass of ``TrieURLResolver`` keeps the index while changing the candidate order.
+  ``"django.urls.resolvers.URLResolver"`` restores the plain linear scan.
 - Subscribe to ``route_registered`` to observe each new pattern.
   It fires once per discovered pattern with ``sender=FilePageBackend`` and the ``url_path`` and ``file_path`` keyword arguments, where ``url_path`` is the trail of the page relative to its tree.
 - Subscribe to ``page_backend_loaded`` to observe each backend the manager builds.

@@ -41,14 +41,14 @@ Every helper is importable from the ``next.testing`` package as well as from its
      - ``build_form_for``, ``resolve_action_url``
      - Validating a form or resolving a dispatch URL without posting.
    * - ``patching``
-     - ``override_next_settings``, ``override_dependency``, ``override_provider``, ``override_form_action``, ``override_component_backends``, ``patch_static_collector``, ``StaticCollectorProxy``
-     - Swapping settings, a dependency, a provider, an action, the component backends, or the static collector for one block.
+     - ``override_next_settings``, ``override_dependency``, ``override_provider``, ``override_form_action``, ``override_component_backends``, ``patch_asset_collector``, ``AssetCollectorProxy``
+     - Swapping settings, a dependency, a provider, an action, the component backends, or the asset collector for one block.
    * - ``deps``
      - ``resolve_call``, ``make_resolution_context``
      - Unit-testing a custom provider or resolver path.
    * - ``loaders``
-     - ``eager_load_pages``, ``eager_load_components``, ``clear_loaded_dirs``
-     - Force-importing pages and components in a suite that skips the request cycle.
+     - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
+     - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
    * - ``isolation``
      - ``reset_registries``, ``reset_components``, ``reset_form_actions``, ``reset_form_registration_state``, ``reset_page_cache``, ``reset_component_templates``, ``reset_scripts``, ``reset_seo``, ``reset_failure_logs``, ``reset_check_caches``
      - Reloading backends and dropping caches after mutating settings, registries, or files on disk.
@@ -293,11 +293,11 @@ Eager page loading
 
 ``eager_load_pages(base_dir)`` imports every ``page.py`` under a given directory.
 It returns the list of imported ``page.py`` paths and raises ``FileNotFoundError`` when the directory does not exist.
-A repeated call for the same directory returns an empty list, because the loader memoises per absolute directory.
+A repeated call returns the same paths and executes nothing, because every file goes through the module memo of the page loader.
 Use it when a test suite does not go through the full request cycle and must trigger ``@context`` and ``@action`` side-effects manually.
 Each file runs through the loader a request uses, so a page imported here never executes a second time as another module, and a page that fails to import raises ``PageModuleImportError`` from ``next.pages`` during setup.
 
-``clear_loaded_dirs()`` drops the per-directory memoisation so a later ``eager_load_pages`` call re-imports.
+``reset_loaded_pages()`` drops the loaded page modules and the page scan, so a later ``eager_load_pages`` call executes every file again.
 It is intended for self-tests of the loader and for the rare case of rewritten ``page.py`` files within one session.
 A normal test suite does not call it, since each pytest session starts a fresh interpreter.
 
@@ -475,13 +475,13 @@ Use ``next.testing.rendering`` to render a page without an HTTP round trip.
        html = render_page("notes/pages/page.py")
        assert "Notes" in html
 
-``render_page`` reads the static body source, the ``template`` attribute or a registered file template such as ``template.djx``, then runs context functions and the static collector.
+``render_page`` reads the static body source, the ``template`` attribute or a registered file template such as ``template.djx``, then runs context functions and the asset collector.
 It does not invoke a ``render()`` function declared in ``page.py``.
 Use ``NextClient`` for pages whose body is built by ``render()``.
 Use it for snapshot tests and template assertion tests that do not need URL routing.
 
 Pass an ``HttpRequest`` as the second positional argument to supply a custom request.
-When omitted the helper synthesises one through ``RequestFactory().get("/")`` so context functions and the static collector see a real request object.
+When omitted the helper synthesises one through ``RequestFactory().get("/")`` so context functions and the asset collector see a real request object.
 Extra keyword arguments are forwarded to the underlying ``page.render`` call as URL kwargs, which feeds them into ``DUrl`` markers and other URL-scoped providers.
 
 .. code-block:: python
@@ -499,7 +499,7 @@ Extra keyword arguments are forwarded to the underlying ``page.render`` call as 
 ``render_component_by_name`` renders one component the same way.
 It takes ``at``, the template path the component is referenced from, which is what drives which components are visible.
 The same path is seeded as the ambient template path of the body, so a nested ``{% component %}`` resolves from it too, and a ``context`` entry naming that key wins over the seed.
-Pass ``collector=`` a ``StaticCollector`` to capture the co-located assets of the component and of anything it nests.
+Pass ``collector=`` an ``AssetCollector`` to capture the co-located assets of the component and of anything it nests.
 
 Capture signals
 ---------------
@@ -674,7 +674,7 @@ See :doc:`/content/howto/test-a-component-in-isolation` for the full component r
 
 The ``_next_form_origin`` value read back here is the same field ``NextClient.post_action`` fills through its ``origin`` keyword, so a test can assert that the page renders the origin the dispatcher later re-renders.
 
-``init_payload`` decodes the ``Next._init(...)`` bootstrap object the static manager writes into every rendered page, which is where the client runtime reads the CSRF header name and token.
+``init_payload`` decodes the ``Next._init(...)`` bootstrap object the asset manager writes into every rendered page, which is where the client runtime reads the CSRF header name and token.
 
 .. code-block:: python
    :caption: tests/test_bootstrap.py
@@ -711,26 +711,26 @@ Patching
      - Temporarily register a form action.
    * - ``override_component_backends``
      - Temporarily swap the component backend configs.
-   * - ``patch_static_collector``
-     - Temporarily swap the static collector implementation.
-   * - ``StaticCollectorProxy``
+   * - ``patch_asset_collector``
+     - Temporarily swap the asset collector implementation.
+   * - ``AssetCollectorProxy``
      - Handle exposing the collector most recently built inside the patch.
 
-A ``StaticCollectorProxy`` is yielded by ``patch_static_collector()``.
+An ``AssetCollectorProxy`` is yielded by ``patch_asset_collector()``.
 Its ``.collector`` attribute holds the collector most recently built inside the block, so a page that renders twice leaves the second one, and a test can assert on the emitted styles and scripts without parsing HTML.
 Pass ``factory=`` to swap the collector implementation entirely.
-The callable runs in place of the default ``create_collector`` and returns a custom ``StaticCollector`` for the duration of the block.
+The callable runs in place of the default ``create_collector`` and returns a custom ``AssetCollector`` for the duration of the block.
 
-Use ``patch_static_collector()`` to inspect which assets a page emits.
+Use ``patch_asset_collector()`` to inspect which assets a page emits.
 
 .. code-block:: python
-   :caption: tests/test_static_capture.py
+   :caption: tests/test_asset_capture.py
 
    from next.testing.client import NextClient
-   from next.testing.patching import patch_static_collector
+   from next.testing.patching import patch_asset_collector
 
    def test_collects_styles() -> None:
-       with patch_static_collector() as proxy:
+       with patch_asset_collector() as proxy:
            NextClient().get("/")
        assert proxy.collector is not None
        styles = proxy.collector.assets_in_slot("styles")
@@ -911,7 +911,7 @@ A second call turns them on.
    def test_deploy_checks_pass() -> None:
        call_command("check", deploy=True, fail_level="WARNING", verbosity=0)
 
-That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.static.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and :checkcode:`next.realtime.W008`, see :doc:`/content/deployment/checklist` for what each one reports.
+That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and :checkcode:`next.realtime.W008`, see :doc:`/content/deployment/checklist` for what each one reports.
 A suite that gates on ``fail_level="WARNING"`` runs against settings that name ``SITE["URL"]``, see :doc:`seo/auditing`.
 The same suite selects a shared realtime broker, or lists :checkcode:`next.realtime.W007` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
 A suite on ``RedisBroker`` sets the connection limit :checkcode:`next.realtime.W008` asks for, or lists the code in ``SILENCED_SYSTEM_CHECKS``.

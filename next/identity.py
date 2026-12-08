@@ -1,10 +1,21 @@
-"""The subject a request proves, and the read-only session reads that prove it."""
+"""The subject a request proves, and the one seam over its session and its user."""
 
+import copy
 import hashlib
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, KeysView, Mapping
+from datetime import datetime, timedelta
+from functools import partial
 from importlib import import_module
-from typing import ClassVar, Final, NamedTuple, cast, override
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Final,
+    NamedTuple,
+    SupportsIndex,
+    cast,
+    override,
+)
 
 from django.conf import settings
 from django.contrib import auth
@@ -13,12 +24,17 @@ from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.db import SessionStore as DatabaseStore
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
+from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
-from next.caches import pure_cache
+
+if TYPE_CHECKING:
+    from django.contrib.auth.base_user import AbstractBaseUser
+    from django.contrib.auth.models import AnonymousUser
 
 
 _BOUND_LABEL: Final = b"next.bound.subject\x00"
+_PROBE: Final = timedelta(seconds=1)
 
 
 class LiveIdentity(NamedTuple):
@@ -147,21 +163,216 @@ def session_account(session: SessionBase) -> str | None:
     return f"user:{auth_hash}:{backend}:{user_id}"
 
 
-class _SessionSnapshot(SessionBase):
-    """An in-memory copy of a stored session that ignores key rotation and flush."""
+class SessionView:
+    """A delegate over a session store or another view that counts the reads through it.
 
-    def __init__(self, store: SessionBase) -> None:
-        """Copy the stored data under the same key, loading it once."""
-        super().__init__(store.session_key)
-        self._session_cache = dict(store.items())
+    Given `refuse`, it calls that in place of a rotation and of an attribute write.
+    """
+
+    __slots__ = ("_accessed", "_refuse", "_store")
+
+    _accessed: bool
+    _refuse: Callable[[], None] | None
+    _store: "SessionBase | SessionView"
+
+    def __init__(
+        self,
+        store: "SessionBase | SessionView",
+        refuse: Callable[[], None] | None = None,
+        *,
+        accessed: bool | None = None,
+    ) -> None:
+        """Front `store`, its reads so far counted unless `accessed` says otherwise."""
+        object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_refuse", refuse)
+        object.__setattr__(
+            self, "_accessed", store.accessed if accessed is None else accessed
+        )
+
+    @property
+    def accessed(self) -> bool:
+        """Whether the request read the session, as `SessionMiddleware` asks."""
+        return self._accessed
+
+    @accessed.setter
+    def accessed(self, value: bool) -> None:
+        object.__setattr__(self, "_accessed", value)
+
+    @property
+    def modified(self) -> bool:
+        """Whether the store holds a write `SessionMiddleware` saves."""
+        return self._store.modified
+
+    @modified.setter
+    def modified(self, value: bool) -> None:
+        self._store.modified = value
+
+    @property
+    def session_key(self) -> str | None:
+        """Return the store's key, read without loading it."""
+        return self._store.session_key
+
+    @property
+    def store_class(self) -> type[SessionBase]:
+        """Return the class of the store beneath every view, read without loading it."""
+        store = self._store
+        return store.store_class if isinstance(store, SessionView) else type(store)
+
+    def is_empty(self) -> bool:
+        """Whether the store has neither a key nor data, read without loading it."""
+        return self._store.is_empty()
+
+    def keys(self) -> KeysView[str]:
+        """Count the read and return the store's keys."""
+        object.__setattr__(self, "_accessed", True)
+        return self._store.keys()
+
+    def discard(self) -> None:
+        """Swap the store for a fresh copy under its key, so no earlier write is saved.
+
+        A view beneath keeps its refusal and discards its own store in turn.
+        """
+        store = self._store
+        if isinstance(store, SessionView):
+            store.discard()
+        else:
+            object.__setattr__(self, "_store", type(store)(store.session_key))
+
+    def __getattr__(self, name: str) -> object:
+        """Count the read and return the store's attribute."""
+        if name in SessionView.__slots__:
+            raise AttributeError(name)
+        object.__setattr__(self, "_accessed", True)
+        return getattr(self._store, name)
 
     @override
+    def __setattr__(self, name: str, value: object) -> None:
+        """Set an attribute of the store, or refuse when the view refuses writes."""
+        if name in {"accessed", "modified"}:
+            object.__setattr__(self, name, value)
+        elif self._refuse is not None:
+            self._refuse()
+        else:
+            setattr(self._store, name, value)
+
+    def __contains__(self, key: str) -> bool:
+        """Count the read and ask the store."""
+        object.__setattr__(self, "_accessed", True)
+        return key in self._store
+
+    def __getitem__(self, key: str) -> object:
+        """Count the read and return the store's value."""
+        object.__setattr__(self, "_accessed", True)
+        return self._store[key]
+
+    def __setitem__(self, key: str, value: object) -> None:
+        """Count the read and write the value to the store."""
+        object.__setattr__(self, "_accessed", True)
+        self._store[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        """Count the read and delete the value from the store."""
+        object.__setattr__(self, "_accessed", True)
+        del self._store[key]
+
+    def __bool__(self) -> bool:
+        """Whether the store holds a session, as `SessionBase` answers it."""
+        return bool(self._store)
+
+    @override
+    def __reduce_ex__(self, protocol: SupportsIndex) -> str | tuple[object, ...]:
+        """Pickle and copy the store alone, since a refusal guards one request."""
+        return copy.copy, (self._store,)
+
     def cycle_key(self) -> None:
-        return
+        """Refuse the new key, or let the store make it when nothing refuses."""
+        self._rotate(self._store.cycle_key)
 
-    @override
+    async def acycle_key(self) -> None:
+        """Refuse the new key, or let the store make it when nothing refuses."""
+        await self._arotate(self._store.acycle_key)
+
     def flush(self) -> None:
-        return
+        """Refuse the flush, or let the store run it when nothing refuses."""
+        self._rotate(self._store.flush)
+
+    async def aflush(self) -> None:
+        """Refuse the flush, or let the store run it when nothing refuses."""
+        await self._arotate(self._store.aflush)
+
+    def create(self) -> None:
+        """Refuse a new session, or let the store make it when nothing refuses."""
+        self._rotate(self._store.create)
+
+    async def acreate(self) -> None:
+        """Refuse a new session, or let the store make it when nothing refuses."""
+        await self._arotate(self._store.acreate)
+
+    def delete(self, session_key: str | None = None) -> None:
+        """Refuse the deletion, or let the store run it when nothing refuses."""
+        self._rotate(partial(self._store.delete, session_key))
+
+    async def adelete(self, session_key: str | None = None) -> None:
+        """Refuse the deletion, or let the store run it when nothing refuses."""
+        await self._arotate(partial(self._store.adelete, session_key))
+
+    def _rotate(self, action: Callable[[], None]) -> None:
+        object.__setattr__(self, "_accessed", True)
+        if self._refuse is None:
+            action()
+        else:
+            self._refuse()
+
+    async def _arotate(self, action: Callable[[], Awaitable[None]]) -> None:
+        object.__setattr__(self, "_accessed", True)
+        if self._refuse is None:
+            await action()
+        else:
+            self._refuse()
+
+
+type RequestSession = SessionBase | SessionView
+
+
+def store_class(session: object) -> type:
+    """Return the class of the store a session holds, through any view over it."""
+    return session.store_class if isinstance(session, SessionView) else type(session)
+
+
+def request_session(request: HttpRequest) -> RequestSession | None:
+    """Return the request's session store or the view over it, None without one."""
+    session = getattr(request, "session", None)
+    return session if isinstance(session, SessionBase | SessionView) else None
+
+
+def view_session(
+    request: HttpRequest,
+    refuse: Callable[[], None] | None = None,
+    *,
+    accessed: bool | None = None,
+) -> SessionView | None:
+    """Put a view over the request's session in its place, None without a session.
+
+    A view already there stays beneath the new one, so its refusal still holds.
+    """
+    session = request_session(request)
+    if session is None:
+        return None
+    view = SessionView(session, refuse, accessed=accessed)
+    request.session = cast("SessionBase", view)
+    return view
+
+
+def _ignore() -> None:
+    """Refuse a write by dropping it."""
+
+
+def hold_session(request: HttpRequest) -> SessionView | None:
+    """Make the request's session drop a rotation, for a reply that sets no cookie.
+
+    A lazy user loaded later reads the session through the view and leaves its key.
+    """
+    return view_session(request, _ignore)
 
 
 def session_user(store: SessionBase) -> object:
@@ -169,42 +380,42 @@ def session_user(store: SessionBase) -> object:
 
     A socket has no response to carry a rotated cookie, so rotation stays with HTTP.
     """
+    snapshot = SessionBase()
+    snapshot.update(dict(store.items()))
     request = HttpRequest()
-    request.session = _SessionSnapshot(store)
+    request.session = cast("SessionBase", SessionView(snapshot, _ignore))
     return auth.get_user(request)
 
 
-class _ReadOnlyStore(SessionBase):
-    """Turn the writes a session engine makes while it loads into no-ops.
+async def _given(user: object) -> object:
+    """Return a user already loaded, as `request.auser` does."""
+    return user
 
-    The file engine replaces an expired session on load with a new one under a new key.
+
+def bind_user(request: HttpRequest, user: object) -> None:
+    """Give `request.user` and `request.auser` one user, as the middleware pairs them.
+
+    `request.auser` then awaits no second load of a user already loaded.
     """
-
-    @override
-    def create(self) -> None:
-        self._session_key = None
-
-    @override
-    def save(self, must_create: bool = False) -> None:
-        return
-
-    @override
-    def delete(self, session_key: str | None = None) -> None:
-        return
+    request.user = cast("AbstractBaseUser | AnonymousUser", user)
+    request.auser = cast(
+        "Callable[[], Awaitable[AbstractBaseUser | AnonymousUser]]",
+        partial(_given, user),
+    )
 
 
-@pure_cache()
-def read_only_store(engine: type[SessionBase]) -> type[SessionBase]:
-    """Return the engine's store class with every write turned into a no-op.
+def _deadline(store: SessionBase) -> datetime | None:
+    """Return the fixed expiry date a session carries, None for a sliding one.
 
-    It keeps the engine's qualified name, the salt Django signs the session data with.
+    A fixed date reads the same whatever the last modification was.
     """
-    bases = (_ReadOnlyStore, engine)
-    namespace = {"__qualname__": engine.__qualname__}
-    return cast("type[SessionBase]", type(engine.__name__, bases, namespace))
+    now = timezone.now()
+    fixed = store.get_expiry_date(modification=now)
+    sliding = store.get_expiry_date(modification=now + _PROBE)
+    return fixed if fixed == sliding else None
 
 
-def _seconds_left(store: SessionBase, expiry: object, *, deadline: bool) -> int | None:
+def _seconds_left(store: SessionBase, *, deadline: bool) -> int | None:
     """Return the seconds a loaded session has left, or None when the store cannot tell.
 
     A database row keeps the deadline of every session, a cache keeps it out of reach.
@@ -213,9 +424,8 @@ def _seconds_left(store: SessionBase, expiry: object, *, deadline: bool) -> int 
         rows = store.get_model_class().objects.filter(session_key=store.session_key)
         stored = rows.values_list("expire_date", flat=True).first()
         return 0 if stored is None else store.get_expiry_age(expiry=stored)
-    if isinstance(expiry, str):
-        return store.get_expiry_age(expiry=expiry)
-    return None
+    fixed = _deadline(store)
+    return None if fixed is None else store.get_expiry_age(expiry=fixed)
 
 
 def session_store_class() -> type[SessionBase]:
@@ -229,13 +439,13 @@ def live_store(
 ) -> tuple[SessionBase, int | None] | None:
     """Return a stored session and its seconds left, or None once it is gone.
 
-    A failed load drops the key, and a database load already skips an expired row.
+    A load that dropped the key or began a new session found none to read.
     """
-    store = read_only_store(session_store_class())(session_key)
-    expiry = store.get("_session_expiry")
-    if store.session_key != session_key:
+    store = session_store_class()(session_key)
+    store.keys()
+    if store.session_key != session_key or store.modified:
         return None
-    left = _seconds_left(store, expiry, deadline=deadline)
+    left = _seconds_left(store, deadline=deadline)
     if left is not None and left <= 0:
         return None
     return store, left
@@ -257,18 +467,24 @@ def stored_session(session_key: str) -> LiveIdentity | None:
 
 __all__ = [
     "LiveIdentity",
+    "RequestSession",
+    "SessionView",
     "SubjectBinding",
     "TicketBinding",
     "account_parts",
     "account_subject",
+    "bind_user",
     "bound_salt",
+    "hold_session",
     "live_store",
-    "read_only_store",
+    "request_session",
     "request_subject",
     "session_account",
     "session_alive",
     "session_store_class",
     "session_user",
+    "store_class",
     "stored_session",
     "subject_digest",
+    "view_session",
 ]

@@ -33,7 +33,7 @@ def _fresh(value: object) -> object:
 def fresh_querysets(data: Mapping[str, object]) -> dict[str, object]:
     """Return a shallow copy with every unevaluated top-level queryset cloned, lazily.
 
-    A Django `Page` gets a copy whose `object_list` is cloned the same way.
+    A Django `Page` is copied with its `object_list` cloned the same way.
     """
     return {
         key: _fresh(value) if isinstance(value, _LAZY) else value

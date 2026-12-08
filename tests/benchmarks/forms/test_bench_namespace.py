@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import types
-
 import pytest
 from django import forms
+from django.test import RequestFactory
 
 from next.forms import Form
 from next.forms.backends import ActionRegistration
@@ -36,5 +35,5 @@ class TestBenchBuildFormNamespace:
 
     @pytest.mark.benchmark(group="forms.namespace")
     def test_build_form_namespace_form_class(self, benchmark) -> None:
-        request = types.SimpleNamespace(method="GET")
+        request = RequestFactory().get("/")
         benchmark(build_form_namespace_for_action, _ACTION_NAME, request, __file__)

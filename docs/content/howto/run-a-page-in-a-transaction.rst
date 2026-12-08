@@ -101,7 +101,8 @@ A search form or a validation round trip posts often and writes rarely.
 
    page.transaction(atomic="writes")
 
-The page runs in autocommit until its first write or :func:`~django.db.transaction.on_commit` hook, the transaction opens on that alias right before it, and everything after it commits or rolls back as one unit.
+The page runs in autocommit until its first write or ``next.transactions.on_commit`` hook, the transaction opens on that alias right before it, and everything after it commits or rolls back as one unit.
+Django's own :func:`~django.db.transaction.on_commit` sees no transaction before the first write and runs its hook at once, so a hook that must wait for the commit before any write goes through ``next.transactions.on_commit``, which takes the same arguments.
 The reads before the first write run in autocommit, and a request that writes nothing opens no connection and issues no statement.
 Several aliases each open on their own first write and settle in the order ``True`` settles them.
 The same value works wherever a mode is chosen, ``SAFE`` and ``UNSAFE``, ``@action(atomic="writes")``, ``Meta.atomic``, and the ``AtomicOverride`` a ``RULE`` returns.
@@ -117,8 +118,9 @@ The same value works wherever a mode is chosen, ``SAFE`` and ``UNSAFE``, ``@acti
      - On entry, before the view runs.
      - Waits for the commit, a hook registered before the first query included.
    * - ``"writes"``
-     - Right before the first write or hook on each alias.
-     - Opens the transaction when registered before the first write, and waits for the commit.
+     - Right before the first write or ``next.transactions.on_commit`` hook on each alias.
+     - Waits for the commit once the transaction is open.
+       Before the first write ``next.transactions.on_commit`` opens it, and Django's ``on_commit`` runs at once.
    * - ``False``
      - Never, the view runs in autocommit.
      - Runs at once.
@@ -174,9 +176,10 @@ See what the page issues
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 Inside the transaction, every component or page boundary protects its subtree with a savepoint, so a failed component takes back its own writes and the page goes on.
-The outermost boundary takes its savepoint right before the first statement of its subtree, and a boundary inside it takes one right before its first write.
+The outermost boundary takes its savepoint as it opens, and a boundary inside it takes one right before its first write.
+An inner boundary whose first write lands inside a foreign ``atomic(savepoint=False)`` block, as ``bulk_create`` opens one, takes none and hands its rollback to the boundary above.
 In autocommit, the default for a ``GET``, a boundary issues no statement of its own, see :doc:`/content/topics/boundaries/errors`.
-A query count taken under pytest-django or a ``TestCase`` sees the ``SAVEPOINT`` and ``RELEASE`` of the outermost boundary that queried, because the test itself runs in a transaction.
+A query count taken under pytest-django or a ``TestCase`` sees the ``SAVEPOINT`` and ``RELEASE`` of the outermost boundary, because the test itself runs in a transaction.
 A page that must be asserted against the number of its own queries counts them in a test marked ``@pytest.mark.django_db(transaction=True)``.
 
 Mind the streamed page

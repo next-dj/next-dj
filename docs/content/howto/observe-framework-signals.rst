@@ -88,35 +88,35 @@ It fires when the access rule of the page tree, the origin page, a dynamic permi
 See :ref:`topics-forms-signals-form-access-denied` for the full contract.
 The ``request`` value is the live ``HttpRequest`` of the dispatch, so a receiver reads it synchronously and never stores it past the call.
 
-Cover the static pipeline
+Cover the asset pipeline
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The static subsystem emits ``asset_registered``, ``static_backend_loaded``, ``collector_finalized``, and ``html_injected``.
+The asset subsystem emits ``asset_registered``, ``asset_backend_loaded``, ``collector_finalized``, and ``html_injected``.
 The ``html_injected`` payload carries ``injected_bytes``, which is useful as a payload-size metric.
-``static_backend_loaded`` belongs to the backend-load family covered under `Inventory the loaded backends`_ below.
+``asset_backend_loaded`` belongs to the backend-load family covered under `Inventory the loaded backends`_ below.
 
 .. code-block:: python
    :caption: obs/signals.py
 
    from django.dispatch import receiver
 
-   from next.static.signals import asset_registered, collector_finalized, html_injected
+   from next.assets.signals import asset_registered, collector_finalized, html_injected
 
    from .metrics import incr
 
    @receiver(asset_registered)
    def on_asset_registered(**kwargs) -> None:
-       incr("static", "asset_registered")
+       incr("assets", "asset_registered")
 
    @receiver(collector_finalized)
    def on_collector_finalized(**kwargs) -> None:
-       incr("static", "collector_finalized")
+       incr("assets", "collector_finalized")
 
    @receiver(html_injected)
    def on_html_injected(injected_bytes: int | None = None, **kwargs) -> None:
-       incr("static", "html_injected")
+       incr("assets", "html_injected")
        if injected_bytes:
-           incr("static", "injected_bytes_total", by=int(injected_bytes))
+           incr("assets", "injected_bytes_total", by=int(injected_bytes))
 
 Cover the router
 ~~~~~~~~~~~~~~~~
@@ -155,13 +155,13 @@ Every one of them carries the same two keyword arguments, ``config``, a copy of 
    from typing import Any
 
    from next.signals import (
+       asset_backend_loaded,
        component_backend_loaded,
        consent_backend_loaded,
        form_backend_loaded,
        page_backend_loaded,
        partial_backend_loaded,
        sitemap_backend_loaded,
-       static_backend_loaded,
        wizard_backend_loaded,
    )
 
@@ -174,7 +174,7 @@ Every one of them carries the same two keyword arguments, ``config``, a copy of 
        "partial": partial_backend_loaded,
        "urls": page_backend_loaded,
        "sitemap": sitemap_backend_loaded,
-       "static": static_backend_loaded,
+       "assets": asset_backend_loaded,
        "wizard": wizard_backend_loaded,
    }
 

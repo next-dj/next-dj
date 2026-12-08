@@ -90,7 +90,7 @@ The verb comes from the renderer registered for the asset kind.
 A kind registered with a custom renderer is skipped and reaches the browser only on a full render.
 An inline body keeps that verb only when the kind wraps it in the element the runtime builds.
 A body of a kind that wraps it differently, or not at all, also stays with the full render.
-See :doc:`/content/topics/static-assets/asset-kinds` for the renderer that decides the verb, and :doc:`/content/topics/static-assets/index` for how the assets are discovered and bundled.
+See :doc:`/content/topics/assets/asset-kinds` for the renderer that decides the verb, and :doc:`/content/topics/assets/index` for how the assets are discovered and bundled.
 
 The context patch
 ~~~~~~~~~~~~~~~~~
@@ -164,6 +164,7 @@ A ``reload="loading"`` zone shows it while it reloads, and a layer that opens th
 A page whose zone uses ``reload="loading"`` ships the skeleton once per response, rendered with the zone's context inside ``<template data-next-loading="<zone>">``, and ships the ``loading.djx`` of every ``defer="inline"`` component inside the zone the same way, named by its boundary key.
 Without the file, a zone with no component boundary inside stays busy only.
 The loading content never replaces a part of the zone that holds the focused element or a field the user changed.
+The live nodes of a part the loading content stands in for stay in the document, in a hidden container beside it, and return to their place before the answer applies, so the morph runs over them with their state and listeners intact and a node the answer drops fires ``next:removed`` like any other.
 A replaced part keeps its measured height as ``min-height`` while the loading content shows, so the page below it does not jump, and ``data-next-reserve="off"`` on the zone or on an element around it lets the part shrink to the loading content instead.
 :checkcode:`next.partial.E017` reports a ``loading.<zone>.djx`` whose template declares no zone of that name, and :checkcode:`next.partial.W007` one whose zone neither opens in a layer nor reloads to its loading UI.
 
@@ -298,11 +299,9 @@ A standalone request answers 400 ``unknown zone`` and ``Patches.morph_zone`` rai
    * - Something shows a ``loading.<zone>.djx``.
      - :checkcode:`next.partial.W007`
      - A file whose zone no partial request renders alone and that does not reload to its loading UI never renders.
-   * - A zone name is an ASCII slug of letters, digits, hyphens, or underscores.
-     - :checkcode:`next.partial.E002`
-     - The name travels in the ``X-Next-Zone`` header, which is latin-1.
 
-An unknown option or an invalid value of ``tag=``, ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.
+A zone name that is not an ASCII slug of letters, digits, hyphens, or underscores, an unknown option, or an invalid value of ``tag=``, ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.
+The name travels in the comma-separated ``X-Next-Zone`` header, so ``{% zone "a,b" %}`` would otherwise read as two zones.
 See :doc:`/content/ref/system-checks` for the full list and the check codes.
 
 See also

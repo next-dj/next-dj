@@ -31,6 +31,7 @@ class _ActionOptions(TypedDict, total=False):
     scope: str | None
     login_required: bool
     permission_required: str | Iterable[str] | None
+    public: bool
     requires_runtime: bool
     transport: Transport
     atomic: AtomicMode | AtomicOverride | None
@@ -63,6 +64,7 @@ class _HandlerSpec:
     scope: str | None = None
     form_class: "type[Form] | Callable[..., Any] | None" = None
     guard: ActionGuard | None = None
+    public: bool = False
     requires_runtime: bool = False
     transport: Transport = "http"
     atomic: object = _FROM_FORM
@@ -96,6 +98,7 @@ def _register_handler(
             handler=func,
             form_class=spec.form_class,
             guard=spec.guard,
+            public=spec.public,
             requires_runtime=spec.requires_runtime,
             transport=transport,
             atomic=_atomic_of(spec, owner),
@@ -113,6 +116,7 @@ def action[C: Callable[..., Any]](
     scope: str | None = None,
     login_required: bool = False,
     permission_required: str | Iterable[str] | None = None,
+    public: bool = False,
     requires_runtime: bool = False,
     transport: Transport = "http",
     atomic: AtomicMode | AtomicOverride | None = None,
@@ -159,6 +163,7 @@ def action(
                 scope=options.get("scope"),
                 form_class=form_class,
                 guard=guard,
+                public=options.get("public", False),
                 requires_runtime=options.get("requires_runtime", False),
                 transport=options.get("transport", "http"),
                 atomic=options.get("atomic", _FROM_FORM),

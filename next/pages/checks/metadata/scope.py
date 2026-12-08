@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from django.conf import settings
@@ -12,7 +11,9 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, SEO, register
 from next.checks.common import RunMemo, errors_for_unknown_keys, raw_scope
+from next.conf.shapes import texts
 from next.pages.codes import (
+    E_METADATA_CANONICAL_QUERY_INVALID,
     E_METADATA_DEFAULTS_INVALID,
     E_METADATA_RENDERER_INVALID,
     E_METADATA_TITLE_EMPTY,
@@ -24,7 +25,13 @@ from next.pages.errors import PageMetadataShapeError
 from next.pages.metadata.backends import configured_renderer_class
 from next.pages.metadata.ld import raw_id
 from next.pages.metadata.normalize import normalize_site_metadata
-from next.pages.metadata.scope import METADATA_KEYS, SITE_SOURCE
+from next.pages.metadata.scope import (
+    CANONICAL_QUERY_SHAPE,
+    DEFAULTS_SHAPE,
+    METADATA_KEYS,
+    SITE_SOURCE,
+    defaults_valid,
+)
 
 
 if TYPE_CHECKING:
@@ -37,7 +44,7 @@ _SCOPE_PREFIX: Final = "NEXT_FRAMEWORK['METADATA']"
 
 
 def raw_metadata_scope() -> dict[str, Any] | None:
-    """Return the raw `METADATA` scope, or `None` where `next.conf.E002` reports it."""
+    """Return the raw `METADATA` scope, or `None` where `next.conf.E005` reports it."""
     return cast("dict[str, Any] | None", raw_scope("METADATA"))
 
 
@@ -47,16 +54,16 @@ _site_defaults: RunMemo[_SiteDefaults] = RunMemo()
 
 
 def site_defaults(scope: dict[str, Any]) -> _SiteDefaults:
-    """Normalise the raw `DEFAULTS` once per check run, or return `next.pages.E019`."""
+    """Normalise the raw `DEFAULTS` once per check run, or return `next.pages.E055`."""
     return _site_defaults.get(scope, lambda: _normalised_defaults(scope))
 
 
 def _normalised_defaults(scope: dict[str, Any]) -> _SiteDefaults:
     defaults = scope.get("DEFAULTS", {})
-    if not isinstance(defaults, Mapping):
+    if not defaults_valid(defaults):
         return None, E_METADATA_DEFAULTS_INVALID.emit(
-            f"{SITE_SOURCE} must be a mapping of metadata keys, got "
-            f"{type(defaults).__name__!r}. The chain ignores it as written.",
+            f"{SITE_SOURCE} must be {DEFAULTS_SHAPE}, got "
+            f"{type(defaults).__name__!r}, so the first render raises.",
             obj=settings,
         )
     try:
@@ -136,7 +143,7 @@ def segment_errors(segment: Segment, *, source: str, obj: object) -> list[CheckM
 
 
 def renderer_errors() -> list[CheckMessage]:
-    """Return `next.pages.E028` when `METADATA["RENDERER"]` names no concrete renderer.
+    """Return `next.pages.E056` when `METADATA["RENDERER"]` names no concrete renderer.
 
     Resolving the path imports its module, and the class is never instantiated.
     """
@@ -145,9 +152,9 @@ def renderer_errors() -> list[CheckMessage]:
     except ImproperlyConfigured as exc:
         return [
             E_METADATA_RENDERER_INVALID.emit(
-                f"{exc} Every page falls back to HtmlMetadataRenderer and logs it. "
-                "Name a concrete subclass of next.pages.MetadataRenderer, or drop "
-                "the key for the default.",
+                f"{exc} Every page render raises until it is fixed. Name a concrete "
+                "subclass of next.pages.MetadataRenderer, or drop the key for the "
+                "default.",
                 obj=settings,
             )
         ]
@@ -167,6 +174,15 @@ def check_metadata_settings_scope(
         return []
     errors = errors_for_unknown_keys(scope, allowed=METADATA_KEYS, prefix=_SCOPE_PREFIX)
     errors.extend(renderer_errors())
+    query = scope.get("CANONICAL_QUERY", [])
+    if not texts(query):
+        errors.append(
+            E_METADATA_CANONICAL_QUERY_INVALID.emit(
+                f"{_SCOPE_PREFIX}['CANONICAL_QUERY'] must be {CANONICAL_QUERY_SHAPE}, "
+                f"got {query!r}, so the first canonical URL raises.",
+                obj=settings,
+            )
+        )
     segment, error = site_defaults(scope)
     if error is not None:
         errors.append(error)

@@ -199,6 +199,22 @@ describe("trigger delegation", () => {
     expect(requests[0]!.headers?.["X-Next-Merge"]).toBe("append");
   });
 
+  it("hands the request of a pagination link to the pager it is given", () => {
+    document.body.innerHTML =
+      '<a href="/p2/" data-next-merge="prepend" data-next-target="list">more</a>';
+    const page = vi.fn();
+    const { triggers, requests } = makeTriggers({ page });
+    detach = triggers.install(document);
+    const link = document.querySelector("a")!;
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(requests).toHaveLength(0);
+    expect(page).toHaveBeenCalledWith(link, {
+      url: "/p2/",
+      zone: "list",
+      headers: { "X-Next-Merge": "prepend" },
+    });
+  });
+
   it("validates on blur with a field header and no file fields", () => {
     document.body.innerHTML =
       '<form action="/_next/form/u/" data-next-validate="blur" data-next-action="u">' +
@@ -444,6 +460,7 @@ describe("trigger delegation", () => {
   });
 
   it("syncs the address bar with replaceState, not a history entry", () => {
+    window.history.replaceState(null, "", "/c/");
     document.body.innerHTML =
       '<form action="/c/" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
@@ -462,6 +479,7 @@ describe("trigger delegation", () => {
   });
 
   it("replaces the query of an action that already carries one", () => {
+    window.history.replaceState(null, "", "/search/");
     document.body.innerHTML =
       '<form action="/search/?tab=all" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
@@ -479,6 +497,7 @@ describe("trigger delegation", () => {
   });
 
   it("leaves the bar still when the page a filter sits on is not the one it shows", () => {
+    window.history.replaceState(null, "", "/c/");
     document.body.innerHTML =
       '<form action="/c/" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
@@ -512,6 +531,7 @@ describe("trigger delegation", () => {
   });
 
   it("syncs the bar through the injected history seam, not window.history", () => {
+    window.history.replaceState(null, "", "/c/");
     document.body.innerHTML =
       '<form action="/c/" data-next-target="r">' +
       '<input name="q" value="x" data-next-trigger="input">' +
@@ -2030,7 +2050,7 @@ describe("the pending marks of an action form submit", () => {
   }
 
   // A fetch held open until the case settles it with the outcome it chooses.
-  function held() {
+  function held(over: Pick<TriggerDeps, "locked"> = {}) {
     const requests: Request[] = [];
     const settles: ((outcome?: { status: string }) => void)[] = [];
     const bus: { event: string; detail: Record<string, unknown> }[] = [];
@@ -2040,6 +2060,7 @@ describe("the pending marks of an action form submit", () => {
         return new Promise((resolve) => settles.push(resolve as never));
       },
       dispatch: (event, detail) => bus.push({ event, detail }),
+      ...over,
     });
     detach = triggers.install(document);
     return { requests, settles, bus };
@@ -2086,18 +2107,37 @@ describe("the pending marks of an action form submit", () => {
     expect(bus[1]!.detail).toEqual({ form, submitter: null, status });
   });
 
-  it("drops a second submit of the form while the first is in flight", async () => {
-    const { requests, settles, bus } = held();
+  it("drops a press while the lock of its request is taken, marking nothing", async () => {
+    const taken: Request[] = [];
+    let busy = false;
+    const { requests, settles, bus } = held({
+      locked: (request) => {
+        taken.push(request);
+        return busy;
+      },
+    });
     const button = document.querySelector("button")!;
     submit(button);
+    busy = true;
     submit(button);
     expect(requests).toHaveLength(1);
     expect(bus).toHaveLength(1);
+    expect(taken).toMatchObject([{ uid: "u" }, { uid: "u" }]);
+    busy = false;
     settles[0]!({ status: "ok" });
     await vi.waitFor(() => expect(bus).toHaveLength(2));
     submit(button);
     expect(requests).toHaveLength(2);
     expect(button.hasAttribute("data-next-pending")).toBe(true);
+  });
+
+  it("sends every press when it is handed no lock to ask", () => {
+    const { requests, bus } = held();
+    const button = document.querySelector("button")!;
+    submit(button);
+    submit(button);
+    expect(requests).toHaveLength(2);
+    expect(bus).toHaveLength(2);
   });
 
   it("keeps the form marked until the last of overlapping sends settles", async () => {

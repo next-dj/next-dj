@@ -51,10 +51,14 @@ class Misfit:
 
 
 def shown(value: object) -> str:
-    """Return how a report names a misfit value, a scalar by its repr."""
+    """Return how a report names a misfit value, a scalar by its repr.
+
+    A merged value is frozen, so a list or a dict is named by the type the user wrote.
+    """
     if value is None or isinstance(value, int | float | str):
         return repr(value)
-    return f"a {type(value).__name__}"
+    kind = next((base for base in (list, dict) if isinstance(value, base)), type(value))
+    return f"a {kind.__name__}"
 
 
 def alternatives(values: Iterable[object]) -> str:
@@ -172,18 +176,35 @@ def enforce(
         raise SettingShapeError(found)
 
 
+def require[T](
+    where: str, value: object, usable: Callable[[object], TypeGuard[T]], expected: str
+) -> T:
+    """Return `value` when `usable` passes it, raising `SettingShapeError` otherwise.
+
+    A server runs no system checks, so the read refuses what a check would report.
+    """
+    if usable(value):
+        return value
+    raise SettingShapeError((f"{where} must be {expected}, got {shown(value)}.",))
+
+
 def pick[T](
     scope: Mapping[str, object],
     key: str,
     usable: Callable[[object], TypeGuard[T]],
     defaults: Mapping[str, Any],
 ) -> T:
-    """Return the value of `key` when `usable` passes it, its default otherwise."""
-    value = scope.get(key)
-    if key in scope and usable(value):
+    """Return the value of `key`, or its default when `scope` omits the key.
+
+    The reader enforced the shape first, so a value `usable` refuses names a bug.
+    """
+    if key not in scope:
+        default: T = defaults[key]
+        return default
+    value = scope[key]
+    if usable(value):
         return value
-    default: T = defaults[key]
-    return default
+    return require(repr(key), value, usable, "a value its reader takes")
 
 
 def flag(value: object) -> TypeGuard[bool]:
@@ -277,6 +298,7 @@ __all__ = [
     "optional_text",
     "owned",
     "pick",
+    "require",
     "shown",
     "text",
     "texts",

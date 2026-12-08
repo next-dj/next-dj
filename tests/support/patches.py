@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 
 from django.contrib.staticfiles.storage import StaticFilesStorage
 
-from next.deps import provider_registry, resolver
-from next.deps.resolver import _holder, current_resolver
-from next.static import default_kinds, default_placeholders
-from next.static.discovery import default_stems
+from next.assets import default_kinds, default_placeholders
+from next.assets.discovery import default_stems
+from next.deps import provider_registry
+from next.deps.resolver import _RESOLVER, current_resolver
 from tests.support.backends import TEST_ROOT_KEY
 from tests.support.components import write_colocated_component_assets
 from tests.support.helpers import next_framework_settings_stand_in
@@ -46,30 +46,31 @@ def restored_provider_registry() -> Generator[None, None, None]:
     A provider class declared in a test registers for the whole process.
     """
     classes = list(provider_registry)
-    head = list(resolver._head)
-    tail = list(resolver._tail)
-    auto = list(resolver._auto)
-    suppressed = set(resolver._suppressed)
+    held = current_resolver()
+    head = list(held._head)
+    tail = list(held._tail)
+    auto = list(held._auto)
+    suppressed = set(held._suppressed)
     try:
         yield
     finally:
         provider_registry.replace(classes)
-        resolver._head[:] = head
-        resolver._tail[:] = tail
-        resolver._auto[:] = auto
-        resolver._suppressed = suppressed
-        resolver._registry_seen = -1
-        resolver._rebuild()
+        held._head[:] = head
+        held._tail[:] = tail
+        held._auto[:] = auto
+        held._suppressed = suppressed
+        held._registry_seen = -1
+        held._rebuild()
 
 
 @contextmanager
 def restored_resolver() -> Generator[None, None, None]:
-    """Restore the object behind the resolver holder, so no swap outlives the block."""
+    """Restore the resolver singleton, so no swap outlives the block."""
     original = current_resolver()
     try:
         yield
     finally:
-        _holder._wrapped = original
+        _RESOLVER.put(original)
 
 
 @contextmanager
@@ -80,6 +81,7 @@ def bound_dependency(
 
     `override_dependency` wraps a value in a lambda, hiding the callable a test counts.
     """
+    resolver = current_resolver()
     previous = resolver.get_dependency(name)
     resolver.register_dependency(name, provider)
     try:
@@ -92,7 +94,7 @@ def bound_dependency(
 
 
 @contextmanager
-def restored_static_registries() -> Generator[None, None, None]:
+def restored_asset_registries() -> Generator[None, None, None]:
     """Put the stem, kind, and slot registries back the way the body found them.
 
     An asset plan's generation check compares against them, so the counter advances.
@@ -117,29 +119,29 @@ def patched_watch_sources(
     layouts: AbstractSet[Path] = frozenset(),
     components: AbstractSet[Path] = frozenset(),
 ) -> Generator[None, None, None]:
-    """Answer the four watch seams `next.static.finders` reads from one call.
+    """Answer the four watch seams `next.assets.finders` reads from one call.
 
     An unpatched seam leaks the real project tree into the caller's assertions.
     """
     write_colocated_component_assets(components)
     with (
         patch(
-            "next.static.finders.get_page_root_keys_for_watch",
+            "next.assets.finders.get_page_root_keys_for_watch",
             return_value=[
                 root if isinstance(root, tuple) else (root, TEST_ROOT_KEY)
                 for root in pages
             ],
         ),
         patch(
-            "next.static.finders.get_template_djx_paths_for_watch",
+            "next.assets.finders.get_template_djx_paths_for_watch",
             return_value=set(templates),
         ),
         patch(
-            "next.static.finders.get_layout_djx_paths_for_watch",
+            "next.assets.finders.get_layout_djx_paths_for_watch",
             return_value=set(layouts),
         ),
         patch(
-            "next.static.finders.get_component_paths_for_watch",
+            "next.assets.finders.get_component_paths_for_watch",
             return_value=set(components),
         ),
     ):

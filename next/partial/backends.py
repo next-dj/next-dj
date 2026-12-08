@@ -3,7 +3,9 @@
 import json
 import re
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Final, TypeGuard, override
+
+from next.conf.shapes import require
 
 from . import keys
 from .envelope import Envelope
@@ -16,6 +18,14 @@ if TYPE_CHECKING:
 
 
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+OPTIONS_WHERE: Final = "PARTIAL_BACKENDS OPTIONS"
+"""How a report names the `OPTIONS` of a `PARTIAL_BACKENDS` entry."""
+
+
+def options_valid(value: object) -> TypeGuard[dict[str, Any] | None]:
+    """Whether `value` is a usable `OPTIONS` of an entry, a dict or None for none."""
+    return value is None or isinstance(value, dict)
 
 
 def _sse_json_event(name: str, data: object) -> str:
@@ -49,10 +59,11 @@ class PartialProtocolBackend(ABC):
     """MIME type of a serialized envelope, stamped on every patch response."""
 
     def __init__(self, config: "Mapping[str, Any] | None" = None) -> None:
-        """Store the merged backend config and its options."""
+        """Store the merged backend config and its options, refusing misfit options."""
         self._config: Mapping[str, Any] = config or {}
         options = self._config.get("OPTIONS")
-        self._options: Mapping[str, Any] = options if isinstance(options, dict) else {}
+        held = require(OPTIONS_WHERE, options, options_valid, "a dict or None")
+        self._options: Mapping[str, Any] = {} if held is None else held
 
     @property
     def options(self) -> "Mapping[str, Any]":
@@ -132,4 +143,9 @@ class JsonPartialProtocolBackend(PartialProtocolBackend):
         return Envelope.from_dict(json.loads(body.decode("utf-8")))
 
 
-__all__ = ["JsonPartialProtocolBackend", "PartialProtocolBackend"]
+__all__ = [
+    "OPTIONS_WHERE",
+    "JsonPartialProtocolBackend",
+    "PartialProtocolBackend",
+    "options_valid",
+]

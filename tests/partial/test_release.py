@@ -1,9 +1,9 @@
 import json
 
+from next.assets.runtime import PROTOCOL_PAYLOAD_KEY, VERSION_PAYLOAD_KEY
 from next.partial.release import ReleaseScripts
 from next.partial.stream import PROTOCOL
 from next.ports import page_scripts
-from next.static.runtime import PROTOCOL_PAYLOAD_KEY, VERSION_PAYLOAD_KEY
 from next.testing import override_next_settings
 from tests.support.ports import StubRender
 
@@ -18,7 +18,7 @@ class TestReleaseScripts:
         assert found[0].keys == {VERSION_PAYLOAD_KEY, PROTOCOL_PAYLOAD_KEY}
 
     def test_the_share_names_the_version_and_the_protocol(self) -> None:
-        with override_next_settings(STATIC_VERSION="deploy-7"):
+        with override_next_settings(ASSET_VERSION="deploy-7"):
             share = ReleaseScripts().share(StubRender())
         decoded = json.loads(f"{{{share.shared}}}")
         assert decoded == {"$version": "deploy-7", "$protocol": PROTOCOL}

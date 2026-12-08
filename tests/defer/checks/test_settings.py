@@ -24,7 +24,7 @@ class TestCheckDeferSettings:
         [
             pytest.param(
                 {"DELIVERY": {"OPTIONS": {"SYNC_WORKERS": "thread"}}},
-                "next.conf.E002",
+                "next.conf.E005",
                 "NEXT_FRAMEWORK['DEFER']['DELIVERY']['OPTIONS']['SYNC_WORKERS'] must be "
                 "'inline' or 'stream', got 'thread'. The first read of the scope "
                 "raises ImproperlyConfigured for it.",
@@ -63,7 +63,7 @@ class TestCheckDeferSettings:
         scope = {"DELIVERY": {"BACKEND": "myapp.Policy", "OPTIONS": options}}
         with override_settings(NEXT_FRAMEWORK={"DEFER": scope}):
             [message] = check_defer_settings()
-        assert message.id == "next.conf.E002"
+        assert message.id == "next.conf.E005"
         assert "['DELIVERY']['OPTIONS']['STREAM']" in message.msg
 
     def test_a_foreign_executor_keeps_its_own_options(self) -> None:
@@ -82,7 +82,7 @@ class TestCheckDeferSettings:
             ),
             pytest.param(
                 "next.defer.QueueDelay",
-                "next.conf.E002",
+                "next.conf.E005",
                 "['ADMISSION'] must be a dict",
                 id="path",
             ),

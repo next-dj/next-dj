@@ -45,7 +45,7 @@ This is the authoritative ordering for the page render path.
 
 1. The body source produces the body markup.
    A ``render`` function is called first with its :doc:`DI-resolved <dependency-injection>` arguments.
-   When ``render`` returns an :class:`~django.http.HttpResponseBase` the response is sent verbatim and the remaining steps are skipped, so layouts and the static pipeline do not run.
+   When ``render`` returns an :class:`~django.http.HttpResponseBase` the response is sent verbatim and the remaining steps are skipped, so layouts and the asset pipeline do not run.
    A ``template`` attribute or a template file supplies the body string directly.
 2. The body is composed through the ancestor layouts.
 3. The ``@context`` callables are collected and run, and the composed template renders with that namespace.
@@ -64,9 +64,8 @@ The ``render`` function
 The ``render`` function takes any DI-resolved parameters the resolver can fill.
 The most common shape is ``request`` plus captured URL parameters and marker-driven values.
 
-The request is injected by annotation, never by parameter name.
-Annotate the parameter :class:`~django.http.HttpRequest` and import the class, because the resolver treats ``request`` as a reserved name that no name-based provider claims.
-A bare ``def render(request)`` therefore receives ``None``.
+A parameter named ``request`` receives the request being served, with or without an :class:`~django.http.HttpRequest` annotation, so a bare ``def render(request)`` works as it does in a Django view.
+Any other parameter with no default that nothing fills raises ``UnansweredParameterError`` on the call, and ``manage.py check`` reports it as :checkcode:`next.deps.E008`, see :doc:`/content/topics/dependency-injection`.
 
 .. code-block:: python
    :caption: notes/pages/reports/[int:report_id]/page.py
@@ -94,11 +93,11 @@ The return value follows a strict contract.
 
 String body.
    The framework composes the string through the ancestor layouts.
-   Context processors, the static collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
+   Context processors, the asset collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
 
 :class:`~django.http.HttpResponseBase` subclass.
    Returned verbatim to the client.
-   Layout composition and static placeholder injection are skipped, which makes this the right shape for redirects, JSON APIs, streaming responses, and downloads.
+   Layout composition and asset placeholder injection are skipped, which makes this the right shape for redirects, JSON APIs, streaming responses, and downloads.
 
 Anything else.
    The framework raises ``TypeError`` naming the page module so the mistake surfaces during development.
@@ -247,6 +246,31 @@ A requirement a section shares carries ``inherit=True``, which binds every page 
 
 ``page.public()`` lifts what every ``page.py`` above requires for that page alone, and ``manage.py permissions`` names the file of the lift.
 See :ref:`topics-permissions-tree` for the order of the checks and the answer to a refusal.
+
+.. _topics-pages-framing:
+
+Framing
+-------
+
+``XFrameOptionsMiddleware`` answers every page with ``X-Frame-Options: DENY`` unless a page says otherwise.
+A page that another site may show in an ``<iframe>``, an embed widget for one, lists those sites in ``frame_ancestors``.
+
+.. code-block:: python
+   :caption: polls/pages/polls/[int:id]/embed/page.py
+
+   from django.conf import settings
+
+   frame_ancestors = ["'self'", *settings.POLLS_EMBED_SITES]
+
+Each entry is a source expression of the CSP ``frame-ancestors`` directive, such as ``"'self'"``, ``"https://blog.example"``, or ``"https://*.example.com"``, and an empty list lets no site frame the page, the same as ``'none'``.
+Every response of the page carries it, the full page, its zone responses, and the HTML re-render a form action of the page sends without the runtime.
+Such a response is exempt from ``XFrameOptionsMiddleware`` the way Django's :func:`~django.views.decorators.clickjacking.xframe_options_exempt` exempts a view, and the directive goes where the project keeps its policy.
+Under Django's ``ContentSecurityPolicyMiddleware`` the page's response carries ``SECURE_CSP`` with ``frame-ancestors`` replaced, as ``csp_override`` would set it, under django-csp the directive replaces that one directive of the site policy, as ``csp_replace`` would, and without a CSP middleware the response carries ``Content-Security-Policy: frame-ancestors ...`` on its own.
+The site policy and its nonce therefore stay whole, which is why ``headers`` refuses ``Content-Security-Policy`` and ``X-Frame-Options`` as :checkcode:`next.pages.E053`.
+
+``frame_ancestors`` binds its own page and no page below it, like ``cache``.
+``manage.py check`` reports a value that is not a list of source expressions as :checkcode:`next.pages.E053`, and the page keeps the site framing until it is fixed.
+See :doc:`/content/security/csp-and-nonce` for the CSP the rest of the site carries.
 
 Transactions
 ------------
@@ -418,7 +442,7 @@ The form action endpoints at ``/_next/form/<uid>/`` are part of the same include
 What a plain view does not get
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The layout chain, the ``@context`` callables, and the static placeholder slots belong to the view the router generates.
+The layout chain, the ``@context`` callables, and the asset placeholder slots belong to the view the router generates.
 A template rendered through :func:`django.shortcuts.render` goes straight to the Django template engine, so none of the three run.
 
 - No ancestor ``layout.djx`` wraps the output, and the template renders alone.
@@ -430,8 +454,8 @@ Supply whatever the template needs through the view's own context dict, the same
 What a plain view does get
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``NextFrameworkConfig.ready`` adds the framework tag libraries to the ``builtins`` option of every ``DjangoTemplates`` engine.
-``{% form %}``, ``{% component %}``, and the static tags therefore compile in any template the project renders, with no ``{% load %}`` line.
+The ``next.templates.NextTemplates`` backend adds the framework tag libraries to the ``builtins`` option of its engine.
+``{% form %}``, ``{% component %}``, and the asset tags therefore compile in any template that engine renders, with no ``{% load %}`` line.
 Two of them read a context value the router publishes, and a hand-written view supplies that value itself.
 
 ``{% component %}``.
@@ -496,7 +520,9 @@ Publish its page under the name the template expects, and read the requested pag
        return paginator.get_page(page)
 
 ``Paginator.get_page`` is the safe entry point here.
-``DQuery[int]`` returns the raw string when the query value does not parse as an integer, and ``get_page`` answers a missing, unparsable, or out-of-range value with the first or last page instead of raising.
+``DQuery[int]`` reads the value as an integer, and so do ``DQuery[int | None]`` and an ``Annotated`` wrapper around ``int``.
+An absent ``page`` and an empty ``?page=`` both fall back to the default, and a value that does not parse answers 400 before the callable runs.
+``get_page`` answers an out-of-range number with the first or last page instead of raising.
 
 The template reads the standard :class:`~django.core.paginator.Page` API.
 
@@ -531,21 +557,48 @@ A page that always redirects elsewhere uses a ``render`` function that returns `
    def render(request: HttpRequest) -> HttpResponseRedirect:
        return HttpResponseRedirect(page_reverse("auth/login"))
 
+A redirect that has to hold for a form submission, a zone, or a boundary reload of the page as well returns from a guard step instead.
+Every entry of the page runs its guard steps first and answers the redirect the way it answers a login redirect, and the guard steps after it do not run.
+The same holds for any other response a guard step returns, so a returned ``HttpResponseForbidden`` or ``HttpResponse(status=401)`` refuses every entry with its own status.
+
+.. code-block:: python
+   :caption: notes/pages/archive/page.py
+
+   from django.http import HttpRequest, HttpResponseRedirect
+
+   from next.pages import context
+   from next.urls import page_reverse
+
+   @context("archive", guard=True)
+   def archive(request: HttpRequest) -> HttpResponseRedirect | bool:
+       if not request.user.is_staff:
+           return HttpResponseRedirect(page_reverse("notes"))
+       return True
+
 .. note::
 
-   A response returned from ``render`` is the page's own access control, and it covers more than a visit to the page URL.
-   A form submission that names this page as its origin, a zone morph against that origin, and a wizard step advance into this page all ask ``render`` whether the requester may be served before they render anything.
-   The body ``render`` returns is discarded on those paths, which compose from the page template, while a response it returns answers the request.
+   ``render`` runs only inside the view of its own page, after the access rule and the guard steps of the page, and it only builds the body of that page.
+   A redirect, a 403, or a paywall it returns answers a visit of the page URL and nothing else.
+   A form submission that names this page as its origin, a zone morph against that origin, a wizard step advance into this page, and the reload of a client-trip boundary on it never call ``render``.
+   Each of them asks the admission of the page, which is its declared access rule followed by its guard steps, the ``@context(..., guard=True)`` callables and the callables that take a ``DObject`` row.
+   Access control therefore belongs in ``page.login_required()``, ``page.permission_required()``, or a guard step, which raises a 404 or a 403 or returns a response.
+   ``manage.py check`` reports a ``render`` that refuses, by a redirect, a status of 300 or above, or a 404, a 403 or a 400 it raises, on a page with a form action or a zone and no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, the default login included.
+   A page that only redirects moves the redirect into a guard step, since ``page.public()`` does not clear the check.
    See *Render paths and what each one runs* in :doc:`/content/internals/request-lifecycle` for the table, and :doc:`/content/security/overview` for the other layers an identity check can sit in.
 
 .. note::
 
-   The request such a call carries describes the page, not the endpoint that asked on its behalf.
-   The framework restates the live request as a GET of the URL under authorization, so ``request.method`` is ``GET``, ``request.path`` is the page URL, and ``request.GET`` holds that URL's query string, while the user, the session, and everything else a middleware attached come through untouched.
-   A ``render`` that short-circuits on a missing query parameter, on a non-GET method, or on a canonical-URL comparison therefore answers a submission exactly as it answers a visit.
-   The method, the path, and the POST of the live request stay as they were, so the dispatcher reads its own POST as usual once ``render`` has answered.
-   What ``render`` marks for the response comes back to the live request, so a cookie it read or a CSRF token it used reaches the response the dispatcher sends.
-   One caller cannot name a URL, ``Patches.morph(zone=..., page=...)`` addressing the foreign page by file path rather than by URL, and its authorization call asks as a GET with no query and the live path in place.
+   The request a rule and a guard step are asked with describes the page, not the endpoint that asked on its behalf.
+   The framework builds a new request of the same class for a GET of the URL under admission, so ``request.method`` is ``GET``, ``request.path`` is the page URL, ``request.GET`` holds that URL's query string, and the body, the stream, and ``request.FILES`` are empty, while the user, the session, and everything else a middleware attached come through as the same objects.
+   No middleware runs again for it, so a value a middleware computed from the path of the live request, such as the language of an ``i18n_patterns`` prefix, stays the one of the live request.
+   A guard step that reads a query parameter, the method, or the path therefore answers a submission exactly as it answers a visit.
+   The method, the path, and the POST of the live request stay as they were, so the dispatcher reads its own POST as usual once the page has admitted the request.
+   What a guard step marks for the response comes back to the live request, so a cookie it read or a CSRF token it used reaches the response the dispatcher sends.
+   One caller cannot name a URL, ``Patches.morph(zone=..., page=...)`` addressing the foreign page by file path rather than by URL, and its admission asks as a GET with no query and the live path in place.
+   A page admits a request once, and until the action handler runs a re-render takes what the guard steps and the callables they read returned for the visit, while every other callable runs on the live request.
+   Once the handler has run, a re-render or a zone morph calls every context callable again, so it shows what the handler wrote.
+   A guard step is asked again on the same GET visit the admission used, so it answers as it answered the visit, while every other context callable gets the live request the re-render needs.
+   A guard step result the dispatcher forgets after a failed validation, such as a row a ``ModelForm`` changed in memory, is asked again on that visit as well.
 
 JSON endpoint
 ~~~~~~~~~~~~~
@@ -572,19 +625,22 @@ Reach for ``StreamingHttpResponse`` when the body is produced incrementally, suc
    from collections.abc import Iterator
 
    from django.http import StreamingHttpResponse
+   from django.shortcuts import get_object_or_404
    from notes.models import Note
 
+   from next import Depends
    from next.urls import DUrl
 
-   def event_stream(note_id: int) -> Iterator[bytes]:
+   def event_stream(note: Note) -> Iterator[bytes]:
        while True:
-           note = Note.objects.get(pk=note_id)
+           note.refresh_from_db()
            yield f"data: {note.title}\n\n".encode()
            time.sleep(5)
 
-   def render(note_id: DUrl[int]) -> StreamingHttpResponse:
+   def render(note_id: DUrl[int], scope=Depends("scope")) -> StreamingHttpResponse:
+       note = get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
        return StreamingHttpResponse(
-           event_stream(note_id),
+           event_stream(note),
            content_type="text/event-stream",
            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
        )

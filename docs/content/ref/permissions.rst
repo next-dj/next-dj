@@ -109,9 +109,9 @@ System checks
 -------------
 
 ``next.permissions.checks`` owns :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.
-:checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.forms.E021`, and :checkcode:`next.forms.E022` live with the forms checks, :checkcode:`next.partial.E011` with the zone checks, :checkcode:`next.deps.E007` with the ``DObject`` checks, and :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041` with the page checks, see :doc:`system-checks`.
+:checkcode:`next.forms.W012`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.E021`, and :checkcode:`next.forms.E022` live with the forms checks, :checkcode:`next.partial.E011` with the zone checks, :checkcode:`next.deps.E007` with the ``DObject`` checks, and :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041` with the page checks, see :doc:`system-checks`.
 :checkcode:`next.permissions.W001` for a form guard runs only in a project that declares access.
-:checkcode:`next.forms.W013` adds the condition that the default login is off.
+:checkcode:`next.forms.W018` adds the condition that the default login is off.
 
 See also
 --------

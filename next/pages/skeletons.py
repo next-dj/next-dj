@@ -5,9 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, cast
 
 from django.template import Context
-from django.template.base import Lexer, TokenType
+from django.template.base import TokenType
 from django.utils.text import unescape_string_literal
 
+from next import djx
 from next.boundaries.stash import loading_content
 from next.caches import PageCache
 from next.seeding import TEMPLATE_PATH_KEY
@@ -58,7 +59,7 @@ def skeleton_path(directory: Path, zone: str) -> Path:
 def _zone_names(text: str) -> Iterator[str]:
     """Yield the quoted name of every `{% zone %}` a parse of `text` reaches."""
     commented = False
-    for token in Lexer(text).tokenize():
+    for token in djx.Lexer(text).tokenize():
         if token.token_type is not TokenType.BLOCK:
             continue
         bits = token.split_contents()

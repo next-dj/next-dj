@@ -31,7 +31,7 @@ The seven tutorial parts build a small Notes application from there.
    Extract a component and ship co-located CSS and JS.
 
 :doc:`tutorial04`
-   Render forms and dispatch actions to create, edit, and delete notes.
+   Give each note an owner, close the pages to anonymous visitors, and dispatch actions that create, edit, and delete the notes of the signed-in user.
 
 :doc:`tutorial05`
    Test pages end to end and use the development server.

@@ -23,6 +23,7 @@ from urllib.parse import unquote_to_bytes
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady, DisallowedRedirect
+from django.core.handlers.exception import response_for_exception
 from django.http import HttpResponseRedirect
 from django.template.base import NodeList
 from django.utils.encoding import repercent_broken_unicode
@@ -36,7 +37,6 @@ from next.caches import (
     SETTINGS,
     BoundedCache,
     IdentityMemo,
-    instance_dict,
     memo,
     pure_cache,
 )
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     import types
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponse
     from django.template.base import Node
 
 
@@ -403,51 +403,61 @@ def app_holding(path: str | Path, *, resolved: bool = False) -> tuple[str, str] 
     return found
 
 
-_SETTINGS: Final = instance_dict(settings)
-"""The dict `LazySettings` caches read settings in, so `DEBUG` skips the proxy lookup.
-
-Every settings write or override drops the cached value, so no read here goes stale.
-"""
-
-
+@memo(SETTINGS)
 def template_edits_watched() -> bool:
-    """Whether the caches revalidate snapshots, since autoreload misses `.djx` edits."""
-    debug = _SETTINGS.get("DEBUG", _MISS)
-    if debug is _MISS:
-        debug = settings.DEBUG
-    return bool(debug)
+    """Whether the caches revalidate snapshots, since autoreload misses `.djx` edits.
+
+    The answer holds until `SETTINGS` moves, so a direct write reads after a move only.
+    """
+    return bool(settings.DEBUG)
 
 
 def _dir_entry_candidate(item: Path, base_dir: Path | None) -> Path | None:
     """Return the path a ``DIRS`` entry could name, before it is resolved.
 
-    Only ``BASE_DIR`` can resolve a relative entry, so without one it names a segment.
+    Only ``BASE_DIR`` can resolve a relative entry, so without one it names no tree.
     """
     if item.is_absolute():
         return item
     return None if base_dir is None else base_dir / item
 
 
-def _dir_entry_segment_name(item: Path) -> str:
-    """Return the URL segment name a ``DIRS`` entry that names no tree carries.
-
-    A Windows-style entry read on POSIX has no separator, so split the slashed text.
-    """
-    if item.is_absolute():
-        return item.name
-    text = str(item).replace("\\", "/")
-    return Path(text).name if "/" in text else item.name
+def _spelled_as_path(item: Path) -> bool:
+    """Return whether a ``DIRS`` entry is absolute or holds a separator of any OS."""
+    return item.is_absolute() or any(sep in str(item) for sep in ("/", "\\"))
 
 
-def _iter_dir_entries(entries: Iterable[Any] | None) -> Generator[Path, None, None]:
-    """Yield every ``DIRS`` entry that names anything, as a path."""
+def _iter_dir_entries(
+    entries: Iterable[Any] | None,
+) -> Generator[tuple[object, Path], None, None]:
+    """Yield every ``DIRS`` entry that names anything, as given and as a path."""
     for raw in entries or ():
         if raw is None:
             continue
         item = Path(raw) if not isinstance(raw, Path) else raw
         # `Path("")` spells itself ".", so the one test covers the empty entry.
         if str(item) != ".":
-            yield item
+            yield raw, item
+
+
+def _classified(
+    entries: Iterable[Any] | None, base_dir: Path | None
+) -> list[tuple[object, Path, Path | None]]:
+    """Return each ``DIRS`` entry as given, as a path, and as the tree it names."""
+    if isinstance(entries, str | bytes):
+        raise InvalidDirsError(entries)
+    try:
+        items = list(_iter_dir_entries(entries))
+    except TypeError as exc:
+        raise InvalidDirsError(entries) from exc
+    found: list[tuple[object, Path, Path | None]] = []
+    for raw, item in items:
+        candidate = _dir_entry_candidate(item, base_dir)
+        # Resolved before the probe, so `..` past a missing directory still resolves.
+        resolved = None if candidate is None else resolved_tree(candidate)
+        tree = resolved if resolved is not None and resolved.is_dir() else None
+        found.append((raw, item, tree))
+    return found
 
 
 def classify_dirs_entries(
@@ -455,29 +465,27 @@ def classify_dirs_entries(
 ) -> tuple[list[Path], frozenset[str]]:
     """Split ``DIRS`` into directory roots and URL segment names (file router).
 
-    Settled here rather than per reader, since every caller hands in one settings entry.
+    Only a bare name skips a segment, so a path that names no directory is neither.
     """
-    if isinstance(entries, str | bytes):
-        raise InvalidDirsError(entries)
-    try:
-        items = list(_iter_dir_entries(entries))
-    except TypeError as exc:
-        raise InvalidDirsError(entries) from exc
     path_roots: list[Path] = []
     segments: set[str] = set()
-    for item in items:
-        candidate = _dir_entry_candidate(item, base_dir)
-        # Resolved before the probe, so `..` past a missing directory still resolves.
-        resolved = None if candidate is None else resolved_tree(candidate)
-        if resolved is not None and resolved.is_dir():
-            path_roots.append(resolved)
-        else:
-            name = _dir_entry_segment_name(item)
-            # Separators alone name no segment, and an empty name would be skipped.
-            if name:
-                segments.add(name)
-
+    for _raw, item, tree in _classified(entries, base_dir):
+        if tree is not None:
+            path_roots.append(tree)
+        elif not _spelled_as_path(item):
+            segments.add(item.name)
     return path_roots, frozenset(segments)
+
+
+def missing_dirs_trees(
+    entries: Iterable[Any] | None, base_dir: Path | None
+) -> list[object]:
+    """Return each ``DIRS`` entry, as given, spelled as a path that names no tree."""
+    return [
+        raw
+        for raw, item, tree in _classified(entries, base_dir)
+        if tree is None and _spelled_as_path(item)
+    ]
 
 
 PAGE_FILES: Final = frozenset({"page.py", "template.djx"})
@@ -759,6 +767,14 @@ FRAMEWORK.attach(_installed.forget)
 def middleware_installed(base: str) -> bool:
     """Whether `settings.MIDDLEWARE` lists `base` or a subclass, asked once per list."""
     return _installed.lists(base)
+
+
+def exception_response(request: HttpRequest, exc: Exception) -> HttpResponse:
+    """Return the response Django's handler answers `exc` with, a 404, 403, 400 or 500.
+
+    The Django function is undocumented, so this is its one import site in the core.
+    """
+    return response_for_exception(request, exc)
 
 
 def child_nodelists(node: Node) -> Iterator[NodeList]:

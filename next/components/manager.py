@@ -13,7 +13,7 @@ from next.backends import (
 from next.caches import FRAMEWORK
 
 from .backends import _DEFAULT_BACKEND_PATH, ComponentsBackend
-from .modules import ModuleLoader
+from .modules import load_component_module
 from .renderers import (
     CachedComponentTemplateLoader,
     ComponentRenderer,
@@ -27,6 +27,7 @@ from .signals import component_backend_loaded
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
+    from types import ModuleType
 
     from .info import ComponentInfo
 
@@ -56,19 +57,24 @@ class ComponentsManager(BackendListManager[ComponentsBackend]):
         if self._component_renderer is not None:
             return
 
-        ml = ModuleLoader()
-
         # Read here, not per render, because a settings reload drops the pipeline whole.
-        tl = _configured_template_loader_class()(ml)
+        tl = _configured_template_loader_class()()
         self._template_loader = tl
         simple = SimpleComponentRenderer(tl)
-        composite = CompositeComponentRenderer(ml, tl)
+        composite = CompositeComponentRenderer(tl)
         self._component_renderer = ComponentRenderer([composite, simple])
 
     def forget_render_pipeline(self) -> None:
-        """Drop the template loader and renderer, rebuilt on next access."""
+        """Drop the template loader and the renderer, rebuilt on next access."""
         self._template_loader = None
         self._component_renderer = None
+
+    def module(self, path: Path) -> ModuleType | None:
+        """Return the module discovery and the render executed from `path`.
+
+        `None` stands for a file whose import failed, which `last_load_error` names.
+        """
+        return load_component_module(path)
 
     @property
     def template_loader(self) -> ComponentTemplateLoader:

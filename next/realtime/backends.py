@@ -33,6 +33,7 @@ from django.core.checks import CheckMessage
 
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.merge import FROZEN_DEFAULTS
+from next.conf.shapes import require
 from next.partial.envelope import Envelope
 from next.utils import is_int
 
@@ -62,13 +63,19 @@ def valid_queue_size(value: object) -> TypeGuard[int]:
     return is_int(value) and value >= 1
 
 
+def valid_broker_options(value: object) -> TypeGuard[Mapping[str, object] | None]:
+    """Whether a broker `OPTIONS` value is a mapping, or None for no options."""
+    return value is None or isinstance(value, Mapping)
+
+
 class BrokerBackend(ABC):
     """Fans published envelopes out to subscribers of one or more topics."""
 
     def __init__(self, config: Mapping[str, object] | None = None) -> None:
         """Read backend options from its settings entry."""
-        options = {} if config is None else config.get("OPTIONS", {})
-        self.options = options if isinstance(options, Mapping) else {}
+        options = None if config is None else config.get("OPTIONS")
+        held = require(BROKER_OPTIONS, options, valid_broker_options, "a mapping")
+        self.options: Mapping[str, object] = {} if held is None else held
 
     @classmethod
     def check_options(cls, options: Mapping[str, object]) -> list[CheckMessage]:
@@ -377,11 +384,12 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         `clock` times expiry and presence, while `published_at` stays the wall clock.
         """
         super().__init__(config)
-        size = self.options.get("QUEUE_SIZE", _QUEUE_SIZE)
-        if not valid_queue_size(size):
-            msg = "REALTIME.BROKER.OPTIONS.QUEUE_SIZE must be a positive integer."
-            raise ValueError(msg)
-        self._queue_size = size
+        self._queue_size = require(
+            f"{BROKER_OPTIONS}['QUEUE_SIZE']",
+            self.options.get("QUEUE_SIZE", _QUEUE_SIZE),
+            valid_queue_size,
+            "a positive whole number of messages",
+        )
         self.clock = clock
         self.replay_size, self.replay_ttl = replay_window(replay)
         self._lock = threading.RLock()
@@ -713,4 +721,10 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         return self.positions(topics)
 
 
-__all__ = ["BROKER_OPTIONS", "BrokerBackend", "MemoryBroker", "valid_queue_size"]
+__all__ = [
+    "BROKER_OPTIONS",
+    "BrokerBackend",
+    "MemoryBroker",
+    "valid_broker_options",
+    "valid_queue_size",
+]

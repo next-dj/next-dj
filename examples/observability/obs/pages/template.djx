@@ -29,7 +29,7 @@
 
   <p class="text-sm text-muted-foreground">
     Drill down on the
-    <a class="text-foreground underline" href="/stats/">stats page</a>
+    <a class="text-foreground underline" href="{% url 'next:page_stats' %}">stats page</a>
     for windowed counters and the live Chart.js bar chart.
   </p>
 </div>

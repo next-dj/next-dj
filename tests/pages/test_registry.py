@@ -7,13 +7,13 @@ import pytest
 from django.http import HttpRequest
 
 import next.pages.registry as registry_module
+from next.assets import AssetCollector
 from next.deps import DependencyResolver
 from next.errors import AsyncCallableError
 from next.pages import Context, Page, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
 from next.pages.registry import PageContextEntry, PageContextRegistry, ZoneBinding
-from next.static import StaticCollector
 from tests.support import inspect_parameter, record_path_calls
 
 
@@ -661,11 +661,11 @@ class TestPageContextRegistrySerialize:
     def test_js_context_seeded_into_collector_via_render_context(
         self, registry, tmp_path
     ) -> None:
-        """collect_context returns js_context that can be fed to a StaticCollector."""
+        """collect_context returns js_context that can be fed to an AssetCollector."""
         path = tmp_path / "page.py"
         registry.register_context(path, "page", lambda: "home", serialize=True)
         result = registry.collect_context(path)
-        collector = StaticCollector()
+        collector = AssetCollector()
         for key, value in result.js_context.items():
             collector.add_js_context(key, value)
         assert collector.js_context()["page"] == "home"
@@ -1349,12 +1349,16 @@ class TestDeclaredGuard:
         registry = PageContextRegistry()
         path = Path("/guard/page.py")
         registry.register_context(path, "product", lambda: 1)
+        assert registry.run_steps(path).guarded is False
+        assert registry.graph(path).guarded is False
         before = registry.version
 
         registry.declare_guard(path, "product", guard=True)
 
         assert registry._context_registry[path]["product"].guard is True
         assert registry.graph(path).steps[0].guard is True
+        assert registry.run_steps(path).guarded is True
+        assert registry.graph(path).guarded is True
         assert registry.version == before + 1
 
     def test_the_same_declaration_again_moves_nothing(self) -> None:

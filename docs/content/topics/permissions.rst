@@ -262,8 +262,7 @@ A rule on the parent row a record is created under goes into ``has_object_permis
 
 The permission runs only once the row has loaded, so the way the form loads it decides what a refused user learns.
 ``DObject`` in ``get_form_kwargs`` reads the row through ``visible_to(scope)``, so a row outside the scope answers 404 before any permission runs, exactly like a missing one, see :ref:`topics-di-dobject`.
-``Meta.instance_from_url`` reads through ``visible_to(scope)`` the same way once the model manager defines ``visible_to`` and the project registers ``scope``.
-Without both it loads through an unscoped :func:`~django.shortcuts.get_object_or_404`, so a refused user gets 403 for an id that exists and 404 for one that does not, which lets them probe which ids exist.
+``Meta.instance_from_url`` reads through ``visible_to(scope)`` the same way and refuses to run without it, which :checkcode:`next.forms.E026` reports.
 An overridden ``has_object_permission`` runs afterwards in addition, so it stays the place for a check that reads the request, the tenant, or a URL kwarg, see :ref:`topics-forms-actions-dynamic-guards`.
 
 A ``FormWizard`` and a handler-only ``@action`` bind no form at the guard, so they check every listed permission before anything binds, registered ones included, with ``obj`` set to ``None``.
@@ -300,4 +299,4 @@ See also
    :doc:`/content/howto/require-login-on-pages` for a login on every page.
    :doc:`application-layout` for where a predicate sits beside ``visible_to(scope)`` and the services.
    :doc:`/content/security/actions` for the access an action owes to the tree it is declared in.
-   :doc:`/content/ref/system-checks` for :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.partial.E011`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.
+   :doc:`/content/ref/system-checks` for :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.partial.E011`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.forms.W012`, :checkcode:`next.forms.W018`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.

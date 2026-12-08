@@ -11,7 +11,7 @@
     <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {% for board in boards %}
         <li class="rounded-md border border-border bg-card p-4 shadow-sm hover:shadow-md transition-shadow">
-          <a href="/board/{{ board.id }}/" class="block space-y-2">
+          <a href="{% url 'next:page_board_int_board' board=board.id %}" class="block space-y-2">
             <div class="text-xs uppercase tracking-wide text-muted-foreground">
               {{ board.slug }}
             </div>
@@ -22,7 +22,7 @@
               created {{ board.created_at|date:"M j, Y" }}
             </div>
           </a>
-          <a href="/board/{{ board.id }}/" data-next-layer="board-peek"
+          <a href="{% url 'next:page_board_int_board' board=board.id %}" data-next-layer="board-peek"
              class="mt-3 inline-block text-xs font-medium text-primary hover:underline">Peek at columns</a>
         </li>
       {% endfor %}

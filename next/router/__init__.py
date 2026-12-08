@@ -1,6 +1,5 @@
 """The server side of the client router, keeping shared layouts across navigations."""
 
-from . import checks
 from .backends import ChromeDigest, LoadShed, NavigationCut, PrefetchShed, VerifiedCut
 from .markers import (
     ClientLayouts,

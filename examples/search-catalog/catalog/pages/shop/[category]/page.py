@@ -9,7 +9,6 @@ from next import context, page
 from next.forms import ComponentWidget, Form
 from next.pages import CacheDict, MetadataDict
 from next.partial import Patches
-from next.urls import DUrl
 
 
 cache: CacheDict = {"public": True, "max_age": 300, "stale_while_revalidate": 60}
@@ -30,7 +29,7 @@ class LaunchCodeForm(Form):
     class Meta:
         requires_runtime = True
 
-    def on_valid(self, request: HttpRequest, category: DUrl[str]) -> HttpResponse:
+    def on_valid(self, request: HttpRequest, category: str) -> HttpResponse:
         """Store the lead and thank the visitor in place of the form."""
         lead = create_lead(
             category=get_object_or_404(Category, slug=category),
@@ -40,16 +39,16 @@ class LaunchCodeForm(Form):
         return patches.response()
 
 
-@context("category")
-def category(category: str) -> Category:
+@context("current_category")
+def current_category(category: str) -> Category:
     """Resolve the category the landing sells."""
     return get_object_or_404(Category, slug=category)
 
 
 @context("offers")
-def offers(category: Category) -> list[Product]:
+def offers(current_category: Category) -> list[Product]:
     """Return the products the landing puts in front of the visitor."""
-    return landing_offers(category)
+    return landing_offers(current_category)
 
 
 @context("faq")
@@ -59,13 +58,13 @@ def faq() -> tuple[tuple[str, str], ...]:
 
 
 @page.metadata
-def landing_meta(category: Category) -> MetadataDict:
+def landing_meta(current_category: Category) -> MetadataDict:
     """Describe the landing and publish its answers as structured data."""
     meta: MetadataDict = {
-        "title": f"{category.name} deals",
+        "title": f"{current_category.name} deals",
         "canonical": True,
         "jsonld": [faq_node()],
     }
-    if category.tagline:
-        meta["description"] = category.tagline
+    if current_category.tagline:
+        meta["description"] = current_category.tagline
     return meta

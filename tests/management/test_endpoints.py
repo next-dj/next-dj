@@ -216,6 +216,36 @@ class TestEndpoints:
 
         assert (endpoint.access, endpoint.broken, endpoint.closed) == ("-", None, False)
 
+    @pytest.mark.parametrize("file_path", ["/elsewhere/views.py", "open/forms.py"])
+    def test_a_public_action_lifts_the_default_login(self, project, file_path) -> None:
+        source = project / file_path
+        meta = {"name": "x", "file_path": str(source), "public": True}
+
+        with login_required_middleware():
+            endpoint = action_endpoint(meta)
+
+        assert (endpoint.access, endpoint.closed) == ("public", False)
+        assert endpoint.sources == (source,)
+
+    @pytest.mark.parametrize(
+        ("file_path", "guard"),
+        [
+            ("notes/forms.py", None),
+            ("/elsewhere/views.py", ActionGuard(login_required=True)),
+        ],
+        ids=["under-a-rule", "guarded"],
+    )
+    def test_a_public_action_keeps_every_requirement(
+        self, project, file_path: str, guard: ActionGuard | None
+    ) -> None:
+        source = project / file_path
+        meta = {"name": "x", "file_path": str(source), "public": True, "guard": guard}
+
+        with login_required_middleware():
+            endpoint = action_endpoint(meta)
+
+        assert (endpoint.access, endpoint.closed) == ("login", False)
+
     def test_an_action_of_a_component_answers_to_the_component(self, tmp_path) -> None:
         root = tmp_path / "pages"
         write_page(root, "", 'template = "{% component \\"card\\" %}"\n')
@@ -465,6 +495,7 @@ class TestViewEndpoints:
         by_route = _views_by_route()
         assert by_route["/secret/"].access == "no login"
         assert by_route["/_next/csrf/"].access == "public"
+        assert by_route["/_next/routes/<str:digest>/"].access == "public"
         assert by_route["/_next/form/<str:uid>/"].access == "per action"
         assert not [view for view in found if view.route in {"/", "/open/"}]
 

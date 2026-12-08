@@ -11,6 +11,7 @@ from next.components import (
     render_component,
 )
 from next.components.manager import components_manager
+from next.components.modules import load_component_module
 from next.diagnostics import FailureLog
 from next.forms import ActionRegistration, RegistryFormActionBackend
 from next.forms.backends import FormActionBackend
@@ -99,6 +100,16 @@ class TestResetComponents:
             assert sentinel not in components_manager._backends
         finally:
             components_manager._backends = original
+
+    def test_reset_executes_a_loaded_component_module_again(
+        self, tmp_path: Path
+    ) -> None:
+        module_path = tmp_path / "component.py"
+        module_path.write_text("value = 1\n")
+        first = load_component_module(module_path)
+        assert load_component_module(module_path) is first
+        reset_components()
+        assert load_component_module(module_path) is not first
 
 
 class TestResetRegistries:

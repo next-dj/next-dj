@@ -11,7 +11,7 @@ from typing import Final, TypeGuard, cast
 
 from django.utils.module_loading import autodiscover_modules
 
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting
 from next.introspect import is_async_callable
 
 from .lifecycle import areceived
@@ -83,7 +83,7 @@ def valid_name(name: object) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class Route:
+class EventRoute:
     """One handler bound to a topic pattern and an event name."""
 
     pattern: str
@@ -93,7 +93,7 @@ class Route:
     pooled: bool
 
     @classmethod
-    def bind(cls, pattern: str, name: str, handler: Handler) -> "Route":
+    def bind(cls, pattern: str, name: str, handler: Handler) -> "EventRoute":
         """Bind a handler, with no matcher when the pattern or the name is invalid."""
         matcher = compile_pattern(pattern) if valid_name(name) else None
         return cls(pattern, name, handler, matcher, not is_async_callable(handler))
@@ -162,10 +162,10 @@ class HandlerRegistry:
 
     def __init__(self) -> None:
         """Start empty."""
-        self._routes: list[Route] = []
-        self._index: dict[tuple[str, str], Route] = {}
-        self._by_name: dict[str, list[Route]] = {}
-        self._duplicates: dict[tuple[str, str], Route] = {}
+        self._routes: list[EventRoute] = []
+        self._index: dict[tuple[str, str], EventRoute] = {}
+        self._by_name: dict[str, list[EventRoute]] = {}
+        self._duplicates: dict[tuple[str, str], EventRoute] = {}
         self._version = 0
 
     @property
@@ -173,7 +173,7 @@ class HandlerRegistry:
         """Monotonic counter bumped on every change, a token for derived memos."""
         return self._version
 
-    def add(self, entry: Route) -> Route:
+    def add(self, entry: EventRoute) -> EventRoute:
         """Register a route, the same function defined again replacing its pair."""
         key = (entry.pattern, entry.name)
         held = self._index.get(key)
@@ -191,12 +191,14 @@ class HandlerRegistry:
         self._version += 1
         return entry
 
-    def resolve(self, topic: str, name: str) -> tuple[Route, Mapping[str, str]] | None:
+    def resolve(
+        self, topic: str, name: str
+    ) -> tuple[EventRoute, Mapping[str, str]] | None:
         """Return the route serving an event and its placeholder values, or None.
 
         The pattern with the fewest placeholders wins, then the one registered first.
         """
-        best: tuple[Route, Mapping[str, str]] | None = None
+        best: tuple[EventRoute, Mapping[str, str]] | None = None
         for route in self._by_name.get(name, ()):
             params = route.match(topic, name)
             if params is None:
@@ -205,12 +207,12 @@ class HandlerRegistry:
                 best = (route, params)
         return best
 
-    def duplicates(self) -> tuple[tuple[Route, Route], ...]:
+    def duplicates(self) -> tuple[tuple[EventRoute, EventRoute], ...]:
         """Return each held route with the other handler claiming its pair."""
         duplicates = self._duplicates.items()
         return tuple((self._index[key], other) for key, other in duplicates)
 
-    def __iter__(self) -> Iterator[Route]:
+    def __iter__(self) -> Iterator[EventRoute]:
         """Yield every route in registration order."""
         return iter(tuple(self._routes))
 
@@ -237,7 +239,7 @@ def on[H: Handler](pattern: str, name: str) -> Callable[[H], H]:
     """
 
     def decorator(handler: H) -> H:
-        handler_registry.add(Route.bind(pattern, name, handler))
+        handler_registry.add(EventRoute.bind(pattern, name, handler))
         return handler
 
     return decorator
@@ -265,23 +267,21 @@ async def dispatch(upstream: Upstream) -> bool:
 
 
 def handler_modules() -> Sequence[str] | None:
-    """Return the modules `REALTIME['HANDLERS']` lists, None to discover every app's.
-
-    A value that is no list of module names imports nothing and fails its check.
-    """
-    modules = scope_value("REALTIME", "HANDLERS")
-    if modules is None:
-        return None
-    if valid_modules(modules):
-        return tuple(modules)
-    return ()
+    """Return the modules `REALTIME['HANDLERS']` lists, None to discover every app's."""
+    modules = scope_setting(
+        "REALTIME", "HANDLERS", valid_modules, "None or a list of dotted module names"
+    )
+    return None if modules is None else tuple(modules)
 
 
-def valid_modules(modules: object) -> TypeGuard[Sequence[str]]:
-    """Whether a `HANDLERS` value is a list or a tuple of dotted module names."""
-    return isinstance(modules, list | tuple) and all(
-        isinstance(module, str) and all(map(str.isidentifier, module.split(".")))
-        for module in modules
+def valid_modules(modules: object) -> TypeGuard[Sequence[str] | None]:
+    """Whether a `HANDLERS` value is None or a list of dotted module names."""
+    return modules is None or (
+        isinstance(modules, list | tuple)
+        and all(
+            isinstance(module, str) and all(map(str.isidentifier, module.split(".")))
+            for module in modules
+        )
     )
 
 
@@ -298,9 +298,9 @@ def autodiscover_handlers() -> None:
 __all__ = [
     "MAX_NAME_LENGTH",
     "MAX_PATTERN_LENGTH",
+    "EventRoute",
     "Handler",
     "HandlerRegistry",
-    "Route",
     "Upstream",
     "autodiscover_handlers",
     "compile_pattern",

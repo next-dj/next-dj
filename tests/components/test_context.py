@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from next.assets import AssetCollector
 from next.caches import BoundedCache
 from next.components import (
     ComponentContextManager,
@@ -16,7 +17,6 @@ from next.components import (
     render_component,
 )
 from next.errors import AsyncCallableError
-from next.static import StaticCollector
 from tests.support import (
     assert_bounded_by_insert_age,
     attribution,
@@ -349,7 +349,7 @@ class TestComponentContextRegistrySerialize:
 
 
 class TestComponentContextSerialize:
-    """A render hands a `serialize=True` context to the `StaticCollector` it carries."""
+    """A render hands a `serialize=True` context to the `AssetCollector` it carries."""
 
     def test_keyed_serialize_populates_collector(self, tmp_path: Path) -> None:
         """A keyed context function with serialize=True writes to the collector."""
@@ -360,8 +360,8 @@ class TestComponentContextSerialize:
 
         mgr._registry.register(module_path, "theme", get_theme, serialize=True)
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context()["theme"] == "dark"
@@ -375,8 +375,8 @@ class TestComponentContextSerialize:
 
         mgr._registry.register(module_path, None, get_meta, serialize=True)
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context()["env"] == "prod"
@@ -391,8 +391,8 @@ class TestComponentContextSerialize:
 
         mgr._registry.register(module_path, "key", get_val, serialize=False)
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context() == {}
@@ -400,7 +400,7 @@ class TestComponentContextSerialize:
     def test_serialize_without_collector_still_renders_the_value(
         self, tmp_path: Path
     ) -> None:
-        """With no `_static_collector` in the context the key still renders."""
+        """With no `_asset_collector` in the context the key still renders."""
         mgr, info, module_path = build_composite_component(
             tmp_path, template="<i>{{ key }}</i>"
         )
@@ -434,8 +434,8 @@ class TestComponentContextSerializerOverride:
             module_path, "feed", lambda: "payload", serialize=True, serializer=marker
         )
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context_serializers() == {"feed": marker}
@@ -453,8 +453,8 @@ class TestComponentContextSerializerOverride:
             serializer=marker,
         )
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context_serializers() == {"a": marker, "b": marker}
@@ -464,8 +464,8 @@ class TestComponentContextSerializerOverride:
         mgr, info, module_path = build_composite_component(tmp_path)
         mgr._registry.register(module_path, "k", lambda: "v", serialize=True)
 
-        collector = StaticCollector()
-        context_data: dict = {"_static_collector": collector}
+        collector = AssetCollector()
+        context_data: dict = {"_asset_collector": collector}
         render_with(mgr, info, context_data)
 
         assert collector.js_context_serializers() == {}
