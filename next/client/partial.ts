@@ -46,27 +46,33 @@ import type { LazyModule } from "./chunks";
 import type { PollFactory } from "./poll";
 import { createNavigation } from "./navigation";
 import type { NavigationState } from "./navigation";
-import { defaultHistory, defaultNavigate, defaultPopState } from "./adapters";
+import {
+  defaultHistory,
+  defaultMove,
+  defaultNavigate,
+  defaultPopState,
+} from "./adapters";
 import type { Handlers, Hooks, Kernel } from "./kernel";
 import { ORDER_LAYERS, ORDER_SETTLE } from "./kernel";
 import {
   ATTR_STREAM,
   CONTENT_TYPE,
   ECHO_LIMIT,
-  HEADER_IDEMPOTENCY,
   ORIGIN_FIELD,
   asString,
+  bounded,
   currentUrl,
   fire,
   isBusy,
   markBusy,
   matching,
-  newId,
   now,
   requestTimeout,
   rest,
   rested,
   stamped,
+  uid,
+  webUrl,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
 import type { StreamMeta } from "./stream";
@@ -84,7 +90,8 @@ export interface PartialDeps {
   poll: LazyModule<PollFactory>;
   forms?: LazyModule<FormsFactory>;
   layers: LazyModule<LayersFactory>;
-  // What the kernel draws from the facade. Absent, a chunk loads nothing more.
+  // What the kernel draws from the facade, which names all three. A harness that leaves
+  // one out gets a stand-in, under which a chunk loads nothing more.
   load?: Kernel["load"];
   module?: Kernel["module"];
   scripts?: Kernel["scripts"];
@@ -510,11 +517,10 @@ export function createPartial(deps: PartialDeps): Runtime {
         );
       try {
         const { from, data, ...action } = target;
-        const sender = from ? triggers.sender(from) : {};
+        const sender = triggers.sender(from);
         return await wire.fetch({
           ...action,
           ...sender,
-          headers: { ...sender.headers, [HEADER_IDEMPOTENCY]: newId() },
           url: action.action,
           method: "POST",
           uid: action.action,
@@ -566,6 +572,8 @@ export function createPartial(deps: PartialDeps): Runtime {
     },
   } satisfies Omit<PartialSurface, HarnessSeam> as PartialSurface;
 
+  const { load, module, scripts } = deps as Required<PartialDeps>;
+
   const kernel: Kernel = {
     partial: surface,
     context: deps.context,
@@ -574,9 +582,9 @@ export function createPartial(deps: PartialDeps): Runtime {
       readies.push(listener);
       if (mounted) listener();
     },
-    scripts: deps.scripts ?? (() => Promise.reject(new Error("[next] no scripts"))),
-    load: deps.load ?? (() => Promise.resolve(undefined)),
-    module: deps.module ?? (() => undefined),
+    scripts,
+    load,
+    module,
     serve(name, handler) {
       (handlers as Partial<Record<typeof name, typeof handler>>)[name] ??= handler;
     },
@@ -591,8 +599,11 @@ export function createPartial(deps: PartialDeps): Runtime {
     now,
     activation: isPlainActivation,
     inPlace,
+    bounded,
+    move: defaultMove,
+    uid,
+    webUrl,
     version: () => assets.version(),
-    headers: (headers) => wire.headers({ headers }, "GET"),
     arm: (controller) => wire.arm(controller),
     exchange: (url, exchange) => wire.exchange(url, exchange),
     backoff: (url, attempt) => wire.backoff(url, attempt),
@@ -611,6 +622,10 @@ export function createPartial(deps: PartialDeps): Runtime {
   };
 
   TEST: {
+    kernel.load = deps.load ?? (() => Promise.resolve(undefined));
+    kernel.module = deps.module ?? (() => undefined);
+    kernel.scripts =
+      deps.scripts ?? (() => Promise.reject(new Error("[next] no scripts")));
     // A dev-only adapter object swaps nothing in, so it must not cost a rebuild.
     const devKeys = new Set(["dev", "diagnostics"]);
     surface._configure = (adapters) => {

@@ -2807,14 +2807,6 @@ describe("the router seams of the surface", () => {
     expect(location.pathname + location.search).toBe("/x/?page=2");
     expect(navigated).not.toHaveBeenCalled();
   });
-
-  it("stamps the runtime headers on a request the router sends", () => {
-    const { partial } = makeSurface();
-    const headers = kernelOf(partial).headers({ "X-Next-Navigate": "1" });
-    expect(headers.get("X-Next-Request")).toBe("1");
-    expect(headers.get("X-Next-Navigate")).toBe("1");
-    expect(headers.has("Accept")).toBe(true);
-  });
 });
 
 describe("the kernel the chunks install against", () => {

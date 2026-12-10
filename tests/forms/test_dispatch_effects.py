@@ -427,8 +427,8 @@ class TestCsrf:
         assert getattr(pattern.callback, CSRF_ENFORCED_ATTR) is True
 
 
-def _view(request: HttpRequest, uid: str) -> HttpResponse:
-    return HttpResponse(uid)
+def _view(_request: HttpRequest, **_kwargs: str) -> HttpResponse:
+    return HttpResponse()
 
 
 class _RouteBackend(FormActionBackend):

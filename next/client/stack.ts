@@ -20,8 +20,6 @@ import {
   matching,
 } from "./protocol";
 
-const TOASTS_ATTR = ATTR_TOASTS;
-
 /** The seams of the stack, the chunk factory and what the chunk is built with. */
 export interface StackDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
@@ -66,10 +64,10 @@ export function createStack(deps: StackDeps): Stack {
 
   // A tray of the page wins top layer down, so the runtime builds one only as a fallback.
   function tray(): Element {
-    const found = resolveSelector(`[${TOASTS_ATTR}]`, doc);
+    const found = resolveSelector(`[${ATTR_TOASTS}]`, doc);
     if (found !== null) return found;
     built = doc.createElement("div");
-    built.setAttribute(TOASTS_ATTR, "");
+    built.setAttribute(ATTR_TOASTS, "");
     built.setAttribute("aria-live", "polite");
     doc.body.append(built);
     return built;

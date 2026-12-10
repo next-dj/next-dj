@@ -3,8 +3,9 @@
 import asyncio
 import contextvars
 from collections.abc import AsyncGenerator, Generator, Iterator
-from concurrent.futures import Future
-from contextlib import aclosing, asynccontextmanager, closing, contextmanager
+from concurrent.futures import Future, InvalidStateError
+from contextlib import aclosing, asynccontextmanager, closing, contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -93,6 +94,42 @@ def _own_scope(
     return scope
 
 
+def _close_on(scope: RequestScope, loop: asyncio.AbstractEventLoop) -> Future[None]:
+    """Close `scope` on `loop` from any thread, its callbacks run even if cancelled.
+
+    The close starts eagerly, so a cancel that lands before it ran stops only its waits.
+    """
+    closed: Future[None] = Future()
+    closing = scope.close()
+
+    def begin() -> None:
+        task = asyncio.Task(closing, loop=loop, eager_start=True)
+        task.add_done_callback(partial(_settle_close, closed))
+        closed.add_done_callback(partial(_cancel_close, loop, task))
+
+    loop.call_soon_threadsafe(begin)
+    return closed
+
+
+def _settle_close(closed: Future[None], task: asyncio.Task[None]) -> None:
+    """Hand the outcome of the close `task` to the future its caller waits on."""
+    with suppress(InvalidStateError):
+        if task.cancelled():
+            closed.cancel()
+        elif (error := task.exception()) is not None:
+            closed.set_exception(error)
+        else:
+            closed.set_result(None)
+
+
+def _cancel_close(
+    loop: asyncio.AbstractEventLoop, task: asyncio.Task[None], closed: Future[None]
+) -> None:
+    """Cancel the close `task` on its loop once its caller gave up waiting."""
+    if closed.cancelled():
+        loop.call_soon_threadsafe(task.cancel)
+
+
 @contextmanager
 def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[None]:
     """Hold a scope for the jobs a thread drives, closed after them.
@@ -108,7 +145,7 @@ def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[
         yield
     finally:
         if not scope.close_unused():
-            closed = asyncio.run_coroutine_threadsafe(scope.close(), loop)
+            closed = _close_on(scope, loop)
             if running_loop() is loop:
                 _closing.add(closed)
                 closed.add_done_callback(_closing.discard)

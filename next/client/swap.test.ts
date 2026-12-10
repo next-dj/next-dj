@@ -3,6 +3,7 @@ import type { Asset, Envelope, MorphPatch } from "./apply";
 import type { ScriptsChunk } from "./chunks";
 import type { Bounds, Move } from "./morph";
 import type { HistoryHost, Settings, Turn } from "./router";
+import { defaultMove } from "./adapters";
 import { createSwap, persist, retire, sheets, slice } from "./swap";
 import { layoutsOf, readChain } from "./layout";
 import { historyHost } from "./test-doubles";
@@ -202,7 +203,7 @@ describe("persisted elements", () => {
   });
 
   it("adds nothing to the document when no element persists", () => {
-    const [rescue, place] = persist(bounds());
+    const [rescue, place] = persist(bounds(), defaultMove);
     rescue();
     expect(document.documentElement.children).toHaveLength(2);
     place();

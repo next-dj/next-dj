@@ -3112,6 +3112,20 @@ describe("Wire overload breaker", () => {
     expect(h.calls).toHaveLength(2);
   });
 
+  it("holds an unqueued background request until the window closes", async () => {
+    const h = await answered(
+      busy(429, { "Retry-After": "2" }),
+      envelopeResponse(ENVELOPE),
+    );
+    await h.send();
+    const tick = h.wire.fetch({ url: "/p/", background: true });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await tick).status).toBe("ok");
+    expect(h.calls).toHaveLength(2);
+  });
+
   it("drops a held background request a newer one of its zone supersedes", async () => {
     const h = await answered(
       busy(429, { "Retry-After": "2" }),

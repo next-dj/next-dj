@@ -17,10 +17,10 @@ class TestBenchFanout:
 
     @pytest.mark.parametrize("subscribers", [1, 100, 1000])
     @pytest.mark.benchmark(group="realtime.fanout")
-    def test_memory_broker(
+    def test_memory_broker_dropping(
         self, memory_broker: MemoryBroker, subscribers: int, benchmark
     ) -> None:
-        """Bounded queues drop their oldest message, so the steady state holds."""
+        """Full queues drop their oldest message per publish, reported in one signal."""
         envelope = small_envelope()
         with ExitStack() as stack:
             streams = [

@@ -274,7 +274,7 @@ export function createHistory(
       const current = host.chain();
       const depth = (list: Layout[]): number =>
         list.findIndex((layout) => layout[0] === target.slot) + 1;
-      const [before, placePersisted] = persist(bounds);
+      const [before, placePersisted] = persist(bounds, host.move);
       // A stale copy stays busy, so it fetches nothing the fresh render replaces.
       const nodes = content.content.cloneNode(true) as DocumentFragment;
       if (fresh)

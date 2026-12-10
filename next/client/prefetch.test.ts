@@ -81,7 +81,6 @@ function shell(
 function host(): HistoryHost {
   return historyHost({
     partial: surface,
-    headers: (extra) => kernel.headers(extra),
     exchange: (url, exchange) => kernel.exchange(url, exchange),
     arm: (controller) => kernel.arm(controller),
     backoff: (url, attempt) => kernel.backoff(url, attempt),

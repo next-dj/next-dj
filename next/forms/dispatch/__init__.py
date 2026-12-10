@@ -49,7 +49,7 @@ from next.requests import RequestKind
 from next.transactions import atomic_scope, request_atomic
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
-from .effects import Effect, after_commit, announce
+from .effects import Effect, after_commit, announce, open_transactions
 from .permissions import (
     action_branch,
     check_login,
@@ -565,9 +565,11 @@ class DispatchState:
 
         A rollback of a transaction around the action drops them with its writes.
         """
-        after_commit(self.prelude)
+        prelude, reports = self.prelude, self.reports
+        waiting = open_transactions() if prelude or reports else ()
+        after_commit(prelude, waiting)
         response = backend.shape_response(request, outcome)
-        after_commit([partial(report, response) for report in self.reports])
+        after_commit([partial(report, response) for report in reports], waiting)
         return response
 
     def succeed(

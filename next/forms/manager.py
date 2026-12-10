@@ -74,7 +74,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
     def __init__(self, backends: "list[FormActionBackend] | None" = None) -> None:
         """Initialise with explicit backends or defer loading to settings."""
         self._version = SERIALS.draw()
-        self._served: Routes | None = None
+        self._served: list[URLPattern] | None = None
         super().__init__(backends)
 
     @property
@@ -91,8 +91,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
     def _changed(self) -> None:
         """Move `version` and drop the URL caches once the served routes moved."""
         self._bump()
-        if not _HELD.get():
-            self._drop_moved_routes()
+        self._drop_moved_routes()
 
     def _drop_moved_routes(self) -> None:
         """Clear the URL caches when the routes differ from the ones a resolver holds.
@@ -100,7 +99,9 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         A registration that leaves every route as it was keeps the built resolvers.
         """
         served = self._served
-        if served is not None and served != _routes(self._patterns()):
+        if served is None or _HELD.get():
+            return
+        if _routes(served) != _routes(self._patterns()):
             self._served = None
             clear_url_caches()
 
@@ -115,8 +116,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
             yield
         finally:
             _HELD.reset(token)
-        if not _HELD.get():
-            self._drop_moved_routes()
+        self._drop_moved_routes()
 
     def _patterns(self) -> "list[URLPattern]":
         """Return the patterns of every backend, in backend order."""
@@ -131,10 +131,9 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         return f"<{self.__class__.__name__} backends={len(self._backends)}>"
 
     def __iter__(self) -> "Iterator[URLPattern]":
-        """Yield the patterns of each backend, kept as the routes a resolver holds."""
-        patterns = self._patterns()
-        self._served = _routes(patterns)
-        yield from patterns
+        """Return the patterns of each backend, kept as the routes a resolver holds."""
+        patterns = self._served = self._patterns()
+        return iter(patterns)
 
     @override
     def reload(self) -> None:
@@ -150,8 +149,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         )
         # An empty load is a broken config, so the next access rereads settings.
         self._mark_loaded(retry_when_empty=bool(configs))
-        if not _HELD.get():
-            self._drop_moved_routes()
+        self._drop_moved_routes()
 
     def _require_backends(self) -> None:
         """Load the backends and refuse a lookup that has none to consult."""

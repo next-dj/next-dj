@@ -18,7 +18,7 @@ def _context_func() -> dict[str, str]:
 
 class TestBenchPageContextRegistry:
     @pytest.mark.benchmark(group="pages.registry")
-    def test_register_context(self, tmp_path: Path, benchmark) -> None:
+    def test_register_context_copy_on_write(self, tmp_path: Path, benchmark) -> None:
         page_path = tmp_path / "page.py"
 
         def run() -> None:

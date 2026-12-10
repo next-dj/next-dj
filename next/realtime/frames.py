@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from next.partial import keys
 from next.partial.backends import PartialProtocolBackend
@@ -321,20 +321,18 @@ def patches(
     return _encode({"type": "patches", "data": data})
 
 
-@dataclass(frozen=True, slots=True)
-class SharedFrame:
+class SharedFrame(NamedTuple):
     """One encoded frame many subscribers send, `server_time` spliced in per send.
 
-    `stamped` is False for a frame that carries its time already, or none at all.
+    `tail` is None for a frame that carries its time already, or none at all.
     """
 
     head: str
-    tail: str = ""
-    stamped: bool = False
+    tail: str | None = None
 
     def text(self, server_time: int) -> str:
         """Return the frame as one subscriber sends it at `server_time`."""
-        if not self.stamped:
+        if self.tail is None:
             return self.head
         return f"{self.head}{server_time}{self.tail}"
 
@@ -351,7 +349,7 @@ def shared_patches(
         return SharedFrame(_encode({"type": "patches", "data": data}))
     marked = {**data, keys.SERVER_TIME: _STAMP}
     head, _, tail = _encode({"type": "patches", "data": marked}).partition(_STAMPED)
-    return SharedFrame(head, tail, stamped=True)
+    return SharedFrame(head, tail)
 
 
 def skip(message: Message) -> str:

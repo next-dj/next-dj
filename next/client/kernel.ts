@@ -9,17 +9,20 @@ import type { CsrfMint } from "./csrf";
 import type { inPlace, isPlainActivation } from "./events";
 import type { FormsFactory } from "./forms";
 import type { LayersFactory } from "./layers";
-import type { Bounds } from "./morph";
+import type { Bounds, Move } from "./morph";
 import type { PartialSurface } from "./partial";
 import type { PollFactory } from "./poll";
 import type {
   Diagnostics,
+  bounded,
   isBusy,
   markBusy,
   now,
   rest,
   rested,
   stamped,
+  uid,
+  webUrl,
 } from "./protocol";
 import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
@@ -122,10 +125,13 @@ export interface Kernel {
   /** The activation checks of the runtime, so no chunk ships a copy of its own. */
   activation: typeof isPlainActivation;
   inPlace: typeof inPlace;
+  /** Runtime helpers a chunk reads here, so it ships no copy of its own. */
+  bounded: typeof bounded;
+  move: Move;
+  uid: typeof uid;
+  webUrl: typeof webUrl;
   /** The asset version the page was rendered with, the one every request asserts. */
   version(): string;
-  /** The headers a partial request of the runtime sends, the given ones on top. */
-  headers(headers: Record<string, string>): Headers;
   /** Abort a controller once the request deadline of the payload passes. */
   arm(controller: AbortController): () => void;
   /** Send a GET whose answer the caller reads itself, through the wire's breaker. */

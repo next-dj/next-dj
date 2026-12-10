@@ -216,7 +216,7 @@ function discard(ctx: Ctx, node: Node): void {
 // pass, the live property is set only when the field is neither active nor dirty.
 function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const tag = oldEl.tagName;
-  if (tag === "INPUT") {
+  if (tag === "INPUT" || tag === "TEXTAREA") {
     const o = oldEl as HTMLInputElement;
     const n = newEl as HTMLInputElement;
     const type = o.type;
@@ -226,13 +226,6 @@ function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
       if (!isActiveOrDirty(ctx, o)) o.checked = n.checked;
       return;
     }
-    o.defaultValue = n.defaultValue;
-    if (!isActiveOrDirty(ctx, o)) o.value = n.value;
-    return;
-  }
-  if (tag === "TEXTAREA") {
-    const o = oldEl as HTMLTextAreaElement;
-    const n = newEl as HTMLTextAreaElement;
     o.defaultValue = n.defaultValue;
     if (!isActiveOrDirty(ctx, o)) o.value = n.value;
     return;

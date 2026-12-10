@@ -37,9 +37,6 @@ import type { Diagnostics, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock } from "./wire";
 
-const CONFIRM_ATTR = ATTR_CONFIRM;
-export const POLL_ATTR = ATTR_POLL;
-
 const ARMED = 0;
 const IDLE = 1;
 const SENT = 2;
@@ -126,7 +123,7 @@ export interface Triggers {
     submitter: HTMLElement | null,
     send: () => Promise<T> | T,
   ): Promise<T>;
-  sender(el: Element): Pick<TriggerRequest, "owner" | "headers">;
+  sender(el?: Element): Pick<TriggerRequest, "owner" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
   sweep(): void;
@@ -264,15 +261,11 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const zone = targetZone(form);
     // The form's own key, so the response morphs this instance.
     const key = form.getAttribute(ATTR_KEY);
-    const from = sender(form);
     return {
       url,
       method: "POST",
       uid: form.getAttribute(ATTR_ACTION) ?? url,
-      ...from,
-      // One key per submission, so the server runs the action once however often the
-      // transport resends it.
-      headers: { ...from.headers, [HEADER_IDEMPOTENCY]: newId() },
+      ...sender(form),
       ...(zone !== null ? { zone } : {}),
       ...(key !== null ? { key } : {}),
       body,
@@ -281,12 +274,16 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   }
 
   // A mutation fired from inside a layer names the host page, so the server resolves
-  // a foreign zone against the host and not the step page in the modal.
-  function sender(el: Element): Pick<TriggerRequest, "owner" | "headers"> {
-    const origin = layerHost(el);
+  // a foreign zone against the host and not the step page in the modal. Its key is its
+  // own, so the server runs the action once however often the transport resends it.
+  function sender(el?: Element): Pick<TriggerRequest, "owner" | "headers"> {
+    const origin = el && layerHost(el);
     return {
-      owner: pageUrl(el),
-      ...(origin !== undefined ? { headers: { [HEADER_ORIGIN]: origin } } : {}),
+      ...(el && { owner: pageUrl(el) }),
+      headers: {
+        [HEADER_IDEMPOTENCY]: newId(),
+        ...(origin !== undefined && { [HEADER_ORIGIN]: origin }),
+      },
     };
   }
 
@@ -294,9 +291,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   function onConfirm(event: Event): void {
     const el = event.target;
     if (!(el instanceof Element)) return;
-    const confirmer = el.closest(`[${CONFIRM_ATTR}]`);
+    const confirmer = el.closest(`[${ATTR_CONFIRM}]`);
     if (confirmer === null) return;
-    if (!confirm(String(confirmer.getAttribute(CONFIRM_ATTR)))) {
+    if (!confirm(String(confirmer.getAttribute(ATTR_CONFIRM)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -388,7 +385,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       });
     }
     // A page with no poll zone never fetches the poller.
-    const polled = matching(root, `[${POLL_ATTR}]`);
+    const polled = matching(root, `[${ATTR_POLL}]`);
     if (polled.length === 0) return;
     const started = epoch;
     deps.poll.whenLoaded((factory) => {

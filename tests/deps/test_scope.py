@@ -663,6 +663,23 @@ def test_a_cancelled_joiner_leaves_no_orphan_future_behind() -> None:
         asyncio.run(scenario(fails=fails), debug=True)
 
 
+def test_a_close_cancelled_at_its_first_await_ran_every_callback() -> None:
+    async def scenario() -> None:
+        scope = RequestScope()
+        layer = scope.layer()
+        ran: list[str] = []
+        scope.on_close(lambda: ran.append("scope"))
+        layer.on_close(lambda: ran.append("layer"))
+        loop = asyncio.get_running_loop()
+        task = asyncio.Task(scope.close(), loop=loop, eager_start=True)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled()
+        assert ran == ["scope", "layer"]
+
+    asyncio.run(scenario())
+
+
 def test_close_cancels_the_layers_before_the_scope() -> None:
     async def scenario() -> None:
         scope = RequestScope()

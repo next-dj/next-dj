@@ -113,7 +113,7 @@ class TestBenchWizardDispatch:
     """End-to-end wizard step submit through `FormActionDispatch.dispatch`."""
 
     @pytest.mark.benchmark(group="forms.wizard")
-    def test_dispatch_wizard_step_submit(self, benchmark) -> None:
+    def test_dispatch_wizard_draft_submit(self, benchmark) -> None:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("bench_dispatch_wizard")
         assert meta is not None
@@ -160,7 +160,7 @@ class TestBenchCacheWizardBackend:
         benchmark(run)
 
     @pytest.mark.benchmark(group="forms.wizard")
-    def test_load(self, benchmark) -> None:
+    def test_load_draft(self, benchmark) -> None:
         backend = CacheFormWizardBackend({})
         request = self._request()
         backend.save(request, "wiz", _draft())
@@ -187,7 +187,7 @@ class TestBenchSessionWizardBackend:
         benchmark(run)
 
     @pytest.mark.benchmark(group="forms.wizard")
-    def test_load(self, benchmark) -> None:
+    def test_load_draft(self, benchmark) -> None:
         backend = SessionFormWizardBackend({})
         request = self._request()
         backend.save(request, "wiz", _draft())

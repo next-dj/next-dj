@@ -331,7 +331,7 @@ export function createAssets(deps: AssetsDeps): Assets {
         pending -= 1;
         if (pending > 0) return;
         // The ops already ran, partial:error only reports the styling gap.
-        if (errored) fail("a stylesheet failed to load", zones);
+        if (errored) fail("a stylesheet failed", zones);
         done();
       };
       for (const waiters of waits) waiters.push(settle);
@@ -381,13 +381,13 @@ export function createAssets(deps: AssetsDeps): Assets {
     // The page a reload for this version produced still mismatches, so a stale CDN
     // is serving the old bundle and the page stays put.
     if (!guard.leave(`version ${envelopeVersion}`, () => navigate(target)))
-      fail("asset version mismatch after reload", zones, url);
+      fail("version mismatch after reload", zones, url);
     return true;
   }
 
   function release(current: boolean): void {
     if (!current && !guard.leave("release", () => navigate(doc.location.href)))
-      fail("the runtime is from another release than the server");
+      fail("runtime of another release");
   }
 
   const exposed = {

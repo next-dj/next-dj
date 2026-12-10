@@ -437,6 +437,28 @@ def test_custom_codec_frame_carries_its_stream_text(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_frames_follow_a_partial_backend_swapped_mid_connection(
+    monkeypatch: pytest.MonkeyPatch, session_ticket: SocketTicket
+) -> None:
+    backends = [JsonPartialProtocolBackend()]
+    monkeypatch.setattr(partial_backend_manager, "get", lambda: backends[-1])
+
+    async def scenario() -> None:
+        broker = MemoryBroker()
+        port = MemoryPort()
+        task, _ = await _subscribed(port, session_ticket, broker)
+        await broker.apublish("room:42", _envelope())
+        assert isinstance((await _frame(port))["data"], dict)
+        backends.append(TEXT_FRAME_CASES[0].backend)
+        await broker.apublish("room:42", _envelope())
+        assert isinstance((await _frame(port))["data"], str)
+        port.disconnect()
+        await _finish(task)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.django_db(transaction=True)
 def test_transform_rewrites_the_patches_off_the_event_loop() -> None:
     ticket = issue_session_ticket(transform_ref=f"{_HERE}._event_transform")
 

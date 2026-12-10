@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterator
 
 import pytest
@@ -61,9 +62,9 @@ _PATTERN = RoutePattern.regex
 class _Unanchored:
     """A regex whose endpoint form ends with a dollar rather than the end anchor."""
 
-    def __get__(self, pattern: RoutePattern, owner: type) -> object:
+    def __get__(self, pattern: RoutePattern, owner: type) -> re.Pattern[str]:
         regex = _PATTERN.__get__(pattern, owner)
-        return type("Regex", (), {"pattern": regex.pattern.replace("\\Z", "$")})()
+        return re.compile(regex.pattern.replace("\\Z", "$"))
 
 
 @pytest.fixture()

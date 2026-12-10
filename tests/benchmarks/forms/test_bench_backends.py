@@ -12,7 +12,7 @@ _BULK = 100
 
 class TestBenchFormActionBackend:
     @pytest.mark.benchmark(group="forms.backends")
-    def test_register_bulk(self, benchmark) -> None:
+    def test_register_bulk_frozen_meta(self, benchmark) -> None:
         def run() -> None:
             backend = RegistryFormActionBackend()
             for i in range(_BULK):
@@ -29,7 +29,7 @@ class TestBenchFormActionBackend:
         benchmark(run)
 
     @pytest.mark.benchmark(group="forms.backends")
-    def test_register_bulk_with_receiver(self, benchmark) -> None:
+    def test_register_bulk_frozen_meta_with_receiver(self, benchmark) -> None:
         """Cost of ``action_registered.send`` with one user receiver attached."""
         action_registered.connect(noop_signal_receiver)
         try:

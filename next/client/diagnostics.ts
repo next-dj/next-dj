@@ -9,6 +9,7 @@ import {
   ATTR_DETAIL,
   ATTR_KEY,
   ATTR_MERGE,
+  ATTR_POLL,
   ATTR_ZONE,
   MAX_POLL_MS,
   MIN_POLL_MS,
@@ -18,7 +19,6 @@ import {
   pollInterval,
 } from "./protocol";
 import type { Diagnostics } from "./protocol";
-import { POLL_ATTR } from "./triggers";
 
 // The accepted values of the checked attributes, so a typo is reported during
 // development instead of being ignored. The merge values match the server.
@@ -129,13 +129,13 @@ function warnAttr(attr: string, value: string, allowed: Set<string>): void {
 // The interval has no fixed set of values, so the message states the bounds.
 function warnPoll(value: string): void {
   console.warn(
-    `[next.partial] ${POLL_ATTR}="${value}" is not a whole number of milliseconds between ${MIN_POLL_MS} and ${MAX_POLL_MS} and is ignored. The {% zone %} tag writes the resolved interval.`,
+    `[next.partial] ${ATTR_POLL}="${value}" is not a whole number of milliseconds between ${MIN_POLL_MS} and ${MAX_POLL_MS} and is ignored. The {% zone %} tag writes the resolved interval.`,
   );
 }
 
 function warnPollZone(value: string): void {
   console.warn(
-    `[next.partial] ${POLL_ATTR}="${value}" sits on an element without ${ATTR_ZONE} and is ignored. Polling re-GETs the zone by name, so the container must carry both attributes.`,
+    `[next.partial] ${ATTR_POLL}="${value}" sits on an element without ${ATTR_ZONE} and is ignored. Polling re-GETs the zone by name, so the container must carry both attributes.`,
   );
 }
 
@@ -149,8 +149,8 @@ function validateAttrs(root: ParentNode): void {
     const value = attrOf(el, ATTR_MERGE);
     if (!MERGE_VALUES.has(value)) warnAttr(ATTR_MERGE, value, MERGE_VALUES);
   }
-  for (const el of matching(root, `[${POLL_ATTR}]`)) {
-    const value = attrOf(el, POLL_ATTR);
+  for (const el of matching(root, `[${ATTR_POLL}]`)) {
+    const value = attrOf(el, ATTR_POLL);
     if (pollInterval(value) === null) warnPoll(value);
     else if (el.getAttribute(ATTR_ZONE) === null) warnPollZone(value);
   }

@@ -2,6 +2,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 from contextvars import copy_context
 from unittest.mock import patch
 
@@ -185,6 +186,42 @@ class TestJobScope:
         asyncio.run_coroutine_threadsafe(close(scope), loop).result(WAIT)
         assert _closed(scope) is True
 
+    def test_a_close_past_the_deadline_still_runs_its_callbacks(self) -> None:
+        with deferring() as held:
+            _loads(Loader(lambda keys: _keyed([], keys)), 6, [])
+        session = held.session
+        assert session is not None
+        copy_context().run(prepare, session, None)
+        holding = _job_scope(session, None)
+        holding.__enter__()
+        scope = session.scope
+        assert scope is not None
+        layer = scope.layer()
+        ran = threading.Event()
+        layer.on_close(ran.set)
+        with deadline(time.monotonic()), suppress(TimeoutError):
+            holding.__exit__(None, None, None)
+        assert ran.wait(WAIT)
+        assert _closed(scope) is True
+
+    def test_a_failing_close_callback_reaches_the_thread_that_waits(self) -> None:
+        with deferring() as held:
+            _loads(Loader(lambda keys: _keyed([], keys)), 6, [])
+        session = held.session
+        assert session is not None
+        copy_context().run(prepare, session, None)
+        holding = _job_scope(session, None)
+        holding.__enter__()
+        scope = session.scope
+        assert scope is not None
+
+        def fail() -> None:
+            raise LookupError
+
+        scope.on_close(fail)
+        with pytest.raises(LookupError):
+            holding.__exit__(None, None, None)
+
     def test_a_scope_its_loop_never_touched_closes_without_a_round_trip(
         self, queued
     ) -> None:
@@ -194,7 +231,7 @@ class TestJobScope:
         assert session is not None
         copy_context().run(prepare, session, None)
         with (
-            patch.object(asyncio, "run_coroutine_threadsafe") as scheduled,
+            patch("next.defer.assembly.jobs._close_on") as scheduled,
             _job_scope(session, None),
         ):
             scope = session.scope

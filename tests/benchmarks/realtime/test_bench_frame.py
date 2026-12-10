@@ -56,7 +56,7 @@ class TestBenchWebSocketFrame:
         assert json.loads(text)["type"] == "patches"
 
     @pytest.mark.benchmark(group="realtime.frame")
-    def test_socket_frame(self, benchmark) -> None:
+    def test_socket_frame_first(self, benchmark) -> None:
         """A message no other subscriber of the loop has encoded yet."""
         socket = _socket()
 

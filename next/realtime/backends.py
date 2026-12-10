@@ -226,11 +226,18 @@ class _SyncSubscriber:
         self.closed: str | None = None
 
     def enqueue(self, message: Message) -> _Queued:
-        """Buffer one message and wake the reader, dropping the oldest when full."""
-        with self.condition:
+        """Buffer one message and wake the reader, dropping the oldest when full.
+
+        It calls the lock methods the condition binds, as its `with` runs Python frames.
+        """
+        condition = self.condition
+        condition.acquire()
+        try:
             full = len(self.queue) == self.size
             self.queue.append(message)
-            self.condition.notify()
+            condition.notify()
+        finally:
+            condition.release()
         return _Queued.DROPPED if full else _Queued.KEPT
 
     def close(self, reason: str) -> None:
@@ -558,16 +565,13 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
 
         A loop's hub is one subscriber, its own streams' drops it reports itself.
         """
-        dropped = 0
-        for subscriber in tuple(self._subscribers.get(topic, ())):
-            queued = subscriber.enqueue(message)
-            if queued is _Queued.KEPT:
-                continue
-            if queued is _Queued.DROPPED:
-                dropped += 1
-            else:
-                self.detach(subscriber)
-        return dropped
+        subscribers = tuple(self._subscribers.get(topic, ()))
+        queued = [subscriber.enqueue(message) for subscriber in subscribers]
+        if _Queued.GONE in queued:
+            for subscriber, outcome in zip(subscribers, queued, strict=True):
+                if outcome is _Queued.GONE:
+                    self.detach(subscriber)
+        return queued.count(_Queued.DROPPED)
 
     def _position(self, topic: str, now: float) -> Position:
         """Return the position of a topic, never published once a TTL passed idle."""

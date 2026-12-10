@@ -212,6 +212,7 @@ class TopicSocket:
         self._monotonic = clock.monotonic
         self._transform: TopicTransform | None = None
         self._identify: Identifier | None = None
+        self._view: View | None = None
         self._limits = limits if limits is not None else SocketLimits.configured()
         self._tunnel = tunnel if self._limits.tunnel is not None else None
         upstream = self._limits.upstream
@@ -602,6 +603,7 @@ class TopicSocket:
         self.cursor = frame.cursor
         self._transform = transform
         self._identify = None if identify is None else Identifier.of(identify)
+        self._view = None
         self._access = self.access_check(claims, authorizer)
         self._access.bind()
         self._topics = frozenset(claims.topics)
@@ -642,9 +644,11 @@ class TopicSocket:
 
         A subscriber outside identify mode gets presence events without their members.
         """
-        view = View(
-            partial_backend_manager.get(), self._transform, self._identify is not None
-        )
+        backend = partial_backend_manager.get()
+        view = self._view
+        if view is None or view.backend is not backend:
+            identified = self._identify is not None
+            view = self._view = View(backend, self._transform, identified)
         frame = await outbox().frame(message, view, self._now)
         return frame.text(self._now())
 

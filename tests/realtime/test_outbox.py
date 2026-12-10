@@ -80,7 +80,7 @@ def test_an_unnumbered_message_skips_an_unhashable_transform() -> None:
 def test_a_text_codec_frame_keeps_the_time_it_was_encoded_at() -> None:
     backend = _TextBackend()
     frame = frames.shared_patches(_message(), backend, server_time=5)
-    assert not frame.stamped
+    assert frame.tail is None
     assert frame.text(9) == frame.head
     assert '\\"server_time\\":5' in frame.head
 

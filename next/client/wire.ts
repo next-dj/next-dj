@@ -33,8 +33,6 @@ import { createGuard } from "./assets";
 import type { Guard } from "./assets";
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
-// The answers that open the overload breaker of an origin.
-const OVERLOADED = new Set([429, 503]);
 // The first backoff a breaker opens for without a Retry-After, doubled on each overload
 // in a row, and the ceiling of every hold, a Retry-After included.
 const BACKOFF_MS = 1000;
@@ -97,14 +95,6 @@ export interface Exchange {
   speculative?: boolean;
   // A plain request carries none of the partial headers, a document any cache may hold.
   plain?: boolean;
-}
-
-// Retry-After in ms, from delta seconds or an HTTP date, undefined when unusable.
-function retryAfter(raw: string | null, now: number): number | undefined {
-  if (raw === null || raw.trim() === "") return undefined;
-  const seconds = Number(raw);
-  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - now;
-  return ms >= 0 ? ms : undefined;
 }
 
 /** Clock stand-in so vitest can drive time deterministically. */
@@ -263,10 +253,6 @@ const lockOf = ({
 }: Pick<WireRequest, "uid" | "key">): string | undefined =>
   uid === undefined ? undefined : `${uid} ${key}`;
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
 /** Shapes requests, classifies responses, and queues them per target. */
 export class Wire {
   readonly #fetch: FetchAdapter;
@@ -300,7 +286,7 @@ export class Wire {
   // The overload breaker per origin, open until its time, struck once per overload in a
   // row. Every request reports its answer here and every background or speculative one
   // holds back while it is open.
-  readonly #breakers = new Map<string, { until: number; strikes: number }>();
+  readonly #breakers = new Map<string, [until: number, strikes: number]>();
   /** Harness seam, absent from the shipped bundles: abort everything, drop all state. */
   declare _reset: () => void;
 
@@ -317,7 +303,7 @@ export class Wire {
     this.#version = deps.version ?? (() => "");
     this.#csrf = deps.csrf;
     this.#dirtySnapshot = deps.dirtySnapshot ?? (() => 0);
-    this.#active = deps.active ?? (() => true);
+    TEST: this.#active = deps.active ?? (() => true);
     this.#rememberRequestId = deps.rememberRequestId ?? (() => undefined);
     this.#forgetRequestId = deps.forgetRequestId ?? (() => undefined);
     this.#tunnel = deps.tunnel ?? (() => undefined);
@@ -389,13 +375,13 @@ export class Wire {
    */
   backoff(url: string, attempt = 0): number {
     const origin = asUrl(url, this.#document.baseURI)?.origin ?? "";
-    const open = (this.#breakers.get(origin)?.until ?? 0) - this.#clock.now();
+    const open = (this.#breakers.get(origin)?.[0] ?? 0) - this.#clock.now();
     return Math.max(open, attempt > 0 ? this.#jitter(attempt) : 0, 0);
   }
 
   #jitter(attempt: number): number {
     const ceiling = Math.min(BACKOFF_MS * 2 ** (attempt - 1), BACKOFF_CAP_MS);
-    return ceiling / 2 + (this.#random() * ceiling) / 2;
+    return (ceiling * (1 + this.#random())) / 2;
   }
 
   // An overload opens the breaker for its Retry-After or the next backoff. An answer
@@ -403,29 +389,21 @@ export class Wire {
   #report(target: string, { status, headers }: Response): void {
     const origin = new URL(target).origin;
     const now = this.#clock.now();
-    const breaker = this.#breakers.get(origin);
-    if (OVERLOADED.has(status)) {
-      const strikes = (breaker?.strikes ?? 0) + 1;
-      const after = retryAfter(headers.get("Retry-After"), now);
-      const ms = Math.min(after ?? this.#jitter(strikes), BACKOFF_CAP_MS);
-      this.#breakers.set(origin, { until: now + ms, strikes });
-    } else if (status < 500 && (breaker?.until ?? 0) <= now)
-      this.#breakers.delete(origin);
-  }
-
-  // Resolves true once the overload window passes, false when the signal ends the wait.
-  #rest(target: string, signal: AbortSignal | undefined): Promise<boolean> {
-    return new Promise((resolve) => {
-      const timer = this.#clock.setTimeout(() => resolve(true), this.backoff(target));
-      signal?.addEventListener(
-        "abort",
-        () => {
-          this.#clock.clearTimeout(timer);
-          resolve(false);
-        },
-        { once: true },
+    const [until = 0, strikes = 0] = this.#breakers.get(origin) ?? [];
+    if (status === 429 || status === 503) {
+      // Retry-After in delta seconds or as an HTTP date, the backoff when unusable.
+      const raw = headers.get("Retry-After");
+      const after = !raw?.trim()
+        ? NaN
+        : isFinite(+raw)
+          ? +raw * 1000
+          : Date.parse(raw) - now;
+      const ms = Math.min(
+        after >= 0 ? after : this.#jitter(strikes + 1),
+        BACKOFF_CAP_MS,
       );
-    });
+      this.#breakers.set(origin, [now + ms, strikes + 1]);
+    } else if (status < 500 && until <= now) this.#breakers.delete(origin);
   }
 
   /**
@@ -434,30 +412,39 @@ export class Wire {
    * It shares the shaping, the before-request event and the overload breaker of every
    * other request, and the caller's signal carries the deadline it armed through arm.
    */
-  async exchange(url: string, exchange: Exchange): Promise<Response> {
-    const {
-      signal,
-      kind,
-      headers = {},
-      zone,
-      speculative = false,
-      plain = false,
-    } = exchange;
+  async exchange(
+    url: string,
+    { signal, kind, headers, zone, speculative, plain }: Exchange,
+  ): Promise<Response> {
     const target = sameOrigin(url, this.#document);
     if (target === undefined) throw new TypeError("cross-origin request refused");
     if (speculative && this.backoff(target) > 0) throw new Error("origin overloaded");
-    this.#dispatch("partial:before-request", {
-      url,
-      method: "GET",
-      kind,
-      intent: { zone, uid: undefined },
-    });
-    const init: RequestInit = { signal, mode: "same-origin" };
-    if (!plain)
-      init.headers = this.headers({ headers, ...(zone ? { zone } : {}) }, "GET");
-    const response = await bounded(this.#fetch(target, init), signal);
+    this.#before(url, "GET", kind, zone);
+    const response = await bounded(
+      this.#fetch(target, {
+        signal,
+        mode: "same-origin",
+        ...(plain ? {} : { headers: this.#headers({ headers, zone }, "GET") }),
+      }),
+      signal,
+    );
     this.#report(target, response);
     return response;
+  }
+
+  #before(
+    url: string,
+    method: string,
+    kind: RequestKind,
+    zone?: string,
+    uid?: string,
+  ): void {
+    this.#dispatch("partial:before-request", {
+      url,
+      method,
+      kind,
+      intent: { zone, uid },
+    });
   }
 
   /** Shape, queue or lock, send, and classify a single request. */
@@ -568,12 +555,15 @@ export class Wire {
       if (held.size === 0 && zones.length > 0) return none("dropped");
       // A background request waits out an overload in its queue, so the poll ticks that
       // find it still waiting are dropped and the poller backs off with the breaker.
-      if (
-        background &&
-        this.backoff(target) > 0 &&
-        !(await this.#rest(target, entry?.signal))
-      )
-        return none("dropped");
+      if (background && this.backoff(target) > 0)
+        try {
+          await bounded(
+            new Promise<void>((go) => this.#clock.setTimeout(go, this.backoff(target))),
+            (entry ?? new AbortController()).signal,
+          );
+        } catch {
+          return none("dropped");
+        }
       if (entry) this.#fills.set(entry, targets);
       if (!background) targets.forEach(stamp);
       started = now();
@@ -626,7 +616,7 @@ export class Wire {
       );
       return ensured === null || ensured?.token !== undefined
         ? ensured
-        : new Error("no CSRF token for the mutation");
+        : new Error("no CSRF token");
     } catch (error) {
       if (controller.signal.aborted) return controller.signal.reason as Error;
       throw error;
@@ -653,12 +643,10 @@ export class Wire {
   // predecessor, however each caller spelled the URL. The space separator cannot
   // appear in either part. A named queue stays bare, the key abort() addresses.
   #queueKey(request: WireRequest, safe: boolean): string | undefined {
-    if (request.queue !== undefined) {
-      return safe || request.abortable === true ? request.queue : undefined;
-    }
-    if (request.zone === undefined) return undefined;
-    if (safe) return this.zoneKey(request.url, request.zone);
-    return request.abortable === true ? request.zone : undefined;
+    const { queue, zone } = request;
+    if (!safe && request.abortable !== true) return undefined;
+    if (queue !== undefined) return queue;
+    if (zone !== undefined) return safe ? this.zoneKey(request.url, zone) : zone;
   }
 
   // A new safe GET to a target aborts the in-flight one (latest-wins). A response
@@ -684,12 +672,13 @@ export class Wire {
     // Snapshot the dirty counter before the request is sent. A field touched after
     // this point is dirty relative to the response it will receive.
     const snapshot = this.#dirtySnapshot();
-    this.#dispatch("partial:before-request", {
-      url: request.url,
+    this.#before(
+      request.url,
       method,
-      kind: SAFE_METHODS.has(method) && request.abortable !== true ? "zone" : "action",
-      intent: { zone: request.zone, uid: request.uid },
-    });
+      SAFE_METHODS.has(method) && request.abortable !== true ? "zone" : "action",
+      request.zone,
+      request.uid,
+    );
     // One signal ends the request on its deadline or a supersede, armed after a tunnel.
     const deadline = new AbortController();
     let disarm = (): void => undefined;
@@ -700,7 +689,7 @@ export class Wire {
     // dropped connection can reject the body read after the headers arrived.
     let own: string | undefined;
     try {
-      const headers = this.headers(request, method, csrf);
+      const headers = this.#headers(request, method, csrf);
       // A true mutation carries a ring id so the SSE bridge suppresses its own echo.
       if (
         !SAFE_METHODS.has(method) &&
@@ -711,9 +700,13 @@ export class Wire {
         headers.set(HEADER_REQUEST_ID, own);
         this.#rememberRequestId(own);
       }
-      const init: RequestInit = { method, headers, mode: "same-origin" };
-      if (request.body !== undefined) init.body = request.body;
-      init.signal = deadline.signal;
+      const init: RequestInit = {
+        method,
+        headers,
+        mode: "same-origin",
+        signal: deadline.signal,
+        ...(request.body !== undefined && { body: request.body }),
+      };
       const tunneled =
         request.transport === "any" && method === "POST"
           ? await bounded(
@@ -742,23 +735,83 @@ export class Wire {
         );
         reply = { response, url: response.url, redirected: response.redirected };
       }
-      this.#report(target, reply.response);
+      const { response, url, redirected } = reply;
+      const where = url || target;
+      this.#report(target, response);
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
-      return await this.#classify(
-        request,
-        zones,
-        target,
-        method,
-        reply,
-        snapshot,
-        isCurrent,
-        page,
-        deadline.signal,
-        () => {
-          disarm();
-          disarm = this.arm(deadline);
-        },
+      const safe = SAFE_METHODS.has(method);
+      const navigates = request.boundaries === undefined && (redirected || safe);
+      // A 409 on a safe method means an asset version mismatch with an empty body. The
+      // runtime then does a full visit of the current URL and nothing else.
+      if (response.status === 409 && safe && navigates)
+        return this.#fallbackNavigate(zones, where);
+      const crashed = response.status >= 500;
+      const contentType = response.headers.get("content-type") ?? "";
+      const baseType = contentType.replace(/;.*$/, "").trim();
+      const hook = this.#parseHooks.get(baseType);
+      const read = baseType === EVENT_STREAM ? this.#reader() : undefined;
+      // A mutation never navigates to its own endpoint, that would answer 405
+      const foreign =
+        !crashed &&
+        hook === undefined &&
+        ((baseType !== CONTENT_TYPE && read === undefined) || redirected);
+      if (foreign && (redirected || (response.status < 400 && navigates)))
+        return request.navigate === false
+          ? { ...none("ok"), location: where }
+          : this.#fallbackNavigate(zones, where);
+      // A body the hook or JSON cannot parse, or an envelope apply rejects, is a parse
+      // error rather than an unhandled rejection of a fire-and-forget fetch.
+      const land: StreamTake["land"] = async (body, parse, inspect) => {
+        try {
+          const raw = parse();
+          // An address that answers an envelope again may be left for once more.
+          this.#guard.heal(where);
+          const { envelope, ok, stale, nodes } = await this.#onEnvelope(raw, {
+            response,
+            snapshot,
+            key: request.key,
+            page,
+            owner: request.owner,
+            zones,
+            isCurrent,
+            inspect,
+          });
+          if (stale === true) return none("dropped");
+          nodes?.forEach(stamp);
+          const invalid = envelope.form?.valid === false;
+          return {
+            status: invalid ? "invalid" : response.status < 400 ? "ok" : "error",
+            applied: ok,
+            envelope,
+            errors: invalid ? envelope.form.errors : undefined,
+          };
+        } catch (error) {
+          return this.#fail(zones, { kind: "parse", body, error });
+        }
+      };
+      if (read !== undefined && !crashed)
+        return await read(response, {
+          signal: deadline.signal,
+          open: () => {
+            disarm();
+            disarm = this.arm(deadline);
+          },
+          land,
+        });
+      const body = await response.text();
+      if (!isCurrent()) return none("dropped");
+      if (crashed || foreign) {
+        const failed = this.#fail(zones, {
+          kind: "http",
+          status: response.status,
+          body,
+        });
+        if (foreign && navigates) this.#fallbackNavigate(zones, where);
+        return failed;
+      }
+      return await land(body, () =>
+        hook !== undefined ? hook(response, body) : JSON.parse(body),
       );
     } catch (error) {
       // A request past its deadline may have committed, so its echo must refresh too.
@@ -768,7 +821,11 @@ export class Wire {
         return this.#fail(zones, { kind: "timeout", url: request.url, error: reason });
       }
       // An AbortError means the request was superseded, so nothing is reported.
-      if (isAbortError(error) || entry?.signal.aborted === true) return none("dropped");
+      if (
+        (error instanceof Error && error.name === "AbortError") ||
+        entry?.signal.aborted === true
+      )
+        return none("dropped");
       if (own !== undefined) this.#forgetRequestId(own);
       return this.#fail(zones, { kind: "network", error });
     } finally {
@@ -782,81 +839,6 @@ export class Wire {
     return { ...none("error"), error };
   }
 
-  async #classify(
-    request: WireRequest,
-    zones: string[],
-    target: string,
-    method: string,
-    { response, url, redirected }: Reply,
-    snapshot: number,
-    isCurrent: (zone?: string) => boolean,
-    page: string | undefined,
-    signal: AbortSignal,
-    open: () => void,
-  ): Promise<Outcome> {
-    const safe = SAFE_METHODS.has(method);
-    const navigates = request.boundaries === undefined && (redirected || safe);
-    // A 409 on a safe method means an asset version mismatch with an empty body. The
-    // runtime then does a full visit of the current URL and nothing else.
-    if (response.status === 409 && safe && navigates)
-      return this.#fallbackNavigate(zones, url || target);
-    const crashed = response.status >= 500;
-    const contentType = response.headers.get("content-type") ?? "";
-    const baseType = contentType.replace(/;.*$/, "").trim();
-    const hook = this.#parseHooks.get(baseType);
-    const read = baseType === EVENT_STREAM ? this.#reader() : undefined;
-    // A mutation never navigates to its own endpoint, that would answer 405
-    const foreign =
-      !crashed &&
-      hook === undefined &&
-      ((baseType !== CONTENT_TYPE && read === undefined) || redirected);
-    if (foreign && (redirected || (response.status < 400 && navigates)))
-      return request.navigate === false
-        ? { ...none("ok"), location: url || target }
-        : this.#fallbackNavigate(zones, url || target);
-    // A body the hook or JSON cannot parse, or an envelope apply rejects as malformed,
-    // is a parse error rather than an unhandled rejection of a fire-and-forget fetch.
-    const land: StreamTake["land"] = async (body, parse, inspect) => {
-      try {
-        const raw = parse();
-        // An address that answers an envelope again may be left for once more.
-        this.#guard.heal(url || target);
-        const { envelope, ok, stale, nodes } = await this.#onEnvelope(raw, {
-          response,
-          snapshot,
-          key: request.key,
-          page,
-          owner: request.owner,
-          zones,
-          isCurrent,
-          inspect,
-        });
-        if (stale === true) return none("dropped");
-        nodes?.forEach(stamp);
-        const invalid = envelope.form?.valid === false;
-        return {
-          status: invalid ? "invalid" : response.status < 400 ? "ok" : "error",
-          applied: ok,
-          envelope,
-          errors: invalid ? envelope.form.errors : undefined,
-        };
-      } catch (error) {
-        return this.#fail(zones, { kind: "parse", body, error });
-      }
-    };
-    if (read !== undefined && !crashed) return read(response, { signal, open, land });
-    const body = await response.text();
-    if (!isCurrent()) return none("dropped");
-    if (crashed || foreign) {
-      const failed = this.#fail(zones, { kind: "http", status: response.status, body });
-      if (foreign && navigates) this.#fallbackNavigate(zones, url || target);
-      return failed;
-    }
-    return land(body, () =>
-      hook !== undefined ? hook(response, body) : JSON.parse(body),
-    );
-  }
-
   // Guarded so a page that keeps replying with a non-envelope (login redirect, WAF
   // stub, maintenance) cannot loop navigation, since a `defer="load"` trigger requests
   // again on every page. The page a navigation to this address produced fires a
@@ -865,14 +847,17 @@ export class Wire {
     if (this.#guard.leave(url, () => this.#navigate(url))) return none("ok");
     return this.#fail(zones, {
       kind: "network",
-      error: new Error("zone answered non-envelope after a navigation"),
+      error: new Error("no envelope after a navigation"),
     });
   }
 
   // Headers, not a plain record, so a caller writing a name in another case still
   // matches the runtime's header of that name and each header is set exactly once.
-  headers(
-    request: Pick<WireRequest, "headers" | "zone">,
+  #headers(
+    request: {
+      headers?: Record<string, string> | undefined;
+      zone?: string | undefined;
+    },
     method: string,
     csrf?: CsrfPayload,
   ): Headers {

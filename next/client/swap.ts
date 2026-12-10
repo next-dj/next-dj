@@ -2,7 +2,6 @@
 // slot run, the stylesheets of the left page retired, and a document carved into an
 // envelope when the answer is plain markup.
 
-import { defaultMove } from "./adapters";
 import type { Asset } from "./apply";
 import type { ScriptsChunk, ScriptsModule } from "./chunks";
 import type { History } from "./history";
@@ -24,7 +23,6 @@ import type { HistoryHost } from "./router";
 
 type Sheet = HTMLLinkElement | HTMLStyleElement;
 
-const PERSIST = ATTR_PERSIST;
 // What holds the place of a script to run, a tag no page carries, so the morph inserts
 // it as the node it is and never matches it to one already there.
 const SPOT = "next-run";
@@ -79,10 +77,7 @@ export function slice([parent, start, end]: Bounds): HTMLTemplateElement {
 
 // Lift every outermost `data-next-persist` node out before the swap and set each back
 // in place of its namesake in the new slot, so a playing video or a typed form survives.
-export function persist(
-  bounds: Bounds,
-  move: Move = defaultMove,
-): [() => void, () => void] {
+export function persist(bounds: Bounds, move: Move): [() => void, () => void] {
   const doc = bounds[0].ownerDocument;
   const held = new Map<string, Element>();
   const box = doc.createElement("div");
@@ -92,9 +87,11 @@ export function persist(
   };
   return [
     () => {
-      const all = between(bounds).flatMap((node) => matching(node, `[${PERSIST}]`));
+      const all = between(bounds).flatMap((node) =>
+        matching(node, `[${ATTR_PERSIST}]`),
+      );
       for (const el of all) {
-        const name = String(el.getAttribute(PERSIST));
+        const name = String(el.getAttribute(ATTR_PERSIST));
         if (!held.has(name) && !all.some((outer) => outer !== el && outer.contains(el)))
           held.set(name, el);
       }
@@ -103,7 +100,7 @@ export function persist(
     },
     () => {
       for (const [name, el] of held) {
-        const spot = bounds[0].querySelector(`[${PERSIST}="${CSS.escape(name)}"]`);
+        const spot = bounds[0].querySelector(`[${ATTR_PERSIST}="${CSS.escape(name)}"]`);
         if (spot?.parentNode) {
           move(spot.parentNode, el, spot);
           drop(spot);
@@ -143,7 +140,7 @@ export function createSwap(
       const { scripts, consent } = record;
       const sent = record.nonce;
       const runs: [spot: Element, script: HTMLScriptElement][] = [];
-      const [rescue, place] = persist(bounds);
+      const [rescue, place] = persist(bounds, host.move);
       let finish: () => void;
       const finished = new Promise<void>((resolve) => (finish = resolve));
       if (typeof op.html === "string" && typeof sent === "string" && sent) {

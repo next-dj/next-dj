@@ -37,15 +37,26 @@ def run_effects(effects: Sequence[Effect]) -> None:
         effect()
 
 
-def after_commit(effects: Sequence[Effect]) -> None:
-    """Run `effects` now outside any transaction, else once every open one commits."""
-    if not effects:
-        return
-    waiting = [
+def open_transactions() -> list[str]:
+    """Return the alias of every connection inside a transaction."""
+    return [
         connection.alias
         for connection in connections.all(initialized_only=True)
         if connection.in_atomic_block
     ]
+
+
+def after_commit(
+    effects: Sequence[Effect], waiting: Sequence[str] | None = None
+) -> None:
+    """Run `effects` now outside any transaction, else once every open one commits.
+
+    A caller deferring several lists passes `waiting` from one `open_transactions`.
+    """
+    if not effects:
+        return
+    if waiting is None:
+        waiting = open_transactions()
     if not waiting:
         run_effects(effects)
         return
@@ -63,4 +74,4 @@ def announce(signal: Signal, sender: object, **kwargs: object) -> None:
         signal.send_robust(sender=sender, **kwargs)
 
 
-__all__ = ["Effect", "after_commit", "announce", "run_effects"]
+__all__ = ["Effect", "after_commit", "announce", "open_transactions", "run_effects"]
