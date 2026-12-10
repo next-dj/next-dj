@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,10 +24,48 @@ if TYPE_CHECKING:
 _BENCH_ROOT = Path(__file__).parent
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--bench-shard",
+        default=None,
+        help="Run shard K/N of the bench files, each placed by a hash of its path.",
+    )
+
+
+def _shard(config) -> tuple[int, int] | None:
+    """Return the shard `--bench-shard` asks for as (index, count), None for all."""
+    raw = config.getoption("--bench-shard")
+    if raw is None:
+        return None
+    index, _, count = raw.partition("/")
+    if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+        msg = f"--bench-shard takes K/N with 1 <= K <= N, got {raw!r}"
+        raise pytest.UsageError(msg)
+    return int(index) - 1, int(count)
+
+
+def _placed(path: Path, count: int) -> int:
+    """Return the shard of a bench file, the same whatever other files exist."""
+    return zlib.crc32(path.relative_to(_BENCH_ROOT).as_posix().encode()) % count
+
+
 def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.path.is_relative_to(_BENCH_ROOT):
             item.add_marker(pytest.mark.perf)
+    shard = _shard(config)
+    if shard is None:
+        return
+    index, count = shard
+    kept = []
+    dropped = []
+    for item in items:
+        inside = item.path.is_relative_to(_BENCH_ROOT)
+        ours = inside and _placed(item.path, count) == index
+        (kept if ours else dropped).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+        items[:] = kept
 
 
 @pytest.fixture(scope="module", autouse=True)

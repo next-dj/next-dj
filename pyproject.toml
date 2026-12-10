@@ -96,7 +96,6 @@ compat = [
 codspeed = [
     "brotli>=1.1",
     "pytest-codspeed==5.0.4",
-    "pytest-test-groups==1.2.1",
 ]
 e2e = [
     "pytest-playwright==0.10.0",
