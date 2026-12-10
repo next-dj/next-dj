@@ -48,7 +48,7 @@ from next.permissions.access import declare_public, require_login
 from tests.support import routed, write_page
 from tests.support.access import login_required_setting
 from tests.support.checks import written
-from tests.support.forms import DECLINING_SHAPER, DecliningShaper
+from tests.support.forms import DECLINING_SHAPER, DecliningShaper, serve_form_backends
 
 
 _FAKE_FILE = "/fake/myapp/forms.py"
@@ -682,9 +682,7 @@ class TestCheckFormWizardSessions:
     def test_no_wizards_is_clean(self, settings, monkeypatch) -> None:
         """No warning when no wizard is registered."""
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
-        monkeypatch.setattr(
-            form_action_manager, "_backends", [RegistryFormActionBackend()]
-        )
+        serve_form_backends(monkeypatch, RegistryFormActionBackend())
         assert check_form_wizard_sessions() == []
 
     def test_non_string_backend_is_clean(self, settings) -> None:
@@ -745,7 +743,7 @@ class TestCheckFormWizardSessions:
                 wizard_class=type("DemoWizardStub", (), {}),
             )
         )
-        monkeypatch.setattr(form_action_manager, "_backends", [first, second])
+        serve_form_backends(monkeypatch, first, second)
         warnings = check_form_wizard_sessions()
         assert [w.id for w in warnings] == ["next.forms.W004"]
 
@@ -771,7 +769,7 @@ class TestCheckWizardStepActions:
 
     def _isolated_backend(self, monkeypatch) -> RegistryFormActionBackend:
         backend = RegistryFormActionBackend()
-        monkeypatch.setattr(form_action_manager, "_backends", [backend])
+        serve_form_backends(monkeypatch, backend)
         return backend
 
     def _register(
@@ -875,7 +873,7 @@ def _isolated_backend_with(
     backend = RegistryFormActionBackend()
     for registration in registrations:
         backend.register_action(registration)
-    monkeypatch.setattr(form_action_manager, "_backends", [backend])
+    serve_form_backends(monkeypatch, backend)
     return backend
 
 
@@ -1227,7 +1225,7 @@ class TestOutsideActions:
             return type(name, (parent,), body)
 
     def _handler(self, **options: object) -> None:
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="handler_only",
                 file_path=self.file_path,
@@ -1312,7 +1310,7 @@ class TestOutsideActions:
     def test_a_public_component_is_silent(self) -> None:
         component = Path(self.file_path).with_name("component.py")
         declare_public(component)
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="component_action",
                 file_path=str(component),
@@ -1325,7 +1323,7 @@ class TestOutsideActions:
 
     def test_an_owner_is_left_to_the_tree_check(self) -> None:
         require_login(Path(self.file_path).with_name("component.py"))
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="component_action",
                 file_path=str(Path(self.file_path).with_name("component.py")),
@@ -1363,7 +1361,7 @@ class TestPublicActionInATree:
     ) -> None:
         page_file = write_page(root, "a")
         form_action_manager.clear_registries()
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="tree_action",
                 file_path=str(page_file),

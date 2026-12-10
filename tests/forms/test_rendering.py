@@ -31,6 +31,7 @@ from next.testing import NextClient
 from tests.forms.actions import SimpleForm
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
+from tests.support.forms import serve_form_backends
 
 
 PAGE_MODULE_FOR_FORM_TESTS = (
@@ -778,7 +779,7 @@ class TestFormTagFormsetRender:
         def build_bulk_rows():
             return _BulkRowFormset, {"initial": [{"title": "Draft"}]}
 
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="bulk_rows",
                 file_path=str(PAGE_MODULE_FOR_FORM_TESTS),
@@ -796,7 +797,7 @@ class TestFormTagFormsetRender:
 
     def test_context_namespace_renders_formset(self, form_engine, csrf_request) -> None:
         """A SimpleNamespace(form=formset) context entry renders rows and rails."""
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="bulk_rows",
                 file_path=str(PAGE_MODULE_FOR_FORM_TESTS),
@@ -819,7 +820,7 @@ class TestFormTagFormsetRender:
         self, form_engine, csrf_request
     ) -> None:
         """A bound formset with errors still renders, mirroring the error re-render."""
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="bulk_rows",
                 file_path=str(PAGE_MODULE_FOR_FORM_TESTS),
@@ -846,7 +847,7 @@ class TestFormTagFormsetRender:
 
 
 def _register_page_action(name: str, file_path: str) -> None:
-    form_action_manager.default_backend.register_action(
+    form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=file_path,
@@ -1096,7 +1097,7 @@ class TestFormTagMarkupIdentity:
             def dispatch(self, request: HttpRequest, uid: str) -> HttpResponse:
                 return HttpResponse()
 
-        monkeypatch.setattr(form_action_manager, "_backends", [NoMetaBackend()])
+        serve_form_backends(monkeypatch, NoMetaBackend())
         html = self._render(
             form_engine, csrf_request, '{% form "custom_action" %}x{% endform %}'
         )

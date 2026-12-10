@@ -31,7 +31,7 @@ Pick a tenant source the client cannot choose
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The middleware decides which tenant a request belongs to, so its input decides whether the project has isolation at all.
-Three sources carry different amounts of trust.
+The sources below carry different amounts of trust.
 
 - The membership rows that join users to tenants, which the database owns and no request can rewrite.
 - The request host, which ``ALLOWED_HOSTS`` narrows to the names the project publishes.
@@ -256,6 +256,12 @@ The scope resolves once per render, and every callable of that render shares the
 A request without a tenant gets ``None``, which ``visible_to`` answers with no rows.
 Keep real annotations in ``deps.py`` and in every page module, because the resolver reads them at runtime.
 
+.. warning::
+
+   ``scope`` is the root of object-level authorization for the whole project.
+   Every ``DObject``, every ``obj=DObject[Model]`` access declaration, and every form ``instance_from_url`` read their row through it, so a mistake in this one function crosses tenants on all of them at once.
+   Cover it with the cross-tenant test under `Verification`_, which requests a row of one tenant as a member of another and expects 404.
+
 Load rows through the scope
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -302,29 +308,32 @@ The forms take the tenant from the same dependency through ``get_form_kwargs``, 
 
    from notes.models import Note, Tenant
 
-   import next.forms
    from next import Depends
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteCreateForm(next.forms.ModelForm):
+   class NoteCreateForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title"]
+           login_required = True
 
        @classmethod
        def get_form_kwargs(cls, scope: Tenant | None = Depends("scope")) -> dict[str, Any]:
            return {"instance": Note(tenant=scope)}
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title"]
+           login_required = True
 
        @classmethod
        def get_form_kwargs(cls, note: DObject[Note]) -> dict[str, Any]:
            return {"instance": note}
 
 The create form saves the new row under the tenant of the request, and the edit form loads the row through ``visible_to`` on the render and again on the POST.
+Both forms sit in ``notes/forms.py``, outside every page tree, so ``login_required`` in their ``Meta`` states who may post them, and a form there that declares no access answers 403, see :ref:`topics-forms-actions-guards`.
 The edit form serves pages whose route captures ``note``, such as ``notes/[int:note]/edit/``, see :doc:`use-modelform-for-crud`.
 
 Lift the tenant to every descendant page
@@ -411,8 +420,9 @@ A host that matches no tenant row returns ``404``, and so does the page of an Ac
 
 Under the membership shape the same check signs in as an Acme member, reads the notes page, then signs in as a Globex member and confirms that neither response carries the other tenant's rows.
 
-One negative check belongs in the suite as well.
-Send a request that forges the tenant source and confirm it does not cross tenants.
+Negative checks belong in the suite as well.
+Sign in as a member of one tenant, request the page of a note another tenant owns, and expect ``404``, which tests the ``scope`` dependency itself.
+Then send a request that forges the tenant source and confirm it does not cross tenants.
 A signed-in Acme member who adds an ``X-Tenant`` header still sees Acme notes under the membership shape, because the database decides.
 Under the proxy-fronted shape, send the forged header through the public entry point rather than straight at the application, so the check exercises the stripping rule the isolation rests on.
 

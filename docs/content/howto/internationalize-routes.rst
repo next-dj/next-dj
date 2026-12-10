@@ -24,7 +24,7 @@ Enable i18n in settings
 Turn on :doc:`translation <django:topics/i18n/translation>`, list the offered languages, and point at a locale directory.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the USE_I18N, LANGUAGE_CODE, LANGUAGES and LOCALE_PATHS settings
 
    USE_I18N = True
 
@@ -44,7 +44,7 @@ Place :class:`~django.middleware.locale.LocaleMiddleware` after the session midd
 It reads the URL prefix and sets the active language for the request.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "django.middleware.security.SecurityMiddleware",

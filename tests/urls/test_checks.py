@@ -645,39 +645,39 @@ class TenantFormActionBackend(RegistryFormActionBackend):
     """A project backend whose actions exist only once its page modules run."""
 
 
-def _tenant_tree(tmp_path: Path) -> Path:
-    root = tmp_path / "pages"
-    write_page(root, "", _TENANT_PAGE)
-    return root
+_TENANT_BACKENDS = [{"BACKEND": f"{__name__}.TenantFormActionBackend"}]
 
 
 @pytest.fixture()
-def tenant_backend(monkeypatch) -> Iterator[TenantFormActionBackend]:
+def tenant_backend(tmp_path) -> Iterator[TenantFormActionBackend]:
     """Serve the form actions through a fresh project backend nothing has filled."""
-    backend = TenantFormActionBackend()
+    root = tmp_path / "pages"
+    write_page(root, "", _TENANT_PAGE)
     with isolated_form_registries():
-        monkeypatch.setattr(form_action_manager, "_backends", [backend])
-        yield backend
+        form_action_manager.clear_registries()
+        with routed(root, FORM_ACTION_BACKENDS=_TENANT_BACKENDS):
+            backend = form_action_manager.default_backend
+            assert isinstance(backend, TenantFormActionBackend)
+            yield backend
 
 
 class TestFrameworkRoutesBeforeDiscovery:
     """`next.urls.E020` run first discovers the pages that register the form actions."""
 
     def test_a_custom_backend_dispatch_is_recognised(
-        self, tmp_path, tenant_backend: TenantFormActionBackend
+        self, tenant_backend: TenantFormActionBackend
     ) -> None:
-        with routed(_tenant_tree(tmp_path)):
-            assert list(tenant_backend.iter_actions()) == []
-            assert check_framework_routes_reachable() == []
+        assert list(tenant_backend.iter_actions()) == []
+        assert check_framework_routes_reachable() == []
         assert [meta.name for meta in tenant_backend.iter_actions()] == ["tenant_ping"]
 
     def test_a_pattern_above_the_include_is_still_an_error(
-        self, tmp_path, tenant_backend: TenantFormActionBackend
+        self, tenant_backend: TenantFormActionBackend
     ) -> None:
         urlconf = _urlconf(
             "tenant_catch_all", re_path(r"^.*$", _mine), path("", include("next.urls"))
         )
-        with routed(_tenant_tree(tmp_path)), override_settings(ROOT_URLCONF=urlconf):
+        with override_settings(ROOT_URLCONF=urlconf):
             errors = check_framework_routes_reachable()
         assert [error.id for error in errors] == ["next.urls.E020", "next.urls.E020"]
         assert "form action endpoint" in errors[1].msg

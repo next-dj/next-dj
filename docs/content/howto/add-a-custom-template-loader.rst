@@ -51,13 +51,17 @@ A loader whose ``source_name`` is empty is left out of that report.
 ``source_path`` names the file whose modification time the composed-template cache tracks under ``DEBUG``, so a loader backed by a sibling file overrides it and one backed by anything else keeps the ``None`` default.
 
 The loaded body is rendered as a Django template after composition with the layout chain.
-A ``{{ ... }}`` or ``{% ... %}`` token inside ``template.md`` is evaluated by the template engine before the user sees the page.
-Wrap untrusted Markdown in ``{% verbatim %}{% endverbatim %}`` inside ``load_template``, or escape the braces, when the source comes from an author who should not run template tags.
+
+.. warning::
+
+   A loader returns template source, not data, so every ``{{ ... }}`` and ``{% ... %}`` token in ``template.md`` runs with the full context of the page, ``request`` included.
+   A ``{% verbatim %}`` wrapper does not contain it, because the source closes the block with an ``{% endverbatim %}`` of its own.
+   Keep loaders for files the project ships, and serve text from an untrusted author as a sanitized ``@context`` value, as :ref:`topics-pages-untrusted-markdown` shows.
 
 Append the loader after the built-in DJX loader unless you intend to replace it entirely.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "TEMPLATE_LOADERS": [
@@ -75,7 +79,7 @@ That loader owns the body, and a ``load_template`` that then returns ``None`` yi
 With the settings above, a page directory holding both ``template.djx`` and ``template.md`` renders the DJX file and never reads the Markdown.
 
 The chain is only the third body source.
-See *Priority resolution* in :doc:`/content/topics/pages` for the full order.
+See :ref:`topics-pages-priority` for the full order.
 Registering a loader never overrides a ``render`` function or a ``template`` attribute on the same page.
 
 Constructor and entry rules

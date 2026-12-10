@@ -20,7 +20,13 @@ from next.components.sources import import_component_modules
 from next.errors import AsyncCallableError
 from next.forms.signals import action_registered
 from next.introspect import current_load
-from next.testing import capture_signals, eager_load_components, loaded_module
+from next.testing import (
+    SignalEvent,
+    SignalRecorder,
+    capture_signals,
+    eager_load_components,
+    loaded_module,
+)
 from tests.support import rewrite_in_tick, routed, touch_later
 from tests.support.access import COMPONENTS
 from tests.support.components import CALLS
@@ -85,6 +91,15 @@ def _body() -> str:
     return response.content.decode()
 
 
+def _own(registered: SignalRecorder, module: Path) -> list[SignalEvent]:
+    """Return the registrations `module` made, not the ones a backend rebuild replays."""
+    return [
+        event
+        for event in registered.events
+        if Path(str(event.kwargs["file_path"])).resolve() == module.resolve()
+    ]
+
+
 @pytest.mark.usefixtures("form_registries")
 class TestOneExecutionPerEdit:
     """Discovery, the checks and every render share one execution of `component.py`."""
@@ -105,7 +120,7 @@ class TestOneExecutionPerEdit:
             assert loaded is loaded_module(module)
 
         assert CALLS == ["first"]
-        assert len(registered) == 1
+        assert len(_own(registered, module)) == 1
         assert all("<b>first</b>" in body for body in bodies)
 
     def test_an_edit_under_debug_runs_the_file_once_more(self, tmp_path: Path) -> None:
@@ -122,7 +137,7 @@ class TestOneExecutionPerEdit:
                 bodies = (_body(), _body())
 
         assert CALLS == ["first", "second"]
-        assert len(registered) == 2
+        assert len(_own(registered, module)) == 2
         assert all("<b>second</b>" in body for body in bodies)
 
     def test_an_edit_outside_debug_keeps_the_running_module(

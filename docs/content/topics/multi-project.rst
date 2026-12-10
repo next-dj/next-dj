@@ -23,7 +23,7 @@ Reach for the single project layout in :doc:`project-layout` when only one Djang
 Directory shape
 ---------------
 
-A typical multi-project repository looks like this.
+``_shared/`` holds the components and static files every project uses, and each project under ``projects/`` keeps its own ``config/`` and ``chrome/`` directory.
 
 .. code-block:: text
    :caption: multi-project tree
@@ -59,11 +59,6 @@ A typical multi-project repository looks like this.
            pages/
              page.py
              template.djx
-
-Two pieces stand out.
-
-- ``_shared/`` holds components and static files that are common to every project.
-- Each project under ``projects/`` has its own ``config/`` and its own ``chrome/`` directory.
 
 DIRS configuration
 ------------------
@@ -184,6 +179,7 @@ Every project then renders inside the same shell.
                "BACKEND": "next.urls.FilePageBackend",
                "DIRS": [str(SHARED_DIR / "chrome")],
                "APP_DIRS": True,
+               "PAGES_DIR": "pages",
            }
        ],
    }

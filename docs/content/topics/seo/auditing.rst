@@ -3,7 +3,7 @@
 Checking and testing SEO
 ========================
 
-Three tools tell what a project hands search engines before a crawler does, the system checks, ``manage.py showmetadata``, and the test helpers of ``next.testing``.
+The system checks, ``manage.py showmetadata``, and the test helpers of ``next.testing`` tell what a project hands search engines before a crawler does.
 
 .. contents::
    :local:
@@ -30,6 +30,14 @@ What the checks can see
 The checks read the static metadata of a page, ``DEFAULTS`` and every ``metadata`` dict from the page root down.
 A ``@page.metadata`` callable contributes nothing there, because running user code at check time could reach a database the deploy has yet to migrate, so its values belong to the tests.
 The checks run without a request, so the indexability rule reads as it does for a static caller, see :doc:`site`.
+
+.. _topics-seo-auditing-own-checks:
+
+Checks of your own
+~~~~~~~~~~~~~~~~~~
+
+A project or a package registers its own SEO checks with ``@register(NEXT, SEO)`` from ``next.checks``, so ``--tag seo`` runs them beside the framework ones.
+:doc:`/content/howto/declare-your-own-check-codes` gives each condition a stable id and registers the module from ``AppConfig.ready``.
 
 Where a key comes from
 ----------------------

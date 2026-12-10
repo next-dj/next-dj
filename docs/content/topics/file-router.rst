@@ -4,6 +4,10 @@ File router
 ===========
 
 The file router scans your project for ``page.py`` and ``template.djx`` files and generates Django URL patterns from the directory tree.
+It replaces the ``path()`` entry, the view, and the route name each Django page otherwise costs, the work :ref:`intro-overview` starts from.
+The model follows the file-system routing of the Next.js App Router and builds its patterns for the Django URL resolver, so the routes coexist with every ``urls.py`` entry, see :doc:`/content/intro/from-django`.
+Route groups and intercepting routes keep the App Router directory syntax.
+A typed segment such as ``[int:id]`` picks a Django path converter, the wildcard ``[[name]]`` never matches an empty path, and every page gets a Django reverse name.
 
 .. contents::
    :local:
@@ -19,7 +23,7 @@ A bracketed segment such as ``[slug]`` is captured as a URL parameter and expose
 
 The router does not need an entry in ``urls.py`` per page.
 Adding a directory adds a URL.
-Renaming a directory renames the URL and its computed URL name.
+Renaming a directory renames the URL and its computed URL name, and :doc:`/content/howto/move-and-remove-pages` keeps the old URL answering with a redirect.
 Removing a directory removes the URL.
 
 The name of the page root itself is the ``PAGES_DIR`` value of the backend entry, so it is whatever a project sets it to.
@@ -33,12 +37,15 @@ A reader learns the shape of the site from the page root alone, a new URL costs 
 
 The cost is that a rename is a behaviour change.
 Moving a directory changes the URL, the URL name, and the layout chain at the same time, and no static check finds a ``{% url %}`` call left behind.
+:doc:`/content/howto/move-and-remove-pages` keeps the old URL answering with a permanent redirect after such a move.
 Reach for a hand-written Django view when a URL must stay stable across a refactor of the tree that serves it, and see :ref:`topics-pages-plain-django-views` for how the two coexist in one project.
+
+.. _topics-file-router-shapes:
 
 Route shapes
 ------------
 
-The router recognises four routed directory shapes, and two more kinds of directory name route nothing, see `Route groups`_ and `Intercepting routes`_.
+The router recognises the routed directory shapes below, and the directory names covered in `Route groups`_ and `Intercepting routes`_ route nothing.
 
 Plain segment.
    A directory name without brackets becomes a static URL segment.
@@ -58,7 +65,7 @@ Wildcard segment.
    A route holds at most one wildcard segment.
    A second ``[[name]]`` anywhere in the same trail leaves that page unrouted and reports :checkcode:`next.urls.E013` at check time, whatever the two names are.
 
-The following layout shows the four shapes together.
+The following layout shows the shapes together.
 
 .. code-block:: text
    :caption: pages tree
@@ -103,15 +110,26 @@ The bracket syntax accepts every Django path converter.
    * - ``[[name]]``
      - ``<path:name>``
      - Wildcard that matches one or more segments including slashes.
-       A route holds at most one, see *Route shapes* above.
+       A route holds at most one, see :ref:`topics-file-router-shapes`.
 
 A bracket label is passed to Django verbatim, so any converter registered with :func:`django.urls.register_converter` works in ``[label:name]``, as :doc:`/content/internals/url-router` describes.
+
+A shell reads square brackets as a glob pattern, and zsh refuses one that matches no file, so a command that creates a captured directory quotes its name.
+
+.. code-block:: bash
+   :caption: shell
+
+   mkdir -p "notes/pages/notes/[int:id]"
+
+Windows refuses a colon in a file or directory name, so a page tree there uses the untyped ``[id]`` form and a ``DUrl["id", int]`` parameter reads the value as an ``int``, see :ref:`intro-limitations-windows-segments`.
 
 The ``[[name]]`` wildcard requires at least one character.
 A request to the parent path with no trailing segment, such as ``/api/`` for an ``api/[[suffix]]/`` route, does not match, because the Django ``path`` converter never captures an empty string.
 
 Captured values reach Python through markers.
 ``DUrl[T]`` parses the captured value into the requested type and provides it to context functions and action handlers.
+A ``DUrl`` parameter whose segment the route never captured receives ``None``, not its default.
+``DQuery`` falls back to the default for an absent key instead, see the ``DUrl`` section of :doc:`dependency-injection`.
 
 Hyphens in directory names are normalised to underscores in the generated URL parameter and URL name.
 A ``pages/[my-id]/page.py`` route becomes the Django parameter ``<str:my_id>``, the resolver provides it as ``my_id``, and the URL name registers as ``next:page_my_id``.
@@ -125,19 +143,21 @@ It logs a warning through the ``next.urls.backends`` logger that names the route
 The same holds for a repeated parameter name, refused with ``DuplicateURLParameterError``, so ``manage.py check`` runs and reports each refused page instead of failing on the URLconf.
 
 .. code-block:: python
-   :caption: pages/posts/[int:post_id]/page.py
+   :caption: notes/pages/posts/[int:post_id]/page.py
 
+   from django.shortcuts import get_object_or_404
    from notes.models import Note
 
-   from next import context
+   from next import Depends, context
    from next.urls import DUrl
 
    @context("note")
-   def fetch_note(post_id: DUrl[int]) -> Note:
-       return Note.objects.get(pk=post_id)
+   def fetch_note(post_id: DUrl[int], scope=Depends("scope")) -> Note:
+       return get_object_or_404(Note.objects.visible_to(scope), pk=post_id)
 
 ``DUrl[int]`` reads the captured segment whose name matches the parameter, so ``post_id`` resolves the ``[int:post_id]`` segment and the marker coerces it to ``int``.
 A plain ``post_id: int`` arrives already parsed as well, because the URL kwargs provider coerces the captured segment to the parameter annotation, so ``DUrl`` is only needed to read a segment under a different name.
+The lookup goes through ``visible_to(scope)``, the ``scope`` dependency of :doc:`/content/intro/tutorial04`, so a note the visitor may not see answers 404 like a missing one.
 See :doc:`dependency-injection` for the full set of ``DUrl`` forms and the coercion table.
 
 Virtual routes
@@ -204,7 +224,7 @@ Its default is ``page_{name}``, where ``{name}`` is the underscore-joined path c
 Set it to change the prefix for every file-routed page at once.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "URL_NAME_TEMPLATE": "route_{name}",
@@ -243,7 +263,7 @@ Fallback root.
    This shape serves a project that keeps every page in a single tree without a page-bearing application.
 
 .. code-block:: python
-   :caption: config/settings.py, pages without applications
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting for pages without applications
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -259,12 +279,12 @@ Fallback root.
 With this configuration the router serves every page under ``<BASE_DIR>/pages/``.
 
 You can use both sources at once.
-URL patterns are built in this order, first from application directories then from each entry in ``DIRS``, and a tree that ``pages()`` places under a prefix leads both, as *Route order across trees* below describes.
+URL patterns are built in this order, first from application directories then from each entry in ``DIRS``, and a tree that ``pages()`` places under a prefix leads both, as :ref:`topics-file-router-tree-order` describes.
 If two routes convert to exactly the same Django path string the system check :checkcode:`next.urls.E007` reports the conflict, whether they come from one tree or several.
 The comparison is string equality after bracket conversion, so semantic overlap between typed converters stays silent, and ``posts/[int:id]`` next to ``posts/[id]`` is not reported.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the BASE_DIR and NEXT_FRAMEWORK settings
 
    from pathlib import Path
 
@@ -300,12 +320,12 @@ Path entry.
    The router walks this directory as an additional page root alongside the application directories.
 
 Segment entry.
-   A plain string such as ``"api"`` or ``"drafts"`` that does not resolve to an existing directory.
+   A bare name with no path separator, such as ``"api"`` or ``"drafts"``, that does not resolve to an existing directory.
    The router adds it to the set of directory names it skips during the file walk, preventing those directories from becoming URL segments.
-   A name that starts with an underscore needs no entry, because such a directory is private already, see *Private folders* below.
+   A name that starts with an underscore needs no entry, because such a directory is private already, see :ref:`topics-file-router-private-folders`.
 
 .. code-block:: python
-   :caption: skipping a directory by name
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting that skips a directory by name
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -321,12 +341,18 @@ Segment entry.
 In the example above, any directory named ``drafts`` under any application's page root is silently skipped.
 No URL is registered for it and the file walk does not descend into it.
 
+.. warning::
+
+   A bare name is a page root when ``BASE_DIR`` holds a directory of that name and a skip rule when it does not.
+   A root that a deploy image leaves out therefore turns into a skip rule with no error.
+   Spell a root as an absolute path, such as ``BASE_DIR / "shared"``, or with a separator, so that a missing directory reports :checkcode:`next.urls.E024` instead.
+
 .. _topics-file-router-trees:
 
 Placing application trees
 -------------------------
 
-An application page tree routes at one of two places.
+An application page tree routes at one of the places below.
 
 Root.
    By default the ``PAGES_DIR`` tree of every installed application routes from the point where the root URLconf includes ``next.urls``, so the first directory of the tree is the first URL segment.
@@ -387,6 +413,8 @@ The checks :checkcode:`next.deps.W001`, :checkcode:`next.deps.E002`, and :checkc
 The router finds every ``pages()`` include by walking the URLconf ``ROOT_URLCONF`` names, nested ``include()`` calls included, so an include in a module that URLconf does not reach takes no tree out of ``next.urls``.
 Under :func:`~django.conf.urls.i18n.i18n_patterns` the walk reads the language prefix in ``LANGUAGE_CODE``, so the routes it records, and the URLs ``manage.py routes`` prints, carry the prefix of that language.
 The routes of ``include("next.urls")`` follow a new ``ROOT_URLCONF`` only once the routers reload, which :func:`~django.test.override_settings` triggers and pytest-django's ``@pytest.mark.urls`` does not, see :ref:`topics-testing-urlconf`.
+
+.. _topics-file-router-tree-order:
 
 Route order across trees
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -563,7 +591,7 @@ The settings list accepts more than one backend.
 Each backend can read from a different directory, register a different ``PAGES_DIR``, or use a custom subclass.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -650,28 +678,14 @@ See :doc:`/content/howto/reload-routes-from-code` for the model-signal receiver 
 System checks
 -------------
 
-The router contributes Django system checks that validate the configuration at startup, alongside two page checks that ``next.pages`` registers over the same tree the router scans.
-
-- ``check_next_pages_configuration`` validates the ``NEXT_FRAMEWORK`` structure and each backend entry.
-- ``check_pages_structure`` validates directory naming, captured parameter syntax, and the presence of ``page.py`` or ``template.djx``.
-- ``check_page_functions`` reports :checkcode:`next.pages.E005` when a ``page.py`` has no render function, no template attribute, and no loader-backed source, declares no access, passes no ``inherit_context=True`` context down, and serves no action of its directory, a ``layout.djx`` beside or above it counting for none.
-- ``check_url_patterns`` reports two routes that convert to exactly the same Django path string, whether they come from one tree or several (:checkcode:`next.urls.E007`).
-  It compares full routes, the prefixes of ``pages()`` includes too, so two trees placed onto the same URL are reported as well.
-  The comparison is string equality after bracket conversion, so ``posts/[int:id]`` next to ``posts/[id]`` is not reported.
-  While collecting patterns it also reports a route that repeats a captured parameter name (:checkcode:`next.urls.E013`), listing every conflicting name, so parameter duplicates surface from every scanned tree.
-  A page that repeats a name the ``pages()`` prefix of its tree captures reports :checkcode:`next.urls.E021` instead.
-- ``check_reverse_name_collisions`` fails when two distinct routes collapse to the same reverse URL name after separator normalisation, such as ``foo-bar`` next to ``foo_bar`` (:checkcode:`next.urls.E014`).
-  Names collide only within one namespace, so the pages of a ``pages()`` tree are compared with each other and not with ``next``.
-
-- The group and intercept checks report an unreadable parenthesised name (:checkcode:`next.pages.E043`), a pointless group (:checkcode:`next.pages.W024`), and an intercept with no target, past the root, or nested (:checkcode:`next.pages.E044`, :checkcode:`next.pages.E045`, :checkcode:`next.pages.E046`), see `Route groups`_ and `Intercepting routes`_.
-
-Run them through ``uv run python manage.py check``.
-A clean exit confirms that every page resolves and every name is unique.
+The router and ``next.pages`` check the tree the router scans on every ``uv run python manage.py check``, so a malformed backend entry, a misnamed directory, a ``page.py`` with nothing to serve, or two routes that share a path or a reverse name fail at startup rather than on a request.
+Two routes share a path only when they convert to the same Django path string, so ``posts/[int:id]`` beside ``posts/[id]`` passes.
+See the URLs and Pages sections of :ref:`ref-system-checks` for every check and the condition of each code.
 
 Extension points
 ----------------
 
-Two surfaces let you replace or augment the router.
+The surfaces below replace or augment the router.
 
 - ``next.urls.PageBackend`` is the abstract contract for any source of URL patterns.
 - ``next.urls.FilePageBackend`` is the default file-based implementation.

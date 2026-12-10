@@ -33,7 +33,7 @@ from next.requests import next_of
 from next.seeding import RenderFrame
 from next.testing import override_component_backends
 from tests.support.components import components_config
-from tests.support.forms import echo_form, register_page_action
+from tests.support.forms import echo_form, register_page_action, serve_form_backends
 
 
 _ECHO_TEMPLATE = (
@@ -677,7 +677,7 @@ class TestCheckComponentWidgetComponents:
         assert check_component_widget_components() == []
 
     def test_meta_with_no_form_class_is_skipped(self) -> None:
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="formless",
                 file_path="/fake/page.py",
@@ -702,7 +702,7 @@ class TestCheckComponentWidgetComponents:
             def dispatch(self, request: HttpRequest, uid: str) -> HttpResponse:
                 return HttpResponse()
 
-        monkeypatch.setattr(form_action_manager, "_backends", [_BareBackend()])
+        serve_form_backends(monkeypatch, _BareBackend())
         assert check_component_widget_components() == []
 
     def test_action_without_any_anchor_is_skipped(self) -> None:
@@ -845,7 +845,7 @@ class TestCheckComponentWidgetFieldTypes:
         assert check_component_widget_field_types() == []
 
     def test_meta_with_no_form_class_is_skipped(self) -> None:
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="formless_types",
                 file_path="/fake/page.py",

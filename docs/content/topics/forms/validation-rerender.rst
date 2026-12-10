@@ -145,17 +145,17 @@ The dispatcher does not rerun the validation of any other form.
 Influencing the re-render
 -------------------------
 
-Two hooks let a page customise the form before it reaches the template.
+The hooks below let a page customise the form before it reaches the template.
 
 The ``get_initial`` hook.
    Override ``get_initial`` on the form class to shape the initial data or the bound model instance.
    The hook runs on the initial GET render and again on every POST bind, where its return value seeds the bound form's ``initial`` and, for a ModelForm, its ``instance``.
    On the re-render the submitted POST values win over the seeded initial, so the user sees what they typed.
-   Two paths skip ``get_initial`` on POST, a ``form_class`` factory that returns a ``(FormClass, init_kwargs)`` tuple and a ``get_form_kwargs`` override that does not call ``super()``, see :doc:`actions`.
+   A ``form_class`` factory that returns a ``(FormClass, init_kwargs)`` tuple and a ``get_form_kwargs`` override that does not call ``super()`` skip ``get_initial`` on POST, see :doc:`actions`.
 
 The ``get_form_kwargs`` hook.
    Override ``get_form_kwargs`` to hand the constructor further arguments, such as a prefix or an instance loaded through ``DObject``.
-   It runs on the same two occasions, and the bound form on the re-render is the one built from its result, see :ref:`topics-forms-actions-form-kwargs`.
+   It runs on the same occasions, and the bound form on the re-render is the one built from its result, see :ref:`topics-forms-actions-form-kwargs`.
 
 Redirecting back to the origin
 ------------------------------
@@ -210,7 +210,7 @@ This guarantee makes it safe to put database writes and external calls inside th
 Signals
 -------
 
-Two signals fire during the validation pipeline.
+The signals below fire during the validation pipeline.
 
 ``form_validation_failed``.
    Fires when ``form.is_valid()`` returns false.

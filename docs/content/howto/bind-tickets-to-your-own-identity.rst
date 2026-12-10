@@ -15,7 +15,7 @@ Solution
 
 ``NEXT_FRAMEWORK['REALTIME']['TICKET_BINDING']`` names the class that decides what a ticket is bound to.
 The default ``next.realtime.SessionBinding`` binds the session key, which every stored session engine keeps.
-Two other routes cover the cases above.
+Other routes cover the cases above, each in a section below.
 
 Use the signed-cookie engine
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -25,7 +25,7 @@ It binds a signed-in user by the primary key and the session auth hash, and an a
 It works under any ``SESSION_ENGINE``, yet it fits the signed-cookie engine, where ``SessionBinding`` cannot.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
 
@@ -41,8 +41,8 @@ The visitor cookie takes the path, domain, ``Secure`` flag, ``SameSite`` value, 
 Write a binding
 ~~~~~~~~~~~~~~~
 
-A project binding subclasses ``TicketBinding`` of ``next.identity`` and implements four methods.
-A fifth, ``live_session``, serves SSE and has a default.
+A project binding subclasses ``TicketBinding`` of ``next.identity`` and implements its abstract methods.
+``live_session`` serves SSE and has a default.
 ``issue(request)`` runs while the ticket is negotiated and returns the subject the ticket binds.
 ``credential(cookies)`` reads the credential from the cookies of the WebSocket handshake.
 ``subject(credential)`` maps that credential back to the subject, and the socket compares the two.
@@ -108,7 +108,7 @@ The database stores only a digest of each token, so the credential is that diges
            return None
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -124,6 +124,16 @@ A stream on such a project names its audience with ``authorize=`` and does not r
 
 ``manage.py check`` reports :checkcode:`next.realtime.E034` when the path does not name a concrete ``TicketBinding`` subclass.
 The framework builds one instance per path and shares it among all connections, so the class keeps no per-connection state.
+
+Check that it works
+~~~~~~~~~~~~~~~~~~~
+
+Sign in through the client that sets the ``api_token`` cookie and open a page with a stream.
+Filter the browser's network panel by ``WS``.
+
+- The ``GET`` of the stream page answers a JSON ticket, and the request to ``/_next/ws/`` receives ``hello``.
+- Without the cookie the same ``GET`` answers ``503`` and the page streams over an ``EventSource``.
+- Deleting the ``ApiToken`` row closes the open socket with ``4401`` within about two heartbeats.
 
 Rules a binding keeps
 ~~~~~~~~~~~~~~~~~~~~~

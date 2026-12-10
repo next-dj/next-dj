@@ -15,6 +15,7 @@ from typing import (
 )
 
 from next.caches import ROUTES, BoundedCache
+from next.introspect import signature_of
 
 
 if TYPE_CHECKING:
@@ -22,18 +23,6 @@ if TYPE_CHECKING:
 
 
 type IntrospectKey = tuple[object, bool]
-
-# Everything an annotation expression may fail with, string hints included.
-HINT_ERRORS: tuple[type[Exception], ...] = (
-    NameError,
-    TypeError,
-    AttributeError,
-    ValueError,
-    SyntaxError,
-    KeyError,
-    ImportError,
-    RecursionError,
-)
 
 _EMPTY = inspect.Parameter.empty
 
@@ -81,8 +70,8 @@ def _memoised[V](
 
 
 def cached_signature(func: Callable[..., Any]) -> inspect.Signature:
-    """Return `inspect.signature(func)`, memoised per callable."""
-    return _memoised(_signature_cache, func, inspect.signature)
+    """Return `signature_of(func)`, memoised per callable."""
+    return _memoised(_signature_cache, func, signature_of)
 
 
 def _hints_target(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -107,7 +96,7 @@ def _resolve_hints(func: Callable[..., Any]) -> dict[str, Any]:
 def cached_type_hints(func: Callable[..., Any]) -> dict[str, Any]:
     """Return the type hints of `func` with the `Annotated` extras kept, memoised.
 
-    Read from the same object as `inspect.signature`, so parameters and hints agree.
+    Read from the same object as `signature_of`, so parameters and hints agree.
     """
     return _memoised(_type_hints_cache, func, _resolve_hints)
 
@@ -155,7 +144,6 @@ def forget_introspection_caches() -> None:
 
 
 __all__ = [
-    "HINT_ERRORS",
     "UNION_ORIGINS",
     "IntrospectKey",
     "cached_accepts_var_keyword",

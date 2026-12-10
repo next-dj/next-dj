@@ -13,7 +13,6 @@ from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Model
 from django.forms.forms import BaseForm as DjangoBaseForm, DeclarativeFieldsMetaclass
 from django.forms.models import BaseModelForm as DjangoBaseModelForm, ModelFormMetaclass
-from django.forms.renderers import DjangoTemplates
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.caches import pure_cache
@@ -364,15 +363,6 @@ def _register_form_class(cls: type, file_path: str) -> None:
     )
 
 
-class _DivFormRenderer(DjangoTemplates):
-    """Renderer pinning the div template so `{{ form }}` ignores FORM_RENDERER."""
-
-    form_template_name = "django/forms/div.html"
-
-
-_div_form_renderer = _DivFormRenderer()
-
-
 def _hook_func(method: object) -> object:
     """Return a classmethod's underlying function, or the method itself."""
     return getattr(method, "__func__", method)
@@ -471,7 +461,6 @@ class FormKwargsHook:
 class BaseForm(FormKwargsHook, _PermissionHooks, DjangoBaseForm):
     """Custom `BaseForm` extended with `get_initial` and `on_valid`."""
 
-    default_renderer = _div_form_renderer
     _hooks_refused: ClassVar[bool] = True
     """Whether the class refused its async hooks, so registration skips them."""
 
@@ -503,7 +492,6 @@ class BaseForm(FormKwargsHook, _PermissionHooks, DjangoBaseForm):
 class BaseModelForm(FormKwargsHook, _PermissionHooks, _DjangoModelForm):
     """Custom `BaseModelForm` with `get_initial` and `on_valid` support."""
 
-    default_renderer = _div_form_renderer
     _hooks_refused: ClassVar[bool] = True
     """Whether the class refused its async hooks, so registration skips them."""
 

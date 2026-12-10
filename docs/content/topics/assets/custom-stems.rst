@@ -79,7 +79,7 @@ A repeated registration of the same stem is a no-op.
 
 .. warning::
 
-   Discovery probes only the three built-in roles, ``template``, ``layout``, and ``component``.
+   Discovery probes only the built-in roles, see :ref:`topics-assets-co-located`.
    Registering a stem under a new role name has no effect on asset collection.
 
 Stem and kind interaction

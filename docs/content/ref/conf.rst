@@ -63,7 +63,7 @@ A section owned by a backend other than its default may hold keys of its own, so
 ``misfits(scope, section, defaults)`` walks a scope against its section and answers a ``Misfit`` for every value outside its shape and every key the section does not know, and ``pick(scope, key, usable, defaults)`` reads one value, its default when the predicate refuses it.
 The system checks :checkcode:`next.conf.E001` and :checkcode:`next.conf.E005` report the misfits, and the readers below read the same shapes, so a value a check refuses reads as its default at runtime.
 
-``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, and ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, each read again once the merged mapping moves.
+``next.conf.router`` reads the ``ROUTER`` scope once into ``RouterSettings``, ``next.conf.compression`` the ``COMPRESSION`` scope into ``CompressionSettings``, ``next.conf.boundaries`` the ``BOUNDARIES`` scope into ``BoundarySettings``, ``next.conf.loader`` the ``LOADER`` scope into ``LoaderSettings``, and ``next.conf.bridge`` the ``BRIDGE`` scope into ``BridgeSettings``, each read again once the merged mapping moves.
 ``next.conf.transactions`` holds the shape of ``TRANSACTIONS`` and the atomic modes ``TRANSACTIONS`` and ``BOUNDARIES`` share.
 ``router_settings()`` and ``compression_settings()`` return them, and ``router_enabled()`` answers ``ROUTER["ENABLED"]``.
 ``next.conf.defer`` reads ``DEFER`` one value at a time, ``defer_option(*path)`` answering the value at a path, and ``defer_count`` and ``defer_seconds`` the typed forms.
@@ -125,7 +125,7 @@ Import utilities
 ``class_fault`` answers why an imported object is no concrete subclass of a base, and ``class_problem`` and ``callable_problem`` combine the import and the test into the reason a system check reports.
 
 ``next.conf.imports.clear_import_cache`` is framework-internal.
-The settings object invokes it from ``reload`` to drop cached imports when settings change.
+``import_class_cached`` follows the ``FRAMEWORK`` source of ``next.caches``, so ``next_framework_settings.reload()`` drops the cached imports by moving it, and the helper clears them by hand.
 
 Signals
 -------

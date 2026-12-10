@@ -16,6 +16,9 @@ Language and tone
 The documentation is written in English.
 The voice is third person present tense.
 Avoid marketing tone, exclamation marks, and the words ``obviously``, ``simply``, ``just``, ``easily``, and ``of course``.
+Prose never counts the members of a set, such as the shortcuts of a client or the mechanisms of an extension system.
+It names the set and points at the list, table, or reference that holds it, so the page stays true when the set grows.
+A value that is part of a contract, such as the length of an identifier or an HTTP status, stays a number.
 
 Punctuation
 -----------
@@ -30,6 +33,20 @@ Forbidden in running prose.
 
 Allowed everywhere.
    These characters belong in code, paths, RST role syntax, directive options such as a ``:caption:``, headings, and inside list items that name two parallel items.
+
+.. _contributing-style-guide-replacing-punctuation:
+
+Replacing forbidden punctuation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+One sentence states one claim.
+A semicolon, a colon, or a dash marks a second claim, and the replacement gives that claim its own place.
+A chain of ``and``, ``so``, and ``which`` clauses is not a replacement.
+
+- Two independent clauses become two sentences.
+- A rule with exceptions states the rule as one sentence, then lists the exceptions after a lead-in.
+- An aside that explains a term moves to the glossary, a ``:term:`` link, or a ``.. note::``.
+- A sentence that carries more than one subordinate clause splits at the first one.
 
 ASCII art and pipes
 -------------------

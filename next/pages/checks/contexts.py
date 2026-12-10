@@ -11,10 +11,10 @@ from django.core.checks import CheckMessage, Tags
 from next.checks import NEXT, register
 from next.checks.common import RegistrationSubject, registration_file_errors
 from next.deps.errors import DependencyCycleError
-from next.deps.introspect import HINT_ERRORS, cached_type_hints
+from next.deps.introspect import cached_type_hints
 from next.deps.resolver import current_resolver
 from next.discovery import discover_page_registrations, get_route_manager
-from next.introspect import callable_name
+from next.introspect import HINT_ERRORS, callable_name
 from next.pages.codes import (
     E_PAGE_CONTEXT_UNCOLLECTED,
     E_PAGE_KEYLESS_CONTEXT_NOT_DICT,

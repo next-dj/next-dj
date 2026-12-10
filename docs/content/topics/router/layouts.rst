@@ -45,7 +45,7 @@ The verified cut
 ----------------
 
 ``VerifiedCut``, the default ``ROUTER["CUT"]``, walks the declared chain and the rendered one together from the root and stops at the first layout whose id or digest differs.
-The walk ends in one of three outcomes.
+The walk ends in one of the outcomes below.
 
 Slot morph
    At least one layout matched.

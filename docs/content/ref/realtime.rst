@@ -15,7 +15,7 @@ It carries partial-rendering envelopes but does not render HTML.
 
 The broker numbers each topic with a ``seq`` inside an ``epoch`` and delivers messages at most once, on a best-effort basis.
 A bounded subscriber queue drops its oldest message when it fills.
-Both shipped brokers keep a bounded log of the newest messages per topic, so a reconnecting subscriber receives what it missed when the log covers the whole gap.
+The shipped brokers keep a bounded log of the newest messages per topic, so a reconnecting subscriber receives what it missed when the log covers the whole gap.
 Consumers detect any other gap or an epoch change from the stream metadata and recover current state through their own guarded HTTP request.
 
 ``MemoryBroker`` is the default and shares messages among subscribers in one process.
@@ -35,6 +35,7 @@ Advanced.
    The realtime signals are imported from ``next.signals``, and the checks live in ``next.realtime.checks``.
    ``resolve_claims`` and ``resolve_identify`` live in ``next.realtime.tickets`` for gateway authors.
    ``replay_window``, ``replay_after``, and ``INCOMPLETE`` live in ``next.realtime.replay`` for broker authors.
+   ``BrokerFeed`` lives in ``next.realtime.hub`` for broker authors.
 
 Topic names contain 1 to 200 ASCII letters, digits, underscores, dots, colons, or hyphens.
 The ``next:`` prefix belongs to the framework and is rejected.
@@ -46,11 +47,11 @@ The ``REALTIME`` key is a mapping in ``NEXT_FRAMEWORK``.
 See :doc:`settings` for the complete default, the ``HEARTBEAT`` interval, and the options of every shipped backend.
 
 ``REALTIME.BROKER.BACKEND`` names the backend class.
-``MemoryBroker`` accepts ``OPTIONS.QUEUE_SIZE``, a positive integer that bounds each subscriber queue.
-``RedisBroker`` accepts ``OPTIONS.URL``, ``OPTIONS.PREFIX``, ``OPTIONS.HEALTH_CHECK_INTERVAL``, and ``OPTIONS.CLIENT`` and requires the Redis optional dependency from the ``broker`` extra, ``redis`` 8 or newer.
+Every broker accepts ``OPTIONS.QUEUE_SIZE``, a positive integer that bounds the queue of each stream, ``RedisBroker`` included.
+``RedisBroker`` adds ``OPTIONS.URL``, ``OPTIONS.PREFIX``, ``OPTIONS.HEALTH_CHECK_INTERVAL``, ``OPTIONS.SUBSCRIBE_MAX_CONNECTIONS``, and ``OPTIONS.CLIENT`` and requires the Redis optional dependency from the ``broker`` extra, ``redis`` 8 or newer.
 Without it, selecting the backend is reported by ``manage.py check`` as :checkcode:`next.realtime.E003`.
-``REALTIME.REPLAY`` sizes the replay log of both brokers, see `Replay`_.
-``REALTIME.PRESENCE`` limits the attendance snapshots of both brokers, see `Presence`_.
+``REALTIME.REPLAY`` sizes the replay log of the shipped brokers, see `Replay`_.
+``REALTIME.PRESENCE`` limits the attendance snapshots of the shipped brokers, see `Presence`_.
 
 The in-memory backend is process-local.
 A multi-process production deployment must use a shared backend such as Redis, because the framework does not infer process count from the server configuration.
@@ -80,7 +81,7 @@ Any other error reply, such as a failing script, stays a ``redis.exceptions.Resp
    * - ``log``
      - The replay log.
    * - Presence kinds
-     - Eight more kinds name the attendance keys, see `Presence`_.
+     - Further kinds name the attendance keys, see `Presence`_.
 
 The braces are a Redis Cluster hash tag that puts the keys of a topic in one slot.
 The publish script, the replay transaction, and the presence scripts touch those keys together.
@@ -114,6 +115,13 @@ One instance serves the whole process, so every method is called from many reque
    * - ``asubscribe(topics, *, timeout)``
      - The asynchronous form of ``subscribe``, an async context manager over an async iterator.
        Leaving the context, cancellation included, releases the subscription and every task it started.
+       The default subscribes through the hub of the running event loop, which reads one ``open_feed`` for every stream on that loop.
+   * - ``open_feed(probe)``
+     - Returns the ``BrokerFeed`` of ``next.realtime.hub`` that the hub of the running loop reads for every stream on it.
+       ``probe`` is the idle time in seconds after which the feed checks that the broker still answers.
+       The default raises ``NotImplementedError``, so a broker without it overrides ``asubscribe``.
+   * - ``dropped(message, count)``
+     - Sends ``message_dropped`` for a message that ``count`` full stream queues dropped their oldest message for.
    * - ``broadcast(topic, envelope)``
      - Delivers the envelope to live subscribers only, unnumbered and never logged.
        The default raises ``NotImplementedError``, and a broker that keeps presence overrides it.
@@ -122,7 +130,8 @@ One instance serves the whole process, so every method is called from many reque
        A topic never published answers ``Position(epoch="", seq=0)``.
    * - ``close()`` and ``aclose()``
      - Release connections and threads.
-       ``close`` defaults to doing nothing, and ``aclose`` runs ``close`` on the shared thread pool, so a blocking ``close`` never stalls the event loop.
+       ``close`` closes the hubs of the backend, and an override calls ``super().close()``.
+       ``aclose`` closes the hubs on the event loop and then runs ``close`` on the shared thread pool, so a blocking ``close`` never stalls the event loop.
        ``MemoryBroker`` and ``RedisBroker`` override ``aclose`` to publish the pending presence snapshots through the asynchronous send of ``message_published``, so an async receiver runs on the loop and a sync one on the pool.
        The broker manager calls ``close`` when the framework settings reload.
 
@@ -253,7 +262,7 @@ The defaults are ``100`` and ``300``.
 A replay reads and copies the whole log of a topic.
 That is ``LRANGE`` over every entry on Redis and a copy under the broker lock in memory, so the size cap bounds that read and the memory a topic holds.
 A broker reads the window once when it is created, so a settings reload rebuilds the broker with the new values.
-A ``replay`` keyword on either broker constructor takes the same mapping and wins over the setting, so a process without Django settings can build a broker.
+A ``replay`` keyword on the constructor of a shipped broker takes the same mapping and wins over the setting, so a process without Django settings can build a broker.
 A window that is not a mapping, carries another key, or holds an invalid value raises ``ImproperlyConfigured`` when the broker is created.
 ``manage.py check`` reports it earlier.
 A value that is not a mapping is :checkcode:`next.realtime.E015`, another key is :checkcode:`next.conf.E001`, and an invalid ``SIZE`` or ``TTL`` is :checkcode:`next.realtime.E013` or :checkcode:`next.realtime.E014`.
@@ -264,7 +273,7 @@ An idle log therefore holds its memory for two ``TTL`` periods at most while the
 A topic idle for ``TTL`` seconds reports the position ``("", 0)``, and its next publication opens a new epoch at ``seq`` ``1``.
 A live client adopts the first message of that new epoch without a resync, while a client that reconnects with a cursor that no longer matches the position resyncs its zones.
 Its ``clock`` keyword, ``time.monotonic`` by default, times the expiry and the presence windows, so a test passes a fake one, while ``published_at`` stays the ``time.time`` of the publication as on Redis.
-``RedisBroker`` writes the log in the same Lua script that numbers and publishes a message, so the three steps are atomic, and the script publishes only after the log write.
+``RedisBroker`` writes the log in the same Lua script that numbers and publishes a message, so the steps are atomic, and the script publishes only after the log write.
 The log is a list trimmed to ``SIZE`` entries whose expiry each publication pushes out by ``TTL``, the sequence key expires with it, and the script deletes the log when the topic starts a new epoch.
 With ``SIZE`` set to ``0`` the script never touches the log key.
 ``replay`` reads the counter and the log in one ``MULTI`` transaction.
@@ -292,7 +301,7 @@ In each case the client compares ``hello`` with its cursor and resynchronises it
 The replaying broker contract
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``ReplayingBroker`` is a runtime-checkable ``Protocol`` with two methods, so a broker supports replay by defining them rather than by subclassing.
+``ReplayingBroker`` is a runtime-checkable ``Protocol``, so a broker supports replay by defining its methods rather than by subclassing.
 
 .. list-table::
    :header-rows: 1
@@ -327,11 +336,11 @@ A topic that was never published has no position to name, so its ``hello`` carri
 When ``EventSource`` reconnects on its own, it sends the last id back as ``Last-Event-ID`` and the stream replays from that cursor.
 The header is parsed strictly as sixteen lower-case hex digits, a colon, and a decimal ``seq`` without leading zeros, at most 40 characters in all.
 Any other value counts as no cursor, and the stream resynchronises from ``hello``.
-Both shipped brokers draw epochs in that form, and a broker whose epochs take another form gets no ids.
+The shipped brokers draw epochs in that form, and a broker whose epochs take another form gets no ids.
 
 A stream over several topics writes no ``id``, because one id cannot hold a cursor per topic, so it resumes through the resync alone.
 
-Three methods are the override points.
+The methods below are the override points.
 ``PatchStreamWriter.event_id(frame)`` in ``next.partial.sse`` receives a message or ``skip`` frame as a ``StreamPosition``, or the ``StreamHello``, both from ``next.partial.stream``, and returns its id, ``None`` by default, and the writer drops an id holding CR, LF, or NUL.
 ``TopicStream.event_id(frame)`` returns the ``<epoch>:<seq>`` form for a single-topic stream.
 ``TopicStream.replay_cursors(request)`` returns the mapping of topic to ``Position`` the stream replays from, so a subclass that writes its own ids reads them back there.
@@ -354,7 +363,7 @@ A stream that passes ``presence`` to ``TopicStream`` records its connection on e
 The ``presence`` parameter
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``TopicStream(request, *topics, transform=None, authorize=None, presence=False, heartbeat_seconds=None, server_clock=None)`` takes ``presence`` as one of three values.
+``TopicStream(request, *topics, transform=None, authorize=None, presence=False, heartbeat_seconds=None, server_clock=None)`` takes ``presence`` as one of the values in the table below.
 ``server_clock`` replaces the clock that stamps ``server_time``, so a test passes a fixed one.
 
 .. list-table::
@@ -391,7 +400,7 @@ The identify callable
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``subject`` is the opaque id of the connection's user or visitor, the ``Handshake.subject`` and ``Upstream.subject`` of a WebSocket and the same digest an SSE stream derives from the cookies of its request.
-It is a keyed digest that is stable across reconnects and across both transports of one browser, never yields the credential back, and is empty when the cookies prove no subject.
+It is a keyed digest that is stable across reconnects and across the transports of one browser, never yields the credential back, and is empty when the cookies prove no subject.
 Under ``SessionBinding`` it follows the session, so it changes when the session key rotates, at login for one.
 Under ``SignedCookieBinding`` a signed-in user keeps one subject on every device and an anonymous browser keeps the visitor cookie's subject, which a WebSocket negotiation sets, so a guest is the same member after a reload.
 A stream whose request carries no session or visitor cookie gets an empty ``subject``, and an ``identify`` returns ``None`` for it to count that connection without a member.
@@ -467,6 +476,8 @@ The ``PresenceBroker`` contract
        Joining a known connection replaces its member.
    * - ``touch(topic, connection, ttl)`` and ``atouch``
      - Push the deadline out and return ``False`` when the connection holds no record, so the caller joins again.
+   * - ``touch_all(topics, connection, ttl)`` and ``atouch_all``
+     - Push the deadlines of every topic of one connection out in one call and return the topics whose record is gone as a tuple, so the caller joins them again.
    * - ``leave(topic, connection)`` and ``aleave``
      - Forget the connection.
    * - ``presence(topic)`` and ``apresence``
@@ -515,7 +526,7 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
 .. autoclass:: next.realtime.roster.PresenceLimits
 
 ``MemoryBroker`` keeps a roster per topic and prunes by the earliest deadline, so a refresh costs the same on a large roster.
-``RedisBroker`` keeps eight keys per topic under the hash tag.
+``RedisBroker`` keeps the keys in the table below per topic under the hash tag.
 
 .. list-table::
    :header-rows: 1
@@ -535,7 +546,7 @@ A broker keeps the coalescing itself with the helpers of ``next.realtime.roster`
      - The indexes for members.
 
 A script extends a key to twice the time to live only once less than one time to live is left.
-Every script path leaves each of the eight keys with a time to live, so the keys of an emptied topic expire.
+Every script path leaves each of these keys with a time to live, so the keys of an emptied topic expire.
 Its Lua scripts read the Redis ``TIME``, so hosts with different clocks agree on every deadline.
 Both constructors take a ``presence`` keyword with the same mapping as the setting, and a broker reads it once when it is created.
 Both take a ``schedule`` keyword too.
@@ -730,7 +741,7 @@ Server frames
      - The answer to an ``http`` frame, an HTTP reply or a refusal with ``status`` ``0``, see `Request tunnel`_.
    * - ``error``
      - ``{"type": "error", "code": "protocol"}``
-     - ``code`` is ``protocol``, ``auth``, ``unsupported``, ``limit``, ``busy``, or ``going_away``, the last two carrying ``retry`` in milliseconds.
+     - ``code`` is ``protocol``, ``auth``, ``unsupported``, ``limit``, ``busy``, or ``going_away``, and ``busy`` and ``going_away`` carry ``retry`` in milliseconds.
        ``protocol`` and ``auth`` precede a close with ``4400``, ``4401``, or ``4403``, while ``unsupported`` leaves the socket open.
        ``limit`` refuses an ``up`` frame without an ``id`` and precedes the close with ``4429``.
        Every frame after ``sub`` draws a token, so a ``pong`` or an unsupported frame that finds the bucket empty gets no answer and counts towards ``4429`` as well.
@@ -775,7 +786,7 @@ With the defaults the frame ends in ``"upstream":{"frame":16384,"timeout":10.0},
 A client sends a header outside ``headers``, ``prefixes``, and ``csrf`` over HTTP, since the tunnel drops it.
 
 ``JsonPartialProtocolBackend`` returns the frame as JSON text from ``stream_data`` when a subclass sets a ``content_type`` other than the stock one, because the parse hook of a custom type reads text only.
-The client hands a string ``data`` to the same parse hook the SSE transport uses, so a custom wire format works on both transports.
+The client hands a string ``data`` to the same parse hook the SSE transport uses, so a custom wire format works on every transport.
 ``server_time`` is stamped in milliseconds when each frame is written.
 
 Close codes
@@ -915,7 +926,7 @@ An admitted ``up`` frame is checked in this order, and the first failure is the 
    * - ``internal``
      - The handler raised, which is logged on ``next.realtime.socket``.
    * - ``limit``
-     - The bucket was empty, or ``UPSTREAM['CONCURRENCY']`` events of the connection are still running, or a sync handler found no free thread in the handler pool or in the connection's half of it.
+     - The bucket was empty, or ``UPSTREAM['CONCURRENCY']`` events of the connection are still running.
        A timed out sync handler counts as running until it returns.
        Only the bucket counts towards ``4429``.
 
@@ -924,8 +935,8 @@ Every refusal in the table, and the frame that closes the socket with ``4429``, 
 Each admitted frame runs as its own task, so acks may arrive in another order than the frames.
 The recheck runs at most once per heartbeat, so an ``up`` frame may still reach its handler up to one heartbeat after the session or the grant is revoked.
 ``TopicSocket.access_check(claims, authorizer)`` builds that recheck, and an override with a shorter interval tightens it.
-A sync handler runs on a thread pool of its own, sized like the default executor, so a slow handler never queues the session loads and transforms of other sockets.
-A sync handler that finds every thread of that pool taken is refused with ``limit`` instead of waiting in a queue, and one connection runs sync handlers on at most half of the threads.
+A sync handler runs on a thread pool of its own, ``REALTIME['HANDLER_POOL']['SIZE']`` threads sized like the default executor unless set, so a slow handler never queues the session loads and transforms of other sockets.
+A sync handler that finds every thread of its share or of the pool taken waits in a fair queue, and one connection runs sync handlers on at most ``HANDLER_POOL['SHARE']`` threads, a quarter of the pool by default.
 An object whose ``__call__`` is a coroutine function runs on the event loop, and an awaitable a sync handler returns, as a sync decorator over an ``async def`` does, is awaited before the ``ack``.
 ``TopicSocket.handle(upstream)`` routes a granted event and returns whether anything served it, and an override replaces the ``@on`` registry with routing of its own.
 ``Upstream.user`` is the user the last access recheck loaded, not the one of the handshake, so a revoked permission reaches the handler after the next recheck.
@@ -1035,7 +1046,7 @@ A connection with no ``Origin`` header is refused, because only a browser carrie
 A ``*`` entry in ``ALLOWED_HOSTS`` is not an error, because the check compares the Origin with the validated ``Host``.
 
 The credential comes from the cookies of the handshake through the ticket binding.
-The default binding reads the session named by the ``SESSION_COOKIE_NAME`` cookie through the configured ``SESSION_ENGINE`` on the shared thread pool.
+The default binding reads the session named by the ``SESSION_COOKIE_NAME`` cookie through the configured ``SESSION_ENGINE`` on the ``REALTIME['WORKER_POOL']`` threads.
 The load is read-only.
 A session whose hash only matches a ``SECRET_KEY_FALLBACKS`` entry keeps working.
 Rotating the key belongs to the next HTTP request, and the socket has no response to carry a new cookie.
@@ -1114,7 +1125,7 @@ A ticket is a signed token bound to the session.
 The first handshake does not consume it, so it stays valid for every handshake until ``REALTIME['TICKET_MAX_AGE']`` elapses.
 It is signed from ``SECRET_KEY``, so rotating the key invalidates outstanding tickets unless the old key stays in ``SECRET_KEY_FALLBACKS``.
 
-A binding answers six questions.
+A binding answers the questions in the table below.
 For a WebSocket the framework calls ``issue`` and ``respond`` at the negotiation, ``credential`` and ``live`` at the handshake, and ``subject`` when the ``sub`` frame arrives.
 ``live_session`` serves SSE instead of ``live``.
 
@@ -1216,13 +1227,13 @@ An explicit ``TRANSPORTS`` that lists ``ws`` in a process that creates no ``WebS
 It reads ``UPSTREAM`` and ``TUNNEL`` once, so a bad value raises ``ImproperlyConfigured`` when the application is built rather than on every connection, and ``WebSocketApp.limits`` holds the result.
 ``WebSocketApp.limits`` is a ``SocketLimits`` of an ``UpstreamLimits`` and an optional ``TunnelLimits``, which is ``None`` while the tunnel is disabled.
 
-Three methods of ``WebSocketApp`` are the extension points of a subclass.
+The extension points of a ``WebSocketApp`` subclass are the methods below.
 ``allow_origin(origin, scope)`` decides the Origin, ``authenticate(scope)`` returns the ``Handshake`` of the connection or ``None`` for a refusal, and ``topic_socket(port, handshake, scope)`` returns the ``TopicSocket`` that serves it.
 An overridden ``topic_socket`` passes ``tunnel=self.tunnel(scope)`` and ``limits=self.limits`` to its socket, since a socket built without ``tunnel=`` answers every ``http`` frame with ``disabled``.
 An ``authenticate`` that raises is logged and closes the socket with ``1011``.
 
 ``TopicSocket`` knows nothing of ASGI.
-It reads frames from an async iterable and writes through a ``SocketPort``, which is two coroutines, ``send(text)`` and ``close(code)``.
+It reads frames from an async iterable and writes through a ``SocketPort``, whose coroutines are ``send(text)`` and ``close(code)``.
 ``send`` raises ``OSError`` once the peer is gone, and ``close`` tolerates a peer that already left.
 A gateway on another server loads the ``Handshake`` of the connection cookies with ``await Handshake.from_cookies(cookies)``, which ``WebSocketApp.authenticate`` uses too, and runs ``TopicSocket(port, handshake).serve(frames)``.
 The mapping comes from ``django.http.parse_cookie`` on the ``cookie`` header, and the method returns ``None`` for an empty mapping or a binding that finds no live credential.
@@ -1297,9 +1308,12 @@ Signals
 
 ``broker_backend_loaded`` fires when the lazy manager creates the configured backend, after the manager lock is released.
 ``message_published`` fires after the broker accepts a publication, with ``ephemeral`` true for an unnumbered presence snapshot.
+``message_dropped`` fires when full stream queues drop their oldest message, with the message and the ``count`` of queues that dropped it.
+``publish_failed`` fires when the broker refuses a publication, with the ``error`` and ``deferred`` true for one that waited for the commit of its transaction.
 ``upstream_received`` fires before an upstream handler runs, with the ``Upstream`` it gets.
 ``upstream_rejected`` fires for every ``up`` frame that is not delivered, with the ``error`` of its ack as ``reason``.
-``message_published``, ``upstream_received``, and ``upstream_rejected`` go out robust, so a raising receiver is logged and never fails the publication or the event.
+
+``message_published``, ``message_dropped``, ``publish_failed``, ``upstream_received``, and ``upstream_rejected`` go out robust, so a raising receiver is logged and never fails the publication or the event.
 ``broker_backend_loaded`` is sent plainly like every other backend-loaded signal, so a receiver that raises fails the first broker access.
 ``stream_subscribed`` and ``stream_unsubscribed`` bracket the life of every ``TopicStream`` and ``TopicSocket``, the second with the ``duration`` and an ``UnsubscribeReason``.
 See :doc:`signals` for their payloads and :doc:`/content/topics/signals` for receiver usage.

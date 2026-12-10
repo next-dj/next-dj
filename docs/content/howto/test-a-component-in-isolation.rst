@@ -20,9 +20,9 @@ Walkthrough
 Load the components
 ~~~~~~~~~~~~~~~~~~~
 
-Component discovery is a side effect, so import the components before a test resolves one.
-``next_components = true`` in ``pytest.ini`` calls ``eager_load_components`` once per session through ``next.testing.plugin``.
-A component that lives beside a page rather than in a configured root needs it, because the live registry holds such a folder only once a request has walked its page tree.
+Component discovery is a side effect of importing ``component.py``.
+With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` and registers the component folders of the page trees, so a suite renders any component with no extra setup.
+Under ``LAZY_COMPONENT_MODULES = True`` that walk waits for the first request, and ``next_components = true`` in ``pytest.ini`` calls ``eager_load_components`` once per session through ``next.testing.plugin`` instead.
 
 .. code-block:: ini
    :caption: pytest.ini
@@ -34,8 +34,7 @@ A component that lives beside a page rather than in a configured root needs it, 
    next_components = true
 
 ``eager_load_components`` covers the roots configured through ``COMPONENT_BACKENDS`` and the component folders inside every configured page tree.
-It registers the page-tree folders itself before importing anything, which is the step a live registry otherwise performs only once a request has walked that tree.
-A suite that never issues an HTTP request therefore needs no route reversal or other way of staging the walk.
+It registers the page-tree folders itself before importing anything, so a suite that never issues an HTTP request needs no other way of staging the walk.
 
 Render the component
 ~~~~~~~~~~~~~~~~~~~~

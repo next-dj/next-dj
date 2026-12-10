@@ -1,7 +1,6 @@
 """The attendance that keeps one connection counted on its topics."""
 
 import asyncio
-import inspect
 import logging
 import math
 import secrets
@@ -20,6 +19,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from next.caches import WeakCache
+from next.introspect import signature_of
 
 from .errors import BrokerConnectionError
 from .pool import worker_pool
@@ -74,7 +74,7 @@ _ARITY: WeakCache[Identify, bool] = WeakCache(depends=())
 def _takes_subject(identify: Identify) -> bool:
     """Whether the callable accepts a third positional argument for the subject."""
     try:
-        inspect.signature(identify).bind(None, "", "")
+        signature_of(identify).bind(None, "", "")
     except (TypeError, ValueError):
         return False
     return True

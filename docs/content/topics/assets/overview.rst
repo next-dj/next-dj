@@ -3,20 +3,51 @@
 Assets overview
 ===============
 
-The asset pipeline finds CSS, JS, and module files that live next to pages and components.
-It deduplicates them across the request and injects link and script tags into placeholder slots inside the layout.
+A page receives the CSS and JS of the pages, layouts, and components it renders and nothing else, with no bundler in the build.
+The asset pipeline finds those files next to their owners, deduplicates them across the request, and injects link and script tags into placeholder slots inside the layout.
+
+The Notes tutorial shows one stylesheet on its way to the browser.
+
+- The file sits at ``notes/pages/_components/note_card/component.css``.
+- It is served at ``/static/next/components/notes/pages/note_card.css``, a logical name built from the page tree and the component rather than from the file name.
+- The ``{% collect_styles %}`` tag in the ``<head>`` of the root layout prints its ``<link>`` when ``note_card`` renders.
 
 .. contents::
    :local:
    :depth: 2
 
+How a project uses it
+---------------------
+
+A project uses the pipeline in the steps below.
+
+#. A ``component.css`` goes beside ``component.djx`` in a component folder, and a ``template.css`` or ``layout.css`` beside a page or a layout.
+#. The root layout places ``{% collect_styles %}`` in its ``<head>`` and ``{% collect_scripts %}`` at the end of its ``<body>``.
+#. Each slot receives one tag per file whose owner rendered, however many times the owner rendered.
+#. A third-party bundle or a site-wide sheet joins by its staticfiles name through ``{% use_style %}`` or ``{% use_script %}``.
+#. ``collectstatic`` publishes the co-located files under ``next/`` through ``NextStaticFilesFinder``.
+
+:doc:`co-located-files` covers the file names, :doc:`template-tags` the tags, and :doc:`/content/deployment/static-files` the production build.
+
+Why co-located, and what it costs
+---------------------------------
+
+The file that styles a component lives in the component folder, so deleting the folder deletes its styles and no layout keeps a ``<link>`` to a file nothing renders.
+The rejected alternative is a bundler build that emits a manifest of entry points.
+A bundle carries the CSS of every component its entry might render, needs a JavaScript toolchain in every build, and keeps a second list of what a page loads beside the templates.
+
+Co-location pays elsewhere.
+Each file is a request of its own with no concatenation, minification, or transpilation, and the cascade follows the loading order of the owners described in :doc:`co-located-files`.
+Class names stay global, so two components that both style ``.title`` collide.
+A project that needs a build step keeps it, see :doc:`/content/howto/use-a-compiled-stylesheet` and :doc:`/content/howto/build-a-custom-asset-backend`.
+
 The pipeline
 ------------
 
-Four parts make up the pipeline.
+The parts below make up the pipeline.
 
 Discovery.
-   ``AssetDiscovery`` produces ``CollectedAsset`` records from files matching a registered stem and kind.
+   ``AssetDiscovery`` produces ``CollectedAsset`` records from files matching a registered stem and kind, and :ref:`ref-assets` lists their fields.
 
 Collector.
    ``AssetCollector`` accumulates and deduplicates the assets touched by the current render.
@@ -28,34 +59,12 @@ Backend.
 Placeholder slots and template tags.
    ``{% collect_styles %}`` and ``{% collect_scripts %}`` mark the slots the asset manager fills after the page renders.
 
-CollectedAsset
---------------
-
-``CollectedAsset`` is a frozen dataclass with four fields.
-
-``url``.
-   The public URL of the asset.
-
-``kind``.
-   The asset kind, such as ``css``, ``js``, or ``module``.
-
-``source_path``.
-   The path of the co-located file on disk, or ``None`` for an inline asset and for one declared by reference.
-
-``inline``.
-   The pre-rendered inline body, or ``None`` for URL assets.
-   The manager wraps a ``css`` inline body in a ``<style>`` element and a ``js`` inline body in a ``<script>`` element on injection.
-
-``url`` and ``inline`` are mutually exclusive.
-A URL asset carries a non-empty ``url`` and a ``None`` ``inline``.
-An inline asset carries an empty ``url`` and a non-empty ``inline`` body.
-
 Asset kinds
 -----------
 
 A kind binds a file extension to a placeholder slot and a backend renderer method.
-The framework registers three placeholder slots, ``head``, ``styles``, and ``scripts``, and three asset kinds at startup through ``register_defaults``.
-Those three kinds are ``css``, ``js``, and ``module``, see :doc:`asset-kinds` for the extension, slot, and renderer of each.
+The framework registers the placeholder slots ``head``, ``styles``, and ``scripts`` and the built-in asset kinds at startup through ``register_defaults``.
+The built-in kinds are ``css``, ``js``, and ``module``, see :doc:`asset-kinds` for the extension, slot, and renderer of each.
 
 The kind registry is ``next.assets.default_kinds``.
 Projects register additional kinds through ``default_kinds.register``.
@@ -89,12 +98,7 @@ Hot reload
 ----------
 
 Discovery re-probes co-located files while ``DEBUG`` is true, so a saved or added asset is picked up on the next page load.
-See :doc:`co-located-files` for the reload contract and :doc:`/content/topics/components` for ``page.py``, ``component.py``, and ``.djx`` changes.
-
-Production build
-----------------
-
-``collectstatic`` publishes co-located assets under the ``next/`` namespace through ``NextStaticFilesFinder``, which the project lists in ``STATICFILES_FINDERS``, see :ref:`ref-assets` and :doc:`/content/deployment/static-files`.
+See :doc:`co-located-files` for the reload contract and :doc:`/content/internals/autoreload` for ``page.py``, ``component.py``, and ``.djx`` changes.
 
 See also
 --------

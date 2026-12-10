@@ -18,7 +18,7 @@ A response tells the router to drop what it holds with the ``X-Next-Router: clea
 On a navigation answer the router drops every snapshot and every prefetched answer and keeps none of the page it leaves.
 The server turns a slot morph into a body morph, because the kept chrome may still show a user name, a cart, or a menu of the session that ended.
 
-Three events set the directive with no code.
+The events below set the directive with no code.
 
 Login.
    Django sends ``user_logged_in`` from :func:`django.contrib.auth.login`, and the framework clears the router on the request that logged in, with the reason ``login``.
@@ -67,7 +67,7 @@ Every other redirect is followed by the fetch.
 Prefetch requests
 -----------------
 
-A navigation request that also carries ``X-Next-Prefetch`` is a prefetch, at one of two depths.
+A navigation request that also carries ``X-Next-Prefetch`` is a prefetch, at one of the depths below.
 ``X-Next-Prefetch: 1`` asks for the shell of the page, its deferred boundaries at their loading content and no deferred job run, and the answer never streams.
 ``X-Next-Prefetch: full`` is sent at the press of a link and asks for the page as a navigation gets it, deferred jobs run and the answer streamed when the server can stream, see :doc:`prefetch`.
 ``request.next.purpose`` is ``prefetch`` for both, and ``request.next.depth`` is ``PrefetchDepth.SHELL`` or ``PrefetchDepth.FULL``.
@@ -77,7 +77,7 @@ A prefetch answer may be shown to the visitor with no further request, so code t
 A zone request of a layer link that carries ``X-Next-Prefetch`` is a layer prefetch, at the full depth whatever the value.
 It renders the zone as the layer open does and keeps the purpose of a zone request, see :doc:`prefetch`.
 
-Two answers refuse a prefetch before any render.
+The answers below refuse a prefetch before any render.
 
 ``204`` with an empty body
    The page declares ``page.router(prefetch=False)`` or ``page.router(navigate=False)``, or it is an intercepted page under ``ROUTER["INTERCEPT"] = "links"``.
@@ -115,6 +115,7 @@ A navigation runs the same view as a document request, so the access rules of th
 
 A navigation request whose ``Sec-Fetch-Site`` names anything but ``same-origin`` is refused ``403`` with an empty body before any render.
 The navigation headers are custom headers, so another site cannot send them through a plain link or form, and a script on another origin would need a CORS preflight that a project without a CORS policy of its own never grants.
+A request that carries no ``Sec-Fetch-Site`` at all, from a client that does not send the header, is not refused on that ground, so the check adds to the custom headers, the ``SameSite`` attribute of the session cookie, and the access rules of the page rather than replacing them.
 
 ``X-Next-Layouts`` is untrusted input.
 The server reads it against a strict grammar of hex ids and digests, ignores a value past 32 entries or past 1 KB, and only compares it with the page it rendered for the same request.

@@ -17,9 +17,11 @@ from next.introspect import (
     loading,
     refuse_async,
     registering_file,
+    signature_of,
 )
 from next.pages.loaders import _load_python_module
 from tests.support import attribution, unwrapped_decorator, wraps_decorator
+from tests.support.deps import deferred_module
 
 
 class TestDefiningFile:
@@ -441,3 +443,41 @@ class TestLoading:
             body()
 
         assert ran == ["kept"]
+
+
+UNRESOLVED_SOURCE = """
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest
+
+
+def view(request: HttpRequest, count: int = 0) -> HttpRequest:
+    return request
+"""
+
+
+class TestSignatureOf:
+    """`signature_of` reads a signature whatever its annotations evaluate to."""
+
+    def test_an_unresolved_annotation_leaves_every_annotation_as_text(
+        self, tmp_path: Path
+    ) -> None:
+        module = deferred_module(tmp_path / "unresolved.py", UNRESOLVED_SOURCE)
+        signature = signature_of(module.view)
+        assert {
+            name: param.annotation for name, param in signature.parameters.items()
+        } == {"request": "HttpRequest", "count": "int"}
+        assert signature.return_annotation == "HttpRequest"
+
+    def test_resolved_annotations_keep_their_values(self) -> None:
+        def view(count: int = 0) -> str:
+            return str(count)
+
+        signature = signature_of(view)
+        assert signature.parameters["count"].annotation is int
+        assert signature.return_annotation is str
+
+    def test_a_value_without_a_signature_still_raises(self) -> None:
+        with pytest.raises(TypeError, match="is not a callable object"):
+            signature_of(42)  # type: ignore[arg-type]

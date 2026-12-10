@@ -51,15 +51,13 @@ from tests.support import (
     routed,
     write_page,
 )
-from tests.support.deps import counted
+from tests.support.deps import DEFERRED_ANNOTATIONS, counted
 
 
 PARENT = "permissions"
 _HELD = 3600.0
 
 UNRESOLVED_MODEL_SOURCE = """
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 from next.deps import DObject
@@ -73,8 +71,6 @@ def view(group: DObject[Group]) -> Group:
 """
 
 UNRESOLVED_REQUEST_SOURCE = """
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 from django.contrib.auth.models import Group
@@ -414,12 +410,23 @@ class TestCompileRefusals:
         [UNRESOLVED_MODEL_SOURCE, UNRESOLVED_REQUEST_SOURCE],
         ids=["model_unresolved", "other_hint_unresolved"],
     )
+    @pytest.mark.parametrize(
+        "header",
+        ["from __future__ import annotations\n", DEFERRED_ANNOTATIONS],
+        ids=["postponed", "deferred"],
+    )
     @pytest.mark.django_db()
     def test_an_unresolved_hint_raises_on_every_resolve(
-        self, resolver_class, scoped_models, outsiders, tmp_path: Path, source: str
+        self,
+        resolver_class,
+        scoped_models,
+        outsiders,
+        tmp_path: Path,
+        source: str,
+        header: str,
     ) -> None:
         module_file = tmp_path / "unresolved.py"
-        module_file.write_text(source)
+        module_file.write_text(header + source)
         module = _load_python_module(module_file)
         assert module is not None
         fresh = resolver_class()

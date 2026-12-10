@@ -36,7 +36,7 @@ Only an ``<a href>`` inside a navigation container is marked.
 ``ROUTER["ACTIVE_LINKS"]["CONTAINERS"]`` lists the containers, ``("nav", "[role=navigation]", "[data-next-nav]")`` by default, and a link outside every container is left exactly as written.
 The link is compared within its innermost container.
 
-Each entry of ``CONTAINERS`` is one simple selector in one of three shapes.
+Each entry of ``CONTAINERS`` is one simple selector in one of the shapes below.
 
 ``tag``
    A tag name, such as ``nav`` or ``header``, matched without regard to case.

@@ -39,7 +39,7 @@ A name neither provides raises ``UnknownAccessObjectError`` at render, which no 
 A refused request renders the component as an empty string, the way a ``{% has_perm %}`` block without ``else`` renders, with no redirect and no 403, and the component runs none of its contexts past the one the check reads.
 Any component with a ``component.py`` counts as one that decides what it shows, so a zone in its body is :checkcode:`next.partial.E011` and a partial request for it is refused, see :ref:`topics-permissions-zones`.
 ``decide(info, request, lookup=None)`` of ``next.components.access`` is the one decision every call path asks, the inline render, the shell of a deferred call, a client trip, a token reload, and the error and loading UI.
-It answers a ``AccessDecision`` whose ``verdict`` is ``OPEN`` for a component without a rule, ``GRANTED`` for a passed rule, ``DENIED`` with the ``denial`` that says why, or ``PENDING`` when every requirement without an object passed and the rest waits for objects no ``lookup`` reads yet.
+It answers an ``AccessDecision`` whose ``verdict`` is ``OPEN`` for a component without a rule, ``GRANTED`` for a passed rule, ``DENIED`` with the ``denial`` that says why, or ``PENDING`` when every requirement without an object passed and the rest waits for objects no ``lookup`` reads yet.
 The shell of a deferred call refuses a signed-out visitor or a missing model permission at once, and an object requirement then runs in the job, where the context of the component reads the object.
 
 ``ComponentModuleImportError`` is raised under ``next.conf.fail_loudly`` for a ``component.py`` that failed to import, with the original exception as ``__cause__`` and the path as ``file_path``, and without it the component renders as an empty string, see :checkcode:`next.components.E013`.
@@ -73,7 +73,8 @@ Manager
 ~~~~~~~
 
 ``backends`` is the configured list in consultation order, and ``reload`` rebuilds it from the current ``NEXT_FRAMEWORK``.
-A framework settings reload does not rebuild the manager, it drops the cached backends along with the render pipeline and the router-walk claims, and the next access rebuilds them.
+A framework settings reload does not rebuild the manager.
+It drops the cached backends along with the render pipeline and the router-walk claims, and the next access rebuilds them.
 ``reload`` is therefore for a caller that swaps ``COMPONENT_BACKENDS`` some other way and wants the list rebuilt on the spot.
 ``reload(notify=False)`` builds the same list without sending ``component_backend_loaded`` for any of the instances, which is what a caller reloading from inside a receiver of that signal passes to avoid re-entering it.
 
@@ -93,9 +94,9 @@ These names are used when writing a custom component backend or a custom rendere
 Backends
 ~~~~~~~~
 
-``ComponentsBackend.get_component`` and ``ComponentsBackend.collect_visible_components`` are the two abstract methods every backend implements, and the module-level helpers of the same name above delegate to them through the manager.
-The remaining six methods carry defaults that decline, and the ``autoclass`` below renders the contract of each.
-:ref:`topics-components` covers what leaving one alone costs a backend.
+``ComponentsBackend.get_component`` and ``ComponentsBackend.collect_visible_components`` are the abstract methods every backend implements, and the module-level helpers of the same name above delegate to them through the manager.
+The remaining methods carry defaults that decline, and the ``autoclass`` below renders the contract of each.
+:doc:`/content/howto/write-a-component-backend` covers what leaving one alone costs a backend.
 
 .. autoclass:: next.components.ComponentsBackend
    :members:
@@ -207,14 +208,21 @@ System checks
 ``next.components.checks`` registers the Django system checks for the components subsystem.
 They run through ``uv run python manage.py check``.
 
-The module exports six check callables.
+The module exports the check callables below.
 
 - ``check_component_context_registration_files``.
+- ``check_component_context_reserved_parameters``.
+- ``check_component_error_self_reference``.
 - ``check_component_module_imports``.
 - ``check_component_py_no_pages_context``.
+- ``check_component_template_loader``.
+- ``check_component_token_age``.
 - ``check_cross_root_component_name_conflicts``.
+- ``check_deferred_component_loading``.
 - ``check_duplicate_component_names``.
+- ``check_keyless_context_props``.
 - ``check_next_components_configuration``.
+- ``check_unknown_component_names``.
 
 See :doc:`system-checks` for each check identifier, its condition, and the full autodoc of ``next.components.checks``.
 
@@ -223,7 +231,7 @@ Signals
 
 See :doc:`signals` and :doc:`/content/topics/signals` for the components signals.
 
-The module ``next.components.signals`` exposes four ``django.dispatch.Signal`` instances.
+The module ``next.components.signals`` exposes the ``django.dispatch.Signal`` instances in the table below.
 
 .. list-table::
    :header-rows: 1

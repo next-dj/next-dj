@@ -20,7 +20,7 @@ A predicate is a plain function that takes ``()``, ``(user)``, or ``(user, obj)`
 It refuses no signature, so a module whose function breaks the rule still imports and :checkcode:`next.permissions.E001` reports it.
 
 .. code-block:: python
-   :caption: the three signatures
+   :caption: the signatures
 
    from next.permissions import add_perm
 

@@ -4,8 +4,11 @@ Installation
 ============
 
 This page installs next.dj, configures the page backend, and verifies that the file router is reachable.
-It scaffolds a new Django project on the way, so a project that already exists starts at :ref:`intro-install-installed-apps` and keeps its own layout.
-By the end you have a project that renders a single page from the filesystem and is ready for :doc:`tutorial01`.
+It scaffolds a new Django project on the way, so a project that already exists starts at :ref:`intro-install-installed-apps` and keeps its own layout, and :doc:`/content/howto/adopt-in-an-existing-project` moves such a project over one section at a time.
+By the end the project renders a single page from the filesystem and is ready for :doc:`tutorial01`.
+
+A captioned code block on this page and in the tutorial holds the complete content of the named file.
+A block that shows only a fragment says so in its caption, for example ``config/settings.py, the INSTALLED_APPS list``.
 
 Requirements
 ------------
@@ -42,7 +45,7 @@ Create the folder first, then initialise the environment inside it.
    source .venv/bin/activate
 
 Any interpreter from the supported range works in place of ``python3.12``.
-On Windows the activation command is ``.venv\Scripts\activate``.
+On Windows the activation command is ``.venv\Scripts\activate``, and a typed URL segment needs another directory name, see :ref:`intro-limitations-windows-segments`.
 Running ``uv add`` in a folder without a ``pyproject.toml`` fails with ``No pyproject.toml found in current directory or any parent directory``, which is what this step prevents.
 
 Later commands on this page carry a ``uv run`` prefix.
@@ -64,21 +67,12 @@ Install the project package from PyPI.
 Some installers normalise dots to hyphens in wheel and cache paths.
 The import path is always ``next``.
 
-The test helpers of ``next.testing`` need the ``testing`` extra, which a project adds to its development dependencies.
-
-.. code-block:: bash
-   :caption: shell
-
-   uv add --dev "next.dj[testing]"
-
-A project that shares realtime topics across processes adds the ``broker`` extra with ``uv add "next.dj[broker]"``, see :doc:`/content/howto/fan-out-across-processes-with-redis`.
-The ``zstd`` codec needs ``uv add "next.dj[zstd]"`` below Python 3.14, which ships it in the standard library, and the ``brotli`` codec needs the ``brotli`` extra, while gzip always works, see :doc:`/content/topics/compression`.
-The WebSocket transport in development needs ``uv add "uvicorn[standard]"``, see :doc:`/content/howto/stream-over-websockets`.
+The tutorial needs nothing else, and the extras for testing, realtime, and compression are listed in :ref:`intro-install-optional`.
 
 Create a Django project
 -----------------------
 
-If you do not already have a Django project, scaffold one in the folder created above.
+A reader without a Django project scaffolds one in the folder created above.
 
 .. code-block:: bash
    :caption: shell
@@ -87,25 +81,19 @@ If you do not already have a Django project, scaffold one in the folder created 
    uv run python manage.py startapp notes
 
 The tutorial uses ``config`` as the project package and ``notes`` as the first application.
-The same instructions work with any other names if you adapt the imports.
+The same instructions work with any other names once the imports follow them.
 
 .. _intro-install-installed-apps:
 
 Add next.dj to INSTALLED_APPS
 -----------------------------
 
-.. _intro-install-app-order:
-
-.. note::
-
-   ``next`` sits above ``django.contrib.staticfiles`` because both apps ship a ``runserver`` command and Django runs the one of the app listed first, as :ref:`django:overriding-commands` describes.
-   The ``runserver`` of ``next`` serves the project over ASGI with the realtime WebSocket once uvicorn with a WebSocket library is installed, for example through ``uv add "uvicorn[standard]"``, and over WSGI otherwise.
-   With ``django.contrib.staticfiles`` listed first the development server stays on WSGI and the pages silently speak SSE, which ``manage.py check`` reports as :checkcode:`next.server.W001`.
-
-Open ``config/settings.py`` and register both ``next`` and your application in :doc:`INSTALLED_APPS <django:ref/settings>`.
+Open ``config/settings.py`` and register both ``next`` and the project application in :doc:`INSTALLED_APPS <django:ref/settings>`.
+``next`` sits above ``django.contrib.staticfiles`` so that its ``runserver`` command wins.
+The tutorial needs nothing more about that order, and :ref:`intro-install-app-order` gives the reason for later reading.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS list
 
    INSTALLED_APPS = [
        "django.contrib.auth",
@@ -124,13 +112,15 @@ The list drops ``django.contrib.admin`` because next.dj does not require the adm
 The ``next`` app registers its system checks and the reload hooks of the development server at startup.
 The template backend and the finder of co-located assets are settings the project writes itself, as the next sections show.
 
+.. _intro-install-templates:
+
 Configure TEMPLATES
 -------------------
 
 Name the next.dj template backend in the :doc:`TEMPLATES <django:ref/settings>` entry of the project.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the TEMPLATES list
 
    TEMPLATES = [
        {
@@ -148,18 +138,21 @@ Name the next.dj template backend in the :doc:`TEMPLATES <django:ref/settings>` 
    ]
 
 ``NextTemplates`` is Django's ``DjangoTemplates`` with every next.dj tag library added to the ``builtins`` option, so templates use the tags without ``{% load %}``.
-It takes the same ``OPTIONS`` as ``DjangoTemplates`` and passes them on unchanged, the ``builtins`` the project lists coming first.
+It takes the same ``OPTIONS`` as ``DjangoTemplates`` and passes them on unchanged.
+The ``builtins`` the project lists come after the framework libraries, so a project tag of the same name wins.
 It reads templates through its own loaders, so leave ``loaders`` out, or list only the ``next.djx`` loaders, see :ref:`ref-template-tags-backend`.
 Pages, layouts, and components compile on the first entry that names it, so the admin and every other Django view keep rendering through it as well.
 ``manage.py check`` reports :checkcode:`next.apps.E005` when no entry names it.
 
+.. _intro-install-finders:
+
 Configure STATICFILES_FINDERS
 -----------------------------
 
-List the next.dj finder after Django's two in :doc:`STATICFILES_FINDERS <django:ref/settings>`.
+List the next.dj finder after Django's own finders in :doc:`STATICFILES_FINDERS <django:ref/settings>`.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the STATICFILES_FINDERS list
 
    STATICFILES_FINDERS = [
        "django.contrib.staticfiles.finders.FileSystemFinder",
@@ -178,7 +171,7 @@ The file router walk registers each ``_components/`` folder it encounters while 
 The block below spells the defaults out and changes nothing.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the optional NEXT_FRAMEWORK dict
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -202,22 +195,7 @@ Components are covered in :doc:`tutorial03` and both keys in :ref:`ref-settings`
 Keep ``django.template.context_processors.request`` in the ``OPTIONS`` of that ``TEMPLATES`` entry.
 A fresh ``django-admin startproject`` already includes it, and ``manage.py check`` reports :checkcode:`next.pages.E009` if it is missing.
 
-Compress every response
------------------------
-
-This step is optional.
-A streamed page compresses itself, and ``next.middleware.CompressionMiddleware`` compresses every other response as well, the buffered pages, the partial answers, and any other Django view.
-
-.. code-block:: python
-   :caption: config/settings.py
-
-   MIDDLEWARE = [
-       "django.middleware.security.SecurityMiddleware",
-       "next.middleware.CompressionMiddleware",
-       # the rest of the list startproject wrote
-   ]
-
-The middleware goes directly below ``SecurityMiddleware``, and :doc:`/content/howto/enable-response-compression` covers the codecs and the checks.
+.. _intro-install-router:
 
 Include the router
 ------------------
@@ -242,12 +220,18 @@ A project that already has routes keeps its ``urlpatterns`` and appends the ``in
 
 URLs declared above the ``include`` keep working.
 Links to them load as documents, as they did before, because the client router takes over only the links to pages of the file router.
-Anything not matched by Django falls through to the file router, which resolves it against your ``pages/`` tree.
+Anything not matched by Django falls through to the file router, which resolves it against the ``pages/`` tree.
 
-Create your first page
-----------------------
+Create the first page
+---------------------
 
 Create one page in the ``notes`` application to confirm the wiring.
+The ``pages/`` directory is created by hand and needs no ``__init__.py``, because the framework loads each ``page.py`` by its path.
+
+.. code-block:: bash
+   :caption: shell
+
+   mkdir -p notes/pages
 
 .. code-block:: python
    :caption: notes/pages/page.py
@@ -283,7 +267,7 @@ A fresh ``startproject`` configures SQLite by default, so ``migrate`` creates th
    uv run python manage.py migrate
    uv run python manage.py runserver
 
-Open ``http://127.0.0.1:8000/`` and you should see the ``Notes`` heading.
+Open ``http://127.0.0.1:8000/`` and the page shows the ``Notes`` heading.
 
 Verify the install
 ------------------
@@ -303,85 +287,79 @@ A project built exactly as this page prescribes reports a clean run.
    System check identified no issues (0 silenced).
 
 The command exits with status zero, and every message it does print names both the configuration key it read and the recommended fix.
-The partial asset version needs no settings of its own, because it is derived from the staticfiles manifest when the project has one and falls back to a stable string when it does not, see :doc:`/content/ref/settings`.
-
-Among its reports :checkcode:`next.pages.E007` names a ``page.py`` that raises while importing, :checkcode:`next.components.E013` names the same for a ``component.py``, and :checkcode:`next.partial.E007` names a composed page template that fails to compile.
-Ten framework checks carry Django's ``deploy`` flag and stay silent until the deployment run asks for them.
-
-.. code-block:: bash
-   :caption: shell
-
-   uv run python manage.py check --deploy
+The full catalog of codes is :doc:`/content/ref/system-checks`.
 
 .. _intro-install-project:
 
 The project canon
 -----------------
 
-next.dj ships no project template, because a project needs nothing beyond what Django's own ``startproject`` and ``startapp`` write and the four edits below.
+next.dj ships no project template, because a project needs nothing beyond what Django's own ``startproject`` and ``startapp`` write and the edits below.
 The steps above already hold them, and every one of them is required.
 
-#. ``"next"`` in ``INSTALLED_APPS``, above ``django.contrib.staticfiles``.
-   With the order reversed ``manage.py check`` reports :checkcode:`next.server.W001`.
-
-   .. code-block:: python
-      :caption: config/settings.py
-
-      INSTALLED_APPS = [
-          # Django's own apps
-          "next",
-          "django.contrib.staticfiles",
-          # the project's apps
-      ]
-
-#. The next.dj template backend in ``TEMPLATES``, with the ``request`` context processor kept in its ``OPTIONS``.
-   Without the backend ``manage.py check`` reports :checkcode:`next.apps.E005` and no page renders.
-
-   .. code-block:: python
-      :caption: config/settings.py
-
-      TEMPLATES = [
-          {
-              "BACKEND": "next.templates.NextTemplates",
-              "APP_DIRS": True,
-              "OPTIONS": {
-                  "context_processors": [
-                      "django.template.context_processors.request",
-                  ],
-              },
-          },
-      ]
-
-#. The next.dj finder in ``STATICFILES_FINDERS``, after Django's two finders spelled out.
-   Without it ``manage.py check`` reports :checkcode:`next.assets.E011`.
-
-   .. code-block:: python
-      :caption: config/settings.py
-
-      STATICFILES_FINDERS = [
-          "django.contrib.staticfiles.finders.FileSystemFinder",
-          "django.contrib.staticfiles.finders.AppDirectoriesFinder",
-          "next.assets.NextStaticFilesFinder",
-      ]
-
-#. The file router as the last entry of the root URLconf.
-   Without it every page answers 404.
-
-   .. code-block:: python
-      :caption: config/urls.py
-
-      from django.urls import include, path
-
-      urlpatterns = [
-          # the project's own routes
-          path("", include("next.urls")),
-      ]
+#. ``"next"`` in ``INSTALLED_APPS``, above ``django.contrib.staticfiles``, see :ref:`intro-install-installed-apps`.
+#. The next.dj template backend in ``TEMPLATES``, with the ``request`` context processor kept, see :ref:`intro-install-templates`.
+#. The next.dj finder in ``STATICFILES_FINDERS``, after Django's own finders, see :ref:`intro-install-finders`.
+#. The file router as the last entry of the root URLconf, see :ref:`intro-install-router`.
 
 ``NEXT_FRAMEWORK`` is optional, and its defaults scan a ``pages/`` tree in every installed app.
 
 Login, object permissions, and a shared layout are optional, see :doc:`/content/howto/require-login-on-pages`, :doc:`/content/topics/permissions`, and :doc:`/content/topics/layouts`.
 
 An application starts from a plain ``uv run python manage.py startapp shop`` and its entry in ``INSTALLED_APPS``, and gains the files of :ref:`topics-project-layout-files` as it needs them.
+
+.. _intro-install-optional:
+
+Optional extras
+---------------
+
+The tutorial needs nothing in this section.
+Come back to it when a feature asks for a server, a codec, or a library the base install leaves out.
+
+.. _intro-install-app-order:
+
+Why next sits above staticfiles
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Both apps ship a ``runserver`` command, and Django runs the one of the app listed first, as :ref:`django:overriding-commands` describes.
+The ``runserver`` of ``next`` serves the project over ASGI with the realtime WebSocket once uvicorn with a WebSocket library is installed, and over Django's threaded WSGI server otherwise.
+With ``django.contrib.staticfiles`` listed first the development server stays on WSGI even with uvicorn installed, and realtime pages fall back to SSE, which :checkcode:`next.server.W001` reports.
+
+Package extras
+~~~~~~~~~~~~~~
+
+Each extra adds one optional dependency.
+
+- ``uv add --dev "next.dj[testing]"`` adds the test helpers of ``next.testing``, which :doc:`tutorial05` installs.
+- ``uv add "uvicorn[standard]"`` lets ``runserver`` serve the WebSocket transport, see :doc:`/content/howto/stream-over-websockets`.
+- ``uv add "next.dj[broker]"`` shares realtime topics across processes, see :doc:`/content/howto/fan-out-across-processes-with-redis`.
+- ``uv add "next.dj[zstd]"`` adds the ``zstd`` codec below Python 3.14, and ``uv add "next.dj[brotli]"`` adds ``brotli``, while gzip needs no extra, see :doc:`/content/topics/compression`.
+- ``uv add "next.dj[crypto]"`` lets a boundary token be sealed with ``EncryptedSeal``, see :doc:`/content/ref/defer`.
+
+Compress every response
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A streamed page compresses itself, and ``next.middleware.CompressionMiddleware`` compresses every other response, the buffered pages, the partial answers, and any other Django view.
+The middleware goes directly below ``SecurityMiddleware``, and :doc:`/content/howto/enable-response-compression` covers the codecs and the checks.
+
+.. code-block:: python
+   :caption: config/settings.py, the top of the MIDDLEWARE list
+
+   MIDDLEWARE = [
+       "django.middleware.security.SecurityMiddleware",
+       "next.middleware.CompressionMiddleware",
+       # the rest of the list startproject wrote
+   ]
+
+Checks for deployment
+~~~~~~~~~~~~~~~~~~~~~
+
+The framework checks that carry Django's ``deploy`` flag stay silent until a deployment run asks for them, see :doc:`/content/deployment/checklist`.
+
+.. code-block:: bash
+   :caption: shell
+
+   uv run python manage.py check --deploy
 
 Next steps
 ----------

@@ -12,7 +12,8 @@ It is a flat, cross-area module, so ``next.pages``, ``next.forms``, ``next.asset
 Delivery modes
 --------------
 
-``CsrfDelivery`` names the three modes of the ``CSRF_DELIVERY`` setting, which :doc:`settings` describes, and ``csrf_delivery()`` answers the configured one and raises :exc:`~django.core.exceptions.ImproperlyConfigured` for a value that names none.
+``CsrfDelivery`` names the modes of the ``CSRF_DELIVERY`` setting, which :doc:`settings` describes, and ``csrf_delivery()`` answers the configured one and raises :exc:`~django.core.exceptions.ImproperlyConfigured` for a value that names none.
+``delivery_mode`` is the predicate that tells whether a ``CSRF_DELIVERY`` value names a mode, the one the setting check asks too.
 ``document_csrf(request, streams=...)`` answers the ``$csrf`` of a rendered page.
 Under ``AUTO`` a render that read no token, which ``token_minted(request)`` tells, names the endpoint, and a streamed page always embeds the token.
 
@@ -26,11 +27,11 @@ A payload naming the endpoint also names ``CSRF_COOKIE_NAME`` under ``cookie`` w
 ``defer_token`` marks the request, ``token_deferred`` reads the mark, and a framework settings reload drops the memoised mode and endpoint address.
 ``memoised_nonce`` and ``memoise_nonce`` read and store the nonce memo of a request, which ``UNSET`` marks as not resolved yet and ``None`` as resolved to no nonce.
 ``nonce_minted(request)`` answers whether the render minted a CSP nonce, read off that memo for the framework's nonce, off the public ``request.csp_nonce`` of django-csp, and off the ``LazyNonce`` that ``get_nonce`` of Django's CSP middleware answers, each truthy once evaluated, so the response path makes such a page private without importing ``next.assets``.
-``django_nonce_getter()`` answers that ``get_nonce``, or ``None`` on a Django before 6.0.
+``django_nonce_getter()`` answers that ``get_nonce``, typed as ``NonceResolver``, or ``None`` on a Django before 6.0.
 ``CSRF_USE_SESSIONS = True`` reads the session on every render, so every shared page is sent with ``Cache-Control: private`` whatever the mode, and ``manage.py check`` warns about it.
 
 .. automodule:: next.csrf
-   :members: CsrfDelivery, csrf_delivery, csrf_header_name, csrf_payload, csrf_token_payload, csrf_url, defer_token, document_csrf, token_deferred, CSRF_URL_NAME, memoised_nonce, memoise_nonce, nonce_minted, django_nonce_getter, csrf_view
+   :members: CsrfDelivery, csrf_delivery, delivery_mode, csrf_header_name, csrf_payload, csrf_token_payload, csrf_url, defer_token, document_csrf, token_deferred, CSRF_URL_NAME, memoised_nonce, memoise_nonce, nonce_minted, NonceResolver, django_nonce_getter, csrf_view, token_contract, require_token_contract, token_secret, token_minted, secret_changed, seed_secret, carry_token
 
 The header name
 ---------------
@@ -43,7 +44,7 @@ A value without the prefix names no header, the function answers ``None``, every
 The token state of a request
 ----------------------------
 
-Django keeps what a token read left on a request under two undocumented ``META`` keys, ``CSRF_COOKIE`` and ``CSRF_COOKIE_NEEDS_UPDATE``.
+Django keeps what a token read left on a request under the undocumented ``META`` keys ``CSRF_COOKIE`` and ``CSRF_COOKIE_NEEDS_UPDATE``.
 ``next.csrf`` is the only module that names them, and every other area asks through the functions below.
 
 .. list-table::

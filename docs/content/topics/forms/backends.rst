@@ -55,6 +55,10 @@ The sender is the resolved backend class, and the payload carries ``config``, a 
 A skipped entry sends nothing, so a receiver counting the signal counts the backends the site actually serves.
 See :ref:`topics-forms-signals-form-backend-loaded` for the receiver contract.
 
+The manager rebuilds the list from ``NEXT_FRAMEWORK`` on the first access after every change to it, whether ``override_settings``, :func:`next.testing.override_next_settings`, or a settings reload makes the change, and leaving an override rebuilds the earlier configuration.
+It records every action declared through it or through the decorators, and registers each one again on the first backend of the new list in declaration order, which sends ``action_registered`` and ``form_backend_loaded`` again.
+An action registered directly on a backend instance stays with that instance and does not survive a rebuild.
+
 The constructor therefore receives the full entry, not only ``OPTIONS``.
 ``RegistryFormActionBackend.__init__`` accepts the config and ignores it, which is why a subclass that reads no options needs no constructor at all.
 A backend that reads an option declares a constructor and pulls ``OPTIONS`` out of the passed dict.
@@ -77,7 +81,7 @@ Always forward ``config`` to ``super().__init__`` so the registry is set up.
 The backend contract
 --------------------
 
-A backend subclasses ``next.forms.FormActionBackend``, an abstract base class with four abstract methods.
+A backend subclasses ``next.forms.FormActionBackend``, an abstract base class with the abstract methods below.
 
 ``register_action(registration)``.
    Records an action from the ``@action`` decorator, a class-bound form, or a ``FormWizard``.
@@ -100,7 +104,7 @@ A backend subclasses ``next.forms.FormActionBackend``, an abstract base class wi
 ``dispatch(request, uid)``.
    Runs the handler for the given action UID and returns an ``HttpResponseBase``.
 
-The base class also offers seven optional override points.
+The base class also offers the optional override points below.
 
 - ``get_meta``
 - ``iter_actions``
@@ -123,7 +127,7 @@ The base implementation returns ``None``.
 ``RegistryFormActionBackend`` returns the meta from its in-memory registry.
 
 ``get_meta`` is the routing key for the namespace build and the uid stamping when more than one backend is configured.
-``FormActionManager`` asks each backend's ``get_meta`` in order and routes those two concerns to the first backend that answers with a non-``None`` meta.
+``FormActionManager`` asks each backend's ``get_meta`` in order and routes those concerns to the first backend that answers with a non-``None`` meta.
 The URL reverse takes a different path.
 The manager calls each backend's ``get_action_url`` in order and returns the first answer, collecting ``FormActionNotFoundError`` suggestions along the way, so ``get_meta`` plays no part in it.
 The delegating method ``FormActionManager.get_action_meta`` exposes the meta resolution, and the ``{% form %}`` tag calls it to stamp the meta's ``uid`` onto the ``data-next-action`` attribute of the rendered ``<form>`` element.
@@ -144,8 +148,8 @@ A subclass of ``RegistryFormActionBackend`` inherits a working implementation.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``clear_registry()`` drops every action the backend stores.
-``FormActionManager.clear_registries`` calls it on each configured backend.
-``FormActionManager.reload()`` drops actions by another route, rebuilding the backend list from settings instead of clearing the registries in place.
+``FormActionManager.clear_registries`` calls it on each configured backend and also drops the declarations the manager records, so a later rebuild registers nothing again.
+``FormActionManager.reload()`` rebuilds the backend list from settings instead and registers every recorded declaration on the new first backend.
 The base implementation does nothing, because a backend that answers each lookup from its source holds nothing to drop.
 Implement it in a backend that keeps its own store, or its actions survive an isolation reset and leak into the next test.
 
@@ -155,10 +159,13 @@ Implement it in a backend that keeps its own store, or its actions survive an is
 ``snapshot()`` returns an opaque token holding the actions the backend stores, and ``restore(token)`` puts them back.
 The token is never inspected by the framework, so a backend returns whatever suits its storage and receives its own object back.
 The base implementation returns ``None`` and ignores it again on restore, which is the right behaviour for a backend that keeps no state of its own.
-``RegistryFormActionBackend`` returns a ``RegistryBackendSnapshot``, an immutable copy of its three registry maps, and raises ``TypeError`` for a token it never handed out rather than restoring part of a state it cannot read.
+``RegistryFormActionBackend`` returns a ``RegistryBackendSnapshot``, an immutable copy of its registry maps, and raises ``TypeError`` for a token it never handed out rather than restoring part of a state it cannot read.
 
 The pair is what lets a test register extra actions and roll them back afterwards, which is how :func:`next.testing.override_form_action` restores the registry when its block ends.
-It reaches the pair through ``form_action_manager.snapshot_actions()`` and ``restore_actions(token)``, which cover every configured backend rather than the first one and keep the ``version`` token in step.
+It reaches the pair through ``form_action_manager.snapshot_actions()`` and ``restore_actions(snapshot)``, which cover every configured backend rather than the first one and keep the ``version`` token in step.
+The ``ActionsSnapshot`` that ``snapshot_actions()`` returns holds the declarations the manager records and the token of every loaded backend.
+``restore_actions`` puts the declarations back, and hands each token back to its backend when the same backends are still loaded.
+When the backends were rebuilt since the snapshot, it drops them instead, and the next access rebuilds the list from settings and registers the restored declarations on it.
 
 Shaping the response
 ~~~~~~~~~~~~~~~~~~~~
@@ -192,7 +199,43 @@ A ``RESULT`` outcome that carries a bound ``form`` and a ``raw`` value of ``None
 A handler-only action carries no form, so the same ``None`` answers HTTP 204 instead.
 That success re-render carries no ``X-Next-*`` headers and never re-enters ``shape_response``, so an envelope override observes it only as the original ``RESULT`` call.
 
-Customisation splits into two layers.
+A shaper of its own changes the envelope without a backend subclass.
+The one below answers an invalid submission that asks for JSON with the form errors and leaves every other outcome to ``FormShaper``.
+
+.. code-block:: python
+   :caption: api/shapers.py
+
+   from django.http import HttpRequest, HttpResponseBase, JsonResponse
+
+   from next.forms import ActionOutcome, ActionOutcomeKind, FormActionBackend
+   from next.partial import FormShaper
+
+   class JsonErrorShaper(FormShaper):
+       def shape(
+           self, backend: FormActionBackend, request: HttpRequest, outcome: ActionOutcome
+       ) -> HttpResponseBase | None:
+           form = outcome.form
+           wants_json = request.headers.get("Accept") == "application/json"
+           if wants_json and outcome.kind is ActionOutcomeKind.INVALID and form is not None:
+               return JsonResponse({"errors": form.errors.get_json_data()}, status=422)
+           return super().shape(backend, request, outcome)
+
+.. code-block:: python
+   :caption: settings.py
+
+   NEXT_FRAMEWORK = {
+       "FORM_ACTION_BACKENDS": [
+           {
+               "BACKEND": "next.forms.RegistryFormActionBackend",
+               "OPTIONS": {"SHAPER": "api.shapers.JsonErrorShaper"},
+           }
+       ],
+   }
+
+The backend builds the shaper without arguments and shares it across requests, so a shaper keeps no state of its own.
+:checkcode:`next.forms.E024` reports a path that does not name a ``ResponseShaper`` class.
+
+Customisation splits by what changes.
 Override ``render_invalid_page`` when only the page HTML changes.
 The default envelope calls it on the invalid branch with the bound failing form, and again on the ``None``-result success re-render described above with ``form=None``.
 Override ``shape_response`` when the envelope itself changes, such as a different status code, extra headers, or a response other than a redirect on a wizard advance.
@@ -202,10 +245,10 @@ Building a backend from scratch
 
 Most backends subclass ``RegistryFormActionBackend``.
 Implementing ``FormActionBackend`` directly is for a backend that stores actions somewhere other than the in-memory registry, such as a database or an external service.
-The four abstract methods must all be present.
+Every abstract method must be present.
 
 .. code-block:: python
-   :caption: a minimal from-scratch backend skeleton
+   :caption: notes/backends.py, a minimal from-scratch backend
 
    from typing import Any
 
@@ -217,6 +260,7 @@ The four abstract methods must all be present.
    from next.forms import ActionRegistration, FormActionBackend
    from next.forms.backends import ActionMeta, csrf_enforced
    from next.forms.dispatch import FormActionDispatch
+   from next.transactions import skip_atomic_requests
 
    class CustomBackend(FormActionBackend):
        def __init__(self, config: dict[str, Any] | None = None) -> None:
@@ -233,6 +277,10 @@ The four abstract methods must all be present.
                guard=registration.guard,
                file_path=registration.file_path,
                scope=registration.scope,
+               public=registration.public,
+               requires_runtime=registration.requires_runtime,
+               transport=registration.transport,
+               atomic=registration.atomic,
            )
 
        def get_action_url(self, action_name: str, *, page_path: str | None = None) -> str:
@@ -240,7 +288,7 @@ The four abstract methods must all be present.
 
        def generate_urls(self) -> list:
            guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
-           view = login_not_required(guarded)
+           view = skip_atomic_requests(login_not_required(guarded))
            return [path("_next/custom/<str:uid>/", view, name="custom_form_action")]
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
@@ -250,15 +298,21 @@ The four abstract methods must all be present.
            return FormActionDispatch.dispatch(self, request, meta.name, meta)
 
 The skeleton keys its dispatch URL and its ``uid`` by the plain action name, where the bundled backend derives a hashed UID from the scope key and the name.
-The pipeline reads ``file_path`` and ``scope`` of every meta to find the owner rule of the action, so a backend must store both.
-The bundled backend wraps its dispatch view in ``login_not_required``, ``require_http_methods(["GET", "POST"])``, and ``csrf_enforced``, because the pipeline applies the page rule and the default login itself, and a from-scratch backend wraps its own view the same way.
-A route ``generate_urls`` returns that carries ``csrf_exempt``, or that neither enforces CSRF itself nor sits behind ``CsrfViewMiddleware``, is :checkcode:`next.forms.E030`.
 
-``dispatch`` answers an unknown UID with a 404, either by returning ``HttpResponseNotFound`` or by raising :exc:`~django.http.Http404` with a message.
-Every action is declared before the first request, as `RegistryFormActionBackend`_ describes, so the bundled backend raises ``Http404`` on a miss at once, which happens to a form rendered before its action was renamed or removed and to a UID that was never issued.
-A from-scratch backend that keeps its own store fills it from the same declarations and answers a miss with 404 the same way.
-Delegate the validation pipeline to ``FormActionDispatch.dispatch``, which takes the action name and its stored ``ActionMeta``, to reuse form binding, handler invocation, and error re-render.
-Delegating also keeps the authorization of the origin page, which the pipeline performs before any handler runs, so a backend that drives the pipeline by hand answers submissions no page ever approved.
+.. _topics-forms-backends-duties:
+
+A from-scratch backend owes the security duties below, the ones the bundled backend performs, see :doc:`/content/security/actions`.
+
+- It wraps the dispatch view in ``csrf_enforced``, so a cross-site post fails even without ``CsrfViewMiddleware``, and a route no CSRF check guards is :checkcode:`next.forms.E030`.
+- It wraps the view in ``skip_atomic_requests``, because the pipeline opens the transaction itself once the access checks pass.
+- It marks the view ``login_not_required``, because the pipeline applies the page rule and the default login itself.
+- It copies every field of the registration into the ``ActionMeta``, because the pipeline reads ``file_path``, ``scope``, ``public``, ``transport``, and ``atomic`` to choose the owner rule, the transport, and the transaction.
+- It answers an unknown ``uid`` with a 404 and hands a known one to ``FormActionDispatch.dispatch``, which runs the owner rule, the admission of the origin page, and the guards before any handler.
+
+A backend that drives the pipeline by hand instead of delegating answers submissions no page ever approved.
+``dispatch`` answers a miss by returning ``HttpResponseNotFound`` or by raising :exc:`~django.http.Http404` with a message.
+Every action is declared before the first request, as `RegistryFormActionBackend`_ describes, so a miss is a form rendered before its action was renamed or removed or a UID that was never issued.
+A from-scratch backend that keeps its own store fills it from the same declarations.
 The declared return type is ``HttpResponseBase``, because a page that refuses the submission answers with its own response, which may be a streaming one.
 
 RegistryFormActionBackend
@@ -312,7 +366,7 @@ Registering a custom backend
 List the dotted path in ``FORM_ACTION_BACKENDS``.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "FORM_ACTION_BACKENDS": [
@@ -365,14 +419,10 @@ It returns ``None`` when no backend owns the action.
 Testing
 -------
 
-A test that registers an action for one block wraps it in :func:`next.testing.override_form_action`, so the action name does not leak into the next test.
-The helper takes ``form_action_manager.snapshot_actions()`` and the registration diagnostics on entry and restores both on exit.
-A fixture that registers several actions does the same through ``snapshot_actions()`` and ``restore_actions(snapshot)`` of ``form_action_manager``.
-
-A test that registers extra actions on a live registry takes a snapshot first and restores it afterwards.
-``form_action_manager.snapshot_actions()`` and ``form_action_manager.restore_actions(token)`` cover every configured backend and move the ``version`` token on the way back, so a cache keyed on it sees the rollback exactly as it sees a registration.
-They sit on the ``backend.snapshot()`` and ``backend.restore(token)`` contract members, which a project backend implements to be rolled back without reaching into its private state.
-Each token travels back to the backend that minted it, and a backend refuses a token it never handed out rather than applying half of it.
+A test that registers an action for one block wraps it in :func:`next.testing.override_form_action`, which takes ``form_action_manager.snapshot_actions()`` and the registration diagnostics on entry and restores both on exit, so the action name does not leak into the next test.
+A fixture that registers several actions calls ``snapshot_actions()`` and ``restore_actions(snapshot)`` of ``form_action_manager`` itself.
+The pair covers the recorded declarations and every configured backend, and moves the ``version`` token on the way back, so a cache keyed on it sees the rollback exactly as it sees a registration, see `snapshot and restore`_.
+A test that changes ``NEXT_FRAMEWORK`` needs no reload of its own, because the manager rebuilds its backends with every declared action on the next access and again when the override ends.
 
 See :doc:`/content/topics/testing` for the surrounding helpers and fixtures.
 
@@ -387,6 +437,7 @@ The framework validates the backend configuration at startup.
 - :checkcode:`next.forms.E015` reports a ``BACKEND`` dotted path that cannot be imported.
 - :checkcode:`next.forms.E003` reports a backend class outside the ``FormActionBackend`` family.
 - :checkcode:`next.forms.E024` reports an ``OPTIONS["SHAPER"]`` that names no buildable ``ResponseShaper`` class.
+- :checkcode:`next.forms.E025` reports a loaded backend whose ``render_invalid_page`` override declares neither ``uid`` nor ``**kwargs``.
 
 Run ``uv run python manage.py check`` after editing the backend list.
 

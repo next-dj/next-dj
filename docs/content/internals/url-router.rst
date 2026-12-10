@@ -61,7 +61,7 @@ Modules
    It forwards an ``on_intercept`` callback to the walk, which the file router uses to collect the intercepting pages.
 
 ``next.urls.markers``.
-   Hosts the ``DUrl`` and ``DQuery`` annotation markers, the four request/URL/query parameter providers, and the ``get_multi_values`` helper.
+   Hosts the ``DUrl`` and ``DQuery`` annotation markers, the request/URL/query parameter providers, and the ``get_multi_values`` helper.
    See :doc:`/content/topics/dependency-injection` for the marker semantics and the provider order.
 
 ``next.urls.reverse``.
@@ -102,7 +102,7 @@ Resolution algorithm
 
 ``include("next.urls")`` hands Django a single ``TrieURLResolver`` that wraps the lazy sequence of CSRF, form-action, router, and SEO patterns, in that order.
 The SEO source is read through the ``SeoRoutes`` port, because ``next.seo`` imports ``next.urls`` and the manager cannot import it back, and it holds the sitemap routes only while the project serves a sitemap and the robots route only while its source exists at the top of a page root, see :doc:`seo-pipeline`.
-The sequence caches the concatenated pattern list against a three-part version token, one counter bumped by ``route_manager.reload()``, one bumped when form actions register or clear through the form-action manager, and the version of the ``SEO_ROUTES`` source for the SEO routes.
+The sequence caches the concatenated pattern list against a version token made of the counter bumped by ``route_manager.reload()``, the counter bumped when form actions register or clear through the form-action manager, and the version of the ``SEO_ROUTES`` source for the SEO routes.
 ``SEO_ROUTES`` lives in ``next.urls.manager``, ``NextFrameworkConfig.ready()`` moves it right after it binds the SEO port and the seo manager moves it on every reset of its sources, so the token is read as a plain attribute and never through the port.
 A sequence read before the port is bound leaves the seo routes out and caches nothing.
 The counters are read after the pattern build, because expanding page modules can register form actions mid-build, so the cache stays valid for the post-registration state.
@@ -157,7 +157,7 @@ A trail the parser refuses, such as a repeated parameter name, does not abort th
 Route groups and intercepting routes
 ------------------------------------
 
-One walk of a page tree classifies each subdirectory of a directory by its name, through a single function, into four kinds.
+One walk of a page tree classifies each subdirectory of a directory by its name, through a single function, into one of the kinds below.
 A routed directory contributes a URL segment and is walked.
 A group, a name such as ``(auth)``, contributes nothing to the URL or to the URL name.
 An intercept, a name that starts with ``(.``, is walked on its own and never routed, and a malformed one is dropped.
@@ -215,7 +215,7 @@ The views also carry ``next_page_path`` and the ``login_required`` attribute ``L
 Reload mechanics
 ----------------
 
-``route_manager.reload()`` does six things in order.
+``route_manager.reload()`` does the following in order.
 
 1. Rebuilds the backend list from ``PAGE_BACKENDS``, sending ``page_backend_loaded`` once per entry the shared loader instantiates.
 2. Publishes the new list in one assignment, so a read racing the build never sees a partial one.
@@ -224,16 +224,16 @@ Reload mechanics
 5. Clears the Django URL resolver cache.
 6. Emits the ``routes_reloaded`` signal.
 
-``notify=False`` suppresses four of those effects, the per-entry ``page_backend_loaded``, the intercept clear, the URL-cache clear, and ``routes_reloaded``.
+``notify=False`` suppresses the per-entry ``page_backend_loaded``, the intercept clear, the URL-cache clear, and ``routes_reloaded``.
 The version bump and the rebuild itself always happen, which is what lets a receiver of ``routes_reloaded`` reload the backends without re-entering its own signal.
 The next request observes the new patterns without a process restart.
 Long lived processes such as websocket subscribers listen for the signal to refresh cached URL references.
 
-The manager also reloads on two signals of its own accord.
+The manager also reloads of its own accord when one of the signals below fires.
 A ``settings_reloaded`` receiver rebuilds the routers and drops the built URL resolver, so a new ``URL_RESOLVER`` or a new ``PAGE_BACKENDS`` list takes effect without a restart.
 A :data:`~django.test.signals.setting_changed` receiver rebuilds them whenever ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` moves, because a file router memoises the pattern list of each application tree, reads its ``pages()`` includes from the root URLconf, and places its relative ``DIRS`` roots under ``BASE_DIR``, so it would otherwise serve the routes of the previous value.
 That second receiver is what makes :func:`~django.test.override_settings` over ``INSTALLED_APPS``, ``ROOT_URLCONF``, or ``BASE_DIR`` produce the routes of the swapped value.
-Both receivers call the notifying form, so each of them fires ``page_backend_loaded`` and ``routes_reloaded`` as an explicit ``reload()`` does.
+Every receiver calls the notifying form, so each fires ``page_backend_loaded`` and ``routes_reloaded`` as an explicit ``reload()`` does.
 
 Multiple backends
 -----------------
@@ -251,9 +251,9 @@ The same collection pass owns the duplicate parameter report, failing with :chec
 Route introspection
 -------------------
 
-Beside the abstract ``generate_urls``, ``PageBackend`` carries three concrete introspection methods, ``page_roots``, ``components_folder_name``, and ``skip_dir_names``.
+Beside the abstract ``generate_urls``, ``PageBackend`` carries the concrete introspection methods ``page_roots``, ``components_folder_name``, and ``skip_dir_names``.
 They are a public contract, the only thing the system checks and the development watcher read from a backend.
-A fourth, ``serves_page(pattern)``, tells the route table of the client router whether a pattern the backend generated serves a page, see :ref:`topics-router-scope`.
+Another, ``serves_page(pattern)``, tells the route table of the client router whether a pattern the backend generated serves a page, see :ref:`topics-router-scope`.
 It answers ``True`` for a view the file router built and ``None`` for any other, which the router owns and probes with a request, and a backend that knows a route is no page returns ``False``.
 ``next.urls.scope`` builds that table from the resolver tree, and ``next.urls.regex.translate`` carries a converter or ``re_path()`` regex into JavaScript only when both engines read it alike, refusing the rest so the route loads as a document.
 :doc:`/content/howto/write-a-page-backend` shows a subclass of the file router.
@@ -312,7 +312,7 @@ Extension points
 - Subscribe to ``intercept_registered`` to observe each intercept rule the file router publishes.
   It fires once per rule with ``sender=FilePageBackend`` and the ``target_file``, ``file_path``, and ``marker`` keyword arguments, and only after the table accepted the publish.
 
-The four signals above are the whole signal surface of the URL area.
+The signals above are the whole signal surface of the URL area.
 See :doc:`/content/ref/signals` for their payloads and :doc:`/content/topics/signals` for the wider catalog.
 
 See also

@@ -58,7 +58,7 @@ Modules
    ``LinearDependencyResolver``, the plan-free reference resolver the compiled path is checked against, selectable through ``DEPENDENCY_RESOLVER``.
 
 ``next.deps.introspect``.
-   The per-callable memos ``cached_signature``, ``cached_type_hints``, and ``cached_accepts_var_keyword``, the ``introspect_key`` that keys them, and ``forget_introspection_caches`` that empties all three.
+   The per-callable memos ``cached_signature``, ``cached_type_hints``, and ``cached_accepts_var_keyword``, the ``introspect_key`` that keys them, and ``forget_introspection_caches`` that empties them.
    ``prepared_parameter`` sits here too, so the plan compiler and the plan-free resolver fill a parameter from one shared preparation and differ only in the provider they pick.
    Both resolvers and the compiler import this module rather than each keeping a memo of its own.
 
@@ -77,7 +77,7 @@ Modules
    ``DependencyCache`` accumulator, ``bind_dep_cache``, which hangs a dispatch cache on the request and returns the one it replaces, and ``render_dep_cache``, which hands a render the dispatch cache when the request carries one and a fresh dict the request never sees otherwise, so it never answers ``None``.
 
 ``next.deps.errors``.
-   ``DependencyCycleError``, ``UnknownDependencyError``, and ``UnboundObjectError``, the exceptions a graph or a ``DObject`` the resolver cannot serve raises.
+   ``DependencyCycleError``, ``UnknownDependencyError``, ``UnansweredParameterError``, ``UnboundObjectError``, ``MissingKeyError``, and ``AsyncDependencyError``, the exceptions a graph, a parameter, a ``DObject``, a ``Loader``, or an async callable the resolver cannot serve raises.
 
 ``next.deps.context``.
    ``ResolutionContext`` value object passed to every provider, plus the ``RESERVED_KEYS`` frozenset of names excluded from name-based resolution.
@@ -97,7 +97,7 @@ Modules
 
 The signature, type-hint, and plan caches are bounded and evict the least recently used entry once they are full, and a hit moves its entry back to the fresh end.
 The dev reloader re-executes a ``page.py`` on every save and mints fresh function objects, so an unbounded memo keyed by callable would pin every dead function for the life of the process.
-A router reload clears every one of them through ``routes_reloaded``, so a rebuilt route tree never replays a plan compiled against the previous generation of callables.
+A router reload clears every one of them through the ``ROUTES`` source of ``next.caches``, which ``route_manager.reload`` moves before it sends ``routes_reloaded``, so a rebuilt route tree never replays a plan compiled against the previous generation of callables.
 
 Provider order
 --------------
@@ -107,22 +107,19 @@ Each provider claims a parameter through ``can_handle`` at resolve time, or clai
 The compiled plan keeps that order, but a static verdict removes the check from every parameter the provider provably never owns.
 
 Every ``RegisteredParameterProvider`` subclass carries a ``priority`` class attribute, and the resolver sorts the registry by it.
-The thirteen built-in providers pin the values ``0`` through ``1000``, which yields ``ObjectProvider``, ``DependsProvider``, ``ContextByDefaultProvider``, ``PagingProvider``, ``ContextByNameProvider``, ``FormProvider``, ``CleanedDataProvider``, ``HttpRequestProvider``, ``ConsentProvider``, ``UrlByAnnotationProvider``, ``UrlKwargsProvider``, ``QueryParamProvider``, and ``UnservedObjectProvider``.
+:ref:`topics-di-built-in-providers` lists the built-in providers, their priorities, and what each matches.
 ``ObjectProvider`` at ``0`` claims every annotation that names ``DObject``, unions included, and ``UnservedObjectProvider`` at ``1000`` claims the same annotations last and raises :exc:`~django.core.exceptions.ImproperlyConfigured`, so a ``DObject`` parameter that no provider loads fails rather than receiving the raw URL kwarg.
 ``ContextByNameProvider`` and ``UrlKwargsProvider`` rule a ``DObject`` annotation out in ``static_can_handle`` and ``can_handle`` both, so a context value or a URL kwarg of the same name never fills it around ``visible_to``.
 A resolver built over an explicit provider list sees no auto-registered provider, so a ``DObject`` there without ``ObjectProvider`` raises ``UnansweredParameterError`` rather than receiving the raw kwarg.
-``FormProvider`` and ``CleanedDataProvider`` share priority ``40``, and ``HttpRequestProvider`` and ``ConsentProvider`` share ``50``.
-
-See :doc:`/content/topics/dependency-injection` for the single source of truth on this order and what each provider matches.
 
 Custom providers register through ``RegisteredParameterProvider``.
-A subclass that does not set ``priority`` inherits the default ``100``, so it is consulted after every built-in provider.
+A subclass that does not set ``priority`` inherits the default ``100``, so it is consulted after every built-in provider that fills a parameter and before ``UnservedObjectProvider``, which claims only a ``DObject``.
 The resolver sorts the registry by ``priority`` as the primary key and by subclass definition order as the stable tie-break.
 
 A provider handed over by hand sits outside that sort.
 ``prepend_provider`` puts it at the head of the list and ``add_provider`` appends it to the tail, and the auto-registered instances always sit between the two in priority order.
 A prepended provider therefore outranks every built-in one, whatever priority it declares.
-``remove_provider`` drops the instance from whichever of the three it sits in, and an auto-registered one has its class held out of every later rebuild, so a resync started by an unrelated registration does not hand back what the caller took out.
+``remove_provider`` drops the instance wherever it sits, and an auto-registered one has its class held out of every later rebuild, so a resync started by an unrelated registration does not hand back what the caller took out.
 
 Injection plan
 ~~~~~~~~~~~~~~
@@ -130,7 +127,7 @@ Injection plan
 The resolver asks each provider once per callable instead of once per call.
 On the first resolve of a callable it walks the signature and calls ``static_can_handle`` on every provider with the parameter, whose annotation the compiler has already resolved to the real type hint with its ``Annotated`` metadata kept.
 A ``False`` verdict drops the provider for that parameter, ``None`` keeps it as a runtime candidate, and the first ``True`` becomes the terminal provider and ends the walk.
-A verdict outside those three raises ``TypeError`` from the compile rather than changing injection semantics silently, and since no plan is cached the next resolve raises again.
+Any other verdict raises ``TypeError`` from the compile rather than changing injection semantics silently, and since no plan is cached the next resolve raises again.
 A provider that defines no callable ``static_can_handle`` at all is refused with a ``TypeError`` naming the class as it joins the resolver, rather than failing later from inside the compiler.
 
 A marker parameter such as ``Depends`` or ``Context`` ends in its terminal with no candidates, so its resolve calls no ``can_handle`` at all.
@@ -150,13 +147,13 @@ Compiled fillers
 
 A terminal provider is asked once more, through the optional ``compile_resolve`` hook, for the call that fills the parameter from a context alone.
 Whatever that call needs from the signature is read at compile time, so the replay of a ``DUrl["id", int]`` parameter is left with one lookup in the URL kwargs and the coercion itself, rather than taking the annotation apart again on every request.
-The providers behind ``Depends``, ``Context``, ``DUrl``, and ``DObject`` implement it, and a provider that returns ``None`` from it, or defines no hook at all, keeps its plain ``resolve`` on the replay path.
+The providers behind ``Depends``, ``Context``, ``DUrl``, ``DQuery``, the URL kwargs, the request, ``Paging``, and ``DObject`` implement it, and a provider that returns ``None`` from it, or defines no hook at all, keeps its plain ``resolve`` on the replay path.
 The fillers belong to the plan, so every recompile builds them again from the provider list the plan saw.
 
 Depends forms
 -------------
 
-``DependsProvider`` handles a parameter whose default is a ``Depends`` marker, see :doc:`/content/topics/dependency-injection` for the four marker forms.
+``DependsProvider`` handles a parameter whose default is a ``Depends`` marker, see :doc:`/content/topics/dependency-injection` for the marker forms.
 A dependency whose own signature offers nothing to inject is noted the first time it is called and afterwards called directly, because no provider can add a parameter to a signature that has none.
 The note is held per name and checked by identity, so rebinding the name goes back through the full path.
 
@@ -172,16 +169,16 @@ The context names no owner, so a provider cannot ask which callable is being fil
 Nothing needs to, because the plan hands the provider the parameter it was compiled for, and a failed resolve attaches the callable to the error on its way out.
 
 The names in ``RESERVED_KEYS`` (``request``, ``form``, ``cleaned_data``, ``_cache``, ``_stack``, ``_context_data``) are refused by name-based resolution.
-``ContextByNameProvider`` rules them out from its static verdict and the ``Context`` marker reads none of them, so a context key called ``request`` cannot shadow the ``HttpRequest`` provider and the other five stay reserved for the resolver's own inputs.
+``ContextByNameProvider`` rules them out from its static verdict and the ``Context`` marker reads none of them, so a context key called ``request`` cannot shadow the ``HttpRequest`` provider and the other names stay reserved for the resolver's own inputs.
 
 Cache
 -----
 
-Two caches with different lifetimes sit behind a resolve.
+Caches with different lifetimes sit behind a resolve.
 The introspection memos live for the process, and the ``DependencyCache`` lives for one resolution pass.
 
 ``cached_signature`` and ``cached_type_hints`` in ``next.deps.introspect`` hold the inspected signature and the resolved type hints of a callable, and ``cached_accepts_var_keyword`` of the same shape holds whether it declares ``**kwargs``.
-``next.deps.resolver`` imports the three rather than defining them, which is why the plan-free resolver reads the same memos the compiled path fills.
+``next.deps.resolver`` imports these memos rather than defining them, which is why the plan-free resolver reads the same memos the compiled path fills.
 A callable is inspected once per process rather than once per call, so neither the plan compile nor anything the replay asks later reads its annotations again.
 The memo key is the callable itself, or its underlying ``__func__`` paired with a bound flag when it is a method, because a bound method object is recreated on every attribute access and would otherwise miss the memo each time.
 
@@ -190,8 +187,8 @@ A callable no mapping can key is inspected afresh instead of being refused.
 The bounds these memos are held under, and the reload that clears them, are described under `Modules`_.
 
 Each resolution pass owns a ``DependencyCache``.
-It lives on the ``ResolutionContext`` for that pass and holds named dependency values.
-The cache key is the dependency name string alone, with no type component.
+It lives on the ``ResolutionContext`` for that pass and holds the values of named dependencies, keyed by the registered name, of ``Depends(factory)`` callables, keyed by the dotted ``module.qualname`` and address of the factory, and the rows ``DObject`` parameters load, keyed by the model and primary key.
+No key carries a type component.
 
 ``FormActionDispatch.dispatch`` creates a fresh dispatch cache dict on every POST and binds it to the request through ``bind_dep_cache``.
 The cache is shared across each stage of the dispatch, from ``get_initial`` and the factory resolution to the handler call and any re-render after validation failure.
@@ -199,10 +196,10 @@ On a re-render the page context and component context renderers read it back thr
 An ordinary page request that does not pass through the form dispatcher never carries this cache.
 Its page view still shares one cache between ``render()``, the ``@context`` callables, and the metadata callables of that render, passed along the render rather than attached to the request, so the components on the page keep a cache of their own.
 
-Two consequences flow from the cache.
+The cache has the consequences below.
 
 Provider results are never cached.
-   The framework cache memoises named ``Depends("name")`` values and the rows ``DObject`` parameters load.
+   The framework cache memoises ``Depends("name")`` and ``Depends(factory)`` values and the rows ``DObject`` parameters load.
    A provider that must return one value per request keeps its own request-scoped store.
 
 Shared across the dispatch.
@@ -266,6 +263,24 @@ Both live in ``next.deps.scope`` beside ``RequestScope``.
 
 .. automodule:: next.deps.scope
    :members: RequestScope, render_scope, bridged_scope
+
+.. _internals-di-async-cache:
+
+Sharing on an async render
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The once-per-render rule of :ref:`topics-di-resolution-cache` does not depend on the colour of a dependency or of its consumers.
+On an async render a key that two context callables, or two parameters of one call, name is shared through the request scope, so consumers that overlap wait on one run of it.
+A sync dependency runs in a blocking step of its own, ahead of the steps that read it.
+A shared dependency that raises runs once as well, and the scope keeps the error in place of a value and raises it to every reader.
+
+A ``Depends(factory)`` key pairs the dotted ``module.qualname`` with the address of the factory, or of the object a bound method is bound to, so two lambdas or two closures that share one path keep their own values.
+Two context callables of a page that name one factory share its run even while they overlap.
+A factory that raises under a key the scope does not share leaves nothing in the cache, so the next consumer calls it again.
+
+The context phase of a page is one render unit, with one cache and one request scope.
+Two async deferred jobs compute a value they both ask for once each, because the scope keys a value by its name or factory alone while the props and template context of two jobs differ.
+A sync deferred job, on the request thread or a pool thread, resolves against a cache of its own and never waits on a value another job computes, so a value bound to the database connection of one thread never reaches another.
 
 Segment runner
 ~~~~~~~~~~~~~~

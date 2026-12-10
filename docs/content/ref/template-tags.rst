@@ -129,7 +129,7 @@ Put the slot in the component body itself to fill a slot.
 Resolution misses
 ~~~~~~~~~~~~~~~~~
 
-A ``{% component %}`` name that does not resolve has three outcomes, selected by ``NEXT_FRAMEWORK["STRICT_LOADING"]`` and ``settings.DEBUG``.
+The outcome of a ``{% component %}`` name that does not resolve is selected by ``NEXT_FRAMEWORK["STRICT_LOADING"]`` and ``settings.DEBUG``.
 
 With ``STRICT_LOADING`` the tag raises ``TemplateSyntaxError`` at render time, so a typo fails the page rather than being silently dropped.
 The message reads ``component 'card' not found from <path>, did you mean 'cards'?``, with the hint present when a close match exists among the component names visible to the rendering template.

@@ -161,7 +161,7 @@ Without a reporter every contained failure is logged with its traceback on the `
 ``BOUNDARIES["REPORTER"]`` names a callable that sends the failure to an error tracker and returns the reference to show.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "BOUNDARIES": {"REPORTER": "dashboard.reporting.report"},

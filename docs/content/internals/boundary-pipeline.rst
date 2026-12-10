@@ -14,7 +14,7 @@ Read :doc:`/content/topics/boundaries/index` first for what a boundary is and ho
 Where to start
 --------------
 
-A contributor who fixes a bug here opens three to five files, and the step that misbehaves tells which.
+A contributor who fixes a bug here opens a few files, and the step that misbehaves tells which.
 
 .. list-table::
    :header-rows: 1
@@ -177,10 +177,10 @@ It takes events with the driver's monotonic ``now`` and answers with commands.
    The commands it answers with.
    ``Emit`` is the batch to write, ``Wake`` asks for a ``tick`` at an instant, and ``Finish`` ends the response and carries the totals.
 
-Two drivers execute the commands.
+The drivers execute the commands.
 ``ThreadDriver`` runs on the request thread, serves request-lane units in the body generator, steals its own queued pool units while it waits, and reports every lane into one inbox.
 ``AsyncDriver`` runs on the server loop and turns every wait into an await.
-``coordinator/drivers/base.py`` holds what both share, the bookkeeping of runs, the counting of loader jobs from admission, and the log that tells a SQLite project its boundaries ran one after another.
+``coordinator/drivers/base.py`` holds what the drivers share, the bookkeeping of runs, the counting of loader jobs from admission, and the log that tells a SQLite project its boundaries ran one after another.
 ``permits.py`` bounds the request-lane work under ASGI across the whole process.
 
 The task runner
@@ -235,12 +235,12 @@ A job commanded twice, settled twice, or emitted twice raises ``InvariantError``
 Lanes, admission and deadlines
 ------------------------------
 
-A job runs on one of two lanes.
+A job runs on the pool lane or the request lane.
 The pool lane is the ``BoundaryExecutor`` that ``DEFER["EXECUTOR"]`` names, by default the bounded process-wide ``LaneExecutor`` of ``next/defer/executors/pool.py``.
 The request lane is the thread that ran the view, and under ASGI it is one hop onto that thread.
 Sync work of a job always runs on a lane, and the ``async def`` callables it meets run through ``next.bridge`` while the job's thread waits, see :doc:`/content/topics/boundaries/async`.
 
-A ``Placement`` says where one job goes and why.
+A ``LaneChoice`` of ``next/defer/markers.py`` says where one job goes and why, its ``reason`` a ``LaneRule`` that forces the request lane or a ``PoolVerdict``, and its ``lane`` derived from that reason so the two never drift.
 A request-lane rule forces it onto the request thread, in the precedence of ``LaneRule``.
 The rules are a transaction around the view, SQLite, per-connection state no backend replays, thread-local state no backend replays, and an opt-out.
 A job no rule forces goes to the pool unless the process is busy.
@@ -266,7 +266,7 @@ The ``Abandon`` command stops the wait for running units and drops the queued po
 State
 -----
 
-Three kinds of state exist, and a fix often belongs to the wrong one.
+The kinds of state are listed below, and a fix often belongs to the wrong one.
 
 On the request
    ``RequestState`` in ``next/defer/state.py`` sits on ``request.next.defer``, one slot of the namespace of :ref:`ref-request-next`.
@@ -314,7 +314,7 @@ The seams, the storages, and the bindings are in :doc:`/content/ref/defer`, and 
 Database connections on pool threads
 ------------------------------------
 
-A pool thread has its own Django connections, so it needs three kinds of care.
+A pool thread has its own Django connections, so it needs the kinds of care listed below.
 
 Hygiene
    ``executors/hygiene.py`` runs around every task.

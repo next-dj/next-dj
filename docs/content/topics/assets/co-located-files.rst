@@ -14,7 +14,7 @@ Stem convention
 ---------------
 
 A stem is the filename without the extension.
-Discovery groups stems into three roles.
+Discovery groups stems into the roles below.
 
 ``template`` role.
    Default stem ``template``.
@@ -48,7 +48,7 @@ Recognised extensions
 ---------------------
 
 Each stem accepts the extension of every registered asset kind.
-The framework ships three kinds.
+The framework ships the kinds in the table below.
 
 .. list-table::
    :header-rows: 1
@@ -161,7 +161,7 @@ Common patterns
 
 A ``layout.css`` at the root applies to every page under that layout because layout assets enter the collector first.
 A ``layout.css`` at an inner layout scopes the styles to pages below that layout only.
-:doc:`/content/howto/ship-a-site-wide-stylesheet` walks through the site-wide case and the two spellings that join it.
+:doc:`/content/howto/ship-a-site-wide-stylesheet` walks through the site-wide case and the other spellings that join it.
 Use ``component.js`` for plain behaviour and ``component.mjs`` when the script depends on ECMAScript module imports.
 
 See also

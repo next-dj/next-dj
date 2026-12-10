@@ -10,7 +10,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDi
 
 from next.deps import Depends
 from next.forms import Form, PermissionOutcome
-from next.forms.backends import ActionRegistration
+from next.forms.backends import ActionRegistration, FormActionBackend
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.forms.signals import action_dispatched
@@ -58,8 +58,8 @@ def echo_form(widget: django_forms.Widget) -> type[django_forms.Form]:
 def register_page_action(
     name: str, form_class: type[django_forms.Form], file_path: str
 ) -> None:
-    """Register a page-scoped form action through the default backend."""
-    form_action_manager.default_backend.register_action(
+    """Register a page-scoped form action through the form action manager."""
+    form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=file_path,
@@ -68,6 +68,14 @@ def register_page_action(
             public=True,
         )
     )
+
+
+def serve_form_backends(
+    monkeypatch: pytest.MonkeyPatch, *backends: FormActionBackend
+) -> None:
+    """Serve the form actions through `backends` alone until the test or a reset ends."""
+    monkeypatch.setattr(form_action_manager, "_backends", list(backends))
+    monkeypatch.setattr(form_action_manager, "_loaded", True)
 
 
 @contextmanager

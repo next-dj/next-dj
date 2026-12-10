@@ -48,6 +48,8 @@ The default is used when the key is absent from the query string.
 A request to ``/?show=8`` injects ``show=8`` as an ``int``.
 A request to ``/`` injects the default ``3``.
 
+.. _howto-read-query-parameters-coercion:
+
 Type coercion
 ~~~~~~~~~~~~~
 
@@ -93,7 +95,7 @@ The annotation drives coercion of the raw query string.
    A value no member carries answers ``400``.
 
 ``DQuery[list[T]]``.
-   Three wire formats are accepted, but only one is consulted per request.
+   The wire formats below are accepted, but only one is consulted per request.
    ``request.GET.getlist(name)`` runs first.
    When it returns more than one value, the plain repeated form ``?brand=Acme&brand=Globex`` is used as-is.
    When the plain value is empty, the resolver falls back to the bracket form ``?brand[]=Acme&brand[]=Globex``.
@@ -106,7 +108,7 @@ Any other type, such as ``time``, ``tuple[int, ...]``, ``set[int]``, or ``int | 
 A scalar parameter that is absent from the query string receives the declared default, or ``None`` when no default is given.
 An empty value, such as ``?show=`` from a form field left blank, reads as absent for every scalar type but ``str``, which receives the empty string.
 The default never stands in for a value that does not parse.
-A ``DQuery[list[T]]`` parameter that is absent in all three wire formats returns the declared default, or an empty list when no default is given.
+A ``DQuery[list[T]]`` parameter that is absent in every wire format returns the declared default, or an empty list when no default is given.
 
 Read several typed parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -129,13 +131,13 @@ Each annotation drives its own coercion.
    ) -> dict:
        return {"q": q, "page": page, "in_stock": in_stock, "brands": list(brand)}
 
-List elements follow the same three wire formats described above under *Type coercion*.
+List elements follow the same wire formats described under :ref:`howto-read-query-parameters-coercion`.
 
 Build a typed snapshot once
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When several callables need the same filter set, parse it once into a frozen dataclass and register the parser as a named dependency.
-``get_multi_values`` reads a multi-value parameter through the same three wire formats as ``DQuery[list[T]]``.
+``get_multi_values`` reads a multi-value parameter through the same wire formats as ``DQuery[list[T]]``.
 
 A parameter named ``request`` receives the request with or without an :class:`~django.http.HttpRequest` annotation, and the annotation documents the type.
 

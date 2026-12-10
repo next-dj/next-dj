@@ -12,6 +12,32 @@ next.dj supports ModelForms anywhere a plain ``Form`` works.
    :local:
    :depth: 2
 
+.. _topics-forms-modelforms-row:
+
+How a form gets its row
+-----------------------
+
+An edit form loads the row it changes through one of the mechanisms below, and the first that fits the page is the one to use.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 45 25
+
+   * - Mechanism
+     - When it fits
+     - Detail
+   * - ``Meta.instance_from_url``
+     - The URL captures a field that finds the row, the default for an edit page.
+     - `Loading an instance from the URL`_
+   * - ``get_form_kwargs`` with ``DObject``
+     - The route captures the primary key under the name of the ``DObject`` parameter, or the constructor needs further arguments such as a ``prefix`` or the owner of a new row.
+     - `Scoping the lookup`_
+   * - ``get_initial`` returning the row
+     - The lookup filters on more than the URL kwargs.
+     - `Custom get_initial escape hatch`_
+
+A handler registered through ``@action(form_class=...)`` gets its row through the same hooks on that form class, see :ref:`topics-forms-actions-form-kwargs`.
+
 Base class setup
 ----------------
 
@@ -24,9 +50,9 @@ Declaring it is enough to make it reachable by name from any template, and the a
 
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["slug", "title", "body"]
@@ -50,7 +76,11 @@ A string names a URL kwarg that doubles as the model lookup field.
 .. code-block:: python
    :caption: notes/pages/notes/edit/[slug]/page.py
 
-   class NoteEditForm(next.forms.ModelForm):
+   from notes.models import Note
+
+   from next.forms import ModelForm
+
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["slug", "title", "body"]
@@ -66,7 +96,11 @@ A dict maps a URL kwarg name to a different model lookup field for the case wher
 .. code-block:: python
    :caption: notes/pages/notes/edit/[int:id]/page.py
 
-   class NoteEditForm(next.forms.ModelForm):
+   from notes.models import Note
+
+   from next.forms import ModelForm
+
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["slug", "title", "body"]
@@ -81,7 +115,7 @@ The :checkcode:`next.forms.E006` check resolves only the first segment of such a
 Lookup behaviour
 ~~~~~~~~~~~~~~~~
 
-The declarative key has two boundary behaviours worth stating plainly.
+The declarative key has boundary behaviours worth stating plainly.
 
 A missing URL kwarg yields a 404.
 A page whose route captures no ``[slug]`` segment addresses no row, so ``get_initial`` raises ``Http404`` both when the form renders there and when a submission names that page as its origin.
@@ -128,10 +162,10 @@ It looks the row up by primary key, so the route captures the key under the name
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["slug", "title", "body"]
@@ -151,15 +185,19 @@ Before and after
 Without ``Meta.instance_from_url``, an edit form loads the article twice and maps each field by hand.
 
 .. code-block:: python
-   :caption: before, manual lookup duplicated across get_initial and on_valid
+   :caption: wiki/pages/articles/[slug]/edit/page.py, before, manual lookup duplicated across get_initial and on_valid
 
    from django.http import HttpRequest
+   from django.shortcuts import get_object_or_404
+   from wiki.models import Article
 
-   class ArticleEditForm(next.forms.Form):
-       article_id = next.forms.IntegerField(widget=next.forms.HiddenInput)
-       slug = next.forms.CharField()
-       title = next.forms.CharField()
-       body_md = next.forms.CharField(required=False)
+   from next.forms import CharField, Form, HiddenInput, IntegerField, redirect_to_origin
+
+   class ArticleEditForm(Form):
+       article_id = IntegerField(widget=HiddenInput)
+       slug = CharField()
+       title = CharField()
+       body_md = CharField(required=False)
 
        @classmethod
        def get_initial(cls, request: HttpRequest, slug=None):
@@ -184,9 +222,13 @@ Without ``Meta.instance_from_url``, an edit form loads the article twice and map
 Every piece of that plumbing exists only to relocate the instance the page already addressed in its URL.
 
 .. code-block:: python
-   :caption: after, instance loading is a single declarative line
+   :caption: wiki/pages/articles/[slug]/edit/page.py, after, instance loading is a single declarative line
 
-   class ArticleEditForm(next.forms.ModelForm):
+   from wiki.models import Article
+
+   from next.forms import ModelForm
+
+   class ArticleEditForm(ModelForm):
        class Meta:
            model = Article
            fields = ["slug", "title", "body_md"]
@@ -209,13 +251,14 @@ A create page therefore takes a class of its own, without the key, so ``self.sav
 
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class NoteForm(next.forms.ModelForm):
+   class NoteForm(ModelForm):
        class Meta:
            abstract = True
            model = Note
            fields = ["slug", "title", "body"]
+           login_required = True
 
    class NoteCreateForm(NoteForm):
        class Meta(NoteForm.Meta):
@@ -227,6 +270,7 @@ A create page therefore takes a class of its own, without the key, so ``self.sav
 
 ``NoteCreateForm`` serves ``notes/new/`` and ``NoteEditForm`` serves ``notes/edit/[slug]/``, each under its own action name.
 Both heirs register, see :ref:`topics-forms-actions-abstract`.
+The heirs inherit ``login_required`` from the base, since a form in ``notes/forms.py`` answers no page rule and states its access on its ``Meta``.
 
 In a project whose scope is the user, the create form hands the owner to the new row from its own ``get_form_kwargs``.
 
@@ -235,10 +279,10 @@ In a project whose scope is the user, the create form hands the owner to the new
 
    from notes.models import Note
 
-   import next.forms
    from next import Depends
+   from next.forms import ModelForm
 
-   class NoteCreateForm(next.forms.ModelForm):
+   class NoteCreateForm(ModelForm):
        class Meta:
            model = Note
            fields = ["slug", "title", "body"]
@@ -293,10 +337,10 @@ Define ``get_initial`` only when the lookup the page needs cannot be expressed b
    from django.shortcuts import get_object_or_404
    from notes.models import Note
 
-   import next.forms
    from next import Depends
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -326,7 +370,7 @@ See :doc:`validation-rerender` for the re-render pipeline.
 System checks
 -------------
 
-Three checks guard ``Meta.instance_from_url``, and ``uv run python manage.py check`` surfaces them before a request ever arrives.
+The checks below guard ``Meta.instance_from_url``, and ``uv run python manage.py check`` surfaces them before a request ever arrives.
 
 :checkcode:`next.forms.E006` fires when ``instance_from_url`` names a field that does not exist on the model.
 Correct the field name, or use the dict form to map the URL kwarg to the real model field.

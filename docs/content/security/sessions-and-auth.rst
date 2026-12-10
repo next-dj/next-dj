@@ -20,7 +20,7 @@ Session rotation follows from that.
 The framework never calls :func:`django.contrib.auth.login` or :func:`django.contrib.auth.logout`, so the key cycling those two perform against session fixation stays in project code that calls them.
 A login rendered through a form action is an ordinary handler calling the ordinary helper.
 
-The framework reads the user itself in two places, the access rule of the page tree and the action guard.
+The framework reads the user itself in the access rule of the page tree and in the action guard.
 A ``login_required()`` or ``permission_required()`` that a ``page.py`` declares tests ``request.user.is_authenticated`` and ``user.has_perm`` before the page, its actions, and its zones run, and it redirects an anonymous visitor to ``LOGIN_URL`` with the full path as ``next``, see :ref:`topics-permissions-tree`.
 The same declaration in a ``component.py`` hides the component from a refused user, which renders it as an empty string with no redirect.
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` or a listed ``LoginRequiredMiddleware`` asks the same login of every page, action, and zone that declares nothing, see :ref:`topics-access-default-login`.
@@ -45,20 +45,24 @@ Under the default login an intercept that declares nothing requires a login even
 Where the framework writes to the session
 -----------------------------------------
 
-One subsystem writes, the multi-step ``FormWizard``.
+Two subsystems write, the multi-step ``FormWizard`` and the WebSocket ticket negotiation of realtime streams.
 The posted data of each step is persisted between requests so the flow can span several POSTs, and the store is a ``FormWizardBackend`` chosen through ``FORM_WIZARD_BACKEND``.
 The dispatcher validates every step again from that data before ``done``, so a stored step never reaches ``done`` without passing its form.
 
 The bundled ``SessionFormWizardBackend`` writes one ``_next_wizard`` key into ``request.session``, a table of the visitor's drafts by storage id, capped at ``MAX_DRAFTS`` and pruned of drafts older than ``SESSION_COOKIE_AGE`` on every write.
 The bundled ``CacheFormWizardBackend`` writes the same table to the Django cache under ``next_wizard:<session_key>`` instead and forces a session to exist so the key has something to hang on, which means it depends on the session even though the bytes live elsewhere.
-Both need ``django.contrib.sessions`` installed, and ``manage.py check`` reports :checkcode:`next.forms.W004` when a wizard is registered without it.
+Each needs ``django.contrib.sessions`` installed, and ``manage.py check`` reports :checkcode:`next.forms.W004` when a wizard is registered without it.
 
-Two consequences follow for a wizard that collects anything sensitive.
+Consequences follow for a wizard that collects anything sensitive.
 Partially entered data sits in the store from the first step until the flow finishes, so it outlives the request that entered it and inherits the retention of whatever store holds it, the session cookie or table for one backend and the cache timeout for the other.
 The dispatcher clears the draft once ``done`` returns a successful response and its transaction commits, and a flow the visitor abandons is cleared by session or cache expiry alone, so set ``SESSION_COOKIE_AGE`` or the cache ``TIMEOUT`` to a window the data deserves.
 
 A cookie-backed session engine is the sharpest edge here, because a signed cookie session carries every step's posted data to the browser and back on every request.
 Use a server-side engine for a wizard that gathers data the visitor should not hold, see :doc:`/content/topics/forms/wizard-backend`.
+
+A WebSocket ticket negotiation under the default ``SessionBinding`` creates a session for a visitor without a live one and sets its cookie.
+``SessionBinding.issue`` calls ``session.create()`` for that visitor, so anonymous traffic that negotiates a socket on a stream page adds session rows to the store.
+``SignedCookieBinding`` stores nothing on the server and sets a signed ``next_visitor`` cookie instead, see :ref:`topics-realtime-signed-cookie` and the session paragraph of :doc:`/content/topics/realtime`.
 
 Where the CSRF token ends up in HTML
 ------------------------------------

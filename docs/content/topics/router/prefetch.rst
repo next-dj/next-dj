@@ -6,6 +6,11 @@ Prefetch and speculation
 The router fetches a page the visitor is about to open before the click, so the navigation applies an answer that is already in memory.
 The ``intent`` bundle carries this prefetch for the links the router owns, and Speculation Rules hand the links it does not own to the browser.
 
+.. warning::
+
+   A prefetch renders the target page, so its context callables run on a hover or a press the visitor may never follow, and at the full depth of a press its deferred jobs run too.
+   A page whose context code acts on a visit, such as counting a view or consuming a one-time link, declares ``page.router(prefetch=False)``, see `Counting visits`_.
+
 .. contents::
    :local:
    :depth: 1
@@ -41,7 +46,7 @@ Under ``"off"`` the attribute turns nothing on.
    </aside>
    <a href="/invites/accept/" data-next-prefetch="off">Accept the invite</a>
 
-A link is prefetched only when the router would take it over, see :doc:`index`, when its ``target`` stays in the page, and when it carries no ``download`` and no ``rel="external"``.
+A link is prefetched only when the router would take it over, see :ref:`ref-router-takeover`, when its ``target`` stays in the page, and when it carries no ``download`` and no ``rel="external"``.
 Under the default ``ROUTER["SCOPE"]`` of ``"pages"`` that rules out every route of the route table that is no page, so a hover never sends a request to a plain Django view.
 A link on or inside an element with ``data-next-prefetch="off"``, ``data-next-confirm``, or ``data-next-action`` is never prefetched.
 Nothing is prefetched while the tab is hidden, while the browser reports Save-Data, or on a connection the browser rates ``2g`` or ``slow-2g``.
@@ -92,7 +97,7 @@ A press of a link starts the page request before the click, so the click adopts 
 ``"off"``
    Every press stays at the shell depth.
 
-``data-next-press`` on a link or an element around it overrides the setting for the links inside, with the same three values.
+``data-next-press`` on a link or an element around it overrides the setting for the links inside, with the same values.
 The press follows the other prefetch rules of this page, so ``ROUTER["PREFETCH"] = "off"``, ``data-next-prefetch="off"``, a hidden tab, Save-Data, and a ``2g`` connection turn it off with every other prefetch.
 A path the router fetches as a plain document sends no press request either.
 
@@ -191,7 +196,7 @@ The declaration refuses a layer prefetch of the page too, and of an intercept th
 The server's answers
 --------------------
 
-The server refuses a prefetch before any render in two cases, and :doc:`sessions` lists them.
+The server refuses a prefetch before any render in the cases :doc:`sessions` lists.
 The browser reacts to each.
 
 ``204`` with an empty body

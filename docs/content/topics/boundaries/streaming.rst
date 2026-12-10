@@ -3,7 +3,7 @@
 Streaming
 =========
 
-A response that holds a ``stream`` boundary is delivered in one of two ways, decided once per request before the shell renders.
+A response that holds a ``stream`` boundary is either streamed or assembled inline, decided once per request before the shell renders.
 A streamed response sends the shell at once and writes each boundary as its job settles, and a response assembled inline runs the same jobs in parallel and sends the finished page in one piece.
 Either way the jobs run concurrently wherever their lanes allow, so a slow boundary costs its own time rather than the sum of all of them, see :doc:`async`.
 
@@ -57,7 +57,7 @@ A project subclasses ``DeliveryPolicy`` for a rule of its own, and its ``deliver
 The server
 ----------
 
-Two facts of the deployment decide whether a stream helps, and ``DEFER["SERVER"]["BACKEND"]`` names the ``ServerProbe`` that answers them once per request, ``next.defer.DefaultServerProbe`` by default.
+Facts of the deployment decide whether a stream helps, and ``DEFER["SERVER"]["BACKEND"]`` names the ``ServerProbe`` that answers them once per request, ``next.defer.DefaultServerProbe`` by default.
 Its answer is a ``ServerFacts``, whose ``incremental`` says that each write reaches the client as it happens, and whose ``concurrent`` says that the server serves other requests while this one streams.
 Each answer carries the fact that decided it, ``incremental_reason`` and ``concurrent_reason``, and ``reason`` names the one that holds a stream back.
 A server that is not incremental assembles every page inline under ``buffered``, whatever ``SYNC_WORKERS`` says, and one that is not concurrent follows ``SYNC_WORKERS`` under ``sync_worker``.
@@ -99,12 +99,16 @@ A project subclasses ``ServerProbe`` for a host of its own, and its ``facts(requ
                concurrent_reason="host",
            )
 
+The development server streams as well.
+The ``manage.py runserver`` of next.dj serves the project over ASGI once uvicorn is installed, and over Django's threaded WSGI server otherwise, see :doc:`/content/intro/install`.
+Both claim to be concurrent and incremental, so a page with a ``loading.djx`` shows its loading UI first under either, and the ``X-Next-Stream`` header of `What a deployment got`_ confirms it.
+
 .. _topics-boundaries-streaming-observing:
 
 What a deployment got
 ---------------------
 
-Three places tell why a page did not stream.
+The places below tell why a page did not stream.
 
 The header
    Under ``DEBUG`` a response with boundaries names its delivery in ``X-Next-Stream``, ``inline (buffered)`` for instance, and lists its boundaries in ``X-Next-Boundaries``.

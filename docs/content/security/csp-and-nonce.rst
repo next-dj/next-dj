@@ -52,17 +52,34 @@ A custom template without ``{nonce_attr}`` renders a tag the policy refuses whil
 The runtime carries it on
 -------------------------
 
-The runtime remembers the nonce of the script that bootstrapped it, read from ``document.currentScript.nonce``, or, for a ``type="module"`` runtime that has no ``currentScript``, from the first ``<script nonce>`` in the document, and copies it onto every element it injects for a co-located asset delta, a script, a module, a ``<link rel="stylesheet">``, and an inline ``<style>`` alike, and onto the scripts chunk and, under ``DEBUG``, the dev chunk it fetches.
+The runtime remembers the nonce of the script that bootstrapped it, read from ``document.currentScript.nonce``.
+A ``type="module"`` runtime has no ``currentScript``, so it reads the nonce of the first ``<script nonce>`` in the document instead.
+The runtime copies that nonce onto every element it injects for a co-located asset delta, a script, a module, a ``<link rel="stylesheet">``, and an inline ``<style>`` alike.
+It copies it as well onto the scripts chunk and, under ``DEBUG``, the dev chunk it fetches.
+
 The nonce is the only attribute the runtime carries over from the page.
 An element it builds for a patch-inserted asset takes a fixed attribute set, so an ``integrity`` or ``crossorigin`` attribute a backend writes into its tag templates reaches the browser on a full render alone, see :doc:`/content/topics/partial-rendering/limitations`.
+
+.. _security-csp-patch-scripts:
 
 Scripts in patches never run
 ----------------------------
 
 A ``<script>`` inside patch HTML is never executed by any insertion path.
-The applier removes every script element from parsed patch HTML before it reaches the document.
+The applier removes every executable script element from parsed patch HTML before it reaches the document.
 The sweep reaches into the content of every ``<template>`` in the patch as well, nested ones included, because a ``{% #consented %}`` block keeps its body in a template and revealing it would otherwise run a script the patch carried.
 This is structural neutralisation, not a parser side effect, so there is no element for the browser to evaluate and no nonce question to answer.
+
+A data block, which the browser never runs, passes the applier unchanged.
+Its ``type`` is one of the values below, compared without regard to case.
+
+- ``application/json``, or an ``application/<name>+json`` type such as ``application/ld+json``.
+- ``text/template`` or ``text/x-template``.
+- ``text/html``.
+- ``text/plain``.
+
+A type with parameters, such as ``application/json; charset=utf-8``, matches none of them, so the applier removes its script.
+A data block runs nothing and arrives as written, so project code that later inserts its content into the DOM inserts server markup, and the server escapes user content in it.
 
 Behaviour arrives only through the co-located asset manifest, whose scripts are nonced, and through the ``event`` verb, which carries no code.
 A widget that relied on an inline initialiser in its markup moves to a co-located module, see :doc:`/content/topics/partial-rendering/co-located-js`.
@@ -71,10 +88,10 @@ With the runtime's dev mode on, that is with Django ``DEBUG``, the runtime print
 What the applier does not remove
 --------------------------------
 
-The removal covers ``<script>`` elements and nothing else.
+The removal covers executable ``<script>`` elements and nothing else.
 An event-handler attribute such as ``onclick``, an ``<iframe srcdoc>`` carrying a document of its own, and a ``javascript:`` href all reach the live document exactly as the server wrote them, because each one is an attribute rather than an element the applier can cut out.
 
-A project running under a nonce policy without ``'unsafe-inline'`` already has its defence, since the browser refuses all three.
+A project running under a nonce policy without ``'unsafe-inline'`` already has its defence, since the browser refuses each of them.
 A project running without a CSP has one defence left, the template's own auto escaping, which is what keeps an untrusted value from becoming an attribute in the first place.
 Never build patch HTML by string concatenation around a request value, and never ``mark_safe`` a value the request supplied, see :doc:`di-and-untrusted-input`.
 
@@ -94,12 +111,15 @@ The framework therefore treats a minted nonce as one visitor's, and a response w
 While a nonce is active, ``manage.py check`` warns about every page whose ``cache`` a CDN may hold, since none of them reaches the edge.
 A site that caches pages on a CDN sets ``CSP_NONCE`` to ``False`` and admits its scripts by hash or by source instead, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 
-strict-dynamic as a recommendation
-----------------------------------
+.. _security-csp-strict-dynamic:
+
+``'strict-dynamic'`` as a recommendation
+----------------------------------------
 
 ``'strict-dynamic'`` lets a script already trusted by a nonce load further scripts without each one needing its own nonce in the policy.
 It pairs well with the runtime, because the nonced bootstrap loads the asset scripts and the vendor loaders insert their own, and ``'strict-dynamic'`` propagates the trust to them.
-The framework carries the nonce and refuses to run inline patch scripts, and everything past that is your policy to author and verify against your own threat model.
+The trust is transitive, so whatever a vendor loader inserts runs under the policy, and the project admits only loaders it vets.
+The framework carries the nonce and refuses to run inline patch scripts, and the project authors the rest of the policy and verifies it against its own threat model.
 
 Framing a page
 --------------

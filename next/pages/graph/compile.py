@@ -6,13 +6,9 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from next.deps.introspect import (
-    HINT_ERRORS,
-    cached_signature,
-    cached_type_hints,
-    prepared_parameter,
-)
+from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.providers import READS_EVERY
+from next.introspect import HINT_ERRORS
 
 
 if TYPE_CHECKING:

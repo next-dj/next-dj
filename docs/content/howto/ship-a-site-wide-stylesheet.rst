@@ -76,8 +76,8 @@ A stylesheet hosted elsewhere is written as the URL it already has, in the same 
 The URL carries a scheme, so it reaches the document unchanged.
 Both tags prepend, and the collector preserves the order they were written in.
 
-Choosing between the three
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+Choosing a spelling
+~~~~~~~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1

@@ -20,7 +20,7 @@ Walkthrough
 Point the build at a staticfiles directory
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Django reads two kinds of source directory, an application ``static/`` directory and any directory listed in ``STATICFILES_DIRS``.
+Django reads source files from an application ``static/`` directory and from any directory listed in ``STATICFILES_DIRS``.
 Either one works, and the choice is about who owns the bundle.
 
 Write the output into the application that ships the design when one application owns it.
@@ -133,7 +133,7 @@ See also
 
 .. seealso::
 
-   :doc:`ship-a-site-wide-stylesheet` for the three spellings of a site-wide stylesheet.
+   :doc:`ship-a-site-wide-stylesheet` for the spellings of a site-wide stylesheet.
    :doc:`/content/topics/assets/name-resolution` for the rule that decides a name from a URL.
    :doc:`/content/deployment/static-files` for ``collectstatic`` and the manifest.
    :doc:`/content/howto/build-a-custom-asset-backend` for resolving URLs through a bundler manifest instead.

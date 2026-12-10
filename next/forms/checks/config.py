@@ -1,6 +1,5 @@
 """System checks for the `NEXT_FRAMEWORK` keys the forms subsystem reads."""
 
-import inspect
 from collections.abc import Callable
 
 from django.conf import settings
@@ -38,6 +37,7 @@ from next.forms.drafts import (
     usable_options,
 )
 from next.forms.manager import form_action_manager
+from next.introspect import signature_of
 
 
 _FORM_ACTION_BACKEND_SETTINGS_KEY = "FORM_ACTION_BACKENDS"
@@ -152,7 +152,7 @@ def _takes_uid(method: Callable[..., object]) -> bool:
     return any(
         parameter.kind is parameter.VAR_KEYWORD
         or (parameter.name == "uid" and parameter.kind is not parameter.POSITIONAL_ONLY)
-        for parameter in inspect.signature(method).parameters.values()
+        for parameter in signature_of(method).parameters.values()
     )
 
 

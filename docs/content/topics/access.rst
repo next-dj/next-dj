@@ -5,6 +5,7 @@ Page access
 
 A ``page.py`` declares who may reach its page, and with ``inherit=True`` every page below it, in the words of :func:`~django.contrib.auth.decorators.login_required` and :class:`~django.contrib.auth.mixins.PermissionRequiredMixin`.
 The framework checks the declarations on the page view, on every action posted from that part of the tree, and on every zone request of its pages.
+A check written once for the page therefore covers its form posts and partial requests as well, which removes the class of bug where an AJAX or partial path forgets the check its page performs.
 Inheritance is opt-in as it is for ``@context("name", inherit_context=True)``, see :doc:`context`.
 
 .. contents::
@@ -78,6 +79,11 @@ A declaration without ``inherit`` stays on its own page, and nothing else reache
 The right column is what ``manage.py permissions`` prints in its ``Access`` column for each page.
 The permission of ``notes/`` binds that page alone, so ``invoice/`` never asks it.
 
+.. warning::
+
+   A declaration without ``inherit=True`` leaves open every page added below its directory later, and no system check reports those pages.
+   Turn ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` on so a page that declares nothing asks for a login, see :ref:`topics-access-default-login`, and read the output of ``manage.py permissions`` before each release.
+
 .. _topics-access-declaring-page:
 
 A directory without a page
@@ -146,13 +152,16 @@ Login by default
 A project that closes every page unless it opens it turns the default login on.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "LOGIN_REQUIRED": True,
    }
 
-The key defaults to ``False``.
+The key defaults to ``False`` to match Django, where a view stays open until ``LoginRequiredMiddleware`` closes it.
+A project that adopts next.dj beside views of its own therefore keeps the access those views had.
+The cost is that a page without a declaration is open, so once the project declares access anywhere :checkcode:`next.forms.W018` reports every action that no declaration covers.
+
 Listing :class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` or a subclass of it in ``MIDDLEWARE`` turns the default login on the same way, with or without the key.
 Under either one every page, action, and zone request whose rule asks nothing and is not public requires a logged-in user, and a component follows the page or the zone it renders in.
 The answer is the same in both modes, a redirect to ``LOGIN_URL`` with the full path as ``next``, or to the login URL and the field name a listed subclass of the middleware gives through ``get_login_url()`` and ``get_redirect_field_name()``.
@@ -199,12 +208,34 @@ The framework sets that mark on the view of every page whose rule is public, so 
      - Not applicable.
      - Counts as an access declaration that opens its actions on purpose, so they draw no warning.
 
+.. _topics-access-actions:
+
 Actions, zones, and components
 ------------------------------
 
 The rule of a page binds every way that page delivers content.
+Who may post to an action depends on where the action is declared.
 
-- An action declared in a file of the tree answers to the rule of the page in the directory of that file, joined with the rule of the posted origin page, see :doc:`/content/security/actions`.
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Declared in
+     - What the action needs
+     - Without a declaration
+   * - A ``page.py``, a ``component.py``, or another file inside a page tree
+     - Nothing, the rule of the page in its directory covers it.
+       A ``Meta`` guard or a guard keyword of ``@action`` adds to that rule.
+     - Open to every visitor, or to signed-in users under the default login, when no ``page.py`` above declares anything.
+   * - A module outside every page tree, such as an app ``forms.py``
+     - ``Meta.login_required``, ``Meta.permission_required``, or ``Meta.public = True``, or the same keyword on ``@action``.
+     - Every POST answers 403, and :checkcode:`next.forms.W019` reports the action.
+
+A form class and an ``@action`` handler follow the same row, and :doc:`/content/security/actions` gives the order of the checks.
+An action that passes its row also needs the admission of the origin page it was posted from, so a visitor that page refuses cannot post from it.
+
+The rule of a page reaches its zones and components as well.
+
 - A zone request travels the URL of its page through the same view, so it gets the same redirect, 403, or 404 before any zone renders.
 - A component renders inside a page or a zone whose rule has already passed.
 

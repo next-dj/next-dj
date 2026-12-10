@@ -14,7 +14,7 @@ The default backend stores drafts in the Django session.
 The backend contract
 --------------------
 
-``next.forms.FormWizardBackend`` is an abstract base class with four methods.
+``next.forms.FormWizardBackend`` is an abstract base class with the methods below.
 Each method receives the ``HttpRequest`` and the wizard storage id.
 The storage id is the ``snake_case`` of the wizard class name prefixed with a short hash of the declaring scope, the same tree-relative page path or dotted module the registration uses, so equally named wizards in different apps never share a draft.
 Backends treat the id as an opaque string.
@@ -37,7 +37,7 @@ A draft holds the ``run`` token of one pass through the wizard, a ``version`` th
 ``clear(request, storage_id, run)``.
    Drops the stored draft of ``run`` and keeps one a later run started.
 
-A backend subclasses ``FormWizardBackend`` and implements all four methods.
+A backend subclasses ``FormWizardBackend`` and implements every one of these methods.
 The wizard reads and writes through this contract alone, so the backend choice is invisible to the wizard class.
 
 Revalidation
@@ -59,7 +59,7 @@ Because it writes to the session, ``django.contrib.sessions`` must be installed 
 Saving a step on a request without session support raises ``ImproperlyConfigured`` instead of silently dropping the draft, and the :checkcode:`next.forms.W004` system check flags the misconfiguration at startup.
 Concurrent requests of one visitor follow the last write of the session store.
 
-The backend reads two keys from ``OPTIONS``.
+The backend reads the keys below from ``OPTIONS``.
 
 ``CACHE_ALIAS``.
    The cache alias the completion claims are added to, defaulting to ``"default"``, since ``cache.add`` is the one atomic step a store offers.
@@ -85,7 +85,7 @@ Durability and worker sharing follow whichever cache the project configures.
 A local-memory cache loses drafts on restart and does not share them between workers, which suits development and tests only.
 A Redis, Memcached, or database cache shares drafts across workers and survives a restart, which suits production.
 
-The backend reads three keys from ``OPTIONS``.
+The backend reads the keys below from ``OPTIONS``.
 
 ``CACHE_ALIAS``.
    The cache alias to read and write, defaulting to ``"default"``.
@@ -151,7 +151,7 @@ See :ref:`ref-settings-merge` for the rule and the shape every other key follows
 Switch to the cache backend to point drafts at a dedicated cache alias and shorten their lifetime through ``OPTIONS``.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "FORM_WIZARD_BACKEND": {
@@ -160,7 +160,7 @@ Switch to the cache backend to point drafts at a dedicated cache alias and short
        },
    }
 
-Four system checks read the key, one per condition.
+System checks read the key, one per condition.
 :checkcode:`next.forms.E009` fires when the value is not a dict.
 :checkcode:`next.forms.E016` fires when ``BACKEND`` is not a string.
 :checkcode:`next.forms.E017` fires when the dotted path cannot be imported.
@@ -169,7 +169,7 @@ Four system checks read the key, one per condition.
 Writing a custom backend
 ------------------------
 
-A custom backend subclasses ``FormWizardBackend`` and implements the four methods.
+A custom backend subclasses ``FormWizardBackend`` and implements every method of `The backend contract`_.
 The constructor receives the backend config dict, which lets a backend read its own options.
 Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
 
@@ -228,7 +228,7 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
                self._client.delete(self._key(request, storage_id))
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "FORM_WIZARD_BACKEND": {
@@ -249,7 +249,7 @@ See :ref:`topics-forms-signals-wizard-backend-loaded` for the receiver contract.
 
 .. note::
 
-   The lazy instance is internal and application code never touches it directly.
+   A wizard reaches the instance on its own, and code that needs it outside a wizard asks ``wizard_backend_manager`` of ``next.forms.wizard``, see :ref:`ref-forms`.
 
 See also
 --------

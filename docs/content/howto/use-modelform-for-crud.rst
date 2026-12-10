@@ -69,11 +69,11 @@ Both classes live outside ``page.py``, so they register with shared scope and au
 
    from notes.models import Note
 
-   import next.forms
    from next import Depends
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteCreateForm(next.forms.ModelForm):
+   class NoteCreateForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -83,7 +83,7 @@ Both classes live outside ``page.py``, so they register with shared scope and au
        def get_form_kwargs(cls, scope=Depends("scope")) -> dict[str, Any]:
            return {"instance": Note(owner=scope)}
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -127,6 +127,10 @@ The edit page lives under a route that captures the primary key under the name o
 
 The ``{% form %}`` tag emits a hidden ``_next_form_origin`` field with the page URL, so the dispatcher recovers the captured ``note`` on the POST and ``DObject`` loads the same row again through ``visible_to``.
 A note of another user answers 404 on the GET render and on the POST alike, since ``visible_to`` never returns it.
+
+.. warning::
+
+   The client writes ``_next_form_origin`` and therefore the ``note`` the POST names, so load every row a form edits through ``visible_to(scope)``, as ``DObject`` and ``Meta.instance_from_url`` do, or check the permission on the row, see :doc:`/content/security/actions`.
 
 URL names follow the ``page_{name}`` convention, with the directory path joined by underscores and the converter kept, so the edit page registers as ``page_notes_int_note_edit``.
 A ``page_reverse`` call names the directory as written, ``page_reverse("notes/[int:note]/edit", note=note.pk)``.

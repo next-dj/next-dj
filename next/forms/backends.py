@@ -559,10 +559,7 @@ class RegistryFormActionBackend(FormActionBackend):
 
     @override
     def generate_urls(self) -> "list[URLPattern]":
-        """Return the one catch-all route, mounted before any action registers.
-
-        A miss in dispatch may still run the module that declares the posted action.
-        """
+        """Return the one catch-all route, mounted before any action registers."""
         return [
             path("_next/form/<str:uid>/", self._action_view, name=URL_NAME_FORM_ACTION)
         ]

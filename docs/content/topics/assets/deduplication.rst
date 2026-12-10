@@ -5,6 +5,7 @@ Deduplication
 
 The pipeline emits each asset once per request even when several components reference the same file.
 The collector's dedup strategy decides which registrations survive to injection.
+Deduplication happens in the collector, before injection, so a ``{% collect_scripts %}`` placed twice in the layout chain prints the deduplicated list twice, see the placement rules in :doc:`template-tags`.
 
 .. contents::
    :local:
@@ -17,7 +18,7 @@ The collector holds a dedup strategy.
 A strategy reduces a ``CollectedAsset`` to a hashable key.
 The collector ignores any asset whose key was already recorded.
 
-The framework ships three strategies exported from ``next.assets``.
+The framework ships the strategies below, exported from ``next.assets``.
 
 ``UrlDedup``.
    The default.

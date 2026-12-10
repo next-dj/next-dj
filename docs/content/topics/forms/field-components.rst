@@ -5,7 +5,7 @@ Field components
 
 ``ComponentWidget`` is a form widget that renders a registered component instead of a Django widget template.
 One field maps to one component, so the markup and styling of an input live in one ``component.djx`` that every form reuses.
-A next.dj form pins its own renderer, so the project-wide ``FORM_RENDERER`` setting never reaches it.
+A field without a ``ComponentWidget`` renders through the project-wide ``FORM_RENDERER`` setting as in any Django form, see :ref:`topics-forms-overview-renderer`.
 
 .. contents::
    :local:
@@ -19,13 +19,12 @@ Import the widget and attach it to a field with the component name and any extra
 .. code-block:: python
    :caption: a plain Form with field-level widgets
 
-   import next.forms
-   from next.forms import ComponentWidget
+   from next.forms import CharField, ComponentWidget, Form
 
-   class ArticleCreateForm(next.forms.Form):
-       slug = next.forms.CharField(widget=ComponentWidget("input", placeholder="URL slug"))
-       title = next.forms.CharField(widget=ComponentWidget("input", placeholder="Title"))
-       body_md = next.forms.CharField(widget=ComponentWidget("textarea", rows=12))
+   class ArticleCreateForm(Form):
+       slug = CharField(widget=ComponentWidget("input", placeholder="URL slug"))
+       title = CharField(widget=ComponentWidget("input", placeholder="Title"))
+       body_md = CharField(widget=ComponentWidget("textarea", rows=12))
 
 A ``ModelForm`` declares the same widgets through ``Meta.widgets``, mapping each field name to a ``ComponentWidget`` value.
 
@@ -34,10 +33,9 @@ A ``ModelForm`` declares the same widgets through ``Meta.widgets``, mapping each
 
    from wiki.models import Article
 
-   import next.forms
-   from next.forms import ComponentWidget
+   from next.forms import ComponentWidget, ModelForm
 
-   class ArticleEditForm(next.forms.ModelForm):
+   class ArticleEditForm(ModelForm):
        class Meta:
            model = Article
            fields = ["slug", "title", "body_md"]
@@ -58,7 +56,7 @@ The constructor accepts a keyword-only ``attrs`` dict for persistent HTML attrib
 .. code-block:: python
    :caption: persistent attrs versus component props
 
-   slug = next.forms.CharField(
+   slug = CharField(
        widget=ComponentWidget("input", attrs={"data-role": "slug"}, placeholder="URL slug"),
    )
 
@@ -144,7 +142,7 @@ The directory name is up to the project, conventionally something like ``_shared
 A page-local component placed in the page's own component folder also works when the field is only used on that one page.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "COMPONENT_BACKENDS": [
@@ -193,14 +191,18 @@ Without ``ComponentWidget``, a form file carries a per-file ``INPUT_CLASS`` stri
 Every form that wants the same look copies the constant.
 
 .. code-block:: python
-   :caption: before, the class string lives in the form file
+   :caption: wiki/forms.py, before, the class string lives in the form file
+
+   from django import forms as django_forms
+
+   from next.forms import Form
 
    INPUT_CLASS = (
        "w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm "
        "focus:outline-none focus:ring-2 focus:ring-indigo-400"
    )
 
-   class ArticleCreateForm(next.forms.Form):
+   class ArticleCreateForm(Form):
        slug = django_forms.SlugField(
            widget=django_forms.TextInput(attrs={"class": INPUT_CLASS}),
        )
@@ -209,11 +211,13 @@ Every form that wants the same look copies the constant.
        )
 
 .. code-block:: python
-   :caption: after, the field names the shared component
+   :caption: wiki/forms.py, after, the field names the shared component
 
-   class ArticleCreateForm(next.forms.Form):
-       slug = next.forms.CharField(widget=ComponentWidget("input", placeholder="wiki-slug"))
-       title = next.forms.CharField(widget=ComponentWidget("input", placeholder="Title"))
+   from next.forms import CharField, ComponentWidget, Form
+
+   class ArticleCreateForm(Form):
+       slug = CharField(widget=ComponentWidget("input", placeholder="wiki-slug"))
+       title = CharField(widget=ComponentWidget("input", placeholder="Title"))
 
 .. _topics-forms-field-components-files:
 
@@ -228,12 +232,11 @@ It sets ``needs_multipart_form``, so the ``{% form %}`` tag emits ``enctype="mul
 .. code-block:: python
    :caption: a file field rendered through a component
 
-   import next.forms
-   from next.forms import ComponentFileWidget, ComponentWidget
+   from next.forms import CharField, ComponentFileWidget, ComponentWidget, FileField, Form
 
-   class AttachmentForm(next.forms.Form):
-       title = next.forms.CharField(widget=ComponentWidget("input", placeholder="Title"))
-       file = next.forms.FileField(widget=ComponentFileWidget("file-input"))
+   class AttachmentForm(Form):
+       title = CharField(widget=ComponentWidget("input", placeholder="Title"))
+       file = FileField(widget=ComponentFileWidget("file-input"))
 
 The component receives the same context as with ``ComponentWidget``.
 ``value`` is the stored file when there is one, an object with a ``url`` such as the :class:`~django.db.models.fields.files.FieldFile` of a model instance, and ``None`` otherwise.
@@ -266,7 +269,7 @@ A hidden field, a checkbox, or a select with no custom styling needs no componen
 A field that splits across several controls, such as a split date and time input, stays on a Django ``MultiWidget``.
 One ``ComponentWidget`` renders one component, so model a multi-control field with a regular widget instead.
 
-Two field shapes stay unsupported because their value semantics need behaviour the widgets do not implement.
+The field shapes below stay unsupported because their value semantics need behaviour the widgets do not implement.
 
 - A :class:`~django.forms.MultiValueField` such as a split date and time needs value decompression across several controls.
 - A :class:`~django.forms.SelectMultiple` and a checkbox or boolean field need multi-value or omitted-value handling the widgets do not perform.

@@ -1,7 +1,9 @@
 .. _intro-tutorial06:
 
-Live updates with partial rendering
-===================================
+Tutorial part 6: Live updates with partial rendering
+====================================================
+
+This is part 6 of the Notes tutorial, and it continues from :doc:`tutorial05`.
 
 Goal
 ----
@@ -13,7 +15,6 @@ Every behaviour falls back to the page cycle from :doc:`tutorial04` when JavaScr
 Prerequisites
 -------------
 
-You have finished :doc:`tutorial05`.
 The Notes application creates, edits, and deletes the notes of a signed-in user through registered actions.
 
 The layout from :doc:`tutorial03` already pulls ``{% collect_scripts %}`` into the bottom of ``<body>``, and the asset pipeline injects the client runtime through that tag.
@@ -48,8 +49,8 @@ Each ``data-next-key`` keeps a row stable when the list re-renders, so the :term
 Reload ``/`` and confirm the list looks unchanged.
 The zone is invisible until something targets it.
 
-Filter the list as you type
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Filter the list while typing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Add a search box above the list.
 It is a plain ``GET`` form that names the zone it updates.
@@ -111,35 +112,39 @@ The ``DQuery`` marker reads the same parameter declaratively, and ``zone=`` on `
 
 There is no handler and no JavaScript.
 Typing ``gro`` debounces, then sends one zone ``GET``.
-
-.. code-block:: http
-   :caption: request
-
-   GET /?q=gro HTTP/1.1
-   X-Next-Request: 1
-   X-Next-Zone: note-list
-
 The server re-renders only the ``note-list`` zone and answers with a single morph operation.
 
-.. code-block:: json
-   :caption: response body
+.. dropdown:: What travels on the wire
 
-   {
-     "version": "0",
-     "ops": [
-       {"op": "morph", "target": {"zone": "note-list"},
-        "html": "<ul data-next-zone=\"note-list\">…matching notes…</ul>"}
-     ],
-     "assets": [
-       {"kind": "css", "url": "/static/next/components/notes/pages/note_card.css", "load": "link"},
-       {"kind": "js", "url": "/static/next/components/notes/pages/note_card.js", "load": "script"}
-     ],
-     "form": null
-   }
+   .. code-block:: http
+      :caption: request
 
-The ``version`` field is the asset version the client compares against its own, and it stays ``"0"`` until the project sets ``ASSET_VERSION``, runs a manifest staticfiles storage, or pins a literal ``VERSION`` in the partial backend options, see :doc:`/content/ref/settings`.
-The envelope also ships the co-located assets of the zone body, here the ``note_card`` styles and script.
-A page that publishes values to ``window.Next.context`` gets a ``context`` op alongside the morph, see :doc:`/content/topics/assets/js-context`.
+      GET /?q=gro HTTP/1.1
+      X-Next-Request: 1
+      X-Next-Zone: note-list
+
+   .. code-block:: json
+      :caption: response body
+
+      {
+        "version": "0",
+        "ops": [
+          {"op": "morph", "target": {"zone": "note-list"},
+           "html": "<ul data-next-zone=\"note-list\">…matching notes…</ul>"}
+        ],
+        "assets": [
+          {"kind": "css", "url": "/static/next/components/notes/pages/note_card.css", "load": "link"},
+          {"kind": "js", "url": "/static/next/components/notes/pages/note_card.js", "load": "script"}
+        ],
+        "form": null
+      }
+
+   The ``version`` field is the asset version the client compares against its own, ``"0"`` in this project, and :doc:`/content/ref/settings` names what changes it.
+   The envelope also ships the co-located assets of the zone body, here the ``note_card`` styles and script.
+   A page that publishes values to ``window.Next.context`` gets a ``context`` op alongside the morph, see :doc:`/content/topics/assets/js-context`.
+
+   :doc:`/content/topics/partial-rendering/how-it-works` walks through the whole protocol.
+
 The runtime syncs the address bar with ``history.replaceState``, so ``/?q=gro`` stays shareable.
 A new keystroke aborts an in-flight request, and a stale response that arrives after a fresher one is discarded.
 
@@ -205,8 +210,9 @@ On that path the handler saves the note and returns a morph of the ``note-list``
 On the no-JavaScript path ``super().on_valid`` keeps the inherited behaviour.
 It saves and answers with a 302 ``HttpResponseRedirect`` to the origin, and the reload shows the new note.
 
-``Patches(...).response()`` would keep that path working on its own, because without the partial switch it falls back to a 303 to the posted origin.
-The branch stays explicit so the inherited ``Meta.success_url`` handling survives, and the status of the no-JavaScript answer stays the 302 :doc:`tutorial05` asserts.
+.. note::
+
+   ``Patches(...).response()`` alone also answers a plain submission, with a 303 to the origin, and the explicit branch keeps the inherited ``Meta.success_url`` handling and the 302 that :doc:`tutorial05` asserts.
 
 The ``{% form "create_note_form" %}`` block in ``notes/pages/template.djx`` does not change at all, and the checkpoint below prints the template it sits in.
 
@@ -259,56 +265,192 @@ Checkpoint
 
 The Notes index is live.
 Filtering re-renders one zone as the visitor types, creating a note refreshes the list in place, and both paths still work with JavaScript off.
+A directory the tree shows without its files keeps them as an earlier part left them.
 
 .. code-block:: text
-   :caption: files touched in this part
+   :caption: project tree
 
-   notes/
-     forms.py            # CreateNoteForm.on_valid branches on is_partial_request
-     pages/
-       page.py           # query context, notes context filters by q
-       template.djx      # search form, {% zone "note-list" %}
+   notes-site/
+     manage.py
+     pytest.ini
+     config/
+       settings.py
+       urls.py
+     notes/
+       deps.py
+       forms.py
+       models.py
+       migrations/
+       templates/
+         registration/
+           login.html
+       pages/
+         layout.djx
+         page.py
+         template.djx
+         _components/
+           note_card/
+         about/
+         notes/
+     tests/
+       test_notes_actions.py
+       test_notes_e2e.py
+       test_notes_partial.py
+       test_notes_signals.py
 
-The index template carries the create form, the search box, and the zone together.
+The files this part created or changed read as follows.
 
-.. code-block:: jinja
-   :caption: notes/pages/template.djx
+.. dropdown:: notes/forms.py
 
-   <section class="note-create">
-     {% form "create_note_form" %}
-       <label>
-         Title
-         {{ form.title }}
-       </label>
-       <label>
-         Body
-         {{ form.body }}
-       </label>
-       {% if form.errors %}
-         <ul class="errors">
-           {% for field, errors in form.errors.items %}
-             {% for error in errors %}<li>{{ field }} {{ error }}</li>{% endfor %}
-           {% endfor %}
-         </ul>
-       {% endif %}
-       <button type="submit">Create</button>
-     {% endform %}
-   </section>
+   .. code-block:: python
+      :caption: notes/forms.py
 
-   <form method="get" action="{% url 'next:page_' %}"
-         data-next-target="note-list"
-         data-next-trigger="input" data-next-debounce="300">
-     <input type="search" name="q" value="{{ query }}" placeholder="Filter notes">
-   </form>
+      from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+      from django.urls import reverse
+      from notes.models import Note
 
-   {% zone "note-list" tag="ul" %}
-     {% for note in notes %}
-       <li data-next-key="{{ note.id }}">{% component "note_card" %}</li>
-     {% endfor %}
-   {% endzone %}
+      from next import Depends
+      from next.forms import BooleanField, ModelForm
+      from next.partial import Patches, is_partial_request
 
-No new models, no new URLs, and no client code.
-The behaviour rides the action dispatch and the file router the application already had.
+      class CreateNoteForm(ModelForm):
+          class Meta:
+              model = Note
+              fields = ("title", "body")
+              login_required = True
+
+          @classmethod
+          def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
+              return {"instance": Note(owner=scope)}
+
+          def on_valid(self, request: HttpRequest) -> HttpResponse:
+              if is_partial_request(request):
+                  self.save()
+                  return Patches(request).morph(zone="note-list").response()
+              return super().on_valid(request)
+
+      class EditNoteForm(ModelForm):
+          class Meta:
+              model = Note
+              fields = ("title", "body")
+              instance_from_url = {"id": "pk"}
+              login_required = True
+
+      class DeleteNoteForm(ModelForm):
+          confirm = BooleanField(required=True)
+
+          class Meta:
+              model = Note
+              fields = ()
+              instance_from_url = {"id": "pk"}
+              login_required = True
+
+          def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+              self.instance.delete()
+              return HttpResponseRedirect(reverse("next:page_"))
+
+.. dropdown:: notes/pages/page.py
+
+   .. code-block:: python
+      :caption: notes/pages/page.py
+
+      from django.http import HttpRequest
+      from notes.models import Note
+
+      from next import Depends, context, page
+
+      page.login_required(inherit=True)
+
+      @context("site_name", inherit_context=True)
+      def site_name() -> str:
+          return "Notes"
+
+      @context("tagline", inherit_context=True)
+      def tagline() -> str:
+          return "A small tutorial application."
+
+      @context("note_count", inherit_context=True)
+      def note_count(scope=Depends("scope")) -> int:
+          return Note.objects.visible_to(scope).count()
+
+      @context("query")
+      def query(request: HttpRequest) -> str:
+          return request.GET.get("q", "").strip()
+
+      @context("notes")
+      def recent_notes(request: HttpRequest, scope=Depends("scope")) -> list[Note]:
+          q = request.GET.get("q", "").strip()
+          qs = Note.objects.visible_to(scope)
+          if q:
+              qs = qs.filter(title__icontains=q)
+          return list(qs)
+
+.. dropdown:: notes/pages/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/template.djx
+
+      <section class="note-create">
+        {% form "create_note_form" %}
+          <label>
+            Title
+            {{ form.title }}
+          </label>
+          <label>
+            Body
+            {{ form.body }}
+          </label>
+          {% if form.errors %}
+            <ul class="errors">
+              {% for field, errors in form.errors.items %}
+                {% for error in errors %}<li>{{ field }} {{ error }}</li>{% endfor %}
+              {% endfor %}
+            </ul>
+          {% endif %}
+          <button type="submit">Create</button>
+        {% endform %}
+      </section>
+
+      <form method="get" action="{% url 'next:page_' %}"
+            data-next-target="note-list"
+            data-next-trigger="input" data-next-debounce="300">
+        <input type="search" name="q" value="{{ query }}" placeholder="Filter notes">
+      </form>
+
+      {% zone "note-list" tag="ul" %}
+        {% for note in notes %}
+          <li data-next-key="{{ note.id }}">{% component "note_card" %}</li>
+        {% endfor %}
+      {% endzone %}
+
+.. dropdown:: tests/test_notes_partial.py
+
+   .. code-block:: python
+      :caption: tests/test_notes_partial.py
+
+      from notes.models import Note
+
+      from next.testing.client import envelope_of
+
+      def test_zone_get_returns_one_morph(next_client, admin_user) -> None:
+          Note.objects.create(title="Groceries", body="milk", owner=admin_user)
+          next_client.force_login(admin_user)
+          response = next_client.get_zones("/?q=gro", "note-list")
+          envelope = envelope_of(response)
+          assert envelope.op_verbs() == ["morph"]
+          assert "Groceries" in envelope.html_for_zone("note-list")
+
+      def test_partial_create_patches_the_list(next_client, admin_user) -> None:
+          next_client.force_login(admin_user)
+          response = next_client.post_action(
+              "create_note_form",
+              {"title": "From test", "body": "body"},
+              origin="/",
+              partial=True,
+          )
+          envelope = envelope_of(response)
+          assert envelope.zone_targets() == ["note-list"]
+          assert Note.objects.filter(title="From test").exists()
 
 What the first six parts built
 ------------------------------
@@ -350,4 +492,4 @@ The last part adds a slow block that shows a loading UI and contains its own fai
    :doc:`tutorial07` adds a block that loads after the shell, with a loading UI and an error UI.
    :doc:`whatsnext` lists where to go next, by topic.
    :doc:`/content/topics/partial-rendering/index` covers zones, patches, modals, components that load later, and the SSE bridge.
-   :doc:`/content/topics/partial-rendering/scenarios` walks seven partial-rendering tasks from markup to handler.
+   :doc:`/content/topics/partial-rendering/scenarios` walks partial-rendering tasks from markup to handler.

@@ -226,7 +226,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 
 ``TRANSACTIONS`` decides which requests run in a transaction.
 
-- ``SAFE`` and ``UNSAFE`` default to ``"auto"``, which wraps each alias with ``ATOMIC_REQUESTS`` and nothing else, and a database held in a transaction keeps the jobs of that request on its thread.
+- ``SAFE`` and ``UNSAFE`` default to ``"auto"``, which wraps every alias that sets ``ATOMIC_REQUESTS`` and, for an unsafe method, each alias of ``ALIASES`` too, and a database held in a transaction keeps the jobs of that request on its thread.
 
 .. code-block:: python
    :caption: config/settings/prod.py

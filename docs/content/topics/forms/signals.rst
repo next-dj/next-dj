@@ -4,10 +4,10 @@ Form signals
 ============
 
 The forms subsystem emits ``action_registered``, ``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, and ``wizard_backend_loaded`` from ``next.forms.signals``.
-All eight import equivalently from the owning module or from the aggregator ``next.signals``.
+Each imports equivalently from the owning module or from the aggregator ``next.signals``.
 Receivers in the ``signals.py`` of an app connect at startup, before the first request.
 
-Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries two shared keyword arguments.
+Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries shared keyword arguments.
 ``uid`` is the registry identity of the action, the same value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
 ``request`` is the live ``HttpRequest`` being dispatched.
 Read the needed values from it inside the receiver and do not retain the object past the receiver call.
@@ -33,6 +33,7 @@ action_registered
 
 Fires once per form class, ``FormWizard`` class, or ``@action`` call when the backend stores the action target.
 This happens at import time, before any request lands.
+It fires again for every declared action, in declaration order, when the form action backends are rebuilt from a change to ``NEXT_FRAMEWORK``, see :doc:`backends`.
 The sender is the backend class.
 
 The payload carries ``action_name``, ``uid``, ``form_class``, ``wizard_class``, ``file_path``, ``scope``, and ``handler``.
@@ -294,7 +295,7 @@ The signal fires at load time, outside any request, so it carries neither ``uid`
    def record_backend(sender, *, config, instance, **kwargs) -> None:
        logger.info("loaded form action backend %s from %s", sender.__name__, config)
 
-The manager loads its backends lazily and reloads them when the settings change, so a receiver connected from ``AppConfig.ready`` sees the first load as well as every rebuild.
+The manager loads its backends lazily and rebuilds them on every change to ``NEXT_FRAMEWORK``, leaving an override included, so a receiver connected from ``AppConfig.ready`` sees the first load as well as every rebuild.
 See :doc:`backends` for the loader itself.
 
 .. _topics-forms-signals-wizard-backend-loaded:

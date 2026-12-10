@@ -15,7 +15,7 @@ The bundled client runtime is injected into every rendered page by default, and 
 htmx drives the form only when that runtime is off the page, so a project that hands its forms to htmx turns the injection off.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "NEXT_JS_OPTIONS": {"policy": "disabled"},
@@ -53,7 +53,7 @@ A boosted form submits to its own ``action`` attribute over AJAX, and the tag ha
      </div>
    {% endform %}
 
-Two flows leave this markup.
+A submission from this markup takes one of the flows below.
 
 Invalid submission.
    The dispatcher re-renders the full origin page with HTTP 200 and the bound failing form.
@@ -100,7 +100,7 @@ Distinguish re-render from redirect
 
 An invalid submission answers with the headers ``X-Next-Form: invalid`` and ``X-Next-Action: <uid>``.
 A successful submission redirects, the redirect is followed transparently, and the final response carries neither header.
-An htmx event listener reads the headers to tell the two outcomes apart.
+An htmx event listener reads the headers to tell the outcomes apart.
 
 .. code-block:: html
    :caption: reacting to a validation failure
@@ -121,7 +121,7 @@ Branch on ``request.htmx`` with django-htmx
 The django-htmx middleware coexists with the dispatcher and annotates every request, so ``on_valid`` and action handlers branch on ``request.htmx``.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE list
 
    MIDDLEWARE = [
        # ...
@@ -134,9 +134,9 @@ The django-htmx middleware coexists with the dispatcher and annotates every requ
    from django import forms
    from django.http import HttpRequest, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import Form
 
-   class ContactForm(next.forms.Form):
+   class ContactForm(Form):
        name = forms.CharField(max_length=100)
        email = forms.EmailField()
 

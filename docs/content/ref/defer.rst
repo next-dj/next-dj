@@ -49,7 +49,7 @@ A router prefetch names the ``PrefetchDepth`` of ``next.requests`` it asks for, 
 .. autoclass:: next.defer.ServerKind
    :no-special-members:
 
-``DeliveryFacts.server`` names the server the request arrived through, ``ServerKind.ASGI`` or one of the two WSGI kinds, threaded or not.
+``DeliveryFacts.server`` names the server the request arrived through, ``ServerKind.ASGI`` or one of the WSGI kinds, threaded or not.
 
 .. autoclass:: next.defer.DeliveryDecision
    :no-special-members:
@@ -100,6 +100,40 @@ Lanes
 ``DEFER["EXECUTOR"]["BACKEND"]`` names the executor class, ``next.defer.LaneExecutor`` by default, and its ``OPTIONS`` size the pool.
 A project executor subclasses ``BoundaryExecutor``, takes the settings entry in its constructor, and reads its own ``OPTIONS`` from ``self.options``.
 ``DEFER["ADMISSION"]["BACKEND"]`` names the admission class, ``next.defer.QueueDelay`` by default, and a project one subclasses ``Admission``.
+
+.. _ref-defer-admission:
+
+A project admission
+~~~~~~~~~~~~~~~~~~~
+
+``admit(capacity)`` answers for the next queued job, ``Admit.POOL`` to keep it for the pool, ``Admit.REQUEST`` to run it on its request thread, and ``Admit.SHED`` to settle its boundary as ``overloaded`` at once.
+The framework asks again for each queued job, so a verdict reads only the ``Capacity`` it receives and does no I/O.
+The constructor takes the settings entry, and ``self.options`` holds its ``OPTIONS``.
+The admission below sheds once the oldest job waited ``SHED_AFTER`` seconds and never hands a job to a request thread, which suits a server whose request threads are scarce.
+
+.. code-block:: python
+   :caption: myproject/admission.py
+
+   from next.defer import Admission, Admit, Capacity
+
+   class ShedEarly(Admission):
+       def admit(self, capacity: Capacity) -> Admit:
+           limit = float(self.options.get("SHED_AFTER", 0.25))
+           if capacity.delay >= limit or capacity.queued >= capacity.limit:
+               return Admit.SHED
+           return Admit.POOL
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "DEFER": {
+           "ADMISSION": {
+               "BACKEND": "myproject.admission.ShedEarly",
+               "OPTIONS": {"SHED_AFTER": 0.25},
+           },
+       },
+   }
 
 ``DEFER["THREAD_STATE"]`` and ``DEFER["CONNECTION_STATE"]`` list the replay backends.
 Each replay backend names in ``covers`` the detected sources it replays, by the kind of a source or by its full ``kind:detail`` name.
@@ -180,7 +214,7 @@ Tokens
        The dotted path of a ``SubjectBinding`` subclass selects a binding of the project, and the dotted path of a request callable binds the subject it returns.
    * - ``CARRIER``
      - ``"header"``
-     - ``"header"`` sends ``X-Next-Boundary``, ``"query"`` the ``_nb`` query field, and ``"body"`` a ``POST`` form field, the three places the client runtime knows.
+     - ``"header"`` sends ``X-Next-Boundary``, ``"query"`` the ``_nb`` query field, and ``"body"`` a ``POST`` form field, the places the client runtime knows.
 
 The storage, the seal and the binding are dotted paths, such as ``"next.defer.EncryptedSeal"``, and a project class takes the place of a shipped one by subclassing ``TokenStorage``, ``TokenSeal`` or ``SubjectBinding``.
 A token reads ``version.epoch.profile.sealed``, where the profile names the ``tokens=`` overrides of the component it was minted for, ``0`` for none.
@@ -236,7 +270,7 @@ A storage and a seal carry ``BoundaryClaims``, what one token proves, and ``sett
 .. autoclass:: next.defer.SubjectBinding
    :members: issue, bound, binds, shared, needs_sessions
 
-A token backend implements ``issue``, ``open``, and ``settle``, the three methods the core calls, and inherits the rest.
+A token backend implements ``issue``, ``open``, and ``settle``, the methods the core calls, and inherits the rest.
 ``redeem`` opens and settles in one call for a test, and ``announce`` sends ``boundary_token_rejected`` through ``send_robust`` and logs the refusal to ``next.defer``, a refusal that is no stale token also to ``django.security.BoundaryTokenError``.
 
 .. autoclass:: next.defer.BoundaryTokenBackend

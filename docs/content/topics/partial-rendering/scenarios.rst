@@ -6,7 +6,7 @@ Partial rendering by scenario
 This page is a tutorial, not a reference.
 Each scenario starts from a task, shows the markup and the handler that satisfy it, and ends with the wire traffic so the behaviour is observable.
 Every scenario degrades to a full page cycle without the runtime.
-The JSON examples on this page omit the empty ``assets`` and ``form`` keys, see :doc:`reference`.
+The JSON examples on this page omit the empty ``assets`` and ``form`` keys, see :doc:`/content/ref/partial-protocol`.
 
 .. contents::
    :local:
@@ -450,7 +450,7 @@ A valid non-last step advances without a 302.
 The dispatcher builds the next wizard and the unbound form of the next step, and morphs the wizard zone to the next step.
 
 A wizard advance pushes no history entry by default, in a layer or on a full page.
-``PUSH_WIZARD_STEPS`` flips the global default and a wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`reference`.
+``PUSH_WIZARD_STEPS`` flips the global default and a wizard's ``Meta.push_steps`` overrides it per wizard, see :doc:`/content/ref/partial-protocol`.
 The mutation lock, held per action and ``data-next-key``, lets exactly one fetch through, so a double-click on Submit sends one request.
 A session that expires mid-wizard returns a non-envelope response, and the runtime performs a full navigation to the login page.
 
@@ -574,4 +574,4 @@ See also
    :doc:`done-choreographies` for the two ways the modal wizard refreshes the list.
    :doc:`co-located-js` for keeping co-located JavaScript alive across a morph.
    :doc:`extending` for custom verbs and server-pushed context and events.
-   :doc:`reference` for the verbs, headers, attributes, and settings.
+   :doc:`/content/ref/partial-protocol` for the verbs, headers, attributes, and settings.

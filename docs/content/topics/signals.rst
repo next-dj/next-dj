@@ -5,6 +5,8 @@ Signals
 
 next.dj emits :doc:`Django signals <django:topics/signals>` from every subsystem.
 A signal is the right integration point when external code needs to react to a framework event without subclassing or monkey patching.
+Typical receivers keep an audit trail of form submissions, export metrics, or drop a cache after an action changes the data behind it.
+The :repo:`audit-forms <tree/main/examples/audit-forms>` and :repo:`observability <tree/main/examples/observability>` projects show the first two, the second exporting Prometheus metrics, and :doc:`/content/misc/examples` describes both.
 This page lists every signal and the moment it fires, and shows the patterns for receiver functions, with the payload of each in :doc:`/content/ref/signals`.
 
 .. contents::
@@ -261,7 +263,7 @@ The forms and asset signals have dedicated topic pages with worked receiver exam
 The partial-rendering stream signals appear in context in :doc:`/content/topics/partial-rendering/sse`.
 The realtime stream signals and their payloads are covered in :ref:`ref-signals-stream-lifecycle`.
 
-The three request signals of the router share the sender ``next.router.navigation.Routing``, and each carries the ``request``.
+The request signals of the router share the sender ``next.router.navigation.Routing``, and each carries the ``request``.
 ``navigation_rendered`` adds ``page_path``, ``purpose``, ``depth``, ``cut``, ``kept``, ``diverged_at``, ``reason``, and ``streamed``.
 ``zone_shed`` adds ``page_path`` and ``waited_ms``, and ``router_cleared`` adds ``reason``.
 ``router_backend_loaded`` is a backend signal like the others above, sent with the backend class.

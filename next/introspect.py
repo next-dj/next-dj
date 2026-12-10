@@ -6,6 +6,7 @@ Every area that registers a decorated object reads both, so the walk sits below.
 from __future__ import annotations
 
 import functools
+import importlib
 import inspect
 import sys
 from contextlib import ExitStack, contextmanager
@@ -18,7 +19,7 @@ from types import (
     MethodType,
     MethodWrapperType,
 )
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -206,6 +207,37 @@ def describe_callable(func: Callable[..., Any]) -> str:
     return f'"{name}"' if filename is None else f'"{name}" ({filename})'
 
 
+# Everything an annotation expression may fail with, string hints included.
+HINT_ERRORS: tuple[type[Exception], ...] = (
+    NameError,
+    TypeError,
+    AttributeError,
+    ValueError,
+    SyntaxError,
+    KeyError,
+    ImportError,
+    RecursionError,
+)
+
+# From 3.14 `inspect.signature` evaluates annotations unless it is asked for text.
+_SOURCE_TEXT: Final[dict[str, Any]] = (
+    {"annotation_format": importlib.import_module("annotationlib").Format.STRING}
+    if sys.version_info >= (3, 14)
+    else {}
+)
+
+
+def signature_of(func: Callable[..., Any]) -> inspect.Signature:
+    """Return the signature of `func`, every annotation as source text if one fails.
+
+    It matches what `from __future__ import annotations` leaves on any Python version.
+    """
+    try:
+        return inspect.signature(func)
+    except HINT_ERRORS:
+        return inspect.signature(func, **_SOURCE_TEXT)
+
+
 # Plain routines. Anything else, a `__get__`-only descriptor too, has `__call__` read.
 _ROUTINE_TYPES = (FunctionType, MethodType, BuiltinFunctionType, MethodWrapperType)
 
@@ -312,6 +344,7 @@ class MisattributionLog:
 
 
 __all__ = [
+    "HINT_ERRORS",
     "DeclaringSite",
     "MisattributedContext",
     "MisattributionLog",
@@ -329,4 +362,5 @@ __all__ = [
     "refused_declaration",
     "registering_file",
     "registering_site",
+    "signature_of",
 ]

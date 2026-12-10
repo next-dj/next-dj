@@ -36,7 +36,7 @@ The layout follows the Django convention.
    * - ``security/``
      - Threat model and best practices.
    * - ``faq/``
-     - Common questions in three buckets.
+     - Common questions grouped by topic.
    * - ``misc/``
      - Glossary, design philosophy, and :doc:`/content/misc/examples`.
    * - ``contributing/``
@@ -45,7 +45,7 @@ The layout follows the Django convention.
 Picking the right section
 -------------------------
 
-Use this decision tree when you are unsure where a new page belongs.
+Use this decision tree when the right place for a new page is unclear.
 
 I am writing a step by step lesson with checkpoints.
    It belongs under ``intro/``.
@@ -93,7 +93,7 @@ One canonical source per fact
 
 Each technical fact has one canonical home in the documentation tree.
 Examples are the resolution order for context, the exact order of startup hooks, and a specific setting name.
-Other pages may reference it with ``.. seealso::`` or a sentence-level link, but they should not reproduce the fact independently.
+Other pages may reference it with ``.. seealso::`` or a sentence-level link, but they never reproduce the fact independently.
 When the implementation changes, updating one page is enough.
 
 Checklist for settings and system checks.
@@ -101,7 +101,7 @@ Checklist for settings and system checks.
    Read the code path that implements it (start from ``next/conf/defaults.py`` for settings).
    Write or update the canonical description in ``ref/settings.rst`` or ``ref/system-checks.rst``, then make every other mention a sentence-level cross-reference or a ``.. seealso::`` pointer.
    This prevents the divergence where ``ref/`` and ``deployment/`` describe the same flag with different meanings.
-   When you add, change, or retire a ``next.*.checks`` error or warning id, write the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, give a changed condition a new number, and never reuse the number of a removed code, as :doc:`/content/ref/system-checks` states.
+   A contributor who adds, changes, or retires a ``next.*.checks`` error or warning id writes the condition as the docstring under its ``CheckCode`` constant in the ``codes.py`` of the area, which ``ref/system-checks.rst`` renders, gives a changed condition a new number, and never reuses the number of a removed code, as :doc:`/content/ref/system-checks` states.
 
 Version numbers and compatibility notes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -144,7 +144,7 @@ Diagrams live inline through ``.. mermaid::`` directives.
 Workflow
 --------
 
-A typical change goes through three steps.
+A typical change goes through the steps below.
 
 1. Branch from ``main``.
 2. Add or update pages under ``docs/content/``.
@@ -180,12 +180,12 @@ Translation notes
 -----------------
 
 The documentation is written in English.
-Translations are not part of the project at this time.
+Translations are not part of the project.
 
 Coverage map
 ------------
 
-When you change ``next/`` code, check whether the corresponding documentation needs updating.
+A change to ``next/`` code comes with a check of whether the corresponding documentation needs updating.
 The table below lists the public package, its primary narrative page, and its reference page.
 
 .. list-table::
@@ -279,10 +279,31 @@ The table below lists the public package, its primary narrative page, and its re
    * - ``next.pages`` decorators and metadata
      - :doc:`/content/topics/seo/metadata`
      - :doc:`/content/ref/metadata`, :doc:`/content/ref/decorators`
+   * - ``next.boundaries``
+     - :doc:`/content/topics/boundaries/errors`, :doc:`/content/howto/contain-a-failure-with-an-error-boundary`
+     - :doc:`/content/ref/boundaries`
+   * - ``next.defer``
+     - :doc:`/content/topics/boundaries/index`, :doc:`/content/topics/boundaries/loading`, :doc:`/content/topics/boundaries/streaming`, :doc:`/content/topics/boundaries/async`
+     - :doc:`/content/ref/defer`
+   * - ``next.router``
+     - :doc:`/content/topics/router/index`
+     - :doc:`/content/ref/router`
+   * - ``next.compression``
+     - :doc:`/content/topics/compression`, :doc:`/content/howto/enable-response-compression`
+     - :doc:`/content/ref/compression`
+   * - ``next.bridge``
+     - :doc:`/content/topics/boundaries/async`
+     - :doc:`/content/ref/bridge`
+   * - ``next.transactions``
+     - :doc:`/content/howto/run-a-page-in-a-transaction`
+     - :doc:`/content/ref/transactions`
+   * - ``next.views``
+     - :doc:`/content/topics/pages`
+     - :doc:`/content/ref/views`
 
-When you edit the signal aggregator in ``next/signals.py``, update :doc:`/content/topics/signals` and :doc:`/content/ref/signals` so every re-exported name and payload matches the module.
+An edit to the signal aggregator in ``next/signals.py`` updates :doc:`/content/topics/signals` and :doc:`/content/ref/signals` so every re-exported name and payload matches the module.
 
-When you add an example to ``examples/``, update ``examples/README.md`` and add or adjust the row in :doc:`/content/misc/examples`.
+A new example in ``examples/`` updates ``examples/README.md`` and adds or adjusts the row in :doc:`/content/misc/examples`.
 
 Cross references
 ~~~~~~~~~~~~~~~~

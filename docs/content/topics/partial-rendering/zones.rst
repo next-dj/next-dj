@@ -10,7 +10,7 @@ A zone is an optimisation, not required markup.
 Partial rendering works on pages with no zones at all.
 This page explains what a zone buys and what the default costs without one.
 It then covers zone assets, polling, what a zone shows while it reloads, the wrapper element, the keying rule for dynamic list rows, and the placements the checks reject.
-The JSON examples on this page omit the empty ``assets`` and ``form`` keys, see :doc:`reference`.
+The JSON examples on this page omit the empty ``assets`` and ``form`` keys, see :doc:`/content/ref/partial-protocol`.
 
 .. contents::
    :local:
@@ -159,7 +159,7 @@ The zone itself shows its reload skeleton when it has one, a file named ``loadin
    {% for _ in "xxxxx" %}<tr><td colspan="4" class="skeleton"></td></tr>{% endfor %}
 
 The skeleton belongs to the template beside it, a ``template.djx``, a ``layout.djx`` or a ``component.djx``, and is never inherited by a directory below.
-It never renders on the first paint, because a zone always renders inline, and two things use it.
+It never renders on the first paint, because a zone always renders inline.
 A ``reload="loading"`` zone shows it while it reloads, and a layer that opens the zone shows it until its answer arrives, see :doc:`layers`.
 A page whose zone uses ``reload="loading"`` ships the skeleton once per response, rendered with the zone's context inside ``<template data-next-loading="<zone>">``, and ships the ``loading.djx`` of every ``defer="inline"`` component inside the zone the same way, named by its boundary key.
 Without the file, a zone with no component boundary inside stays busy only.
@@ -310,5 +310,5 @@ See also
 .. seealso::
 
    :doc:`scenarios` for zones in the context of a full task.
-   :doc:`reference` for the patch verbs and the zone tag attributes.
+   :doc:`/content/ref/partial-protocol` for the patch verbs and the zone tag attributes.
    :doc:`/content/ref/system-checks` for the zone placement checks.

@@ -75,7 +75,7 @@ A ``Loader`` gathers the keys one request scope asks for into a few calls of a b
 The ``cart`` callable is the source of the keys, and ``prices`` reads it by name, so the loader receives one key per line and the batch function runs once for the page.
 
 ``load(key)`` is awaited on the event loop, and ``load_sync(key)`` serves a sync callable on a thread and refuses to run on an event loop.
-A batch closes once every deferred job of the response that runs or is about to run waits on a loader or has ended, at ``LOADER["MAX_BATCH"]`` keys, five hundred by default, or ``LOADER["WINDOW"]`` after its first key, one millisecond by default, both read from ``DEFER`` unless the loader is built with ``window=`` or ``max_batch=``.
+A batch closes once every deferred job of the response that runs or is about to run waits on a loader or has ended, at ``NEXT_FRAMEWORK["LOADER"]["MAX_BATCH"]`` keys, five hundred by default, or ``LOADER["WINDOW"]`` after its first key, one millisecond by default, unless the loader is built with ``window=`` or ``max_batch=``.
 A job is about to run from the moment a free pool worker is handed it, while a job queued behind a busy pool or behind another job on the request lane counts only once it starts.
 The batch function returns a mapping by key or a sequence in key order.
 A key the mapping lacks raises ``MissingKeyError`` for that key alone, a short sequence and a raising batch fail every key of the batch, and a key loaded once in a request is answered from memory, its error included.
@@ -87,12 +87,12 @@ A loader batches the keys requested concurrently within one request scope, which
 Code that runs serially, such as a fully sync page, the shell render or the render of a reloaded boundary, calls the batch function with one key per call.
 Where the jobs of a response run decides how many keys share a batch.
 On the pool they share a batch, unless one of them asks for its first key more than one window after the other, and on SQLite they run on the request lane one after the other, so each job loads one batch of its own, see `Lanes and placement`_.
-:doc:`/content/howto/batch-lookups-with-a-loader` walks through a loader shared by two streamed components and the tests of both lanes.
+:doc:`/content/howto/batch-lookups-with-a-loader` walks through a loader shared by two streamed components and the tests of each lane.
 
 Lanes and placement
 -------------------
 
-A job runs on one of two lanes.
+A job runs on the pool lane or the request lane.
 The pool lane is the executor ``DEFER["EXECUTOR"]`` names, by default a bounded process-wide thread pool of up to ``EXECUTOR["OPTIONS"]["MAX_WORKERS"]`` threads started on demand, eight by default.
 The request lane is the thread that ran the view.
 
@@ -123,21 +123,46 @@ Once the oldest job in the queue has waited ``SHED_DELAY``, one second by defaul
 Thread and transaction rules
 ----------------------------
 
-A job on the pool runs on another thread with a copy of the context variables the view held, so a ``contextvars.ContextVar`` or an asgiref ``Local`` set in a middleware, the active language among them, reaches it and a ``threading.local`` does not.
-A ``Local`` of the project reaches a deferred job too, as the context snapshot is restored on the thread or the loop of the job by the hops asgiref moves a ``Local`` with, and a sync context callable of an overlapped layer gets it from the segment runner the same way.
-The same restore runs for a coroutine that ``drive`` runs and for a loader batch, see :doc:`/content/ref/bridge`.
-A pool job whose snapshot cannot be restored on its thread before its deadline never starts, and its boundary settles as ``timeout``.
+A pool job sees the context of its view and nothing kept per thread.
 
-When callables of one layer overlap, a ``Local`` value one of them sets returns to the caller with the whole ``Local`` of the last callable that wrote it, so a callable that only switched a value and switched it back writes back the value it saw.
-The language, the URLconf, and the script prefix keep what the last callable that changed them set, and ``next.pages.graph.register_local_accessor(accessor)`` gives a ``Local`` value of the project the same treatment, called once at startup with a ``LocalAccessor`` whose ``read()`` returns the value and ``write(value)`` sets it.
-A ``ThreadState`` backend captures such state on the request thread and applies it on the pool thread, and a ``ConnectionState`` backend replays per-connection state on the connection a pool thread opens, each naming the detected sources it ``covers``, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
+- A ``contextvars.ContextVar`` or an asgiref ``Local`` set in a middleware reaches the job, the active language among them.
+- A ``threading.local`` does not reach it.
+- The same holds for a coroutine that ``drive`` runs and for a loader batch, see :doc:`/content/ref/bridge`.
+- A pool job whose context cannot be restored on its thread before its deadline never starts, and its boundary settles as ``timeout``.
 
-A pool job uses a connection of its own in autocommit, so it reads committed rows only and never the uncommitted writes of its request, which is why the ``atomic`` rule keeps such a request on one thread.
-The carrier of ``DEFER["DEADLINE_CARRIER"]`` hands a PostgreSQL connection of a pool job the remaining time of the job as its statement timeout.
-The default ``SessionDeadline`` sets it on the session before the first statement and restores the previous value as the job ends, so the job stays in autocommit, ``TransactionDeadline`` sets it only inside the transaction a ``ConnectionState`` replay opens, and ``NoDeadline`` never.
-A request-lane job gets the same timeout under ``SessionDeadline`` on a connection outside a transaction, while a connection inside the transaction of the request, or waiting for its first write to open one, stays untouched.
+The language, the URLconf, and the script prefix keep what the last context callable of a layer set, even when its callables run side by side.
+``register_local_accessor`` gives a ``Local`` value of the project the same treatment, see :doc:`/content/ref/pages`.
+A ``ThreadState`` backend replays thread-local state on the pool thread, and a ``ConnectionState`` backend replays per-connection state on the connection the pool thread opens, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
+:ref:`internals-di-request-scope` describes how the context travels between threads.
 
-The replay and the timeout wait for the first statement an execute wrapper sees, so ``cursor.callproc`` and the raw driver connection run without them, and a job reaches a stored procedure through ``cursor.execute("CALL ...")`` instead.
+Transactions
+~~~~~~~~~~~~
+
+A pool job uses a connection of its own in autocommit, so it reads committed rows only and never the uncommitted writes of its request.
+That is why the ``atomic`` rule keeps such a request on one thread.
+``DEFER["DEADLINE_CARRIER"]`` hands a PostgreSQL connection of a pool job the remaining time of the job as its ``statement_timeout`` and ``idle_in_transaction_session_timeout``.
+The value is the earlier of the job's ``timeout`` and ``DEADLINE``, at least 50 milliseconds.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Carrier
+     - Pool job
+     - Request-lane job
+   * - ``SessionDeadline``, the default
+     - Sets the timeouts on the session before the first statement and restores them as the job ends, so the job stays in autocommit.
+     - Gets the same timeouts on a connection outside a transaction.
+       A connection inside the transaction of the request, or waiting for its first write to open one, stays untouched.
+   * - ``TransactionDeadline``
+     - Sets the timeouts only inside the transaction a ``ConnectionState`` replay opens, which suits PgBouncer transaction pooling.
+     - Gets no timeout.
+   * - ``NoDeadline``
+     - Gets no timeout.
+     - Gets no timeout.
+
+The replay and the timeout wait for the first statement an execute wrapper sees, so ``cursor.callproc`` and the raw driver connection run without them.
+A job reaches a stored procedure through ``cursor.execute("CALL ...")`` instead.
 A replay runs inside a transaction, so a ``durable=True`` atomic block in code a deferred job runs raises, :checkcode:`next.defer.W010`.
 A pool thread that leaves its connection inside a transaction has it rolled back and closed before its next job.
 
@@ -159,4 +184,4 @@ Limits
 .. seealso::
 
    :doc:`/content/howto/batch-lookups-with-a-loader` for a loader shared by two streamed components.
-   :repo:`search-catalog <tree/main/examples/search-catalog>` for the loader and the tests of both lanes.
+   :repo:`search-catalog <tree/main/examples/search-catalog>` for the loader and the tests of each lane.

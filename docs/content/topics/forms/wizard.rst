@@ -62,8 +62,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
    from django import forms
    from django.http import HttpRequest
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next.forms import FormWizard, redirect_to_origin
 
    class IdentityStep(forms.ModelForm):
        class Meta:
@@ -78,7 +77,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
    class ApprovalStep(forms.Form):
        """Final step that only confirms the merged request."""
 
-   class AccessRequestWizard(next.forms.FormWizard):
+   class AccessRequestWizard(FormWizard):
        class Meta:
            steps = [
                ("identity", IdentityStep),
@@ -110,7 +109,7 @@ Collect the upload in a standalone form action instead.
 ``Meta.url_param`` names the URL kwarg that carries the active step.
 It defaults to ``"step"``, so a route segment of ``[step]`` works with no further configuration.
 
-``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/topics/partial-rendering/reference`.
+``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/ref/partial-protocol`.
 
 Per-step drafts persist through the configured ``FORM_WIZARD_BACKEND``, which the project sets once for every wizard.
 The draft bucket is keyed by the URL kwargs other than the step ``url_param``, so ``/orders/1/edit/<step>/`` and ``/orders/2/edit/<step>/`` keep separate drafts.
@@ -145,14 +144,9 @@ The message is flashed once, after ``done`` succeeds, interpolated over the merg
 ``Meta.success_url`` has no effect on a wizard, because ``done`` returns the response itself and no default ``on_valid`` runs to read the key.
 See :ref:`topics-forms-actions-success` for the message contract.
 
-Keep ``done`` idempotent.
-A retried final submission can run it again, so guard against creating a duplicate row.
-Make ``done`` safe to run twice with the same data, for example by using ``get_or_create`` instead of ``create``.
-
-The backend performs an unlocked read-modify-write, so concurrent submissions from two browser tabs overwrite each other's step data.
-Last write wins is the deliberate design for a single linear flow.
-An idempotent ``done`` keeps the final write correct under retries, which is the case that matters.
-A flow that must serialise concurrent tabs needs a custom backend that locks or compares and swaps the stored bucket.
+``done`` runs once per run, because the request that submits the last step claims the completion through the backend, and a second submission of that step goes back to the first step.
+The session backend follows the last write of the session store for concurrent tabs of one visitor, while ``CacheFormWizardBackend`` holds a lock for each write, see :doc:`wizard-backend`.
+Re-check cross-step invariants inside ``done``, since the claim guards against a double run and not against data edited in the store.
 
 ``done`` is dependency-injected
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -198,7 +192,7 @@ How step forms differ from standalone forms
 -------------------------------------------
 
 The wizard drives a step through a different path than a standalone form action, which is why a plain Django form is the canonical step base.
-Two hooks that fire for a standalone ``next.forms`` action never fire for a step.
+The hooks below fire for a standalone ``next.forms`` action and never for a step.
 
 ``get_initial`` is not called on POST.
    The dispatcher builds the step form as ``form_class(request.POST, files, **get_form_kwargs(step))``.
@@ -231,7 +225,7 @@ Render the wizard with the same ``{% form %}`` block tag a plain form uses.
      </button>
    {% endform %}
 
-Inside the block the tag publishes two variables.
+Inside the block the tag publishes the variables below.
 ``form`` is the current step's form, unbound on a GET and prefilled from the saved draft when the step was visited before.
 ``wizard`` is the ``FormWizard`` instance, which exposes the navigation helpers below.
 
@@ -270,7 +264,7 @@ The zero-argument methods are auto-called by Django templates, so a template wri
      - The merged cleaned data of every saved step.
      - Zero-argument.
    * - ``get_cleaned_data_for_step(step)``
-     - The saved cleaned data for ``step``, or ``None`` when the step has not been submitted.
+     - The cleaned data of ``step`` bound afresh from its stored data, or ``None`` when the step has not been submitted or no longer validates.
      - Takes an argument, so call it from a ``@page.context`` or ``@component.context`` function and publish the result.
    * - ``next_step(step)``
      - The step after ``step``, or after the current step when the argument is omitted, and ``None`` on the last step.
@@ -356,8 +350,8 @@ The current step is always resolved from the URL kwarg, which keeps the browser 
 A step value the route captures but ``get_steps`` does not list resolves to the first step rather than to a 404, so a stale bookmark or a step dropped by a conditional list lands the visitor at the start.
 The captured value is compared as a string, so an ``[int:step]`` segment matches a numeric step name.
 
-The ``form`` variable has two sources
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Where the ``form`` variable comes from
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``form`` published inside the ``{% form %}`` block is built differently on a GET than on a validation failure.
 

@@ -3,7 +3,7 @@
 SEO pipeline
 ============
 
-The SEO machinery has two halves, the metadata of one page from the ``page.py`` declarations to the head markup, and the crawler documents served from the sources at the top of every page root.
+The SEO machinery covers the metadata of one page from the ``page.py`` declarations to the head markup, and the crawler documents served from the sources at the top of every page root.
 
 .. contents::
    :local:
@@ -12,7 +12,7 @@ The SEO machinery has two halves, the metadata of one page from the ``page.py`` 
 Metadata
 --------
 
-Four stages turn the declarations into tags, and each one sees only what it needs.
+The stages below turn the declarations into tags, and each one sees only what it needs.
 
 .. mermaid::
 
@@ -44,13 +44,13 @@ Each annotated key becomes a ``_Kind``, which names itself for a message, says c
 A union becomes an ``_Either`` that coerces through the first option that fits, a ``Sequence`` an ``_Items``, a ``Literal`` a choice leaf, and a nested dict a ``_Block`` that builds its value object.
 ``RobotsDict`` reaches ``GooglebotDict`` under ``googlebot`` rather than itself, so the reflection never meets a cycle.
 
-Four hand tables carry what an annotation cannot say.
+The hand tables below carry what an annotation cannot say.
 
 - ``_LEAVES`` maps each scalar annotation, the ``Text`` and ``Url`` aliases among them, to its leaf shape.
 - ``_BUILDS`` maps each input dict to the value it builds, a marker class or a small builder such as ``_icons`` that flattens the icon groups.
   The page dicts build a plain dict, which ``_segment`` splits into the segment fields and the ``Metadata``.
 - ``_SHORTHANDS`` names the key a bare string stands for beside a dict, the ``url`` of an image or the ``text`` of a title.
-- ``_PATH_KINDS`` holds the three keys whose shape depends on the value rather than the annotation, ``canonical``, ``jsonld``, and ``alternates.languages``.
+- ``_PATH_KINDS`` holds the keys whose shape depends on the value rather than the annotation, ``canonical``, ``jsonld``, and ``alternates.languages``.
   A shape a path names stands alone, so it fits any value and refuses a wrong one as it coerces.
 
 A new key of an input dict needs no table entry unless it is a new scalar, a new dict, or a shorthand.
@@ -58,7 +58,7 @@ A new key of an input dict needs no table entry unless it is a new scalar, a new
 The fold
 ~~~~~~~~
 
-The entry stores three folds.
+The entry stores the prefix, the static fold, and the whole fold.
 The prefix is the fold of the settings tier and every source up to the first callable, so a request folds only the tail.
 The static fold treats every callable as empty, and the checks, the sitemap, and the response policy read it without a request.
 The whole fold is kept when no source is a callable, and a request answers with it directly.
@@ -84,14 +84,14 @@ Failures
 ~~~~~~~~
 
 A ``@page.metadata`` callable is user code that runs on every request, so the render contains what it raises through the ``FailureLog`` of ``next.diagnostics``.
-``MetadataThunk.fold`` leaves a callable that raises, or returns a shape the schema refuses, out of the fold, its log key the file and the exception type, see :ref:`topics-failure-containment`.
+``MetadataThunk.fold`` leaves a callable that raises, or returns a shape the schema refuses, out of the fold, logged under the key of its file with the exception type in the message, see :ref:`topics-failure-containment`.
 A chain the schema refuses as a whole, a shape error in a ``page.py`` dict or a file declaring both forms, folds to the settings tier under ``noindex``.
 The refusal is memoised in the ``ChainEntry``, so ``contained_chain``, which the thunk, the response policy, and the sitemap read, reports it on every read without walking the ancestors again.
 
 ``chain_entry`` walks again and raises a new exception for the checks, ``showmetadata``, and ``Patches.meta``.
 ``fold_metadata``, the call ``Patches.meta`` makes, does not contain, so the caller decides what a failure costs, and ``meta()`` drops its own operation.
 
-The resolve contains two more failures that only a render can meet.
+The resolve also contains the failures that only a render can meet.
 A lazy URL forced to a scheme outside http and https leaves out the tag carrying it, and the whole hreflang set when it is one of the alternates, since the pairs answer one another.
 A JSON-LD node holding a value JSON cannot write is left out of the graph.
 
@@ -109,7 +109,7 @@ The render
 The render context carries a ``MetadataThunk`` under a reserved key, holding the registry, the page path, the request, the URL kwargs, and the dependency cache of the render.
 It keeps no reference to the context and does nothing until ``{% metadata %}`` or ``{% breadcrumbs %}`` reads it.
 The tag hands the thunk the flattened context it renders in, so a value a zone override or a ``{% with %}`` block puts in scope reaches the callables, and a template without either tag runs no callable at all.
-The resolve is memoised in the root layer of the template's render context, which an ``{% include %}`` shares, so the two tags and every included template share one resolve.
+The resolve is memoised in the root layer of the template's render context, which an ``{% include %}`` shares, so those tags and every included template share one resolve.
 The ``ResolvedMetadata`` is published on the request, and the response layer repeats its blocking robots directives as ``X-Robots-Tag``.
 
 ``resolve_metadata`` reads ``site_url`` and ``site_indexable`` from ``next.site``, makes every URL absolute, fills the self canonical and the translated hreflang alternates, derives the Open Graph fallbacks and locale, places naive times in the current time zone, and appends the ``BreadcrumbList`` node when the page has at least two crumbs.
@@ -121,7 +121,7 @@ The URL name and the parameter names of a crumb's route are memoised per ``trail
 The memo is dropped on ``settings_reloaded``.
 
 ``metadata_renderer`` builds the class ``NEXT_FRAMEWORK["METADATA"]["RENDERER"]`` names once, through ``resolve_setting_class``, and again on ``settings_reloaded``.
-A path that does not resolve, or a constructor that raises, leaves the render on ``HtmlMetadataRenderer`` with one logged error, and :checkcode:`next.pages.E056` resolves the same path at check time without building the class.
+A path that does not resolve raises ``ImproperlyConfigured`` on every render, which :checkcode:`next.pages.E056` reports at check time without building the class, and a constructor that raises leaves the render on ``HtmlMetadataRenderer`` with one logged error.
 ``metadata_renderer`` marks the render degraded on that fallback, so the response policy holds the page private.
 ``HtmlMetadataRenderer`` binds the ``render_<name>`` hook of each of its ``sections`` once per instance and joins what each returns, which is the seam a subclass reorders or extends, see :doc:`/content/ref/metadata`.
 ``MetadataNode.render`` contains a ``render`` that raises, leaving the head empty.
@@ -152,9 +152,9 @@ Components
 Discovery
 ~~~~~~~~~
 
-``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the three source names at the top of the tree, ``sitemap.py``, ``robots.py``, and ``robots.txt``.
+``page_tree_roots`` walks the backends of the route manager once per move of the ``SEO_ROUTES`` source, under a lock so concurrent first requests discover once, and, for each page root a backend reports, probes the source names at the top of the tree, ``sitemap.py``, ``robots.py``, and ``robots.txt``.
 A root two backends report is visited once, and the roots keep router order, which is the order the source selection and the sitemap index follow.
-Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the two Python sources, the path of the static ``robots.txt``, and the stamps of all three.
+Each root becomes a ``SeoRoot`` carrying the page root, its label and section, its routed trails walked once, the Python sources, the path of the static ``robots.txt``, and the stamp of each.
 
 ``load_source`` executes a Python source through ``load_tree_source`` of ``next.utils``, the loader ``scripts.py`` goes through as well, outside the page module memo, after forgetting what the file registered before, so a re-executed ``sitemap.py`` registers its callables afresh.
 The answer is a ``TreeSource`` carrying the module or the failure and the modification time the file ran at.

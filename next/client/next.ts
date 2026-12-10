@@ -59,7 +59,7 @@ export interface NextEventMap {
   };
   "partial:error": PartialError;
   "partial:settled": Settled;
-  "partial:layer-opened": { opener: HTMLElement | null };
+  "partial:layer-opened": { opener: HTMLElement | null; root: HTMLElement };
   "partial:layer-accepted": { result: unknown };
   "partial:layer-dismissed": { reason: string };
   "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };

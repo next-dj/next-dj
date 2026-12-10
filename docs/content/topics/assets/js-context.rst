@@ -39,7 +39,7 @@ Serializers
 A serializer turns a Python value into JSON text.
 It implements the ``JsContextSerializer`` protocol, which has one method, ``dumps``.
 
-The framework ships two implementations.
+The framework ships the implementations below.
 
 ``JsonJsContextSerializer``.
    The process-wide default.
@@ -71,7 +71,7 @@ Under ``DEBUG`` or ``STRICT_LOADING`` the same failure raises out of the render 
 System checks
 ~~~~~~~~~~~~~
 
-Five warnings cover ``JS_CONTEXT_SERIALIZER`` at startup, one condition per id.
+The warnings below cover ``JS_CONTEXT_SERIALIZER`` at startup, one condition per id.
 
 :checkcode:`next.assets.W003`.
    The value is not a dotted-path string.
@@ -153,7 +153,7 @@ Key conflict policy
 Two context functions can mark the same key for serialisation.
 The collector resolves the conflict through a JS context policy.
 
-The framework ships four policies exported from ``next.assets``.
+The framework ships the policies below, exported from ``next.assets``.
 Without ``JS_CONTEXT_POLICY`` the collector uses ``FirstWinsPolicy``.
 
 ``FirstWinsPolicy``.
@@ -218,7 +218,7 @@ Point ``JS_CONTEXT_POLICY`` in the first asset backend ``OPTIONS`` at the dotted
 Reserved payload keys
 ---------------------
 
-The framework owns ten ``$``-prefixed keys of the init payload, ``$csrf``, ``$dev``, ``$chunks``, ``$realtime``, ``$scripts``, ``$consent``, ``$stream``, ``$version``, ``$protocol``, and ``$router``, and claims them after the conflict policy has run.
+The framework owns the ``$``-prefixed keys of the init payload, ``$csrf``, ``$dev``, ``$chunks``, ``$realtime``, ``$scripts``, ``$consent``, ``$stream``, ``$version``, ``$protocol``, and ``$router``, and claims them after the conflict policy has run.
 A project key of any of these names is dropped from the collected context on every automatically injected payload, whichever way the project registered it, together with the pre-encoded fragment and the per-key serializer that key recorded.
 The framework then writes its own value where it has one, ``$csrf`` on a payload whose request can mint a CSRF token and ``$dev`` on a payload built while ``DEBUG`` is on.
 The runtime reads ``$csrf`` at bootstrap and seeds the header it stamps on every unsafe request, so a programmatic ``Next.partial.fetch`` carries a token without a form field.
@@ -247,6 +247,12 @@ On a page whose CSRF token is deferred, ``$csrf`` names the token endpoint inste
    * - ``poll``
      - ``next.poll.min.js``
      - On every payload, the zone poller.
+   * - ``forms``
+     - ``next.forms.min.js``
+     - On every payload, the inline validation and filter forms.
+   * - ``layers``
+     - ``next.layers.min.js``
+     - On every payload, the modal layers over the native ``<dialog>``.
    * - ``dev``
      - ``next.dev.min.js``
      - While ``DEBUG`` is on, the diagnostics chunk.
@@ -308,16 +314,16 @@ Code that needs the context the moment it lands subscribes through ``Next.on`` r
 The function removes that listener when called.
 The ``listener`` receives the event payload as its only argument.
 
-Two context events reach the bus.
+The context events below reach the bus.
 The ``"context-updated"`` event fires whenever the framework loads a new context.
-Its payload is an object with two fields, where ``context`` is the whole merged store and ``changed`` lists only the keys of the delta that arrived.
+Its payload is an object whose ``context`` field is the whole merged store and whose ``changed`` field lists only the keys of the delta that arrived.
 The initial seed lists every seeded key in ``changed``.
 A partial zone render ships a js-context delta in its patch envelope, see :doc:`/content/topics/partial-rendering/how-it-works`.
 The runtime merges the delta into ``window.Next.context`` and fires ``context-updated`` again with only the delta keys in ``changed``.
 
 The ``"ready"`` event fires once the first context is loaded, and its listener receives the context object itself.
 A ``ready`` listener registered after that point receives an immediate replay with the current context.
-The partial runtime fires further ``partial:*`` events on the same bus, see :doc:`/content/topics/partial-rendering/reference`.
+The partial runtime fires further ``partial:*`` events on the same bus, see :doc:`/content/ref/partial-protocol`.
 
 .. code-block:: javascript
    :caption: notes/pages/_components/note_card/component.js
@@ -467,11 +473,12 @@ Without ``$realtime`` the runtime stays on Server-Sent Events under the stock co
 Runtime script templates
 ------------------------
 
-The ``NEXT_JS_OPTIONS`` dict also accepts ``preload_template``, ``script_tag_template``, and ``init_template`` keys.
+The ``NEXT_JS_OPTIONS`` dict also accepts ``preload_template``, ``script_tag_template``, ``init_template``, and ``chunk_template`` keys.
 Each is an HTML string with its placeholders.
 The ``preload_template`` and ``script_tag_template`` use the ``{url}`` placeholder.
 The ``init_template`` uses the ``{payload}`` placeholder, which receives the serialized JS context.
-All three take ``{nonce_attr}``, which renders a ``nonce="..."`` attribute with the CSP nonce of the request, or nothing without one.
+The ``chunk_template`` is the script a streamed page pushes each chunk with, and its ``{payload}`` stays inside the text of a ``<script>`` element, since a template that places it anywhere else is replaced by the default.
+Every template takes ``{nonce_attr}``, which renders a ``nonce="..."`` attribute with the CSP nonce of the request, or nothing without one.
 Use them to add attributes such as ``async`` or ``crossorigin`` without writing a custom backend.
 
 .. code-block:: python

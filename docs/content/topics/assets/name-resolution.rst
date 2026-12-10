@@ -23,7 +23,7 @@ Every other reference reaches the document as it was written.
    {% use_style "site/tokens.css" %}
    {% use_style "https://cdn.example.com/reset.css" %}
 
-The first reference is a name, so it resolves to ``/static/site/tokens.css`` under a plain ``STATIC_URL``, to ``/static/site/tokens.4f2ac1d8.css`` under a hashed manifest, and to the CDN host when ``STATIC_URL`` names one.
+The first reference is a name, so it resolves to ``/static/site/tokens.css`` under a plain ``STATIC_URL``, to ``/static/site/tokens.4f2ac1d8e0b3.css`` under a hashed manifest, and to the CDN host when ``STATIC_URL`` names one.
 The second reference carries a scheme, so it renders unchanged.
 
 References that pass through
@@ -74,7 +74,7 @@ Raw markup the project writes by hand is not scanned, so a ``<link href="...">``
 What a name buys
 ----------------
 
-A name is resolved by the same code path a co-located ``component.css`` goes through, so four things arrive with it.
+A name is resolved by the same code path a co-located ``component.css`` goes through, so everything below arrives with it.
 
 ``STATIC_URL`` applies.
    Moving the static prefix, or pointing it at a CDN host, moves every named asset with it and needs no template edit.
@@ -220,7 +220,8 @@ It is concrete on the base class and returns the reference unchanged, so a backe
 The manifest is read once when the manager builds the backend, and :doc:`/content/howto/build-a-custom-asset-backend` shows a Vite manifest backend that reads it lazily on the first lookup.
 ``next.assets.static_name`` is what the default backend resolves through, and a custom lookup calls it and handles the ``None`` it answers for a reference that is already a URL, see :ref:`ref-assets` for the full return contract.
 ``resolve_url`` and ``asset_url`` carry different jobs.
-``resolve_url`` turns an authored reference into a public URL once per reference, while ``asset_url`` rewrites an already resolved URL on every render, which is where a per-request scheme belongs.
+``resolve_url`` turns an authored reference into a public URL, while ``asset_url`` rewrites an already resolved URL on every render, which is where a per-request scheme belongs.
+A template tag calls ``resolve_url`` on every render while a module-level list resolves once per asset plan, so an override that does real work memoises its answers the way ``StaticFilesBackend`` does.
 See :doc:`backends` for the full contract.
 
 See also

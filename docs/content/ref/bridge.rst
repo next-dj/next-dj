@@ -80,7 +80,7 @@ The background loop reports a failure of its own tasks and callbacks to the ``ne
 The Django surface
 ------------------
 
-Three modules read a private attribute of Django, each the one place that reads it, with contract tests that pin the Django releases they work on.
+The modules below read a private attribute of Django, each the one place that reads it, with contract tests that pin the Django releases they work on.
 Each holds a probe the system check runs and that the first use repeats, raising :exc:`~django.core.exceptions.ImproperlyConfigured` with the same text, since a server runs no system check.
 
 ``next.bridge.routes``

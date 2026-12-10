@@ -25,7 +25,7 @@ Turn the default login on
 A project whose pages all live in page trees turns on the key.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "LOGIN_REQUIRED": True,
@@ -37,7 +37,7 @@ The key closes the page trees and nothing else.
 A project that also routes Django views of its own lists the middleware instead, after :class:`~django.contrib.auth.middleware.AuthenticationMiddleware`, so ``request.user`` exists when it runs and the views outside the trees close as well.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE list
 
    MIDDLEWARE = [
        "django.middleware.security.SecurityMiddleware",
@@ -56,7 +56,9 @@ A zone request travels the URL of its page, so it meets the same redirect, and t
 Under the key alone a view of the project closes with :func:`~django.contrib.auth.decorators.login_required` on the view, see :ref:`topics-access-default-login`.
 
 The action endpoint ``/_next/form/<uid>/``, the CSRF endpoint ``/_next/csrf/``, ``sitemap.xml``, and ``robots.txt`` are exempt from the middleware.
-An action still asks a login, because the dispatcher requires one unless both the page of the action's directory and the origin page are public.
+An action still asks a login, because the dispatcher requires one unless the action is public, through the page of its directory or its own ``Meta.public``, and its origin page is public as well.
+An action outside every page tree that states no access answers 403 whatever the settings say, see `Actions declared outside the tree`_.
+A project middleware or a proxy rule keyed on a path prefix does not reach the action endpoint either, see :ref:`security-actions-path-controls`.
 
 Open the public pages
 ~~~~~~~~~~~~~~~~~~~~~
@@ -179,17 +181,17 @@ A ``@context`` callable asks for the request by annotation and reads ``request.u
 Actions declared outside the tree
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-An action declared in a ``page.py`` or in another file of a page tree answers to the access of the page in its directory, whatever origin the submission names.
-A shared form in an ``app/forms.py`` belongs to no tree, so under the default login it requires a login at any origin, and without it the form answers to the page it is posted from, so it declares its own guard when it must stay closed either way.
+An action declared in a ``page.py`` or in another file of a page tree answers to the access of the page in its directory and then to the access of the origin page the submission names, so a forged origin adds a check and lifts none.
+A shared form in an ``app/forms.py`` belongs to no tree and answers no page rule, so the dispatcher refuses it with a 403 at any origin until its ``Meta`` states a guard or ``public = True``.
 
 .. code-block:: python
    :caption: notes/forms.py
 
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class AdminNoteForm(next.forms.ModelForm):
+   class AdminNoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title"]

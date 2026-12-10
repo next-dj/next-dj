@@ -14,7 +14,7 @@ Module summary
 Its ``scope`` argument reads the key inside a mapping setting instead of at the top level, which is how ``RENDERER`` inside ``METADATA`` is read, and a key missing from that mapping reads as its default.
 ``BackendRoot`` is the type alias each family uses to pass its abstract root class to these helpers.
 
-The two loading paths differ in how they treat a misconfigured entry.
+The loading paths differ in how they treat a misconfigured entry.
 ``load_backends`` logs and skips it, so the family keeps serving with the remaining backends.
 ``SingleBackendManager`` raises :class:`~django.core.exceptions.ImproperlyConfigured` instead, because a family with one backend has nothing to fall back to.
 
@@ -28,12 +28,12 @@ Announcing a load
 ``load_backends`` and ``SingleBackendManager`` both take an optional ``signal=`` keyword, and that parameter is the mechanism behind the shared-loader ``*_backend_loaded`` signals.
 The realtime broker manager sends ``broker_backend_loaded`` with the same payload shape.
 The loader sends the signal once per instance it built, with the resolved backend class as the sender and a copy of the settings entry as ``config`` beside the ``instance`` itself, immediately after the constructor returned and before any caller can reach the instance.
-An entry ``load_backends`` skips announces nothing, because the send sits after the two guards that log and continue.
+An entry ``load_backends`` skips announces nothing, because the send sits after the guards that log and continue.
 
 A family that passes no signal announces nothing at all.
 That is the shape a manager takes when it reloads with ``notify=False``, which builds the list exactly as a notifying reload does and hands the loader ``None`` in place of its signal, so a caller reloading from inside a receiver of that signal does not re-enter it.
 
-See :doc:`signals` for the payload the eight shared-loader signals share and :doc:`/content/topics/signals` for the receiver patterns.
+See :doc:`signals` for the payload the shared-loader signals share, ``defer_backend_loaded`` and ``broker_backend_loaded`` among them, and :doc:`/content/topics/signals` for the receiver patterns.
 
 Public API
 ----------

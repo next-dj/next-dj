@@ -38,7 +38,7 @@ Pick the backend list.
    * - ``PARTIAL_BACKENDS``
      - Partial rendering protocol and patch wire format.
 
-The helper supports these five backend list settings.
+The helper supports these backend list settings.
 
 Call the helper with the setting name and the keys to override.
 

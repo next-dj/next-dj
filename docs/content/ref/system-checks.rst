@@ -8,7 +8,7 @@ Module summary
 
 next.dj contributes Django system checks for every subsystem.
 Run them through ``uv run python manage.py check`` and the framework reports configuration mistakes with a code and a hint.
-Ten of them are deployment checks and answer only to ``uv run python manage.py check --deploy``, see `Check registration`_ for which ten and why.
+Some of them are deployment checks and answer only to ``uv run python manage.py check --deploy``, see `Check registration`_ for which ones and why.
 
 Check registration
 ------------------
@@ -35,7 +35,7 @@ The codes of those checks live apart, in the codes module each manifest names in
 .. autodata:: next.apps.areas.CODE_MODULES
    :no-value:
 
-Ten checks are deployment checks and carry ``deploy=True``, so ``manage.py check`` alone never runs them and ``manage.py check --deploy`` does.
+The deployment checks carry ``deploy=True``, so ``manage.py check`` alone never runs them and ``manage.py check --deploy`` does.
 
 .. list-table::
    :header-rows: 1
@@ -82,16 +82,16 @@ That tag is the importable string constant ``next.checks.NEXT``, so a project ch
 Run ``uv run python manage.py check --tag next`` to execute only the framework checks and skip the built-in Django and third-party ones.
 Checks that also concern templates or URL patterns keep their :doc:`Django tags <django:ref/checks>` (``templates``, ``urls``) alongside ``next``, so filtering by those tags still reaches them.
 
-A tagged run reports what a full run reports, and ``--tag next --deploy`` adds the ten deployment checks to it.
+A tagged run reports what a full run reports, and ``--tag next --deploy`` adds the deployment checks to it.
 The ``seo`` tag, the importable constant ``next.checks.SEO``, marks every ``next.seo`` check, every page metadata check, and the site checks.
-``manage.py check --tag seo`` runs the metadata, crawler-document, and site checks alone, and ``manage.py check --deploy --tag seo`` adds the two deployment checks that carry the tag.
+``manage.py check --tag seo`` runs the metadata, crawler-document, and site checks alone, and ``manage.py check --deploy --tag seo`` adds the deployment checks that carry the tag.
 Every check that reads registrations discovers the files declaring them itself, rather than relying on a URL check having expanded the router first.
 
 ``next.testing.reset_framework`` drops every per-run check cache so the next run rebuilds from the current sources.
 The cached state covers the route manager with the ``page.py`` pass memoised on it, the components manager, the collected URL patterns, the page module memo, the context and metadata registries with the settings tier, and the seo sources with their items registry.
 It also covers the run memos of ``next.checks.common``, which hold the routed pages, their metadata folds, the composed page templates, and the discovered SEO roots so that the checks of one run share a single pass over the tree.
 
-``next.pages.manager.reset_page_registrations`` and ``next.seo.manager.reset_seo_sources`` are the two area resets it calls.
+``next.pages.manager.reset_page_registrations`` and ``next.seo.manager.reset_seo_sources`` are the area resets it calls.
 Most of these caches also clear on ``settings_reloaded``, which a ``NEXT_FRAMEWORK`` change through ``override_settings`` triggers.
 Tests and scripts that invoke checks directly and mutate the page or component tree in place call ``reset_framework`` explicitly, since the caches otherwise freeze the scanned state for the lifetime of the process.
 
@@ -189,7 +189,7 @@ Every check reads the static fold, the settings tier, and the ``metadata`` dicts
 ``next.pages.checks.responses`` reads the ``cache`` and ``headers`` of every routed ``page.py``, the ``CSRF_DELIVERY`` setting, and the composed template of every page a shared cache may hold.
 A page that declares a shared ``cache`` needs ``next.middleware.SharedCacheGuardMiddleware`` in ``MIDDLEWARE`` (:checkcode:`next.pages.E057`), first or directly below ``UpdateCacheMiddleware`` (:checkcode:`next.pages.E058`).
 A page that requires a login or a permission, falls under the default login, or runs a guard step answers each visitor by who they are, so a shared ``cache`` on it is :checkcode:`next.pages.E059`.
-The shared-page warnings walk the composed templates through the ``composed`` memo the partial checks share, and the two about the forms of such a page live in ``next.forms.checks.csrf``.
+The shared-page warnings walk the composed templates through the ``composed`` memo the partial checks share, and those about the forms of such a page live in ``next.forms.checks.csrf``.
 See :doc:`/content/howto/cache-pages-on-a-cdn` for shared pages from the project side.
 
 Sitemap and robots
@@ -352,6 +352,14 @@ Configuration
 .. automodule:: next.conf.checks
    :members:
 
+Bridge
+~~~~~~
+
+``next.bridge.checks`` validates the ``BRIDGE`` scope and reports an asgiref release or a Django surface the async runtime relies on that it cannot use, the URL patterns, the querysets, and the atomic blocks among them.
+
+.. automodule:: next.bridge.checks
+   :members:
+
 Dependency injection
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -382,9 +390,7 @@ The tables below render from those docstrings, one table per area, errors first 
 A code in one of these tables is reached from prose with ``:checkcode:`` and the id, and every row is an anchor a link can target.
 To find the module that builds a message, open ``next/<area>/codes.py`` of the area in the id, then search the area package for the constant, since a few codes, such as the broker ``OPTIONS`` codes of ``next.realtime``, are built outside its ``checks`` module.
 
-The areas are
-
-`next.apps`_, `next.assets`_, `next.bridge`_, `next.components`_, `next.compression`_, `next.conf`_, `next.consent`_, `next.defer`_, `next.deps`_, `next.forms`_, `next.pages`_, `next.partial`_, `next.permissions`_, `next.realtime`_, `next.router`_, `next.scripts`_, `next.seo`_, `next.server`_, `next.site`_, `next.transactions`_, and `next.urls`_.
+The areas are `next.apps`_, `next.assets`_, `next.bridge`_, `next.components`_, `next.compression`_, `next.conf`_, `next.consent`_, `next.defer`_, `next.deps`_, `next.forms`_, `next.pages`_, `next.partial`_, `next.permissions`_, `next.realtime`_, `next.router`_, `next.scripts`_, `next.seo`_, `next.server`_, `next.site`_, `next.transactions`_, and `next.urls`_.
 
 ``next.apps``
 ~~~~~~~~~~~~~

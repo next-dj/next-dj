@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 def _form_fallback_html(form: "BaseForm | BaseFormSet[BaseForm] | None") -> str:
-    """Render a bare form through its pinned div renderer."""
+    """Render a bare form in its paragraph layout through its own renderer."""
     if form is None:
         return ""
     return str(form.render(form.template_name_p))

@@ -15,7 +15,7 @@ Plain functions register through the ``@action`` decorator.
 Your first form
 ---------------
 
-Three steps put a working form on a page.
+Putting a working form on a page takes the steps below.
 Declare a form class in the ``page.py`` of that page, write ``on_valid`` for what a valid submission does, and render the form with ``{% form %}`` in the page template.
 
 .. code-block:: python
@@ -24,10 +24,9 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next.forms import ModelForm, redirect_to_origin
 
-   class NoteForm(next.forms.ModelForm):
+   class NoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -37,7 +36,7 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
            return redirect_to_origin(request)
 
 .. code-block:: jinja
-   :caption: notes/pages/note/page.djx
+   :caption: notes/pages/note/template.djx
 
    {% form "note_form" %}
      {{ form.title }}
@@ -46,7 +45,7 @@ Declare a form class in the ``page.py`` of that page, write ``on_valid`` for wha
    {% endform %}
 
 The class registers itself, the action name ``note_form`` follows from the class name, and the tag reverses the dispatch URL at render time.
-The rest of this page is the detail behind those three steps.
+The rest of this page is the detail behind those steps.
 
 Class-bound forms
 -----------------
@@ -91,69 +90,47 @@ For example ``HTTPLoginForm`` becomes ``http_login_form`` and ``HTMLForm`` becom
 The file that owns a form
 -------------------------
 
-Every registered form class has one owning file, which decides its scope and the page rule its action answers to.
+The file whose ``class`` statement declares a form class owns it, and that file decides the scope of the action and the page rule it answers to.
+The file that imports the class plays no part.
 
-A class belongs to the module that declares it.
-For a ``page.py`` or a ``component.py`` that is the file the framework is loading, which the loader names, and for any other module it is the file of the imported module the class names in ``__module__``.
+Page scope.
+   A class owned by a ``page.py`` or a ``component.py`` receives ``page`` scope.
+   The framework keys it to the path of that file inside its installed app or below ``BASE_DIR``.
+   A page-scoped name is local to its directory, the way a name is local to a Python module, so two pages may each declare a ``NoteForm`` with no coordination.
 
-A class built another way while a ``page.py`` or a ``component.py`` loads belongs to that file.
-A form returned by a factory in a helper module, by ``modelform_factory``, or by a ``class`` statement inside a function of another module is built for the page that asked for it, so its action is page-scoped there and answers to the rule of that page.
-A module the page imports for the first time keeps its own forms, because it holds each of them under the name of the class.
+Shared scope.
+   A class owned by any other file receives ``shared`` scope.
+   The framework keys it to the dotted module name, and the name is reachable project-wide.
+
+The exceptions to the rule are listed below.
+
+- A class built while a ``page.py`` or a ``component.py`` loads belongs to that file, whether a factory in a helper module, ``modelform_factory``, or a ``class`` statement inside a function of another module builds it.
+- A module the page imports for the first time keeps its own forms, because it holds each of them under the name of the class.
+- A class no module file declares serves no action, registers nothing, and issues one ``RuntimeWarning`` that names it, such as a ``modelform_factory`` call outside a page load, a class typed into a shell, or a class built inside a function a request calls.
+- A class with ``Meta.abstract = True`` registers nothing and needs no owner, see :ref:`topics-forms-actions-abstract`.
+- ``class Meta: scope = "page"`` or ``class Meta: scope = "shared"`` pins the scope whatever the file, and any other value is :checkcode:`next.forms.E005` and leaves the class unregistered.
+- ``NEXT_FRAMEWORK["FORM_ANCHOR_FILES"]`` replaces the set of anchor files, ``page.py`` and ``component.py`` under the default ``None``, so a list that drops ``page.py`` turns the forms of page modules shared.
 
 .. code-block:: python
    :caption: notes/pages/notes/page.py, both actions belong to this page
 
    from notes.models import Note
 
-   import next.forms
    from next import page
-   from next.forms import modelform_factory
+   from next.forms import Form, ModelForm, modelform_factory
 
    page.login_required()
 
-   NoteForm = modelform_factory(Note, form=next.forms.ModelForm, fields=["title"])
+   NoteForm = modelform_factory(Note, form=ModelForm, fields=["title"])
 
-   class NoteDeleteForm(next.forms.Form):
+   class NoteDeleteForm(Form):
        pass
-
-Outside such a load a class belongs to the module file that declares it, and a class no module file declares serves no action.
-It registers nothing and issues one ``RuntimeWarning`` that names the class.
-That is a ``modelform_factory`` call outside a page load, a class typed into a shell or a notebook, and a class built inside a function a request calls.
-Write a ``class`` statement at the top of a module instead, or build the class while a ``page.py`` or a ``component.py`` loads.
-A class with ``Meta.abstract = True`` registers nothing and needs no owner, see :ref:`topics-forms-actions-abstract`.
-
-Anchor files and scope
-----------------------
-
-The scope of a form class depends on the file that owns it.
-
-Page scope.
-   A class declared in ``page.py`` or ``component.py`` receives ``page`` scope.
-   The framework keys it to the path of that file inside its installed app or below ``BASE_DIR``.
-   A page-scoped name is local to its directory, the way a name is local to a Python module.
-   Two pages may each declare a ``NoteForm`` with no coordination, and a form opts into a project-wide name by moving to a shared file.
-
-Shared scope.
-   A class declared in any other file receives ``shared`` scope.
-   The framework keys it to the dotted module name.
-   The name is reachable project-wide.
-
-Override with ``Meta.scope``.
-   Set ``class Meta: scope = "page"`` or ``class Meta: scope = "shared"`` to pin the scope explicitly, regardless of file name.
-   Any other value triggers :checkcode:`next.forms.E005` and the class is not registered.
-
-Customise the set of anchor file names through ``NEXT_FRAMEWORK["FORM_ANCHOR_FILES"]``.
-The setting defaults to ``None``, which means the built-in set of ``page.py`` and ``component.py``.
-A list replaces that set outright rather than extending it, so keep ``page.py`` in it unless page modules really should register shared actions.
 
 Lookup order in templates.
    ``{% form %}`` and ``{% action_url %}`` resolve a name against the nearest anchor first.
-   Inside a component's own template the chain has four steps, the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
+   Inside a component's own template the chain runs through the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
    In a page or layout template the chain is the page's ``page.py``, then the shared registry.
    Slot bodies and free children passed to a component render in the page context, so they resolve against the page anchor.
-
-The file is the one the ``class`` statement is written in, not the file that imports the class.
-A class a factory such as ``next.forms.modelform_factory`` builds while a ``page.py`` or a ``component.py`` loads belongs to that file, and the same call anywhere else builds a class that serves no action.
 
 The ``on_valid`` method
 -----------------------
@@ -162,11 +139,15 @@ The ``on_valid`` method
 The method signature uses the same dependency-injection rules as any other DI-resolved callable.
 
 .. code-block:: python
+   :caption: notes/pages/ping/page.py
 
    from django.http import HttpRequest, HttpResponse
 
-   def on_valid(self, request: HttpRequest):
-       return HttpResponse(status=204)
+   from next.forms import Form
+
+   class PingForm(Form):
+       def on_valid(self, request: HttpRequest) -> HttpResponse:
+           return HttpResponse(status=204)
 
 ``self`` is the bound, validated form instance.
 ``request`` receives the current ``HttpRequest`` by its name, with or without an ``HttpRequest`` annotation.
@@ -192,23 +173,26 @@ Override ``get_initial`` as a classmethod to provide initial data before the fir
 The classmethod is DI-resolved, so it can receive ``request``, URL parameters, or providers.
 
 .. code-block:: python
+   :caption: support/pages/tickets/[int:ticket_id]/reply/page.py
 
-   @classmethod
-   def get_initial(
-       cls, request: HttpRequest, note_id: int | None = None, scope=Depends("scope")
-   ):
-       if note_id is None:
-           return {}
-       return get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
+   from next.forms import CharField, Form, Textarea
 
-``BaseModelForm.get_initial`` may return a model instance.
-The framework uses it as the ``instance`` kwarg when constructing the form.
-``BaseForm.get_initial`` must return a dict.
+   class ReplyForm(Form):
+       subject = CharField()
+       body = CharField(widget=Textarea)
 
-You never call ``get_initial`` yourself.
+       @classmethod
+       def get_initial(cls, ticket_id: int) -> dict[str, str]:
+           return {"subject": f"Re: ticket {ticket_id}"}
+
+On a ``ModelForm``, ``get_initial`` may return a model instance instead of a dict, and the framework binds it as the ``instance`` of the form.
+A plain ``Form`` that returns one raises ``TypeError``.
+Loading the row in ``get_initial`` is the escape hatch, see :ref:`topics-forms-modelforms-row` for the mechanisms to prefer.
+
+Application code never calls ``get_initial``.
 The dispatcher calls it through the dependency injector before the initial render.
 ``request`` follows the same annotation rule as ``on_valid`` above.
-A parameter whose name matches a captured URL segment is filled from the URL, so ``note_id`` above receives the ``note_id`` route kwarg.
+A parameter whose name matches a captured URL segment is filled from the URL, so ``ticket_id`` above receives the ``ticket_id`` route kwarg.
 Any other parameter resolves through a registered provider, the same as on a handler.
 ``BaseForm.get_initial(cls)`` takes no parameters, and ``BaseModelForm.get_initial(cls, request=None, **url_kwargs)`` takes the request and the URL kwargs as keywords.
 An override that calls the default through ``super()`` passes the request on, see :ref:`topics-forms-modelforms`.
@@ -228,10 +212,10 @@ The classmethod is DI-resolved exactly like ``get_initial``, and its result is t
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -247,6 +231,10 @@ A form that does not override the method never calls it and goes straight to ``g
 A parent override that asks for dependencies of its own, such as ``scope=Depends("scope")``, receives its defaults through ``super()`` rather than the resolved values.
 A subclass therefore declares those parameters and passes them on, or leaves ``get_form_kwargs`` alone and loads its row in ``get_initial``, which the default resolves through the injector.
 The second form is the short one, an abstract subclass of the shared form that only names its row.
+
+A subclass of a registered form registers as well, and ``@action`` refuses a ``form_class`` that registered, so ``WalletEditForm`` sets ``Meta.abstract = True`` to stay out of the registry, see :ref:`topics-forms-actions-abstract`.
+``@action("wallet_form", form_class=WalletEditForm)`` then registers the page-scoped action, whose handler replaces ``on_valid``.
+A ``{% form "wallet_form" %}`` on this page resolves the page-scoped name before the shared one, see :ref:`topics-forms-actions-owner`.
 
 .. code-block:: python
    :caption: budget/pages/wallets/[int:wallet]/edit/page.py
@@ -290,6 +278,7 @@ A bare ``@action`` or an empty ``@action()`` registers the function under its ow
    :caption: page.py
 
    from django.http import HttpRequest
+   from notes.models import Note
 
    from next import action
    from next.forms import redirect_to_origin
@@ -327,6 +316,7 @@ Keep ``@action`` outermost when other decorators apply to the same handler.
 
    from django.db import transaction
    from django.http import HttpRequest
+   from notes.models import Note
 
    from next import action
    from next.forms import redirect_to_origin
@@ -355,15 +345,15 @@ Passing a class that already registered itself raises ``TypeError`` at decoratio
 Mark such a class abstract, or move the handler logic into its ``on_valid``.
 
 .. code-block:: python
-   :caption: page.py
+   :caption: crm/pages/contacts/new/page.py
 
+   from crm.models import Contact
    from django.shortcuts import redirect
 
-   import next.forms
    from next import action
-   from next.forms import DForm
+   from next.forms import DForm, ModelForm
 
-   class ContactForm(next.forms.ModelForm):
+   class ContactForm(ModelForm):
        class Meta:
            model = Contact
            fields = ["name", "email"]
@@ -383,7 +373,7 @@ Dynamic form classes
 --------------------
 
 A ``form_class=`` argument may be a factory callable instead of a form class.
-The factory is dependency-injected, so it can read ``request`` and URL kwargs, and it returns one of two shapes.
+The factory is dependency-injected, so it can read ``request`` and URL kwargs, and it returns one of the shapes below.
 
 A plain form class.
    The dispatcher then calls ``get_form_kwargs`` or ``get_initial`` on it and binds the form as usual.
@@ -398,9 +388,17 @@ A ``(FormClass, init_kwargs)`` tuple.
    :caption: page.py, a factory returning the tuple form
 
    from django.shortcuts import get_object_or_404, redirect
+   from notes.models import Note
 
    from next import Depends, action
+   from next.forms import ModelForm
    from next.urls import DUrl
+
+   class NoteForm(ModelForm):
+       class Meta:
+           model = Note
+           fields = ["title", "body"]
+           abstract = True
 
    def edit_form_factory(note_id: DUrl["id", int], scope=Depends("scope")) -> tuple:
        note = get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
@@ -428,21 +426,21 @@ Set ``Meta.abstract = True`` to skip auto-registration.
 
    from django.http import HttpRequest
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next.forms import EmailField, Form, redirect_to_origin
 
-   class TenantForm(next.forms.Form):
+   class TenantForm(Form):
        class Meta:
            abstract = True
+           login_required = True
 
        def on_valid(self, request: HttpRequest):
            return redirect_to_origin(request)
 
    class InviteForm(TenantForm):
-       email = next.forms.EmailField()
+       email = EmailField()
 
 ``TenantForm`` is skipped at the ``__init_subclass__`` hook and never appears in the registry.
-``InviteForm`` registers normally as ``invite_form`` and inherits the base behaviour.
+``InviteForm`` registers normally as ``invite_form`` and inherits the base behaviour, the ``login_required`` of the base included.
 The same ``Meta.abstract`` flag works on a ``FormWizard`` base class.
 ``Meta.abstract`` is the one ``Meta`` key that is never inherited, neither through an absent ``Meta`` nor through ``class Meta(TenantForm.Meta)``, so only the ``Meta`` a class declares itself opts it out.
 Every other key follows plain class-attribute lookup.
@@ -454,29 +452,52 @@ The heir of an abstract base is therefore a POST endpoint like any other form cl
 Access guards
 -------------
 
-The dispatch endpoint of an action lives at ``/_next/form/<uid>/``, outside the page URL space, so a middleware scoped to a URL prefix does not cover it.
-An action declared in a page tree answers to the access of the page in its directory, the ``inherit=True`` declarations of every ``page.py`` above included, checked before anything below, see :doc:`/content/security/actions`.
-The page the submission names admits it too, through its access rule and its guard steps, the ``@context(..., guard=True)`` callables and the callables that take a ``DObject`` row, so a page that refuses a visitor by either refuses that visitor's submissions as well, see :doc:`/content/topics/pages`.
+The dispatch endpoint of an action lives at ``/_next/form/<uid>/``, outside the page URL space, so a middleware or a proxy rule scoped to a URL prefix does not cover it, see :ref:`security-actions-path-controls`.
+Where the action is declared and what it states decide which rules the dispatcher checks.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 20 55
+
+   * - Declared in
+     - States
+     - The dispatcher checks
+   * - A file of a page tree, page scope
+     - Nothing
+     - The rule of the page in its directory, the guard steps of that page, and the admission of the origin page.
+   * - A file of a page tree, shared scope
+     - Nothing
+     - The rule of the page in its directory and the admission of the origin page.
+   * - A file of a page tree
+     - A guard
+     - The checks of its row above, plus the login and the permissions of the guard.
+   * - Outside every page tree
+     - Nothing
+     - Nothing, every POST answers 403 and :checkcode:`next.forms.W019` reports the action.
+   * - Outside every page tree
+     - A guard
+     - The login and the permissions of the guard, and the admission of the origin page.
+   * - Anywhere
+     - ``public``
+     - What the page of its directory declares, if one does, and the admission of the origin page, with no default login asked for the owner.
+
+The rule of the page in the directory joins the ``inherit=True`` declarations of every ``page.py`` above it, see :doc:`/content/security/actions`.
+The admission of the origin page runs its access rule and its guard steps, the ``@context(..., guard=True)`` callables and the callables that take a ``DObject`` row, so a page that refuses a visitor refuses that visitor's submissions as well, see :doc:`/content/topics/pages`.
 A ``render()`` runs only when its own page is visited, so a refusal written there never answers a submission.
-Declare the access requirements on the action itself for a check that stands on its own, such as a shared form outside any page tree.
 ``Meta.login_required`` and ``Meta.permission_required`` guard a class-bound form, and the same names are keyword arguments on ``@action``.
-An action declared outside every page tree has no page rule to answer to, so the dispatcher refuses every POST to it with a 403 and sends ``form_access_denied`` until it states its access.
-``manage.py check`` reports each such action with :checkcode:`next.forms.W019`, in every project.
-A guard on the action states it, and so does ``Meta.public = True``, or ``@action(public=True)`` on a handler, for an action meant for everyone.
-The statement means what ``page.public()`` means for a page, so under the default login the dispatcher asks no login on behalf of the owner of the action.
-A requirement the page of its directory declares still binds, and the action still answers to the admission of its origin page.
+``Meta.public = True``, or ``@action(public=True)`` on a handler, means what ``page.public()`` means for a page.
 
 .. code-block:: python
    :caption: page.py
 
    from django.http import HttpRequest
+   from notes.models import Note
 
-   import next.forms
    from next import action
-   from next.forms import redirect_to_origin
+   from next.forms import Form, redirect_to_origin
    from next.urls import DUrl
 
-   class NoteDeleteForm(next.forms.Form):
+   class NoteDeleteForm(Form):
        class Meta:
            login_required = True
            permission_required = "notes.delete_note"
@@ -488,12 +509,11 @@ A requirement the page of its directory declares still binds, and the action sti
 
 The semantics mirror Django's :class:`~django.contrib.auth.mixins.PermissionRequiredMixin`.
 ``permission_required`` accepts a single permission string or an iterable of them, the user must hold every listed permission, and declaring a permission implicitly requires authentication.
-The static guard runs once the pages have admitted the request and before the form is built, ahead of ``get_initial``, form binding, and the handler, so a request it denies builds no form and runs no handler.
+The login of the static guard runs before the pages admit the request, since it reads no row, and its permissions run once they have, before the form is built.
+Both run ahead of ``get_initial``, form binding, and the handler, so a request the static guard denies builds no form and runs no handler.
 An anonymous user is redirected to ``LOGIN_URL`` with ``next`` set to the posted origin page.
-A submission whose ``_next_form_origin`` is missing or does not resolve raises :exc:`~django.core.exceptions.BadRequest` before the guard runs, which the project :data:`~django.conf.urls.handler400` answers with HTTP 400, so a hand-crafted form always carries the field.
-A page-scoped action whose ``page.py`` runs a guard step answers HTTP 403 to an origin outside the directory of that page, a route with no page included, see :doc:`/content/security/actions`.
-An origin so long that the login URL would exceed the length Django allows in a redirect ``Location`` sends the user to plain ``LOGIN_URL`` with no ``next``.
 An authenticated user missing a permission gets :exc:`~django.core.exceptions.PermissionDenied`, which Django renders as HTTP 403.
+A missing or unresolvable ``_next_form_origin`` answers 400 and an origin outside the directory of a guarded page answers 403, both before the guard runs, see :doc:`/content/security/actions`.
 
 A permission registered through ``add_perm`` in a ``permissions.py`` is an object permission, and a class-bound form checks it on the row it edits rather than up front.
 The static guard leaves it out, and once the form binds the dispatcher asks ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row, or ``user.has_perm(perm, None)`` for a new record and a plain ``Form``.
@@ -524,11 +544,11 @@ Dynamic permission hooks
 
 The static guard answers a fixed question frozen at import time, whether the user is authenticated and holds a named permission.
 A permission that depends on the request, the database, the current tenant, or the target row needs a decision taken per request.
-Two opt-in hooks resolve such a decision, layered on top of the static guard rather than replacing it.
+Opt-in hooks resolve such a decision, layered on top of the static guard rather than replacing it.
 
 ``check_permissions`` is a view-level ``@classmethod``.
 ``has_object_permission`` is an object-level instance method.
-Both are dependency-injected exactly like ``get_initial`` and ``on_valid``.
+The hooks are dependency-injected exactly like ``get_initial`` and ``on_valid``.
 The base signatures take no parameters of their own, and an override declares only what it reads.
 The signature is open, so an override pulls ``request``, captured URL kwargs, ``DUrl[...]`` markers, ``Depends(...)`` providers, or nothing at all, following the same rule as the other DI hooks.
 
@@ -541,9 +561,9 @@ Unlike the static guard, the dynamic hooks intentionally run application code.
 
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class TenantNoteForm(next.forms.ModelForm):
+   class TenantNoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -561,11 +581,11 @@ Declare ``request`` to read the user, and any further parameter the injector res
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
    from next import Depends
+   from next.forms import ModelForm
    from next.urls import DUrl
 
-   class WorkspaceNoteForm(next.forms.ModelForm):
+   class WorkspaceNoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -589,9 +609,9 @@ The object-level hook reads the bound instance.
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -602,7 +622,7 @@ The object-level hook reads the bound instance.
 
 ``instance_from_url`` loads the note through ``Note.objects.visible_to(scope)`` before the hook runs, see :doc:`modelforms`.
 
-Both hooks share one return contract.
+The hooks share one return contract.
 
 - ``None`` or ``True`` allows and the pipeline continues.
 - ``False`` denies with HTTP 403.
@@ -613,7 +633,7 @@ Both hooks share one return contract.
 The ``HttpResponse`` return is how an anonymous visitor is sent to a login page or a paywall instead of receiving a bare 403, a decision the static ``login_required`` redirect cannot express per request.
 The hook return type alias is ``next.forms.PermissionOutcome``, equal to ``bool | HttpResponse | None``, for annotating an override.
 
-The two hooks combine with the static guard in a fixed order.
+The hooks combine with the static guard in a fixed order.
 The static guard runs first and pre-database.
 A request it denies never reaches a dynamic hook, so the static guard stays the cheap default for the authentication-and-named-permission case.
 ``check_permissions`` runs next, then the form binds, then the registered permissions of ``Meta.permission_required`` are checked on the bound row, then ``has_object_permission`` runs on the bound form.
@@ -674,7 +694,9 @@ See :doc:`/content/security/overview` for the boundary the dispatch endpoint dra
 
 The UID is derived, never stored in a template by hand.
 A ``{% form "name" %}`` tag reverses the current UID at render time, so a freshly rendered page always posts to the right URL.
-Only out-of-band references to a stale UID break.
+A page rendered before a release that moves the form or renames its class still carries the old UID.
+A visitor who keeps that tab open through the deploy posts to an action that no longer exists, the POST answers 404, and the submission is lost.
+A form that visitors fill in at length therefore keeps its file and its class name, or moves in a release where losing the submissions of open tabs is acceptable.
 
 .. _topics-forms-actions-transactions:
 
@@ -698,10 +720,10 @@ Such an action opts out with ``Meta.atomic = False`` on a ``Form``, ``ModelForm`
    from accounts.mail import send_reset_link
    from django.http import HttpRequest, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import EmailField, Form
 
-   class PasswordResetForm(next.forms.Form):
-       email = next.forms.EmailField()
+   class PasswordResetForm(Form):
+       email = EmailField()
 
        class Meta:
            atomic = False
@@ -736,6 +758,22 @@ An ``@action(form_class=F)`` that passes no ``atomic=`` takes ``F.Meta.atomic``,
 Any other value applies nothing, leaves the action on the method rule, and is reported as :checkcode:`next.transactions.E001`.
 ``page.transaction()`` decides for the page view of its ``page.py`` alone and never for the actions the page declares, so each action carries its own choice.
 
+.. _topics-forms-actions-idempotency:
+
+Idempotent resends
+------------------
+
+The client runtime sends every submission with an ``X-Next-Idempotency-Key`` header, one key per submission and the same key on each resend of it.
+The dispatcher runs the first request of a key and stores its status, its body, and the headers the client reads, so a double click or a retry after a lost answer runs the action once.
+A resend of a stored key gets that response back and runs nothing, no handler, no signal, and no flash.
+A resend that arrives while the first run is still under way answers 409 with a ``Retry-After`` header, and a server error or a raised exception frees the key, so the next resend runs the action again.
+
+A key holds 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value answers 400.
+The key is held per session, or per user without a session, so a request without the header, or without a session or a signed-in user, runs as it always did.
+A hand-written client therefore either posts no key or sends a fresh key per submission and the same key on each of its resends.
+``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]`` names the cache under ``CACHE_ALIAS``, how long an outcome is kept under ``TIMEOUT``, and the ``Retry-After`` seconds under ``RETRY_AFTER``, see :ref:`ref-settings`.
+The cache holds the answers a user received, so :ref:`security-actions-idempotency-store` states which cache to trust with them.
+
 .. _topics-forms-actions-requires-runtime:
 
 Forms that post through the runtime alone
@@ -749,9 +787,9 @@ A page a CDN caches carries no CSRF token in its HTML, so its forms post only th
 
    from shop.models import Lead
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class LeadForm(next.forms.ModelForm):
+   class LeadForm(ModelForm):
        class Meta:
            model = Lead
            fields = ["email"]
@@ -778,11 +816,11 @@ Such an action, and one that leaves the request another session key, rolls back 
 
    from django.http import HttpRequest, HttpResponse
 
-   import next.forms
    from next import action
+   from next.forms import CharField, Form
 
-   class MessageForm(next.forms.Form):
-       body = next.forms.CharField()
+   class MessageForm(Form):
+       body = CharField()
 
        class Meta:
            transport = "any"
@@ -791,7 +829,7 @@ Such an action, and one that leaves the request another session key, rolls back 
    def clear_draft(request: HttpRequest):
        return HttpResponse(status=204)
 
-``Meta.transport`` on a ``Form``, ``ModelForm``, or ``FormWizard``, and the ``transport`` keyword of ``@action``, take the same two values.
+``Meta.transport`` on a ``Form``, ``ModelForm``, or ``FormWizard``, and the ``transport`` keyword of ``@action``, take the same values.
 Like the guard keys, ``Meta.transport`` survives subclassing through the inherited ``Meta``.
 Any other value registers the action for HTTP alone and is reported as :checkcode:`next.forms.E023`.
 
@@ -841,7 +879,7 @@ The server stays the source of truth, so a wrong marker on an HTTP action costs 
 Success feedback
 ----------------
 
-Two ``Meta`` keys describe what a valid submission tells the user, a flash message and a redirect target.
+``Meta`` keys describe what a valid submission tells the user, a flash message and a redirect target.
 
 Success messages
 ~~~~~~~~~~~~~~~~
@@ -850,8 +888,13 @@ Success messages
 The template is interpolated with ``%`` formatting over ``cleaned_data``, the exact contract of Django's ``SuccessMessageMixin``.
 
 .. code-block:: python
+   :caption: notes/pages/note/page.py
 
-   class NoteForm(next.forms.ModelForm):
+   from notes.models import Note
+
+   from next.forms import ModelForm
+
+   class NoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -862,7 +905,7 @@ An empty return value sends nothing.
 
 The message is sent only when the action outcome shapes into a response with a status below 400, so a failed validation flashes nothing.
 On a ``FormWizard`` the message is sent once, after ``done`` succeeds, interpolated over the merged step data.
-Under the partial runtime a pending message becomes a toast patch of its own, one per message, see :doc:`/content/topics/partial-rendering/reference`.
+Under the partial runtime a pending message becomes a toast patch of its own, one per message, see :doc:`/content/ref/partial-protocol`.
 
 The messages framework must be fully installed, with ``django.contrib.messages`` in ``INSTALLED_APPS`` and ``MessageMiddleware`` in ``MIDDLEWARE``.
 Without it a valid submission raises ``MessageFailure`` rather than silently dropping the message, and the :checkcode:`next.forms.W009` check reports the gap at ``manage.py check`` time.
@@ -871,9 +914,11 @@ A handler-only action has no ``cleaned_data`` to interpolate, so ``@action`` tak
 Call ``messages.success`` in the handler body instead.
 
 .. code-block:: python
+   :caption: notes/pages/notes/[int:id]/page.py
 
    from django.contrib import messages
    from django.http import HttpRequest
+   from notes.models import Note
 
    from next import action
    from next.forms import redirect_to_origin
@@ -890,14 +935,19 @@ Success redirects
 
 ``Meta.success_url`` names where the default ``on_valid`` redirects after a valid submission.
 An explicit ``success_url`` wins over the ``redirect_to_origin`` default.
+Both redirects answer HTTP 302, while ``Patches(...).response()`` answers a request without the client runtime with 303, and under the runtime either becomes a patch envelope, see :doc:`/content/topics/partial-rendering/index`.
 The value is a path string, a lazy object, or a zero-argument callable returning the path, evaluated when the response is built.
 ``next.urls.page_reverse_lazy`` is the lazy companion of ``page_reverse`` for exactly this position, because ``Meta`` evaluates at class definition, before the URLconf is ready.
 
 .. code-block:: python
+   :caption: notes/pages/attachments/new/page.py
 
+   from notes.models import Attachment
+
+   from next.forms import ModelForm
    from next.urls import page_reverse_lazy
 
-   class AttachmentForm(next.forms.ModelForm):
+   class AttachmentForm(ModelForm):
        class Meta:
            model = Attachment
            fields = ("title", "file")
@@ -908,98 +958,33 @@ A custom ``on_valid`` or handler that saves an instance can lean on the model it
 Returning the instance redirects to its ``get_absolute_url()``, the ``CreateView`` idiom.
 
 .. code-block:: python
+   :caption: notes/pages/note/page.py
 
-   def on_valid(self, request: HttpRequest):
-       return self.save()
+   from django.http import HttpRequest
+   from notes.models import Note
+
+   from next.forms import ModelForm
+
+   class NoteForm(ModelForm):
+       class Meta:
+           model = Note
+           fields = ["title", "body"]
+
+       def on_valid(self, request: HttpRequest) -> Note:
+           return self.save()
 
 The default ``on_valid`` is the only reader of ``Meta.success_url``.
-A ``FormWizard``, a handler registered through ``@action(..., form_class=...)``, and any custom ``on_valid`` each return a response of their own, so the key is ignored on those three paths.
+A ``FormWizard``, a handler registered through ``@action(..., form_class=...)``, and any custom ``on_valid`` each return a response of their own, so the key is ignored on those paths.
 ``Meta.success_message`` keeps working on the handler path, where the dispatcher flashes it from the bound form once the handler's response comes back.
 
 System checks
 -------------
 
-The forms subsystem contributes Django system checks that run through ``python manage.py check``.
-The registration and scope checks are listed here, the wizard checks on :doc:`wizard`, the backend-configuration checks on :doc:`backends`, and the component-widget checks on :doc:`field-components`.
+``manage.py check`` reports registration, scope, guard, and configuration problems of the forms subsystem under the ``next.forms`` codes.
+Each code this page names links to its row in :doc:`/content/ref/system-checks`, which states the condition of every forms code.
 
-:checkcode:`next.forms.E001`
-   One scope registered the same action name twice with two different handlers, for example two decorated functions sharing a name in one file.
-   Rename one of them, or move one declaration to a different file so the two get distinct scope keys.
-   The same name in two different page scopes is legal and raises nothing, and a clash between two shared declarations is reported by :checkcode:`next.forms.E004` instead.
-
-:checkcode:`next.forms.E004`
-   Two distinct modules declare a shared form action with the same derived name.
-   Bare-name lookups resolve to whichever module imported first.
-   Rename one class or set ``Meta.scope = 'page'`` on one of them.
-
-:checkcode:`next.forms.W001` (Warning)
-   A form class was declared in a file outside ``BASE_DIR``.
-   The class is not registered automatically.
-
-:checkcode:`next.forms.E005`
-   A form class ``Meta.scope`` is set to a value other than ``"page"`` or ``"shared"``.
-   The class is not registered.
-
-:checkcode:`next.forms.E019`
-   An ``@action`` ``scope`` keyword is set to a value other than ``"page"`` or ``"shared"``.
-   The action is not registered.
-
-:checkcode:`next.forms.E023`
-   An ``@action`` or a form ``Meta`` declares a ``transport`` other than ``"http"`` or ``"any"``.
-   The action registers for HTTP alone.
-
-:checkcode:`next.forms.E006`
-   ``Meta.instance_from_url`` references a field name that does not exist on the model.
-
-:checkcode:`next.forms.E007`
-   ``Meta.instance_from_url`` is set on a class that does not subclass ``next.forms.ModelForm``.
-
-:checkcode:`next.forms.E026`
-   A ``Meta.instance_from_url`` lookup has no ``visible_to`` on the default manager of its model or no registered ``scope`` dependency.
-   The row loads through ``visible_to(scope)`` as a ``DObject`` does and the lookup refuses without either half, so a form open on purpose defines a ``visible_to(scope)`` that returns every row.
-
-:checkcode:`next.forms.E027`
-   A ``{% form %}`` names by a literal an action that no registered action answers.
-   A page template outside a component body resolves the name from its page, and any other template passes once some scope registers it.
-   A name read from a variable is not judged.
-
-:checkcode:`next.forms.E029`
-   ``FORM_ANCHOR_FILES`` is neither ``None``, a list, nor a tuple.
-   A set is rejected rather than silently falling back to the defaults.
-
-:checkcode:`next.forms.E020`
-   ``FORM_ANCHOR_FILES`` is a list or a tuple holding a value that is not a string.
-
-:checkcode:`next.forms.E011`
-   ``@action`` was applied to a class.
-   Remove the decorator and let the class register through ``__init_subclass__``.
-
-:checkcode:`next.forms.W008` (Warning)
-   An action declares ``permission_required`` while ``django.contrib.auth`` is not in ``INSTALLED_APPS``, so the permission check cannot resolve users or permissions.
-
-:checkcode:`next.permissions.W001` (Warning)
-   An action declares a ``permission_required`` name that no installed model defines and no ``add_perm()`` registers, so the guard refuses every user but a superuser.
-   It judges a form guard only in a project that declares access, see :doc:`/content/ref/system-checks`.
-   The same check reads the names of ``{% has_perm %}`` tags and of access declarations in every project, and the message names the place.
-
-:checkcode:`next.forms.W018` (Warning)
-   A file of a page tree declares actions that no declaration of its page, no ``inherit=True`` declaration above it, no ``Meta`` guard, and no default login guard, so anyone may post to them.
-   It runs only in a project that declares access and keeps ``LOGIN_REQUIRED`` and ``LoginRequiredMiddleware`` off, see :doc:`/content/security/actions`.
-
-:checkcode:`next.forms.W019` (Warning)
-   A file outside every page tree declares actions that state no access, so the dispatcher refuses every POST to them with a 403.
-   It runs in every project, the default login included, and a guard or a ``public`` statement on the action clears it.
-
-:checkcode:`next.forms.W009` (Warning)
-   An action declares ``Meta.success_message`` while the messages framework is not fully installed.
-   A valid submission raises ``MessageFailure`` until ``django.contrib.messages`` and ``MessageMiddleware`` are both configured.
-
-:checkcode:`next.forms.W014` (Warning)
-   An action admits ``transport="any"`` while ``MESSAGE_STORAGE`` keeps messages in a cookie, so a message flashed over the tunnel turns the reply into an error after the action ran.
-
-A UID hash collision between two distinct registrations is not reported as a system check.
-It raises ``ImproperlyConfigured`` at import time when two different ``(scope_key, name)`` pairs hash to the same UID.
-This is distinct from the :checkcode:`next.forms.E001` name collision above, which fires when one name is registered from two different handlers.
+A UID hash collision between two distinct registrations is not a system check.
+It raises ``ImproperlyConfigured`` at import time when two different ``(scope_key, name)`` pairs hash to the same UID, see `UID stability`_.
 
 See also
 --------

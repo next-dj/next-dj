@@ -14,6 +14,12 @@ Solution
 Call ``route_manager.reload()`` from a :doc:`signal receiver <django:topics/signals>` on the relevant Django model.
 The framework rebuilds every backend from the current configuration, clears the Django URL resolver cache, and emits a ``routes_reloaded`` signal.
 
+.. warning::
+
+   A pattern the backend points at a view of its own carries no page admission, so that view authorizes the request itself.
+   A pattern that reuses the callback of a file route, as :doc:`write-a-page-backend` shows, keeps the admission of that page.
+   See :ref:`security-overview-custom-backend`.
+
 Walkthrough
 -----------
 

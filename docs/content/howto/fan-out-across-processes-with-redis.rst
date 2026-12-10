@@ -20,7 +20,7 @@ Install the optional broker dependency, which needs ``redis`` 8 or newer, and se
    uv add "next.dj[broker]"
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -84,7 +84,7 @@ Select ``RedisBroker`` in the settings every worker and every publishing process
 The settings in `Solution`_ list every option, and a minimal entry needs only the URL.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    import os
 
@@ -128,7 +128,7 @@ A plain ``manage.py check`` stays quiet, because a development server runs one p
 A deployment that truly runs one process silences the warning.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    SILENCED_SYSTEM_CHECKS = ["next.realtime.W007"]
 
@@ -137,15 +137,32 @@ Django matches an entry against the exact id and ignores one it does not know, s
 A project whose infrastructure offers another shared message system, such as NATS or a database queue, writes a ``BrokerBackend`` for it instead of running Redis, see :doc:`/content/howto/write-a-broker-backend`.
 The warning clears for any broker that is not ``MemoryBroker``.
 
+Check that it works
+-------------------
+
+Start the server with two workers and open a page that streams the topic ``room:42``.
+Publish from a third process, which reaches the page only through Redis.
+
+.. code-block:: bash
+   :caption: shell
+
+   uv run uvicorn config.asgi:application --workers 2
+   uv run python manage.py realtime publish room:42 --refresh scoreboard
+   uv run python manage.py realtime positions room:42
+
+The page fetches its ``scoreboard`` zone again, and the browser's network panel shows the ``patches`` frame on the socket or the ``next-patches`` frame on the ``EventSource``.
+``positions`` prints the same ``<epoch>:<seq>`` from every host, because the counter lives in Redis.
+``redis-cli PUBSUB CHANNELS "myapp:realtime:topic:*"``, with the ``PREFIX`` of `Solution`_, lists the channel of every topic an open stream reads.
+
 Tune the Redis client
 ---------------------
 
 ``OPTIONS['CLIENT']`` is a mapping of keyword arguments that the broker passes whole to the Redis ``from_url`` call, for the synchronous and the asynchronous client alike.
-The broker builds the options in three layers.
+The broker builds the options in layers.
 ``health_check_interval`` from ``HEALTH_CHECK_INTERVAL`` and ``socket_keepalive`` set to ``True`` come first, then ``CLIENT`` overrides them, and ``decode_responses`` stays ``True``, since a ``CLIENT`` that turns it off is refused as :checkcode:`next.realtime.E011`.
 Use it for ``max_connections``, timeouts, or TLS settings.
 
-The broker keeps two connection pools per process and per event loop.
+The broker keeps a command pool and a subscription pool per process and per event loop.
 The command pool serves publish, positions, replay, and presence, and each call returns its connection when it finishes.
 The subscription pool serves streams.
 Every stream of one event loop reads one shared feed, a single multiplexed subscription on one connection of that pool, which listens to a topic only while a stream of the loop reads it.
@@ -178,7 +195,7 @@ How the broker behaves
 Redis Pub/Sub supplies cross-process fan-out, and one Lua script assigns each topic's ``seq`` and ``epoch`` atomically with the publication.
 The counter and its epoch live in one hash at ``<PREFIX>:seq:{<topic>}``, so an evicted or flushed key restarts the counter with a new epoch and clients resynchronise.
 The same script writes the replay log at ``<PREFIX>:log:{<topic>}``, a list trimmed to ``REPLAY['SIZE']`` entries that expires ``REPLAY['TTL']`` seconds after the last publication.
-The braces are a Cluster hash tag that keeps both keys of a topic in one slot, and the Pub/Sub channel stays ``<PREFIX>:topic:<topic>``.
+The braces are a Cluster hash tag that keeps the keys of a topic in one slot, and the Pub/Sub channel stays ``<PREFIX>:topic:<topic>``.
 A ``PREFIX`` with ``{`` or ``}`` would move that tag off the topic name, so the broker refuses it and ``manage.py check`` reports it as :checkcode:`next.realtime.E016`.
 The script publishes only after it writes the log, so every message a subscriber receives is already in the log.
 A subscription waits until Redis confirms every channel before the stream reads the topic positions and sends ``hello``, and it gives up with ``BrokerConnectionError`` after five seconds without that confirmation.

@@ -9,10 +9,10 @@ This page follows one navigation through the browser, from the click to the mome
    :local:
    :depth: 1
 
-The two bundles
----------------
+The bundles
+-----------
 
-The router ships as two lazy bundles, so a page pays for the first click alone until it is idle.
+The router ships as lazy bundles, so a page pays for the first click alone until it is idle.
 
 ``router``
    The link and form takeover, the navigation of a ``GET`` form, the navigation request, the commit, the progress marks and bar, the events, and ``Next.router``.
@@ -46,12 +46,29 @@ A second click aborts the first, which ends with the status ``superseded``.
 #. ``router:end`` fires with the status of the navigation.
 
 A navigation that finds a prefetched answer marked ``complete`` applies it at once, commits on it, and sends no request.
-A prefetched answer that is not complete, the shell of a page with deferred boundaries, is applied and committed at once while the request for the page leaves at the click, and the first frame of the fresh render morphs over the shell and refills its boundaries, so a prefetched page never stays on screen stale.
-The morph of that frame swaps nothing again, it runs no second transition, snapshot, scroll, or focus move.
+A prefetched answer that is not complete, the shell of a page with deferred boundaries, is applied and committed at once while the request for the page leaves at the click.
+The first frame of the fresh render morphs over the shell and refills its boundaries, so a prefetched page never stays on screen stale.
+That morph runs no second transition, snapshot, scroll, or focus move.
 A navigation to a URL whose prefetch is still in flight waits for that prefetch first and then goes on the same way, with no request beside it until it lands, see :doc:`prefetch`.
 A press of a link sends the page request before the click, and the navigation adopts that response and sends no request of its own, see :doc:`prefetch`.
 
-An answer the router cannot apply, a status outside ``2xx``, a final URL on another origin after redirects, or a response that is no navigation envelope ends in a hard load of the URL with the status ``hard``, and a ``visit`` operation in a hard load of the URL it names, unless ``ROUTER["FOREIGN"] = "extract"`` reads a ``text/html`` answer in the browser, see :ref:`topics-router-foreign`.
+Each answer below ends in a hard load with the status ``hard``.
+
+A ``2xx`` response that is no navigation envelope
+   Loads the URL hard, unless ``ROUTER["FOREIGN"] = "extract"`` reads a ``text/html`` answer in the browser, see :ref:`topics-router-foreign`.
+
+The ``409`` of another asset version
+   Loads the URL hard, so the document of the new version replaces the page.
+
+A redirect to another origin
+   Loads the URL hard, since the router follows no answer off the site.
+
+An envelope the page cannot swap in
+   Loads the URL hard.
+
+A ``visit`` operation
+   Loads the URL it names hard.
+
 A request that throws, or an envelope that fails to apply, fires ``router:error`` first.
 The page never stays half-swapped, because a failure falls back to the browser.
 
@@ -65,7 +82,7 @@ Every routed document carries a default progress bar, a thin line across the top
 The router puts it in a ``<style>`` in the head as it boots, with the CSP nonce of the runtime script, so a policy whose ``style-src`` allows that nonce shows it, and a policy without a style nonce turns it off with ``ROUTER["PROGRESS"] = False``.
 The document itself carries no style, so the bar costs a page the router does not serve nothing.
 Under ``prefers-reduced-motion: reduce`` the bar stands still across the full width.
-Three custom properties restyle it.
+The custom properties below restyle it.
 
 .. code-block:: css
 
@@ -167,7 +184,7 @@ The mount pass runs over the restored nodes as over any inserted ones, and a scr
 Snapshots live in the memory of the tab and are never written to storage.
 ``ROUTER["SNAPSHOTS"]`` bounds how many are kept, ``10`` by default, and the oldest goes first.
 
-Every snapshot and every prefetched answer is dropped at once in five cases.
+Every snapshot and every prefetched answer is dropped at once in the cases below.
 
 - A navigation answer, a prefetch answer, or a partial answer carries ``X-Next-Router: clear`` after a login, a logout, a changed session key, or a ``router_clear`` call, see :doc:`sessions`.
   The page a clearing navigation leaves is not kept either.
@@ -250,6 +267,8 @@ When focus does not move, on Back and Forward, under ``data-next-scroll="preserv
 The region is a ``<div aria-live="polite">`` the router bundle puts beside the body as it loads, so a morph of the whole body leaves it in place, and each announcement replaces its text.
 
 ``Next.router.configure()`` replaces either behaviour, see `The Next.router API`_.
+
+.. _topics-router-browser-scripts:
 
 Scripts after a navigation
 --------------------------

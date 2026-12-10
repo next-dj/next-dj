@@ -35,12 +35,12 @@ The component plan is keyed by the component's ``template_path``, ``module_path`
 A simple component owns no folder and reaches no plan at all, which keeps the entries the cache holds to the components that read the disk.
 Both caches are bounded and evict the oldest entry once full, because the working set of a project sits far below the bound and a warm render answers from them without writing anything.
 
-Five things invalidate a plan.
+The events below invalidate a plan.
 
 - A settings reload drops the whole asset manager, and the discovery instance with its plans goes with it.
 - An ``INSTALLED_APPS`` change moves which page trees the routers report, so ``AssetManager.forget_page_roots`` drops the cached roots and the discovery built from them.
-- A registration in the stem, kind, or placeholder registry changes which filenames count as an asset without moving any file, so every plan carries the generation of those three registries and is rebuilt when it no longer matches.
-  This check runs whatever ``DEBUG`` is set to, because it costs three integer reads and no syscall.
+- A registration in the stem, kind, or placeholder registry changes which filenames count as an asset without moving any file, so every plan carries the generation of those registries and is rebuilt when it no longer matches.
+  This check runs whatever ``DEBUG`` is set to, because it costs one integer read per registry and no syscall.
 - A ``STATIC_ROOT``, ``STATIC_URL``, or ``STORAGES`` change calls ``AssetManager.forget_backend_urls``, which drops the discovery instance outright alongside the script builder and the memo of every configured backend, so no plan survives holding a URL read through the old storage.
 - Under ``DEBUG`` each render re-stats the directories the plan was read from and rebuilds when one of them has moved, appeared, or gone away.
   The mtimes are read in nanoseconds and compared for inequality, so a directory restored from an archive with an older timestamp counts as changed too, and one that does not stat at all is recorded as absent rather than as a timestamp.
@@ -50,7 +50,7 @@ Five things invalidate a plan.
   The plan also holds the mtime of every layout file in the cut ``layout_chain`` of the page, so switching a ``{% layout root %}`` marker on or off evicts it.
   For a component they are the component folder and the folder holding its module.
 
-Two of the five are a comparison the plan itself carries, and the other three discard the discovery instance with every plan in it, so the next render builds a fresh one.
+The registry generation and the ``DEBUG`` re-stat are a comparison the plan itself carries, and the others discard the discovery instance with every plan in it, so the next render builds a fresh one.
 A backend that rejects a file needs no invalidation, because the next render offers the file to it again, the warning repeats, and a fixed backend takes effect at once.
 Outside ``DEBUG`` a warm render issues no ``stat`` call at all, because a production process does not mutate co-located files under a running server.
 The ``asset_registered`` signal follows the collector rather than the render, so a component mounted several times on one page announces each of its assets once.
@@ -90,7 +90,7 @@ Runtime script injection
 ------------------------
 
 Under the ``AUTO`` script injection policy the injector wraps the rendered page with the ``next.min.js`` runtime through ``NextScriptBuilder``.
-The builder owns the markup of all three fragments, while the bundle URL comes from ``backend.asset_url``, so a request-aware backend moves the runtime the same way it moves a co-located asset.
+The builder owns the markup of every fragment, while the bundle URL comes from ``backend.asset_url``, so a request-aware backend moves the runtime the same way it moves a co-located asset.
 
 .. mermaid::
 
@@ -103,7 +103,7 @@ The builder owns the markup of all three fragments, while the bundle URL comes f
        Runtime --> Wrapped
        Init --> Wrapped
 
-See :doc:`/content/topics/assets/js-context` for the ``ScriptInjectionPolicy`` values, the three injected fragments, and the ``NEXT_JS_OPTIONS`` keys.
+See :doc:`/content/topics/assets/js-context` for the ``ScriptInjectionPolicy`` values, the injected fragments, and the ``NEXT_JS_OPTIONS`` keys.
 
 Modules
 -------
@@ -184,7 +184,7 @@ A later entry is built and receives ``asset_backend_loaded`` and ``forget_urls``
 Signals
 -------
 
-The pipeline fires four signals.
+The pipeline fires the signals below.
 
 - ``asset_registered`` fires once per co-located file the collector accepts from a backend registration.
   Module-level ``styles`` and ``scripts`` lists, every ``{% use_style %}`` and ``{% use_script %}`` form, void or block, and the ``{% use_module %}`` tag call ``collector.add`` directly and do not emit it.
@@ -193,6 +193,7 @@ The pipeline fires four signals.
   Nothing freezes the collector, so a receiver that calls ``add`` still reaches the rendered output.
 - ``html_injected`` once per request after the manager replaces the placeholder slots.
 - ``asset_backend_loaded`` once per backend instance when the manager builds it, including the staticfiles backend it seeds when no entry survives.
+- ``asset_unresolved`` while a receiver is connected, when discovery drops an asset whose registration or module-list resolution raised ``OSError`` or ``ValueError``, and when ``NextStaticFilesFinder`` misses a ``next/`` path.
 
 A standalone zone render runs the same discovery but ships the collected assets in the patch envelope, so ``collector_finalized`` and ``html_injected`` fire only on full-page renders.
 

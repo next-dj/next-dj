@@ -4,7 +4,7 @@ What to read next
 =================
 
 The tutorial covers the core flow.
-After :doc:`tutorial07`, read the topics, then the how-to guides, then the reference, then the internals when you need depth beyond the Notes walkthrough.
+After :doc:`tutorial07`, read the topics, then the how-to guides, then the reference, then the internals for depth beyond the Notes walkthrough.
 
 - :doc:`/content/topics/index` explains each subsystem.
 - :doc:`/content/howto/index` answers task-shaped questions.
@@ -37,14 +37,16 @@ Customize the pipeline
 ~~~~~~~~~~~~~~~~~~~~~~
 
 1. :doc:`/content/topics/extending`
-2. :doc:`/content/topics/assets/backends`
-3. :doc:`/content/topics/forms/backends`
-4. :doc:`/content/topics/signals`
-5. :doc:`/content/internals/overview`
-6. :doc:`/content/internals/action-dispatch` and :doc:`/content/internals/component-pipeline`
-7. :doc:`/content/howto/add-a-custom-template-loader`
-8. :doc:`/content/howto/observe-framework-signals`
-9. :doc:`/content/howto/write-a-broker-backend`
+2. :doc:`/content/howto/extend-a-default-backend` and :doc:`/content/howto/write-a-page-backend`
+3. :doc:`/content/howto/write-a-form-action-backend` and :doc:`/content/howto/add-a-page-declaration`
+4. :doc:`/content/howto/declare-your-own-check-codes` and :doc:`/content/howto/write-a-vendor-adapter`
+5. :doc:`/content/topics/assets/backends` and :doc:`/content/topics/forms/backends`
+6. :doc:`/content/topics/signals` and :doc:`/content/howto/observe-framework-signals`
+7. :doc:`/content/internals/overview`
+8. :doc:`/content/internals/action-dispatch` and :doc:`/content/internals/component-pipeline`
+9. :doc:`/content/howto/add-a-custom-template-loader` and :doc:`/content/howto/write-a-broker-backend`
+
+The *Extend the framework* group of :doc:`/content/howto/index` holds every guide that writes a backend, a provider, an adapter, a declaration, or a check code.
 
 Multi-tenant or multi-project setup
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -62,5 +64,7 @@ Source code lives in the `next.dj repository`_.
 
 .. _`next.dj repository`: https://github.com/next-dj/next-dj
 
-File an issue or open a discussion when something is unclear.
-Contributions to the documentation are welcome, see :doc:`/content/contributing/index`.
+File a repository issue when something is unclear, when a bug shows up, or to propose a feature.
+A company or a person that wants to sponsor the project opens one as well, see :ref:`misc-project-status-sponsoring`.
+Contributions to the code and to the documentation are welcome, and :doc:`/content/contributing/index` describes the workflow and the gates a pull request passes.
+A package that extends next.dj from outside builds on the seams of :doc:`/content/topics/extending`, and :doc:`/content/internals/adding-an-area` describes the contract a new subsystem inside the framework meets.

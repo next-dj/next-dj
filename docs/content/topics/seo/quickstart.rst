@@ -3,8 +3,27 @@
 SEO quickstart
 ==============
 
-This page wires a site up from scratch in six steps, and every step links the topic that covers it in depth.
+This page wires a site up step by step, and every step links the topic that covers it in depth.
 The steps name the site, render the head, title a page, build metadata from data, publish a sitemap, and add a robots file.
+
+The snippets describe a public notebook site named Notes.
+It is a new project, separate from the private notebook the :doc:`tutorial </content/intro/index>` builds.
+A caption that names a part of a file, such as ``config/settings.py, the added keys``, shows only what changes, and the rest of the file stays as it is.
+
+.. code-block:: python
+   :caption: notes/models.py
+
+   from django.db import models
+
+   class Note(models.Model):
+       title = models.CharField(max_length=120)
+       summary = models.CharField(max_length=300, blank=True, null=True)
+       published = models.BooleanField(default=False)
+       updated_at = models.DateTimeField(auto_now=True)
+
+A project that starts from the tutorial model adds ``summary``, ``published``, and ``updated_at`` to it and runs ``manage.py makemigrations`` and ``manage.py migrate``.
+The tutorial closes its whole tree with ``page.login_required(inherit=True)``, see :doc:`/content/topics/access`.
+A sitemap lists only the routes an anonymous visitor reaches, so on that tree it stays empty until a page declares ``page.public()``, see :ref:`topics-seo-sitemaps-static`.
 
 .. contents::
    :local:
@@ -13,12 +32,12 @@ The steps name the site, render the head, title a page, build metadata from data
 Name the site
 -------------
 
-Three settings give every page an origin, a site name, and a title template.
+Add ``"django.contrib.sitemaps"`` to the existing ``INSTALLED_APPS``, since it ships the XML templates the sitemap renders through.
+The keys below give every page an origin, a site name, and a title template.
+A project from the tutorial has no ``NEXT_FRAMEWORK`` yet and pastes the block as it stands, while a project that already sets it adds the keys to its mapping.
 
 .. code-block:: python
-   :caption: config/settings.py
-
-   INSTALLED_APPS = ["next", "django.contrib.staticfiles", "django.contrib.sitemaps", "notes"]
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "SITE": {"URL": "https://notes.example", "NAME": "Notes"},
@@ -34,7 +53,6 @@ Three settings give every page an origin, a site name, and a title template.
 
 ``SITE["URL"]`` is the origin every absolute URL is built on, the canonical link, the social tags, and the sitemap alike.
 ``DEFAULTS`` is the outermost layer of every page's metadata, so a page names only what differs.
-``django.contrib.sitemaps`` ships the XML templates the sitemap renders through.
 See :doc:`site` for the ``SITE`` scope.
 
 .. note::
@@ -44,31 +62,26 @@ See :doc:`site` for the ``SITE`` scope.
 Render the head
 ---------------
 
-One ``{% metadata %}`` tag in the root layout writes the whole head.
+One ``{% metadata %}`` tag in the ``<head>`` of the root layout writes the whole head, the ``<title>`` included.
+It takes the place of a hand-written ``<title>``, and the rest of the layout stays as it is.
+The tag writes no charset, so ``<meta charset="utf-8">`` stays first in the head, where HTML expects it.
 The tag is a builtin, so no ``{% load %}`` is needed.
 
 .. code-block:: jinja
-   :caption: notes/pages/layout.djx
+   :caption: notes/pages/layout.djx, the head block
 
-   <!doctype html>
-   <html lang="en">
-     <head>
-       <meta charset="utf-8">
-       {% metadata %}
-       {% collect_styles %}
-       {% collect_head %}
-     </head>
-     <body>
-       {% template %}
-       {% collect_scripts %}
-     </body>
-   </html>
+   <head>
+     <meta charset="utf-8">
+     {% metadata %}
+     {% collect_styles %}
+   </head>
 
 Title a page
 ------------
 
 A module-level ``metadata`` dict in ``page.py`` is the static form.
 It reaches every page below its directory too, and a nearer ``page.py`` overrides a key by naming it again.
+The nearest layer wins, the opposite of an ``inherit_context=True`` value, where the outermost ancestor wins, see :doc:`merge`.
 
 .. code-block:: python
    :caption: notes/pages/about/page.py

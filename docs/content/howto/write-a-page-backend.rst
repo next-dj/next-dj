@@ -136,7 +136,7 @@ List the dotted path of the subclass under ``PAGE_BACKENDS``.
 The framework imports the class and hands the whole entry to its constructor, so a file router subclass reads the same ``PAGES_DIR``, ``APP_DIRS``, ``DIRS``, and ``OPTIONS`` keys a plain ``FilePageBackend`` reads.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -160,7 +160,7 @@ Register a backend that is not a file router
 A backend that subclasses ``PageBackend`` directly rather than ``FilePageBackend`` takes a shorter entry.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -183,10 +183,9 @@ Connect a receiver to ``post_save`` and ``post_delete`` and call ``route_manager
 
    from django.db.models.signals import post_delete, post_save
    from django.dispatch import receiver
+   from landings.models import Landing
 
    from next.urls import route_manager
-
-   from .models import Landing
 
    @receiver(post_save, sender=Landing)
    @receiver(post_delete, sender=Landing)
@@ -195,6 +194,32 @@ Connect a receiver to ``post_save`` and ``post_delete`` and call ``route_manager
        route_manager.reload()
 
 The reload drops the cached backends, rebuilds them from ``PAGE_BACKENDS``, clears the Django URL resolver caches, and emits ``routes_reloaded``.
+
+Test the backend
+~~~~~~~~~~~~~~~~
+
+A test saves a row, which the receiver answers with a reload, and asserts that the manager built the subclass and that the vanity name resolves.
+
+.. code-block:: python
+   :caption: landings/tests/test_backend.py
+
+   from django.urls import reverse
+   from landings.backends import LandingPageBackend
+   from landings.models import Landing
+
+   from next.testing import SignalRecorder
+   from next.urls.signals import page_backend_loaded, routes_reloaded
+
+   def test_saved_landing_gets_its_vanity_url(db) -> None:
+       with SignalRecorder(page_backend_loaded, routes_reloaded) as recorder:
+           Landing.objects.create(slug="spring", vanity_path="spring-sale/")
+
+       built = recorder.last_for(page_backend_loaded).kwargs["instance"]
+       assert isinstance(built, LandingPageBackend)
+       assert recorder.events_for(routes_reloaded)
+       assert reverse("next:landing_vanity_spring") == "/spring-sale/"
+
+A suite whose settings do not list the backend wraps the test in ``override_next_settings(PAGE_BACKENDS=[...])`` from ``next.testing``, which rebuilds the routers for the block, see :doc:`/content/topics/testing`.
 
 Verification
 ------------

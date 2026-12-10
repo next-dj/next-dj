@@ -3,7 +3,7 @@
 Asset template tags
 ===================
 
-The asset pipeline registers seven Django template tags plus two inline block forms.
+The asset pipeline registers the Django template tags and inline block forms below.
 ``{% collect_styles %}``, ``{% collect_scripts %}``, and ``{% collect_head %}`` mark placeholder slots in the layout.
 ``{% use_style %}``, ``{% use_script %}``, and ``{% use_module %}`` register an asset on the active collector.
 ``{% asset %}`` returns one URL for a raw attribute and registers nothing.

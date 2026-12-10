@@ -8,6 +8,7 @@ Each runs on SQLite and in-process ``LocMemCache``, with no Docker and no extern
 Tailwind loads from the Play CDN through a shared ``page_head`` component every root layout calls, so a machine with no network renders the pages unstyled.
 That component renders the head through ``{% metadata %}``, and every example names itself in ``SITE["NAME"]``, declares its viewport and title template in ``METADATA["DEFAULTS"]``, and names its tab icon, a static ``icon.svg``, in the ``icons`` metadata key.
 ``manage.py check --deploy --tag seo`` passes clean in every example.
+The Notes application of the tutorial is not one of them, and the checkpoint at the end of each tutorial part prints its files as they stand at that point, see :doc:`/content/intro/index`.
 
 Shared conventions
 ------------------
@@ -20,7 +21,7 @@ The :repo:`examples README <blob/main/examples/README.md>` carries the run comma
 Realtime examples
 -----------------
 
-Three examples show realtime, ``live-polls``, ``kanban`` and ``observability``, and each one is described in its row of the catalog below.
+The ``live-polls``, ``kanban`` and ``observability`` examples show realtime, and each one is described in its row of the catalog below.
 Their streams run over SSE on any server, and the WebSocket transport needs an ASGI server, so install ``uvicorn[standard]`` and start the project with ``manage.py runserver``, whose ``next`` override serves the WebSocket upgrade.
 That command wins only when ``next`` sits above ``django.contrib.staticfiles`` in ``INSTALLED_APPS``.
 

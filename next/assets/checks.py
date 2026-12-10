@@ -17,6 +17,7 @@ from next.conf import import_class_cached, next_framework_settings
 from next.conf.imports import import_backend_class
 from next.conf.settings import user_settings
 from next.discovery import get_page_root_keys_for_watch, get_route_manager
+from next.introspect import signature_of
 from next.pages.checks.layouts import iter_layout_ancestry
 from next.pages.checks.responses import private_pages_warning
 from next.pages.scan import iter_serialized_page_context_keys
@@ -226,7 +227,7 @@ def _missing_render_keywords(method: Callable[..., object]) -> frozenset[str]:
     Every render passes `request`, and one whose request carries a nonce passes `nonce`.
     """
     try:
-        parameters = inspect.signature(method).parameters.values()
+        parameters = signature_of(method).parameters.values()
     except (TypeError, ValueError):
         return frozenset()
     if any(param.kind is inspect.Parameter.VAR_KEYWORD for param in parameters):

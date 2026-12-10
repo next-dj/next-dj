@@ -38,6 +38,8 @@ Name the application in ``pages()`` and include the result under the prefix.
 
 ``wallets/pages/page.py`` now answers ``/wallets/`` and ``wallets/pages/[int:wallet]/page.py`` answers ``/wallets/<int:wallet>/``.
 The tree leaves ``next.urls``, so it no longer answers at the root as well.
+The framework endpoints stay with ``include("next.urls")``, so ``/_next/form/<uid>/``, ``/_next/csrf/``, and ``/_next/routes/<digest>/`` answer under the route of that include, the site root here, and never under ``/wallets/``.
+A proxy or middleware rule written for ``/wallets/`` therefore does not reach the form actions of the tree.
 Without a second argument ``pages()`` places the ``PAGES_DIR`` tree of the application, ``pages/`` with the default setting.
 
 Add a second tree with a parameter

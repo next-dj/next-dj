@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING, Any, Final, cast, overload, override
 
 from next.backends import resolve_setting_class
 from next.caches import ROUTES, SERIALS, BoundedCache, Lazy, rlock
-from next.introspect import describe_callable, is_async_callable, is_coroutine_callable
+from next.introspect import (
+    HINT_ERRORS,
+    describe_callable,
+    is_async_callable,
+    is_coroutine_callable,
+)
 
 from .cache import _CACHE_MISS, _IN_PROGRESS, DependencyCache, request_memo
 from .context import RECEIVER_NAMES, RESERVED_KEYS, ResolutionContext
@@ -26,7 +31,6 @@ from .errors import (
     UnknownDependencyError,
 )
 from .introspect import (
-    HINT_ERRORS,
     IntrospectKey,
     cached_signature,
     cached_type_hints,

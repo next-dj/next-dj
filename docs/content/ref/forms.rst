@@ -69,6 +69,95 @@ Internal hooks.
    ``next.forms.__all__`` is the source of truth for the curated package surface and exports no underscore names.
    Do not import underscore names in application code.
 
+.. _ref-forms-meta-keys:
+
+``Meta`` keys
+-------------
+
+The framework reads the ``Meta`` keys below on a ``Form``, a ``ModelForm``, or a ``FormWizard``, beside Django's own ``model``, ``fields``, and the rest.
+The access keys are read along the class hierarchy key by key, so an own ``Meta`` overrides only the keys it states.
+``abstract`` is never inherited, and every other key follows Django, where an own ``Meta`` replaces the inherited one unless it subclasses it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 25 15 15 25
+
+   * - Key
+     - Value
+     - Default
+     - Inherited
+     - Detail
+   * - ``scope``
+     - ``"page"`` or ``"shared"``
+     - From the owning file
+     - With ``Meta``
+     - :ref:`topics-forms-actions-owner`
+   * - ``abstract``
+     - ``bool``
+     - ``False``
+     - Never
+     - :ref:`topics-forms-actions-abstract`
+   * - ``login_required``
+     - ``bool``
+     - ``False``
+     - Per key
+     - :ref:`topics-forms-actions-guards`
+   * - ``permission_required``
+     - A permission name or an iterable of names
+     - ``None``
+     - Per key
+     - :ref:`topics-forms-actions-guards`
+   * - ``public``
+     - ``bool``
+     - ``False``
+     - Per key
+     - :ref:`topics-forms-actions-guards`
+   * - ``success_url``
+     - A path, a lazy object, or a zero-argument callable
+     - ``None``, the origin page
+     - With ``Meta``
+     - :ref:`topics-forms-actions-success`
+   * - ``success_message``
+     - A ``%`` template over ``cleaned_data``
+     - ``""``
+     - With ``Meta``
+     - :ref:`topics-forms-actions-success`
+   * - ``instance_from_url``
+     - A URL kwarg named like the model field, or a dict of URL kwarg to model field, on a ``ModelForm``
+     - ``None``
+     - With ``Meta``
+     - :doc:`/content/topics/forms/modelforms`
+   * - ``atomic``
+     - ``True``, ``False``, ``"writes"``, ``None``, or an ``AtomicOverride``
+     - ``None``, the method rule
+     - With ``Meta``
+     - :ref:`topics-forms-actions-transactions`
+   * - ``transport``
+     - ``"http"`` or ``"any"``
+     - ``"http"``
+     - With ``Meta``
+     - :ref:`topics-forms-actions-transport`
+   * - ``requires_runtime``
+     - ``bool``
+     - ``False``
+     - With ``Meta``
+     - :ref:`topics-forms-actions-requires-runtime`
+   * - ``steps``
+     - A list of ``(name, form class)`` pairs, on a ``FormWizard``
+     - ``[]``
+     - With ``Meta``
+     - :doc:`/content/topics/forms/wizard`
+   * - ``url_param``
+     - The URL kwarg that carries the step, on a ``FormWizard``
+     - ``"step"``
+     - With ``Meta``
+     - :doc:`/content/topics/forms/wizard`
+   * - ``shared_fields``
+     - A field name or a list of them, on a ``FormWizard``
+     - ``()``
+     - With ``Meta``
+     - :doc:`/content/topics/forms/wizard`
+
 Public API
 ----------
 
@@ -130,7 +219,7 @@ Form base classes
 
 ``get_form_kwargs`` is the opt-in classmethod that returns the constructor kwargs, see :ref:`topics-forms-actions-form-kwargs`.
 ``check_permissions`` and ``has_object_permission`` are the opt-in dynamic permission hooks.
-Both return ``PermissionOutcome``, the ``bool | HttpResponse | None`` alias re-exported from ``next.forms``.
+Each returns ``PermissionOutcome``, the ``bool | HttpResponse | None`` alias re-exported from ``next.forms``.
 See :ref:`topics-forms-actions-dynamic-guards` for the authoring contract and the ordering against the static guard.
 
 .. autoclass:: next.forms.Form
@@ -230,7 +319,7 @@ Dispatch
 ~~~~~~~~
 
 ``FormActionDispatch`` is the only public member of ``next.forms.dispatch`` and is imported from that package directly.
-It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_validation_failed``, and ``form_access_denied``, while the pipeline bodies live in the four submodules of the package.
+It runs the POST pipeline and is the sender of ``action_dispatched``, ``form_validation_failed``, and ``form_access_denied``, while the pipeline bodies live in the submodules of the package.
 ``wizard_step_submitted`` and ``wizard_completed`` carry the wizard class instead, which is the identity their receivers filter on.
 ``ActionOutcome`` and ``ActionOutcomeKind`` are the public members of ``next.forms.dispatch.responses`` and are re-exported from ``next.forms``.
 ``ActionOutcome`` is the frozen keyword-only dataclass a backend's ``shape_response`` hook receives, with ``ActionOutcomeKind`` as its ``kind`` discriminator.
@@ -253,10 +342,13 @@ Manager
 
 ``FormActionManager`` holds the configured backends behind the module-level ``form_action_manager`` instance.
 ``build_form_namespace_for_action`` builds the ``{form, wizard}`` namespace the ``{% form %}`` tag consumes, for code rendering that namespace by hand outside the tag.
-All three import from ``next.forms.manager``.
+All of them import from ``next.forms.manager``.
 ``FormActionManager.require_action_meta`` returns the resolved ``ActionMeta`` or raises ``FormActionNotFoundError`` with close-match suggestions, for callers that cannot proceed without the meta.
-``reload`` rebuilds the backends from the current ``NEXT_FRAMEWORK``, dropping the actions registered against the old ones.
-``version`` is the cache token the lazy urlpatterns concat keys on, bumped by every registration, registry clear, and reload.
+``reload`` rebuilds the backends from the current ``NEXT_FRAMEWORK`` and registers every action declared through the manager or the decorators on the new first backend, in declaration order.
+``reset`` drops the backends so the next access reloads them, and the manager calls it on every change to ``NEXT_FRAMEWORK``, so an override and its exit each rebuild the configuration in force.
+An action registered directly on a backend instance stays with that instance and does not survive a rebuild.
+``snapshot_actions`` returns an ``ActionsSnapshot`` of the declared actions and the token of every loaded backend, which ``restore_actions`` puts back.
+``version`` is the cache token the lazy urlpatterns concat keys on, bumped by every registration, registry clear, reload, and reset.
 
 .. automodule:: next.forms.manager
    :members:
@@ -294,6 +386,32 @@ A backend that overrides ``shape_response`` keeps partial shaping by calling ``s
 
 .. automodule:: next.forms.backends
    :members:
+
+.. _ref-forms-overridable-surface:
+
+Overridable backend members
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A backend subclass overrides the members below, and each is part of the public contract.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Member
+     - Contract
+   * - ``__init__(config)``
+     - Receives the whole ``FORM_ACTION_BACKENDS`` entry, ``OPTIONS`` included, and forwards it to ``super().__init__``.
+   * - ``register_action``, ``get_action_url``, ``generate_urls``, ``dispatch``
+     - Abstract on ``FormActionBackend``, so a backend written from scratch implements each, and a ``RegistryFormActionBackend`` subclass wraps them with ``super()``.
+   * - ``get_meta``, ``iter_actions``, ``clear_registry``, ``snapshot``, ``restore``
+     - Defaults on ``FormActionBackend`` that hold nothing, which ``RegistryFormActionBackend`` answers from its registry.
+   * - ``render_invalid_page``, ``shape_response``
+     - The HTML of a failed submission and the response of every outcome, see :doc:`/content/topics/forms/backends`.
+   * - ``action_name``
+     - The name registered under a UID on ``RegistryFormActionBackend``, ``None`` for an unknown one.
+
+The underscore members of ``RegistryFormActionBackend``, such as its registry maps and its cached dispatch view, are internal hooks.
 
 Transport
 ~~~~~~~~~

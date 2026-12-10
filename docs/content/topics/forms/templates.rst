@@ -84,7 +84,7 @@ The ``action`` and ``method`` attributes belong to the tag, as does every attrib
 Partial attributes
 ------------------
 
-Five argument names are reserved for partial rendering and never land as raw HTML attributes.
+The argument names in the table below are reserved for partial rendering and never land as raw HTML attributes.
 The tag compiles each one to a ``data-next-*`` attribute the client runtime reads.
 
 .. list-table::
@@ -111,7 +111,7 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
      - ``data-next-key``
      - The match key that names the form instance among repeated forms, so a partial morph lands on the submitted copy.
 
-See :doc:`/content/topics/partial-rendering/reference` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
+See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
 
 Pass each as a ``key="value"`` argument like any other, and the value resolves as a string literal or a context variable the same way an HTML attribute value does.
 
@@ -181,7 +181,7 @@ Scope resolution
 ----------------
 
 The tag resolves a name against the nearest anchor first.
-Inside a component's own template the chain has four steps, the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
+Inside a component's own template the chain runs through the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
 In a page or layout template the chain is the page's ``page.py``, then the shared registry.
 An anchor match only counts when the registration carries page scope, so a shared registration answers a lookup that no anchor claims.
 This means a page-local ``NoteForm`` takes precedence over a shared ``NoteForm`` with the same derived name.

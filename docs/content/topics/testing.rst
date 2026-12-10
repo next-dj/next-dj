@@ -7,6 +7,7 @@ next.dj ships ``next.testing`` with a test client, registry isolation, signal ca
 Nothing re-exported from ``next.testing`` imports pytest, so every helper works under Django's ``TestCase``, stdlib ``unittest``, and pytest alike.
 Pytest lives alone in the opt-in ``next.testing.plugin`` module, which a project loads from its ini file when it wants the fixtures described below.
 ``next.testing`` parses a sitemap through ``defusedxml``, which the ``testing`` extra installs, so a test environment adds ``next.dj[testing]`` rather than ``next.dj``.
+The Django test client covers the partial responses, the streams, the deferred boundaries, and the client router navigations a page sends, so a team checks them without a browser.
 
 .. contents::
    :local:
@@ -15,60 +16,28 @@ Pytest lives alone in the opt-in ``next.testing.plugin`` module, which a project
 Choose the right helper
 -----------------------
 
-``next.testing`` groups its helpers into focused submodules, one per testing job.
-Every helper is importable from the ``next.testing`` package as well as from its own submodule, except the plugin options and fixtures, which pytest supplies once the plugin is loaded.
+A test runs at one of the levels below, and a lower level proves less and needs less setup.
 
 .. list-table::
    :header-rows: 1
-   :widths: 15 45 40
+   :widths: 15 40 45
 
-   * - Submodule
+   * - Level
      - Helpers
-     - Use it for
-   * - ``client``
-     - ``NextClient``, ``envelope_of``, ``PartialEnvelope``
-     - HTTP against a page or an action, partial zone requests, and structural assertions on a patch envelope.
-   * - ``rendering``
+     - What the test proves
+   * - HTTP
+     - ``NextClient``, ``AsyncNextClient``, ``envelope_of``
+     - The page, its admission, its actions, its zones, its navigations, and its streamed boundaries answer as the browser receives them.
+   * - Render
      - ``render_page``, ``render_component_by_name``
-     - Rendering a page body or a single component without an HTTP round trip.
-   * - ``html``
-     - ``find_anchor``, ``find_form``, ``form_action``, ``form_fields``, ``hidden_fields``, ``init_payload``, ``assert_has_class``, ``assert_missing_class``
-     - Asserting on rendered markup, on a form's target and fields, and on the bootstrap payload.
-   * - ``capture``
-     - ``SignalRecorder``, ``capture_signals``, ``capture_framework_signals``, ``SignalEvent``
-     - Recording signal emissions and reading their payloads.
-   * - ``actions``
-     - ``build_form_for``, ``resolve_action_url``
-     - Validating a form or resolving a dispatch URL without posting.
-   * - ``patching``
-     - ``override_next_settings``, ``override_dependency``, ``override_provider``, ``override_form_action``, ``override_component_backends``, ``patch_asset_collector``, ``AssetCollectorProxy``
-     - Swapping settings, a dependency, a provider, an action, the component backends, or the asset collector for one block.
-   * - ``deps``
-     - ``resolve_call``, ``make_resolution_context``
-     - Unit-testing a custom provider or resolver path.
-   * - ``loaders``
-     - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
-     - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
-   * - ``isolation``
-     - ``reset_framework``
-     - Dropping every backend, memo, and compiled template after mutating settings or files on disk.
-   * - ``metadata``
-     - ``assert_metadata``
-     - Asserting the head tags a page renders, with ``None`` for a tag that must be absent.
-   * - ``seo``
-     - ``parse_sitemap``, ``SitemapUrl``
-     - Reading the URLs a sitemap or a sitemap index response lists.
-   * - ``streaming``, ``boundaries``, ``tokens``
-     - ``read_stream``, ``aread_stream``, ``StreamedPage``, ``StreamedChunk``, ``boundary_errors``, ``recorded_failures``, ``HeldFailures``, ``boundary_gate``, ``gated``, ``parallel_boundaries``, ``issue_boundary_token``, ``freeze_token_clock``, ``expire_boundary_token``
-     - Reading a streamed page, recording the failures boundaries contain, holding a deferred job, rendering the error UI of a boundary, and minting tokens, see `Testing deferred boundaries`_.
-   * - ``realtime``
-     - ``memory_broker``, ``capture_published``, ``PublishedMessages``, ``SseReader``, ``SseEvent``, ``WebSocketCommunicator``, ``MemoryPort``, ``issue_socket_ticket``, ``aissue_socket_ticket``, ``SocketTicket``, ``override_websocket_mount``
-     - Isolating the broker, recording publications, and driving an SSE stream or a WebSocket, see `Testing realtime`_.
-   * - ``plugin``
-     - ``next_pages``, ``next_components``, ``next_clear_cache``, ``next_client``
-     - The pytest ini options and the client fixture, once the plugin is loaded.
+     - A body or a component renders its context, without URL routing and without a ``render()`` function.
+   * - Unit
+     - ``build_form_for``, ``resolve_call``, ``make_resolution_context``, ``loaded_module``
+     - A form validates, a provider fills a parameter, or a function of a ``page.py`` returns its value, with no request.
 
-See :doc:`/content/ref/testing` for generated signatures.
+Helpers that isolate a test work at every level.
+The ``override_*`` helpers swap one framework part for a block, ``SignalRecorder`` records what the framework announced, and ``reset_framework`` drops framework state after a test rewrites sources.
+:ref:`ref-testing-modules` lists every submodule of ``next.testing`` with its helpers, and :doc:`/content/ref/testing` holds their signatures.
 
 Boot the suite
 --------------
@@ -136,7 +105,7 @@ That file is the recommended starting point for a new suite, and the options it 
 Ini options
 ~~~~~~~~~~~
 
-The plugin registers three ini options.
+The plugin registers the ini options in the table below.
 Each one is inert by default, so a suite that loads the plugin and sets none of them behaves as it would without the plugin.
 
 .. list-table::
@@ -171,11 +140,12 @@ Each one is inert by default, so a suite that loads the plugin and sets none of 
    next_components = true
    next_clear_cache = true
 
-The page import happens in a session-scoped autouse fixture, which runs the ``@context`` and ``@action`` decorators before the first request reaches the router.
+The page import happens in a session-scoped autouse fixture, before the first test runs.
 The loader memoises each absolute directory, so listing the same root twice imports it once.
 
-``next_components`` matters for a suite that renders components without going through HTTP, and for a project that sets ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK``.
-It also registers the components folders the configured page trees carry, which a live registry otherwise holds only once a request has made the router walk that tree, so a component beside a page resolves in a test that renders it before any request.
+With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` and registers the component folders of the page trees, and every ``request_started`` repeats that walk once the routes or the settings move.
+``next_pages`` and ``next_components`` are therefore needed only under ``LAZY_COMPONENT_MODULES = True``, where that walk waits for the first request, or for a ``page.py`` outside a routed tree.
+``next_components`` also registers the components folders the configured page trees carry, so a component beside a page resolves in a test that renders it before any request.
 See :ref:`ref-settings` for the description of that flag.
 
 ``next_clear_cache`` drops the default cache in an autouse fixture that runs before every test.
@@ -184,12 +154,15 @@ A suite that memoises page context or renders through a cached backend needs tha
 Fixtures
 ~~~~~~~~
 
-The plugin ships one fixture a test asks for by name.
+The plugin ships the fixtures below for a test to ask for by name.
 
 ``next_client``
    A fresh ``NextClient`` for a single test.
    The name is deliberate.
    Calling it ``client`` would shadow the ``client`` fixture pytest-django provides, so a test that wants Django's plain client keeps asking for ``client`` and a test that wants the framework client asks for ``next_client``.
+
+``rendered_boundary_errors``
+   Opens ``boundary_errors("render")`` for the whole test, so a failed boundary keeps its error UI in the response instead of re-raising, see `Testing deferred boundaries`_.
 
 .. code-block:: python
    :caption: tests/test_index.py
@@ -200,7 +173,7 @@ The plugin ships one fixture a test asks for by name.
        response = next_client.get("/")
        assert response.status_code == 200
 
-The other two fixtures are autouse and no test names them.
+The other fixtures are autouse and no test names them.
 ``next_pages`` reads the page and component options once per session, and ``next_cache_isolation`` clears the cache before each test.
 The session fixture shares its name with the ini option it reads.
 
@@ -208,8 +181,8 @@ Registry state between tests
 ----------------------------
 
 Action and component registrations are side effects of importing ``page.py`` and ``component.py`` modules.
-The canonical setup imports them once per session and leaves the registries alone between tests.
-``next_pages`` in ``pytest.ini`` covers that for a pytest suite, and every project under ``examples/`` uses it.
+With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` once per process, and the registries stay as they are between tests.
+``next_pages`` in ``pytest.ini`` covers a project under ``LAZY_COMPONENT_MODULES = True`` or a ``page.py`` outside a routed tree, and every project under ``examples/`` sets it.
 
 A suite that runs outside pytest, or one that computes its page roots at runtime, calls the eager loaders from ``next.testing.loaders`` directly.
 
@@ -235,9 +208,8 @@ Either route runs the ``@context`` and ``@action`` decorators before the first t
    When ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK``, bulk import of ``component.py`` modules from configured component roots and of routed ``page.py`` modules is skipped during ``AppConfig.ready``.
    Set ``next_components = true`` in ``pytest.ini``, or call ``eager_load_components()`` from ``next.testing.loaders`` once per session, to import every registered ``component.py`` regardless of the flag.
 
-With the default ``LAZY_COMPONENT_MODULES = False``, the configured component roots are imported during ``AppConfig.ready``.
-Components that live inside a page tree register during the URL router walk instead, which a suite rendering them before the first request never triggers.
-``eager_load_components()`` registers those folders itself, so the call covers both roots and page trees and no router walk has to be staged by hand.
+With the default ``LAZY_COMPONENT_MODULES = False``, ``AppConfig.ready`` imports every routed ``page.py`` and every ``component.py`` and registers the component folders of the page trees, so a suite needs no eager loader.
+``eager_load_components()`` registers those folders itself as well, so under the flag the call covers both roots and page trees and no request has to be staged by hand.
 See :doc:`/content/howto/test-a-component-in-isolation` for the full recipe.
 See :ref:`ref-settings` for the full description of ``LAZY_COMPONENT_MODULES``.
 
@@ -316,7 +288,9 @@ Code that assigns ``ROOT_URLCONF`` directly calls ``route_manager.reload()`` fro
 NextClient
 ----------
 
-``NextClient`` is a thin subclass of Django's ``Client`` that adds ``post_action``, ``get_action_url``, and ``get_zones``.
+``NextClient`` subclasses Django's ``Client`` and adds ``post_action``, ``get_action_url``, ``get_zones``, ``navigate``, ``get_stream``, and the boundary helpers ``boundary_token``, ``get_boundary``, ``follow_boundary``, and ``reload_boundary``.
+Every request it sends holds the failures its boundaries contain and re-raises the first one once the response is complete, so a broken component fails its test.
+``AsyncNextClient`` does the same over :class:`~django.test.AsyncClient`, with awaitable methods, for an async test.
 ``post_action`` and ``get_action_url`` resolve an action name through ``resolve_action_url`` before delegating to the underlying client.
 
 .. code-block:: python
@@ -363,7 +337,9 @@ The ``origin`` keyword fills the hidden ``_next_form_origin`` field the ``{% for
 The dispatcher resolves that URL on every action POST, for the URL kwargs, the authorization of the page, and the re-render on a validation failure, and answers HTTP 400 without it.
 
 .. code-block:: python
-   :caption: failing submission re-renders the origin
+   :caption: tests/test_create_action.py
+
+   from next.testing.client import NextClient
 
    def test_blank_title_rerenders(db) -> None:
        response = NextClient().post_action("create_note", {"title": ""}, origin="/")
@@ -441,11 +417,17 @@ Pass ``HTTP_X_NEXT_VALIDATE="title"`` to drive the validate-only branch, ``HTTP_
 
 ``envelope_of(response)`` decodes a patch response into a ``PartialEnvelope``.
 It raises ``AssertionError`` when the response is not a patch envelope, so a navigation fallback never passes a structural assertion.
-``PartialEnvelope`` wraps a raw mapping, or envelope objects through ``PartialEnvelope.from_envelope(envelope)`` or the keyword form ``PartialEnvelope(envelope=envelope)``, and exposes ``version``, ``ops``, and ``assets``, plus ``op_verbs``, ``targets``, ``zone_targets``, ``form_targets``, ``form_meta``, ``toasts``, and ``html_for_zone`` for asserting on the server contract without parsing HTML.
-For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
-``zone_targets`` lists the zone of every op that addresses one, the ``zone`` a ``refresh`` names on itself included, so a published ``Patches(None).refresh(zone="results")`` reads as ``["results"]``.
-``html_for_zone`` raises ``AssertionError`` when no op targets the named zone.
+Its accessors read the ops, the zone targets, and the toasts of the envelope without parsing HTML, see :ref:`ref-testing-client`.
 See :doc:`/content/topics/partial-rendering/index` for the zone and patch model these helpers exercise.
+
+Client router navigation
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``NextClient.navigate(path, origin=...)`` sends the request the client router sends for a link from the ``origin`` page to ``path``, with the layouts that origin shows declared.
+It returns a ``Navigation`` that holds the ``response``, the parsed ``envelope``, and the cut the page view chose, as ``kind`` and the ``kept`` layouts.
+``declared_layouts(document)`` reads the declaration out of a rendered document, so a test that already holds the origin response passes it as ``layouts=`` and skips the extra load of the origin.
+``Navigation.layouts`` carries the declaration for the next step, so one navigation chains into the next.
+See :doc:`/content/ref/testing` for every argument and field and a full example.
 
 Render a page
 -------------
@@ -453,7 +435,7 @@ Render a page
 Use ``next.testing.rendering`` to render a page without an HTTP round trip.
 
 .. code-block:: python
-   :caption: render isolation
+   :caption: tests/test_render.py
 
    from next.testing.rendering import render_page
 
@@ -471,7 +453,7 @@ When omitted the helper synthesises one through ``RequestFactory().get("/")`` so
 Extra keyword arguments are forwarded to the underlying ``page.render`` call as URL kwargs, which feeds them into ``DUrl`` markers and other URL-scoped providers.
 
 .. code-block:: python
-   :caption: render with a custom request
+   :caption: tests/test_render.py
 
    from django.test import RequestFactory
 
@@ -493,7 +475,7 @@ Capture signals
 ``SignalRecorder`` subscribes to one or more signals on enter and unsubscribes on exit.
 
 .. code-block:: python
-   :caption: test with recorder
+   :caption: tests/test_signals.py
 
    from next.signals import action_dispatched
    from next.testing.capture import SignalRecorder
@@ -514,14 +496,14 @@ The recorder holds a list of ``SignalEvent`` instances with ``signal``, ``sender
 See :doc:`/content/ref/testing` for the signatures.
 
 ``start()`` connects its receivers without a weak reference, and ``stop()`` is what disconnects them, so a recorder driven by hand rather than by a ``with`` statement needs its ``stop()`` call.
-That holds for a plain ``SignalRecorder`` and for both wrappers below, and a recorder left running keeps appending events for the rest of the session.
+That holds for a plain ``SignalRecorder`` and for every wrapper below, and a recorder left running keeps appending events for the rest of the session.
 
-Two convenience wrappers cover the common multi-signal cases.
+The convenience wrappers below cover the common multi-signal cases.
 
 ``capture_signals(*signals)`` returns a started ``SignalRecorder`` and reads well in ``with`` statements.
 
 .. code-block:: python
-   :caption: test with capture_signals
+   :caption: tests/test_signals.py
 
    from next.signals import action_dispatched, page_rendered
    from next.testing.capture import capture_signals
@@ -539,7 +521,7 @@ Two convenience wrappers cover the common multi-signal cases.
 It returns an already started recorder.
 
 .. code-block:: python
-   :caption: asserting emission order
+   :caption: tests/test_signals.py
 
    from next.signals import form_validation_failed, page_rendered
    from next.testing.capture import capture_framework_signals
@@ -609,7 +591,7 @@ An anonymous caller is redirected to ``settings.LOGIN_URL`` with the validated p
 An authenticated caller missing one of the declared permissions raises ``PermissionDenied``, which Django renders as a 403.
 
 .. code-block:: python
-   :caption: authenticated without the permission
+   :caption: tests/test_guards.py
 
    from django.contrib.auth import get_user_model
 
@@ -633,7 +615,7 @@ HTML utilities
 ``next.testing.html`` provides assertions for inspecting rendered HTML fragments.
 
 .. code-block:: python
-   :caption: html assertions
+   :caption: tests/test_html.py
 
    from next.testing.client import NextClient
    from next.testing.html import assert_has_class, find_anchor
@@ -694,28 +676,7 @@ Neither finder matches inside a comment or a script body.
 Patching
 --------
 
-``next.testing.patching`` provides context managers that swap framework parts for the duration of a block.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 40 60
-
-   * - Helper
-     - Effect
-   * - ``override_next_settings``
-     - Temporarily override ``NEXT_FRAMEWORK`` keys.
-   * - ``override_dependency``
-     - Temporarily replace a named dependency value.
-   * - ``override_provider``
-     - Temporarily register a parameter provider.
-   * - ``override_form_action``
-     - Temporarily register a form action.
-   * - ``override_component_backends``
-     - Temporarily swap the component backend configs.
-   * - ``patch_asset_collector``
-     - Temporarily swap the asset collector implementation.
-   * - ``AssetCollectorProxy``
-     - Handle exposing the collector most recently built inside the patch.
+``next.testing.patching`` provides context managers that swap one framework part for the duration of a block, and :ref:`ref-testing-patching` lists them.
 
 An ``AssetCollectorProxy`` is yielded by ``patch_asset_collector()``.
 Its ``.collector`` attribute holds the collector most recently built inside the block, so a page that renders twice leaves the second one, and a test can assert on the emitted styles and scripts without parsing HTML.
@@ -738,7 +699,7 @@ Use ``patch_asset_collector()`` to inspect which assets a page emits.
        assert len(styles) > 0
 
 .. code-block:: python
-   :caption: temporary settings
+   :caption: tests/test_settings.py
 
    from next.testing.client import NextClient
    from next.testing.patching import override_next_settings
@@ -756,7 +717,7 @@ The helper wraps Django's ``override_settings``, so the ``settings_reloaded`` ch
 ``override_dependency`` binds a stub value to a ``Depends("name")`` registration for the block, and restores the previous registration on exit.
 
 .. code-block:: python
-   :caption: stubbing a named dependency
+   :caption: tests/test_theme.py
 
    from next.testing.client import NextClient
    from next.testing.patching import override_dependency
@@ -774,7 +735,7 @@ The method is mandatory, and a stub that omits it is refused with a ``TypeError`
 ``compile_resolve`` stays optional and lives on the separate ``CompilingParameterProvider`` protocol, so a stub that defines none still satisfies ``ParameterProvider`` and is asked for its ``resolve`` on every replay.
 
 .. code-block:: python
-   :caption: prepending a stub provider
+   :caption: tests/test_providers.py
 
    from next.testing.deps import resolve_call
    from next.testing.patching import override_provider
@@ -804,7 +765,7 @@ The override claims the name binding, which means it wins name lookup even when 
 Pass ``form_class=`` to give the override a form, which is what ``build_form_for`` and a bound dispatch need.
 
 .. code-block:: python
-   :caption: temporary form action
+   :caption: tests/test_stub_action.py
 
    from django import forms
 
@@ -829,7 +790,7 @@ It reads the manager's backends on entry, so the swap takes effect immediately r
 The example below points a temporary root at ``tmp_path / "_components"``, the folder that directly holds the ``info_card/`` component directory, because the scanner reads only the immediate children of a ``DIRS`` root.
 
 .. code-block:: python
-   :caption: temporary component root
+   :caption: tests/test_components.py
 
    from next.testing.patching import override_component_backends
    from next.testing.rendering import render_component_by_name
@@ -851,7 +812,7 @@ Resolution context doubles
 Both accept ``request``, ``form``, ``url_kwargs``, and ``context_data``, and ``make_resolution_context`` also takes ``cleaned_data`` together with a prepared ``cache`` and ``stack`` when a test wants to read either afterwards.
 
 .. code-block:: python
-   :caption: provider unit test
+   :caption: tests/test_providers.py
 
    from next.testing.deps import make_resolution_context
 
@@ -861,6 +822,8 @@ Both accept ``request``, ``form``, ``url_kwargs``, and ``context_data``, and ``m
 
 Pass ``resolve_call`` a callable whose annotated parameters a provider can fill, then assert on the returned mapping.
 Use these helpers for testing custom providers without booting the router.
+
+.. _topics-testing-boundaries:
 
 Testing deferred boundaries
 ---------------------------
@@ -872,10 +835,12 @@ A boundary that fails re-raises in the test unless the block runs under ``bounda
 ``boundary_gate(component=...)`` holds a job until the test releases it, ``gated(name)`` does the same for a component name without checking that a source holds it, and ``parallel_boundaries()`` runs the jobs of the block on the pool.
 The recipe with every helper is :doc:`/content/howto/test-a-page-with-deferred-boundaries`.
 
+.. _topics-testing-realtime:
+
 Testing realtime
 ----------------
 
-``next.testing.realtime`` covers both realtime transports and the broker between them.
+``next.testing.realtime`` covers the realtime transports and the broker between them.
 ``memory_broker()`` serves realtime from a fresh ``MemoryBroker`` for a block, so wrap every test that publishes in it and no message or sequence number leaks into the next test.
 ``capture_published(*topics)`` records what ``publish`` and ``apublish`` send, and ``SseReader`` parses a streaming SSE response into ``SseEvent`` values.
 
@@ -886,13 +851,91 @@ The full SSE and WebSocket examples live in the Realtime section of :ref:`ref-te
 WebSocket handshakes, access rechecks, session reads, ``identify``, and transforms run on the ``REALTIME["WORKER_POOL"]`` threads, each with database connections of its own.
 Those connections never see the rows of a test transaction that has not committed, so a test of a signed-in stream runs under ``django_db(transaction=True)`` or in a ``TransactionTestCase``.
 
+.. _topics-testing-custom-backend:
+
+Testing a custom backend
+------------------------
+
+``next.testing`` ships no contract suite for a ``PageBackend``, so the suite of a backend asserts these invariants itself.
+The URL checks walk only the page trees ``page_roots()`` reports, so a pattern a backend builds from rows reaches no conflict or name check.
+
+1. The constructor takes its ``PAGE_BACKENDS`` entry as the one argument.
+2. ``generate_urls()`` answers while its source is unreadable, such as a table before its migration, rather than failing the URLconf.
+3. Every reverse name is unique within the ``next`` namespace, and no two patterns share a path with each other or with a file route.
+4. A pattern that serves a page reuses the callback of a page view, which carries ``next_page_path``, or the backend answers ``serves_page()`` for it, so the client router needs no probe.
+5. A change of the source reaches the routes through ``route_manager.reload()``.
+
+The module below asserts each invariant for the ``LandingPageBackend`` of :doc:`/content/howto/write-a-page-backend`, one test per item.
+A backend of another source swaps the entry, the model, and the patched read.
+
+.. code-block:: python
+   :caption: landings/tests/test_backend_contract.py
+
+   from collections.abc import Callable
+   from unittest import mock
+
+   import pytest
+   from django.db.utils import DatabaseError
+   from django.urls import URLPattern, reverse
+   from landings.backends import LandingPageBackend
+   from landings.models import Landing
+
+   from next.testing import override_next_settings
+
+   ENTRY = {
+       "BACKEND": "landings.backends.LandingPageBackend",
+       "APP_DIRS": True,
+       "DIRS": [],
+       "PAGES_DIR": "pages",
+   }
+
+   def patterns_of(backend: LandingPageBackend) -> list[URLPattern]:
+       return [url for url in backend.generate_urls() if isinstance(url, URLPattern)]
+
+   def test_constructor_takes_its_entry() -> None:
+       assert isinstance(LandingPageBackend(ENTRY), LandingPageBackend)
+
+   def test_unreadable_source_keeps_the_urlconf() -> None:
+       backend = LandingPageBackend(ENTRY)
+       with mock.patch.object(Landing.objects, "values_list", side_effect=DatabaseError):
+           assert isinstance(backend.generate_urls(), list)
+
+   @pytest.mark.django_db
+   @pytest.mark.parametrize(
+       "key",
+       [lambda url: url.name, lambda url: str(url.pattern)],
+       ids=["name", "path"],
+   )
+   def test_no_two_patterns_share(key: Callable[[URLPattern], object]) -> None:
+       Landing.objects.create(slug="spring", vanity_path="spring-sale/")
+       values = [key(url) for url in patterns_of(LandingPageBackend(ENTRY))]
+       values = [value for value in values if value is not None]
+       assert len(values) == len(set(values))
+
+   @pytest.mark.django_db
+   def test_row_patterns_serve_a_page() -> None:
+       Landing.objects.create(slug="spring", vanity_path="spring-sale/")
+       backend = LandingPageBackend(ENTRY)
+       rows = [url for url in patterns_of(backend) if url.name == "landing_vanity_spring"]
+       assert rows
+       assert all(backend.serves_page(url) for url in rows)
+
+   @pytest.mark.django_db
+   def test_new_row_reaches_the_routes() -> None:
+       with override_next_settings(PAGE_BACKENDS=[ENTRY]):
+           Landing.objects.create(slug="summer", vanity_path="summer-sale/")
+           assert reverse("next:landing_vanity_summer") == "/summer-sale/"
+
+A test builds the backend under ``override_next_settings(PAGE_BACKENDS=[...])`` and asserts on the patterns ``generate_urls()`` returns, the way :ref:`topics-extending-testing` loads a form action backend.
+:doc:`/content/howto/write-a-page-backend` tests a reload of such a backend with ``SignalRecorder``.
+
 System checks
 -------------
 
 Pytest can run ``manage.py check`` as part of the suite.
 
 .. code-block:: python
-   :caption: check test
+   :caption: tests/test_checks.py
 
    from django.core.management import call_command
 
@@ -904,11 +947,11 @@ A suite that wants the warnings gated too passes ``fail_level="WARNING"``.
 A test that rewrites the page or component tree in place and runs the checks again calls ``reset_framework()`` from ``next.testing`` first, because the per-run check caches otherwise keep the tree the first run scanned.
 
 That run already reports :checkcode:`next.pages.E007` for a ``page.py`` that raises on import, :checkcode:`next.components.E013` for a ``component.py`` that does, and :checkcode:`next.partial.E007` for a composed page template that does not compile.
-Ten framework checks are registered with ``deploy=True`` and stay out of it, because each describes a deployment rather than a development checkout.
+The framework checks registered with ``deploy=True`` stay out of it, because each describes a deployment rather than a development checkout.
 A second call turns them on.
 
 .. code-block:: python
-   :caption: deployment check test
+   :caption: tests/test_checks.py
 
    from django.core.management import call_command
 

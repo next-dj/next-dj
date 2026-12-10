@@ -55,7 +55,7 @@ Mount the API above ``include("next.urls")`` in ``config/urls.py`` and the API p
        path("", include("next.urls")),
    ]
 
-next.dj adds no middleware to the request cycle unless the project lists one of its two optional classes, no authentication layer, and no renderer, so the DRF request cycle is untouched.
+next.dj adds no middleware to the request cycle unless the project lists one of its optional middleware classes, no authentication layer, and no renderer, so the DRF request cycle is untouched.
 The framework registers its template tags as Django builtins, which changes nothing for the browsable API because those templates never call them.
 
 JSON APIs for mobile clients and third-party consumers are out of scope for next.dj.
@@ -119,10 +119,13 @@ A string becomes the body, a model instance with ``get_absolute_url`` becomes a 
        class Meta:
            model = Note
            fields = ("title", "body")
+           login_required = True
 
        def on_valid(self, request: HttpRequest) -> HttpResponse:
            self.save()
            return HttpResponse(status=204)
+
+An action declared outside every page tree states its access on its ``Meta``, or the dispatcher refuses every POST to it with HTTP 403.
 
 Common choices are ``HttpResponse(status=204)`` for no-content responses, ``HttpResponse(status=201)`` for created resources, and ``HttpResponseRedirect(url, status=303)`` for POST-redirect-GET flows.
 
@@ -130,10 +133,11 @@ How do I translate URLs or templates
 ------------------------------------
 
 Internationalisation stays on Django's stack.
-Configure ``LocaleMiddleware``, translation files, and ``i18n_patterns`` (or your preferred URL prefix strategy) the same way as in a stock Django project.
+Configure ``LocaleMiddleware``, translation files, and ``i18n_patterns`` (or another URL prefix strategy) the same way as in a stock Django project.
 File routes resolve under whatever locale-aware prefix Django exposes.
 next.dj does not ship a separate translation mechanism for ``page.py`` files beyond ordinary Django template translation tags.
 
+:doc:`/content/howto/internationalize-routes` serves the page tree under per-language URL prefixes.
 See Django's :doc:`translation overview <django:topics/i18n/index>`.
 
 See also

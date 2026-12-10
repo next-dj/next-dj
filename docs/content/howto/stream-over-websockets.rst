@@ -81,7 +81,7 @@ See :ref:`ref-realtime-protocol` for every frame and close code.
 The authorizer is a synchronous, importable ``(user, topic)`` function that returns ``True`` to grant the topic.
 The ``polls.realtime.can_subscribe_topic`` above is an example of one that a project writes, and :doc:`/content/howto/stream-live-updates-with-sse` defines it together with the rest of the page.
 A stream without one, or with a ``transform``, ``authorize``, or ``presence`` callable that has no stable import path, answers negotiation with ``406`` and stays on SSE.
-The socket rechecks the authorizer on the shared thread pool rather than the single sync thread, so keep the callback's database work small.
+The socket rechecks the authorizer on the ``REALTIME['WORKER_POOL']`` threads rather than the single sync thread, so keep the callback's database work small.
 :ref:`topics-realtime` covers the rechecks, the close codes, and the fallback.
 
 Keep sensitive page data out of published topic payloads.
@@ -104,7 +104,7 @@ Django runs the command of the application listed first in ``INSTALLED_APPS``, s
 The command serves the application that ``ASGI_APPLICATION`` names, and falls back to ``next.realtime.application`` over Django's ASGI handler when the setting is absent.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS order and ASGI_APPLICATION
 
    INSTALLED_APPS = [
        "django.contrib.auth",
@@ -137,6 +137,28 @@ Tests drive the socket and the SSE stream with the helpers of :doc:`/content/ref
 A project on the signed-cookie session engine or another identity source binds tickets through :doc:`bind-tickets-to-your-own-identity`.
 See :doc:`/content/deployment/wsgi-asgi` for proxy settings.
 
+Check that it works
+-------------------
+
+``runserver`` prints ``Starting ASGI development server with the realtime WebSocket`` once the socket is mounted and uvicorn finds a WebSocket library.
+Open a page with a stream and filter the browser's network panel by ``WS``.
+
+- The ``GET`` of the stream page answers a JSON ticket whose ``transport`` is ``ws``.
+- A request to ``/_next/ws/`` follows with status ``101``.
+- Its messages start with the client ``sub`` frame and the server ``hello`` frame, and each publication adds a ``patches`` frame.
+
+A page that shows an ``EventSource`` instead stayed on SSE, and the stream page answers ``406`` when it has no importable ``authorize`` callback.
+A handshake from a foreign Origin is refused before it opens.
+
+.. code-block:: bash
+   :caption: shell
+
+   curl -si http://127.0.0.1:8000/_next/ws/ -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://evil.example" | head -1
+
+The status line reads ``403``.
+
+.. _howto-stream-over-websockets-origin:
+
 Change the Origin or authentication
 -----------------------------------
 
@@ -147,8 +169,14 @@ Pass it to the socket and hand the socket to ``application``.
 .. code-block:: python
    :caption: config/asgi.py
 
+   import os
+
+   from django.core.asgi import get_asgi_application
+
    from next.realtime import WebSocketApp, application as realtime_application
 
+   os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+   django_application = get_asgi_application()
    socket = WebSocketApp(origins=["https://example.com", "https://*.example.org"])
    application = realtime_application(django_application, websocket=socket)
 
@@ -156,6 +184,7 @@ The entries follow the ``CSRF_TRUSTED_ORIGINS`` format, and an empty or malforme
 
 A subclass overrides ``allow_origin`` for a rule of its own.
 It overrides ``authenticate`` to take the identity from somewhere other than the session cookie, such as a header set by a trusted proxy.
+That proxy strips any copy of the header the client sent, and the application is reachable only through it, or any client claims any identity.
 ``authenticate`` returns a ``next.realtime.socket.Handshake`` or ``None`` for a refusal, which closes the socket with ``4401``.
 The ``credential`` of the handshake has to be the one the ticket was issued under, because the ticket is bound to it and every recheck hands it back to the ticket binding.
 
@@ -171,6 +200,10 @@ The ``credential`` of the handshake has to be the one the ticket was issued unde
            return origin == "https://partner.example.com" or super().allow_origin(
                origin, scope
            )
+
+.. warning::
+
+   An ``allow_origin`` override never returns ``True`` for an ``origin`` of ``None`` or for an origin it does not trust by name, because a browser sends the session cookie with a cross-site handshake and such a rule lets any site open the socket as the visitor.
 
 A subclass can also override ``topic_socket(port, handshake, scope)`` to return its own ``TopicSocket`` subclass.
 The override passes ``tunnel=self.tunnel(scope)`` and ``limits=self.limits`` on, or the socket runs no tunneled requests.
@@ -242,15 +275,18 @@ A Starlette application mounts it as a WebSocket route with the same ``http_app`
    app = Starlette(routes=[WebSocketRoute("/_next/ws/", socket)])
 
 Only ``application`` answers lifespan events and closes the broker on shutdown.
-A router that mounts the bare socket runs the same steps in its own shutdown hook, which first waits for the tunneled requests still running and then closes the broker.
+A router that mounts the bare socket runs the same steps in its own shutdown hook.
+It sends the live sockets away through ``WebSocketApp.shutdown()``, waits for the tunneled requests still running, and closes the broker.
 
 .. code-block:: python
    :caption: config/shutdown.py
 
+   from next.realtime import WebSocketApp
    from next.realtime.manager import broker_manager
    from next.realtime.tunnel import drain
 
-   async def close_realtime() -> None:
+   async def close_realtime(socket: WebSocketApp) -> None:
+       await socket.shutdown()
        await drain()
        await broker_manager.aclose()
 
@@ -258,7 +294,7 @@ Serve the protocol from a Python gateway
 ----------------------------------------
 
 A gateway built on another WebSocket library reuses the connection logic through ``TopicSocket``.
-It supplies a ``SocketPort``, two coroutines that write one text frame and close with a code, and a ``Handshake`` for the identity it accepted.
+It supplies a ``SocketPort``, whose coroutines ``send`` and ``close`` write one text frame and close with a code, and a ``Handshake`` for the identity it accepted.
 The sketch below uses the ``websockets`` library.
 
 .. code-block:: python
@@ -320,7 +356,7 @@ The ``next`` imports follow ``django.setup()`` because they need a configured Dj
 List ``"ws"`` in ``REALTIME['TRANSPORTS']`` in the project that renders the pages, and share ``SECRET_KEY``, the session store, and the broker with the gateway.
 A process that lists ``ws`` without mounting the socket logs one warning on the ``next.realtime.transports`` logger at its first negotiation, which is expected when a gateway serves ``WS_PATH``, and a logging filter on that logger silences it.
 ``send`` has to raise ``OSError`` once the peer is gone, and ``close`` has to tolerate a peer that already left.
-``Handshake.from_cookies`` asks the configured ticket binding for the credential of the cookies and loads its user on the shared thread pool without writing to the store.
+``Handshake.from_cookies`` asks the configured ticket binding for the credential of the cookies and loads its user on the ``REALTIME['WORKER_POOL']`` threads without writing to the store.
 It returns ``None`` for no cookies or once the credential is gone.
 ``TopicSocket`` verifies the ticket from the ``sub`` frame against the handshake's ``credential`` itself, so the gateway never handles tickets.
 A gateway that takes the identity from elsewhere builds ``Handshake(credential, user, expires_at)`` directly.
@@ -347,7 +383,7 @@ Include its URLs and set a bearer token that only the gateway knows.
    ]
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    import os
 

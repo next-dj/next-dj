@@ -18,7 +18,7 @@ What every area provides
 - A one-line module docstring at the top of every source module.
 - Type hints throughout, checked by mypy in strict mode.
 - A shallow layout of one-word modules.
-  A module grows into a package only when one concern splits across several bodies, as ``next/forms/dispatch/`` does with ``build``, ``permissions``, ``responses``, and ``wizard`` behind its façade.
+  A module grows into a package only when one concern splits across several bodies, as ``next/forms/dispatch/`` does with ``effects``, ``permissions``, ``responses``, and ``wizard`` behind its façade.
 
 Recurring modules
 -----------------
@@ -184,7 +184,7 @@ An id quoted inside a message, a hint, or a docstring stays a plain literal stri
 Taking part in the page request
 -------------------------------
 
-A feature that acts on a page request ships a participant in ``lifecycle.py``, an object with a ``name`` and three methods ``next.lifecycle.Participant`` describes.
+A feature that acts on a page request ships a participant in ``lifecycle.py``, an object with a ``name`` and the methods ``next.lifecycle.Participant`` describes.
 
 ``claim()``
    Returns a callable that tells a partial request of a kind the feature serves, or ``None``.
@@ -201,7 +201,7 @@ A share that returns ``None`` for a plain page keeps that page on the bare rende
 Legitimate deviations
 ---------------------
 
-Two existing areas depart from the recurring set on purpose.
+Some existing areas depart from the recurring set on purpose.
 
 - ``next/pages/`` ships no ``backends.py`` at all.
   Page loading offers no settings-driven choice between implementations, so a backend contract would guard nothing.
@@ -225,7 +225,7 @@ Starting point
 --------------
 
 Copy the closest existing area in spirit rather than an abstract template.
-The module map in :doc:`overview` shows what every area currently ships, and the contract above lists the parts a copy keeps.
+The package of that area under ``next/`` shows what it ships, the module map in :doc:`overview` explains the layouts the recurring names do not, and the contract above lists the parts a copy keeps.
 
 See also
 --------
@@ -233,4 +233,4 @@ See also
 .. seealso::
 
    :doc:`contributing-notes` for the conventions the framework code follows.
-   :doc:`overview` for the module map of every existing area.
+   :doc:`overview` for the subsystems and the layouts the recurring names do not explain.

@@ -33,6 +33,7 @@ from next.forms.uid import (
 )
 from next.forms.wizard import wizard_backend_manager
 from next.testing import capture_signals
+from tests.support.forms import serve_form_backends
 
 
 class EffectsStepOne(Form):
@@ -402,10 +403,9 @@ class TestCsrf:
     def test_the_bundled_route_is_clean(self) -> None:
         assert check_action_routes_csrf() == []
 
-    def test_an_exempt_route_is_an_error(self) -> None:
-        backend = _RouteBackend(csrf_exempt(_view))
-        with patch.object(form_action_manager, "_backends", [backend]):
-            [error] = check_action_routes_csrf()
+    def test_an_exempt_route_is_an_error(self, monkeypatch) -> None:
+        serve_form_backends(monkeypatch, _RouteBackend(csrf_exempt(_view)))
+        [error] = check_action_routes_csrf()
         assert isinstance(error, Error)
         assert error.id == "next.forms.E030"
 
@@ -413,12 +413,11 @@ class TestCsrf:
         ("middleware", "errors"),
         [([], 1), (["django.middleware.csrf.CsrfViewMiddleware"], 0)],
     )
-    def test_an_unmarked_route_needs_the_middleware(self, middleware, errors) -> None:
-        backend = _RouteBackend(_view)
-        with (
-            override_settings(MIDDLEWARE=middleware),
-            patch.object(form_action_manager, "_backends", [backend]),
-        ):
+    def test_an_unmarked_route_needs_the_middleware(
+        self, monkeypatch, middleware, errors
+    ) -> None:
+        serve_form_backends(monkeypatch, _RouteBackend(_view))
+        with override_settings(MIDDLEWARE=middleware):
             assert len(check_action_routes_csrf()) == errors
 
     def test_the_bundled_view_carries_the_mark(self) -> None:

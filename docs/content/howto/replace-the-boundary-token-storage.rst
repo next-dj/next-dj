@@ -23,7 +23,7 @@ Walkthrough
 Know the layers
 ~~~~~~~~~~~~~~~
 
-A mint runs the claims through two seams in order.
+A mint runs the claims through the seams of the table below, in order.
 
 .. list-table::
    :header-rows: 1
@@ -114,12 +114,13 @@ The seal covers the reference, so under the default signed seal a client cannot 
 The expiry is part of the stored claims, and a redeem checks it after the storage answered, so the ``expires`` column only lets a cleanup job delete rows, and a job that deletes the ones in the past is enough.
 Claims carry their mint second, so equal claims share a row only within one second.
 A storage on a cache or a table that a client can write to, or one that unpickles what it reads, verifies what it reads the way ``CacheStorage`` does with a keyed address, since a poisoned entry would otherwise reach the claims parser.
+A key does not help against a pickle, because Django unpickles a cache entry before any check, so the shipped ``CacheStorage`` and ``SpillStorage`` trust the writers of the ``CACHE_ALIAS`` cache like those of the session cache, and :checkcode:`next.defer.W012` reports that alias left unset.
 
 Configure it
 ~~~~~~~~~~~~
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {
@@ -144,13 +145,13 @@ The same options name the others, ``SEAL`` and ``BINDING``, while ``CARRIER`` pi
 A seal declares ``available()`` as a classmethod that answers whether the library it needs imports, and ``manage.py check`` reports a configured one that answers ``False`` as :checkcode:`next.defer.E007`, since no token can be minted then.
 ``protects`` is ``False`` for a seal a client can forge, which :checkcode:`next.defer.E001` refuses while ``DEBUG`` is off.
 The salt a seal receives already carries the header of the token and the digest of the bound subject, and a seal derives its keys from ``SECRET_KEY`` and ``SECRET_KEY_FALLBACKS``, so a key rotation keeps older tokens open.
-``BINDING`` takes the dotted path of a ``SubjectBinding`` subclass or of a callable that takes the request and returns the subject as text, see :doc:`bind-tickets-to-your-own-identity`.
+``BINDING`` takes the dotted path of a ``SubjectBinding`` subclass, which implements ``issue(request)`` and ``bound(request)``, or of a callable that takes the request and returns the subject as text, see :ref:`ref-defer` and the binding rules in :doc:`/content/topics/boundaries/loading`.
 
 Replace the whole backend
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``DEFER["TOKENS"]["BACKEND"]`` names a ``BoundaryTokenBackend`` for a scheme the stack cannot express.
-A subclass implements the three abstract methods a reload calls.
+A subclass implements the abstract methods a reload calls.
 
 ``issue(request, claims, *, tokens=()) -> str``
    Returns the token of a client-trip boundary whose access rule passed.
@@ -166,7 +167,7 @@ A subclass implements the three abstract methods a reload calls.
 Verification
 ------------
 
-A test mints a token through the configured backend and redeems it, then deletes the row.
+A test builds the token backend over the storage, mints a token and redeems it, then deletes the row.
 
 .. code-block:: python
    :caption: tests/test_tokens.py
@@ -175,27 +176,27 @@ A test mints a token through the configured backend and redeems it, then deletes
    from django.test import RequestFactory
    from shop.models import StoredClaims
 
-   from next.defer import BoundaryTokenError, TokenRejection
-   from next.defer.manager import defer_manager
-   from next.defer.tokens import BoundaryClaims, BoundaryTarget
-   from next.testing import issue_boundary_token, override_next_settings
-
-   OPTIONS = {"TOKENS": {"OPTIONS": {"STORAGE": "shop.tokens.DatabaseStorage"}}}
+   from next.defer import (
+       BoundaryClaims,
+       BoundaryTarget,
+       BoundaryTokenError,
+       StackedTokenBackend,
+       TokenRejection,
+   )
 
    def test_the_claims_live_in_the_table(db) -> None:
+       backend = StackedTokenBackend({"OPTIONS": {"STORAGE": "shop.tokens.DatabaseStorage"}})
        request = RequestFactory().get("/product/7/")
        claims = BoundaryClaims.of(
            "recommendations", "pages/product", url_path="/product/7/"
        )
        target = BoundaryTarget("recommendations", "pages/product", "/product/7/")
-       with override_next_settings(DEFER=OPTIONS):
-           token = issue_boundary_token(request, claims)
-           assert StoredClaims.objects.count() == 1
-           backend = defer_manager.tokens()
-           assert backend.redeem(request, token, target).component == "recommendations"
-           StoredClaims.objects.all().delete()
-           with pytest.raises(BoundaryTokenError) as refused:
-               backend.redeem(request, token, target)
+       token = backend.issue(request, claims)
+       assert StoredClaims.objects.count() == 1
+       assert backend.redeem(request, token, target).component == "recommendations"
+       StoredClaims.objects.all().delete()
+       with pytest.raises(BoundaryTokenError) as refused:
+           backend.redeem(request, token, target)
        assert refused.value.reason is TokenRejection.STORAGE_MISS
 
 ``expire_boundary_token`` and ``freeze_token_clock`` test the expiry the same way, see :doc:`test-a-page-with-deferred-boundaries`.

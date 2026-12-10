@@ -3,7 +3,7 @@
 Asset security
 ==============
 
-The asset pipeline carries four security properties, origin control, content hashing, integrity attributes, and CSP nonces.
+The asset pipeline carries the security properties of origin control, content hashing, integrity attributes, and CSP nonces.
 
 .. contents::
    :local:
@@ -107,9 +107,13 @@ A custom renderer writes it through ``nonce_attr(nonce)``, as the SRI backend ab
 Co-located JS
 -------------
 
-Component JS files run in the global browser context.
-Avoid using component scripts for sensitive operations such as form submission with secret tokens.
-Keep auth state in cookies flagged ``HttpOnly`` so component scripts cannot read it.
+A component script runs in the global browser context of the page, beside every other script the page loads, third-party ones included.
+Whatever one of those scripts reads, the others read too.
+That covers the DOM, ``window.Next.context`` with every value a context function marked ``serialize=True``, and the CSRF token the runtime seeds from ``$csrf``.
+
+An API key, a signing secret, or a value scoped to another user therefore never reaches a component script or a ``serialize=True`` value, and a call that needs one goes through a form action or a view that keeps it on the server.
+The CSRF token is readable by design, because it stops requests that other origins forge and not a script the page already runs, see :doc:`csrf-and-forms`.
+Session and authentication state stay in cookies flagged ``HttpOnly``, so no script reads them.
 
 Inline init payload
 -------------------
@@ -125,6 +129,7 @@ Cross origin resource sharing
 CORS is a Django middleware concern.
 The framework does not add CORS headers on its own.
 Configure ``django-cors-headers`` or an equivalent middleware when the static origin serves cross site requests.
+Keep ``/_next/csrf/`` out of any CORS policy that admits another origin with credentials, because that policy hands the origin a CSRF token, see :ref:`security-csrf-and-forms-token-endpoint`.
 
 Common pitfalls
 ---------------

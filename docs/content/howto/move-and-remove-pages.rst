@@ -22,7 +22,7 @@ Install the redirects application
 The application needs ``django.contrib.sites`` and a ``SITE_ID``, and its middleware sits near the end of the stack so it sees the final 404.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS, SITE_ID and MIDDLEWARE settings
 
    INSTALLED_APPS = [
        "django.contrib.sites",

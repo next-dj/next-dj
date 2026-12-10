@@ -158,8 +158,8 @@ The URL subsystem emits ``route_registered`` for each route discovered during a 
 Inventory the loaded backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Each of the eight settings-driven backend families announces what it built through a signal of its own.
-Every one of them carries the same two keyword arguments, ``config``, a copy of the settings entry that named the class, and ``instance``, the object the loader built from it, so one receiver serves all eight.
+Each settings-driven backend family announces what it built through a signal of its own.
+Every one of them carries the same keyword arguments, ``config``, a copy of the settings entry that named the class, and ``instance``, the object the loader built from it, so one receiver serves them all.
 
 .. code-block:: python
    :caption: obs/signals.py
@@ -169,11 +169,15 @@ Every one of them carries the same two keyword arguments, ``config``, a copy of 
 
    from next.signals import (
        asset_backend_loaded,
+       broker_backend_loaded,
        component_backend_loaded,
+       compression_backend_loaded,
        consent_backend_loaded,
+       defer_backend_loaded,
        form_backend_loaded,
        page_backend_loaded,
        partial_backend_loaded,
+       router_backend_loaded,
        sitemap_backend_loaded,
        wizard_backend_loaded,
    )
@@ -181,13 +185,17 @@ Every one of them carries the same two keyword arguments, ``config``, a copy of 
    from .metrics import incr
 
    BACKEND_LOADED = {
+       "assets": asset_backend_loaded,
+       "broker": broker_backend_loaded,
        "components": component_backend_loaded,
+       "compression": compression_backend_loaded,
        "consent": consent_backend_loaded,
+       "defer": defer_backend_loaded,
        "forms": form_backend_loaded,
        "partial": partial_backend_loaded,
-       "urls": page_backend_loaded,
+       "router": router_backend_loaded,
        "sitemap": sitemap_backend_loaded,
-       "assets": asset_backend_loaded,
+       "urls": page_backend_loaded,
        "wizard": wizard_backend_loaded,
    }
 
@@ -208,6 +216,7 @@ Every one of them carries the same two keyword arguments, ``config``, a copy of 
            weak=False,
        )
 
+``router_backend_loaded`` carries as its ``config`` the one ``ROUTER`` key the backend was built from, ``CUT``, ``DIGEST``, or ``SHED``, mapped to its dotted path, so its entry names no ``BACKEND`` and the receiver counts ``None`` for it.
 ``config["BACKEND"]`` is the dotted path the settings entry named, and ``type(instance).__name__`` is the class that was actually built, which differ whenever a family falls back to its default entry.
 The sender is the resolved backend class rather than the manager, so ``sender=`` filtering works per family and a receiver can narrow to one implementation.
 

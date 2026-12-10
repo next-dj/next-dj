@@ -99,7 +99,7 @@ It deduplicates the combined list by resolved path and glob, then emits ``watch_
 Reload decisions
 ----------------
 
-Three kinds of change reach the running development server.
+The kinds of change below reach the running development server.
 
 Python module change.
    Django's reloader restarts the process.

@@ -14,7 +14,7 @@ Overview
 
 next.dj contributes ``NextStaticFilesFinder``, exported as ``next.assets.NextStaticFilesFinder``.
 The finder exposes every co-located asset to Django's :doc:`standard staticfiles pipeline <django:howto/static-files/index>`.
-The project lists it in ``STATICFILES_FINDERS`` after Django's two finders, and :checkcode:`next.assets.E011` reports a project that does not.
+The project lists it in ``STATICFILES_FINDERS`` after Django's own finders, and :checkcode:`next.assets.E011` reports a project that does not.
 
 .. code-block:: python
    :caption: settings.py
@@ -55,8 +55,11 @@ The default kinds are ``css``, ``js``, and ``module``, with the extensions ``.cs
 Files registered under custom stems and custom kinds are copied through the same finder, so an extension added through ``default_kinds.register`` ships with the rest.
 Project ``static/`` directories and any directory listed in ``STATICFILES_DIRS`` are copied as well.
 
+.. warning::
+
+   Every application ``static/`` directory and every ``STATICFILES_DIRS`` entry is published space, and in production the web server answers the ``STATIC_URL`` prefix without consulting Django, so keep out of them anything the project does not intend to hand out, see :doc:`/content/security/assets`.
+
 The framework's own ``static/`` directory holds only the built client runtime, so Django's ``AppDirectoriesFinder`` copies ``next/next.min.js``, its chunks and their sourcemaps and no Python module.
-A ``STATIC_ROOT`` holding Python sources at its top level is a leftover from an older collect, and ``collectstatic --clear`` empties the directory before it collects the current set.
 
 Hashed URLs
 -----------
@@ -68,7 +71,7 @@ Stable hashes make long lived browser cache lifetimes safe.
 .. code-block:: text
    :caption: rendered output example
 
-   <link rel="stylesheet" href="/static/next/components/note_card.a1b2c3d4.css">
+   <link rel="stylesheet" href="/static/next/components/note_card.a1b2c3d4e5f6.css">
 
 An asset named from a template or a module list carries the hash on the same terms, because a name is resolved through the same storage, see :doc:`/content/topics/assets/name-resolution`.
 A hardcoded public path such as ``/static/site/app.css`` is the one spelling that skips it, so write the name and let staticfiles supply the URL.

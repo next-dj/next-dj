@@ -58,6 +58,8 @@ The composed template is kept per page and reused by later requests, under a sna
 In a process that watches template edits a layout that is edited, created, or deleted therefore reaches the next render rather than the next restart.
 See :doc:`/content/internals/page-discovery` for the snapshot and the staleness check that reads it.
 
+.. _topics-layouts-no-body:
+
 A layout is no body
 ~~~~~~~~~~~~~~~~~~~
 
@@ -353,7 +355,7 @@ Two backends that scan different directories produce two separate layout chains.
 The separation comes from the directories, not from the backends, because layout discovery is purely filesystem-based.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
@@ -386,6 +388,8 @@ See :doc:`multi-project` for the full settings example and the layered-projects 
 Cross cutting behaviour
 -----------------------
 
+.. _topics-layouts-context-processors:
+
 Context processors
 ~~~~~~~~~~~~~~~~~~
 
@@ -393,7 +397,7 @@ Context processors are applied after every ``@context`` callable finishes but be
 They contribute variables that every layout and every page template can use.
 Because they run last, a processor that returns the same key as a ``@context`` function overwrites that value.
 Processor-to-processor duplicates are resolved by dotted path, keeping the first occurrence.
-See :doc:`context` under *Resolution order* for the full merge order and the rule of the first ``TEMPLATES`` entry that names the framework backend.
+See :ref:`topics-context-resolution-order` for the full merge order and the rule of the first ``TEMPLATES`` entry that names the framework backend.
 A processor that raises ``TypeError``, ``ValueError``, ``AttributeError``, or ``KeyError`` is logged and swallowed by default.
 Set ``STRICT_CONTEXT = True`` to re-raise those exceptions instead.
 Any other exception type propagates regardless of the setting.

@@ -50,7 +50,7 @@ from tests.support import (
     bound_dependency,
     inspect_parameter,
 )
-from tests.support.deps import UnhashableHandler
+from tests.support.deps import UnhashableHandler, deferred_module
 
 
 _IN_PROGRESS_SENTINEL = _IN_PROGRESS
@@ -1151,8 +1151,38 @@ class TestMemoOrder:
         ]
 
 
+DEFERRED_REQUEST_SOURCE = """
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest
+
+
+def view(request: HttpRequest, count: int = 0) -> int:
+    return count
+"""
+
+
 class TestProvisionalPlan:
     """Hints that do not resolve leave the plan out of the cache."""
+
+    def test_a_deferred_hint_never_defined_resolves_on_the_raw_annotations(
+        self, resolver_class, tmp_path, mock_http_request
+    ) -> None:
+        module = deferred_module(tmp_path / "deferred.py", DEFERRED_REQUEST_SOURCE)
+        request = mock_http_request()
+        assert resolver_class().resolve_dependencies(module.view, request=request) == {
+            "request": request,
+            "count": 0,
+        }
+
+    def test_a_deferred_hint_never_defined_leaves_the_async_plan_provisional(
+        self, tmp_path
+    ) -> None:
+        module = deferred_module(tmp_path / "deferred.py", DEFERRED_REQUEST_SOURCE)
+        instance = DependencyResolver()
+        instance._aplan_for(module.view)
+        assert introspect_key(module.view) not in instance._aplan_cache
 
     def test_a_plan_built_on_raw_annotations_is_recompiled(
         self, caplog, mock_http_request

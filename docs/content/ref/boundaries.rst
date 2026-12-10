@@ -59,6 +59,10 @@ Error boundaries
 It is the sender of ``boundary_failed``, see :doc:`signals`.
 ``NEXT_FRAMEWORK["BOUNDARIES"]`` decides whether a boundary contains at all, how it reports a failure, which kinds it shows, and how it guards the writes of its subtree, see :doc:`settings` and :doc:`transactions`.
 
+``BOUNDARIES["REPORTER"]`` is the dotted path of a callable ``reporter(exc, *, name, addressing, kind, request)``, called once per contained failure.
+A non-empty string it returns is the digest the error UI shows, and the framework then logs nothing of the failure.
+``None`` leaves the failure to the ``next.boundaries`` log, and a reporter that raises or returns anything else is logged at ``ERROR`` and treated as ``None``, see :doc:`/content/howto/send-boundary-failures-to-sentry-and-tracing`.
+
 .. autofunction:: next.boundaries.contain
 
 See also

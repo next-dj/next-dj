@@ -5,7 +5,7 @@ Wizard done choreographies
 
 A wizard inside a modal finishes on its last step.
 The request is created, the modal closes, and the list on the page beneath it has to refresh.
-There are two ways to drive that refresh.
+This page compares two ways to drive that refresh.
 
 The opening and the steps are identical for both, see :doc:`scenarios`.
 The two choreographies differ only in what ``done`` returns and how the list gets fresh data.
@@ -182,4 +182,4 @@ See also
 .. seealso::
 
    :doc:`scenarios` for the full modal wizard scenario.
-   :doc:`reference` for the ``layer.close`` and ``morph`` verbs and the ``X-Next-Origin`` header.
+   :doc:`/content/ref/partial-protocol` for the ``layer.close`` and ``morph`` verbs and the ``X-Next-Origin`` header.

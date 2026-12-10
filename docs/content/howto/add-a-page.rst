@@ -48,6 +48,7 @@ Reload the server.
 
 Visit the URL.
    Open ``http://127.0.0.1:8000/about/`` and confirm the page renders.
+   A page under an inherited login rule, such as the ``page.login_required(inherit=True)`` the tutorial declares at the root, redirects an anonymous visitor to the login page, see :doc:`/content/howto/require-login-on-pages`.
 
 Verification
 ------------

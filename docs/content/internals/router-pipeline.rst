@@ -59,7 +59,7 @@ The envelope
 ~~~~~~~~~~~~
 
 ``navigation_envelope`` in ``next/router/navigation/envelopes.py`` builds the answer from a ``ScannedPage``, the rendered page with the bounds of each layout and its slot, and a ``Cut``.
-The cut is one of three.
+The cut is one of the kinds below.
 
 ``SLOT``
    The declared chain matches the page down to some layout, and the answer replaces that layout's slot.
@@ -98,7 +98,7 @@ Active links
 ~~~~~~~~~~~~
 
 A navigation container, ``<nav>`` or whatever ``ROUTER["ACTIVE_LINKS"]["CONTAINERS"]`` lists, marks the links that point at the current URL.
-Two passes exist, and they must agree.
+The template pass and the document pass must agree.
 
 The template pass runs at compile time.
 ``mark_containers`` in ``next/views/containers.py`` is the compile pass the ``views`` manifest binds to ``template_pass_slot`` of ``next.ports``.

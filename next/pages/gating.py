@@ -11,15 +11,10 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from django.conf import settings
 
 from next.caches import PageCache
-from next.deps.introspect import (
-    HINT_ERRORS,
-    cached_signature,
-    cached_type_hints,
-    prepared_parameter,
-)
+from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
-from next.introspect import callable_name
+from next.introspect import HINT_ERRORS, callable_name
 
 from .graph import Blame, Phase, arun_phase, closure, merged, run_phase
 

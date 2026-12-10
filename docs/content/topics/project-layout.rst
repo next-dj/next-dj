@@ -83,6 +83,10 @@ The last column names what another application of the same project uses, the rec
      - Form classes with their validation and the ``Meta`` guards ``login_required`` and ``permission_required``.
      - Domain rules, which ``on_valid`` reaches through ``services.py``.
      - No.
+   * - ``realtime.py``
+     - The upstream handlers that a client event on a granted realtime topic reaches, each registered with ``@on``.
+     - Domain rules, which a handler reaches through ``services.py``.
+     - No.
    * - ``signals.py``
      - The signals the application declares and the receivers it connects, including receivers on the signals of other applications.
      - Logic beyond a call into a ``services.py``.
@@ -119,8 +123,8 @@ The last column names what another application of the same project uses, the rec
 
 :doc:`application-layout` shows the ``scope`` dependency, the ``visible_to(scope)`` read, and the ``f(scope, *, ...)`` service in full.
 
-Four of these files load with no import of their own, so ``AppConfig.ready`` holds no import of them.
-When the ``next`` application is ready it imports ``deps.py``, then ``permissions.py``, then ``forms.py``, then ``signals.py`` of every installed application outside Django and next.dj, all before any ``component.py``, the way ``django.contrib.admin`` imports ``admin.py``, see :doc:`/content/ref/settings`.
+Several of these files load with no import of their own, so ``AppConfig.ready`` holds no import of them.
+When the ``next`` application is ready it imports ``deps.py``, then ``permissions.py``, then ``forms.py``, then ``realtime.py``, then ``signals.py`` of every installed application outside Django and next.dj, all before any ``component.py``, the way ``django.contrib.admin`` imports ``admin.py``, see :doc:`/content/ref/settings`.
 
 .. code-block:: python
    :caption: notes/apps.py
@@ -178,8 +182,8 @@ The Notes project
 -----------------
 
 The tree below is the Notes project as the tutorial leaves it, and it already follows the composition above.
-The tutorial creates ``models.py``, ``forms.py``, the page tree, and the tests.
-``services.py`` and ``signals.py`` join once the application grows a write that spans several models or a reaction to another application, and ``deps.py`` joins once a page needs a value derived from the request.
+The tutorial creates ``models.py``, ``deps.py``, ``forms.py``, the page tree, and the tests.
+``services.py`` and ``signals.py`` join once the application grows a write that spans several models or a reaction to another application.
 The tutorial reads the note through ``DUrl["id", int]``, so its directory is ``[int:id]``.
 A page that loads the row through ``DObject[Note]`` names the directory after the model, ``[int:note]``, as the composition above does, see :ref:`topics-di-dobject`.
 
@@ -200,6 +204,7 @@ A page that loads the row through ``DObject[Note]`` names the directory after th
        __init__.py
        apps.py
        models.py
+       deps.py
        forms.py
        admin.py
        migrations/
@@ -216,6 +221,11 @@ A page that loads the row through ``DObject[Note]`` names the directory after th
              component.py
              component.css
              component.js
+           summary/
+             component.py
+             component.djx
+             loading.djx
+             error.djx
          about/
            page.py
            template.djx
@@ -229,11 +239,12 @@ A page that loads the row through ``DObject[Note]`` names the directory after th
                template.djx
      tests/
        test_notes_actions.py
+       test_notes_boundaries.py
        test_notes_e2e.py
        test_notes_partial.py
        test_notes_signals.py
 
-Two things are special about this tree.
+The list below names what is special about this tree.
 
 - ``pages/`` is the page root.
   Every directory below it becomes a URL segment, except a private one whose name starts with an underscore, a route group ``(name)/`` that adds no segment, and an intercept directory ``(.)name/`` that serves a modal over the page it names.
@@ -248,7 +259,7 @@ A component root outside the page tree needs an explicit ``DIRS`` entry on the c
 Configuration touchpoints
 -------------------------
 
-Two ``NEXT_FRAMEWORK`` keys point at the directories above.
+The ``NEXT_FRAMEWORK`` keys in the block below point at the directories above.
 A project ``static/`` directory is reached through Django ``STATICFILES_DIRS`` instead, see *Static files* below.
 
 .. code-block:: python

@@ -13,7 +13,7 @@ The shape every one of them fits into is the request pipeline below.
 
    flowchart LR
        Request[HTTP request] --> Router["next.urls<br/>file router"]
-       Router --> View["next.pages<br/>page view"]
+       Router --> View["next.views<br/>page view, admission"]
        View --> Deps["next.deps<br/>fill parameters"]
        Deps --> Compose["next.pages + next.components<br/>compose and render"]
        Compose --> Assets["next.assets<br/>collect and inject assets"]

@@ -1,7 +1,9 @@
 .. _intro-tutorial04:
 
-Forms and actions
-=================
+Tutorial part 4: Forms and actions
+==================================
+
+This is part 4 of the Notes tutorial, and it continues from :doc:`tutorial03`.
 
 Goal
 ----
@@ -10,10 +12,18 @@ This part gives every note an owner and wires create, edit, and delete flows thr
 By the end each signed-in user sees and changes only their own notes, the index has a create form, each detail page has edit and delete buttons, and every submission lands in a handler that the framework dispatches automatically.
 Every page and every action carries an access rule, because an action endpoint is reachable without the page that renders its form.
 
+The part introduces these concepts, each in its own section below.
+
+- Django's login views mount above the file router.
+- A ``visible_to`` queryset method decides which notes a user sees.
+- A named dependency ``scope`` hands the user of the request to any callable that asks for it.
+- ``page.login_required(inherit=True)`` closes the whole page tree.
+- A form class registers itself as an action that answers a POST.
+- ``Meta.login_required`` closes an action that lives outside the page tree.
+
 Prerequisites
 -------------
 
-You have finished :doc:`tutorial03`.
 The ``note_card`` component renders each note and the asset collector emits its CSS and JS.
 
 Action handlers resolve ``request``, the form, and URL segments through the same dependency injection used by pages, covered in :doc:`/content/topics/dependency-injection`.
@@ -43,6 +53,7 @@ Mount them above the file router and send a successful login back to the index.
 
    LOGIN_REDIRECT_URL = "/"
 
+Django's default ``LOGIN_URL`` is ``/accounts/login/``, so mounting the views under ``accounts/`` makes every sign-in redirect land on this login page with no other setting.
 The login view renders ``registration/login.html``, which the application supplies through the ordinary Django template loader.
 
 .. code-block:: jinja
@@ -95,17 +106,45 @@ Add an ``owner`` to the model and a ``visible_to`` method to its default manager
            return self.title
 
 Create the migration.
-The two seeded notes have no owner yet, so ``makemigrations`` asks for a one-off default.
-Choose the option that provides one now and enter ``1``, the primary key of the account ``createsuperuser`` created.
 
 .. code-block:: bash
    :caption: shell
 
    uv run python manage.py makemigrations notes
+
+The two seeded notes have no owner yet, so ``makemigrations`` asks for a one-off default and takes two answers.
+Type ``1`` at ``Select an option`` to provide the default now, then ``1`` again at ``>>>``, the primary key of the account ``createsuperuser`` created.
+
+.. code-block:: text
+   :caption: makemigrations prompt
+
+   It is impossible to add a non-nullable field 'owner' to note without specifying a default. This is because the database needs something to populate existing rows.
+   Please select a fix:
+    1) Provide a one-off default now (will be set on all existing rows with a null value for this column)
+    2) Quit and manually define a default value in models.py.
+   Select an option: 1
+   Please enter the default value as valid Python.
+   The datetime and django.utils.timezone modules are available, so it is possible to provide e.g. timezone.now as a value.
+   Type 'exit' to exit this prompt
+   >>> 1
+
+Apply the migration.
+
+.. code-block:: bash
+   :caption: shell
+
    uv run python manage.py migrate
 
-The framework does not decide what a scope is.
-The project registers it once as the named dependency ``scope``, in the ``deps.py`` of an application, which the ``next`` app imports at startup.
+Register the scope
+~~~~~~~~~~~~~~~~~~
+
+A dependency is a value the framework passes into a parameter of a page, component, or form callable.
+The tutorial already uses built-in ones, such as ``request`` and the ``DUrl`` segment of the detail page.
+A project adds its own by registering a function under a name, and a parameter whose default is ``Depends("<name>")`` receives what that function returns.
+
+A :term:`scope <scope dependency>` is the answer to the question whose rows a request may see.
+The framework does not decide it, because one project scopes rows by user and another by tenant or team.
+The project registers it once as the named dependency ``scope`` in the ``deps.py`` of an application, which the ``next`` app imports at startup.
 Notes belong to users, so the scope is the user of the request.
 
 .. code-block:: python
@@ -119,8 +158,10 @@ Notes belong to users, so the scope is the user of the request.
    def scope(request: HttpRequest):
        return request.user
 
-A callable asks for that value with a ``Depends("scope")`` default, and the forms below load their row through it on their own.
-See :ref:`topics-di-dobject` for the full contract.
+Every parameter with a ``Depends("scope")`` default now receives the user that ``scope`` returns.
+The names ``scope`` and ``visible_to`` are a contract, and :checkcode:`next.forms.E026` reports a form that loads its row from the URL while either name is missing.
+The forms below load their row through it on their own.
+:ref:`topics-di-named-dependencies` covers registration, and :ref:`topics-di-dobject` states the scope contract.
 
 Close the pages
 ~~~~~~~~~~~~~~~
@@ -204,8 +245,8 @@ Subclassing either one auto-registers the form as an :term:`action`.
 The action name is derived from the class name in ``snake_case``, so ``CreateNoteForm`` registers as ``create_note_form``.
 
 An action is dispatched at ``/_next/form/<uid>/``, outside the page URL space, and a form declared in ``notes/forms.py`` sits outside the page tree.
-It answers to the rule of the page that posts it, and a client chooses that page, see :doc:`/content/security/actions`.
-``Meta.login_required`` is the declarative guard of the action itself, and the dispatcher enforces it before it builds the form.
+It has no owner page, so the dispatcher refuses every POST to it with HTTP 403 until the form states its access, which ``Meta.login_required`` does.
+The dispatcher enforces that guard before it builds the form, and the origin page the client names adds its own rule on top.
 An anonymous POST is redirected to ``LOGIN_URL`` with ``next`` set to the posted origin, and the form never reaches the database.
 
 ``get_form_kwargs`` builds the constructor arguments of the form.
@@ -253,7 +294,7 @@ The ``{% form %}`` tag takes the auto-derived action name as a quoted string.
    </ul>
 
 The tag resolves the action UID, builds a stable POST URL, and injects a CSRF token automatically.
-The rendered form always uses ``method="post"``, so you do not write the method yourself.
+The rendered form always uses ``method="post"``, so the template does not write the method.
 The ``form`` variable inside the block is the unbound form on a GET and the bound form on a validation failure.
 ``manage.py check`` reports a ``{% form %}`` whose literal name no registered action answers as :checkcode:`next.forms.E027`.
 
@@ -278,9 +319,16 @@ Add an edit form to ``notes/forms.py``, below ``CreateNoteForm``.
 The lookup reads through ``Note.objects.visible_to(scope)``, so a user who posts the id of a note of another user gets a 404 and changes nothing.
 A model without ``visible_to``, or a project that registers no ``scope``, never loads the row unscoped, and ``manage.py check`` reports the form as :checkcode:`next.forms.E026`.
 The default ``on_valid`` saves the bound note and redirects back to the origin page.
-See :doc:`/content/topics/forms/modelforms` for the full contract.
+Here the origin is the edit page itself, so a save reloads the form with the stored values rather than opening the note.
+A fixed ``Meta.success_url`` or an overridden ``on_valid`` sends the visitor elsewhere, and :doc:`/content/topics/forms/modelforms` states the full contract.
 
-Create a new page at ``notes/pages/notes/[int:id]/edit/``.
+Create a new page at ``notes/pages/notes/[int:id]/edit/``, with quotes around the path as in :doc:`tutorial02`.
+
+.. code-block:: bash
+   :caption: shell
+
+   mkdir -p "notes/pages/notes/[int:id]/edit"
+
 Its ``page.py`` publishes the note through the scope, as the detail page does.
 
 .. code-block:: python
@@ -308,7 +356,10 @@ Its ``page.py`` publishes the note through the scope, as the detail page does.
    {% endform %}
 
 The reverse name ``next:page_notes_int_id`` follows the ``notes/[int:id]/`` directory used in this tutorial, converter prefix included.
-An untyped ``notes/[id]/`` directory produces ``page_notes_id`` instead.
+
+.. note::
+
+   On Windows the untyped ``notes/[id]/`` directory produces ``next:page_notes_id`` and ``next:page_notes_id_edit``, so the names in this part change the same way.
 
 The ``{% form %}`` tag builds and binds the form for the named action itself.
 The ``form`` variable inside the block is pre-filled, because ``instance_from_url`` loads the note on the GET render as on the POST.
@@ -414,10 +465,13 @@ The complete file now looks like this.
 Each form declares ``Meta.login_required`` and each lookup goes through the scope, so the two halves of the rule hold on their own.
 The login decides who may call the action at all, and ``visible_to`` decides which rows that user reaches.
 Here a user sees only their own notes, so seeing a note and changing it are the same right.
-A project where a user may read rows they may not change adds an owner check in the ``has_object_permission`` hook, see :ref:`topics-forms-actions-guards` and :doc:`/content/howto/enforce-object-level-permissions`.
+A project where a user may read rows they may not change adds an owner check in the ``has_object_permission`` hook, see :ref:`topics-forms-actions-guards`.
+Read :doc:`/content/security/actions` and :ref:`howto-enforce-object-level-permissions` after the tutorial, since both assume its whole model.
 
 Submit the delete button on a note and the detail page redirects to the index, which no longer lists that note.
-Under a second account, created with ``createsuperuser``, the address of a note of the first account answers 404.
+Create a second account with ``createsuperuser`` and sign in with it in a private window.
+The private window stands in for a sign-out, because Django's logout view accepts only a POST and the tutorial renders no sign-out form.
+Under the second account the address of a note of the first account answers 404.
 
 How re-render works
 ~~~~~~~~~~~~~~~~~~~
@@ -426,54 +480,294 @@ A failing validation re-renders the origin page rather than producing an error p
 The re-render runs the same context functions, so the surrounding page stays consistent, and a per-request dependency cache keeps values resolved during dispatch from being computed again, see :doc:`/content/topics/dependency-injection`.
 The full contract is in :doc:`/content/topics/forms/validation-rerender`.
 
-You can confirm this by submitting the create form with an empty title.
+Submitting the create form with an empty title confirms this.
 The page re-renders, the title field shows the error, the list of notes still appears, and the URL stays at ``/``.
 
 Checkpoint
 ----------
 
-The Notes application is functionally complete.
-
-.. code-block:: text
-   :caption: notes/ layout
-
-   notes/
-     deps.py
-     forms.py
-     models.py
-     migrations/
-     templates/
-       registration/
-         login.html
-     pages/
-       layout.djx
-       page.py
-       template.djx
-       _components/
-         note_card/
-           component.djx
-           component.py
-           component.css
-           component.js
-       notes/
-         layout.djx
-         [int:id]/
-           page.py
-           template.djx
-           edit/
-             page.py
-             template.djx
-
 Signed-in users create, view, edit, and delete their own notes.
 Every page requires a signed-in user through the root ``page.py``, and every action declares the same requirement in its ``Meta``.
-Every lookup of a note goes through ``visible_to(scope)``, so an id of another user's note answers 404 on a page and on an action alike.
+Every lookup of a note goes through ``visible_to(scope)``, so an id of a note of another user answers 404 on a page and on an action alike.
+
+.. code-block:: text
+   :caption: project tree
+
+   notes-site/
+     manage.py
+     config/
+       settings.py
+       urls.py
+     notes/
+       deps.py
+       forms.py
+       models.py
+       migrations/
+         0001_initial.py
+         0002_note_owner.py
+       templates/
+         registration/
+           login.html
+       pages/
+         layout.djx
+         page.py
+         template.djx
+         _components/
+           note_card/
+             component.css
+             component.djx
+             component.js
+             component.py
+         notes/
+           layout.djx
+           [int:id]/
+             page.py
+             template.djx
+             edit/
+               page.py
+               template.djx
+
+The files this part created or changed read as follows, and ``makemigrations`` wrote ``0002_note_owner.py``.
+
+.. dropdown:: config/settings.py, one added line
+
+   .. code-block:: python
+      :caption: config/settings.py, one added line
+
+      LOGIN_REDIRECT_URL = "/"
+
+.. dropdown:: config/urls.py
+
+   .. code-block:: python
+      :caption: config/urls.py
+
+      from django.urls import include, path
+
+      urlpatterns = [
+          path("accounts/", include("django.contrib.auth.urls")),
+          path("", include("next.urls")),
+      ]
+
+.. dropdown:: notes/deps.py
+
+   .. code-block:: python
+      :caption: notes/deps.py
+
+      from django.http import HttpRequest
+
+      from next.deps import current_resolver
+
+      @current_resolver().dependency("scope")
+      def scope(request: HttpRequest):
+          return request.user
+
+.. dropdown:: notes/forms.py
+
+   .. code-block:: python
+      :caption: notes/forms.py
+
+      from django.http import HttpRequest, HttpResponseRedirect
+      from django.urls import reverse
+      from notes.models import Note
+
+      from next import Depends
+      from next.forms import BooleanField, ModelForm
+
+      class CreateNoteForm(ModelForm):
+          class Meta:
+              model = Note
+              fields = ("title", "body")
+              login_required = True
+
+          @classmethod
+          def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
+              return {"instance": Note(owner=scope)}
+
+      class EditNoteForm(ModelForm):
+          class Meta:
+              model = Note
+              fields = ("title", "body")
+              instance_from_url = {"id": "pk"}
+              login_required = True
+
+      class DeleteNoteForm(ModelForm):
+          confirm = BooleanField(required=True)
+
+          class Meta:
+              model = Note
+              fields = ()
+              instance_from_url = {"id": "pk"}
+              login_required = True
+
+          def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
+              self.instance.delete()
+              return HttpResponseRedirect(reverse("next:page_"))
+
+.. dropdown:: notes/models.py
+
+   .. code-block:: python
+      :caption: notes/models.py
+
+      from django.conf import settings
+      from django.db import models
+
+      class NoteQuerySet(models.QuerySet):
+          def visible_to(self, scope):
+              if not scope.is_authenticated:
+                  return self.none()
+              return self.filter(owner=scope)
+
+      class Note(models.Model):
+          owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+          title = models.CharField(max_length=120)
+          body = models.TextField(blank=True)
+          created_at = models.DateTimeField(auto_now_add=True)
+
+          objects = NoteQuerySet.as_manager()
+
+          class Meta:
+              ordering = ("-created_at",)
+
+          def __str__(self) -> str:
+              return self.title
+
+.. dropdown:: notes/templates/registration/login.html
+
+   .. code-block:: jinja
+      :caption: notes/templates/registration/login.html
+
+      <form method="post">
+        {% csrf_token %}
+        {{ form.as_div }}
+        <button type="submit">Sign in</button>
+      </form>
+
+.. dropdown:: notes/pages/page.py
+
+   .. code-block:: python
+      :caption: notes/pages/page.py
+
+      from notes.models import Note
+
+      from next import Depends, context, page
+
+      page.login_required(inherit=True)
+
+      @context("site_name", inherit_context=True)
+      def site_name() -> str:
+          return "Notes"
+
+      @context("tagline", inherit_context=True)
+      def tagline() -> str:
+          return "A small tutorial application."
+
+      @context("note_count", inherit_context=True)
+      def note_count(scope=Depends("scope")) -> int:
+          return Note.objects.visible_to(scope).count()
+
+      @context("notes")
+      def recent_notes(scope=Depends("scope")) -> list[Note]:
+          return list(Note.objects.visible_to(scope))
+
+.. dropdown:: notes/pages/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/template.djx
+
+      <section class="note-create">
+        {% form "create_note_form" %}
+          <label>
+            Title
+            {{ form.title }}
+          </label>
+          <label>
+            Body
+            {{ form.body }}
+          </label>
+          {% if form.errors %}
+            <ul class="errors">
+              {% for field, errors in form.errors.items %}
+                {% for error in errors %}<li>{{ field }} {{ error }}</li>{% endfor %}
+              {% endfor %}
+            </ul>
+          {% endif %}
+          <button type="submit">Create</button>
+        {% endform %}
+      </section>
+
+      <ul class="note-list">
+        {% for note in notes %}
+          <li>{% component "note_card" %}</li>
+        {% endfor %}
+      </ul>
+
+.. dropdown:: notes/pages/notes/[int:id]/page.py
+
+   .. code-block:: python
+      :caption: notes/pages/notes/[int:id]/page.py
+
+      from django.shortcuts import get_object_or_404
+      from notes.models import Note
+
+      from next import Depends, context
+      from next.urls import DUrl
+
+      @context("note")
+      def fetch_note(note_id: DUrl["id", int], scope=Depends("scope")) -> Note:
+          return get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
+
+.. dropdown:: notes/pages/notes/[int:id]/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/notes/[int:id]/template.djx
+
+      <article>
+        <h2>{{ note.title }}</h2>
+        {% if note.body %}<p>{{ note.body }}</p>{% endif %}
+        <small>{{ note.created_at|date:"Y-m-d H:i" }}</small>
+        <div class="note-actions">
+          <a href="{% url 'next:page_notes_int_id_edit' id=note.id %}">Edit</a>
+          {% form "delete_note_form" %}
+            <input type="hidden" name="confirm" value="on">
+            <button type="submit" class="button-danger">Delete</button>
+          {% endform %}
+        </div>
+      </article>
+
+.. dropdown:: notes/pages/notes/[int:id]/edit/page.py
+
+   .. code-block:: python
+      :caption: notes/pages/notes/[int:id]/edit/page.py
+
+      from django.shortcuts import get_object_or_404
+      from notes.models import Note
+
+      from next import Depends, context
+      from next.urls import DUrl
+
+      @context("note")
+      def fetch_note(note_id: DUrl["id", int], scope=Depends("scope")) -> Note:
+          return get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
+
+.. dropdown:: notes/pages/notes/[int:id]/edit/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/notes/[int:id]/edit/template.djx
+
+      <h2>Edit {{ note.title }}</h2>
+      {% form "edit_note_form" %}
+        <label>Title {{ form.title }}</label>
+        <label>Body {{ form.body }}</label>
+        <button type="submit">Save</button>
+        <a href="{% url 'next:page_notes_int_id' id=note.id %}">Cancel</a>
+      {% endform %}
 
 Common pitfalls
 ---------------
 
-Action fires but the page reloads with an empty form.
-   Check that the handler returns an ``HttpResponseRedirect`` on success.
-   A handler that returns ``None`` renders the page again from scratch.
+A custom ``on_valid`` re-renders the page with an empty form.
+   An overriding ``on_valid`` that returns ``None`` makes the dispatcher render the origin page again, so it returns a response such as the ``HttpResponseRedirect`` of ``DeleteNoteForm``.
+   The forms that keep the default ``on_valid`` redirect back to the origin page on their own.
 
 CSRF token missing.
    ``{% form "..." %}`` injects the token automatically.

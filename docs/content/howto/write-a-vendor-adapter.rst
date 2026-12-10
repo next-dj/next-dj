@@ -240,6 +240,56 @@ In the browser a small script mirrors every decision of the platform into ``Next
 The event name and its detail are the platform's own.
 An ``update`` that repeats the stored choice changes nothing, so a platform that announces its decision on every load costs no cookie write.
 
+.. _howto-vendor-adapter-package:
+
+Ship it as a package
+~~~~~~~~~~~~~~~~~~~~
+
+A reusable adapter is an ordinary Django application, as :ref:`topics-extending-packaging` describes.
+The framework reads a ``scripts.py`` only at the top of a page tree, so the package exports its ``Script`` values and the adopter lists them in a ``scripts.py`` of its own.
+The adapter file sits in the package's ``static/`` directory, where the staticfiles finders answer it under the package name.
+
+.. code-block:: text
+   :caption: the package layout
+
+   next_plausible/
+       __init__.py
+       static/
+           next_plausible/
+               plausible.js
+   pyproject.toml
+
+.. code-block:: python
+   :caption: next_plausible/__init__.py
+
+   from next.scripts import Script, Strategy
+
+   QUEUE = "window.plausible = window.plausible || function () { (window.plausible.q = window.plausible.q || []).push(arguments); };"
+
+   def plausible(domain: str) -> tuple[Script, ...]:
+       return (
+           Script(
+               "plausible",
+               src="https://plausible.io/js/script.manual.js",
+               init=QUEUE,
+               category="analytics",
+               strategy=Strategy.DEFER,
+               attrs={"data-domain": domain},
+           ),
+           Script("plausible-pageviews", src="next_plausible/plausible.js", category="analytics", strategy=Strategy.DEFER),
+       )
+
+.. code-block:: python
+   :caption: shop/pages/scripts.py, in the adopting project
+
+   from django.conf import settings
+   from next_plausible import plausible
+
+   scripts = plausible(settings.PLAUSIBLE_DOMAIN)
+
+The adopter adds ``"next_plausible"`` to ``INSTALLED_APPS`` and ``analytics`` to ``CONSENT["CATEGORIES"]``.
+A consent platform bridge ships its ``ConsentBackend`` subclass the same way, and the adopter names it in ``CONSENT["BACKEND"]``, since a package cannot set a backend for the project.
+
 Verification
 ------------
 
@@ -260,3 +310,4 @@ See also
    :doc:`/content/topics/scripts/page-views` for ``next:navigated``.
    :doc:`/content/ref/client-extras` for ``Next.ready("scripts")``, ``Next.consent``, and the events.
    :doc:`/content/security/csp-and-nonce` for the nonce under a Content Security Policy.
+   :doc:`/content/topics/extending` for the extension mechanisms and the packaging of an extension.

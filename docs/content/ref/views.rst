@@ -108,11 +108,14 @@ Participants
 ------------
 
 ``next.lifecycle`` holds the contract every feature takes part in a page request through and the registry the page view reads.
-:doc:`/content/topics/extending` shows a project registering its own.
+:doc:`/content/topics/extending` shows a project registering its own, and :ref:`internals-request-lifecycle-participants` defines the terms and the step each point runs at.
 
 .. autoclass:: next.lifecycle.Participant
 
 .. autoclass:: next.lifecycle.Share
+   :no-special-members:
+
+.. autoclass:: next.lifecycle.Points
    :no-special-members:
 
 .. autoclass:: next.lifecycle.Gate

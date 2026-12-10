@@ -10,7 +10,7 @@ Management commands
 Module summary
 --------------
 
-The ``next`` application ships five management commands, and ``manage.py help`` lists them under ``[next]``.
+The ``next`` application ships its own management commands, and ``manage.py help`` lists them under ``[next]``.
 ``routes`` prints the page routes, ``permissions`` prints the access rule of every endpoint, and ``showmetadata`` is a thin shell over the metadata of ``next.pages``.
 ``realtime`` publishes to realtime topics and reads what the broker holds, and ``runserver`` serves the project over ASGI with the realtime WebSocket once the ``DEV_SERVER`` it names is installed, uvicorn by default.
 Every command runs the system checks first like any Django command, so ``--skip-checks`` prints the table of a project whose checks fail.
@@ -18,7 +18,7 @@ Every command runs the system checks first like any Django command, so ``--skip-
 routes
 ------
 
-``manage.py routes`` prints one row per routed page, in resolution order, with four columns, and a fifth when an intercepting page is listed.
+``manage.py routes`` prints one row per routed page, in resolution order, with the columns below, ``Intercept`` only when an intercepting page is listed.
 
 .. list-table::
    :header-rows: 1
@@ -61,7 +61,7 @@ Under :func:`~django.conf.urls.i18n.i18n_patterns` a URL carries the prefix of `
 permissions
 -----------
 
-``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the URLconf, with four columns.
+``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the URLconf, with the columns below.
 
 .. list-table::
    :header-rows: 1
@@ -228,7 +228,7 @@ A refused topic, payload, cursor or broker raises ``ConsoleError`` from ``next.r
    poll:2  -
 
 A topic name follows the rules of :doc:`realtime`, so a malformed name or one under ``next:`` is an error before the broker is reached, and a broker that cannot be reached is an error naming the cause.
-``MemoryBroker`` keeps its topics inside one process, so ``publish`` under it is an error that points to a shared broker such as ``RedisBroker``, and the three reads warn on stderr that they read no server's state.
+``MemoryBroker`` keeps its topics inside one process, so ``publish`` under it is an error that points to a shared broker such as ``RedisBroker``, and the read actions warn on stderr that they read no server's state.
 Code that runs inside the server process calls ``next.realtime.publish`` directly.
 
 runserver

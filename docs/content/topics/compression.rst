@@ -4,6 +4,7 @@ Response compression
 ====================
 
 next.dj encodes a response in the content coding the client accepts.
+The application compresses because a streamed page has to be compressed and flushed write by write, and a proxy that compresses often buffers the stream and hides the early shell, see `Why the application compresses`_.
 One middleware compresses every buffered response, and a streamed page compresses itself so the browser decodes each chunk as it arrives.
 The codecs, the middleware, and the settings are in :doc:`/content/ref/compression`, and :doc:`/content/howto/enable-response-compression` walks through turning it on.
 
@@ -11,17 +12,33 @@ The codecs, the middleware, and the settings are in :doc:`/content/ref/compressi
    :local:
    :depth: 1
 
+.. _topics-compression-why:
+
+Why the application compresses
+------------------------------
+
+One layer compresses, either the application or the proxy in front of it.
+The application is the better place in the cases below.
+
+- A page streams boundaries, because the application compresses and flushes each write, while a proxy that compresses often buffers the stream and removes the early shell.
+- The BREACH padding has to stay in one place, see `Opting a page out`_.
+- The platform puts no configurable proxy in front of the application.
+
+A proxy or a CDN that compresses everything and forwards each write as it arrives takes the job instead, with ``ENABLED`` set to ``False``.
+The application sets ``Content-Encoding`` and ``Vary`` on what it compresses, and a proxy that finds them passes the body through.
+:ref:`deployment-compression` covers both setups and the request that checks them.
+
 What is negotiated
 ------------------
 
 The client states what it decodes in ``Accept-Encoding``, and the server answers one coding or none.
-In ``negotiate`` the client weight decides first, and a tie goes to the server order in ``COMPRESSION["ORDER"]``.
+The client weight decides first, and a tie goes to the server order in ``COMPRESSION["ORDER"]``.
 ``q=0`` excludes a coding, and an absent or empty header asks for identity.
 zstd, brotli, and gzip are offered, in that order of preference.
 A coding whose library is missing is left out, so a server without the brotli package answers a client that accepts both brotli and gzip with gzip.
 
 gzip comes with the standard library, zstd from Python 3.14 and from the ``zstd`` extra below it, and brotli from the ``brotli`` extra.
-``deflate`` is not offered.
+``deflate`` is not shipped, and a project that needs it adds a codec of its own, see `Adding a codec`_.
 
 Every compressed response carries ``Content-Encoding`` and ``Vary: Accept-Encoding``.
 A strong ``ETag`` becomes weak, since the encoded bytes differ from the plain ones.
@@ -32,21 +49,13 @@ Buffered and streamed responses
 -------------------------------
 
 The middleware compresses a buffered response in one call, whether it is a page that arrives in one piece, a JSON answer, or any other Django view.
-A body under ``MIN_SIZE`` stays plain, and a larger one is compressed once and kept only when the result is smaller, with ``Content-Length`` rewritten.
-The media types come from ``CONTENT_TYPES``, matched exactly, by a ``type/*`` family, or by a structured suffix such as ``application/*+json``.
-The patch envelope of a navigation, a zone, or an action, ``application/vnd.next.patches+json``, is therefore compressed like any JSON answer.
+A small body and a media type outside ``CONTENT_TYPES`` stay plain, and a compressed body is kept only when it comes out smaller.
+The patch envelope of a navigation, a zone, or an action, ``application/vnd.next.patches+json``, matches the default ``application/*+json`` entry and is compressed like any JSON answer.
 
-A streamed page, and a partial response that streams, compresses itself.
+A streamed page, and a partial response that streams, compresses itself, and the middleware passes such a response through untouched.
 Each write is padded, compressed, and flushed, so the client decodes everything written so far and the shell is on screen before the last boundary settles.
-Output that is ready within ``COMPRESSION["COALESCE"]`` of each other shares one write.
-The middleware passes such a response through untouched.
-
-A stream the framework does not know how to cut is wrapped by the middleware instead, and under ``STREAMS = "middleware"`` a document stream is left to it.
-A sync stream the middleware wraps is compressed and flushed per non-empty chunk.
-An async stream flushes at its first chunk, then once ``FLUSH_BYTES``, 16 KB of input, gathers or its source stays idle for ``COALESCE``, so a long export of small rows compresses as well as a buffered body.
-A wrapped async event stream flushes every event.
-
-Under ASGI a body or a chunk larger than 16 KB is compressed in a worker thread, so a large write never holds the event loop.
+A stream from any other view is wrapped and compressed by the middleware.
+The size thresholds, the coalescing window, and the ``STREAMS`` modes are in :ref:`ref-compression-middleware` and :ref:`ref-compression-streams`.
 
 What is left alone
 ------------------
@@ -91,14 +100,81 @@ The ``COMPRESSION`` scope
 ``STREAMS``, ``SSE``, ``SSE_TOPICS``, ``PADDING``, and ``COALESCE`` shape the streams, and ``RESPECT_NO_TRANSFORM`` and ``EXCLUDE`` keep responses plain.
 Every key, its default, and its allowed values are in :doc:`/content/ref/settings`, and the checks that report a wrong value are in :doc:`/content/ref/system-checks`.
 
-A codec is a ``CompressionBackend``, so a project adds one as a ``BACKENDS`` entry with its dotted path in ``BACKEND``, see :doc:`/content/ref/compression`.
+.. _topics-compression-codec:
 
-Behind a proxy
+Adding a codec
 --------------
 
-The application sets ``Content-Encoding`` and ``Vary``, and a proxy that finds them passes the body through.
-One layer compresses, either the application or the proxy.
-A proxy that compresses everything it forwards is the reason to set ``ENABLED`` to ``False``, see :doc:`/content/deployment/wsgi-asgi`.
+A codec is a ``CompressionBackend`` subclass that names its content-coding token and builds one ``Compressor`` per stream.
+The framework builds it with no arguments, checks ``LEVEL`` against ``levels``, and refuses a ``WINDOW`` for a codec whose ``windows`` is ``None``.
+This one serves the zlib-wrapped ``deflate`` coding, which the framework does not ship, to a client that asks for it.
+
+.. code-block:: python
+   :caption: notes/codecs.py
+
+   import zlib
+   from typing import override
+
+   from next.compression import CompressionBackend, Compressor
+
+   class DeflateStream(Compressor):
+       __slots__ = ("_stream",)
+
+       def __init__(self, level: int) -> None:
+           self._stream = zlib.compressobj(level)
+
+       @override
+       def compress(self, data: bytes) -> bytes:
+           return self._stream.compress(data)
+
+       @override
+       def flush(self) -> bytes:
+           return self._stream.flush(zlib.Z_SYNC_FLUSH)
+
+       @override
+       def finish(self) -> bytes:
+           return self._stream.flush(zlib.Z_FINISH)
+
+       @override
+       def reset(self) -> bytes:
+           return self._stream.flush(zlib.Z_FULL_FLUSH)
+
+
+   class DeflateBackend(CompressionBackend):
+       coding = "deflate"
+       level = 6
+       levels = (1, 9)
+
+       @override
+       def available(self) -> bool:
+           return True
+
+       @override
+       def create(self, level: int, window: int | None, *, pad: int = 0) -> Compressor:
+           return DeflateStream(level)
+
+       @override
+       def compress_once(self, data: bytes, level: int, *, pad: int = 0) -> bytes:
+           return zlib.compress(data, level)
+
+A ``BACKENDS`` list replaces the default one, so it names the shipped codecs it keeps beside the new entry, and ``ORDER`` ranks the new token.
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "COMPRESSION": {
+           "BACKENDS": [
+               {"BACKEND": "next.compression.GzipBackend", "OPTIONS": {"LEVEL": 4}},
+               {"BACKEND": "notes.codecs.DeflateBackend", "OPTIONS": {"LEVEL": 6}},
+           ],
+           "ORDER": ("gzip", "deflate"),
+       },
+   }
+
+``pad`` is ignored here, as the zstd and brotli backends ignore it, because deflate has no field its decoders are known to skip.
+``reset`` serves a stream that drops its window after each write, such as a realtime topic stream, and a codec that cannot do that sets ``resets = False`` and leaves the base method, which raises.
+``decoder()`` is optional and returns a function that decodes one stream, which tests read responses with, see :doc:`/content/ref/compression`.
 
 .. seealso::
 
@@ -106,3 +182,4 @@ A proxy that compresses everything it forwards is the reason to set ``ENABLED`` 
    :doc:`/content/ref/compression` for the codecs, the middleware, and the stream encoder.
    :doc:`boundaries/streaming` for how a streamed page decides to compress itself.
    :doc:`caching` for ``Cache-Control`` and the shared-page rules compression leaves alone.
+   :doc:`/content/security/overview` for the threat model the padding and the opt-out answer.

@@ -7,7 +7,7 @@ A framework island is a Vue or React root mounted into one element of an otherwi
 The island owns its own subtree, the server owns everything around it, and a partial update has to mount the island when its element appears and unmount it when that element leaves.
 An island that mounts but never unmounts leaks its listeners, timers, and observers every time a morph removes its host.
 
-The runtime ships the two events and the one attribute an adapter needs.
+The runtime ships the events and the attribute an adapter needs.
 It does not ship a compiled Vue or React adapter, because a plugin that imports a framework cannot live in the page-wide bundle and would pull a framework release into the support matrix.
 The two blocks below are the whole adapter, one for React and one for Vue.
 
@@ -116,10 +116,10 @@ For a node the runtime should reconcile in some cases and not others, the per-no
 The morph fires it only under a target or an ancestor marked ``data-next-morph-events``, as an event per node costs a large patch dearly, so the island root or its zone carries the attribute.
 A listener that calls ``preventDefault`` on it skips the morph of that node and its subtree, which lets a framework apply its own diff while the runtime stays out of the way.
 
-Two kinds of atomicity
-----------------------
+Kinds of atomicity
+------------------
 
-The runtime treats two markers as morph boundaries, and they differ.
+The runtime treats the markers below as morph boundaries, and they differ.
 
 A ``data-next-keep`` node is fully opaque.
 The morph syncs no attributes and walks none of its children, so a framework that owns both the attributes and the subtree keeps total control.
@@ -151,5 +151,5 @@ See also
 .. seealso::
 
    :doc:`co-located-js` for the simpler idioms a widget without a framework root uses.
-   :doc:`reference` for the lifecycle events in tables.
+   :doc:`/content/ref/partial-protocol` for the lifecycle events in tables.
    :doc:`/content/ref/client` for the runtime surface an island adapter is written against.

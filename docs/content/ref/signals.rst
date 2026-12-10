@@ -22,10 +22,10 @@ A receiver that raises behaves differently by signal, and :ref:`topics-signals` 
 Most of the catalog is built with ``use_caching=True``, which makes Django key the receiver lookup on a weak reference to the sender.
 Code that sends one of those signals itself has to pass a weak-referenceable sender, so ``None``, a string, and an instance of a slots class without ``__weakref__`` all raise ``TypeError``.
 The realtime signals ``message_published``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` accept a sender without ``__weakref__``, because their receiver cache skips such a sender and looks its receivers up again.
-Three signals stay uncached and accept any sender.
+Some signals stay uncached and accept any sender.
 ``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing, and ``upstream_received`` keeps no cache.
 
-The dispatch-time form signals (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share two keyword arguments.
+The dispatch-time form signals (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share the keyword arguments below.
 ``uid`` is the registry identity of the action, the value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
 ``request`` is the live ``HttpRequest`` being dispatched and must not be retained past the receiver call.
 
@@ -53,9 +53,14 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_registered``
      - Form action backend class
      - ``action_name``, ``uid``, ``form_class``, ``wizard_class``, ``file_path``, ``scope``, ``handler``
-     - After the backend stores an action target for a name.
+     - After the backend stores an action target for a name, and again for every declared action when the form action backends are rebuilt from a change to ``NEXT_FRAMEWORK``.
        Exactly one of ``handler``, ``form_class``, or ``wizard_class`` identifies the target, except the ``@action(form_class=...)`` path which supplies a handler and a form factory together.
        ``file_path`` is the module the form, wizard, or handler was declared in and ``scope`` is ``"page"`` or ``"shared"``, which together give a receiver a grouping key under the file-scoped model.
+   * - ``asset_backend_loaded``
+     - The asset backend class
+     - ``config``, ``instance``
+     - After one ``ASSET_BACKENDS`` entry is instantiated.
+       An empty setting falls back to one default entry, which is announced the same way.
    * - ``asset_registered``
      - The asset backend that registered the file
      - ``asset``, ``collector``
@@ -66,15 +71,15 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - When the asset backend cannot answer a reference a page or component names, or the finder meets a ``next/`` path no co-located source maps to.
        ``kind`` and ``error`` are ``None`` for a finder lookup.
        Fired only when a receiver for the sender is connected.
-   * - ``batch_started``
-     - ``next.deps.Loader``
-     - ``loader``, ``keys``
-     - As one batch call of a ``Loader`` begins, ``keys`` the number of keys it loads.
    * - ``batch_finished``
      - ``next.deps.Loader``
      - ``loader``, ``keys``, ``duration``, ``error``
      - As that batch call ends, ``duration`` in seconds and ``error`` the exception it raised or ``None``.
        Timed only while a receiver is connected when the call begins.
+   * - ``batch_started``
+     - ``next.deps.Loader``
+     - ``loader``, ``keys``
+     - As one batch call of a ``Loader`` begins, ``keys`` the number of keys it loads.
    * - ``boundary_failed``
      - The ``next.boundaries.contain`` function
      - ``id``, ``name``, ``addressing``, ``kind``, ``digest``, ``exception``, ``request``
@@ -84,17 +89,17 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        A page boundary is named by the path of its ``loading.djx`` when it has one, streamed or rendered inline, and by the path of its ``error.djx`` otherwise, relative to ``BASE_DIR`` and absolute only for a file outside it, so ``boundary_settled`` and ``boundary_gate(page=...)`` name it the same way.
        ``request`` may be ``None`` outside a request.
        A deferred job that raised past its own boundary is announced the same way once its error UI renders, with the wire id of its wrapper.
+   * - ``boundary_job_finished``
+     - ``next.defer.Job``
+     - ``id``, ``name``, ``addressing``, ``mode``, ``lane``, ``reason``, ``error``, ``run_ms``
+     - Right after the body of a deferred job returned or raised, through ``send_robust``, on the same thread and in the same context as ``boundary_job_started``, once for every job that started.
+       ``error`` is what the body raised past its error boundary and ``None`` when it returned, its error UI rendered or not, and ``run_ms`` the time the body ran.
    * - ``boundary_job_started``
      - ``next.defer.Job``
      - ``id``, ``name``, ``addressing``, ``mode``, ``lane``, ``reason``
      - Right before the body of a deferred job runs, through ``send_robust``, on the thread and in the context of that body, under its deadline and the connection state a pool thread replayed.
        A receiver that sets a context variable, such as the span of a tracer, leaves it set for the body and for ``boundary_job_finished`` of the same job.
        ``lane`` is the ``Lane`` the body runs on and ``reason`` the rule or verdict that placed it.
-   * - ``boundary_job_finished``
-     - ``next.defer.Job``
-     - ``id``, ``name``, ``addressing``, ``mode``, ``lane``, ``reason``, ``error``, ``run_ms``
-     - Right after the body of a deferred job returned or raised, through ``send_robust``, on the same thread and in the same context as ``boundary_job_started``, once for every job that started.
-       ``error`` is what the body raised past its error boundary and ``None`` when it returned, its error UI rendered or not, and ``run_ms`` the time the body ran.
    * - ``boundary_jobs_cut``
      - ``next.defer.coordinator.machine.Machine``
      - ``response_id``, ``totals``, ``hung``
@@ -126,6 +131,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        The record is an ``ERROR`` for a token storage that failed to answer and an ``INFO`` for an expired token, a version change, or claims the storage lost, while any other refusal logs a ``WARNING`` there and on ``django.security.BoundaryTokenError``.
        ``reason`` is a ``TokenRejection``, one of ``malformed``, ``signature``, ``expired``, ``version``, ``binding``, ``url_mismatch``, ``too_large``, ``storage_miss``, and ``storage_down``, and ``component`` the component the server resolved the request to.
        The client is told only whether the token expired, so the reason reaches logs and receivers alone.
+   * - ``broker_backend_loaded``
+     - The realtime broker class
+     - ``config``, ``instance``
+     - After the configured broker is created on first use.
+       The manager lock is already released, so a receiver may read the broker again from any thread.
    * - ``coding_negotiated``
      - ``next.compression.manager.CompressionManager``
      - ``request``, ``response``, ``coding``
@@ -153,54 +163,6 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``info``, ``template_path``
      - After a component is rendered to HTML.
        ``template_path`` may be ``None`` for components without a template file.
-   * - ``broker_backend_loaded``
-     - The realtime broker class
-     - ``config``, ``instance``
-     - After the configured broker is created on first use.
-       The manager lock is already released, so a receiver may read the broker again from any thread.
-   * - ``message_published``
-     - The realtime broker class
-     - ``topic``, ``message``, ``ephemeral``
-     - After the broker accepts a publication.
-       ``ephemeral`` is ``True`` for an unnumbered message, a presence snapshot, whose ``message.numbered`` is ``False`` and which never enters the replay log.
-   * - ``message_dropped``
-     - The realtime broker class
-     - ``topic``, ``message``, ``count``
-     - When a full stream queue on the hub of an event loop drops its oldest message to make room, ``count`` the queues that dropped it.
-   * - ``publish_failed``
-     - ``BrokerBackend``
-     - ``topic``, ``envelope``, ``error``, ``deferred``
-     - When the broker refuses a publication, which the next publication on the topic owes as a gap.
-       ``deferred`` is ``True`` for a publication that waited for the commit of its transaction.
-   * - ``upstream_received``
-     - The handler of the matched ``@on``
-     - ``upstream``
-     - Before the handler of an ``up`` frame runs, once the topic grant and the access recheck passed.
-       ``upstream`` is the ``Upstream`` the handler gets, and a raising receiver is logged while the handler still runs.
-   * - ``upstream_rejected``
-     - ``type(socket)``, so ``TopicSocket``
-     - ``topic``, ``name``, ``reason``, ``connection``, ``subject``
-     - When an ``up`` frame is not delivered.
-       Every reason but ``limit`` is reported before the ``ack`` goes out, while a ``limit`` refusal sends its ``ack`` or ``error`` frame first and reports from a task.
-       ``reason`` is the ``UpstreamError`` the ack carries, ``limit``, ``too_big``, ``topic``, ``denied``, ``unknown``, ``timeout``, or ``internal``, and an event without an ``id`` is reported too.
-       ``topic`` and ``name`` are what the client sent, unchecked, so a receiver that labels metrics with them bounds their values first.
-       ``connection`` and ``subject`` are the ``Upstream.connection`` and ``Upstream.subject`` a handler would have seen.
-   * - ``stream_subscribed``
-     - ``type(connection)``, so ``TopicStream`` or ``TopicSocket``
-     - ``transport``, ``topics``, ``connection``, ``request``, ``subject``, ``user``
-     - Right after a stream enters its broker subscription.
-       ``transport`` is ``"sse"`` or ``"ws"``, ``topics`` the tuple of topics the subscription joined, and ``connection`` the ``TopicStream`` or ``TopicSocket`` itself.
-       An SSE stream carries its ``HttpRequest``, the ``user`` of that request, which is ``None`` without ``AuthenticationMiddleware``, and a ``subject`` of ``None``.
-       The stream puts the request's session behind a view that ignores a rotation and a flush, so a receiver that loads ``request.user`` leaves the session key as it is.
-       A user set by any middleware stays on the request untouched.
-       A WebSocket carries the opaque ``subject`` and the ``user`` of its handshake and a ``request`` of ``None``.
-       No argument carries the credential, though ``connection`` is the ``TopicSocket``, so server code reaches ``connection.handshake.credential`` only on purpose.
-       The request must not be retained past the receiver call.
-   * - ``stream_unsubscribed``
-     - ``type(connection)``, so ``TopicStream`` or ``TopicSocket``
-     - ``transport``, ``topics``, ``connection``, ``duration``, ``reason``
-     - When a stream that opened while a receiver listened to either lifecycle signal leaves its topics, once per stream.
-       ``duration`` is the seconds the subscription stayed open on the monotonic clock and ``reason`` an ``UnsubscribeReason``.
    * - ``components_registered``
      - ``ComponentRegistry``
      - ``infos``
@@ -241,7 +203,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``form_backend_loaded``
      - The form action backend class
      - ``config``, ``instance``
-     - After one ``FORM_ACTION_BACKENDS`` entry is instantiated, once per entry on every manager reload.
+     - After one ``FORM_ACTION_BACKENDS`` entry is instantiated, once per entry on the first load and again on every rebuild that a change to ``NEXT_FRAMEWORK`` triggers.
    * - ``form_validation_failed``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``error_count``, ``field_names``
@@ -265,6 +227,15 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - Once per intercept rule, after the file router publishes the rules of a page tree to the intercept table.
        ``target_file`` is the ``page.py`` of the routed page the rule sits over, ``file_path`` is the page of the intercept, and ``marker`` is the prefix of its directory name, ``(.)``, ``(..)`` repeated once per level, or ``(...)``.
        A walk that began before a router reload and finished after it publishes nothing and sends nothing.
+   * - ``message_dropped``
+     - The realtime broker class
+     - ``topic``, ``message``, ``count``
+     - When a full stream queue on the hub of an event loop drops its oldest message to make room, ``count`` the queues that dropped it.
+   * - ``message_published``
+     - The realtime broker class
+     - ``topic``, ``message``, ``ephemeral``
+     - After the broker accepts a publication.
+       ``ephemeral`` is ``True`` for an unnumbered message, a presence snapshot, whose ``message.numbered`` is ``False`` and which never enters the replay log.
    * - ``metadata_registered``
      - ``PageMetadataRegistry``
      - ``file_path``, ``inherit``
@@ -284,6 +255,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``reason`` is ``"login"``, ``"permission"``, ``"guard"``, ``"not_found"``, or ``"bad_request"``, and ``status`` the status of the answer.
        A guard step asked again after a form handler sends nothing, and neither does a broken access chain, which answers its import error.
        It is sent with ``send_robust``, so a raising receiver is logged and never turns the refusal into a 500.
+   * - ``page_backend_loaded``
+     - The page backend class
+     - ``config``, ``instance``
+     - After one ``PAGE_BACKENDS`` entry is instantiated, once per entry on every manager reload.
+       A ``reload(notify=False)`` builds the backends without sending it.
    * - ``page_rendered``
      - ``Page``
      - ``file_path``, ``duration_ms``, ``styles_count``, ``scripts_count``, ``context_keys``, ``purpose``, ``depth``
@@ -294,6 +270,17 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``depth`` is the ``PrefetchDepth`` of ``request.next``, ``shell`` or ``full`` for a router prefetch and ``None`` for any other request.
        ``depth`` does not count visits, so see :ref:`topics-router-prefetch-visits` for how to count them.
        Fired only when a receiver for ``Page`` is connected, and the ``duration_ms`` timer runs under the same gate.
+   * - ``page_stream_closed``
+     - ``next.defer.StreamingPageResponse``, or ``next.defer.PartialStream`` for a partial response
+     - ``page_path``, ``sent``, ``failed``, ``late``, ``shed``, ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, ``flushed``, ``cut``, ``duration_ms``, ``aborted``, ``partial``, ``request``
+     - Once per streamed page or streamed partial response when its body ends, after the closing tags or the ``end`` event are written or when the reader left.
+       ``sent`` counts the chunks or boundary frames written and ``failed`` those settled as an error, ``late`` and ``shed`` count the jobs that missed the deadline or were shed.
+       ``timeouts`` counts the jobs settled as ``timeout``, ``abandoned`` the running jobs left behind when the stream ended, ``cancelled`` the queued jobs that never started, and ``dropped`` the settled outcomes never written.
+       ``cut`` is ``True`` when the stream ran ``WRITE_GRACE`` past ``DEFER["DEADLINE"]`` and was ended, which also logs a ``WARNING`` on the ``next.defer`` logger and sends ``boundary_jobs_cut``.
+       A cut writes every settled outcome in its last write, which ``flushed`` counts, and closes each boundary still loading with its timeout UI.
+       ``aborted`` is ``True`` when the reader left before the end or the jobs were cancelled.
+       Under ASGI it is sent through ``asend_robust`` from the server loop, unless the server closed the response from a thread, which sends it there.
+       The response owns the stream slot counted against ``MAX_STREAMS`` from the moment the view admits it, and releases it exactly once, as the body ends, as the response closes, or as a response never read is garbage collected.
    * - ``page_stream_declined``
      - ``next.defer.DeliveryPolicy``
      - ``delivery``, ``reason``, ``server_reason``, ``partial``, ``request``
@@ -313,17 +300,6 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``request_lane`` is the request-lane rule that pins a job of the page, such as ``atomic``, and ``None`` when no rule does.
        It is read as the body starts, once the transactions the view closed have committed, so it names the lane the jobs run on.
        Under ASGI it is sent through ``asend_robust`` from the server loop, so a synchronous receiver runs on the request thread and an async one on the loop.
-   * - ``page_stream_closed``
-     - ``next.defer.StreamingPageResponse``, or ``next.defer.PartialStream`` for a partial response
-     - ``page_path``, ``sent``, ``failed``, ``late``, ``shed``, ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, ``flushed``, ``cut``, ``duration_ms``, ``aborted``, ``partial``, ``request``
-     - Once per streamed page or streamed partial response when its body ends, after the closing tags or the ``end`` event are written or when the reader left.
-       ``sent`` counts the chunks or boundary frames written and ``failed`` those settled as an error, ``late`` and ``shed`` count the jobs that missed the deadline or were shed.
-       ``timeouts`` counts the jobs settled as ``timeout``, ``abandoned`` the running jobs left behind when the stream ended, ``cancelled`` the queued jobs that never started, and ``dropped`` the settled outcomes never written.
-       ``cut`` is ``True`` when the stream ran ``WRITE_GRACE`` past ``DEFER["DEADLINE"]`` and was ended, which also logs a ``WARNING`` on the ``next.defer`` logger and sends ``boundary_jobs_cut``.
-       A cut writes every settled outcome in its last write, which ``flushed`` counts, and closes each boundary still loading with its timeout UI.
-       ``aborted`` is ``True`` when the reader left before the end or the jobs were cancelled.
-       Under ASGI it is sent through ``asend_robust`` from the server loop, unless the server closed the response from a thread, which sends it there.
-       The response owns the stream slot counted against ``MAX_STREAMS`` from the moment the view admits it, and releases it exactly once, as the body ends, as the response closes, or as a response never read is garbage collected.
    * - ``partial_backend_loaded``
      - The partial protocol backend class
      - ``config``, ``instance``
@@ -332,11 +308,6 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``PatchOpRegistry``
      - ``name``
      - After a custom patch verb is registered through ``register_patch_op``.
-   * - ``zone_shed``
-     - ``next.router.navigation.Routing``
-     - ``page_path``, ``waited_ms``, ``request``
-     - Once per client router prefetch or safe zone read answered ``429`` before any render, because ``ROUTER["SHED"]`` shed it, by default as the oldest job in the pool queue waited past ``QUEUE_TIMEOUT``.
-       ``waited_ms`` is the wait the shed reported.
    * - ``permission_registered``
      - ``PermissionRegistry``
      - ``name``, ``predicate``
@@ -346,20 +317,20 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - The ``RegisteredParameterProvider`` subclass
      - none
      - When a ``RegisteredParameterProvider`` subclass is added to the auto-registry.
-   * - ``route_registered``
-     - ``FilePageBackend``
-     - ``url_path``, ``file_path``
-     - After a URL pattern is created for a discovered page.
+   * - ``publish_failed``
+     - ``BrokerBackend``
+     - ``topic``, ``envelope``, ``error``, ``deferred``
+     - When the broker refuses a publication, which the next publication on the topic owes as a gap.
+       ``deferred`` is ``True`` for a publication that waited for the commit of its transaction.
    * - ``response_compressed``
      - ``next.compression.manager.CompressionManager``
      - ``response``, ``coding``, ``size``, ``compressed_size``
      - Once a buffered body is compressed, before the framework keeps the smaller of the two bodies.
        Fired only when a receiver is connected.
-   * - ``page_backend_loaded``
-     - The page backend class
-     - ``config``, ``instance``
-     - After one ``PAGE_BACKENDS`` entry is instantiated, once per entry on every manager reload.
-       A ``reload(notify=False)`` builds the backends without sending it.
+   * - ``route_registered``
+     - ``FilePageBackend``
+     - ``url_path``, ``file_path``
+     - After a URL pattern is created for a discovered page.
    * - ``router_backend_loaded``
      - The cut, digest or shed backend class
      - ``config``, ``instance``
@@ -407,15 +378,39 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``request``
      - When iteration starts and the first stream frame is about to be sent.
        A streamed partial response sends ``page_stream_opened`` instead.
-   * - ``asset_backend_loaded``
-     - The asset backend class
-     - ``config``, ``instance``
-     - After one ``ASSET_BACKENDS`` entry is instantiated.
-       An empty setting falls back to one default entry, which is announced the same way.
+   * - ``stream_subscribed``
+     - ``type(connection)``, so ``TopicStream`` or ``TopicSocket``
+     - ``transport``, ``topics``, ``connection``, ``request``, ``subject``, ``user``
+     - Right after a stream enters its broker subscription.
+       ``transport`` is ``"sse"`` or ``"ws"``, ``topics`` the tuple of topics the subscription joined, and ``connection`` the ``TopicStream`` or ``TopicSocket`` itself.
+       An SSE stream carries its ``HttpRequest``, the ``user`` of that request, which is ``None`` without ``AuthenticationMiddleware``, and a ``subject`` of ``None``.
+       The stream puts the request's session behind a view that ignores a rotation and a flush, so a receiver that loads ``request.user`` leaves the session key as it is.
+       A user set by any middleware stays on the request untouched.
+       A WebSocket carries the opaque ``subject`` and the ``user`` of its handshake and a ``request`` of ``None``.
+       No argument carries the credential, though ``connection`` is the ``TopicSocket``, so server code reaches ``connection.handshake.credential`` only on purpose.
+       The request must not be retained past the receiver call.
+   * - ``stream_unsubscribed``
+     - ``type(connection)``, so ``TopicStream`` or ``TopicSocket``
+     - ``transport``, ``topics``, ``connection``, ``duration``, ``reason``
+     - When a stream that opened while a receiver listened to either lifecycle signal leaves its topics, once per stream.
+       ``duration`` is the seconds the subscription stayed open on the monotonic clock and ``reason`` an ``UnsubscribeReason``.
    * - ``template_loaded``
      - ``Page``
      - ``file_path``
      - After a template source is registered on a page.
+   * - ``upstream_received``
+     - The handler of the matched ``@on``
+     - ``upstream``
+     - Before the handler of an ``up`` frame runs, once the topic grant and the access recheck passed.
+       ``upstream`` is the ``Upstream`` the handler gets, and a raising receiver is logged while the handler still runs.
+   * - ``upstream_rejected``
+     - ``type(socket)``, so ``TopicSocket``
+     - ``topic``, ``name``, ``reason``, ``connection``, ``subject``
+     - When an ``up`` frame is not delivered.
+       Every reason but ``limit`` is reported before the ``ack`` goes out, while a ``limit`` refusal sends its ``ack`` or ``error`` frame first and reports from a task.
+       ``reason`` is the ``UpstreamError`` the ack carries, ``limit``, ``too_big``, ``topic``, ``denied``, ``unknown``, ``timeout``, or ``internal``, and an event without an ``id`` is reported too.
+       ``topic`` and ``name`` are what the client sent, unchecked, so a receiver that labels metrics with them bounds their values first.
+       ``connection`` and ``subject`` are the ``Upstream.connection`` and ``Upstream.subject`` a handler would have seen.
    * - ``watch_specs_ready``
      - ``iter_all_autoreload_watch_specs``
      - ``specs``
@@ -445,6 +440,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``zone_name``, ``page_path``, ``request``, ``duration_ms``
      - After a zone body renders for a partial request.
        ``duration_ms`` times the render of that zone's body alone, without the context build, and the timer runs only while a receiver is connected.
+   * - ``zone_shed``
+     - ``next.router.navigation.Routing``
+     - ``page_path``, ``waited_ms``, ``request``
+     - Once per client router prefetch or safe zone read answered ``429`` before any render, because ``ROUTER["SHED"]`` shed it, by default as the oldest job in the pool queue waited past ``QUEUE_TIMEOUT``.
+       ``waited_ms`` is the wait the shed reported.
 
 .. _ref-signals-stream-lifecycle:
 

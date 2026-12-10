@@ -4,7 +4,7 @@ Asset kinds
 ===========
 
 An asset kind binds a file extension to a placeholder slot and to a backend renderer method.
-The framework ships three kinds and lets projects register more.
+The framework ships built-in kinds and lets projects register more.
 
 .. contents::
    :local:
@@ -13,7 +13,7 @@ The framework ships three kinds and lets projects register more.
 Built-in kinds
 --------------
 
-``register_defaults`` registers three kinds at startup through ``next.assets.default_kinds``.
+``register_defaults`` registers the kinds in the table below at startup through ``next.assets.default_kinds``.
 
 .. list-table::
    :header-rows: 1
@@ -37,7 +37,7 @@ Built-in kinds
      - ``render_module_tag``
 
 The asset subsystem does not privilege CSS or JS in core code.
-The three built-in kinds register through the same public API that a project uses for a new kind.
+The built-in kinds register through the same public API that a project uses for a new kind.
 
 .. _topics-assets-asset-kinds-registry:
 
@@ -45,7 +45,7 @@ The registry
 ------------
 
 The kind registry is ``next.assets.default_kinds``, an instance of ``KindRegistry``.
-A kind registration carries six fields, the ``kind`` identifier that keys it and five pieces of dispatch metadata.
+A kind registration carries the ``kind`` identifier that keys it and the dispatch metadata fields listed below.
 
 ``kind``.
    The registry key, a non-empty Python identifier such as ``css`` or ``jsx``.
@@ -108,7 +108,7 @@ Renderer methods
 ----------------
 
 The ``renderer`` value is a method name on the asset backend.
-The bundled ``StaticFilesBackend`` exposes three.
+The bundled ``StaticFilesBackend`` exposes the methods below.
 
 - ``render_link_tag`` for stylesheets.
 - ``render_script_tag`` for scripts.
@@ -161,7 +161,7 @@ A full-page render inserts an asset through its backend renderer method, which r
 A partial render has no server-rendered tag to insert, so the patch envelope carries an asset manifest and the client runtime inserts the element itself.
 The runtime needs to know which element to build, and the registered renderer is what tells it.
 
-Each of the three bundled renderer methods stands for one client insertion verb.
+Each bundled renderer method stands for one client insertion verb.
 
 .. list-table::
    :header-rows: 1
@@ -180,10 +180,10 @@ Each of the three bundled renderer methods stands for one client insertion verb.
      - ``module``
      - A ``<script type="module">``, run after the patch operations apply.
 
-The verb travels in the ``load`` field of the manifest entry, see :doc:`/content/topics/partial-rendering/reference`.
-A kind is loadable on a partial render when it registers one of those three renderers, whatever the kind is named.
+The verb travels in the ``load`` field of the manifest entry, see :doc:`/content/ref/partial-protocol`.
+A kind is loadable on a partial render when it registers one of those renderers, whatever the kind is named.
 The first ``jsx`` registration above, through ``render_module_tag``, therefore loads on a partial render exactly as ``module`` does.
-The ``render_babel_tag`` registration names none of the three, so its asset reaches the browser on a full-page render only.
+The ``render_babel_tag`` registration names none of them, so its asset reaches the browser on a full-page render only.
 
 An inline body additionally needs the ``inline_tag`` that the renderer's verb builds, ``style`` for the ``link`` verb and ``script`` for the ``script`` verb, and a body without it reaches the browser on a full-page render only.
 The wire format of the ``load`` field and the client fallback live in the partial rendering reference.
@@ -217,7 +217,7 @@ Placeholder slots
 
 A slot is the location where the asset manager injects rendered tags.
 The slot registry is ``next.assets.default_placeholders``.
-The framework registers three slots, each with an HTML comment token.
+The framework registers the slots below, each with an HTML comment token.
 
 .. list-table::
    :header-rows: 1

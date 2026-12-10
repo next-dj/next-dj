@@ -5,13 +5,10 @@ from __future__ import annotations
 import inspect
 from typing import TYPE_CHECKING, Any, override
 
+from next.introspect import HINT_ERRORS
+
 from .errors import ATTRIBUTED
-from .introspect import (
-    HINT_ERRORS,
-    cached_signature,
-    cached_type_hints,
-    prepared_parameter,
-)
+from .introspect import cached_signature, cached_type_hints, prepared_parameter
 from .plan import Unanswered
 from .resolver import DependencyResolver
 

@@ -1,4 +1,4 @@
-.. _topics-metadata:
+.. _topics-seo-metadata:
 
 Page metadata
 =============
@@ -13,7 +13,8 @@ A ``page.py`` declares it as a module dict or as a dependency-injected callable,
 Overview
 --------
 
-Each ``page.py`` on the path from the page root to the requested page contributes one layer, ``NEXT_FRAMEWORK["METADATA"]["DEFAULTS"]`` contributes the outermost one, and the framework merges them into one immutable ``Metadata`` value, which the request resolves into what the tag renders.
+Each ``page.py`` on the path from the page root to the requested page contributes one layer, and ``NEXT_FRAMEWORK["METADATA"]["DEFAULTS"]`` contributes the outermost one.
+The framework merges the layers into one immutable ``Metadata`` value, which the request resolves into what the tag renders.
 
 The keys of a layer are ``title``, ``description``, ``site_name``, ``canonical``, ``alternates``, ``robots``, ``og``, ``twitter``, ``verification``, ``keywords``, ``icons``, ``manifest``, ``links``, ``viewport``, ``theme_color``, ``color_scheme``, ``other``, ``properties``, ``jsonld``, and, on a page alone, ``breadcrumb``.
 Every key is optional, a text value may be a lazy translation, and an unknown key or a value of the wrong type is a ``PageMetadataShapeError`` naming the file and the key path.
@@ -22,10 +23,10 @@ The origin and the name of the site are no metadata keys, they come from ``NEXT_
 Reserved module names
 ---------------------
 
-``metadata``, ``cache``, and ``headers`` are names the framework reads off a ``page.py``, beside ``render`` and ``template``.
-A module attribute of that name is read as the declaration, whatever it was meant to be, so ``from importlib import metadata`` in a ``page.py`` hands the framework a module where a dict belongs, and ``manage.py check`` reports it.
+``metadata``, ``cache``, ``headers``, and ``frame_ancestors`` are names the framework reads off a ``page.py``, beside ``render`` and ``template``.
+A module attribute of one of those names is read as the declaration, whatever it was meant to be, so ``from importlib import metadata`` in a ``page.py`` hands the framework a module where a dict belongs, and ``manage.py check`` reports it.
 Import such a module under another name.
-:doc:`/content/topics/caching` covers ``cache`` and ``headers``.
+:doc:`/content/topics/caching` covers ``cache`` and ``headers``, and :doc:`/content/security/csp-and-nonce` covers ``frame_ancestors``.
 
 Static metadata
 ---------------
@@ -52,6 +53,7 @@ Dynamic metadata
 
 ``@page.metadata`` registers a callable that builds the metadata per request.
 The callable takes dependency-injected parameters exactly like a ``@context`` callable, so a context value the page already published, a captured URL segment, ``Depends``, and ``DQuery`` are all available to it.
+The callable may be an ``async def`` coroutine function, which makes the render of its page async, see :doc:`/content/topics/pages`.
 Reading the context value by its parameter name is the idiom, because the row a ``@context`` callable fetched for the body is the row the head describes, and it is fetched once, as the note page of :doc:`quickstart` shows.
 A page with no row titles itself from the request instead, here a search page that stays out of the index.
 
@@ -104,7 +106,7 @@ A template therefore requires a default, and ``manage.py check`` reports one wit
 The template of ``DEFAULTS`` applies to every page, the root included, because the settings sit outside the tree.
 ``absolute`` opts one page out of every template in force above it, so a landing page renders ``"Notes"`` rather than ``"Notes · Notes"``.
 
-The placeholders are validated after translation, so a ``gettext_lazy`` template stays lazy until the tag renders and a translation naming a placeholder outside the two is reported per language.
+The placeholders are validated after translation, so a ``gettext_lazy`` template stays lazy until the tag renders and a translation naming any other placeholder is reported per language.
 The text is never handed to ``str.format``, so an attribute reach, an index, a conversion, or a format spec is refused rather than evaluated.
 Each substituted part is escaped once, so a title built with :func:`~django.utils.safestring.mark_safe` keeps its markup and a plain one never renders a tag.
 
@@ -117,30 +119,21 @@ It takes no arguments, belongs in the ``<head>`` of the root ``layout.djx``, and
 .. code-block:: jinja
    :caption: notes/pages/layout.djx
 
-   <!doctype html>
-   <html lang="en">
-     <head>
-       <meta charset="utf-8">
-       {% metadata %}
-       {% collect_styles %}
-       {% collect_head %}
-     </head>
-     <body>
-       {% template %}
-       {% collect_scripts %}
-     </body>
-   </html>
+   <head>
+     <meta charset="utf-8">
+     {% metadata %}
+   </head>
 
+The root layout of :doc:`quickstart` shows the tag in a whole document.
 The tag emits one line per head tag in a fixed order, which the key-to-tag table in :doc:`/content/ref/metadata` lists.
 The markup comes from the renderer ``NEXT_FRAMEWORK["METADATA"]["RENDERER"]`` names, and a project that needs a tag of its own subclasses the default there, see :doc:`/content/ref/metadata`.
 The system checks report a page that declares metadata while nothing its composition renders carries the tag.
-The tag is registered as a Django builtin, so no ``{% load %}`` is needed.
 
 Partial updates
 ---------------
 
 A partial update that changes what the page is about syncs the head through the ``meta`` verb.
-``Patches.meta(value)`` takes a title text or a ``MetadataDict``, merges it over the metadata of the origin page as that page's own, and ships the four tags whose value depends on the URL, the title, the description, the canonical link, and the robots meta.
+``Patches.meta(value)`` takes a title text or a ``MetadataDict``, merges it over the metadata of the origin page as that page's own, and ships the tags whose value depends on the URL, the title, the description, the canonical link, and the robots meta.
 The client upserts each of them, and a ``null`` removes the tag.
 Open Graph, Twitter, and JSON-LD stay as first rendered, because the crawlers that read them run no JavaScript.
 
@@ -150,10 +143,10 @@ Open Graph, Twitter, and JSON-LD stay as first rendered, because the crawlers th
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
    from next.partial import Patches
 
-   class RenameNoteForm(next.forms.ModelForm):
+   class RenameNoteForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title"]
@@ -170,7 +163,7 @@ A builder without an origin page merges the value over ``DEFAULTS`` alone and le
 A canonical that names the page itself is left out too, rather than pointing at the action endpoint.
 A ``push_url()`` or ``replace_url()`` queued before ``meta()`` names the address the canonical is built from, so the tag follows the URL the same envelope moves the browser to.
 A ``meta`` for a URL that is neither the page nor an open layer is dropped, see :doc:`/content/topics/partial-rendering/layers`.
-The verb sits beside ``push_url()`` in the verbs table of :doc:`/content/topics/partial-rendering/reference`.
+The verb sits beside ``push_url()`` in the verbs table of :doc:`/content/ref/partial-protocol`.
 
 See also
 --------

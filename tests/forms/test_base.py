@@ -3,6 +3,7 @@ import importlib
 import importlib.util
 import os
 import sys
+import warnings
 from pathlib import Path
 from types import ModuleType
 from typing import ClassVar
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group
+from django.forms.renderers import DjangoTemplates
 from django.http import HttpRequest
 from django.test import override_settings
 
@@ -1127,3 +1129,47 @@ class TestMetaAtomic:
         assert "BadAtomicForm' declares no transaction, since " in message.msg
         assert fragment in message.msg
         assert "Meta.atomic" in message.hint
+
+
+class _ParagraphRenderer(DjangoTemplates):
+    """A project renderer that lays every form out in paragraphs."""
+
+    form_template_name = "django/forms/p.html"
+
+
+class _RenderedForm(Form):
+    """A form only rendered here, never served as an action."""
+
+    class Meta:
+        abstract = True
+
+    name = django_forms.CharField()
+
+
+class _RenderedGroupForm(ModelForm):
+    """A model form only rendered here, never served as an action."""
+
+    class Meta:
+        abstract = True
+        model = Group
+        fields: ClassVar = ["name"]
+
+
+@pytest.mark.parametrize(
+    "form_class", [_RenderedForm, _RenderedGroupForm], ids=["form", "model_form"]
+)
+class TestRenderer:
+    """A next.dj form renders through `FORM_RENDERER` like any Django form."""
+
+    def test_the_default_renderer_lays_the_form_out_in_divs(self, form_class) -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            html = str(form_class())
+        assert html.startswith("<div>")
+
+    def test_the_project_renderer_is_used(self, form_class) -> None:
+        with override_settings(FORM_RENDERER=f"{__name__}._ParagraphRenderer"):
+            form = form_class()
+            html = str(form)
+        assert isinstance(form.renderer, _ParagraphRenderer)
+        assert html.startswith("<p>")

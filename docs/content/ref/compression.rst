@@ -70,15 +70,18 @@ The client weight decides first, ties go to the server order, ``q=0`` excludes a
 An absent or empty header asks for identity.
 The parse reads at most the first 256 characters, drops the element the cut splits, skips a malformed element, never raises, and is cached per header value.
 
+.. _ref-compression-middleware:
+
 The middleware
 --------------
 
 ``next.middleware.CompressionMiddleware`` compresses every response no stream compressed itself, next.dj buffered pages and every other Django view alike.
 It is sync and async capable, following the mode of the handler below it.
 List it directly below ``SecurityMiddleware``, above ``CommonMiddleware``, ``ConditionalGetMiddleware``, and the cache middleware, the placement Django gives its own ``GZipMiddleware``, so those middleware read the body before it is compressed.
-Without it a streamed page still compresses itself and every other response leaves plain, which is a valid setup that no check reports, and the framework never inserts middleware on its own.
+Without it a streamed page still compresses itself and every other response is sent uncompressed, which is a valid setup that no check reports, and the framework never inserts middleware on its own.
 
 .. code-block:: python
+   :caption: config/settings.py
 
    MIDDLEWARE = [
        "django.middleware.security.SecurityMiddleware",
@@ -117,6 +120,8 @@ The middleware never decodes a request ``Content-Encoding``, so a request body c
 Django's ``GZipMiddleware`` skips a response that already carries ``Content-Encoding``, and on Django below 6.1 it buffers a stream rather than flushing each chunk.
 ``next.compression.manager.FLUSHING_GZIP`` holds that Django version, ``(6, 1)``.
 ``manage.py check`` refuses both middleware listed together as :checkcode:`next.compression.E001`, so a project uses one or the other.
+
+.. _ref-compression-streams:
 
 Streams that compress themselves
 --------------------------------
@@ -177,12 +182,15 @@ It reaches the response through the ``compress`` field of the page's ``ResponseP
 A plain Django view takes the ``no_compress`` decorator of ``next.compression``, sync or async, which marks each of its responses the same way, and a view may also set ``response.next_compress = False`` itself.
 
 .. code-block:: python
+   :caption: statements/views.py
+
+   from django.http import HttpRequest, HttpResponse
 
    from next.compression import no_compress
 
    @no_compress
-   def statement(request):
-       ...
+   def statement(request: HttpRequest) -> HttpResponse:
+       return HttpResponse("Statement")
 
 .. automodule:: next.compression.decorators
    :members: no_compress
@@ -201,6 +209,9 @@ Checks and signals
 It reports both compressing middleware listed together as :checkcode:`next.compression.E001`, the middleware listed too low as :checkcode:`next.compression.W001`, and ``STREAMS`` of ``"middleware"`` without the middleware as :checkcode:`next.compression.W003`.
 Cross-site cookies while compression is on draw :checkcode:`next.compression.W002`.
 ``compression_backend_loaded`` is sent once per backend the manager builds, with the backend class as the sender, the ``BACKENDS`` entry as ``config``, and the backend as ``instance``.
+``coding_negotiated`` is sent with ``request``, ``response``, and ``coding`` once a response negotiates a coding.
+``response_compressed`` is sent with ``response``, ``coding``, ``size``, and ``compressed_size`` once a buffered body is compressed, before the response keeps the compressed body only if it is smaller.
+Both have ``CompressionManager`` as the sender and are sent only while a receiver is connected, see :doc:`signals`.
 
 See also
 --------

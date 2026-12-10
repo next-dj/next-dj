@@ -7,7 +7,7 @@ Module summary
 --------------
 
 ``next.seo`` serves ``/sitemap.xml``, ``/sitemap-<section>.xml``, and ``/robots.txt`` from the sources at the top of every page root and from the configured sitemap backends, on top of :doc:`django:ref/contrib/sitemaps`.
-Its public surface is what the package exports, the ``SitemapEntry`` and ``RobotsRule`` value objects, the ``sitemap`` declaration object, the ``SitemapBackend`` contract with the shipped ``PageTreeSitemapBackend``, the four exceptions, the signal, and the checks, plus the ``next.seo.urls`` URLconf.
+Its public surface is every module this page documents, the ``SitemapBackend`` contract an extension builds on included, as :doc:`/content/misc/project-status` defines public API.
 Every other module of the package is internal, and :doc:`/content/internals/seo-pipeline` describes it.
 The page metadata the sitemap reads belongs to :doc:`metadata`, and the site origin and indexability to :doc:`site`.
 
@@ -59,7 +59,7 @@ Errors
 ~~~~~~
 
 ``SitemapTrailError`` is an ``@sitemap.items`` route the tree does not serve, ``SitemapEntryError`` a ``SitemapEntry`` value outside the protocol, ``RobotsRuleError`` a ``RobotsRule`` value that would break the file, and ``SeoSourceImportError`` a source that failed to import.
-All four are exported from ``next.seo``.
+These errors are exported from ``next.seo``.
 A build with neither a request nor a site URL raises ``SiteOriginError`` of :doc:`site`.
 
 .. automodule:: next.seo.errors

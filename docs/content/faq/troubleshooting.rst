@@ -11,6 +11,37 @@ Run ``uv run python manage.py check --tag next`` to filter out the built-in Djan
    :local:
    :depth: 2
 
+.. _faq-troubleshooting-installation:
+
+Installation
+------------
+
+ModuleNotFoundError: No module named 'next'
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The package went into another environment than the one that runs ``manage.py``.
+Under ``uv`` every command runs through ``uv run`` from the folder that holds ``pyproject.toml``.
+Under ``pip`` the virtualenv is active both for ``pip install next.dj`` and for ``python manage.py``.
+``python -c "import next"`` in the same shell confirms the fix, see :doc:`/content/intro/install`.
+
+next.apps.E005 no template backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No ``TEMPLATES`` entry names ``next.templates.NextTemplates`` or a subclass of it, so no page, layout, or component template compiles.
+Name the backend in a ``TEMPLATES`` entry as :ref:`intro-install-templates` shows.
+
+next.assets.E011 no co-located asset finder
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+No ``STATICFILES_FINDERS`` entry is ``next.assets.NextStaticFilesFinder``, so the CSS and JavaScript beside pages and components answer 404.
+Add the finder after Django's own finders as :ref:`intro-install-finders` shows.
+
+zsh: no matches found
+~~~~~~~~~~~~~~~~~~~~~
+
+zsh reads the brackets of a path such as ``notes/pages/notes/[int:id]`` as a glob pattern and refuses the command.
+Quote the path, as in ``mkdir -p "notes/pages/notes/[int:id]"``.
+
 Pages
 -----
 
@@ -81,7 +112,7 @@ A keyless context function must be annotated as returning a dict.
 Keyless means the decorator carries no key, whether written as ``@context``, ``@page.context``, or an aliased import.
 An ``async def`` context function is read the same way, by the return annotation it declares.
 
-Two fixes clear the report.
+One of the fixes below clears the report.
 Annotate the callable with a dict return type, either ``-> dict`` or a :class:`~typing.TypedDict`.
 Alternatively give the decorator a key, for example ``@context("name")``, which makes the context keyed and exempt from the check.
 
@@ -93,7 +124,7 @@ HTTP 400 from form submission
 
 The dispatcher rejected the request because ``_next_form_origin`` is missing or does not resolve against the URLconf.
 Every action POST needs the field, and the 400 answers before any access check, guard, or handler runs.
-Always render the form through ``{% form "name" %}`` or include both ``csrf_token`` and the ``_next_form_origin`` field by hand, set to the URL path of the page.
+Always render the form through ``{% form "name" %}`` or include both ``csrf_token`` and the ``_next_form_origin`` field by hand, set to the URL path of the page with its query string, which ``{{ request.get_full_path }}`` produces, see :doc:`/content/security/csrf-and-forms`.
 A form rendered by a hand-written view re-renders only when that view carries a ``next_page_path`` attribute, see :ref:`topics-forms-templates-handwritten-views`.
 Under :func:`django.conf.urls.i18n.i18n_patterns` the same 400 appears when the user switches the language between the render and the submit, because the posted origin keeps the old language prefix and no longer resolves.
 
@@ -108,6 +139,9 @@ When the token is fine, the 403 can come from an access guard.
 An authenticated user missing a ``Meta.permission_required`` permission gets ``PermissionDenied``, and so does one whose registered predicate refuses the bound row, see :ref:`topics-permissions`.
 A dynamic permission hook, ``check_permissions`` or ``has_object_permission``, returning ``False`` or raising ``PermissionDenied`` produces the same bare 403, see :ref:`topics-forms-actions-dynamic-guards`.
 See :ref:`topics-forms-actions-guards`.
+
+An action declared outside every page tree that states no access is refused with a 403 on every POST, which ``manage.py check`` reports as :checkcode:`next.forms.W019`.
+A ``Meta`` guard, ``Meta.public``, or the matching keywords of ``@action`` state that access.
 
 Form POST redirects to the login page
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -173,7 +207,7 @@ Component renders as an empty string
 
 The name passed to ``{% component %}`` did not resolve from the rendering template, and with ``DEBUG`` and ``STRICT_LOADING`` both off the tag renders an empty string and logs a warning.
 Turn on ``NEXT_FRAMEWORK["STRICT_LOADING"]`` to raise ``TemplateSyntaxError`` with a did-you-mean hint, or ``DEBUG`` to render a visible HTML comment in place of the component.
-See :doc:`/content/ref/template-tags` for the three outcomes.
+See :doc:`/content/ref/template-tags` for every outcome.
 
 next.components.E013 on a component.py that fails to import
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -189,14 +223,14 @@ Component prop does not resolve
 
 ``{% component "card" title=some_var %}`` resolves ``some_var`` from the parent template context.
 ``{% component "card" title="some_var" %}`` is a literal string.
-Pick the form that matches the value you want to pass.
+Pick the form that matches the value to pass.
 
 Component context returns a reserved key
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The render raises ``ValueError`` reading ``Component 'card' context returns 'title', reserved by the render path or by a prop of the calling tag``.
 An unkeyed ``@component.context`` returned a dict whose key names a prop of the ``{% component %}`` call site being rendered, a reserved render key such as ``children``, ``request``, or ``csrf_token``, or any key starting with ``slot_``.
-Rename the key, or register the value under an explicit ``@component.context("key")`` when overwriting is what you want.
+Rename the key, or register the value under an explicit ``@component.context("key")`` when overwriting is the intent.
 The error leaves the render instead of degrading to an empty string, so neither ``STRICT_LOADING`` nor ``DEBUG`` suppresses it.
 See :doc:`/content/topics/components` for the reserved set.
 
@@ -233,7 +267,7 @@ next.assets.W001 empty asset backends
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``manage.py check`` warns when ``ASSET_BACKENDS`` is empty.
-The framework falls back to the bundled ``StaticFilesBackend``, but you should either restore an explicit backend entry or accept that no custom chain is configured.
+The framework falls back to the bundled ``StaticFilesBackend``, so restore an explicit backend entry or accept that no custom chain is configured.
 
 next.assets.E003 duplicate BACKEND entries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -276,7 +310,7 @@ next.partial.W003 manifest version without manifest storage
 
 A partial backend sets ``VERSION`` to ``"manifest"`` explicitly while the staticfiles storage does not hash files into a manifest.
 The sentinel asks for a version stamp derived from a hashed manifest, so without one the asset-version guard stays silent and a deploy of new assets cannot ask an open client to reload.
-Switch the storage to a ``ManifestStaticFilesStorage``, or pin ``VERSION`` to an explicit string you bump on a deploy.
+Switch the storage to a ``ManifestStaticFilesStorage``, or pin ``VERSION`` to an explicit string that each deploy bumps.
 An entry that never names ``VERSION`` draws no warning here, because the default derives the stamp from ``ASSET_VERSION`` and from whatever the configured storage offers, and reports the case where neither answers as :checkcode:`next.partial.W006`.
 
 next.partial.W006 the asset version cannot move between deploys
@@ -293,10 +327,17 @@ Partial rendering
 Zone GET returns HTTP 400
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A response body of ``unknown zone`` means the requested name matches no ``{% zone %}`` in the composed page, or names one that may not render on its own, under a ``{% has_perm %}``, an ``{% if %}``, or a ``{% for %}`` of the page, or in the body of a component that decides what that part shows, or under a block tag from a module outside ``django.`` and ``next.``, which :checkcode:`next.partial.E011`, :checkcode:`next.partial.E004`, and :checkcode:`next.partial.E003` report at ``manage.py check``.
-Such a zone is refused to every user, so move the decision inside the zone, see :ref:`topics-permissions-zones`.
-A zone GET that answers 403 hit the access rule of the page itself, see :ref:`topics-permissions-tree`.
+A response body of ``unknown zone`` has one of these causes.
+
+- The requested name matches no ``{% zone %}`` in the composed page.
+- The zone sits under a ``{% for %}`` of the page, which :checkcode:`next.partial.E003` reports.
+- The zone sits under an ``{% if %}`` of the page or under a block tag from a module outside ``django.`` and ``next.``, which :checkcode:`next.partial.E004` reports.
+- The zone sits under a ``{% has_perm %}`` or in the body of a component that decides what that part shows, which :checkcode:`next.partial.E011` reports.
+
+A zone under such a decision is refused to every user, so move the decision inside the zone, see :ref:`topics-permissions-zones`.
 Check that ``data-next-target`` names the same string as the zone tag on the page that serves the request.
+
+A zone GET that answers 403 hit the access rule of the page itself, see :ref:`topics-permissions-tree`.
 A response body of ``zone in dynamic body`` means the page body comes from a ``render`` function, whose string or compiled template exists only per request, so there is no template source to render the slice standalone.
 Move the zone to a page whose body comes from a template source.
 
@@ -351,13 +392,14 @@ UnansweredParameterError
 The resolver raises ``UnansweredParameterError`` when a parameter with no default is one no provider fills.
 The message names the parameter, the callable, and the closest context key or URL kwarg the call received, and ``manage.py check`` reports the parameter as :checkcode:`next.deps.E008` before a request arrives.
 A default in the signature marks a value that may be absent, so such a parameter takes its default instead.
-Four common causes explain this.
+The common causes are listed below.
 
 - The parameter name is a typo of a context key or a URL kwarg.
   Fix the name, or read the value through a marker such as ``DUrl["id", int]`` that names it explicitly.
 
-- The parameter annotation is a string the resolver cannot evaluate, which happens under ``from __future__ import annotations`` when the annotated type is not importable at runtime, a ``TYPE_CHECKING``-only import being the usual case.
-  Drop that import in ``page.py``, the ``page.py`` modules that declare inherited context, ``component.py``, and provider modules if markers stop resolving.
+- The parameter annotation is a string the resolver cannot evaluate, a ``TYPE_CHECKING``-only import being the usual case.
+  It happens under ``from __future__ import annotations`` on any supported Python, and on Python 3.14 and later without that import too, where the resolver reads the annotations of such a callable as their source text.
+  Import every type a DI parameter names at module top level, and drop the future import in ``page.py``, the ``page.py`` modules that declare inherited context, ``component.py``, and provider modules if markers stop resolving.
 
 - No registered provider covers the marker type, see `Custom marker not handled`_.
 
@@ -384,7 +426,7 @@ The snippet below resolves a callable shaped like ``fetch_note``, the ``@context
 
 Import the real ``fetch_note`` directly when the page module sits at an importable path.
 ``resolve_call`` returns the kwargs dict the resolver would pass to the callable.
-Use ``make_resolution_context`` from the same module when you need finer control over the request, form, URL kwargs, or context data supplied to the resolver.
+Use ``make_resolution_context`` from the same module for finer control over the request, form, URL kwargs, or context data supplied to the resolver.
 
 Custom marker not handled
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -456,7 +498,7 @@ Two pages collide under the same URL pattern
 
 The system check :checkcode:`next.urls.E007` reports when the same Django URL pattern is produced from multiple sources.
 This happens when two backends each walk a directory that maps to the same logical path.
-Verify that ``DIRS`` and ``APP_DIRS`` in your page backends do not overlap.
+Verify that ``DIRS`` and ``APP_DIRS`` in the page backends do not overlap.
 
 Routes do not refresh
 ~~~~~~~~~~~~~~~~~~~~~
@@ -488,7 +530,7 @@ STRICT_CONTEXT causes unexpected exceptions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When ``STRICT_CONTEXT = True`` in ``NEXT_FRAMEWORK``, any context processor that raises ``TypeError``, ``ValueError``, ``AttributeError``, or ``KeyError`` re-raises the exception instead of logging a warning and continuing.
-This is recommended in production to surface misconfigured processors immediately, but can expose exceptions in processors you did not write.
+This is recommended in production to surface misconfigured processors immediately, but can expose exceptions in third-party processors.
 To debug, disable ``STRICT_CONTEXT`` temporarily and read the logged warning to identify the offending processor.
 See :ref:`ref-settings` for the full description of this key.
 

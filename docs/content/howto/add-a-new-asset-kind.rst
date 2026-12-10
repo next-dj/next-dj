@@ -115,7 +115,8 @@ A repeated ``register`` call with the same parameters is idempotent, but registe
    }
 
 A custom renderer costs the kind its client insertion verb, so its assets render on a full page render and are skipped on a partial render.
-``manage.py check`` warns about the kind for that reason.
+``manage.py check`` reports the kind as :checkcode:`next.assets.W016` for that reason.
+Register the kind with ``patchable=False`` when its assets belong to the full-page render alone, which declares the split and silences the warning, see :ref:`topics-assets-asset-kinds-full-render`.
 Keep ``render_module_tag`` from the walkthrough when the assets must also arrive through a patch envelope.
 
 Verification
@@ -125,7 +126,7 @@ Reload the page and inspect the HTML source.
 A script tag points at the JSX file.
 
 Run ``uv run python manage.py check``.
-The walkthrough registration reports no warnings, and the custom-renderer variant reports one warning for the ``jsx`` kind, the missing insertion verb.
+The walkthrough registration reports no warnings, and the custom-renderer variant reports :checkcode:`next.assets.W016` for the ``jsx`` kind unless it is registered with ``patchable=False``.
 
 See also
 --------

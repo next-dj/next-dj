@@ -21,7 +21,7 @@ Walkthrough
 Add the middleware
 ~~~~~~~~~~~~~~~~~~
 
-Without the middleware a streamed page still compresses itself and every other response leaves plain, so a project adds one line directly below ``SecurityMiddleware`` to compress the rest.
+Without the middleware a streamed page still compresses itself and every other response is sent uncompressed, so a project adds one line directly below ``SecurityMiddleware`` to compress the rest.
 
 .. code-block:: python
    :caption: config/settings.py
@@ -121,7 +121,7 @@ A plain Django view takes the ``no_compress`` decorator of ``next.compression``.
 
    @no_compress
    def statement(request: HttpRequest) -> HttpResponse:
-       return HttpResponse(render_statement(request))
+       return HttpResponse("Statement")
 
 Decide who compresses when a proxy sits in front
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -154,7 +154,7 @@ Asking with ``Accept-Encoding: identity`` returns no ``Content-Encoding``.
 Check from outside the proxy as well, since only that request shows whether a layer in between changed the answer.
 
 A test asks for the coding and decodes the body.
-The tests read two pages of the project, ``/``, whose body holds ``It works`` and runs over ``MIN_SIZE`` bytes, since a smaller body leaves plain, and ``/stats/``, which has a ``loading.djx`` and streams.
+The tests read two pages of the project, ``/``, whose body holds ``It works`` and runs over ``MIN_SIZE`` bytes, since a smaller body is sent uncompressed, and ``/stats/``, which has a ``loading.djx`` and streams.
 
 .. code-block:: python
    :caption: tests/test_compression.py

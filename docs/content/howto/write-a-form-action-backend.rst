@@ -45,7 +45,7 @@ An unknown UID raises ``Http404`` from the parent dispatch, so no audit row is w
 Register the backend.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "FORM_ACTION_BACKENDS": [
@@ -58,56 +58,52 @@ The custom backend replaces ``RegistryFormActionBackend`` because it already inh
 Block a dispatch
 ~~~~~~~~~~~~~~~~
 
-Return an ``HttpResponse`` before calling ``super().dispatch`` to short circuit.
-
-.. code-block:: python
-   :caption: notes/backends.py
-
-   from django.http import HttpResponse, HttpResponseBase
-
-   from next.forms import RegistryFormActionBackend
-
-   class RateLimitedBackend(RegistryFormActionBackend):
-       def dispatch(self, request, uid) -> HttpResponseBase:
-           if self._over_limit(request):
-               return HttpResponse(status=429)
-           return super().dispatch(request, uid)
-
-       def _over_limit(self, request) -> bool:
-           return False
-
-Read an option
-~~~~~~~~~~~~~~
-
-A backend reads its own settings from the ``OPTIONS`` dict of its config entry.
-The factory passes the whole config entry to the constructor, so declare ``__init__`` and pull ``OPTIONS`` out of it.
+Return a response before calling ``super().dispatch`` to short circuit.
+The backend below pauses every submission while a cache key is set, a switch an operator flips during an incident, and reads the cache alias from the ``OPTIONS`` of its entry.
 
 .. code-block:: python
    :caption: notes/backends.py
 
    from typing import Any
 
+   from django.core.cache import caches
+   from django.http import HttpRequest, HttpResponse, HttpResponseBase
+
    from next.forms import RegistryFormActionBackend
 
-   class RateLimitedBackend(RegistryFormActionBackend):
+   PAUSE_KEY = "forms-paused"
+
+   class PausableBackend(RegistryFormActionBackend):
        def __init__(self, config: dict[str, Any] | None = None) -> None:
            super().__init__(config)
            options = (config or {}).get("OPTIONS", {})
-           self._limit = options.get("RATE_PER_MINUTE", 60)
+           self.cache_alias = options.get("CACHE_ALIAS", "default")
+
+       def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
+           if caches[self.cache_alias].get(PAUSE_KEY):
+               return HttpResponse("Submissions are paused.", status=503, headers={"Retry-After": "300"})
+           return super().dispatch(request, uid)
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "FORM_ACTION_BACKENDS": [
            {
-               "BACKEND": "notes.backends.RateLimitedBackend",
-               "OPTIONS": {"RATE_PER_MINUTE": 30},
+               "BACKEND": "notes.backends.PausableBackend",
+               "OPTIONS": {"CACHE_ALIAS": "default"},
            },
        ]
    }
 
-Forward ``config`` to ``super().__init__`` so the registry is set up before you read any option.
+The factory passes the whole config entry to the constructor, so ``__init__`` forwards it to ``super().__init__`` before it reads any option.
+``cache.set("forms-paused", True)`` in ``manage.py shell`` pauses every action of the site, and deleting the key resumes them.
+The lookup runs per request through ``caches``, which hands each thread its own cache connection.
+:doc:`rate-limit-form-actions` counts submissions in the same place.
+
+.. seealso::
+
+   :ref:`ref-forms-overridable-surface` lists every member a backend subclass overrides and the contract each one keeps.
 
 Change the invalid envelope
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -134,7 +130,7 @@ Override ``shape_response`` to change the envelope without touching the HTML, fo
 A valid submission whose handler returns ``None`` leaves the pipeline as a ``RESULT`` outcome.
 Its default envelope re-renders the origin without re-entering ``shape_response``, so the 422 override never touches successful submissions.
 Override ``render_invalid_page`` instead when only the error HTML changes and the envelope stays as shipped, keeping its keyword-only ``uid`` parameter, which every caller passes.
-See :doc:`/content/topics/forms/backends` for the two customisation layers and the ``ActionOutcome`` fields.
+See :doc:`/content/topics/forms/backends` for the customisation layers and the ``ActionOutcome`` fields.
 
 .. warning::
 
@@ -167,36 +163,41 @@ A from-scratch backend overrides the hook so its actions participate in checks s
            yield from self._metas.values()
 
 The fragment shows only the storage and the hook.
-A from-scratch backend also implements the four abstract methods ``register_action``, ``get_action_url``, ``generate_urls``, and ``dispatch``, which fill and consume ``self._metas``.
+A from-scratch backend also implements the abstract methods ``register_action``, ``get_action_url``, ``generate_urls``, and ``dispatch``, which fill and consume ``self._metas``.
 The yielded values carry the required ``name``, ``uid``, ``file_path``, and ``scope`` fields, the target, and the access ``guard``, the same ``ActionMeta`` ``get_meta`` returns.
 
 Mount a view of your own
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-A backend whose ``generate_urls`` mounts its own view applies ``next.transactions.skip_atomic_requests`` to the final callable, after every decorator, so ``ATOMIC_REQUESTS`` leaves it alone.
-The view then opens the transaction itself, the one ``atomic_scope`` names for the action under the ``TRANSACTIONS`` rule and its ``atomic`` choice.
+A backend whose ``generate_urls`` mounts its own view wraps it as the bundled view is wrapped, in ``csrf_enforced``, ``require_http_methods(["GET", "POST"])``, and ``login_not_required``, see :ref:`the duties of a from-scratch backend <topics-forms-backends-duties>` for every security duty it owes.
+It applies ``next.transactions.skip_atomic_requests`` to the final callable, after every decorator, so ``ATOMIC_REQUESTS`` leaves it alone.
+A ``dispatch`` that delegates to ``FormActionDispatch.dispatch`` opens no transaction of its own, since the pipeline opens the one ``atomic_scope`` names once the access checks pass.
+Only a backend that runs the handler itself opens that transaction, through ``request_atomic(atomic_scope(request, RequestKind.ACTION, meta.atomic))``.
 
 .. code-block:: python
    :caption: notes/backends.py
 
-   from django.http import HttpRequest, HttpResponseBase
+   from django.contrib.auth.decorators import login_not_required
+   from django.http import HttpRequest, HttpResponseBase, HttpResponseNotFound
    from django.urls import URLPattern, path
-   from django.views.decorators.http import require_POST
+   from django.views.decorators.http import require_http_methods
 
    from next.forms import FormActionBackend
-   from next.requests import RequestKind
-   from next.transactions import atomic_scope, request_atomic, skip_atomic_requests
+   from next.forms.backends import csrf_enforced
+   from next.forms.dispatch import FormActionDispatch
+   from next.transactions import skip_atomic_requests
 
    class CustomBackend(FormActionBackend):
        def generate_urls(self) -> list[URLPattern]:
-           view = require_POST(self.dispatch)
-           return [path("_custom/form/<str:uid>/", skip_atomic_requests(view))]
+           guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
+           view = skip_atomic_requests(login_not_required(guarded))
+           return [path("_custom/form/<str:uid>/", view)]
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
-           meta = self._metas[uid]
-           scope = atomic_scope(request, RequestKind.ACTION, meta.atomic)
-           with request_atomic(scope):
-               return self._run(request, meta)
+           meta = self._metas.get(uid)
+           if meta is None:
+               return HttpResponseNotFound()
+           return FormActionDispatch.dispatch(self, request, meta.name, meta)
 
 Verification
 ------------

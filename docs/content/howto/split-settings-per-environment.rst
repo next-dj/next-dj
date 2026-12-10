@@ -61,6 +61,17 @@ Define ``NEXT_FRAMEWORK`` here in full so the framework configuration has one so
 
    ROOT_URLCONF = "config.urls"
 
+   TEMPLATES = [
+       {
+           "BACKEND": "next.templates.NextTemplates",
+           "DIRS": [],
+           "APP_DIRS": True,
+           "OPTIONS": {
+               "context_processors": ["django.template.context_processors.request"],
+           },
+       },
+   ]
+
    NEXT_FRAMEWORK = {
        "PAGE_BACKENDS": [
            {
@@ -72,6 +83,7 @@ Define ``NEXT_FRAMEWORK`` here in full so the framework configuration has one so
    }
 
 ``next`` stays above ``django.contrib.staticfiles`` so its ``runserver`` wins, as :ref:`the install guide explains <intro-install-app-order>`.
+The ``TEMPLATES`` entry names ``next.templates.NextTemplates``, the backend every page, layout, and component compiles on, see :doc:`/content/ref/settings`.
 
 Override for development
 ~~~~~~~~~~~~~~~~~~~~~~~~

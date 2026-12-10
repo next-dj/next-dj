@@ -1,4 +1,4 @@
-.. _topics-sitemaps:
+.. _topics-seo-sitemaps:
 
 Sitemaps
 ========
@@ -34,6 +34,8 @@ A ``sitemap.py`` below the top of the tree is never read, and the checks say so.
 
 ``django.contrib.sitemaps`` sits in ``INSTALLED_APPS`` with ``APP_DIRS`` on the Django template backend, because the XML is rendered from the ``sitemap.xml`` and ``sitemap_index.xml`` templates it ships.
 A site closed to search answers 404 for every sitemap address, see :doc:`site`.
+
+.. _topics-seo-sitemaps-static:
 
 Static routes
 -------------
@@ -78,7 +80,7 @@ A generator is read into a list first, so a large table belongs in a ``QuerySet`
 A sliced ``QuerySet`` must be ordered, and a string or a mapping is no sequence of rows, so both raise a ``TypeError`` naming the callable.
 A tree that a ``pages()`` include mounts under a prefix with a parameter lists no static route, since the prefix needs kwargs that only an items callable gives.
 
-Each row becomes one URL in one of three ways.
+Each row becomes one URL, and its shape decides how.
 A ``SitemapEntry`` carries its own ``kwargs``, ``lastmod``, ``changefreq``, and ``priority``, a mapping is read as the kwargs alone, and any other row, a model instance among them, needs ``kwargs=`` on the decorator, a callable answering the kwargs of the row.
 ``lastmod="updated_at"`` names the column or key the date of each row is read from.
 A row that none of these reverses is a ``TypeError`` naming the callable.
@@ -190,4 +192,4 @@ See also
    :doc:`robots` for the ``Sitemap:`` line.
    :doc:`quickstart` for the first sitemap of a site.
    :doc:`/content/ref/seo` for ``sitemap``, ``SitemapEntry``, and the errors.
-   :repo:`wiki <tree/main/examples/wiki>` for items read off a table and :repo:`search-catalog <tree/main/examples/search-catalog>` for three dynamic routes listed through ``SitemapEntry`` behind ``cache``.
+   :repo:`wiki <tree/main/examples/wiki>` for items read off a table and :repo:`search-catalog <tree/main/examples/search-catalog>` for dynamic routes listed through ``SitemapEntry`` behind ``cache``.

@@ -3,10 +3,10 @@
 Permissions
 ===========
 
-next.dj checks object permissions in Django's own vocabulary.
+One predicate decides a form submission, a link, and a button, because the ``Meta.permission_required`` guard of a form and the ``{% has_perm %}`` tag ask the same question.
+next.dj asks it in Django's own vocabulary.
 A permission is a string ``app_label.codename``, code asks ``user.has_perm(perm, obj)``, and the backends listed in ``AUTHENTICATION_BACKENDS`` answer.
 An application declares a predicate per permission in its ``permissions.py``, and ``ObjectPermissionBackend`` answers ``has_perm`` from those predicates.
-The ``Meta.permission_required`` guard of a form and the ``{% has_perm %}`` tag ask the same question, so one predicate decides a submission, a link, and a button.
 A page and a component declare the login and the permissions they require in the same words, and the framework checks them on the page, its actions, and its zones, see `Access on the page tree`_.
 
 .. contents::
@@ -48,7 +48,7 @@ The ``permissions.py`` of an application binds each permission name to a predica
    add_perm("notes.edit_note", can_edit)
    add_perm("notes.delete_note", is_owner)
 
-A predicate is a plain function with one of three signatures, and a check passes it exactly the arguments it declares.
+A predicate is a plain function with one of the signatures below, and a check passes it exactly the arguments it declares.
 
 .. code-block:: python
    :caption: notes/permissions.py
@@ -76,6 +76,7 @@ Every predicate that takes ``obj`` accepts ``None`` for it and answers the model
 ``user.has_perm(perm)``, ``{% if perms.notes.edit_note %}``, ``{% if perms.notes %}``, and ``user.get_all_permissions()`` all call the predicates with ``None``.
 ``user.has_module_perms(app_label)`` does too, and the admin index calls it for every application.
 A predicate that reads an attribute of ``obj`` without the ``None`` check raises there, which turns the admin index into a server error for every staff user.
+A predicate that answers ``True`` for ``None`` grants the permission wherever a check names no object, such as a ``page.permission_required()`` without ``obj``, the guard of a form that creates a row, and ``{% if perms %}``.
 
 A rule over several conditions combines them with ``and``, ``or``, and ``not`` in the body of one predicate, as ``can_edit`` does above by calling the two others as the plain functions they are.
 Python stops once the answer is known, so the order of the operands decides which query runs first.
@@ -92,10 +93,20 @@ A registered name that is also a model permission, such as ``notes.change_note``
 ``ModelBackend`` answers nothing once an object is given, so on a row the predicate is the only authority, and a grant through a group or a user permission counts only on the model-level question, where its holder passes whatever the predicate says.
 
 The ``next`` application imports the ``permissions.py`` of every installed application at startup, after every ``deps.py`` and before any ``forms.py``, the way Django's admin imports every ``admin.py``.
-A callable outside the three signatures still imports, and ``manage.py check`` reports it as :checkcode:`next.permissions.E001` with the permission it guards and the reason.
+A callable outside these signatures still imports, and ``manage.py check`` reports it as :checkcode:`next.permissions.E001` with the permission it guards and the reason.
 
 A predicate is synchronous and may query the database.
 It reads nothing but the user and the object, so a decision that needs the request, the tenant, or a captured URL kwarg belongs to a form hook, see `Forms`_.
+
+.. _topics-permissions-packages:
+
+Shipping predicates from a package
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A reusable application ships its predicates in a ``permissions.py`` of its own package, and the startup import registers them once a project lists the application in ``INSTALLED_APPS``.
+The project lists ``ObjectPermissionBackend`` as shown in `The backend`_, and the predicates of the package then answer ``Meta.permission_required``, ``{% has_perm %}``, and the access of a ``page.py`` like the project's own.
+Naming each permission after the app label of the package keeps it apart from the names of the project, and a second predicate under a taken name raises ``PermissionAlreadyRegisteredError`` rather than replacing the first.
+See :ref:`topics-extending-packaging` for the other modules a package ships the same way.
 
 The backend
 -----------
@@ -242,10 +253,10 @@ Forms
 
    from notes.models import Note
 
-   import next.forms
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -255,7 +266,8 @@ Forms
        def get_form_kwargs(cls, note: DObject[Note]) -> dict[str, Any]:
            return {"instance": note}
 
-The rule of the page tree the action belongs to runs first, see `Access on the page tree`_, and the static guard follows, so an anonymous visitor is redirected to ``LOGIN_URL`` and an unregistered permission is checked before the form binds, as it is for every model permission.
+The login of the static guard runs first, since it reads no row, so an anonymous visitor is redirected to ``LOGIN_URL`` before any page admission.
+The rule of the page tree the action belongs to runs next, see `Access on the page tree`_, and the permissions of the static guard follow, so an unregistered permission is checked before the form binds, as it is for every model permission.
 A registered permission waits for the bound form and is checked once, as ``user.has_perm(perm, form.instance)`` for a ``ModelForm`` that edits a saved row.
 A ``ModelForm`` that creates a record and a plain ``Form`` pass ``None``, the model-level question.
 A rule on the parent row a record is created under goes into ``has_object_permission`` or into the access of the page as ``permission_required(perm, obj=DObject[Model])``, see :ref:`topics-access`.

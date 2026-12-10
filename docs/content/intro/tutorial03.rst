@@ -1,7 +1,9 @@
 .. _intro-tutorial03:
 
-Components and assets
-=====================
+Tutorial part 3: Components and assets
+======================================
+
+This is part 3 of the Notes tutorial, and it continues from :doc:`tutorial02`.
 
 Goal
 ----
@@ -12,7 +14,6 @@ The component ships its own CSS and JS, and both files load through the asset co
 Prerequisites
 -------------
 
-You have finished :doc:`tutorial02`.
 The root layout publishes ``site_name``, ``tagline``, and ``note_count``.
 The detail page at ``/notes/<id>/`` renders one note from the URL.
 
@@ -30,6 +31,11 @@ Under ``DEBUG`` the tag emits an HTML comment such as ``<!-- next: component 'no
 The framework treats the folder name as the component name.
 
 Create the directory and a starter template.
+
+.. code-block:: bash
+   :caption: shell
+
+   mkdir -p notes/pages/_components/note_card
 
 .. code-block:: jinja
    :caption: notes/pages/_components/note_card/component.djx
@@ -58,7 +64,7 @@ Replace the inline markup in the index template with a call to ``note_card``.
      {% endfor %}
    </ul>
 
-The ``{% component "note_card" %}`` tag does three things in one line.
+The ``{% component "note_card" %}`` tag does several things in one line.
 It resolves the component by name, runs any context functions declared in a ``component.py``, and renders the component template inside the loop iteration.
 
 Reload ``/`` and confirm that the page still lists both notes.
@@ -113,6 +119,7 @@ Tell the layout where to emit the collected style and script tags.
    <!doctype html>
    <html>
      <head>
+       <meta charset="utf-8">
        <title>{{ site_name }}</title>
        {% collect_styles %}
      </head>
@@ -133,14 +140,14 @@ The ``{% collect_styles %}`` tag emits one ``<link>`` per discovered stylesheet.
 Each asset is deduplicated by its URL, so the same file referenced from two components is emitted once.
 
 Reload ``/`` and confirm that the served HTML now contains ``<link rel="stylesheet" href="/static/next/components/notes/pages/note_card.css">``.
-The served name comes from the component and its page tree rather than from the filename on disk.
-The file is ``component.css`` inside the ``note_card`` folder of the ``notes/pages`` tree, and the pipeline publishes it under the logical name ``components/notes/pages/note_card`` in the ``next/`` staticfiles namespace.
+The served name comes from the component and its page tree, and :ref:`topics-assets-name-resolution-colocated` explains how it is built.
 
 Add co-located JavaScript
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Co-located scripts work the same way.
 Add a small enhancement that toggles a class when a card is clicked outside its title link.
+The script calls the global ``Next`` object, the client runtime of the framework, which ``{% collect_scripts %}`` loads together with the collected scripts.
 
 .. code-block:: javascript
    :caption: notes/pages/_components/note_card/component.js
@@ -202,33 +209,144 @@ Reload ``/`` and confirm that each note shows a short preview, capped at twelve 
 Checkpoint
 ----------
 
-Your project tree now looks like this.
+The index lists notes through the ``note_card`` component, which carries its own template, Python context, CSS, and JS.
+The layout emits the collected assets through ``{% collect_styles %}`` and ``{% collect_scripts %}``.
 
 .. code-block:: text
-   :caption: notes layout
+   :caption: project tree
 
-   notes/
-     models.py
-     migrations/
-     pages/
-       layout.djx
-       page.py
-       template.djx
-       _components/
-         note_card/
-           component.djx
-           component.py
-           component.css
-           component.js
-       notes/
+   notes-site/
+     manage.py
+     config/
+       settings.py
+       urls.py
+     notes/
+       models.py
+       migrations/
+         0001_initial.py
+       pages/
          layout.djx
-         [int:id]/
-           page.py
-           template.djx
+         page.py
+         template.djx
+         _components/
+           note_card/
+             component.css
+             component.djx
+             component.js
+             component.py
+         notes/
+           layout.djx
+           [int:id]/
+             page.py
+             template.djx
 
-The index lists notes through the ``note_card`` component.
-The component carries its own template, Python context, CSS, and JS.
-The layout pulls both ``{% collect_styles %}`` and ``{% collect_scripts %}`` from the asset pipeline.
+The files this part created or changed read as follows.
+
+.. dropdown:: notes/pages/layout.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/layout.djx
+
+      <!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <title>{{ site_name }}</title>
+          {% collect_styles %}
+        </head>
+        <body>
+          <header>
+            <a href="{% url 'next:page_' %}"><h1>{{ site_name }}</h1></a>
+            <p>{{ tagline }} ({{ note_count }} notes)</p>
+          </header>
+          <main>
+            {% template %}
+          </main>
+          {% collect_scripts %}
+        </body>
+      </html>
+
+.. dropdown:: notes/pages/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/template.djx
+
+      <ul class="note-list">
+        {% for note in notes %}
+          <li>{% component "note_card" %}</li>
+        {% endfor %}
+      </ul>
+
+.. dropdown:: notes/pages/_components/note_card/component.css
+
+   .. code-block:: css
+      :caption: notes/pages/_components/note_card/component.css
+
+      .note-card {
+        border: 1px solid #ddd;
+        border-radius: 8px;
+        padding: 1rem;
+        margin-bottom: 0.75rem;
+      }
+
+      .note-card header {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+
+      .note-card time {
+        color: #888;
+        font-size: 0.85rem;
+      }
+
+      .note-card--expanded {
+        transform: scale(1.02);
+        background: #f5f5f5;
+      }
+
+.. dropdown:: notes/pages/_components/note_card/component.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/_components/note_card/component.djx
+
+      <article class="note-card">
+        <header>
+          <a href="{% url 'next:page_notes_int_id' id=note.id %}">{{ note.title }}</a>
+          <time datetime="{{ note.created_at|date:'c' }}">{{ note.created_at|date:'Y-m-d H:i' }}</time>
+        </header>
+        {% if preview %}<p>{{ preview }}</p>{% endif %}
+      </article>
+
+.. dropdown:: notes/pages/_components/note_card/component.js
+
+   .. code-block:: javascript
+      :caption: notes/pages/_components/note_card/component.js
+
+      const wired = new WeakSet();
+
+      Next.partial.onMount(".note-card", (card) => {
+        if (wired.has(card)) return;
+        wired.add(card);
+        card.addEventListener("click", (event) => {
+          if (event.target.closest("a")) return;
+          card.classList.toggle("note-card--expanded");
+        });
+      });
+
+.. dropdown:: notes/pages/_components/note_card/component.py
+
+   .. code-block:: python
+      :caption: notes/pages/_components/note_card/component.py
+
+      from notes.models import Note
+
+      from next import component
+
+      @component.context("preview")
+      def preview(note: Note) -> str:
+          words = note.body.split()
+          return " ".join(words[:12])
 
 Common pitfalls
 ---------------
@@ -244,7 +362,7 @@ CSS does not load.
    The default stem registry only collects assets that match the component stem.
 
 JavaScript loads twice.
-   Two ``{% collect_scripts %}`` calls in the same template emit duplicate tags.
+   Deduplication runs over the collected assets, and every ``{% collect_scripts %}`` tag receives the whole deduplicated list, so a second tag repeats it.
    Place the directive only inside the outermost layout.
 
 Component context not resolved.

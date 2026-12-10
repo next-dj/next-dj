@@ -22,7 +22,7 @@ Resolver
 Import it as ``from next.deps import current_resolver`` when you need to call ``current_resolver().resolve_dependencies`` from a custom provider or a test helper.
 
 ``DEPENDENCY_RESOLVER`` selects the class the singleton takes on, and it accepts any ``DependencyResolver`` subclass.
-Two classes ship with the framework, the default ``next.deps.DependencyResolver`` that compiles an injection plan per callable and ``next.deps.linear.LinearDependencyResolver``, the plan-free reference implementation the compiled path is checked against.
+The framework ships the default ``next.deps.DependencyResolver`` that compiles an injection plan per callable and ``next.deps.linear.LinearDependencyResolver``, the plan-free reference implementation the compiled path is checked against.
 See :doc:`settings` for the key and its default.
 
 Providers
@@ -70,13 +70,15 @@ Introspection
 
 .. automodule:: next.deps.introspect
    :members:
-   :exclude-members: HINT_ERRORS, IntrospectKey
+   :exclude-members: IntrospectKey
 
 ``cached_signature``, ``cached_type_hints`` and ``cached_accepts_var_keyword`` read one fact off a callable and memoise it under that callable, so a plan compile and a provider asking the same question pay for the read once.
+``cached_signature`` memoises ``next.introspect.signature_of``, which returns the signature with every annotation as its source text when one of them fails to evaluate, so a callable whose annotation names a type never defined at runtime still has parameters to resolve on any supported Python.
 The memos are bounded, because a dev reload mints a fresh function object per save and each one would otherwise stay pinned with its globals.
 ``prepared_parameter`` is the parameter preparation both the plan compiler and the plan-free resolver fill from, so the second opinion they hold each other to is the choice of provider rather than the shape of the parameter.
-``IntrospectKey`` is the key all three memos and the plan cache share, a callable paired with a bound flag, and ``HINT_ERRORS`` is the tuple of everything an annotation expression is allowed to fail with.
-Both are type aliases or plain constants rather than classes, so they carry no members of their own.
+``IntrospectKey`` is the key those memos and the plan cache share, a callable paired with a bound flag.
+It is a type alias rather than a class, so it carries no members of its own.
+``next.introspect.HINT_ERRORS`` is the tuple of everything an annotation expression is allowed to fail with, and both resolvers and the checks catch it when the hints of a callable do not resolve.
 
 Plan
 ~~~~
@@ -87,7 +89,7 @@ Plan
 
 ``ParameterFiller`` is a callable taking the ``ResolutionContext`` and returning one parameter value.
 ``ParameterPlan`` pairs a parameter name with the providers the signature could not rule out, its marker, and the ``inspect.Parameter`` itself, and ``InjectionPlan`` is the tuple of those the resolver replays.
-The three are type aliases rather than classes, so they carry no members of their own.
+They are type aliases rather than classes, so they carry no members of their own.
 
 Registry
 ~~~~~~~~
@@ -184,7 +186,7 @@ See :doc:`signals` for the ``provider_registered`` signal and the ``batch_starte
 Checks
 ------
 
-``next.deps.checks`` registers the ``DObject`` checks, which read annotations, routes, and registries without running a query.
+``next.deps.checks`` registers the ``DObject`` checks and the injection checks, which read annotations, routes, and registries without running a query.
 
 - :checkcode:`next.deps.E001` reports a model whose default manager has no ``visible_to``, named by a ``DObject`` parameter or by an ``obj=DObject[Model]`` of an access declaration.
 - :checkcode:`next.deps.E002` reports a page ``DObject`` whose parent no earlier context callable provides.
@@ -194,6 +196,8 @@ Checks
 - :checkcode:`next.deps.E006` reports a ``DObject`` on a callable whose type hints do not resolve, which raises ``TypeError`` on every resolve.
 - :checkcode:`next.deps.W001` reports a page ``DObject`` whose full route, with every prefix and include around the tree, hands it no kwarg of its name.
 - :checkcode:`next.deps.E007` reports an ``obj=DObject[Model]`` of a ``page.py`` when the route of a page the declaration binds captures no kwarg named after the ``model_name`` of the model.
+- :checkcode:`next.deps.E008` reports a parameter with no default that no provider fills where its callable runs, which raises ``UnansweredParameterError`` at runtime.
+- :checkcode:`next.deps.E009` reports a ``DUrl``, ``DQuery``, or by-name URL kwarg parameter annotated with a type no text reads as, which raises ``TypeError`` at runtime.
 
 A ``Depends`` name nothing registered raises ``UnknownDependencyError`` at resolve time, with a ``Did you mean`` hint naming the closest registered dependency.
 See :doc:`system-checks` for the exact conditions.

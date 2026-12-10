@@ -3,12 +3,19 @@
 Assets
 ======
 
-The asset pipeline discovers co-located CSS, JS, and module files, deduplicates them within a request, and injects them into HTML.
+In plain Django a stylesheet or script for one page or component costs a static file path, a tag repeated in every template that needs it, and the discipline to remove the tag when the markup goes.
+The asset pipeline discovers the CSS, JS, and module files that sit beside a page, layout, or component, deduplicates them within a request, and injects them into HTML.
+A page then loads the assets of what it rendered, and a component that does not render adds no tag.
+
+.. rubric:: Read first
+
+:doc:`overview` gives the steps a project takes and the reasons behind co-location, :doc:`co-located-files` names the files, and :doc:`template-tags` places them in the layout.
+The pages under Mechanics and Extending serve a project that changes how the pipeline behaves.
 
 .. rubric:: Concepts
 
 :doc:`overview`
-   The mental model behind the pipeline.
+   The steps a project takes, what co-location costs, and the parts of the pipeline.
 
 :doc:`co-located-files`
    How asset files are paired with pages and components.

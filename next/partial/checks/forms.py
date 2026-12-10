@@ -10,6 +10,7 @@ from django.core.checks import CheckMessage, Tags
 from next.checks import NEXT, register
 from next.forms.backends import FormActionBackend
 from next.forms.manager import form_action_manager
+from next.introspect import signature_of
 from next.pages.checks.composed import iter_composed_pages
 from next.partial.codes import W_FORM_BACKEND_NOT_AWARE, W_FORM_IN_FOR_NO_KEY
 from next.partial.keys import KEY_ATTR, TARGET_ATTR
@@ -120,7 +121,7 @@ def _hook_function(override: object) -> tuple[object, str | None]:
         return override.__func__, None
     if not inspect.isfunction(override):
         return override, None
-    return override, next(iter(inspect.signature(override).parameters), None)
+    return override, next(iter(signature_of(override).parameters), None)
 
 
 def _consults_shaper(backend_class: type) -> bool:

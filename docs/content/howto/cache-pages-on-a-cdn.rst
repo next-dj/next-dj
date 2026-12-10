@@ -31,7 +31,7 @@ A page behind a login, a permission, or a guard step is never shared, and ``mana
 The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "next.middleware.SharedCacheGuardMiddleware",
@@ -51,7 +51,7 @@ Under the default ``CSRF_DELIVERY = "auto"`` a shared page renders its ``{% form
 The runtime fetches a fresh token the first time the visitor focuses or presses inside a form, and before the first unsafe request at the latest, so a page cached for a day never posts a stale token.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {"CSRF_DELIVERY": "auto"}
 
@@ -133,7 +133,7 @@ A page whose boundaries are all ``stream`` or ``inline`` mints no token and stay
 ``"none"`` binds nobody, so the token and the shell stay shared.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "DEFER": {"TOKENS": {"OPTIONS": {"BINDING": "none"}}},
@@ -165,4 +165,4 @@ See also
 
    :doc:`/content/topics/caching` for ``cache``, ``headers``, and the rules that make a page private.
    :doc:`/content/security/csrf-and-forms` for the token delivery modes and :doc:`/content/ref/csrf` for the endpoint.
-   :doc:`/content/topics/partial-rendering/reference` for the partial request headers.
+   :doc:`/content/ref/partial-protocol` for the partial request headers.

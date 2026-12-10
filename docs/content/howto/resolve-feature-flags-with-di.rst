@@ -210,8 +210,8 @@ Set ``enabled`` to ``False`` and save.
 The ``post_save`` receiver drops the cached entry, the next ``get_cached_flag`` call refetches, and the banner collapses to an empty string.
 
 A second context function that also asks for ``DFlag[Flag]`` triggers the provider again on the same request.
-``get_cached_flag`` shares Django's :class:`~django.core.cache.backends.locmem.LocMemCache` entry, so the lookup is served from process memory rather than the database.
-The framework cache holds named ``Depends`` values and ``DObject`` rows, so identity across calls comes from the LocMem cache the helper builds.
+``get_cached_flag`` reads the ``default`` cache, so the lookup is served from the cache rather than the database, as an equal copy of the row rather than the same object.
+The framework cache holds the values of ``Depends("name")`` and ``Depends(factory)`` and the ``DObject`` rows, and a custom provider's result is not among them.
 
 See also
 --------
@@ -220,4 +220,4 @@ See also
 
    :doc:`/content/topics/dependency-injection` for markers, providers, and the request-scoped cache.
    :doc:`/content/topics/components` for composite components and the ``render`` function.
-   ``examples/feature-flags`` for the complete runnable project.
+   :repo:`feature-flags <tree/main/examples/feature-flags>` for the complete runnable project.

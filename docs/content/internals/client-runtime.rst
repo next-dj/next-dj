@@ -14,7 +14,7 @@ This page explains the build, how a chunk joins the runtime, how a protocol cons
 The build
 ---------
 
-``make build-js`` runs ``next/client/build.mjs``, which does two things in order.
+``make build-js`` runs ``next/client/build.mjs``, which runs the steps below in order.
 
 1. It runs ``next/assets/protocol.py`` to write ``next/client/protocol.gen.ts`` from the Python constants of the wire protocol.
 2. It compiles every entry point with esbuild into a minified bundle with an external source map.
@@ -48,6 +48,8 @@ Adding a chunk
 --------------
 
 A chunk is a feature the runtime loads only on a page that needs it.
+The chunk seams, ``Next._extend``, ``kernel.serve``, and ``kernel.hook``, are internal to the core and carry no compatibility contract.
+A third-party package builds on the public seams instead, ``Next.partial.defineOp``, ``Next.partial.parseHook``, ``Next.use``, ``Next.on``, and the documented events, see :ref:`ref-client-tiers`.
 Adding one touches a short list of places, and the tests of ``tests/assets/test_chunk_sync.py`` name each one that is forgotten.
 
 1. Write the module of the chunk in ``next/client/``, exporting a factory.
@@ -81,7 +83,7 @@ A header, an attribute, a payload key, an event name, or a chunk key that both s
 4. Import the name from ``./protocol`` in the TypeScript module that uses it.
 
 ``protocol.py`` reads the constants with ``ast``, so it needs neither Django nor an installed package.
-Two tests guard the arrangement.
+The tests below guard the arrangement.
 ``tests/assets/test_protocol.py`` fails when the checked-in ``protocol.gen.ts`` differs from what ``render()`` writes, and its message says to run ``make build-js``.
 ``tests/assets/test_literals.py`` scans the Python sources and fails on a protocol string spelled apart from its constant, naming the file, the line, and the constant to use.
 Declare a new string once, next to its siblings in ``next/partial/keys.py``, and spell it everywhere else through the constant.
@@ -97,10 +99,21 @@ They live in ``tests/partial/golden/``.
 
 ``tests/partial/test_golden.py`` and ``tests/partial/test_golden_formats.py`` build each case with the real serializers and compare it with the committed file.
 ``next/client/golden.test.ts`` reads the same files and feeds them through the client, the ``Applier``, the reader, the drain and the navigation code, and asserts the resulting DOM.
-A wire change that moves either side therefore fails one of the two suites.
+A wire change that moves either side therefore fails the Python suite or the client suite.
 
 A deliberate change to the format regenerates the files with ``GOLDEN_UPDATE=1`` on the Python tests, then ``make test-js`` proves the client still applies them.
 Review the diff of the fixtures as the diff of the protocol.
+
+.. _internals-client-runtime-click-order:
+
+The order of click handlers
+---------------------------
+
+The confirm gate of ``next/client/triggers.ts`` listens for clicks in the capture phase.
+The trigger dispatch of the same file, the layer opener of ``next/client/stack.ts``, and the router listen in the bubble phase.
+The gate therefore runs first whatever the install order.
+A cancelled ``data-next-confirm`` calls ``preventDefault()`` and ``stopImmediatePropagation()``, so no later listener sees the click.
+A bubble-phase listener skips a click a handler on the link already cancelled.
 
 The commands
 ------------

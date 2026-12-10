@@ -1,8 +1,11 @@
 import inspect
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import NamedTuple
+from pathlib import Path
+from types import ModuleType
+from typing import Final, NamedTuple
 
 import pytest
 from django import forms
@@ -16,6 +19,21 @@ from next.deps.plan import InjectionPlan, ParameterFiller, ParameterPlan
 from next.deps.providers import ParameterProvider
 from next.deps.resolver import DependencyResolver
 from next.deps.scope import RequestScope
+from next.pages.loaders import _load_python_module
+
+
+# Python 3.14 defers every annotation by itself, an earlier one needs the future import.
+DEFERRED_ANNOTATIONS: Final = (
+    "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+)
+
+
+def deferred_module(path: Path, source: str) -> ModuleType:
+    """Load `source` from `path` with its annotations deferred as Python 3.14 does."""
+    path.write_text(DEFERRED_ANNOTATIONS + source)
+    module = _load_python_module(path)
+    assert module is not None
+    return module
 
 
 class PlanEntry(NamedTuple):

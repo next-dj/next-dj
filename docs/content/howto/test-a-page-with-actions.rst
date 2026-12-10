@@ -16,7 +16,7 @@ Use ``NextClient.post_action`` for the HTTP round trip and ``SignalRecorder`` to
 Walkthrough
 -----------
 
-Set up pytest plus pytest-django, then load ``next.testing.plugin`` and point ``next_pages`` at the page root, so the ``@action`` registrations are in place before the first request (see :doc:`/content/topics/testing`).
+Set up pytest plus pytest-django, then load ``next.testing.plugin`` and point ``next_pages`` at the page root, which imports it once per session, see :doc:`/content/topics/testing` for when a suite needs that option.
 
 .. code-block:: ini
    :caption: pytest.ini
@@ -27,6 +27,22 @@ Set up pytest plus pytest-django, then load ``next.testing.plugin`` and point ``
    addopts = -p next.testing.plugin
    next_pages = notes/pages
 
+The tests post to ``create_note``, a form the index page declares open to every visitor.
+
+.. code-block:: python
+   :caption: notes/pages/page.py
+
+   from notes.models import Note
+
+   from next.forms import ModelForm
+
+   class CreateNote(ModelForm):
+       class Meta:
+           model = Note
+           fields = ("title", "body")
+           public = True
+
+The action name is the class name in ``snake_case``, and the default ``on_valid`` saves the row and redirects to the origin page.
 Write the test.
 
 .. code-block:: python
@@ -38,15 +54,16 @@ Write the test.
    from next.testing.capture import SignalRecorder
    from next.testing.client import NextClient
 
-   def test_create_flow(db) -> None:
+   def test_create_flow(db, django_capture_on_commit_callbacks) -> None:
        client = NextClient()
 
        with SignalRecorder(action_dispatched) as recorder:
-           response = client.post_action(
-               "create_note",
-               {"title": "First", "body": "Hello"},
-               origin="/",
-           )
+           with django_capture_on_commit_callbacks(execute=True):
+               response = client.post_action(
+                   "create_note",
+                   {"title": "First", "body": "Hello"},
+                   origin="/",
+               )
 
        assert response.status_code == 302
        assert response["Location"] == "/"
@@ -57,6 +74,7 @@ Write the test.
 
        assert Note.objects.filter(title="First").exists()
 
+``action_dispatched`` waits for the commit of the action, so the test runs the commit callbacks, see :ref:`topics-testing-on-commit`.
 ``NextClient`` does not enforce CSRF by default, matching Django's test client, so the POST needs no token.
 The test takes the ``db`` fixture even for an action that writes nothing, because the action runs inside a transaction by default, see :ref:`the opt-out <ref-testing-action-transactions>`.
 
@@ -92,11 +110,11 @@ Without a resolvable origin the dispatcher answers HTTP 400 before the form is b
 Test the guard, not the happy path
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A form action is unauthenticated until something guards it, and the dispatch endpoint lives outside the page URL space, so a middleware scoped to a URL prefix does not reach it.
-A guard dropped in a refactor breaks no test that posts as a signed-in owner.
-The test that catches the loss is the one that asserts a denial, and each layer answers with its own status, so assert the status the layer produces rather than a generic failure.
+An action answers to the access of its page, and an action outside every page tree refuses every POST until it states its access, see :ref:`topics-forms-actions-guards`.
+The dispatch endpoint lives outside the page URL space, so a middleware scoped to a URL prefix does not reach it, and a guard dropped in a refactor breaks no test that posts as a signed-in owner.
+Every guard therefore gets at least one denial test, and each layer answers with its own status, so the test asserts the status the layer produces rather than a generic failure.
 
-Take three guarded actions, one per layer.
+Take one guarded action per layer.
 
 .. code-block:: python
    :caption: notes/pages/notes/page.py
@@ -104,22 +122,22 @@ Take three guarded actions, one per layer.
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
+   from next.forms import ModelForm
 
-   class NoteCreateForm(next.forms.ModelForm):
+   class NoteCreateForm(ModelForm):
        class Meta:
            model = Note
            fields = ("title", "body")
            login_required = True
 
-   class NotePublishForm(next.forms.ModelForm):
+   class NotePublishForm(ModelForm):
        class Meta:
            model = Note
            fields = ("title",)
            instance_from_url = "slug"
            permission_required = "notes.publish_note"
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ("title", "body")
@@ -229,13 +247,14 @@ A submission that both fails validation and fails the ownership check answers ``
 
 Pair every denial test with the matching success, the owner editing the row and the permitted user publishing it.
 A denial test on its own passes for the wrong reason once the action stops guarding the right thing, and it cannot pass for the wrong reason through a name typo, because ``post_action`` raises ``FormActionNotFoundError`` for an action the registry does not hold.
+:doc:`/content/deployment/checklist` keeps the same rule, a denial test per guarded action, as a gate before a deploy.
 
 Run the CSRF check in one test
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``NextClient`` subclasses Django's test client, so it takes the same ``enforce_csrf_checks`` flag and turns the middleware check back on for one client.
 The dispatch endpoint is not exempt from that check, so a POST without a token answers HTTP 403 before the view runs.
-Use an unguarded action for this test, so the 403 can come from nothing but the missing token.
+Use the public ``create_note`` action for this test, so the 403 can come from nothing but the missing token.
 
 .. code-block:: python
    :caption: tests/test_csrf.py

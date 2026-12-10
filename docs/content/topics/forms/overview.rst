@@ -5,7 +5,7 @@ Forms overview
 
 A Django form usually costs a URL entry, a view, a ``{% csrf_token %}`` tag, and a redirect-on-success per action before it accepts a single POST.
 Declaring a subclass of ``next.forms.Form`` or ``next.forms.ModelForm`` is enough to make that form reachable by name from every template its scope covers, with a POST endpoint, CSRF, and re-render-on-failure already attached.
-No decorator, no manual registry call, and no URL wiring is required.
+A form declared outside every page tree answers 403 to every POST until it states who may post, see :ref:`security-actions-outside-tree`.
 
 .. contents::
    :local:
@@ -14,36 +14,71 @@ No decorator, no manual registry call, and no URL wiring is required.
 Auto-registration
 -----------------
 
-Every subclass of ``next.forms.BaseForm`` or ``next.forms.BaseModelForm`` registers itself through the ``__init_subclass__`` hook the moment Python executes the ``class`` statement.
+Subclass ``next.forms.Form`` for a plain form and ``next.forms.ModelForm`` for a form backed by a model.
+The class registers itself through the ``__init_subclass__`` hook the moment Python executes the ``class`` statement.
+``next.forms.BaseForm`` and ``next.forms.BaseModelForm`` carry the same hooks without the declarative field metaclass, the role Django's own ``BaseForm`` plays, so they serve authors of a form base of their own rather than application code.
 
 The framework derives the action name from the class name by converting ``CamelCase`` to ``snake_case``.
-``ArticleEditForm`` becomes ``article_edit_form``, ``ContactForm`` becomes ``contact_form``.
-
-The file that owns the class decides its scope and the page rule its action answers to.
-:doc:`actions` is the canonical reference for name derivation, the owning file, and scope.
+``CreateNoteForm`` becomes ``create_note_form``, ``ContactForm`` becomes ``contact_form``.
 
 .. code-block:: python
-   :caption: page.py, auto-registered as ``article_edit_form``
+   :caption: notes/forms.py, auto-registered as ``create_note_form``
 
-   from articles.models import Article
-   from django.http import HttpRequest
+   from notes.models import Note
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next import Depends
+   from next.forms import ModelForm
 
-   class ArticleEditForm(next.forms.ModelForm):
+   class CreateNoteForm(ModelForm):
        class Meta:
-           model = Article
+           model = Note
+           fields = ("title", "body")
+           login_required = True
+
+       @classmethod
+       def get_form_kwargs(cls, scope=Depends("scope")) -> dict:
+           return {"instance": Note(owner=scope)}
+
+This is the form of :doc:`/content/intro/tutorial04`.
+A form in an app's ``forms.py`` sits outside every page tree, so it states who may post through ``Meta.login_required``, ``Meta.permission_required``, or ``Meta.public = True``.
+Without one of them the dispatcher refuses every POST to it with a 403, and ``manage.py check`` reports it as :checkcode:`next.forms.W019`.
+
+A form written in a ``page.py`` belongs to that page instead.
+Its action answers to the access rule of the page, so it needs no ``Meta`` guard of its own, and its name is local to the page, see `Scope`_.
+
+.. code-block:: python
+   :caption: notes/pages/notes/[int:note]/edit/page.py, auto-registered as ``note_edit_form``
+
+   from typing import Any
+
+   from notes.models import Note
+
+   from next import page
+   from next.deps import DObject
+   from next.forms import ModelForm
+
+   page.login_required()
+
+   class NoteEditForm(ModelForm):
+       class Meta:
+           model = Note
            fields = ["title", "body"]
 
-       def on_valid(self, request: HttpRequest):
-           self.save()
-           return redirect_to_origin(request)
+       @classmethod
+       def get_form_kwargs(cls, note: DObject[Note]) -> dict[str, Any]:
+           return {"instance": note}
 
-The two import spellings are equivalent, so ``import next.forms`` with ``next.forms.ModelForm`` and ``from next.forms import ModelForm`` name the same class and the examples across the manual use both.
+``DObject[Note]`` loads the row the ``[int:note]`` segment of the URL names, through ``visible_to(scope)`` of the model manager, and a row the scope cannot see answers 404, see :ref:`topics-di-dobject`.
+:doc:`actions` is the canonical reference for name derivation, the owning file, and scope.
 
-``next.forms.Form`` and ``next.forms.ModelForm`` also pin their own ``default_renderer``, so ``{{ form }}`` always renders through Django's ``div`` form template and every widget through its stock Django template.
-A project-level ``FORM_RENDERER`` setting therefore never reaches a next.dj form.
+.. _topics-forms-overview-renderer:
+
+The form renderer
+-----------------
+
+``Form`` and ``ModelForm`` render through Django's ``FORM_RENDERER`` setting like any Django form, see :doc:`django:ref/forms/renderers`.
+With Django's default renderer a bare ``{{ form }}`` renders the ``div`` form template, and form and widget templates come from Django and from the ``templates/`` directory of each installed app.
+Overrides in ``TEMPLATES["DIRS"]`` apply when ``FORM_RENDERER`` points at ``django.forms.renderers.TemplatesSetting``.
 
 Why a stable URL
 ----------------
@@ -55,27 +90,10 @@ The same form can be embedded on any page that renders its tag and every copy su
 Scope
 -----
 
-A form declared in ``page.py`` or ``component.py`` is page-scoped and keyed to its file, so two pages may each declare an ``ArticleEditForm`` without collision.
-A form declared in any other file is shared, carries a project-wide name, and is reachable from any template.
-
-.. code-block:: python
-   :caption: app/forms.py, auto-registered as ``contact_form`` (shared)
-
-   from django.core.mail import send_mail
-   from django.http import HttpRequest
-
-   import next.forms
-   from next.forms import redirect_to_origin
-
-   class ContactForm(next.forms.Form):
-       email = next.forms.EmailField()
-
-       def on_valid(self, request: HttpRequest):
-           send_mail("Thanks", "We got your message.", None, [self.cleaned_data["email"]])
-           return redirect_to_origin(request)
-
+A form declared in ``page.py`` or ``component.py`` is page-scoped and keyed to its file, so two pages may each declare a ``NoteEditForm`` without collision.
+A form declared in any other file is shared, carries a project-wide name, and is reachable from any template once it states its access, see :checkcode:`next.forms.W019`.
 Set ``Meta.scope`` to ``"page"`` or ``"shared"`` to pin the scope regardless of file name.
-See :doc:`actions` for the anchor-file rule, the ``Meta.scope`` override, and the :checkcode:`next.forms.E005` check.
+See :doc:`actions` for the anchor-file rule, the ``Meta.scope`` override, the :checkcode:`next.forms.E005` check, and the table of which rules guard an action in each place.
 
 Autodiscover
 ------------
@@ -90,9 +108,9 @@ Handling submissions
 
 Override ``on_valid`` to run code after the form passes validation, and declare ``get_initial`` as a classmethod to prepopulate the form before its first render.
 Declare ``get_form_kwargs`` as a classmethod when the constructor needs further arguments, such as an ``instance`` the scope may see.
-The framework calls all three through the dependency injector, so each may declare any parameter the injector resolves.
+The framework calls these hooks through the dependency injector, so each may declare any parameter the injector resolves.
 The default ``on_valid`` saves first on a ``ModelForm``, then follows ``Meta.success_url`` when it is declared and the origin page otherwise, with ``Meta.success_message`` queued as a flash message.
-See :doc:`actions` for the default behaviour, the return contract, and the full signature rules of both hooks.
+See :doc:`actions` for the default behaviour, the return contract, and the full signature rules of these hooks.
 
 .. _topics-forms-overview-cbv-map:
 
@@ -134,13 +152,51 @@ next.dj keeps the same set of decisions and moves them onto the form class itsel
      - ``get_form_kwargs``, a dependency-injected classmethod returning the constructor kwargs
      - :ref:`topics-forms-actions-form-kwargs`
    * - ``get_initial``
-     - ``get_initial``, a classmethod with the same dependency-injected signature
-     - *Handling submissions* above
+     - ``get_initial``, a dependency-injected classmethod, which on a ``ModelForm`` may also return a model instance that binds as ``instance``, unlike Django's dict-only ``initial``
+     - :ref:`topics-forms-modelforms-row`
+   * - ``get_object()`` of :class:`~django.views.generic.detail.SingleObjectMixin`
+     - ``Meta.instance_from_url``, which loads the row through ``Model._default_manager.visible_to(scope)`` and answers 404 for a row the scope cannot see
+     - :doc:`modelforms`
 
-Two differences are worth stating rather than inferring.
+A few differences are worth stating rather than inferring.
 The ``Meta`` guard keys are static and freeze at import time, while ``check_permissions`` and its object-level sibling ``has_object_permission`` run per request and may read the database.
 A ``permission_required`` name registered in a ``permissions.py`` is checked on the bound row rather than at import time, see :ref:`topics-permissions`.
 The guards also protect the POST endpoint rather than the page, so rendering a guarded form on a public page is allowed and hiding it in the template is the author's job.
+
+.. _topics-forms-overview-compared:
+
+Compared with a Django FormView
+-------------------------------
+
+A contact form open to every visitor and shown on two pages lists what each side asks the developer to write.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Piece
+     - Django ``FormView``
+     - next.dj
+   * - The form
+     - A ``forms.Form`` subclass.
+     - A ``next.forms.Form`` subclass with ``Meta.public = True``.
+   * - The view
+     - A ``FormView`` subclass with ``form_class``, ``template_name``, and ``success_url``.
+     - None, the form class is the endpoint.
+   * - The URL
+     - A ``path()`` entry in ``urls.py``.
+     - None, the action answers at ``/_next/form/<uid>/``.
+   * - The markup
+     - A ``<form>`` element with its ``action``, its ``method``, and ``{% csrf_token %}``.
+     - A ``{% form "contact_form" %}`` block.
+   * - The second page
+     - A context entry in the view of that page, and a failed POST re-renders the template of the ``FormView`` rather than that page.
+     - The same ``{% form %}`` block, and a failed POST re-renders the page it came from.
+   * - A login
+     - ``LoginRequiredMixin`` on the view.
+     - ``Meta.login_required = True``, or nothing for a form in the ``page.py`` of a page that requires a login.
+
+A view that answers something other than a page, such as JSON for another client, stays a Django view beside the file router, see :ref:`topics-pages-plain-django-views`.
 
 Shared dependency cache
 -----------------------
@@ -163,9 +219,9 @@ Template usage
 The ``{% form "name" %}`` block tag renders the ``<form>`` element, injects the CSRF token, and publishes ``form`` inside the block body.
 
 .. code-block:: jinja
-   :caption: template.djx
+   :caption: notes/pages/notes/[int:note]/edit/template.djx
 
-   {% form "article_edit_form" %}
+   {% form "note_edit_form" %}
      {{ form.title }}
      {{ form.body }}
      <button type="submit">Save</button>

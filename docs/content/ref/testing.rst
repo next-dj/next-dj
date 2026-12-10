@@ -3,12 +3,73 @@
 Testing reference
 =================
 
+.. _ref-testing-modules:
+
 Module summary
 --------------
 
 ``next.testing`` exposes a test client, partial envelope decoding, signal recorder, registry isolation, action helpers, HTML utilities, rendering helpers, loaders, patching helpers, dependency context builders, metadata and sitemap assertions, a check on the numbering of an application's check codes, and realtime helpers for the broker, the SSE stream, and the WebSocket.
 ``next.testing.plugin`` sits apart from that surface as an opt-in pytest plugin and is the only module in the package that imports pytest.
 The package imports ``defusedxml`` for ``parse_sitemap``, so it needs the ``testing`` extra, ``next.dj[testing]``.
+
+``next.testing`` groups its helpers into submodules, one per testing job.
+Every helper in the table is importable from the ``next.testing`` package as well as from its own submodule, except ``recorded_failures``, ``HeldFailures``, and ``gated``, which only ``next.testing.boundaries`` holds, and the plugin options and fixtures, which pytest supplies once the plugin is loaded.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 45 40
+
+   * - Submodule
+     - Helpers
+     - Use it for
+   * - ``client``
+     - ``NextClient``, ``AsyncNextClient``, ``envelope_of``, ``PartialEnvelope``, ``ReloadedBoundary``, ``Navigation``, ``declared_layouts``
+     - HTTP against a page or an action, from a sync or an async test, partial zone requests, client router navigations, and structural assertions on a patch envelope.
+   * - ``rendering``
+     - ``render_page``, ``render_component_by_name``
+     - Rendering a page body or a single component without an HTTP round trip.
+   * - ``html``
+     - ``find_anchor``, ``find_form``, ``form_action``, ``form_fields``, ``hidden_fields``, ``init_payload``, ``assert_has_class``, ``assert_missing_class``
+     - Asserting on rendered markup, on a form's target and fields, and on the bootstrap payload.
+   * - ``capture``
+     - ``SignalRecorder``, ``capture_signals``, ``capture_framework_signals``, ``SignalEvent``
+     - Recording signal emissions and reading their payloads.
+   * - ``actions``
+     - ``build_form_for``, ``resolve_action_url``
+     - Validating a form or resolving a dispatch URL without posting.
+   * - ``patching``
+     - ``override_next_settings``, ``override_dependency``, ``override_provider``, ``override_form_action``, ``override_component_backends``, ``patch_asset_collector``, ``AssetCollectorProxy``
+     - Swapping settings, a dependency, a provider, an action, the component backends, or the asset collector for one block.
+   * - ``deps``
+     - ``resolve_call``, ``make_resolution_context``
+     - Unit-testing a custom provider or resolver path.
+   * - ``loaders``
+     - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
+     - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
+   * - ``isolation``
+     - ``reset_framework``
+     - Dropping every backend, memo, and compiled template after mutating settings or files on disk.
+   * - ``metadata``
+     - ``assert_metadata``
+     - Asserting the head tags a page renders, with ``None`` for a tag that must be absent.
+   * - ``seo``
+     - ``parse_sitemap``, ``SitemapUrl``
+     - Reading the URLs a sitemap or a sitemap index response lists.
+   * - ``streaming``, ``boundaries``, ``tokens``
+     - ``read_stream``, ``aread_stream``, ``StreamedPage``, ``StreamedChunk``, ``boundary_errors``, ``boundary_gate``, ``parallel_boundaries``, ``issue_boundary_token``, ``freeze_token_clock``, ``FrozenClock``, ``NoSeal``, ``expire_boundary_token``
+     - Reading a streamed page, holding a deferred job, rendering the error UI of a boundary, and minting tokens, see :ref:`topics-testing-boundaries`.
+   * - ``boundaries`` alone, imported as ``next.testing.boundaries``
+     - ``recorded_failures``, ``HeldFailures``, ``gated``
+     - Recording the failures boundaries contain and holding the jobs of a component by name, see :ref:`topics-testing-boundaries`.
+   * - ``realtime``
+     - ``memory_broker``, ``capture_published``, ``PublishedMessages``, ``SseReader``, ``SseEvent``, ``sse_events``, ``WebSocketCommunicator``, ``MemoryPort``, ``issue_socket_ticket``, ``aissue_socket_ticket``, ``SocketTicket``, ``override_websocket_mount``
+     - Isolating the broker, recording publications, and driving an SSE stream or a WebSocket, see :ref:`topics-testing-realtime`.
+   * - ``ids``
+     - ``code_problems``
+     - Asserting that the check codes an application declares are numbered and named by the rules of its label.
+   * - ``plugin``
+     - ``next_pages``, ``next_components``, ``next_clear_cache``, ``next_client``, ``rendered_boundary_errors``
+     - The pytest ini options, the client fixture, and the fixture that renders the error UI of a failed boundary, once the plugin is loaded.
 
 Public API
 ----------
@@ -20,10 +81,12 @@ Public API
 Pytest plugin
 ~~~~~~~~~~~~~
 
-``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client`` fixture, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
+``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client`` and ``rendered_boundary_errors`` fixtures, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
 
 .. automodule:: next.testing.plugin
    :members:
+
+.. _ref-testing-client:
 
 Client
 ~~~~~~
@@ -31,6 +94,10 @@ Client
 ``NextClient`` extends Django's test client with form-action shortcuts and ``get_zones`` for end to end HTTP tests.
 ``AsyncNextClient`` extends :class:`~django.test.AsyncClient` the same way, holding and re-raising contained failures, with awaitable ``post_action``, ``get_zones``, and ``get_stream``, the last reading through ``aread_stream``, and ``get_action_url``.
 The module also ships ``envelope_of`` and ``PartialEnvelope`` for decoding patch responses.
+``PartialEnvelope`` wraps a raw mapping, or envelope objects through ``PartialEnvelope.from_envelope(envelope)`` or the keyword form ``PartialEnvelope(envelope=envelope)``, and exposes ``version``, ``ops``, and ``assets``, plus ``op_verbs``, ``targets``, ``zone_targets``, ``form_targets``, ``form_meta``, ``toasts``, and ``html_for_zone`` for asserting on the server contract without parsing HTML.
+For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
+``zone_targets`` lists the zone of every op that addresses one, the ``zone`` a ``refresh`` names on itself included, so a published ``Patches(None).refresh(zone="results")`` reads as ``["results"]``.
+``html_for_zone`` raises ``AssertionError`` when no op targets the named zone.
 
 ``NextClient.navigate(path, *, origin=None, layouts=None, prefetch=False, headers=None, **extra)`` sends the request the client router sends for a link from ``origin`` to ``path``, with ``X-Next-Request``, ``X-Next-Navigate``, ``X-Next-Layouts``, ``X-Next-Origin``, and ``Sec-Fetch-Site: same-origin``, and ``X-Next-Prefetch`` when ``prefetch`` is set.
 Without ``layouts`` it loads ``origin`` as a document first and declares the layouts that document shows, and without ``origin`` either it declares none.
@@ -214,10 +281,34 @@ HTML utilities
 .. automodule:: next.testing.html
    :members:
 
+.. _ref-testing-patching:
+
 Patching
 ~~~~~~~~
 
 The ``override_*`` context managers and ``patch_asset_collector`` swap framework wiring for the duration of a block.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Helper
+     - Effect
+   * - ``override_next_settings``
+     - Temporarily override ``NEXT_FRAMEWORK`` keys.
+   * - ``override_dependency``
+     - Temporarily replace a named dependency value.
+   * - ``override_provider``
+     - Temporarily register a parameter provider.
+   * - ``override_form_action``
+     - Temporarily register a form action.
+   * - ``override_component_backends``
+     - Temporarily swap the component backend configs.
+   * - ``patch_asset_collector``
+     - Temporarily swap the asset collector implementation.
+   * - ``AssetCollectorProxy``
+     - Handle exposing the collector most recently built inside the patch.
+
 
 .. automodule:: next.testing.patching
    :members:
@@ -417,9 +508,10 @@ Streamed shells
 
 ``NextClient.get_stream(url)`` and ``read_stream(client, url)`` read a streamed page whole into a ``StreamedPage``, sending the request as a threaded worker serves it, and ``aread_stream`` does the same with an async client.
 A ``StreamedPage`` holds the ``shell``, the ``chunks`` as ``StreamedChunk`` values, and ``final_html()``, the shell with every chunk applied as a browser applies it, and ``boundary(key)`` or ``boundary(page=directory)`` returns the chunk of one boundary.
+``tail`` holds the document after the last chunk, ``ended`` tells whether the stream reached its end marker, ``cut`` whether the body stopped before its end, a frame cut mid-way included, and ``response`` is the streamed response the page was read from.
 ``key`` is the wire id, the stable ``data-next-boundary-key``, or the component name, and ``page`` names a page boundary by the directory of its ``loading.djx``, an absolute path or one relative to ``BASE_DIR``, as ``boundary_gate(page=...)`` does.
 The names come from ``boundary_settled``, which ``get_stream``, ``read_stream``, ``aread_stream``, and the ``stream`` of a ``Navigation`` record while they read.
-A ``StreamedChunk`` holds the ``id`` of the wrapper, the ``boundary`` it settles, its ``state``, ``ready`` or ``error``, the ``ErrorKind`` of a failure as ``kind``, the ``digest``, and the ``html`` that fills the wrapper.
+A ``StreamedChunk`` holds the ``id`` of the wrapper, the ``boundary`` it settles, its ``state``, ``ready`` or ``error``, the ``ErrorKind`` of a failure as ``kind``, the ``digest``, the ``html`` that fills the wrapper, and ``parent``, the wire id of the boundary that nests this one, ``None`` for a boundary of the shell.
 A name that two chunks share, as two calls of one component do, raises ``LookupError`` that lists each wire id with its key, and a boundary no chunk settles raises ``LookupError`` too.
 A streamed response writes its shell before any job runs, and a gate makes the order of the reads deterministic as well.
 ``boundary_gate(..., after_shell=True)`` lets ``get_stream`` and ``aread_stream`` release the gate once they hold the shell, so the boundary always shows its loading UI in ``shell`` and its content arrives in its chunk.

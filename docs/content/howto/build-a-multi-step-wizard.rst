@@ -33,7 +33,7 @@ The wizard lists them in order.
    from django import forms
    from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import FormWizard
 
    class IdentityStep(forms.ModelForm):
        class Meta:
@@ -48,7 +48,7 @@ The wizard lists them in order.
    class ApprovalStep(forms.Form):
        """Final step that only confirms the merged request."""
 
-   class AccessRequestWizard(next.forms.FormWizard):
+   class AccessRequestWizard(FormWizard):
        class Meta:
            steps = [
                ("identity", IdentityStep),

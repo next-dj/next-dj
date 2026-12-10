@@ -11,7 +11,7 @@ It also exposes the kind, stem, and placeholder registries, the ``next.min.js`` 
 ``default_stems`` is the process-wide ``StemRegistry`` instance that discovery reads the co-located file names from, and a project registers a stem of its own on it, see :doc:`/content/howto/add-a-custom-stem`.
 It also re-exports the dedup strategies ``DedupStrategy``, ``UrlDedup``, ``HashContentDedup``, and ``IdentityDedup`` and the JS context policies ``JsContextPolicy``, ``FirstWinsPolicy``, ``LastWinsPolicy``, ``RaiseOnConflictPolicy``, and ``DeepMergePolicy``, see :doc:`/content/topics/assets/deduplication` and :doc:`/content/topics/assets/js-context`.
 ``next.assets.runtime`` holds the script builder and the init payload keys, and ``next.assets.nonce`` the CSP nonce every tag carries.
-``static_name`` covers the reference shape rule, and ``AssetNotFoundError`` and ``AssetTraversalError`` name the two references the pipeline refuses, see :doc:`/content/topics/assets/name-resolution`.
+``static_name`` covers the reference shape rule, and ``AssetNotFoundError`` and ``AssetTraversalError`` name the references the pipeline refuses, see :doc:`/content/topics/assets/name-resolution`.
 
 Public API
 ----------
@@ -43,6 +43,10 @@ Assets
 
 .. automodule:: next.assets.assets
    :members:
+
+``CollectedAsset`` is a frozen dataclass with ``url``, ``kind``, ``source_path``, and ``inline``, where ``source_path`` is ``None`` for an inline asset and for one declared by reference.
+``url`` and ``inline`` are mutually exclusive, so a URL asset carries a non-empty ``url`` and ``inline=None``, and an inline asset an empty ``url`` and a body.
+The manager wraps a ``css`` inline body in a ``<style>`` element and a ``js`` inline body in a ``<script>`` element on injection.
 
 ``static_name`` is what the default backend resolves through, and it is exported so a custom backend reads a reference the way core does.
 It returns the normalised name a reference holds, ``None`` for a reference that is already a URL, and raises ``AssetTraversalError`` for a name that climbs above the staticfiles root.
@@ -91,7 +95,7 @@ Runtime
 ~~~~~~~
 
 See :doc:`/content/topics/assets/js-context` for the runtime script options and the ``NEXT_JS_OPTIONS`` keys.
-Every builder method takes a ``nonce`` keyword, and the three templates take ``{nonce_attr}`` beside ``{url}`` or ``{payload}``.
+Every builder method takes a ``nonce`` keyword, and every template takes ``{nonce_attr}`` beside ``{url}`` or ``{payload}``.
 
 .. automodule:: next.assets.runtime
    :members:
@@ -108,7 +112,7 @@ Nonce
 ``nonce_minted(request)`` answers whether a nonce was minted for the request, by a framework tag or by a template reading it, and the page response is made private once it is, so no shared cache keeps it.
 ``nonce_minted`` lives in ``next.csrf`` beside the other request-scoped render flags, and ``next.assets.nonce`` re-exports it, see :doc:`csrf`.
 ``resolve_nonce`` keeps its answer on the request through ``memoised_nonce`` and ``memoise_nonce`` of ``next.csrf``, so the nonce is resolved once per request.
-``request_nonce`` reads django-csp's ``request.csp_nonce`` or Django's own ``get_nonce``, and ``nonce_active()`` answers whether ``CSP_NONCE`` is on and one of the two middlewares, or a subclass of one, is installed.
+``request_nonce`` reads django-csp's ``request.csp_nonce`` or Django's own ``get_nonce``, and ``nonce_active()`` answers whether ``CSP_NONCE`` is on and one of those middlewares, or a subclass of one, is installed.
 The injector hands the nonce to the script builder and to every backend renderer as the ``nonce`` keyword, see :doc:`/content/security/csp-and-nonce`.
 
 .. automodule:: next.assets.nonce
@@ -147,9 +151,10 @@ That last check is what picks up an asset added at runtime, and it is skipped wh
 The client runtime bundles are not part of that mapping.
 They are app static files of the ``next`` application under ``next/static/next/``, a directory that holds no Python module, so Django's ``AppDirectoriesFinder`` serves them as ``next/next.min.js`` and its chunks.
 
-The project lists the finder in ``STATICFILES_FINDERS`` beside Django's two, and the framework never edits that setting.
+The project lists the finder in ``STATICFILES_FINDERS`` beside Django's own finders, and the framework never edits that setting.
 
 .. code-block:: python
+   :caption: config/settings.py
 
    STATICFILES_FINDERS = [
        "django.contrib.staticfiles.finders.FileSystemFinder",
@@ -167,7 +172,7 @@ Staticfiles consults the finders in list order and the first match answers a loo
 Signals
 -------
 
-See :doc:`signals` and :doc:`/content/topics/assets/signals` for the asset signals (``asset_registered``, ``collector_finalized``, ``html_injected``, ``asset_backend_loaded``).
+See :doc:`signals` and :doc:`/content/topics/assets/signals` for the asset signals (``asset_registered``, ``collector_finalized``, ``html_injected``, ``asset_backend_loaded``, ``asset_unresolved``).
 
 See also
 --------

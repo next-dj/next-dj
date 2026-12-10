@@ -6,7 +6,11 @@ Ports reference
 Module summary
 --------------
 
-``next.ports`` holds the narrow protocols one subsystem calls another through.
+``next.ports`` holds the seams an extension wraps to change what one subsystem hands another.
+An extension reads the implementation a slot holds with ``get()`` and sets a wrapper that delegates to it with ``set()``, from the ``ready()`` of an application listed after ``next``, see :ref:`topics-extending-ports`.
+A page script provider or a page pass joins its ranked list with ``register`` instead.
+Each port below opens with what its implementation answers, which is what a wrapper sees and may change, and then names the import the slot keeps out of its caller.
+
 Each port is a pair of a ``Protocol`` that states the method contract the caller depends on and a slot object that holds the one implementation composed at startup.
 The caller imports the slot instead of the implementing subsystem, so the two areas stay decoupled while the call still lands on real code.
 Each slot is bound in ``NextFrameworkConfig.ready()`` and never rebuilt on a settings reload, which is what separates it from the settings-driven backend managers in :doc:`backends`.
@@ -20,7 +24,8 @@ The async runtime of ``next.bridge`` sits in the kernel below every area that ru
 ``PageScan`` is the page-tree scan the checks and the discovery helpers run, a single ``load_scanned_page_modules`` that executes every routed ``page.py`` and answers the ones that loaded.
 ``next.pages.scan`` reads the route manager from ``next.discovery``, so discovery reaches the scan back through ``page_scan_slot`` rather than through an import that would close the loop.
 
-``RouteAccess`` builds page backends and route managers and answers the URL pattern parser, and it answers the concrete classes of ``next.urls`` rather than an abstraction over routing, because it exists to defer an import and nothing else.
+``RouteAccess`` builds page backends and route managers and answers the URL pattern parser.
+It answers the concrete classes of ``next.urls`` rather than an abstraction over routing, since its one job is to defer that import.
 ``next.urls`` routes to pages and so imports ``next.pages``, which leaves the page watcher and the system checks needing routers from the other direction.
 They read ``route_access_slot`` instead, at watch time and at check time.
 ``url_parser`` answers the parser the file router routes bracket segments through, for a caller that has a route string and no router to ask.
@@ -65,6 +70,9 @@ The parts of a ``ScriptShare`` merge in rank order.
 The shipped providers rank ``release`` 100 for ``$version`` and ``$protocol`` (``next.partial.release.ReleaseScripts``), ``realtime`` 200 for ``$realtime`` and the ``ws`` chunk (``next.realtime.offer.RealtimeScripts``), ``stream`` 300 for ``$stream`` and the boundaries reader (``next.defer.payload.StreamScripts``), ``router`` 400 for ``$router``, the layouts block and the enclosure (``next.router.render.RouterScripts``), and ``scripts`` 500 for the third-party scripts (``next.scripts.ports.PageScriptsImpl``).
 With none registered a page still renders, its payload holding only the context, ``$csrf`` and ``$chunks``.
 
+``PagePass`` rewrites the HTML of a page render before ``collector_finalized`` fires, so the assets of the markup it adds reach the slots, and :ref:`topics-extending-page-passes` works through one.
+It is a ranked list as well, ``page_passes``, keyed by ``name`` and run by ``priority``, and the partial area registers ``next.partial.layers.LayerPass`` there, which stashes the loading UI of each layer zone the links of the page open.
+
 ``ActionOwners`` answers the ``page.py`` of every directory whose files declare an ``@action``, the file whose rule such an action answers to.
 The forms area imports ``next.pages``, so the body-source check :checkcode:`next.pages.E005` reads ``action_owners_slot`` rather than importing ``next.forms`` back, and a ``page.py`` with no body that serves an action passes.
 The intercept check :checkcode:`next.partial.E013` reads the same slot, so a replaced binding moves both checks together, while :checkcode:`next.forms.E022` and :checkcode:`next.forms.W012` live in the forms area and read its registry directly.
@@ -94,6 +102,10 @@ Callers go through ``stamp_router``, which leaves the response untouched when no
 ``next.router`` sits above ``next.forms`` here as well, so the action dispatch opens the block through ``zone_marking_slot`` rather than importing the router.
 Callers go through ``marked_zones(request, path=None)``, which opens a block that marks nothing when no marking is bound.
 
+``PendingAnswer`` answers a keyed form submission whose first run under the same key is still under way with the envelope that changes nothing.
+``next.partial`` sits above ``next.forms``, so the idempotency guard of the action dispatch reads ``pending_answer_slot`` rather than importing it.
+Callers go through ``pending_answer``, which answers an empty body when no answer is bound, and the guard then sets the ``409`` status, the ``Retry-After`` header, and ``private, no-store`` on the response.
+
 ``PortSlot.peek`` answers the bound implementation, or ``None`` before the app is ready.
 The lazy urlpatterns read the seo slot through it, so a concat built before ``NextFrameworkConfig.ready()`` leaves the seo routes out and caches nothing, and a URL resolved or reversed from an earlier ``ready()`` still works.
 
@@ -101,10 +113,8 @@ Implementations
 ---------------
 
 Each area binds its own implementation, one class per port, holding nothing but the delegation to the area's real entry points.
-``PagePass`` rewrites the HTML of a page render before ``collector_finalized`` fires, so the assets of the markup it adds reach the slots.
-It is a ranked list as well, ``page_passes``, keyed by ``name`` and run by ``priority``, and the partial area registers ``next.partial.layers.LayerPass`` there, which stashes the loading UI of each layer zone the links of the page open.
 
-Every implementation lives in the ``ports`` module of its area, save ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
+Every implementation lives in the ``ports`` module of its area, save ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
 
 .. list-table::
    :header-rows: 1
@@ -128,6 +138,9 @@ Every implementation lives in the ``ports`` module of its area, save ``FormRoute
    * - ``PageViews``
      - ``next.views.page_view``
      - ``page_views_slot``
+   * - ``PendingAnswer``
+     - ``next.partial.patches.unchanged``
+     - ``pending_answer_slot``
    * - ``RouteAccess``
      - ``next.urls.ports.RouteAccessImpl``
      - ``route_access_slot``
@@ -151,8 +164,9 @@ Every implementation lives in the ``ports`` module of its area, save ``FormRoute
      - ``zone_marking_slot``
 
 ``next.apps`` binds every slot in the table in ``NextFrameworkConfig.ready()``, ahead of every step that imports user code.
-A project that replaces one subclasses the shipped implementation, or wraps it where the implementation is a function, and calls ``set`` on the slot from the ``ready()`` of an application listed after ``next`` in ``INSTALLED_APPS``, since the slot holds one implementation and the last binding wins.
-A page script provider is added with ``page_scripts.register`` and a page pass with ``page_passes.register`` from the same place, and one registered under a shipped name replaces it, see :doc:`/content/topics/extending`.
+The slot holds one implementation and the last ``set`` wins, so packages that wrap the same slot compose in ``INSTALLED_APPS`` order.
+A project that owns the seam may instead set a subclass of the shipped implementation.
+A page script provider or a page pass registered under a shipped name replaces it, see :doc:`/content/topics/extending`.
 
 Public API
 ----------

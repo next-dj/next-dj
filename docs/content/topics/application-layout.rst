@@ -5,7 +5,7 @@ Where logic lives
 
 Inside one application every piece of domain logic has one place, chosen by what the logic touches.
 The rule is Django's own, and next.dj adds no layer, container, or base class on top of it.
-Two parts of it are a next.dj recommendation rather than a Django convention, ``services.py`` as the home of the writes and the ``f(scope, *, ...)`` shape of its functions.
+``services.py`` as the home of the writes and the ``f(scope, *, ...)`` shape of its functions are a next.dj recommendation rather than a Django convention.
 A project that keeps its writes elsewhere loses nothing the framework does.
 :doc:`project-layout` names the files, and this page decides which of them a function belongs in.
 
@@ -127,7 +127,7 @@ See :meth:`~django.db.models.query.QuerySet.select_for_update` and :func:`~djang
 Delivery calls the domain
 -------------------------
 
-A page, a form, and the admin are three ways to deliver one operation, and all three call the same service.
+A page, a form, and the admin are ways to deliver one operation, and each of them calls the same service.
 A form reaches it from ``on_valid``, where the dispatcher has already applied the ``Meta`` guards and validated the input, and asks for the scope through ``Depends("scope")``.
 
 .. code-block:: python

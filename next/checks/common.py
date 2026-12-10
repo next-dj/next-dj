@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from next.caches import IdentityMemo, Source
 from next.conf.settings import user_settings
 from next.errors import AsyncCallableError
+from next.introspect import signature_of
 
 
 if TYPE_CHECKING:
@@ -44,7 +44,7 @@ def takes_request(func: Callable[..., Any]) -> bool:
     A callable whose signature cannot be inspected counts as taking the request.
     """
     try:
-        inspect.signature(func).bind(None)
+        signature_of(func).bind(None)
     except TypeError:
         return False
     except ValueError:

@@ -4,17 +4,17 @@ Serverless and platform hosts
 =============================
 
 A page with deferred boundaries streams only where the response reaches the client write by write and the server keeps serving other requests meanwhile.
-A serverless function or a managed platform often decides both facts outside the project, and the request rarely says which way they went.
+A serverless function or a managed platform often decides these facts outside the project, and the request rarely says which way they went.
 This page explains what each fact means, how a deployment states it, and how to verify the result.
 
 .. contents::
    :local:
    :depth: 1
 
-The two facts
--------------
+The transport facts
+-------------------
 
-``DEFER["SERVER"]`` names the backend that answers both facts once per request, see :doc:`/content/topics/boundaries/streaming`.
+``DEFER["SERVER"]`` names the backend that answers the facts once per request, see :doc:`/content/topics/boundaries/streaming`.
 
 ``incremental``
    Each write of the response leaves the process at once and reaches the client before the next one.
@@ -50,7 +50,7 @@ The default probe trusts the server's claims, which can be wrong for a given hos
      - ``"CONCURRENT": False``
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {
@@ -67,7 +67,7 @@ A WSGI mark is a key of ``request.META`` and an ASGI mark is a key of the scope,
 The default is ``None``, which lists no mark.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {
@@ -158,6 +158,12 @@ That import is the cold start, and its cost grows with the number of pages and t
 Keep heavy third-party imports out of module scope in ``page.py`` files that most requests never reach.
 A warm instance pays the import once, so a project with steady traffic meets it rarely.
 
+Platform route rules
+~~~~~~~~~~~~~~~~~~~~
+
+A platform rule keyed on a path prefix, such as edge authentication or an IP allowlist, guards the pages under that prefix and not their form actions.
+Every action posts to ``/_next/form/<uid>/``, so the platform forwards ``/_next/`` to the function and the access lives in ``page.py``, see :ref:`deployment-framework-paths`.
+
 Region
 ~~~~~~
 
@@ -176,23 +182,25 @@ A warm instance then reuses its client connection and skips a new TLS handshake 
 A connection that died while the instance was frozen fails the health check on the first query of the next request, and Django opens a fresh one before that query runs.
 ``CONN_MAX_AGE`` at ``0`` gives that up and opens a connection per request, and per boundary on a pool thread.
 
-A transaction pooler keeps no session state between transactions, so two more rules follow.
+A transaction pooler keeps no session state between transactions, so the rules below follow as well.
 
 - Set ``DISABLE_SERVER_SIDE_CURSORS`` to ``True``, since a server-side cursor lives in one session.
 - Keep prepared statements off, since a prepared statement lives in one session as well.
   Django sets ``prepare_threshold`` to ``None`` for psycopg 3 by default, so leave ``OPTIONS["prepare_threshold"]`` unset or set it to ``None`` explicitly.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
+
+   import os
 
    DATABASES = {
        "default": {
            "ENGINE": "django.db.backends.postgresql",
            "NAME": "postgres",
-           "USER": env("DB_USER"),
-           "PASSWORD": env("DB_PASSWORD"),
-           "HOST": env("DB_HOST"),
-           "PORT": env("DB_PORT"),
+           "USER": os.environ["DB_USER"],
+           "PASSWORD": os.environ["DB_PASSWORD"],
+           "HOST": os.environ["DB_HOST"],
+           "PORT": os.environ["DB_PORT"],
            "CONN_MAX_AGE": 300,
            "CONN_HEALTH_CHECKS": True,
            "DISABLE_SERVER_SIDE_CURSORS": True,

@@ -70,7 +70,7 @@ Navigation to an earlier step is a plain link to its URL, built with ``wizard.go
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 formtools revalidates every form at the end and passes the instances into ``done``.
-The ``FormWizard`` persists each step's cleaned data through the backend as it validates, then passes one merged dict.
+The ``FormWizard`` stores the posted data of each step through the backend, validates every step again before ``done``, and passes one merged dict of their cleaned data.
 Per-step access goes through ``get_cleaned_data_for_step``.
 A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W017` system check warns about such collisions unless ``Meta.shared_fields`` of the wizard names the field.
 
@@ -86,7 +86,7 @@ Files in steps
 
 formtools supports uploads inside steps through ``file_storage``.
 The ``FormWizard`` has no ``file_storage`` equivalent.
-Wizard storage persists cleaned data between requests, and an uploaded file does not survive that round trip, so the :checkcode:`next.forms.W006` system check warns when a static step declares a ``FileField``.
+Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip, so the :checkcode:`next.forms.W006` system check warns when a static step declares a ``FileField``.
 Collect the upload in a standalone form action instead, see :doc:`handle-file-uploads`.
 
 Verification

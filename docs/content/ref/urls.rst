@@ -85,8 +85,8 @@ Manager
 It is a ``Sequence`` rather than a ``list``, so a root URLconf hands it to ``include()`` and never concatenates or appends to it.
 Code that reads ``next.urls.urlpatterns`` directly observes that one element, not the individual page patterns.
 
-The wrapped sequence caches the concatenated pattern list against a three-part version token, one counter owned by ``RouteManager``, one by the form-action manager, and the version of the ``SEO_ROUTES`` source of ``next.urls.manager`` for the SEO routes spliced in through a port.
-``route_manager.reload()`` bumps the router counter, registering or clearing form actions through ``form_action_manager`` bumps the forms counter, and binding the SEO routes port in ``NextFrameworkConfig.ready()`` or resetting the SEO sources moves the third, so the next access rebuilds the list exactly when something changed.
+The wrapped sequence caches the concatenated pattern list against a version token made of the counter owned by ``RouteManager``, the counter owned by the form-action manager, and the version of the ``SEO_ROUTES`` source of ``next.urls.manager`` for the SEO routes spliced in through a port.
+``route_manager.reload()`` bumps the router counter, registering or clearing form actions through ``form_action_manager`` bumps the forms counter, and binding the SEO routes port in ``NextFrameworkConfig.ready()`` or resetting the SEO sources moves the SEO source version, so the next access rebuilds the list exactly when something changed.
 The spliced source is the SEO routes of :doc:`seo`, read through the ``SeoRoutes`` port of :doc:`ports`, each present only while its source exists, the sitemap routes while a backend serves a sitemap and the robots route while a page root carries a ``robots.py`` or a ``robots.txt``.
 The pattern set also carries ``/_next/csrf/``, named ``next:csrf``, the token endpoint of :doc:`csrf`, mounted whatever the sources.
 ``SEO_ROUTES`` is a source of ``next.caches`` whose ``version`` is a plain attribute, so the token is read without a call across the port, and its ``move()`` drops the SEO memos attached to it.
@@ -156,7 +156,7 @@ Errors
 ``ReservedURLParameterError`` subclasses it for a name dependency injection reserves, the ``RESERVED_KEYS`` of :doc:`deps` and the receiver names ``self`` and ``cls``.
 The render pipeline carries the URL kwargs as one mapping, so a name such as ``file_path`` or ``namespace`` stays free for a route.
 
-All four names are exported from ``next.urls``.
+Every error above is exported from ``next.urls``.
 The refusals share the ``URLParameterError`` base, so a caller catches one on its own or every one through the base, and ``with_file`` clones the refusal past its constructor so a parser subclass is free to declare one of its own shape.
 
 .. automodule:: next.urls.errors
@@ -220,8 +220,8 @@ They are exported from ``next.urls`` for introspection and for authors writing c
 
 See :doc:`/content/internals/di-resolver` for the full provider registration sequence and the resolution order.
 
-``DUrl`` and ``DQuery`` both accept ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, and ``datetime``.
-``DQuery`` additionally accepts ``list[T]`` for any of those scalars.
+``DUrl`` and ``DQuery`` both accept ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` read by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values.
+``DQuery`` additionally accepts ``list[T]`` for any of those types.
 A URL kwarg that already is of the annotated type passes untouched, a value of another type from one of Django's own converters is read from its text like a string segment, and one from a converter of the project raises ``TypeError`` naming the parameter, the route and the converter.
 
 The following table is the canonical coercion reference.
@@ -261,13 +261,19 @@ An empty query value, such as ``?page=`` from a form field left blank, reads as 
    * - ``datetime``
      - ISO 8601 datetime accepted by :meth:`datetime.fromisoformat <datetime.datetime.fromisoformat>`.
      - :class:`~datetime.datetime` instance.
+   * - ``Enum`` subclass
+     - The text of a member value, compared as ``str(member.value)``, and any other value raises, so the request answers ``400``.
+     - The member whose value the text spells, the first one when two values share a text.
+   * - ``Literal`` of ``str``, ``int`` or ``bool`` values
+     - The text of one choice, a ``bool`` choice spelled by the ``bool`` words above, and a value outside the choices raises, so the request answers ``400``.
+     - The choice the text spells.
 
 See :doc:`/content/topics/dependency-injection` and :doc:`/content/topics/file-router` for the narrative coverage of each marker.
 
 Signals
 -------
 
-The URL subsystem fires four signals.
+The URL subsystem fires the signals below.
 
 ``route_registered``.
    Sent by ``FilePageBackend`` once per registered route, including virtual ``template.djx`` routes, with the ``url_path`` and ``file_path`` keyword arguments.

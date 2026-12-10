@@ -63,7 +63,7 @@ A ``resolve_url`` call for a module-level ``styles`` or ``scripts`` entry is wra
 A ``resolve_url`` call for a reference a template tag supplied is wrapped nowhere, so whatever it raises leaves the render, ``ValueError`` included.
 
 Renderer methods are not abstract, and they are concrete on ``StaticFilesBackend`` rather than on the base.
-A backend subclassing ``StaticFilesBackend`` inherits all three and overrides the ones whose markup it changes.
+A backend subclassing ``StaticFilesBackend`` inherits every renderer method and overrides the ones whose markup it changes.
 A backend subclassing ``AssetBackend`` directly supplies ``render_link_tag``, ``render_script_tag``, and ``render_module_tag`` itself, along with any further method its registered kinds name, see :doc:`asset-kinds`.
 
 Resolving a name
@@ -122,7 +122,7 @@ Co-located assets live in the ``next/`` staticfiles namespace and a named asset 
    ``StaticFilesBackend`` caches what it resolved, a co-located file per ``(logical_name, suffix)`` pair and a reference per authored string, in one memo.
    A ``STATIC_ROOT``, ``STATIC_URL``, or ``STORAGES`` change drops that cache through ``forget_urls`` without rebuilding the backend, so a test that swaps storage through ``override_settings`` sees fresh URLs on the next render.
 
-The backend ships three renderer methods.
+The backend ships the renderer methods below.
 
 - ``render_link_tag`` for the ``css`` kind.
 - ``render_script_tag`` for the ``js`` kind.
@@ -131,14 +131,14 @@ The backend ships three renderer methods.
 Each method takes the URL and the optional ``request`` and ``nonce`` keywords, ``(self, url, *, request=None, nonce=None)``.
 The default backend ignores ``request`` in every renderer and in ``asset_url``, and writes ``nonce`` through ``{nonce_attr}``.
 
-All three escape ``str(url)`` through the standard library :func:`html.escape` before formatting it into their tag template.
+Each escapes ``str(url)`` through the standard library :func:`html.escape` before formatting it into its tag template.
 A finished ``<link>`` or ``<script>`` is spliced into the document past the template engine, so the engine never gets the chance to escape what the tag carries and the escaping has to live in the renderer.
 An override takes that obligation on with the method, so a renderer building its own markup runs every interpolated value through :func:`django.utils.html.escape` itself.
 
 Configuring the default backend
 -------------------------------
 
-``StaticFilesBackend`` reads three option keys for the rendered tag markup.
+``StaticFilesBackend`` reads the option keys below for the rendered tag markup.
 
 ``css_tag``.
    Format string for ``<link>`` tags.
@@ -191,12 +191,14 @@ The same keys on a second or third backend are ignored, so place the configured 
 Writing a custom backend
 ------------------------
 
+:doc:`/content/howto/write-an-asset-backend` changes the rendered tags or the URL per request, and :doc:`/content/howto/build-a-custom-asset-backend` resolves URLs through an external build manifest such as Vite's.
+
 Subclass ``StaticFilesBackend`` to keep the staticfiles resolution and change only the rendered markup.
 Override ``render_link_tag``, ``render_script_tag``, and ``render_module_tag`` so ``.css``, ``.js``, and ``.mjs`` assets all carry the new attribute or host.
 A renderer that is not overridden falls back to the parent output, which is why dropping ``render_module_tag`` makes ``.mjs`` assets skip the customisation.
 
-To move the URL rather than the markup, override ``asset_url``, and to look a reference up somewhere other than staticfiles, override ``resolve_url``, which runs once per reference rather than once per render.
-:doc:`/content/howto/write-an-asset-backend` walks through a request-aware ``asset_url``.
+To move the URL rather than the markup, override ``asset_url``, and to look a reference up somewhere other than staticfiles, override ``resolve_url``.
+A template tag calls ``resolve_url`` on every render while a module-level list resolves once per asset plan, so an override that does real work memoises its answers the way ``StaticFilesBackend`` does.
 A single constant host in front of the static origin belongs in ``STATIC_URL``, see :doc:`/content/deployment/static-files`.
 
 .. warning::

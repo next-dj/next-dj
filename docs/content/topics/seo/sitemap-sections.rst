@@ -75,8 +75,6 @@ A backend subclasses ``SitemapBackend`` and answers fresh Django sitemaps keyed 
 .. code-block:: python
    :caption: cms/seo.py
 
-   from typing import Any
-
    from cms.models import CmsPage
    from django.contrib.sitemaps import GenericSitemap, Sitemap
    from django.http import HttpRequest
@@ -84,7 +82,7 @@ A backend subclasses ``SitemapBackend`` and answers fresh Django sitemaps keyed 
    from next.seo import SitemapBackend
 
    class CmsSitemapBackend(SitemapBackend):
-       def sections(self, request: HttpRequest | None) -> dict[str, Sitemap[Any]]:
+       def sections(self, request: HttpRequest | None) -> dict[str, Sitemap]:
            pages = CmsPage.objects.live().order_by("pk")
            if request is not None:
                pages = pages.filter(site__hostname=request.get_host())
@@ -106,8 +104,7 @@ The origin of every URL
 
 A sitemap lists absolute URLs, so every location needs a scheme and a host.
 The sitemap reads ``site_origin(request)`` of :doc:`site`, the one origin the canonical links and the robots file read as well.
-``SITE["URL"]`` supplies both parts first.
-Without it the host comes from :func:`~django.contrib.sites.shortcuts.get_current_site`, the ``Site`` row with ``django.contrib.sites`` installed and the request host without it.
+``SITE["URL"]`` supplies both parts first, and :doc:`site` gives the fallbacks.
 The scheme is ``protocol`` when the file declares one, then the scheme of the site URL, then the scheme of the request, and a build with neither a request nor a site URL raises ``SiteOriginError`` from ``next.site``.
 
 .. warning::

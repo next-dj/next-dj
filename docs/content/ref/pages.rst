@@ -8,7 +8,7 @@ Module summary
 
 ``next.pages`` exposes the ``Page`` coordinator and its ``page`` singleton, which also carries the access declarations of a ``page.py``, the ``@context`` decorator, the ``Context`` and ``ContextResult`` value objects, the ``PageModuleImportError`` raised by a broken ``page.py`` and the ``PageContextShapeError`` raised by a keyless ``@context`` answering no mapping, and the ``checks`` and ``signals`` submodules.
 The ``TemplateLoader`` contract a custom body source subclasses is exported as well, see `Loaders`_ below.
-It also exposes the page metadata names a page module uses most, the ``ResolvedMetadata`` value, the ``MetadataDict`` input shape, the ``Replace`` and ``RESET`` markers, the ``ld`` nodes, the ``MetadataRenderer`` contract with its ``HtmlMetadataRenderer``, and the four ``PageMetadata*`` errors, see :doc:`metadata`.
+It also exposes the page metadata names a page module uses most, the ``ResolvedMetadata`` value, the ``MetadataDict`` input shape, the ``Replace`` and ``RESET`` markers, the ``ld`` nodes, the ``MetadataRenderer`` contract with its ``HtmlMetadataRenderer``, and the ``PageMetadata*`` errors, see :doc:`metadata`.
 The ``CacheDict`` and ``HeadersDict`` shapes of the ``cache`` and ``headers`` a ``page.py`` declares, and the ``CacheControl`` value a ``cache`` normalises to, complete the surface, see `Response policy`_ below.
 
 Public API
@@ -35,7 +35,7 @@ Public API
 
    The process-wide ``Page`` coordinator that every router-built view renders through.
    ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admits``, ``admission``, ``refusal_response``, ``personal``, and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
-   It takes ``atomic``, ``defer``, ``compress``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
+   It takes ``transaction``, ``defer``, ``compress``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
 
 Access declarations
 ~~~~~~~~~~~~~~~~~~~
@@ -129,7 +129,7 @@ A call off the top level of its module raises ``DeclarationOutsideModuleError``,
 ``declaration.of(file_path)`` reads the value of a page once per module load, and ``reset_page_registrations()`` drops every call through ``page_declarations.reset()``.
 The registry carries a ``version`` that bumps on every change, which the plans of the page views key on.
 
-next.dj registers four declarations.
+next.dj registers the declarations in the table below.
 
 .. list-table::
    :header-rows: 1
@@ -163,16 +163,20 @@ A project adds its own call the same way, see :doc:`/content/howto/add-a-page-de
 Cross-area contract
 ~~~~~~~~~~~~~~~~~~~
 
-Sixteen ``Page`` methods and the ``contexts`` property carry no leading underscore because other framework areas call them, not because application code should.
-``composed_template_for``, ``build_render_context``, ``render_with_assets``, ``admission``, ``guarded``, ``renders``, ``has_template``, ``zone_bindings``, ``create_url_pattern``, ``render``, ``clear_template_caches``, ``static_metadata``, ``fold_metadata``, ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations`` serve ``next.forms``, ``next.partial``, ``next.urls``, ``next.testing``, ``next.seo``, the metadata checks, and the ``showmetadata`` command.
-``contexts`` hands the registry of every ``@context`` to the checks, the run order of a page included.
-``next.forms`` and ``next.partial`` read the first eight, ``next.defer`` and the page view ask ``admission`` too, ``next.urls`` builds every page pattern through ``create_url_pattern``, and ``next.testing`` calls ``render`` and ``clear_template_caches`` from its rendering and isolation helpers.
-``next.partial`` folds the ``meta`` patch verb through ``fold_metadata``, ``next.seo`` and the response policy read ``static_metadata``, and the checks and ``showmetadata`` read the chain through the last three.
-They follow the underscore rule of :doc:`/content/faq/general`, so they are safe from removal without notice.
-They do not carry the application-facing stability of a Stable tier, and their signatures may drift as partial rendering evolves.
-``register_template`` is called by ``composed_template_for`` on every cache miss and by no other area, so it serves application code seeding a composed body under the same underscore rule, again without the Stable tier's signature guarantee.
-``resolve_page_body`` and ``render_composed`` carry no underscore because the routed views of ``next.views.pages`` call them, and ``reset_metadata`` because ``reset_metadata_registry`` and the test isolation helpers reset the registry through it.
-They follow the same underscore rule without the Stable tier's signature guarantee.
+The ``Page`` methods and the ``contexts`` property that carry no leading underscore and declare nothing for a ``page.py`` serve other framework areas, not application code.
+The routed views of ``next.views`` drive the render entry points ``render_plain``, ``render``, ``render_composed``, ``render_caught``, ``resolve_page_body``, ``aresolve_page_body``, ``resolve_guarded``, ``arender_context``, ``aguarded_context``, ``acontain``, ``agated_context``, ``awaits``, ``filled``, ``layout_skeleton``, ``composed_template_for``, and ``composed_chain``, and ask ``admits`` and ``refusal_response`` of each request.
+``next.forms`` renders a form through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``render_caught``, and ``render_with_assets``, and asks ``admission`` and ``guarded`` before an action runs.
+``next.partial`` renders a zone through ``composed_template_for``, ``composed_chain``, ``guarded_context``, ``caught_context``, and ``build_render_context``, asks ``admits``, ``refusal_response``, and ``renders`` of a zone request, and folds the ``meta`` patch verb through ``fold_metadata``.
+
+``next.defer`` and the page checks read the shell plan of a page through ``gating_plan``, and ``contexts`` hands the registry of every ``@context`` to the checks, the run order of a page included.
+The response policy of ``next.pages.responses`` reads ``personal`` and ``static_metadata``, and the sitemap of ``next.seo`` reads ``static_metadata`` too.
+``next.urls`` builds every page pattern through ``create_url_pattern``, ``next.testing`` calls ``render`` and ``clear_template_caches`` from its rendering and isolation helpers, and ``next.router`` clears the template caches when a settings reload switches the client router on or off.
+The checks read ``zone_bindings``, ``has_template``, ``guarded``, and ``personal``, and the checks and the ``showmetadata`` command read the metadata chain through ``metadata_chain``, ``metadata_declaration``, and ``metadata_registrations``.
+
+These methods serve framework areas rather than application code, and they are public under the underscore rule of :doc:`/content/faq/general`.
+A breaking change to one of them is listed under the breaking changes of the release notes, see :ref:`misc-project-status-stability`.
+``register_template`` is called by ``composed_template_for`` on every cache miss and by no other area, and it is public on the same terms for application code that seeds a composed body.
+``reset_metadata`` carries no underscore because ``reset_metadata_registry`` and the test isolation helpers reset the registry through it, under the same rule.
 
 Manager
 ~~~~~~~
@@ -180,6 +184,7 @@ Manager
 ``next.pages.manager`` is a package.
 Its ``__init__`` holds ``Page`` and the ``page`` singleton, assembled from one mixin per concern.
 ``containment`` holds how a page contains a failure of its callables, ``render`` how it builds its render context, ``gating`` how a page with a ``loading.djx`` builds its shell context, ``bodies`` how it resolves its body, and ``registrations`` what a ``page.py`` registers on it, its context and its metadata.
+``declaring`` holds ``DeclaringCalls``, the typed ``page.<name>()`` calls handed to their registered declaration.
 ``templates`` holds the per-page template cache, and ``patterns`` holds the ``URLPattern`` factory the file router mounts the routed views of ``next.views`` through.
 ``Page`` and ``page`` are documented once, under `Public API`_, with the names ``next.pages`` exports.
 
@@ -314,7 +319,7 @@ Import failures
 A ``page.py`` whose body raises while importing is a broken module, as distinct from a file the loader cannot read at all.
 The recorded failure re-raises on the request path as ``PageModuleImportError``, which carries the original exception as ``__cause__`` and the offending path as ``file_path``.
 The request answers 500 on every setting, and ``settings.DEBUG`` decides between the technical and the generic error page.
-See *Broken page modules* in :doc:`/content/topics/pages` for the blast radius.
+See :ref:`topics-pages-broken-modules` for the blast radius.
 
 .. autoclass:: next.pages.PageModuleImportError
    :members:
@@ -334,13 +339,13 @@ Metadata
 ~~~~~~~~
 
 ``next.pages.metadata`` merges ``DEFAULTS`` and every ``metadata`` dict or ``@page.metadata`` callable of a page and its ancestors into one ``Metadata`` value, resolves it per response, and renders it through the class ``NEXT_FRAMEWORK["METADATA"]["RENDERER"]`` names.
-:doc:`metadata` is the reference for the dicts, the value objects, ``Replace`` and ``RESET``, the renderer contract, the ``ld`` nodes, and the four ``PageMetadata*`` errors, and :doc:`/content/topics/seo/metadata` the guide.
+:doc:`metadata` is the reference for the dicts, the value objects, ``Replace`` and ``RESET``, the renderer contract, the ``ld`` nodes, and the ``PageMetadata*`` errors, and :doc:`/content/topics/seo/metadata` the guide.
 
 Response policy
 ~~~~~~~~~~~~~~~
 
 ``next.pages.responses`` reads the ``cache`` and ``headers`` a ``page.py`` declares and stamps them, with the ``X-Robots-Tag`` the metadata calls for, on the page response.
-``CacheDict`` is the dict form of ``cache``, ``HeadersDict`` the mapping ``headers`` takes, and ``CacheControl`` the normalised directives a ``SitemapBackend.cache_control()`` returns, all three exported from ``next.pages``.
+``CacheDict`` is the dict form of ``cache``, ``HeadersDict`` the mapping ``headers`` takes, and ``CacheControl`` the normalised directives a ``SitemapBackend.cache_control()`` returns, all exported from ``next.pages``.
 A shared ``cache`` applies to a ``GET`` or a ``HEAD`` alone and is sent with ``private`` when the response depends on the visitor, through a cookie, a session read, a CSRF token, a consent read, a CSP nonce, or an ``Authorization`` header on the request.
 ``headers`` may not name a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, which ``cache`` owns, nor ``X-Frame-Options``, which ``frame_ancestors`` lifts.
 ``frame_ancestors`` lists the sites that may frame the page, and ``next.pages.frames`` exempts its responses from ``XFrameOptionsMiddleware`` and hands the ``frame-ancestors`` directive to the CSP middleware the project runs, see :ref:`topics-pages-framing`.
@@ -366,7 +371,11 @@ See :doc:`/content/topics/caching` for the rules.
 
 .. autofunction:: next.pages.responses.unshare
 
-``next.middleware.SharedCacheGuardMiddleware`` runs ``settle_shared_cache`` on the response that leaves the middleware stack and is required wherever a page declares a shared ``cache``, see *The shared cache guard* in :doc:`/content/topics/caching`.
+``mark_personal_render(request)`` marks a render as following one visitor, which a ``SharedCacheGuardMiddleware`` subclass calls from ``settle`` for a signal of its own.
+
+.. autofunction:: next.pages.responses.mark_personal_render
+
+``next.middleware.SharedCacheGuardMiddleware`` runs ``settle_shared_cache`` on the response that leaves the middleware stack and is required wherever a page declares a shared ``cache``, see :ref:`topics-caching-shared-cache-guard`.
 
 .. automodule:: next.middleware
    :members:
@@ -382,7 +391,7 @@ Processors
 
 Context-processor discovery has no public callable of its own.
 The merged list comes from ``OPTIONS.context_processors`` on each ``PAGE_BACKENDS`` entry followed by ``OPTIONS.context_processors`` on the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates``, the engine every page compiles on, deduplicated by dotted path with the first occurrence kept, and it is memoised until either source setting changes.
-See *Resolution order* in :doc:`/content/topics/context` for where the merged list sits among the other context sources.
+See :ref:`topics-context-resolution-order` for where the merged list sits among the other context sources.
 A page renders on a context that carries its request, as a ``RequestContext`` does with its processors already run, so ``{% url %}`` reverses into ``request.current_app``.
 
 Visits
@@ -396,14 +405,15 @@ The visit gets its own fork of ``request.next``, and when it ends what a guard s
 A guard step that read a cookie, minted a CSP nonce, or read one visitor thus keeps the response of the live request private, and a token it read sets the CSRF cookie of that response.
 The fork leaves out the dependency cache of a form dispatch, and the caller hands ``admission`` the cache it resolves through, so a row a rule loads is the row its handler reads.
 The guard steps asked on a visit resolve on a copy of that cache, so a dependency they resolve for the GET never reaches the handler, which resolves its own on the live request.
-See *Render paths and what each one runs* in :doc:`/content/internals/request-lifecycle` for the callers.
+See :ref:`internals-request-lifecycle-render-paths` for the callers.
 
 System checks
 ~~~~~~~~~~~~~
 
 ``next.pages.checks`` registers the Django system checks for the pages subsystem.
 They run through ``uv run python manage.py check``.
-The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, ``walk``, and ``zones``, and importing the package registers every one of them.
+The package splits by subject into ``access``, ``branches``, ``composed``, ``contexts``, ``gating``, ``groups``, ``intercepts``, ``layouts``, ``loaders``, ``metadata``, ``modules``, ``processors``, ``responses``, ``structure``, ``walk``, and ``zones``, and importing the package registers every one of them.
+``gating`` owns :checkcode:`next.pages.W028` and :checkcode:`next.pages.W031`, the checks of what a deferred boundary reads and raises, and ``reads`` registers no check but finds the names a template or the chrome of a layout reads for the checks that need them.
 ``metadata`` is a package of its own, ``scope``, ``titles``, ``crumbs``, ``shape``, ``head``, ``ld``, ``links``, ``pages``, and ``templates``, and ``responses`` owns the ``cache``, ``headers``, ``CSRF_DELIVERY``, and ``CSRF_USE_SESSIONS`` checks, see :doc:`system-checks` for the codes each one owns.
 ``access`` owns the checks of the access declarations, :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041`, while :checkcode:`next.deps.E007` for an ``obj=DObject[Model]`` lives with the ``DObject`` checks in ``next.deps.checks``.
 Its ``passes_down(file_path)`` tells whether a ``page.py`` passes access with ``inherit=True`` or context with ``inherit_context=True`` to the pages below, and ``declares_for_itself(file_path)`` whether it declares access only a page of its own would take.

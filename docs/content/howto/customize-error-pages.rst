@@ -27,7 +27,7 @@ Custom error pages render only when ``DEBUG`` is off.
 With ``DEBUG`` on, Django shows its own traceback page instead.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the DEBUG and ALLOWED_HOSTS settings
 
    DEBUG = False
 
@@ -41,7 +41,7 @@ These are plain Django templates rendered by the resolver, so keep them self-con
 A ``500.html`` template renders with an empty context because the failure may have happened before any context was built.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the TEMPLATES setting
 
    TEMPLATES = [
        {
@@ -131,12 +131,14 @@ The exception propagates out of the page to Django's URL resolver, which then in
    from next import Depends, context
    from next.urls import DUrl
 
-   @context("note")
+   @context("note", guard=True)
    def note(note_id: DUrl[int], scope=Depends("scope")) -> Note:
        try:
            return Note.objects.visible_to(scope).get(pk=note_id)
        except Note.DoesNotExist as exc:
            raise Http404("No note with that id") from exc
+
+``guard=True`` makes the 404 hold for every entry of the page, a form action and a zone request included, see :doc:`/content/topics/context`.
 
 Verification
 ------------

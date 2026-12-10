@@ -3,13 +3,14 @@
 import types
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, override
 
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import clear_url_caches
 
 from next.backends import BackendListManager, backend_entries, load_backends
-from next.caches import SERIALS
+from next.caches import FRAMEWORK, SERIALS
 from next.introspect import refuse_async
 
 from .backends import FormActionBackend, declaring_files
@@ -28,8 +29,17 @@ if TYPE_CHECKING:
     from .backends import ActionMeta, ActionRegistration
 
 
-type ActionsSnapshot = tuple[tuple[FormActionBackend, object], ...]
-"""Per-backend opaque tokens, each paired with the backend that minted it."""
+type DeclarationKey = tuple[str, str, str]
+"""The file, scope and name an action is declared under, one record per triple."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionsSnapshot:
+    """The declared actions and the token each loaded backend minted for them."""
+
+    declared: "tuple[tuple[DeclarationKey, ActionRegistration], ...]"
+    tokens: tuple[tuple[FormActionBackend, object], ...]
+
 
 type Routes = tuple[tuple[str, str | None], ...]
 """The route and the name of each action pattern, which `reverse()` reads."""
@@ -69,12 +79,16 @@ def _refuse_async_registration(registration: "ActionRegistration") -> None:
 
 
 class FormActionManager(BackendListManager[FormActionBackend]):
-    """Holds one or more backends and yields their URL patterns."""
+    """Holds one or more backends and yields their URL patterns.
+
+    It records every declared action, so backends rebuilt from settings get them all.
+    """
 
     def __init__(self, backends: "list[FormActionBackend] | None" = None) -> None:
         """Initialise with explicit backends or defer loading to settings."""
         self._version = SERIALS.draw()
         self._served: list[URLPattern] | None = None
+        self._declared: dict[DeclarationKey, ActionRegistration] = {}
         super().__init__(backends)
 
     @property
@@ -139,17 +153,34 @@ class FormActionManager(BackendListManager[FormActionBackend]):
     def reload(self) -> None:
         """Rebuild the backends from the current `NEXT_FRAMEWORK` settings.
 
-        Actions on the old backends go with them, so forms must register again.
+        Every declared action registers again on the new first backend, in its order.
         """
         configs = backend_entries("FORM_ACTION_BACKENDS")
         self._bump()
         # No default, an entry without BACKEND is a `next.forms.E014` misconfiguration.
-        self._backends = load_backends(
+        backends = load_backends(
             configs, base=FormActionBackend, signal=form_backend_loaded
         )
+        self._backends = backends
+        if backends:
+            for registration in self._declared.values():
+                backends[0].register_action(registration)
         # An empty load is a broken config, so the next access rereads settings.
         self._mark_loaded(retry_when_empty=bool(configs))
         self._drop_moved_routes()
+
+    def reset(self) -> None:
+        """Drop the backends, rebuilt from settings with every declared action later.
+
+        A resolver built on the dropped routes would dispatch to the dropped backends.
+        """
+        with self._lock:
+            self._backends = []
+            self._loaded = False
+            self._bump()
+            if self._served is not None:
+                self._served = None
+                clear_url_caches()
 
     def _require_backends(self) -> None:
         """Load the backends and refuse a lookup that has none to consult."""
@@ -180,30 +211,49 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         """Refuse async callables, then forward registration to the first backend."""
         _refuse_async_registration(registration)
         self._first_backend().register_action(registration)
+        key = (registration.file_path, registration.scope, registration.name)
+        self._declared[key] = registration
         self._changed()
 
     def clear_registries(self) -> None:
-        """Clear the action storage of every backend. For test isolation."""
+        """Clear the action storage of every backend and the declarations. For tests."""
         for backend in self._backends:
             backend.clear_registry()
+        self._declared = {}
         self._changed()
 
-    def snapshot_actions(self) -> "ActionsSnapshot":
-        """Capture the actions of every backend for a later `restore_actions`.
-
-        Each token returns to the backend that minted it.
-        """
+    def snapshot_actions(self) -> ActionsSnapshot:
+        """Capture the declared actions and the token of every loaded backend."""
         self._ensure_backends()
-        return tuple((backend, backend.snapshot()) for backend in self._backends)
+        return ActionsSnapshot(
+            declared=tuple(self._declared.items()),
+            tokens=tuple((backend, backend.snapshot()) for backend in self._backends),
+        )
 
-    def restore_actions(self, snapshot: "ActionsSnapshot") -> None:
+    def restore_actions(self, snapshot: ActionsSnapshot) -> None:
         """Put the captured actions back, moving `version` as a registration does.
 
-        A rollback changes what is registered, so token-keyed caches must see it.
+        Backends rebuilt since the snapshot are dropped and replay the restored ones.
         """
-        for backend, state in snapshot:
-            backend.restore(state)
+        self._declared = dict(snapshot.declared)
+        if self._holds(snapshot.tokens):
+            for backend, state in snapshot.tokens:
+                backend.restore(state)
+        else:
+            self.reset()
         self._changed()
+
+    def _holds(self, tokens: tuple[tuple[FormActionBackend, object], ...]) -> bool:
+        """Return whether the loaded backends are the ones that minted `tokens`."""
+        held = self._backends
+        return (
+            self._loaded
+            and len(held) == len(tokens)
+            and all(
+                minted is backend
+                for (minted, _state), backend in zip(tokens, held, strict=True)
+            )
+        )
 
     def get_action_url(self, action_name: str, *, page_path: str | None = None) -> str:
         """Return the reverse URL from the first backend that knows `action_name`.
@@ -275,6 +325,8 @@ class FormActionManager(BackendListManager[FormActionBackend]):
 
 
 form_action_manager = FormActionManager()
+
+FRAMEWORK.attach(form_action_manager.reset)
 
 
 def resolve_component_anchor(

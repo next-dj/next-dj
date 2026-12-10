@@ -33,60 +33,60 @@ Is next.dj production ready
 
 Yes for a project that pins an exact release and reads what changed before it upgrades, and no for one that expects a frozen API and a long-term support line.
 The code itself is held to the gates :doc:`/content/contributing/quality-gates` records.
-What is not settled is the public API, so the documented surface is a contract that can still change in ways that require edits to application code, and :ref:`faq-safe-symbols` below defines exactly what it covers.
-The manual carries no release history by policy, so each change states its own impact in the pull request that makes it.
-Pin the Python and Django releases the matrix tests (see :doc:`/content/intro/install`), pin an exact next.dj release, and read the pull requests behind an upgrade before taking it.
+The public API is a contract, and while the distribution is Alpha a release may still change it in ways that require edits to application code.
+:ref:`misc-project-status-stability` states what that means for an upgrade, and :ref:`faq-safe-symbols` below defines what the contract covers.
+Pin the Python and Django releases the matrix tests (see :doc:`/content/intro/install`), pin an exact next.dj release, and read the breaking changes in its release notes before taking it.
 
 How do I follow the project
 ---------------------------
 
-Watch the repository on GitHub.
+Watch the repository on GitHub, or only its releases, whose notes on :repo:`GitHub Releases <releases>` list the changes and the breaking changes of each version.
 Releases ship through PyPI under the distribution name ``next.dj``, imported as ``next`` (see :doc:`/content/intro/install`).
-Discussions and feature requests live on GitHub Discussions.
+Questions, bug reports, and feature requests go to a :repo:`repository issue <issues>`, which offers a template for each.
+An offer to sponsor the project goes there too, see :ref:`misc-project-status-sponsoring`.
 
 How is this different from plain Django forms
 ---------------------------------------------
 
 A next.dj form needs no URL entry and no view.
 Subclassing ``next.forms.Form`` or ``next.forms.ModelForm`` registers it and attaches a POST endpoint, CSRF, and a re-render-on-failure pipeline (see :doc:`/content/topics/forms/overview`).
-A failed submission re-renders the origin page with the entered values and field errors instead of an error page, so you write no re-render code (see :doc:`/content/topics/forms/validation-rerender`).
+A failed submission re-renders the origin page with the entered values and field errors instead of an error page, so the project writes no re-render code (see :doc:`/content/topics/forms/validation-rerender`).
 A ``next.forms.FormWizard`` persists per-step data through a configured backend rather than hand-managed session keys (see :doc:`/content/topics/forms/wizard`).
 
-When to use FormWizard versus rolling your own session logic
-------------------------------------------------------------
+When to use FormWizard versus hand-written session logic
+--------------------------------------------------------
 
-Use ``next.forms.FormWizard`` when a flow spans several steps that share a final commit, where you would otherwise stash partial data in the session and wire step routing, back-navigation, and conditional branching by hand.
+Use ``next.forms.FormWizard`` when a flow spans several steps that share a final commit, where a project would otherwise stash partial data in the session and wire step routing, back-navigation, and conditional branching by hand.
 A single form, or two independent forms with no shared finalisation, does not need a wizard.
 
 What about plugins
 ------------------
 
-The project does not ship a plugin registry.
-The six extension mechanisms in :doc:`/content/topics/extending` cover the common cases.
-Distribute your customisations as ordinary Python packages.
+next.dj keeps no separate plugin registry, because an extension is an ordinary Django application or Python package.
+It plugs into the seams :doc:`/content/topics/extending` lists, the settings-driven backends, the dependency providers, the signals, and the registries each subsystem owns.
+Every seam that page names is documented under :doc:`/content/ref/index` and is public in the same way as the rest of the API.
 
 What about a CLI
 ----------------
 
-The framework does not add a new CLI.
-Django's ``manage.py`` plus the framework system checks cover the operational surface.
+The framework adds no executable of its own and works through ``manage.py``.
+It ships the ``routes``, ``permissions``, ``realtime``, and ``showmetadata`` commands and a ``runserver`` that serves the project over ASGI, see :doc:`/content/ref/management`.
 
 .. _faq-safe-symbols:
 
 Which symbols are safe to depend on
 -----------------------------------
 
-Two rules define the public surface.
+The rules below define the public surface.
 First, anything exported from a top-level ``next.*`` package is safe to import, and so is any module the :doc:`/content/ref/index` pages document with an ``automodule`` entry.
 The ``next.testing`` submodules are documented that way, so :doc:`/content/intro/tutorial05` imports ``SignalRecorder`` from ``next.testing.capture`` and :doc:`/content/topics/testing` imports ``NextClient`` from ``next.testing.client`` directly.
 
 Second, symbols whose names start with a single underscore are internal and may change without notice, even when they appear in a module ``__all__``.
 The underscore rule is binding and overrides any incidental re-export.
 
-A few names without an underscore carry a narrower cross-area contract, documented on the reference page of their subsystem.
-They are not removed without notice, but they do not promise the application-facing stability of the Stable tier, which :doc:`/content/ref/index` describes.
-
-See :doc:`/content/ref/forms` for a concrete example of how the API tiers apply to ``next.forms``.
+The extension seams, such as backend base classes, ports, and dependency providers, follow the same rules, so a seam documented under :doc:`/content/ref/index` is public.
+A change that breaks any public name is listed under the breaking changes of the release notes, as :ref:`misc-project-status-stability` states.
+The tiers a reference page groups its names into, as :doc:`/content/ref/forms` does, say which audience a name serves, not whether it is public.
 
 See also
 --------

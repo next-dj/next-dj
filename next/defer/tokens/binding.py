@@ -10,6 +10,7 @@ from django.utils.module_loading import import_string
 
 from next.defer.errors import BoundaryBindingError
 from next.identity import SubjectBinding, account_subject
+from next.introspect import signature_of
 
 
 type Subject = Callable[[HttpRequest], object]
@@ -168,7 +169,7 @@ def binding_problem(target: object) -> str | None:
     if inspect.isabstract(target):
         return "is an abstract class"
     try:
-        inspect.signature(target).bind()
+        signature_of(target).bind()
     except TypeError:
         return "takes arguments, so no setting can build it"
     return None

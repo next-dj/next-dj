@@ -77,7 +77,7 @@ Read the topic that matches the part you are touching, then jump to the referenc
    ``NextClient``, ``SignalRecorder``, registry isolation.
 
 :doc:`extending`
-   Six extension mechanisms across the framework.
+   The backends, providers, registries, and ports a project or a package extends the framework through.
 
 .. rubric:: Project layout
 

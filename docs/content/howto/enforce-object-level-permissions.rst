@@ -69,10 +69,10 @@ The edit form loads its row through ``DObject`` in ``get_form_kwargs`` and names
 
    from notes.models import Note
 
-   import next.forms
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]
@@ -153,10 +153,10 @@ A rule that reads the request, such as the tenant a middleware attaches to it, o
    from django.http import HttpRequest
    from notes.models import Note
 
-   import next.forms
    from next.deps import DObject
+   from next.forms import ModelForm
 
-   class NoteEditForm(next.forms.ModelForm):
+   class NoteEditForm(ModelForm):
        class Meta:
            model = Note
            fields = ["title", "body"]

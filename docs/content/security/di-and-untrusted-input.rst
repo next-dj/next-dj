@@ -13,7 +13,7 @@ Untrusted by default
 --------------------
 
 Every value the resolver injects starts as untrusted input.
-Three rules apply.
+The rules below apply.
 
 Validate before use.
    Run captured parameters through Django form validation, custom validators, or explicit type checks.
@@ -100,7 +100,7 @@ Form bodies
 Form actions validate through Django form ``clean`` methods.
 ``form.is_valid()`` runs every validator before the handler sees the data.
 
-Two rules apply.
+The rules below apply.
 
 Do not bypass validation.
    Always read ``form.cleaned_data`` inside the handler, never ``request.POST``.
@@ -143,7 +143,12 @@ The ``url_kwargs`` dict and ``request.GET`` are both untrusted.
 
    from django.http import Http404
 
-   from next.deps import DDependencyBase, RegisteredParameterProvider, ResolutionContext
+   from next.deps import (
+       DDependencyBase,
+       RegisteredParameterProvider,
+       ResolutionContext,
+       current_resolver,
+   )
 
    class DBySlug[T](DDependencyBase[T]):
        __slots__ = ()
@@ -156,13 +161,17 @@ The ``url_kwargs`` dict and ``request.GET`` are both untrusted.
            slug = context.url_kwargs.get("slug")
            if slug is None or not re.fullmatch(r"[a-zA-Z0-9-]{1,50}", str(slug)):
                raise Http404
+           scope = current_resolver().resolve_callable_dependency(
+               "scope", context, param=param
+           )
            (model_cls,) = get_args(param.annotation)
            try:
-               return model_cls.objects.get(slug=slug)
+               return model_cls._default_manager.visible_to(scope).get(slug=slug)
            except model_cls.DoesNotExist:
                raise Http404 from None
 
-A parameter annotated ``DBySlug[Link]`` receives the ``Link`` row the URL names.
+A parameter annotated ``DBySlug[Link]`` receives the ``Link`` row the URL names, read through ``visible_to`` with the project ``scope`` the way ``DObject`` reads it, so a row of another user or tenant answers the same 404 as a missing one.
+A provider that loads rows without the scope hands any visitor every row whose slug they guess, see :ref:`topics-di-dobject`.
 A URL that captures no ``slug`` answers 404 as well, because the URL a form action names as its origin is client input.
 
 The explicit length and character check make the validation visible to readers and to security audits.
@@ -221,7 +230,9 @@ Logging
 
 Log every dispatched action through ``action_dispatched``.
 Log every failed validation through ``form_validation_failed``.
+Log every refused form action through ``form_access_denied`` and every refused boundary token through ``boundary_token_rejected``, see :doc:`/content/ref/signals` for their arguments.
 Logs make it possible to spot mass scraping, credential stuffing, and other automated abuse.
+A resend under a stored ``X-Next-Idempotency-Key`` and the 409 answer to a resend that arrives mid-run send no signal, so these logs record each keyed submission once, see :ref:`topics-forms-actions-idempotency`.
 
 See also
 --------

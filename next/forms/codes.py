@@ -257,8 +257,8 @@ W_FORMS_OUTSIDE_ACTION_UNDECLARED: Final = CheckCode("next.forms.W019")
 
 No page rule covers such a file, and neither a guard, `login_required` or
 `permission_required` on the form `Meta` or the `@action`, nor `public` there, nor a
-`component.public()` or requirement of its `component.py` states who may post, so
-dispatch refuses every POST with a 403 and announces it through `form_access_denied`.
+`component.login_required()` or `component.permission_required()` states who may post,
+so dispatch refuses every POST with a 403 and announces it through `form_access_denied`.
 It fires whatever the project declares, the default login included. The heir of an
 abstract base that registers itself is such an action as well, and a form used only in
 a view of its own sets `Meta.abstract = True`.

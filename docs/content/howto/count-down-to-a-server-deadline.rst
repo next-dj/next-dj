@@ -65,11 +65,11 @@ Run the countdown
 
 The callback keeps one timer.
 A new event cancels the previous timer, so repeated phase updates never stack loops.
+Each tick looks the clock up again, because a ``refresh`` of the zone may replace the element.
 
 .. code-block:: javascript
-   :caption: page.js
+   :caption: auctions/pages/auctions/[int:id]/template.js
 
-   const output = document.querySelector("[data-deadline]");
    let timer = 0;
    Next.partial.stream.on(
      "auction:42",
@@ -78,6 +78,7 @@ A new event cancels the previous timer, so repeated phase updates never stack lo
        clearTimeout(timer);
        const tick = () => {
          const remaining = deadline - Next.partial.stream.now();
+         const output = document.querySelector("[data-deadline]");
          output.textContent = String(Math.max(0, Math.ceil(remaining / 1000)));
          if (remaining > 0) timer = setTimeout(tick, 250);
        };
@@ -92,6 +93,14 @@ The stream samples ``server_time`` from its hello and patch frames and uses the 
 The callback receives the event ``detail`` as its first argument.
 Its second argument, ``meta``, holds the topic, epoch, sequence, and server time.
 During event dispatch, ``Next.partial.stream.meta()`` returns the same object synchronously.
+
+Check that it works
+~~~~~~~~~~~~~~~~~~~
+
+Open the auction page and trigger the code path that calls ``publish_phase``.
+The browser's network panel shows a ``patches`` or ``next-patches`` frame with the ``auction:phase`` event and a ``refresh`` of the ``deadline`` zone, and the clock starts to count.
+The browser console prints the estimated clock offset with ``Next.partial.stream.now() - Date.now()``.
+Move the computer clock a minute ahead and reload, and the countdown shows the same value, because it reads the server time rather than the local clock.
 
 See also
 --------

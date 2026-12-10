@@ -70,8 +70,8 @@ Modules
    Builds the ``URLPattern`` the file router mounts a page view under, from the view factory ``next.urls`` passes in, and sizes the page-keyed memos by the pages the patterns mount.
 
 ``next.views.pages``.
-   Builds the two routed views above the pages area, the static one that serves a compiled composed template and the resolving one that runs ``render()`` per request.
-   Both carry ``next_page_path`` and both stamp the partial ``Vary`` set on the full-page branch.
+   Builds the routed views above the pages area, the static one that serves a compiled composed template and the resolving one that runs ``render()`` per request.
+   Each carries ``next_page_path`` and stamps the partial ``Vary`` set on the full-page branch.
 
 ``next.pages.placeholder``.
    Owns the ``{% template %}`` grammar, the single and the paired ``{% #template %}...{% /template %}`` spellings, and the Django-lexer scan that locates the region in a layout source.
@@ -102,8 +102,8 @@ Modules
    Reads the ``cache`` and ``headers`` of the chain once per module reload into a ``ResponsePolicy``, decides the CSRF delivery of the render before it runs, and stamps the headers, the cache, and the ``X-Robots-Tag`` on the response, taking a shared cache back to ``private`` when the response turns personal.
 
 ``next.pages.errors``.
-   Defines the six exceptions the area raises.
-   ``PageModuleImportError`` is what a broken ``page.py`` raises on the request path, ``PageContextShapeError`` is what a keyless ``@context`` answering a non-mapping raises during the context merge, and the four ``PageMetadata*`` errors name a metadata declaration the schema, the title template, or the one-form rule refuses, and a self URL resolved without a request.
+   Defines the exceptions the area raises.
+   ``PageModuleImportError`` is what a broken ``page.py`` raises on the request path, ``PageContextShapeError`` is what a keyless ``@context`` answering a non-mapping raises during the context merge, and the ``PageMetadata*`` errors name a metadata declaration the schema, the title template, or the one-form rule refuses, and a self URL resolved without a request.
 
 ``next.pages.ports``.
    Holds ``PageScanImpl``, which binds the page-tree scan to the ``PageScan`` port so discovery reaches the scan without an import that would close the cycle.
@@ -148,7 +148,7 @@ Composed-template cache
 -----------------------
 
 ``Page`` holds a ``PageTemplateCache`` whose layers short-circuit layout composition.
-Two of them back ``composed_template_for``, read by the canonical full-page render of a page without ``render()``, by the form re-render after a validation failure, by the standalone zone render, and by direct ``Page.render`` calls such as ``next.testing.render_page``.
+The ``composed`` and ``compiled`` layers back ``composed_template_for``, read by the canonical full-page render of a page without ``render()``, by the form re-render after a validation failure, by the standalone zone render, and by direct ``Page.render`` calls such as ``next.testing.render_page``.
 A page whose body comes from ``render()`` resolves that body per request and caches only the layout chain around it.
 
 ``composed``.
@@ -197,8 +197,8 @@ A layout rewritten as a root in the tick of its last read therefore cuts the cha
 
 ``Page.clear_template_caches`` drops all of them in one call.
 A rewrite whose mtime is set back to a settled value stays invisible to these memos, which is why ``next.testing.reset_framework`` calls it between renders of a file rewritten in place.
-The same call runs ``forget_layout_texts``, which drops two memos that ``layout_chain`` and composition share.
-One keeps the source of each layout and the other the answer to whether it is a root, both under the mtime of the file.
+The same call runs ``forget_layout_texts``, which drops the memos that ``layout_chain`` and composition share.
+They keep the source of each layout and the answer to whether it is a root, under the mtime of the file.
 A layout is therefore read and lexed once for the root check, the composition, and the snapshot, until its mtime moves.
 
 Layout composition
@@ -228,7 +228,7 @@ Context resolution
 
 1. URL kwargs from the matched route are seeded into the context dict.
    They travel the render pipeline as one ``url_kwargs`` mapping beside the framework arguments, so no route name collides with ``file_path``, ``dep_cache`` or ``requested_zones``.
-2. ``PageContextRegistry.collect_context`` runs in two sub-steps.
+2. ``PageContextRegistry.collect_context`` runs in the sub-steps below.
 
    a. Inherited context.
       Every ``@context(..., inherit_context=True)`` callable registered in an ancestor ``page.py``, bounded at 64 levels, the outermost file first and each file in declaration order.
@@ -253,9 +253,9 @@ This page focuses on which module performs each step.
 Metadata resolution
 -------------------
 
-The render context carries a ``MetadataThunk`` under a reserved key, which ``{% metadata %}`` and ``{% breadcrumbs %}`` read, and the metadata runs in four stages, chain, fold, resolve, and render.
+The render context carries a ``MetadataThunk`` under a reserved key, which ``{% metadata %}`` and ``{% breadcrumbs %}`` read, and the metadata runs in stages, chain, fold, resolve, and render.
 The chain reads the ``page.py`` modules this page loads, through the same ``AncestorStamps`` the context and the response policy use, so an edit to one ``page.py`` rebuilds only the chains that pass through it.
-:doc:`seo-pipeline` covers the four stages, their memos, and the renderer.
+:doc:`seo-pipeline` covers the stages, their memos, and the renderer.
 
 Extension points
 ----------------

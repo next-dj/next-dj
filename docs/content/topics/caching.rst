@@ -13,7 +13,7 @@ A page response carries headers beside its body, the ``Cache-Control`` a CDN obe
 cache
 -----
 
-``cache`` in a ``page.py`` sets the ``Cache-Control`` of that one page and takes four forms.
+``cache`` in a ``page.py`` sets the ``Cache-Control`` of that one page and takes the forms below.
 
 .. list-table::
    :header-rows: 1
@@ -138,6 +138,8 @@ A ``TemplateResponse`` rendered after the view is judged by what its render left
 A layout that reads ``request.user`` accesses the session and makes every shared page under it private, which the warning makes visible.
 A ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, or ``Surrogate-Control`` header a ``render()`` response set is held with the offer and returns only with the grant, since a CDN reads those ahead of ``Cache-Control``, and a response made ``no-store`` loses them.
 
+.. _topics-caching-shared-cache-guard:
+
 The shared cache guard
 ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -157,7 +159,7 @@ A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it,
 :checkcode:`next.pages.E058` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "next.middleware.SharedCacheGuardMiddleware",
@@ -185,14 +187,14 @@ The subclass overrides ``settle(request, response)``, marks what else follows th
 
 The guard reads the CSRF state Django keeps on the request, so it refuses to load on a Django whose ``get_token`` sets other state, which :checkcode:`next.apps.E003` reports at check time.
 
-Two settings make every shared page private at once, and ``manage.py check`` warns about both.
+The settings below make every shared page private at once, and ``manage.py check`` warns about each.
 ``CSRF_USE_SESSIONS = True`` keeps the CSRF token in the session, so every render reads it.
 An active CSP nonce, ``CSP_NONCE`` on beside the CSP middleware of Django or django-csp, stamps every render with a fresh one, and shared pages allow their scripts by hash or by source instead, see :doc:`/content/security/csp-and-nonce`.
 
 A shared campaign page
 ----------------------
 
-A campaign page is the typical shared page, and three practices keep it shared.
+A campaign page is the typical shared page, and the practices below keep it shared.
 Its layout reads no ``request.user``, and an account menu moves into a component deferred with ``load``, which the browser fetches with its own cookies, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 A form on it posts through the runtime, which fetches the deferred token, and ``Meta.requires_runtime = True`` on the form records that choice, so the check that warns about forms needing JavaScript stays quiet for it.
 A paid-traffic variant of the page stays out of the index and points at the organic page, so the two never compete.
@@ -237,7 +239,7 @@ Every zone response therefore carries ``Cache-Control: private, no-store`` with 
 A denial by the access rule of the page itself is the response a plain GET of the URL gets.
 A ``render()`` response to a zone GET gets the same ``private, no-store`` unless it sets its own ``Cache-Control``, and a zone whose render contained a failure gets it whatever it sets.
 
-A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
+A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
 The ``cache`` and ``headers`` of an intercept page never apply to it, and a check reports a page that declares them.
 
 A CDN in front of a shared page bypasses its cache for every request that carries ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.

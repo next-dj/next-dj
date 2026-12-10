@@ -16,19 +16,17 @@ Intercepting modals
 A ``data-next-layer`` link opens a modal over the current view and pushes the real URL of the modal body.
 The pushed URL is the real address of the body rather than a masked URL of the page beneath it.
 A refresh or a shared link resolves that URL as its own standalone page through its own ``page.py``, and Back closes the top layer.
-There is no client router and no URL masking.
-Next.js applies intercepting routes to every matching link through a client router, while here an intercept is opt-in per link through ``data-next-layer`` and an intercept directory, see :ref:`topics-file-router-intercepts`.
+By default the client router takes a plain link to an intercepted page to the target page, so an intercept opens over the current view only from a ``data-next-layer`` link, see :ref:`topics-file-router-intercepts`.
+``ROUTER["INTERCEPT"] = "links"`` opens the layer for every plain link the router owns as well, the way Next.js applies intercepting routes, see :ref:`topics-router-intercept`.
 
 A single ``popstate`` handler closes the layer whose pushed URL the browser moved past.
 A layer whose push the browser refused has no history entry, so Back leaves it open.
 The URL is pushed as the modal opens, so Back closes it even while its body is still loading.
 A layer whose body fails to load, or that closes before the body arrives, replaces the URL back to the page underneath.
 
-``data-next-confirm`` and ``data-next-layer`` combine on one link.
-The confirm gate is a capture-phase click handler and the layer opener a bubble-phase one, so the confirm runs first regardless of install order.
-A cancelled confirm stops the click before it reaches the opener, so the layer never opens.
-An accepted confirm lets the click through and the layer opens.
-The same gate protects every click-driven trigger, so a prompt fronts a layer open the same way it fronts a pagination merge.
+``data-next-confirm`` and ``data-next-layer`` combine on one link, and the confirm always asks first.
+A cancelled confirm leaves the layer closed, and an accepted one opens it.
+The same gate fronts every click-driven trigger, such as a pagination merge, see :ref:`internals-client-runtime-click-order`.
 
 Opening another page's zone over its own URL
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -40,7 +38,7 @@ The client needs no extra attribute, and the zone name on ``data-next-layer`` st
 The markers ``(.)``, ``(..)``, and ``(...)`` of the directory name only the target and give the intercept its inherited layouts, context, access, and components.
 They do not restrict where the modal opens from, so any page can link with that zone.
 
-The selection runs on a GET or a HEAD only and follows two rules.
+The selection runs on a GET or a HEAD only and follows the rules below.
 The target keeps every zone it declares as a standalone zone itself.
 Otherwise the first intercept of the target, in file order, whose page declares every requested zone as a standalone zone serves the request.
 The zone sets come from the compiled template of each page, so the selection renders nothing.
@@ -49,7 +47,7 @@ A set that mixes a zone of the target with a zone of an intercept is served by n
 A target without intercepts pays one dictionary lookup.
 
 The URL stays the real address of the target.
-A reload renders the real target page with its own head, Back closes the layer, and a plain link without ``data-next-layer`` navigates to the target page.
+A reload renders the real target page with its own head, Back closes the layer, and a plain link without ``data-next-layer`` navigates to the target page under the default ``ROUTER["INTERCEPT"]``.
 
 ``Patches.layer_open(href="/photo/7/", zone="photo-modal")`` makes the client issue the same GET, so it selects the intercept the same way.
 
@@ -246,7 +244,7 @@ Server-initiated layers
 -----------------------
 
 ``Patches.layer_open`` opens a layer from a handler, the server counterpart of the ``data-next-layer`` opener.
-Its signature is ``layer_open(*, zone=None, href=None)``, and the two keywords select one of three forms.
+Its signature is ``layer_open(*, zone=None, href=None)``, and the two keywords select one of the forms below.
 
 A layer shows a zone of a page, uniformly.
 There is no separate mechanism for a whole page in a modal.
@@ -362,7 +360,7 @@ A request without the runtime has no tray to show a toast in, so ``Patches.respo
 The variants ``info``, ``success``, ``warning``, and ``error`` map to the message level of the same name, and any other variant maps to ``INFO``.
 The page the redirect lands on renders the messages like any other flash, once, because the answer is always a redirect.
 Without the ``MessageMiddleware`` on the request the toasts are dropped and the 303 stands.
-A partial request keeps its toasts in the envelope and adds no message, the mirror of the drain that turns pending messages into toasts under the runtime, see :doc:`reference`.
+A partial request keeps its toasts in the envelope and adds no message, the mirror of the drain that turns pending messages into toasts under the runtime, see :doc:`/content/ref/partial-protocol`.
 
 Styling layers and toasts
 -------------------------
@@ -425,4 +423,4 @@ See also
 .. seealso::
 
    :doc:`scenarios` for the modal wizard walked from markup to handler.
-   :doc:`reference` for the layer verbs, attributes, and events in tables.
+   :doc:`/content/ref/partial-protocol` for the layer verbs, attributes, and events in tables.

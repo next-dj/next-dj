@@ -67,7 +67,9 @@ A ``Script`` takes these fields.
      - Extra attributes of the ``src`` tag, ``integrity``, ``crossorigin``, ``referrerpolicy``, and any ``data-*`` name.
 
 A ``data-*`` attribute is how a vendor loader reads its configuration, Plausible its ``data-domain`` and a project adapter whatever it declares.
-The system checks report a script with neither ``src`` nor ``init``, a ``src`` that no finder answers, an ``init`` that would close its element, an attribute outside the list, and a category the settings do not list.
+A third-party ``src`` pinned to a fixed version carries ``integrity`` and ``crossorigin="anonymous"`` in ``attrs``, so the browser refuses the file once its content changes, and the runtime copies both onto the tags it inserts.
+Subresource integrity covers that one file only, and under ``'strict-dynamic'`` every script a trusted loader inserts runs as well, see :ref:`security-csp-strict-dynamic`.
+The system checks report a duplicate script name, a script with neither ``src`` nor ``init``, a ``src`` that no finder answers, an ``init`` that would close its element, an attribute outside the list, a strategy outside ``Strategy``, and a category the settings do not list.
 At render time a staticfiles name the storage cannot resolve runs the script's ``init`` alone, or drops a script without one, and logs a warning, so the page still renders.
 
 Strategies
@@ -92,11 +94,11 @@ Strategies
    * - ``MANUAL``
      - From the runtime, when page code calls ``Next.scripts.load(name)``.
 
-The first three render as ``<script>`` tags in the head when the visitor may run the script's category, and every other script travels in the ``$scripts`` manifest of the init payload.
+The head strategies, ``BLOCKING``, ``ASYNC``, and ``DEFER``, render as ``<script>`` tags in the head when the visitor may run the script's category, and every other script travels in the ``$scripts`` manifest of the init payload.
 The runtime inserts a manifest entry once its strategy fires and its category is granted, the ``init`` body before the ``src``, and a tag the server already rendered is never inserted a second time.
 A ``BLOCKING`` or ``DEFER`` entry the runtime inserts keeps its place among the others inserted with it, so a vendor loader declared before its adapter still runs first.
-The runtime-loaded strategies need the runtime on the page, so they never run while ``NEXT_JS_OPTIONS["policy"]`` is ``disabled``.
-A gated ``BLOCKING`` script blocks nothing once the runtime loads it, since by then the page has rendered.
+The runtime-loaded strategies need the runtime on the page, so they never run while ``NEXT_JS_OPTIONS["policy"]`` is ``disabled``, and :checkcode:`next.scripts.E004` reports such a script.
+A gated ``BLOCKING`` script blocks nothing once the runtime loads it, since by then the page has rendered, which :checkcode:`next.scripts.W002` reports.
 
 The head slot
 -------------
@@ -129,11 +131,16 @@ A script declared with ``auto=False`` runs only on the pages whose render meets 
 The tag renders nothing where it stands and marks the script for the head or the manifest of this render.
 A name the tree does not declare logs one warning per page.
 
-Passing values into init
-------------------------
+Passing values to a script
+--------------------------
 
 ``init`` is written by the project and trusted as JavaScript.
-A value from settings or the database reaches the script through a ``data-*`` attribute of ``attrs`` instead, which the framework escapes, and the script reads it from ``document.currentScript.dataset``.
+A value from settings or the database reaches the ``src`` script through a ``data-*`` attribute of ``attrs`` instead, which the framework escapes onto the ``src`` tag, and that script reads it from ``document.currentScript.dataset``.
+The ``init`` tag the server writes in the head carries no ``attrs``, so an ``init`` body takes no value through them.
+
+.. warning::
+
+   ``init`` holds static code alone, since the framework writes it as JavaScript and escapes only what would close the element, so a value interpolated into it from settings, the database, or the request runs as script under the page's nonce.
 
 The nonce
 ---------

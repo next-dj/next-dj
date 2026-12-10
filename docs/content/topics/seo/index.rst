@@ -6,7 +6,20 @@ SEO
 A page declares its metadata next to its body, in ``page.py``, and one ``{% metadata %}`` tag in the root layout renders the whole head.
 ``NEXT_FRAMEWORK["SITE"]`` names the public origin of the site and whether search engines may index it, and every head tag, response header, sitemap, and robots file reads that one answer.
 A ``sitemap.py`` and a ``robots.py`` at the top of the page root serve the crawler documents from the same tree.
-Metadata belongs to the pages the file router serves, and a plain Django view renders none.
+
+A project thus keeps one source per page for its head tags, its sitemap entry, and its index state, and writes no sitemap or robots view of its own.
+:doc:`/content/howto/audit-seo-before-deploy` turns a broken declaration into a failed pipeline before a crawler meets it.
+
+The model replaces a ``{% block title %}`` and its head siblings in every template, the hand-written views of :doc:`django:ref/contrib/sitemaps`, and a robots view.
+It has the shape of the Next.js Metadata API, a static ``metadata`` value or a callable per route segment, with a sitemap and a robots source at the root.
+It departs from that model in the points below.
+
+- The merge is deep, so a page that sets ``og.title`` keeps the inherited ``og.images``, see :doc:`merge`.
+- ``SITE["INDEXABLE"]`` closes a staging or preview host to search with one rule rather than a flag per page, see :doc:`site`.
+- The sitemap renders through the ``django.contrib.sitemaps`` templates, and a ``SitemapBackend`` adds any Django ``Sitemap`` class as a section, see :doc:`sitemap-sections`.
+
+The cost is that metadata belongs to the pages the file router serves.
+A plain Django view renders none, so it writes its own head, and its URL reaches the sitemap only through a ``SitemapBackend``.
 
 .. rubric:: Start here
 

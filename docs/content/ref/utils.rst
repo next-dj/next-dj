@@ -7,7 +7,7 @@ Module summary
 --------------
 
 ``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, and the ``PageRoot`` value object.
-Three flat modules sit beside it.
+Other flat modules sit beside it.
 ``next.grammar`` holds the directory-name grammars that route groups and intercepting routes use, ``next.html`` a lexical HTML scan, and ``next.conf.durations`` the reader of a duration setting.
 ``resolve_base_dir`` returns ``settings.BASE_DIR`` coerced to ``pathlib.Path``, or ``None`` when it is unset, for backends that resolve project-relative paths.
 ``classify_dirs_entries`` splits a backend ``DIRS`` list into existing directory roots and plain skip-name segments, the same split the file router applies.
@@ -53,7 +53,7 @@ It holds the page-tree walk described next, the listing and shape probes the rou
 ``load_tree_source`` keeps any failure of that user code on the returned ``TreeSource`` for the checks to report, and ``TreeSource.stale()`` tells a watched process to read the file again.
 
 Other flat modules at the root of the package, among them ``next.caches``, ``next.introspect``, ``next.discovery``, ``next.diagnostics``, ``next.stamps``, and ``next.seeding``, are framework-internal.
-:doc:`/content/internals/overview` maps each one, and :ref:`topics-failure-containment` covers ``FailureLog`` and its ``guard`` boundary.
+:doc:`/content/internals/overview` maps each one, :ref:`topics-failure-containment` states the policy ``FailureLog`` applies, and :ref:`internals-failure-log` covers its ``guard`` boundary.
 ``next.seeding`` holds the ``RenderFrame`` that seeds a render context, ``ambient_frame(frame)`` publishes one for the widgets a binder had no instance to reach, and ``current_ambient_frame()`` reads it.
 
 The page-tree walk

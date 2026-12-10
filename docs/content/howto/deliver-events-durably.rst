@@ -107,6 +107,18 @@ A broker error rolls the batch back, so the rows stay pending.
 Configure the same shared broker as the web workers, see :doc:`fan-out-across-processes-with-redis`.
 A worker on the default ``MemoryBroker`` publishes into its own process and reaches no browser.
 
+Check that it works
+~~~~~~~~~~~~~~~~~~~
+
+Open a page that streams the topic ``user:7`` as that user, start the worker, and finish an export of that user in ``manage.py shell``.
+
+- The browser's network panel shows a ``patches`` or ``next-patches`` frame with the ``export:ready`` event and the ``id`` of the row.
+- ``OutboxEvent.objects.filter(published_at__isnull=True).count()`` returns ``0`` within the ``--interval`` of the worker.
+- ``uv run python manage.py realtime positions user:7`` shows the ``seq`` the publication took.
+
+Stop Redis and finish another export.
+The worker stops on the broker error and the row stays pending, so a supervisor that restarts the worker delivers the event once Redis is back.
+
 Delivery semantics
 ~~~~~~~~~~~~~~~~~~
 

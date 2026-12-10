@@ -33,7 +33,7 @@ The origin
 ----------
 
 ``site_origin(request)`` answers the scheme and the host every absolute URL of a request is built on, the canonical link, an Open Graph image, an hreflang alternate, a JSON-LD ``@id``, a sitemap location, and the ``Sitemap:`` line alike.
-It takes the first of three answers.
+It takes the first of the answers below.
 
 #. The origin ``URL`` declares, the literal or what a callable answers for the request.
 #. The ``domain`` of the current ``Site`` row, when :doc:`django.contrib.sites <django:ref/contrib/sites>` is installed and a row matches.
@@ -72,7 +72,7 @@ Otherwise the failure is contained and a page falls back to the request host.
 Indexability
 ------------
 
-``site_indexable(request)`` is the one answer every robots output reads, and ``INDEXABLE`` takes three forms.
+``site_indexable(request)`` is the one answer every robots output reads, and ``INDEXABLE`` takes the forms in the table below.
 
 .. list-table::
    :header-rows: 1
@@ -150,7 +150,7 @@ What the checks read
 
 The system checks run without a request and never call a callable ``INDEXABLE``, which reads as open there so every check runs, and ``"auto"`` reads ``DEBUG`` at check time.
 :checkcode:`next.site.E002` reports a callable that cannot take the request as its one positional argument.
-On a site closed at check time the checks treat every page as ``noindex``, and the two that read the served sitemap, :checkcode:`next.seo.W004` and :checkcode:`next.seo.W006`, stay quiet, since no sitemap is served.
+On a site closed at check time the checks treat every page as ``noindex``, and the checks that read the served sitemap, :checkcode:`next.seo.W004` and :checkcode:`next.seo.W006`, stay quiet, since no sitemap is served.
 
 See also
 --------

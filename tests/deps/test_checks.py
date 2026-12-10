@@ -40,6 +40,7 @@ from tests.support import (
 from tests.support.access import write_guard
 from tests.support.checks import written
 from tests.support.converters import ThirdsConverter, converters_registered
+from tests.support.deps import DEFERRED_ANNOTATIONS
 
 
 HEADER = """
@@ -166,7 +167,7 @@ def _registered(
     form_class: object = None,
     name: str = "object_check_action",
 ) -> None:
-    form_action_manager.default_backend.register_action(
+    form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=__file__,
@@ -583,6 +584,21 @@ class TestHints:
             '    return ""\n'
         )
         messages = _run(tmp_path / "pages", check_object_hints, ("", body))
+        assert check_ids(messages) == ["next.deps.E006"]
+        assert 'Parameter "group" of "roster"' in messages[0].msg
+
+    def test_an_unquoted_hint_never_defined_is_reported(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        write_page(
+            root,
+            "",
+            DEFERRED_ANNOTATIONS
+            + HEADER
+            + '\n@context("roster")\ndef roster(group: DObject[Missing]) -> str:\n'
+            + '    return ""\n',
+        )
+        with routed(root):
+            messages = check_object_hints()
         assert check_ids(messages) == ["next.deps.E006"]
         assert 'Parameter "group" of "roster"' in messages[0].msg
 

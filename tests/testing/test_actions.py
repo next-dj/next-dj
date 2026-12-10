@@ -9,10 +9,10 @@ from next.forms import (
     FormActionNotFoundError,
     RegistryFormActionBackend,
 )
-from next.forms.manager import form_action_manager
 from next.testing import build_form_for, override_form_action, resolve_action_url
 from tests.forms.actions import SimpleForm
 from tests.support import isolated_form_registries, routed, write_page
+from tests.support.forms import serve_form_backends
 
 
 class TestResolveActionUrl:
@@ -134,6 +134,6 @@ class TestBuildFormFor:
                 public=True,
             )
         )
-        monkeypatch.setattr(form_action_manager, "_backends", [registry])
+        serve_form_backends(monkeypatch, registry)
         with pytest.raises(LookupError, match="without a form_class"):
             build_form_for("signup_wizard")

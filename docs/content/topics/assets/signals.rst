@@ -3,7 +3,7 @@
 Asset signals
 =============
 
-The asset pipeline emits ``asset_registered``, ``collector_finalized``, ``html_injected``, and ``asset_backend_loaded`` from ``next.assets.signals``.
+The asset pipeline emits ``asset_registered``, ``collector_finalized``, ``html_injected``, ``asset_backend_loaded``, and ``asset_unresolved`` from ``next.assets.signals``.
 
 Import either from ``next.assets.signals`` or from the aggregator ``next.signals``.
 Receivers in the ``signals.py`` of an app connect at startup, before the first request, since the framework imports that module from every installed app outside Django and next.dj.
@@ -113,6 +113,15 @@ The payload carries ``config`` and ``instance``.
    ``asset_backend_loaded`` re-fires whenever the asset manager rebuilds its backend chain.
    Tests that toggle ``ASSET_BACKENDS`` through ``override_settings`` or call ``reset_asset_manager`` trigger the signal again on the next access.
    Make receivers idempotent.
+
+asset_unresolved
+~~~~~~~~~~~~~~~~
+
+Fires when the pipeline drops an asset it cannot resolve.
+Discovery sends it with ``AssetDiscovery`` as the sender when ``register_file`` or the ``resolve_url`` of a module-level list raises ``OSError`` or ``ValueError``, and the asset is left out of the page.
+``NextStaticFilesFinder`` sends it for a ``next/`` path its scan does not hold.
+Both senders send it only while a receiver is connected.
+The payload carries ``reference``, ``kind``, and ``error``, and the finder sends ``kind`` and ``error`` as ``None``.
 
 Pipeline placement
 ------------------

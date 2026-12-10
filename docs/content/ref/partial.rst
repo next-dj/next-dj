@@ -9,7 +9,7 @@ Module summary
 ``next.partial`` exposes the server side of partial rendering.
 The surface covers the ``Patches`` builder that authors a patch envelope, the response and stream classes that carry it, and the zone-render and origin helpers.
 It also covers the custom-verb registration hook and the protocol backend that serializes the wire format.
-The wire protocol and the ``data-next-*`` attributes live in the topic section, see :doc:`/content/topics/partial-rendering/reference`.
+The wire protocol and the accepted values of the ``data-next-*`` attributes have their own page, see :doc:`partial-protocol`.
 The browser half of the same protocol has its own page, see :doc:`client`.
 
 One module graph sits behind the package facade, and the table below names the piece each concern lives in.
@@ -25,6 +25,8 @@ One module graph sits behind the package facade, and the table below names the p
    * - ``checks``
      - The startup validation of zone placement, intercept zones, context bindings, custom verbs, repeated forms, infinite lists, and backend configuration.
        A package whose submodules re-export through the package address.
+   * - ``codes``
+     - The ``CheckCode`` constants of the area.
    * - ``envelope``
      - The frozen value objects of the wire contract, ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta``, and their wire forms.
    * - ``errors``
@@ -33,12 +35,20 @@ One module graph sits behind the package facade, and the table below names the p
      - The zones a standalone render refuses, read once for checks and the registry.
    * - ``headers``
      - The request and response header names, ``PartialIntent`` parsing, ``MergeMode``, and the ``Vary`` stamping.
+   * - ``hrefs``
+     - The rules an href passes before a patch or a layer takes it as this site's.
    * - ``intercept``
      - The selection of the intercept page that serves a zone request over its target.
    * - ``keys``
      - The wire keys of the patch protocol, the one module the TypeScript runtime mirrors.
+   * - ``layers``
+     - The loading UI a page carries for each layer zone its links open.
+   * - ``lifecycle``
+     - The part the partial protocol takes in the page view lifecycle.
    * - ``manager``
      - The protocol-backend manager and the resolution of the asset version.
+   * - ``manifest``
+     - The startup wiring of the area, its layer pass and its lifecycle participant.
    * - ``more``
      - The ``{% more %}`` tag, its ``MoreMode`` and ``UrlMode`` values, and the ``next_page`` and ``previous_page`` filters that adapt a Django ``Page`` to it.
    * - ``paging``
@@ -47,14 +57,16 @@ One module graph sits behind the package facade, and the table below names the p
      - The request-bound ``Patches`` builder and the ``PatchResponse`` it finalises.
    * - ``registry``
      - The patch verbs and the zones of a compiled page template.
-       A package holding two unrelated records, the verbs in its ``ops`` submodule and the zones in its ``zones`` submodule, both re-exporting through the package address.
+       A package holding unrelated records, the verbs in its ``ops`` submodule and the zones in its ``zones`` submodule, both re-exporting through the package address.
+   * - ``release``
+     - The asset version and wire protocol every runtime page asserts, as a page script provider.
    * - ``render``
      - Standalone zone rendering over the zone-scoped context of the batch, behind ``render_zone``.
    * - ``shaping``
      - The pipeline that turns a form action outcome into an envelope, split across submodules behind the package address.
        ``shape_partial`` and ``FormShaper``, the default ``ResponseShaper`` a form backend answers partial requests through, which lives in ``shaping.shaper``, are its entries on the curated ``next.partial`` surface.
    * - ``signals``
-     - The eight signals the subsystem emits.
+     - The signals the subsystem emits.
    * - ``sse``
      - The ``PatchEventStream`` bridge over the page render escape hatch.
    * - ``stream``
@@ -75,11 +87,13 @@ The ``signals`` and ``checks`` submodules are documented on the pages `Signals`_
 Stable.
    ``Patches``, ``PatchResponse``, ``PatchEventStream``, ``render_zone``, ``ZoneRenderResult``, ``zone_requested``, ``is_partial_request``, ``partial_intent``, ``register_patch_op``, ``UnknownZoneError``, ``ForeignPageNotAuthorizedError``, ``LayerHrefWithoutZoneError``, and ``OriginUnavailableError``.
    ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta`` are the frozen value objects of the wire contract.
+   ``NumberPager``, ``KeysetPager``, ``Paging``, and ``Window`` page a ``{% more %}`` list from a context callable.
    Import all of these from ``next.partial``.
    Use them in page modules, action handlers, and stream sources.
 
 Advanced.
    ``shape_partial``, ``FormShaper``, ``PartialProtocolBackend``, ``JsonPartialProtocolBackend``, and ``StreamMeta`` are imported from ``next.partial``.
+   ``Pager``, ``WindowPlan``, and ``PagedRows`` are the contract of a pager of another scheme.
    ``DedupeMode``, the ``"key"`` or ``"id"`` literal that the ``dedupe=`` argument of ``append`` and ``prepend`` takes, lives in ``next.partial.patches``.
    ``ZoneInfo`` and ``zones_of`` live in ``next.partial.registry``.
    The stream control frames and position Protocols live in ``next.partial.stream``.
@@ -93,11 +107,11 @@ Framework machinery.
    ``REQUEST_ID`` is the ``X-Next-Request-Id`` header name and lives in ``next.partial.headers``.
    ``PartialIntent`` and ``MergeMode`` live in ``next.partial.headers``.
    ``VARY_HEADERS`` is the tuple of request headers a partial-capable URL negotiates on, and ``set_partial_vary(response)`` stamps it, both in ``next.partial.headers``.
-   A ``render()`` escape hatch that returns its own response stamps nothing by itself and calls ``set_partial_vary`` when the same URL also answers partial requests.
+   A response ``render()`` returns gets the set only when it is a successful ``HttpResponse`` that carries ``Cache-Control``, so any other one calls ``set_partial_vary`` when the same URL also answers partial requests.
 
    ``ActionRef``, ``shape_validate``, and ``drain_messages`` live in ``next.partial.shaping``.
    ``PatchOpRegistry``, the ``patch_op_registry`` instance, and ``BUILTIN_OPS`` live in ``next.partial.registry``.
-   The wire keys of the patch protocol, ``FORM_ZONE_ATTR`` and ``FORM_KEY_ATTR`` among them, live in ``next.partial.keys``, which is the one module the TypeScript runtime mirrors.
+   The wire keys of the patch protocol, ``TARGET_ATTR`` and ``KEY_ATTR`` among them, live in ``next.partial.keys``, which is the one module the TypeScript runtime mirrors.
 
 Internal hooks.
    Underscore-prefixed helpers inside the submodules are implementation details.
@@ -331,9 +345,10 @@ Subclass the root and serialize a different envelope shape to support another wi
 
 ``JsonPartialProtocolBackend.stream_data`` merges the ``StreamMeta`` keys into the JSON envelope and returns that object, or the same frame as JSON text once a subclass sets its own ``content_type``.
 A backend with another format overrides ``stream_data`` to carry ``meta`` in its own encoding, or the client loses gap detection and topic listeners.
+A subclass of ``JsonPartialProtocolBackend`` that changes part of the wire format overrides ``serialize_envelope`` and ``stream_data``, since the private ``_dumps`` helper carries no stability promise.
 
 The control frames are part of the protocol, not of the wire format.
-The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the schema :doc:`/content/topics/partial-rendering/reference` lists, and WebSocket control frames bypass these hooks entirely, so a backend leaves the three hooks alone.
+The client parses ``next-hello``, ``next-skip``, and ``next-end`` as JSON in the schema :doc:`partial-protocol` lists, and WebSocket control frames bypass these hooks entirely, so a backend leaves these hooks alone.
 ``StreamPosition`` and ``TopicPosition`` are the Protocols a broker's own position type satisfies, and ``StreamHello``, ``StreamSkip``, ``StreamEnd``, and ``stream_hello`` build the control frames, all importable from ``next.partial.stream``.
 
 .. autoclass:: next.partial.StreamMeta
@@ -363,7 +378,7 @@ It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 ``OriginUnavailableError`` is raised when a builder operation needs a page origin but the request has none, as with ``Patches(None)`` or a GET stream request.
 Use ``refresh`` or ``event`` for stream and background messages.
 
-The remaining nine are rarely caught and stay out of the curated surface.
+The remaining exceptions are rarely caught and stay out of the curated surface.
 They guard the custom-verb contract, the event-name, context-key, and dedupe vocabularies, and the foreign-page and href rules, and live in ``next.partial.errors``.
 
 .. autoexception:: next.partial.UnknownZoneError
@@ -424,7 +439,7 @@ See also
 .. seealso::
 
    :doc:`/content/topics/partial-rendering/index` for the topic subtree.
-   :doc:`/content/topics/partial-rendering/reference` for the wire protocol and the attribute tables.
+   :doc:`partial-protocol` for the wire protocol and the attribute tables.
    :doc:`client` for the ``window.Next`` runtime that applies every envelope.
    :doc:`/content/topics/partial-rendering/extending` for custom verbs and server-pushed context.
    :doc:`settings` for ``PARTIAL_BACKENDS``.

@@ -48,9 +48,8 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
    from django.shortcuts import get_object_or_404
    from polls.models import Choice, Poll
 
-   import next.forms
    from next import context
-   from next.forms import redirect_to_origin
+   from next.forms import Form, ModelChoiceField, redirect_to_origin
    from next.partial import Patches, is_partial_request
    from next.realtime import publish
    from next.urls import DUrl
@@ -59,8 +58,8 @@ After the increment, ``on_valid`` publishes a ``refresh`` of the results zone to
    def poll(poll_id: DUrl["id", int]) -> Poll:
        return get_object_or_404(Poll, pk=poll_id)
 
-   class VoteForm(next.forms.Form):
-       choice = next.forms.ModelChoiceField(queryset=Choice.objects.all())
+   class VoteForm(Form):
+       choice = ModelChoiceField(queryset=Choice.objects.all())
 
        def on_valid(self, request: HttpRequest) -> HttpResponse:
            choice = self.cleaned_data["choice"]
@@ -134,6 +133,7 @@ A process that mounts the WebSocket, such as the ``runserver`` of next.dj with u
 The SSE endpoint is a plain ``GET`` that the session cookie authenticates.
 next.dj runs no Origin check on it, while the WebSocket upgrade does.
 Access therefore rests on the page guard, on ``authorize=``, and on the ``SameSite`` attribute of the session cookie.
+A page on another site can still make the visitor's browser request the stream, with the session cookie when it is ``SameSite=None``, but next.dj sends no CORS header, so unless the project adds one the browser refuses the answer, closes the connection, and that page reads no frame.
 
 The framework validates published envelopes and rejects HTML-bearing operations, form state, assets, and CSRF data.
 The builder's request ID is carried to the stream automatically, so the tab that submitted the mutation can suppress its own echo.

@@ -14,6 +14,7 @@ from django.http import HttpRequest
 from next.checks import NEXT, register
 from next.deps import RESERVED_KEYS, ResolutionContext, current_resolver
 from next.deps.cache import DependencyCache
+from next.introspect import signature_of
 from next.pages.codes import E_PAGE_ZONE_CONTEXT_UNANSWERED
 from next.ports import route_access_slot
 
@@ -110,7 +111,7 @@ def _context_parameters(func: Callable[..., Any]) -> list[inspect.Parameter]:
     A parameter with a default is left out, and so is a `Depends` or `Context` marker.
     """
     try:
-        parameters = inspect.signature(func).parameters
+        parameters = signature_of(func).parameters
     except (TypeError, ValueError):
         return []
     return [
