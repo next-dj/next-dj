@@ -8,7 +8,7 @@ from next.pages.loaders import load_page_module
 from next.pages.manager import reset_metadata_registry
 from next.pages.metadata.markers import Segment, TitleSpec
 from next.pages.metadata.registry import MetadataRegistrations
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import (
     attribution,
     handler_declared_here,
@@ -344,6 +344,6 @@ class TestReset:
         assert resolve_page_metadata(page, leaf).title == "Dynamic"
 
         touch_later(leaf, PLAIN)
-        reset_check_caches()
+        reset_framework()
 
         assert resolve_page_metadata(page, leaf).title is None

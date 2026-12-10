@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import posixpath
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, override
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
+
+from next.caches import Registry
 
 from .errors import AssetTraversalError
 
@@ -88,7 +90,7 @@ class CollectedAsset:
     inline: str | None = None
 
 
-class KindRegistry:
+class KindRegistry(Registry):
     """Mutable registry mapping asset kinds to extension, slot, and renderer.
 
     Ships empty, so built-in kinds use the same public `register` call user code does.
@@ -96,17 +98,21 @@ class KindRegistry:
 
     def __init__(self) -> None:
         """Initialise an empty registry."""
+        super().__init__()
         self._extensions: dict[str, str] = {}
         self._slots: dict[str, str] = {}
         self._renderers: dict[str, str] = {}
         self._inline_tags: dict[str, str] = {}
         self._unpatchable: set[str] = set()
-        self._version = 0
 
-    @property
-    def version(self) -> int:
-        """Return the registration counter, which a memo compares to detect a change."""
-        return self._version
+    @override
+    def clear(self) -> None:
+        """Drop every kind."""
+        self._extensions.clear()
+        self._slots.clear()
+        self._renderers.clear()
+        self._inline_tags.clear()
+        self._unpatchable.clear()
 
     def register(
         self,
@@ -160,7 +166,7 @@ class KindRegistry:
             self._inline_tags[kind] = inline_tag
         if not patchable:
             self._unpatchable.add(kind)
-        self._version += 1
+        self.changed()
 
     def extension(self, kind: str) -> str:
         """Return the file extension registered for the given kind.

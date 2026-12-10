@@ -151,9 +151,7 @@ Point that backend at a shared cache such as Redis, and check that its ``TIMEOUT
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Both bundled wizard backends raise ``ImproperlyConfigured`` when a step is saved on a request without session support, see the previous entry.
-``SessionFormWizardBackend`` also raises it when the step's ``cleaned_data`` holds a value its codec cannot encode, such as an unsaved model instance or a file object, and the error names the offending type.
-Switch to ``CacheFormWizardBackend`` or a custom backend for cleaned data that does not fit the codec.
-See :doc:`/content/topics/forms/wizard-backend` for the codec rules.
+A draft stores the posted strings of each step, so no cleaned value has to fit a codec, see :doc:`/content/topics/forms/wizard-backend`.
 
 Components
 ----------
@@ -232,7 +230,7 @@ A name that climbs above the staticfiles root, such as ``a/../../media/x.css``, 
 Spell the reference as a name inside the root, or pass the finished URL when the file is served from somewhere else.
 
 next.assets.W001 empty asset backends
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``manage.py check`` warns when ``ASSET_BACKENDS`` is empty.
 The framework falls back to the bundled ``StaticFilesBackend``, but you should either restore an explicit backend entry or accept that no custom chain is configured.
@@ -299,7 +297,7 @@ A response body of ``unknown zone`` means the requested name matches no ``{% zon
 Such a zone is refused to every user, so move the decision inside the zone, see :ref:`topics-permissions-zones`.
 A zone GET that answers 403 hit the access rule of the page itself, see :ref:`topics-permissions-tree`.
 Check that ``data-next-target`` names the same string as the zone tag on the page that serves the request.
-A response body of ``zone in dynamic body`` means the page body comes from a ``render`` function returning a string, so there is no compiled template source to render the slice standalone.
+A response body of ``zone in dynamic body`` means the page body comes from a ``render`` function, whose string or compiled template exists only per request, so there is no template source to render the slice standalone.
 Move the zone to a page whose body comes from a template source.
 
 Zone GET returns HTTP 409
@@ -323,10 +321,10 @@ next.partial.W005 extra PARTIAL_BACKENDS entries
 Partial rendering activates only the first entry and ignores the rest, so remove the extra entries or merge their options into one.
 
 next.partial.E020 PARTIAL_BACKENDS is not a list or a tuple
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``PARTIAL_BACKENDS`` holds a bare dict or a dotted path rather than a list or a tuple of config dicts.
-The configured backend never loads, the default protocol backend stays in place, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until the value is fixed.
+The configured backend never loads, the default protocol backend stays in place, and every page view and form action view raises ``SettingShapeError`` until the value is fixed.
 Wrap the entry in a list.
 
 Dependency injection
@@ -406,7 +404,7 @@ A ``RegisteredParameterProvider`` subclass inherits a ``None`` default and never
 Testing with custom providers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``reset_registries()`` resets the form-action and component backends.
+``reset_framework()`` drops the backends and memos the settings build.
 It does not touch the provider list, so a custom provider registered in ``AppConfig.ready`` survives the call.
 To swap a provider for the duration of a test, use ``override_provider`` from ``next.testing.patching``.
 The context manager prepends the provider to the resolver list on entry and removes it on exit.
@@ -500,6 +498,7 @@ Component modules load at startup
 By default ``LAZY_COMPONENT_MODULES = False``, so ``AppConfig.ready`` imports every ``component.py`` under the configured component roots.
 A module that raises while importing never stops the server, because the loader logs ``Could not import component module`` and records the failure, which ``manage.py check`` reports as :checkcode:`next.components.E013`.
 Set ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK`` to defer the imports of those roots until a component first resolves.
+The flag defers the import of every routed ``page.py`` too, and the actions of pages and components are declared before the first request.
 A ``_components/`` folder inside a page tree still loads its modules while the URL patterns are built.
 
 Merged NEXT_FRAMEWORK settings are immutable

@@ -2,6 +2,7 @@
 
 import enum
 import math
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,6 +14,34 @@ from next.errors import SettingShapeError
 type Usable = Callable[[object], bool]
 
 EMPTY: Final[Mapping[str, object]] = MappingProxyType({})
+
+
+def is_int(value: object) -> TypeGuard[int]:
+    """Whether `value` is an int that is not a bool."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def int_between(value: object, low: int, high: int) -> TypeGuard[int]:
+    """Whether `value` is an int that is not a bool, from `low` up to `high`."""
+    return is_int(value) and low <= value <= high
+
+
+def positive_number(value: object, ceiling: float) -> TypeGuard[float]:
+    """Whether `value` is a finite int or float above zero and up to `ceiling`."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and 0 < value <= min(ceiling, sys.float_info.max)
+    )
+
+
+def non_negative_number(value: object, ceiling: float) -> TypeGuard[float]:
+    """Whether `value` is a finite int or float from zero up to `ceiling`."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and 0 <= value <= min(ceiling, sys.float_info.max)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,14 +319,18 @@ __all__ = [
     "count",
     "enforce",
     "flag",
+    "int_between",
+    "is_int",
     "member",
     "misfit_text",
     "misfits",
     "modes",
+    "non_negative_number",
     "number",
     "optional_text",
     "owned",
     "pick",
+    "positive_number",
     "require",
     "shown",
     "text",

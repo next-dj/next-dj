@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Final, Literal
 from next.boundaries import boundary_failed, contain
 from next.boundaries.failures import shown_source
 from next.bridge.deadline import remaining
-from next.caches import pure_cache
+from next.caches import lock, pure_cache
 from next.components.sources import get_components_manager
 from next.defer.connections import forcing_pool
 from next.defer.markers import Job
@@ -141,7 +141,7 @@ class HeldFailures:
         self.failures: list[RecordedFailure] = []
         self._outer = _recording.get()
         self._settled = False
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     @contextmanager
     def recording(self) -> Generator[None]:

@@ -493,7 +493,7 @@ def handle_discard(request: HttpRequest) -> HttpResponse:
     return Patches(request).layer_close(dismiss="discarded").response()
 
 
-@action("admin:logout")
+@action("admin:logout", login_required=True)
 def admin_logout(request: HttpRequest) -> HttpResponse:
     """Log the user out and land on the signed-out page."""
     logout(request)

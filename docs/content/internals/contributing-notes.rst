@@ -40,7 +40,7 @@ A submodule grows into a package of its own only when one concern splits across 
 
 Module names are one word.
 A compound name such as ``dispatch_build.py`` is not used, so a split turns the module into a package of one-word submodules instead.
-``next/forms/dispatch/`` is the worked example, with ``build``, ``permissions``, ``responses``, and ``wizard`` behind the façade in ``__init__.py``, and the import path stays ``next.forms.dispatch``.
+``next/forms/dispatch/`` is the worked example, with ``effects``, ``permissions``, ``responses``, and ``wizard`` behind the façade in ``__init__.py``, and the import path stays ``next.forms.dispatch``.
 The single exception is ``next/templatetags/next_static.py``, whose name Django dictates.
 
 The recurring per-area module names are fixed, so a reader finds the same concern under the same name in every area.

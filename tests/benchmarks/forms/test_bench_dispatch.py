@@ -11,10 +11,10 @@ from django.test import RequestFactory
 from next.conf.sentinels import UNSET
 from next.forms import Form
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
+from next.forms.build import form_action_context_callable
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _form_action_context_callable
 from next.forms.dispatch.permissions import _owners
-from next.forms.dispatch.responses import _normalize_handler_response
+from next.forms.dispatch.responses import normalize_handler_response
 from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, resolve_origin
 from next.forms.uid import ORIGIN_FIELD_NAME, validated_origin_path
 from next.pages.access import forget_page_access
@@ -39,16 +39,16 @@ _HANDLER = "a form action handler"
 class TestBenchDispatchHelpers:
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_none(self, benchmark) -> None:
-        benchmark(_normalize_handler_response, None, _HANDLER)
+        benchmark(normalize_handler_response, None, _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_httpresponse(self, benchmark) -> None:
         response = HttpResponse("ok")
-        benchmark(_normalize_handler_response, response, _HANDLER)
+        benchmark(normalize_handler_response, response, _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_str(self, benchmark) -> None:
-        benchmark(_normalize_handler_response, "hello world", _HANDLER)
+        benchmark(normalize_handler_response, "hello world", _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_filter_reserved_url_kwargs(self, benchmark) -> None:
@@ -99,6 +99,11 @@ class TestBenchOriginValidation:
 class _BenchForm(Form):
     """Minimal form used by the end-to-end dispatch benches."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=32)
 
 
@@ -128,6 +133,7 @@ def _declared_action(
             handler=_ok_handler,
             form_class=_BenchForm,
             atomic=atomic,
+            public=True,
         )
     )
     meta = backend.get_meta("bench_action")
@@ -170,6 +176,7 @@ class TestBenchDispatchTransaction:
             handler=_records_the_block,
             form_class=_BenchForm,
             atomic=atomic,
+            public=True,
         )
         backend.register_action(probe)
         probed = backend.get_meta("probe_action")
@@ -195,6 +202,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -221,6 +229,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -248,6 +257,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -279,6 +289,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -295,6 +306,11 @@ _BUILD_KWARGS: dict[str, object] = {"prefix": "bench", "initial": {"name": "benc
 
 class _KwargsHookBenchForm(Form):
     """The bench form again, its constructor kwargs coming from the hook."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=32)
 
@@ -315,7 +331,7 @@ class TestBenchFormBuild:
 
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_get_form_kwargs(self, benchmark) -> None:
-        build = _form_action_context_callable(_KwargsHookBenchForm)
+        build = form_action_context_callable(_KwargsHookBenchForm)
         request = build_http_request(method="GET")
         namespace = benchmark(build, request)
         assert namespace.form.prefix == "bench"
@@ -323,7 +339,7 @@ class TestBenchFormBuild:
 
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_factory_function(self, benchmark) -> None:
-        build = _form_action_context_callable(_bench_form_factory)
+        build = form_action_context_callable(_bench_form_factory)
         request = build_http_request(method="GET")
         namespace = benchmark(build, request)
         assert namespace.form.prefix == "bench"
@@ -332,7 +348,7 @@ class TestBenchFormBuild:
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_get_initial(self, benchmark) -> None:
         """The form without the hook override keeps the plain `get_initial` path."""
-        build = _form_action_context_callable(_BenchForm)
+        build = form_action_context_callable(_BenchForm)
         request = build_http_request(method="GET")
         assert _BenchForm._has_get_form_kwargs is False
         namespace = benchmark(build, request)
@@ -376,6 +392,7 @@ def _tree_action(
             scope="shared",
             handler=_ok_handler,
             form_class=_BenchForm,
+            public=True,
         )
     )
     meta = backend.get_meta("bench_action")

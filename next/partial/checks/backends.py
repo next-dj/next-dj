@@ -10,6 +10,7 @@ from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.checks import error_for_unusable_path
 from next.conf.imports import class_problem
+from next.conf.settings import user_settings
 from next.partial.backends import PartialProtocolBackend, options_valid
 from next.partial.codes import (
     E_BACKEND_STREAM_DATA_ABSTRACT,
@@ -56,8 +57,8 @@ def check_partial_backends_is_a_list(
 
     The settings merge keeps the default for a non-list value, so only this names it.
     """
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     configs = raw.get(PARTIAL_BACKENDS_KEY)
     if configs is None or isinstance(configs, list | tuple):
@@ -65,8 +66,8 @@ def check_partial_backends_is_a_list(
     return [
         E_BACKENDS_NOT_A_SEQUENCE.emit(
             f"NEXT_FRAMEWORK[{PARTIAL_BACKENDS_KEY!r}] must be a list or a tuple. The "
-            "settings keep the default protocol backend and every request raises "
-            "ImproperlyConfigured until it is fixed.",
+            "settings keep the default protocol backend and every page and action "
+            "request raises ImproperlyConfigured until it is fixed.",
             obj=settings,
         )
     ]

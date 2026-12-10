@@ -130,7 +130,7 @@ Terms used throughout the next.dj documentation.
       Steps are declared as ``(name, FormClass)`` tuples in ``Meta.steps``, and ``done`` runs after the final step validates.
 
    form wizard backend
-      The draft-persistence contract for a ``FormWizard``, a ``FormWizardBackend`` subclass that stores each step's cleaned data between requests.
+      The draft-persistence contract for a ``FormWizard``, a ``FormWizardBackend`` subclass that stores the posted data of each step between requests.
       Selected through ``NEXT_FRAMEWORK["FORM_WIZARD_BACKEND"]``, with the bundled ``SessionFormWizardBackend`` as the default and ``CacheFormWizardBackend`` as the cache-backed alternative.
 
    framework island

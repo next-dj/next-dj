@@ -6,13 +6,12 @@ The sources use their own loader, so an import failure never flags a page as bro
 from __future__ import annotations
 
 import re
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from django.utils.text import slugify
 
-from next.caches import Memo
+from next.caches import Memo, rlock
 from next.discovery import routed_page_trees
 from next.pages.access import routed_pages
 from next.pages.responses import cache_control
@@ -202,7 +201,7 @@ def discover_seo_roots(manager: RouteManager) -> tuple[SeoRoot, ...]:
 
 
 _roots: Final[Memo[tuple[SeoRoot, ...]]] = Memo(depends=(SEO_ROUTES,))
-_discovery: Final = threading.RLock()
+_discovery: Final = rlock()
 
 
 def _discovered() -> tuple[SeoRoot, ...]:

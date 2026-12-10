@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, override
 
+from next.caches import Registry
 from next.introspect import callable_name
+
+from .signals import sitemap_items_registered
 
 
 if TYPE_CHECKING:
@@ -38,15 +41,15 @@ class SitemapItemsConflict(NamedTuple):
     kept: str
 
 
-class SitemapItemsRegistry:
+class SitemapItemsRegistry(Registry):
     """Store the items callables in registration order, the last one per key kept.
 
-    A second callable for one trail of one file is recorded as a conflict.
+    A replacement keeps the place of the entry it replaces, and a conflict is recorded.
     """
 
     def __init__(self) -> None:
         """Create an empty registry."""
-        self._entries: list[SitemapItemsEntry] = []
+        super().__init__()
         self._index: dict[tuple[Path, str], SitemapItemsEntry] = {}
         self._conflicts: list[SitemapItemsConflict] = []
 
@@ -57,34 +60,32 @@ class SitemapItemsRegistry:
         """
         key = (entry.file, entry.trail)
         existing = self._index.get(key)
-        if existing is None:
-            self._entries.append(entry)
-        else:
-            self._entries[self._entries.index(existing)] = entry
-            if existing.func is not entry.func:
-                self._conflicts.append(
-                    SitemapItemsConflict(
-                        entry.file,
-                        entry.trail,
-                        callable_name(existing.func),
-                        callable_name(entry.func),
-                    )
+        if existing is not None and existing.func is not entry.func:
+            self._conflicts.append(
+                SitemapItemsConflict(
+                    entry.file,
+                    entry.trail,
+                    callable_name(existing.func),
+                    callable_name(entry.func),
                 )
+            )
         self._index[key] = entry
+        self.changed()
+        sitemap_items_registered.send(sender=SitemapItemsRegistry, entry=entry)
 
     def forget(self, file: Path) -> None:
         """Remove every entry and conflict that `file` registered."""
         self._conflicts = [item for item in self._conflicts if item.file != file]
-        kept = [entry for entry in self._entries if entry.file != file]
-        if len(kept) == len(self._entries):
+        kept = {key: entry for key, entry in self._index.items() if entry.file != file}
+        if len(kept) == len(self._index):
             return
-        self._entries = kept
-        self._index = {(entry.file, entry.trail): entry for entry in kept}
+        self._index = kept
+        self.changed()
 
     def registered_names(self) -> dict[Path, tuple[str, ...]]:
         """Return the callable names registered per registering file, for the checks."""
         names: dict[Path, list[str]] = {}
-        for entry in self._entries:
+        for entry in self._index.values():
             names.setdefault(entry.file, []).append(callable_name(entry.func))
         return {file: tuple(found) for file, found in names.items()}
 
@@ -94,11 +95,11 @@ class SitemapItemsRegistry:
 
     def entries_for(self, file: Path) -> tuple[SitemapItemsEntry, ...]:
         """Return every entry the module at `file` registered, in order."""
-        return tuple(entry for entry in self._entries if entry.file == file)
+        return tuple(entry for entry in self._index.values() if entry.file == file)
 
-    def reset(self) -> None:
+    @override
+    def clear(self) -> None:
         """Remove every registration and conflict."""
-        self._entries.clear()
         self._index.clear()
         self._conflicts.clear()
 

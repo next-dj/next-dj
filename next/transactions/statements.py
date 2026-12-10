@@ -4,6 +4,8 @@ import enum
 import re
 from typing import Final, NamedTuple
 
+from next.caches import pure_cache
+
 
 class StatementKind(enum.IntEnum):
     """What one SQL statement does, as the lazy savepoint decides on it."""
@@ -13,6 +15,13 @@ class StatementKind(enum.IntEnum):
     SESSION = 2
     READ = 3
     WRITE = 4
+
+
+KINDS_HELD: Final = 1024
+"""The statement texts whose kind stays held, the least recently classified dropped."""
+
+HELD_CHARS: Final = 4096
+"""The longest text whose kind is held, as a bulk insert grows with its rows."""
 
 
 def _lexer(text: str) -> re.Pattern[str]:
@@ -613,6 +622,13 @@ def statement_kind(sql: object) -> StatementKind:
     text = _text(sql)
     if text is None:
         return StatementKind.WRITE
+    if len(text) > HELD_CHARS:
+        return _classify(text)
+    return _classified(text)
+
+
+def _classify(text: str) -> StatementKind:
+    """Classify the text of one statement."""
     lead = _LEAD.match(text)
     if lead is None:
         return StatementKind.WRITE
@@ -628,6 +644,46 @@ def statement_kind(sql: object) -> StatementKind:
     return _unlisted(text, start, word)
 
 
+@pure_cache(maxsize=KINDS_HELD)
+def _classified(text: str) -> StatementKind:
+    """Return the kind of a statement text an ORM repeats, lexed once."""
+    return _classify(text)
+
+
+class SavepointAction(enum.Enum):
+    """What a savepoint statement does to the savepoint it names."""
+
+    OPEN = enum.auto()
+    RELEASE = enum.auto()
+    ROLLBACK = enum.auto()
+
+
+_SAVEPOINT_ACTION: Final = re.compile(
+    r"\s*+(?:(?P<open>SAVEPOINT)|(?P<release>RELEASE)(?:\s++SAVEPOINT)?"
+    r"|(?P<rollback>ROLLBACK)(?:\s++(?:WORK|TRANSACTION))?\s++TO(?:\s++SAVEPOINT)?)"
+    r"\s++(?:\"(?P<quoted>(?:[^\"]|\"\")++)\"|(?P<bare>[A-Za-z_][\w$]*+))\s*+;?\s*+",
+    re.IGNORECASE,
+)
+
+
+def savepoint_action(sql: object) -> tuple[SavepointAction, str] | None:
+    """Return what a savepoint statement does and the name it acts on, else `None`.
+
+    A bare name folds to lower case and a quoted one keeps its case, as PostgreSQL does.
+    """
+    text = _text(sql)
+    found = None if text is None else _SAVEPOINT_ACTION.fullmatch(text)
+    if found is None:
+        return None
+    quoted = found["quoted"]
+    name = found["bare"].lower() if quoted is None else quoted.replace('""', '"')
+    if found["open"] is not None:
+        return SavepointAction.OPEN, name
+    if found["release"] is not None:
+        return SavepointAction.RELEASE, name
+    return SavepointAction.ROLLBACK, name
+
+
 def nests(kind: StatementKind, sql: object) -> bool:
     """Whether the statement opens a savepoint, which every later one nests inside."""
     if kind is not StatementKind.SESSION:
@@ -636,4 +692,10 @@ def nests(kind: StatementKind, sql: object) -> bool:
     return lead is not None and lead.group(1).upper() == "SAVEPOINT"
 
 
-__all__ = ["StatementKind", "nests", "statement_kind"]
+__all__ = [
+    "SavepointAction",
+    "StatementKind",
+    "nests",
+    "savepoint_action",
+    "statement_kind",
+]

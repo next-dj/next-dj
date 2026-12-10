@@ -131,7 +131,7 @@ next.dj pays discovery, registration, and introspection once instead, at process
 A warm request then reads dictionaries, indexes, and version-stamped caches rather than walking trees or inspecting callables, and :doc:`/content/internals/request-lifecycle` is the canonical account of what a response leaves behind and what every request still computes.
 
 The cost is bookkeeping, because a structure that outlives a response needs a key that invalidates it.
-Each cache carries one, a version counter or an mtime snapshot of the sources it was built from, which is what lets an edit to a source file reach the next request under ``DEBUG`` rather than the next restart.
+Each cache carries one, a version or an mtime snapshot of the sources it was built from, which is what lets an edit to a source file reach the next request under ``DEBUG`` rather than the next restart.
 
 Trade-offs
 ----------
@@ -145,7 +145,7 @@ String composition of layouts.
    A body produced by a ``render`` function stays out of that cache, and only the layout chain around it is cached and refilled per render.
 
 Templates compile in a dialect of their own.
-   The ``next.templates.NextTemplates`` engine compiles its templates with a lexer that lets a block tag of its added builtin libraries span lines, and every other tag, variable, and comment lexes as stock Django lexes it.
+   The ``next.templates.NextTemplates`` engine compiles its templates with a lexer that lets a block tag of the next.dj libraries span lines, and every other tag, variable, and comment lexes as stock Django lexes it.
    Another engine and a ``django.template.Template`` built directly keep Django's lexer, so a framework tag spread over lines stays text there and a template compiled by hand goes through ``next.djx.Template``.
 
 See also

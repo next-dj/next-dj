@@ -1,7 +1,7 @@
 .. _howto-enforce-object-level-permissions:
 
 Enforce object-level permissions
-=================================
+================================
 
 Problem
 -------

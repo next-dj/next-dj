@@ -21,18 +21,16 @@ from next.checks.common import (
     RegistrationSubject,
     async_callable_error,
     async_refusal,
-    class_problem,
-    errors_for_unknown_keys,
-    import_backend_class,
     registration_file_errors,
 )
 from next.conf import next_framework_settings
 from next.conf.boundaries import boundary_settings
-from next.conf.checks import error_for_unusable_path
+from next.conf.checks import error_for_unusable_path, errors_for_unknown_keys
+from next.conf.durations import MAX_DURATION
+from next.conf.imports import class_problem, import_backend_class
 from next.deps.introspect import cached_signature
 from next.introspect import callable_name
 from next.pages.checks.composed import component_templates, iter_composed_pages
-from next.utils import MAX_DURATION
 
 from .backends import ComponentsBackend
 from .codes import (
@@ -182,10 +180,6 @@ def check_next_components_configuration(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Validate `COMPONENT_BACKENDS` shape in merged `NEXT_FRAMEWORK`."""
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if raw is not None and not isinstance(raw, dict):
-        return []
-
     backends = next_framework_settings.COMPONENT_BACKENDS
     if len(backends) == 0:
         return [

@@ -344,7 +344,7 @@ uv run python manage.py flush_clicks
 # flushed 42 clicks
 ```
 
-[`flush_clicks`](shortener/management/commands/flush_clicks.py) is a standard Django management command that calls [`shortener.cache.flush_clicks()`](shortener/cache.py). The flush subtracts its snapshot with `cache.decr` instead of deleting the key, so a click that lands between the snapshot and the write survives for the next flush.
+[`flush_clicks`](shortener/management/commands/flush_clicks.py) is a standard Django management command that calls [`shortener.cache.flush_clicks()`](shortener/cache.py). The flush subtracts its snapshot with `cache.decr` once the transaction commits, instead of deleting the key, so a click that lands between the snapshot and the write survives for the next flush.
 
 ### 13. Counting dispatched actions with `action_dispatched`
 
@@ -398,6 +398,31 @@ page.compress(enabled=False)
 ```
 
 Every response of that page goes out plain, the full page and its zone answers alike, while `/admin/` and the other pages keep their encoding. `TestCompressionOptOut` asks both for `gzip` and checks that `/admin/links/<slug>/` answers with no `Content-Encoding` header and `/admin/` answers with `gzip`.
+
+### 17. Transactions: `page.transaction(atomic="writes")` and `skip_atomic_requests`
+
+[`settings.py`](config/settings.py) sets `ATOMIC_REQUESTS` on the database, so next.dj wraps every page request in a transaction, a `GET` included, as Django would wrap a view. Two spots opt out of that default.
+
+The stats page mostly reads and writes on request. [`pages/admin/stats/page.py`](shortener/pages/admin/stats/page.py) declares `page.transaction(atomic="writes")`, and its `totals` context saves the cached clicks when the URL carries `?sync=1`:
+
+```python
+page.transaction(atomic="writes")
+
+
+@context("totals")
+def totals(request: HttpRequest) -> dict[str, int]:
+    if request.GET.get("sync"):
+        apply_clicks()
+    return {**link_totals(), "pending": sum(pending_clicks().values())}
+```
+
+A plain visit runs in autocommit and issues no `BEGIN`. With `?sync=1` the reads before the first `UPDATE` run in autocommit, the transaction opens right before that `UPDATE`, and everything after it commits or rolls back as one unit.
+
+[`apply_clicks`](shortener/cache.py) registers the cache subtraction with `next.transactions.on_commit`. The hook waits for the commit, so a request that fails after the writes rolls the rows back and drops the hook. The cache keeps every click the database lost. [`flush_clicks`](shortener/cache.py) wraps the same function in `transaction.atomic()` for the management command.
+
+The redirect view is hot and holds nothing in the database for long, so [`views.py`](shortener/views.py) decorates it with `skip_atomic_requests` from `next.transactions`. Django's own `non_atomic_requests` takes an alias, and the decorator marks every alias the project holds, the one the next.dj policy owns.
+
+[`TestViewTransactions`](tests/test_integration.py) watches `connection.in_atomic_block` through `connection.execute_wrapper`. It proves that the stats read stays in autocommit, that the `UPDATE` of a sync runs inside a transaction, that a failure after the write restores the rows and leaves the cache counters in place, that `/s/<slug>/` opens no transaction, and that a page with no declaration follows `ATOMIC_REQUESTS`.
 
 ## Gotchas
 

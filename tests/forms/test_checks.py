@@ -39,6 +39,7 @@ from next.forms.checks import (
     check_wizard_step_file_fields,
     check_wizard_url_param_route,
 )
+from next.forms.checks.sources import diagnostics, iter_registered_actions
 from next.forms.decorators import action
 from next.forms.manager import FormActionManager, form_action_manager
 from next.forms.registration import registration_diagnostics
@@ -63,9 +64,9 @@ def _reset_collision_cache():
 
 
 @pytest.fixture(autouse=True)
-def _no_page_discovery():
-    with patch("next.forms.checks.sources.discover_page_registrations"):
-        yield
+def declared_actions():
+    with patch("next.forms.checks.sources.declare_every_action") as declared:
+        yield declared
 
 
 def _distinct_handler(tag: str):
@@ -74,6 +75,15 @@ def _distinct_handler(tag: str):
 
     _handler.__qualname__ = f"distinct_handler_{tag}"
     return _handler
+
+
+class TestActionSources:
+    """A check reads its actions only once every page and component declared them."""
+
+    def test_each_reader_declares_every_action_first(self, declared_actions) -> None:
+        list(iter_registered_actions())
+        diagnostics()
+        assert declared_actions.call_count == 2
 
 
 class TestFormActionCollisions:
@@ -570,7 +580,7 @@ class TestCheckFormWizardBackend:
     @override_settings(
         NEXT_FRAMEWORK={
             "FORM_WIZARD_BACKEND": {
-                "BACKEND": "next.forms.wizard.CacheFormWizardBackend",
+                "BACKEND": "next.forms.CacheFormWizardBackend",
                 "OPTIONS": {},
             }
         }
@@ -597,8 +607,17 @@ class TestCheckFormWizardBackend:
         assert [error.id for error in errors] == ["next.conf.E005"]
         assert where in errors[0].msg
 
+    def test_a_misfit_session_option_is_an_error(self) -> None:
+        entry = {
+            "BACKEND": "next.forms.SessionFormWizardBackend",
+            "OPTIONS": {"MAX_DRAFTS": 0},
+        }
+        with written({"FORM_WIZARD_BACKEND": entry}):
+            [error] = check_form_wizard_backend()
+        assert "['MAX_DRAFTS'] must be" in error.msg
+
     def test_the_options_of_another_backend_are_its_own(self) -> None:
-        entry = {"BACKEND": "next.forms.SessionFormWizardBackend", "OPTIONS": "any"}
+        entry = {"BACKEND": "tests.support.wizard.CountingWizardBackend", "OPTIONS": 1}
         with written({"FORM_WIZARD_BACKEND": entry}):
             assert check_form_wizard_backend() == []
 
@@ -704,7 +723,7 @@ class TestCheckFormWizardSessions:
         settings.INSTALLED_APPS = _without_sessions(settings.INSTALLED_APPS)
         settings.NEXT_FRAMEWORK = {
             "FORM_WIZARD_BACKEND": {
-                "BACKEND": "next.forms.wizard.CacheFormWizardBackend",
+                "BACKEND": "next.forms.CacheFormWizardBackend",
                 "OPTIONS": {},
             }
         }
@@ -1174,7 +1193,7 @@ class TestCheckFormAnchorFiles:
 
 @pytest.mark.usefixtures("form_registries")
 class TestOutsideActions:
-    """next.forms.W016 warns about an unguarded action outside every page tree."""
+    """next.forms.W019 warns about an action outside every tree that states no access."""
 
     @pytest.fixture(autouse=True)
     def _shared_file(self, settings, tmp_path) -> None:
@@ -1225,7 +1244,8 @@ class TestOutsideActions:
 
         [warning] = check_outside_actions()
 
-        assert (warning.id, warning.obj) == ("next.forms.W016", self.file_path)
+        assert (warning.id, warning.obj) == ("next.forms.W019", self.file_path)
+        assert "refuses every POST" in warning.msg
         assert "'first_form', 'second_form'" in warning.msg
         assert "Meta.public = True" in warning.hint
 
@@ -1290,8 +1310,16 @@ class TestOutsideActions:
         assert check_outside_actions() == []
 
     def test_a_public_component_is_silent(self) -> None:
-        declare_public(Path(self.file_path))
-        self._handler()
+        component = Path(self.file_path).with_name("component.py")
+        declare_public(component)
+        form_action_manager.default_backend.register_action(
+            ActionRegistration(
+                name="component_action",
+                file_path=str(component),
+                scope="page",
+                handler=lambda: None,
+            )
+        )
 
         assert check_outside_actions() == []
 
@@ -1308,17 +1336,21 @@ class TestOutsideActions:
 
         assert check_outside_actions() == []
 
-    def test_the_default_login_is_silent(self) -> None:
+    def test_the_default_login_still_warns(self) -> None:
         self._handler()
 
         with login_required_setting():
-            assert check_outside_actions() == []
+            [warning] = check_outside_actions()
 
-    def test_a_project_declaring_no_access_is_silent(self) -> None:
+        assert "'handler_only'" in warning.msg
+
+    def test_a_project_declaring_no_access_still_warns(self) -> None:
         self._handler()
 
         with patch("next.forms.checks.actions.access_in_use", return_value=False):
-            assert check_outside_actions() == []
+            [warning] = check_outside_actions()
+
+        assert "'handler_only'" in warning.msg
 
 
 @pytest.mark.usefixtures("form_registries")

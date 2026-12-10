@@ -45,6 +45,11 @@ def echo_form(widget: django_forms.Widget) -> type[django_forms.Form]:
     """Build a one-field plain Django form whose field uses `widget`."""
 
     class _EchoForm(django_forms.Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         field = django_forms.CharField(widget=widget, required=True)
 
     return _EchoForm
@@ -56,7 +61,11 @@ def register_page_action(
     """Register a page-scoped form action through the default backend."""
     form_action_manager.default_backend.register_action(
         ActionRegistration(
-            name=name, file_path=file_path, scope="page", form_class=form_class
+            name=name,
+            file_path=file_path,
+            scope="page",
+            form_class=form_class,
+            public=True,
         )
     )
 
@@ -121,6 +130,11 @@ DECLINING_SHAPER = f"{__name__}.{DecliningShaper.__qualname__}"
 
 class GuardedTenantForm(Form):
     """A view hook plus get_initial and on_valid share one Depends provider."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
     resolutions: ClassVar[list[str]] = []

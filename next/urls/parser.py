@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from functools import partial
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -28,7 +30,7 @@ from next.caches import pure_cache
 from next.deps import RESERVED_KEYS
 from next.deps.context import RECEIVER_NAMES
 from next.deps.introspect import union_arms
-from next.utils import ROUTE_BRACKET_PATTERN, normalise_route_name
+from next.grammar import ROUTE_BRACKET_PATTERN, normalise_route_name
 
 from .errors import (
     DuplicateURLParameterError,
@@ -41,7 +43,7 @@ from .regex import PARAMETER
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
 
 # A callable parameter of one of these names never receives a URL value of that name.
@@ -63,16 +65,22 @@ def _coerce_bool(text: str) -> bool:
     raise ValueError(msg)
 
 
-_COERCERS: dict[type, Callable[[str], object]] = {
-    str: str,
-    int: int,
-    bool: _coerce_bool,
-    float: float,
-    UUID: UUID,
-    Decimal: Decimal,
-    datetime: datetime.fromisoformat,
-    date: date.fromisoformat,
-}
+type TextReader = Callable[[str], object]
+"""The call reading one text value as the type a parameter names."""
+
+
+_COERCERS: Final[Mapping[type, TextReader]] = MappingProxyType(
+    {
+        str: str,
+        int: int,
+        bool: _coerce_bool,
+        float: float,
+        UUID: UUID,
+        Decimal: Decimal,
+        datetime: datetime.fromisoformat,
+        date: date.fromisoformat,
+    }
+)
 
 
 def value_type(hint: object) -> object:
@@ -114,41 +122,58 @@ def _spells(text: str, choice: object) -> bool:
     return text == str(choice)
 
 
-def _chosen(text: str, hint: object, name: str) -> object:
+def _chosen(choices: tuple[object, ...], hint: object, name: str, text: str) -> object:
     """Return the `Literal` choice `text` spells, refusing a value outside the set."""
-    for choice in get_args(hint):
+    for choice in choices:
         if _spells(text, choice):
             return choice
     raise ParameterValueError(name, hint)
 
 
-def _member(text: str, hint: type[Enum], name: str) -> Enum:
-    """Return the member of `hint` whose value `text` spells, refusing any other."""
+def _members(hint: type[Enum]) -> Mapping[str, Enum]:
+    """Return the members of `hint` by the text of their values, the first one kept."""
+    spelled: dict[str, Enum] = {}
     for member in hint:
-        if str(member.value) == text:
-            return member
-    raise ParameterValueError(name, hint)
+        spelled.setdefault(str(member.value), member)
+    return MappingProxyType(spelled)
 
 
-def _coerce_url_value(text: str, hint: object, name: str) -> object:
-    """Read `text` as a `hint` that `readable` accepts, refusing a misfit as `name`."""
-    if not isinstance(hint, type):
-        return _chosen(text, hint, name)
-    coercer = _COERCERS.get(hint)
-    if coercer is None:
-        return _member(text, cast("type[Enum]", hint), name)
+def _member(members: Mapping[str, Enum], hint: object, name: str, text: str) -> Enum:
+    """Return the member whose value `text` spells, refusing any other."""
+    member = members.get(text)
+    if member is None:
+        raise ParameterValueError(name, hint)
+    return member
+
+
+def _coerced(
+    coercer: Callable[[str], object], hint: object, name: str, text: str
+) -> object:
+    """Return `text` read by `coercer`, refusing a misfit as `name`."""
     try:
         return coercer(text)
     except (ValueError, InvalidOperation) as error:
         raise ParameterValueError(name, hint) from error
 
 
+def text_reader(hint: object, name: str) -> TextReader:
+    """Return the call reading a text value as a `hint` that `readable` accepts.
+
+    Built once per parameter, so the replay neither walks the hint nor its members.
+    """
+    if not isinstance(hint, type):
+        return partial(_chosen, get_args(hint), hint, name)
+    coercer = _COERCERS.get(hint)
+    if coercer is None:
+        return partial(_member, _members(cast("type[Enum]", hint)), hint, name)
+    return partial(_coerced, coercer, hint, name)
+
+
 def fits(value: object, hint: object) -> bool:
-    """Return whether a value a path converter built already is `hint`, as it stands."""
-    hint = value_type(hint)
+    """Return whether a converter-built value already is `hint`, past `value_type`."""
     arms = union_arms(hint)
     if arms is not None:
-        return any(fits(value, arm) for arm in arms)
+        return any(fits(value, value_type(arm)) for arm in arms)
     if isinstance(hint, type):
         return isinstance(value, hint)
     if get_origin(hint) is Literal:
@@ -284,4 +309,5 @@ __all__ = [
     "readable",
     "route_converters",
     "stock_converter",
+    "text_reader",
 ]

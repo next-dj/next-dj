@@ -13,8 +13,9 @@ from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import import_backend_class, raw_scope
+from next.checks.common import raw_scope
 from next.conf.defer import SCOPE, defer_option
+from next.conf.imports import import_backend_class
 from next.defer.codes import (
     E_DEFER_BINDING_NEEDS_SESSIONS,
     E_DEFER_SEAL_LIBRARY_MISSING,

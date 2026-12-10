@@ -48,15 +48,6 @@ is missing or takes no `request` keyword, so every page holding such an asset fa
 takes no `nonce` keyword, so such a page fails whenever its request carries a CSP nonce.
 """
 
-E_ASSET_COLOCATED_NAME_COLLISION: Final = CheckCode("next.assets.E010")
-"""Two co-located `layout` or `template` assets get the same static name.
-
-Only the first in sorted path order reaches `collectstatic` and the page. Two trees
-sharing a key, or two stems of one role in one directory, produce it, and the message
-names both files. Renaming a key or dropping one file clears it, see
-:ref:`topics-assets-name-resolution-colocated`.
-"""
-
 E_ASSET_FINDER_MISSING: Final = CheckCode("next.assets.E011")
 """No `STATICFILES_FINDERS` entry is the co-located assets finder.
 
@@ -64,6 +55,15 @@ With `django.contrib.staticfiles` installed, no entry imports to
 `next.assets.NextStaticFilesFinder` or a subclass of it, so `collectstatic` copies no
 co-located page or component asset and the development server answers 404 for each. The
 framework adds no finder itself, and listing this one after Django's two clears it.
+"""
+
+E_ASSET_STATIC_NAME_COLLISION: Final = CheckCode("next.assets.E012")
+"""Two co-located `layout`, `template` or `component` assets get one static name.
+
+Only the first in sorted path order reaches `collectstatic` and the page. Two trees
+sharing a key, two stems of one role in one directory, or one component name in two
+global roots or keyless trees produce it. The message names both files, and
+:ref:`topics-assets-name-resolution-colocated` shows the renames that clear it.
 """
 
 W_ASSET_BACKENDS_EMPTY: Final = CheckCode("next.assets.W001")
@@ -173,10 +173,10 @@ __all__ = [
     "E_ASSET_BACKEND_IMPORT_FAILED",
     "E_ASSET_BACKEND_NOT_SUBCLASS",
     "E_ASSET_BACKEND_PATH_NOT_STRING",
-    "E_ASSET_COLOCATED_NAME_COLLISION",
     "E_ASSET_FINDER_MISSING",
     "E_ASSET_RENDERER_SIGNATURE",
     "E_ASSET_SCRIPT_POLICY_UNKNOWN",
+    "E_ASSET_STATIC_NAME_COLLISION",
     "E_ASSET_TAG_TEMPLATE_UNFORMATTABLE",
     "W_ASSET_BACKENDS_EMPTY",
     "W_ASSET_CONTEXT_KEY_RESERVED",

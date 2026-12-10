@@ -1,14 +1,18 @@
+import threading
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
 from django.http import HttpResponse
 from django.test import override_settings
 from django.urls import (
+    NoReverseMatch,
     Resolver404,
     URLPattern,
     URLResolver,
+    get_resolver,
     include,
     path,
     re_path,
@@ -19,10 +23,12 @@ from django.urls.resolvers import RoutePattern
 from django.utils import translation
 from django.utils.functional import lazy
 
+from next.forms.manager import form_action_manager
 from next.forms.uid import URL_NAME_FORM_ACTION
 from next.testing import override_form_action, override_next_settings
 from next.urls import TrieURLResolver, page_reverse, route_manager
 from next.urls.manager import urlpatterns
+from next.urls.resolver import _RouteIndex
 from tests.support import NAMESPACED_URLCONF, write_page
 
 
@@ -138,6 +144,14 @@ def converters() -> Iterator[None]:
 
 def _worded() -> str:
     return "ueber/" if translation.get_language() == "de" else "about/"
+
+
+def _worded_regex() -> str:
+    return f"^{_worded()}$"
+
+
+def _coded() -> str:
+    return f"{translation.get_language()}/"
 
 
 class _Everything(URLPattern):
@@ -261,6 +275,32 @@ class TestReverseOverTrieUrlpatterns:
         """The `next` namespace reverses through the TrieURLResolver."""
         url = reverse("next:page_home", urlconf=NAMESPACED_URLCONF)
         assert url == "/home/"
+
+    @pytest.mark.parametrize(
+        ("urlconf", "prefix"), [(NAMESPACED_URLCONF, "next:"), (None, "")]
+    )
+    def test_reverse_follows_a_form_route_move(
+        self, page_tree, urlconf, prefix
+    ) -> None:
+        assert reverse(f"{prefix}page_home", urlconf=urlconf) == "/home/"
+        extra = path("extra/", _plain_view, name="extra")
+        backend = form_action_manager.default_backend
+        routes = backend.generate_urls()
+        held = form_action_manager.snapshot_actions()
+        with patch.object(backend, "generate_urls", return_value=[*routes, extra]):
+            form_action_manager.restore_actions(held)
+            assert reverse(f"{prefix}extra", urlconf=urlconf) == "/extra/"
+        form_action_manager.restore_actions(held)
+        with pytest.raises(NoReverseMatch):
+            reverse(f"{prefix}extra", urlconf=urlconf)
+
+    def test_a_registration_that_moves_no_route_keeps_the_resolver(
+        self, page_tree
+    ) -> None:
+        reverse("page_home")
+        held = get_resolver()
+        form_action_manager.restore_actions(form_action_manager.snapshot_actions())
+        assert get_resolver() is held
 
     def test_page_reverse_and_kwargs(self, page_tree) -> None:
         """page_reverse builds page URLs from route templates."""
@@ -407,6 +447,25 @@ class TestMissUnderDebug:
         with override_settings(DEBUG=True):
             assert resolver.resolve("two/2/").kwargs == {"n": 2}
 
+    def test_a_hit_the_index_dropped_raises_naming_the_path(self) -> None:
+        resolver = self._resolver()
+        with (
+            override_settings(DEBUG=True),
+            patch.object(_RouteIndex, "candidates", return_value=()),
+            pytest.raises(RuntimeError, match="missed 'two/2/'") as raised,
+        ):
+            resolver.resolve("two/2/")
+        assert "'two/<int:n>/'" in str(raised.value)
+        assert isinstance(raised.value.__cause__, Resolver404)
+
+    def test_without_debug_the_dropped_hit_stays_a_miss(self) -> None:
+        resolver = self._resolver()
+        with (
+            patch.object(_RouteIndex, "candidates", return_value=()),
+            pytest.raises(Resolver404),
+        ):
+            resolver.resolve("two/2/")
+
 
 class TestTrieSoundness:
     """Every pattern Django would match stays among the candidates of the trie."""
@@ -448,6 +507,20 @@ class TestTrieSoundness:
             assert resolver.resolve("about/").url_name == "any"
         assert resolver.resolve("about/").url_name == "about"
 
+    def test_a_translated_regex_resolves_per_language_from_one_index(self) -> None:
+        patterns = [
+            re_path(lazy(_worded_regex, str)(), _plain_view, name="about"),
+            path("<slug:any>/", _other_view, name="any"),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        assert resolver.resolve("about/").url_name == "about"
+        held = resolver._route_index()
+        with translation.override("de"):
+            assert resolver.resolve("ueber/").url_name == "about"
+            assert resolver.resolve("about/").url_name == "any"
+            assert resolver._route_index() is held
+        assert held.translated is False
+
     def test_languages_that_read_the_routes_alike_share_one_index(self) -> None:
         resolver = TrieURLResolver(
             RoutePattern(""), [path("one/", _plain_view, name="one")]
@@ -456,6 +529,48 @@ class TestTrieSoundness:
         with translation.override("de"):
             assert resolver.resolve("one/").url_name == "one"
             assert resolver._route_index() is held
+
+    def test_routes_read_alike_in_every_language_never_ask_for_one(self) -> None:
+        resolver = TrieURLResolver(
+            RoutePattern(""), [path("one/", _plain_view, name="one")]
+        )
+        with patch("next.bridge.routes.get_language") as language:
+            assert resolver.resolve("one/").url_name == "one"
+            assert resolver.resolve("one/").url_name == "one"
+        language.assert_not_called()
+        assert resolver._route_index().translated is False
+
+    def test_translated_routes_without_i18n_read_the_default_language(self) -> None:
+        patterns = [path(lazy(_worded, str)(), _plain_view, name="about")]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        with (
+            override_settings(USE_I18N=False),
+            patch("next.bridge.routes.get_language") as language,
+        ):
+            assert resolver.resolve("about/").url_name == "about"
+            assert resolver._route_index().translated is True
+        language.assert_not_called()
+
+    def test_translated_routes_ask_for_the_active_language(self) -> None:
+        patterns = [path(lazy(_worded, str)(), _plain_view, name="about")]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        with patch("next.bridge.routes.get_language", return_value="de") as language:
+            assert resolver.resolve("about/").url_name == "about"
+        language.assert_called()
+
+    def test_a_static_path_keeps_its_resolver_and_a_dynamic_one_does_not(self) -> None:
+        patterns = [
+            path("one/", _plain_view, name="one"),
+            path("p/<val>/", _plain_view, name="typed"),
+        ]
+        resolver = TrieURLResolver(RoutePattern(""), patterns)
+        assert resolver.resolve("one/").url_name == "one"
+        assert resolver.resolve("p/x/").kwargs == {"val": "x"}
+        index = resolver._route_index()
+        assert list(index.fixed) == ["one/"]
+        assert index.fixed["one/"] is index.narrowed[(0,)]
+        assert resolver.resolve("one/").url_name == "one"
+        assert len(index.narrowed) == 2
 
     def test_a_pattern_of_another_class_is_always_a_candidate(self) -> None:
         patterns = [
@@ -496,3 +611,38 @@ class TestTrieSoundness:
         assert resolver.resolve("one/").url_name == "one"
         assert resolver.resolve("a/b/c").url_name == "rest"
         assert resolver._route_index().candidates("") == (1,)
+
+
+class TestConcurrentIndexBuild:
+    """Languages that build their index at once each keep the one they published."""
+
+    _LANGUAGES = ("de", "en", "fr", "es", "it", "nl")
+
+    def test_every_language_keeps_its_index(self) -> None:
+        resolver = TrieURLResolver(
+            RoutePattern(""), [path(lazy(_coded, str)(), _plain_view, name="home")]
+        )
+        gate = threading.Barrier(len(self._LANGUAGES))
+        build = _RouteIndex.__init__
+
+        def held(index: _RouteIndex, patterns) -> None:
+            build(index, patterns)
+            gate.wait(5)
+
+        def resolve(language: str) -> str:
+            with translation.override(language):
+                return resolver.resolve(f"{language}/").route
+
+        with (
+            patch.object(_RouteIndex, "__init__", held),
+            ThreadPoolExecutor(len(self._LANGUAGES)) as pool,
+        ):
+            routes = list(pool.map(resolve, self._LANGUAGES))
+        assert routes == [f"{language}/" for language in self._LANGUAGES]
+        indexes = resolver._indexes[2]
+        assert set(indexes) == set(self._LANGUAGES)
+        assert {index.routes for index in indexes.values()} == {
+            (f"{language}/",) for language in self._LANGUAGES
+        }
+        with pytest.raises(TypeError):
+            indexes["xx"] = indexes["de"]

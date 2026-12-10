@@ -5,6 +5,10 @@
     {% component "stat_card" label="Pending clicks" value=totals.pending %}
   </div>
 
+  <p class="text-sm">
+    <a class="underline" href="?sync=1" data-sync-clicks>Save pending clicks to the database</a>
+  </p>
+
   {% if form_actions %}
     {% #component "card" title="Form actions dispatched (live)" %}
       {% #slot "content" %}

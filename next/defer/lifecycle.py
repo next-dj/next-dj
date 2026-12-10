@@ -11,8 +11,6 @@ from typing import TYPE_CHECKING, Final
 from django.http import HttpRequest, HttpResponseRedirect
 
 from next.lifecycle import Gate, ResponseSource, Share
-from next.pages.guards import GUARD_RAISES
-from next.pages.manager import page
 from next.partial.headers import partial_intent
 from next.requests import RequestKind, held_next, next_of
 
@@ -81,27 +79,24 @@ def _fieldless(call: PageCall) -> HttpResponseBase | None:
 
 
 def _admitted(call: PageCall) -> HttpResponseBase | None:
-    """Return the refusal of a boundary reload, its page asked before its token.
-
-    A method it does not answer and a request another site sent stop before the rest.
-    """
+    """Refuse a reload sent with a method it does not answer, or from another site."""
     request = call.request
     permitted = reload.methods()
     if request.method not in permitted:
         return reload.not_allowed(permitted)
-    if reload.cross_site(request):
+    if partial_intent(request).cross_site:
         return reload.refused()
-    try:
-        denial = page.admission(
-            call.file_path,
-            request,
-            call.kwargs,
-            call.dep_cache,
-            visit_url=reload.visit_url(request),
-        )
-    except GUARD_RAISES as exc:
-        return reload.failed(request, exc)
-    return None if denial is None else reload.private(denial)
+    return None
+
+
+def _visited(call: PageCall) -> str:
+    """Return the URL the page access of a reload asks, the page less the token."""
+    return reload.visit_url(call.request)
+
+
+def _refused(_call: PageCall, denial: HttpResponseBase) -> HttpResponseBase:
+    """Return the refusal of a reload by its page, private like every reload answer."""
+    return reload.private(denial)
 
 
 def _reloaded(call: PageCall) -> HttpResponseBase:
@@ -225,7 +220,9 @@ def _settled(call: PageCall, response: HttpResponseBase) -> HttpResponseBase:
 
 _REDIRECT: Final = Gate(admit=_fieldless)
 _GATES: Final = {
-    RequestKind.BOUNDARY: Gate(admit=_admitted, answers=True),
+    RequestKind.BOUNDARY: Gate(
+        admit=_admitted, visit=_visited, refuse=_refused, serves=True
+    ),
     RequestKind.PAGE: _REDIRECT,
     RequestKind.ZONE: _REDIRECT,
     RequestKind.NAVIGATE: _REDIRECT,
@@ -243,7 +240,7 @@ class DeferParticipant:
         return _claimed
 
     def gate(self, kind: RequestKind) -> Gate | None:
-        """Return the reload gate, which answers its access, or the field redirect."""
+        """Return the reload gate, which serves the kind, or the field redirect."""
         return _GATES.get(kind)
 
     def share(self, facts: PageFacts) -> Share | None:

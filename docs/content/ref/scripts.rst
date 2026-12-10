@@ -29,7 +29,7 @@ The manager
 ``scripts_manager`` loads every tree's ``scripts.py`` once, walking the routed page trees of the route manager, and again when its mtime moves under ``DEBUG``, and ``render`` answers the head tags and the reserved payload entries of one render.
 The source loads through ``load_tree_source`` of ``next.utils``, the loader the SEO sources share.
 A ``ScriptsManager`` built without a registry keeps one of its own.
-``forget_scripts`` drops every discovered tree, attached to the ``FRAMEWORK`` and ``ROUTES`` sources of ``next.caches``, and ``next.testing.reset_scripts`` calls it for a test.
+``forget_scripts`` drops every discovered tree, attached to the ``FRAMEWORK`` and ``ROUTES`` sources of ``next.caches``, so ``next.testing.reset_framework`` drops them for a test.
 The next render walks the trees again and executes only the ``scripts.py`` files whose mtime moved, the rest kept as read.
 A client-rendered ``{% #consented %}`` body leaves a ``GatedNote`` for each script it holds back, and ``render`` turns them into manifest entries in the category of the block.
 The asset injector reaches it as the ``scripts`` provider of ``next.ports.page_scripts``, see :doc:`ports`, so ``next.assets`` never imports ``next.scripts``.

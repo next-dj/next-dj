@@ -50,8 +50,8 @@ Every helper is importable from the ``next.testing`` package as well as from its
      - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
      - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
    * - ``isolation``
-     - ``reset_registries``, ``reset_components``, ``reset_form_actions``, ``reset_form_registration_state``, ``reset_page_cache``, ``reset_component_templates``, ``reset_scripts``, ``reset_seo``, ``reset_failure_logs``, ``reset_check_caches``
-     - Reloading backends and dropping caches after mutating settings, registries, or files on disk.
+     - ``reset_framework``
+     - Dropping every backend, memo, and compiled template after mutating settings or files on disk.
    * - ``metadata``
      - ``assert_metadata``
      - Asserting the head tags a page renders, with ``None`` for a tag that must be absent.
@@ -232,7 +232,7 @@ Either route runs the ``@context`` and ``@action`` decorators before the first t
 
 .. note::
 
-   When ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK``, bulk import of ``component.py`` modules from configured component roots is skipped during ``AppConfig.ready``.
+   When ``LAZY_COMPONENT_MODULES = True`` in ``NEXT_FRAMEWORK``, bulk import of ``component.py`` modules from configured component roots and of routed ``page.py`` modules is skipped during ``AppConfig.ready``.
    Set ``next_components = true`` in ``pytest.ini``, or call ``eager_load_components()`` from ``next.testing.loaders`` once per session, to import every registered ``component.py`` regardless of the flag.
 
 With the default ``LAZY_COMPONENT_MODULES = False``, the configured component roots are imported during ``AppConfig.ready``.
@@ -241,52 +241,38 @@ Components that live inside a page tree register during the URL router walk inst
 See :doc:`/content/howto/test-a-component-in-isolation` for the full recipe.
 See :ref:`ref-settings` for the full description of ``LAZY_COMPONENT_MODULES``.
 
-Resetting registries
-~~~~~~~~~~~~~~~~~~~~
+Resetting the framework
+~~~~~~~~~~~~~~~~~~~~~~~
 
-``reset_registries()`` is an opt-in helper for tests that mutate ``NEXT_FRAMEWORK`` or the registries themselves.
-It reloads the form-action and component backends from the current settings.
-Two narrower helpers reset a single registry.
-
-- ``reset_components()`` reloads only the component backends, through ``ComponentsManager.reload``.
-- ``reset_form_actions()`` reloads only the form-action backends, through ``FormActionManager.reload``.
+``reset_framework()`` is an opt-in helper for tests that mutate ``NEXT_FRAMEWORK`` or rewrite files on disk.
+It puts the framework back in the state a freshly configured process holds, the backends rebuilt from the current settings, the route scan, the compiled page and component templates, the per-run check caches, and the failure logs included.
 
 .. warning::
 
    A reset does not bring import-time registrations back.
-   Python does not re-import a module that is already in ``sys.modules``, so ``@action`` handlers and page-tree components registered by earlier imports stay absent after the reset.
-   Do not call ``reset_registries()`` from an autouse fixture in an ordinary suite.
-   Reserve it for tests that verify registry behaviour itself.
+   Python does not re-import a module that is already in ``sys.modules``, so ``@action`` handlers and page-tree components registered by earlier imports stay as they are.
+   Do not call ``reset_framework()`` from an autouse fixture in an ordinary suite.
+   Reserve it for tests that rewrite sources or verify framework state itself.
 
-``reset_page_cache()`` resets no registry.
-It calls ``Page.clear_template_caches`` to drop the composed page template.
 The test environment runs with ``DEBUG`` off, and the composition cache stats its sources only under ``DEBUG``, so a template rewritten inside one process still renders from the composition built before the rewrite.
-
-Call ``reset_page_cache()`` after any such rewrite.
-Wrapping the test in ``override_settings(DEBUG=True)`` works too, because it puts the mtime check back on.
+Call ``reset_framework()`` after any such rewrite, of a ``.djx`` file, a ``component`` string, a ``scripts.py``, or a ``sitemap.py`` alike.
+Wrapping the test in ``override_settings(DEBUG=True)`` works too for a template, because it puts the mtime check back on.
 The check reaches a composition built before the override, because the mtime snapshot is recorded whether or not the process watches edits.
 
-``reset_component_templates()`` is the component-side twin of that helper.
-It calls ``ComponentsManager.clear_template_caches`` to drop the compiled template of every component.
-A test that rewrites a ``.djx`` file or a ``component`` string in place needs that for the same reason.
-
-For tests that probe registration itself, ``reset_form_registration_state()`` clears every form registry, the registration diagnostics buffer, and resets the wizard backend in one call.
-
-Tests that write ``template.djx`` or ``page.py`` files to ``tmp_path`` register fresh state on every run, so a suite dedicated to them pairs a registry reset with a page-cache reset.
+Tests that write ``template.djx`` or ``page.py`` files to ``tmp_path`` register fresh state on every run, so a suite dedicated to them resets around each test.
 
 .. code-block:: python
    :caption: conftest.py for a tmp_path suite
 
    import pytest
 
-   from next.testing.isolation import reset_page_cache, reset_registries
+   from next.testing import reset_framework
 
    @pytest.fixture(autouse=True)
    def _isolation():
-       reset_registries()
+       reset_framework()
        yield
-       reset_registries()
-       reset_page_cache()
+       reset_framework()
 
 Eager page loading
 ~~~~~~~~~~~~~~~~~~
@@ -513,13 +499,15 @@ Capture signals
    from next.testing.capture import SignalRecorder
    from next.testing.client import NextClient
 
-   def test_emits(db) -> None:
+   def test_emits(db, django_capture_on_commit_callbacks) -> None:
        with SignalRecorder(action_dispatched) as recorder:
-           NextClient().post_action("create_note", {"title": "hi"}, origin="/")
+           with django_capture_on_commit_callbacks(execute=True):
+               NextClient().post_action("create_note", {"title": "hi"}, origin="/")
        assert len(recorder.events) == 1
        event = recorder.events[0]
        assert event.kwargs["action_name"] == "create_note"
 
+``action_dispatched`` waits for the commit of the action, so the test runs the commit callbacks, see `Effects that wait for the commit`_.
 The recorder holds a list of ``SignalEvent`` instances with ``signal``, ``sender``, and ``kwargs`` attributes.
 ``SignalRecorder`` accepts one or more signals and raises ``ValueError`` when constructed with none.
 ``events`` carries every capture in emission order, ``events_for``, ``first_for``, and ``last_for`` narrow that list to one signal, ``clear`` empties it without disconnecting, and the recorder is iterable and supports ``len()``.
@@ -539,9 +527,10 @@ Two convenience wrappers cover the common multi-signal cases.
    from next.testing.capture import capture_signals
    from next.testing.client import NextClient
 
-   def test_dispatch_and_render(db) -> None:
+   def test_dispatch_and_render(db, django_capture_on_commit_callbacks) -> None:
        with capture_signals(action_dispatched, page_rendered) as recorder:
-           NextClient().post_action("create_note", {"title": "hi"}, origin="/")
+           with django_capture_on_commit_callbacks(execute=True):
+               NextClient().post_action("create_note", {"title": "hi"}, origin="/")
        assert len(recorder.events_for(action_dispatched)) == 1
        dispatch = recorder.first_for(action_dispatched)
        assert dispatch.kwargs["action_name"] == "create_note"
@@ -561,6 +550,18 @@ It returns an already started recorder.
            NextClient().post_action("create_note", {"title": ""}, origin="/")
        order = [event.signal for event in recorder]
        assert order.index(form_validation_failed) < order.index(page_rendered)
+
+.. _topics-testing-on-commit:
+
+Effects that wait for the commit
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``action_dispatched``, ``wizard_step_submitted``, ``wizard_completed``, the success flash of an action, and the clearing of a finished wizard draft run once every transaction around the action commits.
+pytest-django wraps a ``db`` test in a transaction that never commits, and so does Django's ``TestCase``, so those effects stay queued unless the test runs the callbacks.
+Wrap the post in ``django_capture_on_commit_callbacks(execute=True)``, the pytest-django fixture, or in ``self.captureOnCommitCallbacks(execute=True)`` of ``TestCase``.
+
+The ``SignalRecorder`` and ``capture_signals`` examples above wrap their post that way.
+A test under ``django_db(transaction=True)`` or a ``TransactionTestCase`` commits for real and needs neither.
 
 Action helpers
 --------------
@@ -882,6 +883,9 @@ Testing realtime
 ``issue_socket_ticket`` issues a ticket through the configured binding, and ``override_websocket_mount()`` hands back the process-wide ``ws`` flag that building the socket application sets.
 The full SSE and WebSocket examples live in the Realtime section of :ref:`ref-testing`.
 
+WebSocket handshakes, access rechecks, session reads, ``identify``, and transforms run on the ``REALTIME["WORKER_POOL"]`` threads, each with database connections of its own.
+Those connections never see the rows of a test transaction that has not committed, so a test of a signed-in stream runs under ``django_db(transaction=True)`` or in a ``TransactionTestCase``.
+
 System checks
 -------------
 
@@ -897,7 +901,7 @@ Pytest can run ``manage.py check`` as part of the suite.
 
 ``call_command("check")`` on its own raises only when a check reports an error, so a framework warning such as a shadowed component name passes silently.
 A suite that wants the warnings gated too passes ``fail_level="WARNING"``.
-A test that rewrites the page or component tree in place and runs the checks again calls ``reset_check_caches()`` from ``next.testing`` first, because the per-run check caches otherwise keep the tree the first run scanned.
+A test that rewrites the page or component tree in place and runs the checks again calls ``reset_framework()`` from ``next.testing`` first, because the per-run check caches otherwise keep the tree the first run scanned.
 
 That run already reports :checkcode:`next.pages.E007` for a ``page.py`` that raises on import, :checkcode:`next.components.E013` for a ``component.py`` that does, and :checkcode:`next.partial.E007` for a composed page template that does not compile.
 Ten framework checks are registered with ``deploy=True`` and stay out of it, because each describes a deployment rather than a development checkout.
@@ -911,10 +915,9 @@ A second call turns them on.
    def test_deploy_checks_pass() -> None:
        call_command("check", deploy=True, fail_level="WARNING", verbosity=0)
 
-That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and :checkcode:`next.realtime.W008`, see :doc:`/content/deployment/checklist` for what each one reports.
+That run adds :checkcode:`next.defer.E003`, :checkcode:`next.defer.W015`, :checkcode:`next.partial.W006`, :checkcode:`next.assets.W011`, :checkcode:`next.site.W001`, :checkcode:`next.seo.W014`, :checkcode:`next.scripts.W003`, :checkcode:`next.consent.W001`, :checkcode:`next.site.W002`, :checkcode:`next.realtime.W007`, and whatever the ``check_deployment`` hook of the configured broker returns, see :doc:`/content/deployment/checklist` for what each one reports.
 A suite that gates on ``fail_level="WARNING"`` runs against settings that name ``SITE["URL"]``, see :doc:`seo/auditing`.
 The same suite selects a shared realtime broker, or lists :checkcode:`next.realtime.W007` in ``SILENCED_SYSTEM_CHECKS`` for a single-process deployment, because the default ``MemoryBroker`` keeps topics inside one process.
-A suite on ``RedisBroker`` sets the connection limit :checkcode:`next.realtime.W008` asks for, or lists the code in ``SILENCED_SYSTEM_CHECKS``.
 See :ref:`ref-system-checks` for the full catalog.
 
 See also

@@ -7,13 +7,9 @@ from typing import TYPE_CHECKING
 from django.template import TemplateDoesNotExist, TemplateSyntaxError
 
 from next import djx
-from next.checks.common import (
-    RunMemo,
-    first_visit,
-    get_route_manager,
-    iter_scanned_page_pairs,
-)
+from next.checks.common import RunMemo
 from next.components.sources import get_components_manager
+from next.discovery import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
 

@@ -28,7 +28,7 @@ An area adds a module when it owns the concern, not to complete a template.
 
 ``registry.py``
    An ordered list of registrations plus a dict index over it.
-   A ``_version`` counter joins it wherever a derived cache has to be invalidated.
+   Where a derived cache has to be invalidated, the registry subclasses ``next.caches.Registry``, whose ``version`` is drawn from the process-wide ``SERIALS`` source on every change.
 
 ``manager.py``
    A façade over the area with lazy backend initialisation.

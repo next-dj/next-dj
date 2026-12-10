@@ -79,6 +79,9 @@ Signals
 ``sitemap_backend_loaded``.
    Sent once per ``SITEMAP_BACKENDS`` entry the manager builds, with the backend class as the sender and the ``config`` and ``instance`` keyword arguments.
 
+``sitemap_items_registered``.
+   Sent on every registration of an ``@sitemap.items`` callable, with ``SitemapItemsRegistry`` as the sender and the stored ``entry`` as the keyword argument.
+
 .. automodule:: next.seo.signals
    :members:
    :no-index:

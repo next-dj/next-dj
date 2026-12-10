@@ -6,6 +6,7 @@ from django.contrib.auth.models import Group, Permission
 from django.http import HttpResponse
 
 from next.pages import gating as pages_gating, page
+from next.pages.access import PageRefusal
 from next.pages.manager import gating as manager_gating, render as manager_render
 from next.pages.signals import page_rendered
 from next.testing import capture_signals, envelope_of
@@ -47,10 +48,11 @@ _SYNC_STATIC = (
 
 _ASYNC_RENDER = (
     "import asyncio\n"
+    "from next.djx import Template\n"
     "from next.pages import context\n\n"
     "async def render(request):\n"
     "    await asyncio.sleep(0)\n"
-    "    return '<b>{{ label }}</b>'\n\n"
+    "    return Template('<b>{{ label }}</b>')\n\n"
     "@context('label')\n"
     "async def label():\n"
     "    return 'async'\n"
@@ -58,9 +60,10 @@ _ASYNC_RENDER = (
 
 _SLOW_CONTEXT = (
     "import asyncio\n"
+    "from next.djx import Template\n"
     "from next.pages import context\n\n"
     "async def render():\n"
-    "    return '<b>{{ label }}</b>'\n\n"
+    "    return Template('<b>{{ label }}</b>')\n\n"
     "@context('label')\n"
     "async def label():\n"
     "    await asyncio.sleep(0.05)\n"
@@ -84,9 +87,10 @@ _ASYNC_REDIRECT = (
 )
 
 _ASYNC_RENDER_SYNC_CONTEXT = (
+    "from next.djx import Template\n"
     "from next.pages import context\n\n"
     "async def render():\n"
-    "    return '<b>{{ label }}</b>'\n\n"
+    "    return Template('<b>{{ label }}</b>')\n\n"
     "@context('label')\n"
     "def label():\n"
     "    return 'sync'\n"
@@ -239,8 +243,9 @@ class TestAsyncPages:
     def test_a_refusal_answers_before_any_drive(self, tmp_path, source) -> None:
         view = unified_view(page, write_page(tmp_path, source=source))
         denial = HttpResponse(status=403)
+        refused = PageRefusal(tmp_path / "page.py", 403, "guard", denial)
 
-        with mock.patch.object(page, "admission", return_value=denial):
+        with mock.patch.object(page, "admits", return_value=refused):
             assert view(build_page_request()) is denial
 
     def test_a_module_broken_at_build_is_served_by_its_colour_now(

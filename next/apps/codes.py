@@ -5,26 +5,6 @@ from typing import Final
 from next.checks import CheckCode
 
 
-E_APPS_SHARED_CACHE_GUARD_MISSING: Final = CheckCode("next.apps.E001")
-"""A page declares a shared cache while `MIDDLEWARE` lists no shared cache guard.
-
-A routed page declares a `cache` a CDN may hold, a callable one included, while
-`settings.MIDDLEWARE` lists neither `next.middleware.SharedCacheGuardMiddleware` nor a
-subclass of it. Only the guard grants a shared cache, on the final response, so every
-such page is sent with `Cache-Control: private` until the middleware is listed first.
-"""
-
-E_APPS_SHARED_CACHE_GUARD_MISPLACED: Final = CheckCode("next.apps.E002")
-"""The shared cache guard is not the last to see the response of a shared page.
-
-A routed page declares a `cache` a CDN may hold and `settings.MIDDLEWARE` lists a
-middleware other than `UpdateCacheMiddleware` above the guard, where a cookie it sets
-reaches a response the guard already let a shared cache store, or it lists
-`UpdateCacheMiddleware` below the guard, where no page is shared yet, so Django's cache
-stores none. A middleware is matched by its class, so a subclass counts as its base.
-Listing the guard first, or directly below `UpdateCacheMiddleware`, clears it.
-"""
-
 E_APPS_CSRF_TOKEN_STATE_UNREADABLE: Final = CheckCode("next.apps.E003")
 """Django's `get_token` does not set the request state next.dj reads a token by.
 
@@ -62,6 +42,15 @@ compiles them, a framework tag in them stays on one line and a `{% cache %}` aro
 deferred call goes unseen. Listing only the loaders of `next.djx` clears it.
 """
 
+E_APPS_TEMPLATES_BUILTIN_COLLISION: Final = CheckCode("next.apps.E007")
+"""A project builtin and a framework library of one engine register the same name.
+
+A library the `builtins` option of an entry whose backend subclasses `next.djx.Backend`
+lists registers a tag or a filter under a name a next.dj tag library registers too. The
+engine lists the project builtins last, so the project one replaces the framework one in
+every template it compiles. Renaming the tag or filter of the project library clears it.
+"""
+
 W_APPS_SILENCED_CHECK_UNKNOWN: Final = CheckCode("next.apps.W003")
 """`SILENCED_SYSTEM_CHECKS` lists a `next.` id no check declares.
 
@@ -71,9 +60,8 @@ Django matches an entry to a message id as a string, so the entry silences nothi
 __all__ = [
     "E_APPS_CSRF_HEADER_UNSENDABLE",
     "E_APPS_CSRF_TOKEN_STATE_UNREADABLE",
-    "E_APPS_SHARED_CACHE_GUARD_MISPLACED",
-    "E_APPS_SHARED_CACHE_GUARD_MISSING",
     "E_APPS_TEMPLATES_BACKEND_MISSING",
+    "E_APPS_TEMPLATES_BUILTIN_COLLISION",
     "E_APPS_TEMPLATES_LOADER_FOREIGN",
     "W_APPS_SILENCED_CHECK_UNKNOWN",
 ]

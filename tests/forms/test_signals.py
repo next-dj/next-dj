@@ -10,6 +10,7 @@ from django.test import override_settings
 
 from next.forms import ActionRegistration, Form, RegistryFormActionBackend
 from next.forms.dispatch import FormActionDispatch
+from next.forms.drafts import SessionFormWizardBackend
 from next.forms.manager import FormActionManager, form_action_manager
 from next.forms.signals import (
     action_dispatched,
@@ -22,11 +23,7 @@ from next.forms.signals import (
     wizard_step_submitted,
 )
 from next.forms.uid import ORIGIN_FIELD_NAME
-from next.forms.wizard import (
-    FormWizard,
-    SessionFormWizardBackend,
-    wizard_backend_manager,
-)
+from next.forms.wizard import FormWizard, wizard_backend_manager
 from next.testing import SignalRecorder, capture_signals
 from tests.support import SignalSender
 from tests.support.cases.formset_errors import CrossRowFormSet, ErrorRow
@@ -38,11 +35,21 @@ _FAKE_FILE = "/fake/myapp/forms.py"
 class SignalIdentityStep(Form):
     """First step of the signal wizard."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
 class SignalScopeStep(Form):
     """Second step of the signal wizard."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     scope = django_forms.CharField(max_length=100)
 
@@ -52,6 +59,8 @@ class SignalWizard(FormWizard):
 
     class Meta:
         """Two ordered steps routed through the wizard backend."""
+
+        public = True
 
         steps: ClassVar = [("identity", SignalIdentityStep), ("scope", SignalScopeStep)]
 
@@ -336,6 +345,7 @@ class TestActionRegisteredWiring:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=lambda: None,
+                public=True,
             )
         )
         events = [
@@ -360,6 +370,11 @@ class TestActionRegisteredWiring:
         backend = RegistryFormActionBackend()
 
         class MySignalForm(django_forms.Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
         backend.register_action(
@@ -368,6 +383,7 @@ class TestActionRegisteredWiring:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=MySignalForm,
+                public=True,
             )
         )
         events = [
@@ -390,6 +406,7 @@ class TestActionRegisteredWiring:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 wizard_class=SignalWizard,
+                public=True,
             )
         )
         events = [
@@ -403,7 +420,7 @@ class TestActionRegisteredWiring:
         assert events[0].kwargs["handler"] is None
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestActionDispatchedWiring:
     """``action_dispatched`` fires when the framework dispatches a real action."""
 
@@ -423,7 +440,7 @@ class TestActionDispatchedWiring:
         assert event.kwargs["form"] is None
         assert event.kwargs["url_kwargs"] == {}
         meta = form_action_manager.get_action_meta("test_no_form")
-        assert event.kwargs["uid"] == meta["uid"]
+        assert event.kwargs["uid"] == meta.uid
         assert event.kwargs["request"].path == url
 
     def test_fires_on_successful_dispatch_with_form(
@@ -443,7 +460,7 @@ class TestActionDispatchedWiring:
         assert event.kwargs["form"].cleaned_data["name"] == "Alice"
         assert event.kwargs["url_kwargs"] == {}
         meta = form_action_manager.get_action_meta("simple_form_redirect")
-        assert event.kwargs["uid"] == meta["uid"]
+        assert event.kwargs["uid"] == meta.uid
         assert event.kwargs["request"].method == "POST"
 
     def test_payload_includes_url_kwargs_from_resolved_origin(
@@ -466,7 +483,7 @@ class TestActionDispatchedWiring:
         assert len(capture_action_dispatched) == 0
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestFormValidationFailedWiring:
     """``form_validation_failed`` fires when validation fails during dispatch."""
 
@@ -485,7 +502,7 @@ class TestFormValidationFailedWiring:
         assert event.kwargs["error_count"] >= 1
         assert "name" in event.kwargs["field_names"]
         meta = form_action_manager.get_action_meta("simple_form")
-        assert event.kwargs["uid"] == meta["uid"]
+        assert event.kwargs["uid"] == meta.uid
         assert event.kwargs["request"].path == url
 
 
@@ -512,13 +529,14 @@ def signal_rows_action() -> Iterator[str]:
             scope="shared",
             handler=_save_rows,
             form_class=_signal_rowset_factory,
+            public=True,
         )
     )
     yield "signal_rows"
     backend.restore(snapshot)
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestFormValidationFailedFormsetDispatch:
     """``form_validation_failed`` reports a formset action's errors under wire names."""
 
@@ -564,7 +582,7 @@ class TestWizardSignalsImportable:
         assert isinstance(signal, Signal)
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestWizardSignalsWiring:
     """Wizard signals fire as steps validate and the wizard finalises."""
 
@@ -581,7 +599,7 @@ class TestWizardSignalsWiring:
         assert first.kwargs["step"] == "identity"
         assert first.kwargs["cleaned_data"] == {"name": "Ada"}
         meta = form_action_manager.get_action_meta("signal_wizard")
-        assert first.kwargs["uid"] == meta["uid"]
+        assert first.kwargs["uid"] == meta.uid
         assert first.kwargs["request"].method == "POST"
         assert capture_wizard_step_submitted.events[1].kwargs["step"] == "scope"
 
@@ -598,7 +616,7 @@ class TestWizardSignalsWiring:
         assert "wizard_class" not in event.kwargs
         assert event.kwargs["cleaned_data"] == {"name": "Ada", "scope": "ops"}
         meta = form_action_manager.get_action_meta("signal_wizard")
-        assert event.kwargs["uid"] == meta["uid"]
+        assert event.kwargs["uid"] == meta.uid
         assert event.kwargs["request"].method == "POST"
 
     def test_action_dispatched_fires_per_step(
@@ -656,11 +674,21 @@ class TestWizardSignalsWiring:
 class SenderProbeForm(Form):
     """Form whose validation failure drives the sender checks."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
 class SenderDeniedForm(Form):
     """Form whose view-level hook denies with a response, firing the audit signal."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=100)
 
@@ -710,7 +738,7 @@ def _probe_post() -> QueryDict:
     return post
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestDispatchSignalSender:
     """Receivers filtering on `sender=FormActionDispatch` still get every signal.
 
@@ -731,6 +759,7 @@ class TestDispatchSignalSender:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=handler,
+                public=True,
             )
         )
         request = http_request(method="POST", POST=_probe_post())
@@ -750,6 +779,7 @@ class TestDispatchSignalSender:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=SenderProbeForm,
+                public=True,
             )
         )
         request = http_request(method="POST", POST=_probe_post())
@@ -770,6 +800,7 @@ class TestDispatchSignalSender:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=SenderDeniedForm,
+                public=True,
             )
         )
         request = http_request(method="POST", POST=_probe_post())
@@ -793,6 +824,7 @@ class TestDispatchSignalSender:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=lambda: "ok",
+                public=True,
             )
         )
         request = http_request(method="POST", POST=_probe_post())

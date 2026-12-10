@@ -17,14 +17,17 @@ from django.test import override_settings
 from next.assets import AssetCollector, AssetDiscovery, NextStaticFilesFinder
 from next.assets.discovery import default_stems
 from next.assets.finders import (
+    SCAN_SETTLE_SECONDS,
     _MappedSourceStorage,
     _scan_directories,
     _ScanRoots,
-    discover_colocated_assets,
-    scan_page_tree_assets,
+    scan_colocated_assets,
 )
+from next.assets.signals import asset_unresolved
+from next.components import ComponentInfo
 from next.conf import next_framework_settings
 from next.stamps import RACY_MTIME_WINDOW_NS, trusted
+from next.testing import capture_signals
 from tests.support import (
     NESTED_ROOT_CASES,
     TEMPLATE_AND_COMPONENT_SOURCES,
@@ -59,6 +62,14 @@ _ONE_COMPONENT_FOLDER_TWICE = WatchSourcesCase(
 )
 
 
+@contextmanager
+def _settling_clock() -> Iterator[list[float]]:
+    """Patch the finder clock to the sum of the steps the test appends to it."""
+    steps: list[float] = [0.0]
+    with mock.patch("next.assets.finders.monotonic", side_effect=lambda: sum(steps)):
+        yield steps
+
+
 @pytest.fixture()
 def pages_tree(tmp_path: Path) -> Path:
     """Build a minimal page tree with template + layout + colocated assets."""
@@ -91,7 +102,7 @@ class TestDiscoverColocatedAssets:
         "watched_tree", [_TEMPLATE_AND_LAYOUT], indirect=["watched_tree"]
     )
     def test_picks_up_template_and_layout_assets(self, watched_tree: Path) -> None:
-        mapping = discover_colocated_assets()
+        mapping = scan_colocated_assets().mapping
 
         assert "next/site/about.css" in mapping
         assert "next/site/about.js" in mapping
@@ -109,7 +120,7 @@ class TestDiscoverColocatedAssets:
         link.unlink()
         link.symlink_to(target)
 
-        mapping = discover_colocated_assets()
+        mapping = scan_colocated_assets().mapping
 
         assert mapping["next/site/about.css"] == target.resolve()
 
@@ -118,7 +129,7 @@ class TestDiscoverColocatedAssets:
     )
     def test_missing_page_root_is_skipped(self, watched_tree: Path) -> None:
         assert (watched_tree / "about" / "template.css").exists()
-        assert discover_colocated_assets() == {}
+        assert scan_colocated_assets().mapping == {}
 
     @pytest.mark.parametrize(
         "watched_tree", [TEMPLATE_AND_COMPONENT_SOURCES], indirect=["watched_tree"]
@@ -127,9 +138,9 @@ class TestDiscoverColocatedAssets:
         self, watched_tree: Path
     ) -> None:
         """The logical name is the folder, while the probed stem stays `component`."""
-        mapping = discover_colocated_assets()
+        mapping = scan_colocated_assets().mapping
 
-        assert mapping["next/components/widget.css"] == (
+        assert mapping["next/components/site/widget.css"] == (
             (watched_tree / "_components" / "widget" / "component.css").resolve()
         )
         assert "next/site/about.css" in mapping
@@ -141,12 +152,12 @@ class TestDiscoverColocatedAssets:
         self, watched_tree: Path
     ) -> None:
         """Two sources of one folder answer one logical name, not a duplicate scan."""
-        mapping = discover_colocated_assets()
+        mapping = scan_colocated_assets().mapping
 
         assert [name for name in mapping if name.startswith("next/components/")] == [
-            "next/components/widget.css"
+            "next/components/site/widget.css"
         ]
-        assert mapping["next/components/widget.css"] == (
+        assert mapping["next/components/site/widget.css"] == (
             (watched_tree / "_components" / "widget" / "component.css").resolve()
         )
 
@@ -290,8 +301,7 @@ class TestFinderFreshness:
     @contextmanager
     def _counted_scan(self) -> Generator[mock.MagicMock]:
         with mock.patch(
-            "next.assets.finders.discover_colocated_assets",
-            wraps=discover_colocated_assets,
+            "next.assets.finders.scan_colocated_assets", wraps=scan_colocated_assets
         ) as scan:
             yield scan
 
@@ -314,14 +324,31 @@ class TestFinderFreshness:
     def test_an_asset_that_appeared_is_found(self, watched_tree: Path) -> None:
         asset = watched_tree / "about" / "template.js"
         asset.unlink()
-        with override_settings(DEBUG=True):
+        with override_settings(DEBUG=True), _settling_clock() as clock:
             finder = NextStaticFilesFinder()
             assert finder.find("next/site/about.js") == []
 
             asset.write_text("//")
             self._move_mtime(asset.parent)
+            clock.append(SCAN_SETTLE_SECONDS)
 
             assert finder.find("next/site/about.js") == str(asset.resolve())
+
+    def test_a_lookup_inside_the_settle_window_walks_no_tree(
+        self, watched_tree: Path
+    ) -> None:
+        """A burst of lookups trusts the walk it started with, so an edit waits."""
+        asset = watched_tree / "about" / "template.js"
+        asset.unlink()
+        with override_settings(DEBUG=True), _settling_clock() as clock:
+            finder = NextStaticFilesFinder()
+            assert finder.find("next/site/about.js") == []
+
+            asset.write_text("//")
+            self._move_mtime(asset.parent)
+            clock.append(SCAN_SETTLE_SECONDS / 2)
+
+            assert finder.find("next/site/about.js") == []
 
     @pytest.mark.usefixtures("watched_tree")
     def test_a_registered_stem_rebuilds_the_answer(self) -> None:
@@ -642,8 +669,8 @@ class TestScanPageTreeAssets:
             patched_watch_sources(pages=roots, templates=templates),
             caplog.at_level(logging.WARNING, logger="next.assets.finders"),
         ):
-            scan = scan_page_tree_assets()
-            mapping = discover_colocated_assets()
+            scan = scan_colocated_assets()
+            mapping = scan_colocated_assets().mapping
 
         kept = first / "about" / "template.css"
         lost = second / "about" / "template.css"
@@ -666,7 +693,7 @@ class TestScanPageTreeAssets:
             patched_watch_sources(pages=[tmp_path], templates={about, blog}),
             caplog.at_level(logging.WARNING, logger="next.assets.finders"),
         ):
-            scan = scan_page_tree_assets()
+            scan = scan_colocated_assets()
 
         assert set(scan.mapping) == {"next/site/about.css", "next/site/blog.css"}
         assert scan.collisions == ()
@@ -683,21 +710,20 @@ class TestScanPageTreeAssets:
         with patched_watch_sources(
             pages=[(tmp_path, None)], templates={template}, layouts={layout}
         ):
-            scan = scan_page_tree_assets()
+            scan = scan_colocated_assets()
 
         assert scan.mapping == {}
         assert scan.collisions == ()
 
-    def test_components_keep_their_name_under_a_keyless_root(
-        self, tmp_path: Path
-    ) -> None:
+    def test_components_of_a_keyless_root_are_not_served(self, tmp_path: Path) -> None:
+        """A keyless tree names nothing, its components no more than its templates."""
         template = _write_template(tmp_path)
         widget = tmp_path / "_components" / "widget" / "component.py"
 
         with patched_watch_sources(
             pages=[(tmp_path, None)], templates={template}, components={widget}
         ):
-            mapping = discover_colocated_assets()
+            mapping = scan_colocated_assets().mapping
 
         assert mapping == {"next/components/widget.css": widget.with_suffix(".css")}
 
@@ -738,7 +764,7 @@ class TestNestedRootsAgree:
         roots = [(outer, case.outer_key), (inner, case.inner_key)]
 
         with patched_watch_sources(pages=roots, templates={template}, layouts={layout}):
-            mapping = discover_colocated_assets()
+            mapping = scan_colocated_assets().mapping
 
         assert sorted(mapping) == list(case.expected)
 
@@ -768,9 +794,76 @@ class TestDirsRootLayoutAgrees:
                 AssetProvider(file_backend, tuple(roots))
             ).discover_page_assets(page, collector)
         with patched_watch_sources(pages=roots, layouts={layout}):
-            mapping = discover_colocated_assets()
+            mapping = scan_colocated_assets().mapping
 
         assert [a.url for a in collector.assets_in_slot("styles")] == [
             "/static/next/site/layout.css"
         ]
         assert mapping == {"next/site/layout.css": shared / "layout.css"}
+
+
+class TestScopedComponentNames:
+    """The finder names component assets the way request-time discovery does."""
+
+    def test_one_name_in_two_scopes_serves_two_files(self, tmp_path: Path) -> None:
+        blog = tmp_path / "blog" / "_components" / "card" / "component.py"
+        shop = tmp_path / "shop" / "_components" / "card" / "component.py"
+        with patched_watch_sources(pages=[tmp_path], components={blog, shop}):
+            scan = scan_colocated_assets()
+
+        assert scan.mapping == {
+            "next/components/site/blog/card.css": blog.with_suffix(".css"),
+            "next/components/site/shop/card.css": shop.with_suffix(".css"),
+        }
+        assert scan.collisions == ()
+
+    def test_two_global_roots_sharing_a_name_collide_in_sorted_order(
+        self, tmp_path: Path
+    ) -> None:
+        first = tmp_path / "a" / "card" / "component.py"
+        second = tmp_path / "b" / "card" / "component.py"
+        with patched_watch_sources(components={second, first}):
+            scan = scan_colocated_assets()
+
+        name = "next/components/card.css"
+        assert scan.mapping == {name: first.with_suffix(".css")}
+        assert scan.collisions == (
+            (name, first.with_suffix(".css"), second.with_suffix(".css")),
+        )
+
+    def test_a_simple_component_contributes_no_folder(self, tmp_path: Path) -> None:
+        simple = ComponentInfo(
+            name="badge",
+            scope_root=tmp_path,
+            scope_relative="",
+            template_path=tmp_path / "badge.djx",
+            module_path=None,
+            is_simple=True,
+        )
+        with (
+            patched_watch_sources(),
+            mock.patch(
+                "next.assets.finders.get_component_infos_for_watch",
+                return_value=[simple],
+            ),
+        ):
+            assert scan_colocated_assets().mapping == {}
+
+
+class TestFinderMissSignal:
+    """A lookup in the framework namespace that finds nothing is announced."""
+
+    def test_a_miss_under_the_namespace_is_announced(self, watched_tree: Path) -> None:
+        with capture_signals(asset_unresolved) as recorder:
+            assert NextStaticFilesFinder().find("next/site/missing.css") == []
+        event = recorder.first_for(asset_unresolved)
+        assert event.sender is NextStaticFilesFinder
+        assert event.kwargs["reference"] == "next/site/missing.css"
+        assert event.kwargs["error"] is None
+
+    def test_a_path_outside_the_namespace_is_not_announced(
+        self, watched_tree: Path
+    ) -> None:
+        with capture_signals(asset_unresolved) as recorder:
+            assert NextStaticFilesFinder().find("admin/base.css") == []
+        assert recorder.events_for(asset_unresolved) == []

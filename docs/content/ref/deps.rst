@@ -95,10 +95,10 @@ Registry
 .. automodule:: next.deps.registry
    :members:
 
-``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only counter that moves on every registration.
+``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only number drawn from the process-wide ``SERIALS`` source on every registration.
 A class registering under an address another class already holds replaces it in place, so a dev reload of the module declaring a provider adds no duplicate.
 The address pairs the class name with the file its body was compiled from, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
-A resolver compares that counter before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
+A resolver compares that version before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
 Registering a provider also sends ``provider_registered``.
 
 Markers
@@ -179,7 +179,7 @@ See :doc:`/content/topics/boundaries/async` for the guide.
 Signals
 -------
 
-See :doc:`signals` for the ``provider_registered`` signal.
+See :doc:`signals` for the ``provider_registered`` signal and the ``batch_started`` and ``batch_finished`` signals a ``Loader`` sends around each batch call.
 
 Checks
 ------

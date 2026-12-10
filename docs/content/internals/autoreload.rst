@@ -27,8 +27,8 @@ Pipeline
        Specs --> Watcher[Django autoreload]
        Watcher -- python module change --> ProcessRestart[Django reloader restarts process]
        Boot --> Observer[RouteObserver diffs route set]
-       Observer -- changed --> Sentinel[touches the sentinel file]
-       Sentinel --> Watcher
+       Observer -- changed --> Restart[restarts through the reloader]
+       Restart --> Watcher
 
 Startup integration
 -------------------
@@ -37,8 +37,10 @@ The ``server`` area manifest names ``watch_next_filesystem`` of ``next.server.au
 When the development server starts, the receiver hands the watch specs to the reloader through ``watch_dir`` and starts a ``RouteObserver``.
 
 The observer replaces no Django class.
-It registers a sentinel file in a temporary directory through the same ``watch_dir`` and touches it once the route set changes, so the stat reloader and the Watchman reloader restart the process alike.
-The temporary directory goes when the reloader stops or the process exits.
+Under Django's Watchman reloader it watches ``**/*.djx`` of the page and component roots through ``watch_dir`` and connects to ``file_changed``, so a ``.djx`` change runs one pass on the reloader's own thread and restarts through ``trigger_reload`` only when the route set moved.
+Under any other reloader a thread polls one walk per root each second and touches a sentinel file the reloader watches.
+The sentinel sits in ``<tmp>/next-routes-<pid>``, named after the ``runserver`` process, so a restarted child reuses it, and it is created ``0700`` and refused when another user holds the path.
+``runserver`` removes it on every exit, since a child that ends in ``os._exit`` runs no cleanup of its own.
 
 Modules
 -------
@@ -48,7 +50,8 @@ Runtime
 
 ``next.server.autoreload``.
    ``watch_next_filesystem`` is the ``autoreload_started`` receiver that hands the watch specs to the reloader and starts a ``RouteObserver``.
-   ``RouteObserver`` compares the discovered route set from one pass to the next on a thread of its own and touches the sentinel file the reloader watches when it changed.
+   ``RouteObserver`` compares the discovered route set from one pass to the next, judging Watchman's ``file_changed`` events or polling on a thread of its own, and restarts the server when it changed.
+   ``sentinel_directory`` and ``remove_sentinel_directory`` name and remove the sentinel directory of a polled reloader.
 
 ``next.server.watcher``.
    ``iter_all_autoreload_watch_specs`` returns the deduplicated list of built-in specs plus pairs registered through ``register_autoreload_watch_spec``, as the worked example in :ref:`topics-extending` shows.
@@ -103,9 +106,9 @@ Python module change.
    The framework re-imports every page and component at boot.
 
 Route set change.
-   ``RouteObserver`` diffs the discovered route set once a second.
+   ``RouteObserver`` diffs the discovered route set on each ``.djx`` change Watchman reports, or once a second under a polled reloader.
    A per-tree signature of directory mtimes and directory count gates the rescan, so an unchanged tree reuses the cached route set.
-   A page directory that appears or goes, an intercepting page that appears or goes, and a ``template.djx`` that appears or goes beside a ``page.py`` touch the sentinel file, so Django restarts the process even when no watched source changed.
+   A page directory that appears or goes, an intercepting page that appears or goes, and a ``template.djx`` that appears or goes beside a ``page.py`` restart the process even when no watched Python source changed.
    The first pass runs when the reloader starts, so a page created right after counts.
 
 Boundary files.

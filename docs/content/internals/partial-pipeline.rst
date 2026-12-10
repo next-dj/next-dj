@@ -164,7 +164,7 @@ The first read of a template announces each zone through ``zone_registered``, wh
 ``BUILTIN_OPS`` is the frozen set of fifteen verbs the client already understands, and ``PatchOpRegistry`` records the ones a project adds through ``register_patch_op``.
 Membership is what ``Patches.op`` consults, and the recorded names are what :checkcode:`next.partial.E010` reads.
 ``register`` raises ``BuiltinPatchOpError`` for a built-in verb before anything is recorded or announced.
-The registry carries a ``version`` counter bumped on each new name.
+The registry carries a ``version`` drawn from the process-wide ``SERIALS`` source on each new name.
 
 Caches
 ------
@@ -182,7 +182,7 @@ It is cleared on any settings change, because the storage behind the manifest ha
 
 The partial intent is memoised on the request object, so the page view, the dispatcher, and a template tag all read one parse.
 
-The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` through ``reset_check_caches``.
+The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` and by ``reset_framework``.
 
 Signals
 -------
@@ -194,7 +194,7 @@ Signals
 ``partial_backend_loaded`` fires when the protocol backend is built from settings.
 
 ``field_validated`` fires once per validate-only pass, with the action, the field names the pass checked, and the error count.
-``intercept_access_denied`` fires when an intercepting route refuses a zone request, with the served page, the target page, the status, and the reason.
+``intercept_access_denied`` fires when an intercepting route refuses a zone request, with the served page, the target page, the status, and the reason, beside the ``page_access_denied`` of ``next.pages`` that every refused entry of a page sends once.
 Only ``sse_stream_opened`` and ``sse_stream_closed`` are sent robustly, so a raising receiver of any other partial signal breaks the operation that emitted it.
 
 Extension points

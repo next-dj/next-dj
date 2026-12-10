@@ -1,6 +1,5 @@
 """Selection of the intercept page that serves a zone request over its target."""
 
-from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import PermissionDenied
@@ -8,6 +7,7 @@ from django.core.exceptions import PermissionDenied
 from next.deps import render_dep_cache
 from next.intercept import intercepts
 from next.pages import page
+from next.pages.access import PageRefusal
 
 from .errors import ForeignPageNotAuthorizedError
 from .registry import zones_served
@@ -42,13 +42,12 @@ def refuse_intercept(
 
     Its guard steps answer with the rule, and a broken chain raises its import failure.
     """
-    cache = render_dep_cache(request)
-    try:
-        denial = page.admission(page_path, request, url_kwargs, cache)
-    except PermissionDenied:
-        raise ForeignPageNotAuthorizedError(page_path, HTTPStatus.FORBIDDEN) from None
-    if denial is not None:
-        raise ForeignPageNotAuthorizedError(page_path, denial.status_code)
+    outcome = page.admits(page_path, request, url_kwargs, render_dep_cache(request))
+    if isinstance(outcome, PageRefusal):
+        error = outcome.error
+        if error is not None and not isinstance(error, PermissionDenied):
+            raise error
+        raise ForeignPageNotAuthorizedError(page_path, outcome.status)
 
 
 def resolve_served_page(

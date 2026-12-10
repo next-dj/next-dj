@@ -1,4 +1,4 @@
-"""Form construction and hook invocation for the form action dispatch pipeline."""
+"""Form construction and hook invocation shared by rendering and dispatch."""
 
 import types
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from django import forms as django_forms
     from django.http import HttpRequest
 
-    from next.forms.base import _FormKwargsHook
+    from next.forms.base import FormKwargsHook
 
 
 _FACTORY_TUPLE_LEN = 2
@@ -32,7 +32,7 @@ def _action_prefix(action_name: str | None) -> str:
     return f"Action {action_name!r}: " if action_name else ""
 
 
-def _initial_form_kwargs(form_class: type, initial_data: object) -> dict[str, Any]:
+def initial_form_kwargs(form_class: type, initial_data: object) -> dict[str, Any]:
     """Map a `get_initial` result to the constructor kwargs of its form."""
     if isinstance(initial_data, Model):
         if not issubclass(form_class, DjangoBaseModelForm):
@@ -47,7 +47,7 @@ def _initial_form_kwargs(form_class: type, initial_data: object) -> dict[str, An
     return {"initial": initial_data}
 
 
-def _construct_form(
+def construct_form(
     form_class: "type[django_forms.Form]",
     form_kwargs: dict[str, Any],
     *,
@@ -67,7 +67,7 @@ def _accepts_var_keyword(func: "Callable[..., Any]") -> bool:
         return False
 
 
-def _resolve_and_call(
+def resolve_and_call(
     hook: "Callable[..., Any]",
     request: "HttpRequest",
     url_kwargs: dict[str, Any],
@@ -92,14 +92,14 @@ def _call_on_request_cache(
     *,
     deps: _DepsState,
 ) -> object:
-    """Call `hook` as `_resolve_and_call` does, its cache hung on `request` meanwhile.
+    """Call `hook` as `resolve_and_call` does, its cache hung on `request` meanwhile.
 
     The cache the request carried before is bound again once the hook returns.
     """
     cache = deps[0]
     previous = bind_dep_cache(request, cache)
     try:
-        return _resolve_and_call(hook, request, url_kwargs, deps=deps)
+        return resolve_and_call(hook, request, url_kwargs, deps=deps)
     finally:
         bind_dep_cache(request, previous)
 
@@ -140,7 +140,7 @@ def _call_get_form_kwargs(
 
     The caller's cache rides on the request for the call alone, so `super()` shares it.
     """
-    hook = cast("type[_FormKwargsHook]", form_class).get_form_kwargs
+    hook = cast("type[FormKwargsHook]", form_class).get_form_kwargs
     raw = _call_on_request_cache(hook, request, url_kwargs, deps=deps)
     prefix = _action_prefix(action_name)
     if not isinstance(raw, dict):
@@ -162,7 +162,7 @@ def _call_get_form_kwargs(
     return cast("dict[str, Any]", raw)
 
 
-def _form_for_class(
+def form_for_class(
     form_class: "type[django_forms.Form]",
     request: "HttpRequest",
     url_kwargs: dict[str, Any],
@@ -177,16 +177,16 @@ def _form_for_class(
         form_kwargs = _call_get_form_kwargs(
             form_class, request, url_kwargs, deps=deps, action_name=action_name
         )
-        return _construct_form(form_class, form_kwargs, request=target)
+        return construct_form(form_class, form_kwargs, request=target)
     initial_data = _call_get_initial(
         form_class, request, url_kwargs, deps=deps, action_name=action_name
     )
-    return _construct_form(
-        form_class, _initial_form_kwargs(form_class, initial_data), request=target
+    return construct_form(
+        form_class, initial_form_kwargs(form_class, initial_data), request=target
     )
 
 
-def _resolve_form_class(
+def resolve_form_class(
     form_class: object,
     request: "HttpRequest",
     url_kwargs: dict[str, object],
@@ -228,7 +228,7 @@ def _resolve_form_class(
     return cast("type[django_forms.Form]", produced), {}
 
 
-def _form_action_context_callable(
+def form_action_context_callable(
     form_class: "type[django_forms.Form] | Callable[..., Any]",
 ) -> "Callable[..., types.SimpleNamespace]":
     """Return a callable building the unbound form namespace for page rendering.
@@ -242,15 +242,15 @@ def _form_action_context_callable(
         url_kwargs = url_kwargs_for_request(request)
         dep_cache = {} if dep_cache is None else dep_cache
         dep_stack: list[str] = []
-        resolved_form_class, init_kwargs = _resolve_form_class(
+        resolved_form_class, init_kwargs = resolve_form_class(
             form_class, request, url_kwargs, (dep_cache, dep_stack)
         )
         if init_kwargs:
-            form_instance = _construct_form(
+            form_instance = construct_form(
                 resolved_form_class, init_kwargs, request=None
             )
             return types.SimpleNamespace(form=form_instance)
-        form_instance = _form_for_class(
+        form_instance = form_for_class(
             resolved_form_class,
             request,
             url_kwargs,

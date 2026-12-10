@@ -70,7 +70,8 @@ class CompilingParameterProvider(ParameterProvider, Protocol):
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller | None:
         """Fold the work `resolve` repeats for `param` into one call the plan holds.
 
-        Asked only for parameters `static_can_handle` claimed, once per plan.
+        Asked once per plan for a parameter `static_can_handle` claims or defers on, and
+        the call for a deferred one runs only once `can_handle` claims it.
         """
 
 
@@ -157,7 +158,7 @@ class RegisteredParameterProvider(ABC):
     def compile_resolve(self, _param: inspect.Parameter) -> ParameterFiller | None:
         """Leave every resolve to `resolve`.
 
-        A provider claiming a parameter statically overrides this with a prebuilt call.
+        A provider that reads its parameter the same way per call overrides this.
         """
         return None
 

@@ -2,7 +2,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from django.test import Client
 
 import next.partial.render as render_module
 from next.pages.loaders import load_page_module
@@ -167,17 +166,21 @@ class TestDuplicateZoneNamePatchedOnce:
 class TestGuardedZoneDataStaysHonest:
     """A provider guarded by `zone_requested` keeps its database hit off a render."""
 
-    def test_full_render_paints_the_report_zone_empty(self, counted_page) -> None:
-        body = Client().get("/counted/").content.decode()
+    def test_full_render_paints_the_report_zone_empty(
+        self, counted_page, client
+    ) -> None:
+        body = client.get("/counted/").content.decode()
         assert '<div data-next-zone="report"><table>None</table></div>' in body
         assert "report-rows" not in body
 
-    def test_full_render_never_touches_the_database(self, counted_page) -> None:
-        Client().get("/counted/")
+    def test_full_render_never_touches_the_database(self, counted_page, client) -> None:
+        client.get("/counted/")
         assert counted_page.counters["db"] == 0
 
-    def test_full_render_executes_the_eager_zone_bodies(self, counted_page) -> None:
-        Client().get("/counted/")
+    def test_full_render_executes_the_eager_zone_bodies(
+        self, counted_page, client
+    ) -> None:
+        client.get("/counted/")
         assert counted_page.counters["alpha"] == 1
         assert counted_page.counters["beta"] == 1
         assert counted_page.counters["gamma"] == 1

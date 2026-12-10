@@ -40,7 +40,9 @@ def _area_signals(name: str):
     return next(area for area in _SIGNAL_AREAS if hasattr(area, name))
 
 
-UNCACHED_SIGNALS = frozenset({"provider_registered", "settings_reloaded"})
+UNCACHED_SIGNALS = frozenset(
+    {"provider_registered", "settings_reloaded", "upstream_received"}
+)
 
 CACHED_SIGNALS = frozenset(framework_signals.__all__) - UNCACHED_SIGNALS
 

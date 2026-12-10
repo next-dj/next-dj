@@ -337,7 +337,7 @@ Use ``current_resolver().dependency`` to register a callable that any handler ca
        return {"name": "Notes", "version": "1.0"}
 
 Named dependencies and custom providers live in the ``deps.py`` of the application, see :doc:`project-layout`.
-At startup the ``next`` application imports the ``deps.py`` of every installed application, ahead of any ``forms.py`` or ``component.py``, so the decorator runs before the first request with no ``AppConfig.ready`` code, see :doc:`/content/ref/settings`.
+At startup the ``next`` application imports the ``deps.py`` of every installed application outside Django and next.dj, ahead of any ``forms.py`` or ``component.py``, so the decorator runs before the first request with no ``AppConfig.ready`` code, see :doc:`/content/ref/settings`.
 The registered callable can take any provider-resolved parameters because it is itself dispatched through the resolver.
 
 Diagnosing a dependency cycle
@@ -610,7 +610,7 @@ Python 3.12 generic syntax.
    A non generic ``class DHeader(DDependencyBase[str])`` does not behave like a parameter marker.
 
 Declare the provider in ``deps.py``.
-   A provider class registers itself when its module is imported, and the ``deps.py`` of every installed application is imported at startup.
+   A provider class registers itself when its module is imported, and the ``deps.py`` of every installed application outside Django and next.dj is imported at startup.
    A provider declared in another module needs an import from ``deps.py`` or from ``AppConfig.ready``.
    A class that registers later still joins the provider list by priority, and the plans compiled without it are recompiled.
 

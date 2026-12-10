@@ -5,12 +5,14 @@ A rule is read once per reload of a file in its chain, so a request reads one me
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from operator import methodcaller
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
+from django.core.exceptions import PermissionDenied
 from django.http import Http404
 
 from next.caches import FRAMEWORK, PageCache
@@ -31,11 +33,13 @@ from next.permissions.access import (
     static_perms,
 )
 from next.permissions.markers import chained
-from next.utils import template_edits_watched
+from next.requests import next_of
+from next.utils import exception_response, template_edits_watched
 
 from .gating import page_guards, run_guards
 from .grants import Grant, granted, keep_grant
 from .graph import GuardAnswer
+from .guards import GUARD_RAISES
 from .loaders import (
     PAGE_MODULE,
     AncestorStamps,
@@ -47,6 +51,7 @@ from .loaders import (
     module_version,
     serves,
 )
+from .signals import page_access_denied
 from .visits import hand_back, visit_request
 
 
@@ -136,10 +141,13 @@ class PageAccess:
     rowless: bool
 
 
+logger = logging.getLogger(__name__)
+
 _PAGES: PageCache[Path, PageAccess] = PageCache(depends=(FRAMEWORK,))
 
 type AccessStamp = tuple[int, int, int]
 type Taken = Mapping[int, object]
+type RefusalReason = Literal["login", "permission", "not_found", "guard", "bad_request"]
 
 _UNTAKEN: Final[Taken] = MappingProxyType({})
 
@@ -341,6 +349,46 @@ def _visit(
     return visit_request(request, visit_url)
 
 
+@dataclass(frozen=True, slots=True)
+class Admitted:
+    """The outcome of a request a page admits."""
+
+
+ADMITTED: Final = Admitted()
+"""The one outcome every admitted request gets."""
+
+
+@dataclass(frozen=True, slots=True)
+class PageRefusal:
+    """The outcome of a request a page refuses, with the response or error answering it.
+
+    A raised refusal keeps its error, which a transport answers as Django would.
+    """
+
+    file_path: Path
+    status: int
+    reason: RefusalReason
+    answer: HttpResponseBase | Exception
+
+    @property
+    def error(self) -> Exception | None:
+        """Return the error a guard or the rule raised, `None` for a response."""
+        answer = self.answer
+        return answer if isinstance(answer, Exception) else None
+
+
+type Admission = Admitted | PageRefusal
+
+
+def _raised(file_path: Path, error: Exception) -> PageRefusal:
+    """Return the refusal a raised 404, 403 or 400 stands for."""
+    if isinstance(error, Http404):
+        return PageRefusal(file_path, 404, "not_found", error)
+    if isinstance(error, PermissionDenied):
+        return PageRefusal(file_path, 403, "permission", error)
+    return PageRefusal(file_path, 400, "bad_request", error)
+
+
 class PageAdmission:
     """Whether a request may be served a page, the one answer every entry asks for.
 
@@ -353,10 +401,50 @@ class PageAdmission:
         """Return whether the context of the page at `file_path` runs a guard step."""
         return self._guard_graph(file_path) is not None
 
+    def personal(self, file_path: Path) -> bool:
+        """Return whether the page answers each visitor by who they are, never shared.
+
+        A requirement, the default login or a guard step of the page makes it personal.
+        """
+        rule = page_access(file_path).rule
+        return bool(rule.requirements) or default_login(rule) or self.guarded(file_path)
+
     def _guard_graph(self, file_path: Path) -> ContextGraph | None:
         """Return the graph of the page at `file_path`, `None` for one with no guard."""
         graph = self._context_manager.graph(file_path)
         return graph if page_guards(graph, file_path) else None
+
+    def admits(
+        self,
+        file_path: Path,
+        request: HttpRequest,
+        url_kwargs: Mapping[str, object],
+        dep_cache: dict[str, Any],
+        *,
+        visit_url: str | Unset | None = UNSET,
+        guards: bool = True,
+        lifted: bool = False,
+    ) -> Admission:
+        """Return whether a page admits `request`, announcing nothing.
+
+        `visit_url` asks a GET visit of it, `guards` and `lifted` narrow what is asked.
+        """
+        access = page_access(file_path)
+        graph = self._guard_graph(file_path) if guards else None
+        rule = access.rule
+        undeclared = rule.undeclared and not lifted
+        asks = rule.requirements or (undeclared and login_by_default())
+        if graph is None and access.broken is None and not asks:
+            return ADMITTED
+        return self._asked(
+            access,
+            graph,
+            request,
+            url_kwargs,
+            dep_cache,
+            visit_url=visit_url,
+            lifted=lifted,
+        )
 
     def admission(
         self,
@@ -369,26 +457,61 @@ class PageAdmission:
         guards: bool = True,
         lifted: bool = False,
     ) -> HttpResponseBase | None:
-        """Return the response a page owes `request`, raising a 403, 404 or 400.
+        """Return the response refusing `request`, `None` to admit, or raise its error.
 
-        `visit_url` asks a GET visit of it, `guards` and `lifted` narrow what is asked.
+        The refusal is announced, as the caller turns it into the response it sends.
         """
-        access = page_access(file_path)
-        graph = self._guard_graph(file_path) if guards else None
-        rule = access.rule
-        undeclared = rule.undeclared and not lifted
-        asks = rule.requirements or (undeclared and login_by_default())
-        if graph is None and access.broken is None and not asks:
-            return None
-        return self._asked(
-            access,
-            graph,
+        outcome = self.admits(
+            file_path,
             request,
             url_kwargs,
             dep_cache,
             visit_url=visit_url,
+            guards=guards,
             lifted=lifted,
         )
+        if isinstance(outcome, Admitted):
+            return None
+        self.announce(request, outcome)
+        answer = outcome.answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def refusal_response(
+        self, request: HttpRequest, refusal: PageRefusal
+    ) -> HttpResponseBase:
+        """Return the response that answers `refusal`, announcing it once a request."""
+        self.announce(request, refusal)
+        answer = refusal.answer
+        if isinstance(answer, Exception):
+            return exception_response(request, answer)
+        return answer
+
+    def announce(self, request: HttpRequest, refusal: PageRefusal) -> None:
+        """Send `page_access_denied` for the first refusal a request is answered with.
+
+        A failing receiver is logged, so it never turns the refusal into a 500.
+        """
+        namespace = next_of(request)
+        if namespace.refusal is not None:
+            return
+        namespace.refusal = refusal
+        sender = type(self)
+        if not page_access_denied.has_listeners(sender):
+            return
+        replies = page_access_denied.send_robust(
+            sender=sender,
+            file_path=refusal.file_path,
+            request=request,
+            status=refusal.status,
+            reason=refusal.reason,
+        )
+        for receiver, reply in replies:
+            if isinstance(reply, Exception):
+                logger.error(
+                    "A page_access_denied receiver %r raised.", receiver, exc_info=reply
+                )
 
     def _asked(
         self,
@@ -400,7 +523,7 @@ class PageAdmission:
         *,
         visit_url: str | Unset | None,
         lifted: bool,
-    ) -> HttpResponseBase | None:
+    ) -> Admission:
         """Ask the rule of `access` and the guard steps of `graph`, once a request.
 
         Guard steps asked on a visit resolve on a cache of their own, the live one kept.
@@ -410,12 +533,12 @@ class PageAdmission:
         grant = granted(request, file_path, url_kwargs)
         ruled = grant is not None
         if grant is not None and (graph is None or grant.holds(graph.steps, visit_url)):
-            return None
+            return ADMITTED
         visit = (
             None if visit_url is UNSET else _visit(access, graph, request, visit_url)
         )
         asked = request if visit is None else visit
-        denial: HttpResponseBase | None = None
+        refused: PageRefusal | None = None
         taken = _UNTAKEN
         try:
             if not ruled:
@@ -428,25 +551,46 @@ class PageAdmission:
                     undeclared=rule.undeclared and not lifted,
                     gate=_PAGE_GATE,
                 )
-            if denial is None and graph is not None:
+                if denial is not None:
+                    refused = PageRefusal(
+                        file_path, denial.status_code, "login", denial
+                    )
+            if refused is None and graph is not None:
                 cache = dep_cache if visit is None else dict(dep_cache)
                 taken = run_guards(graph, file_path, asked, url_kwargs, cache)
         except GuardAnswer as answered:
-            denial = answered.response
+            response = answered.response
+            refused = PageRefusal(file_path, response.status_code, "guard", response)
+        except GUARD_RAISES as error:
+            refused = _raised(file_path, error)
         finally:
             if visit is not None:
                 hand_back(visit, request)
-        if denial is not None or (lifted and rule.undeclared):
-            return denial
-        if grant is None:
-            grant = Grant(file_path, dict(url_kwargs), getattr(request, "user", None))
-            keep_grant(request, grant)
-        if graph is not None:
-            grant.visit_url = visit_url
-            grant.steps = graph.steps
-            grant.taken = taken
-            grant.asked = frozenset()
-        return None
+        if refused is not None:
+            return refused
+        if not lifted or not rule.undeclared:
+            _keep(grant, request, file_path, url_kwargs, graph, visit_url, taken)
+        return ADMITTED
+
+
+def _keep(
+    grant: Grant | None,
+    request: HttpRequest,
+    file_path: Path,
+    url_kwargs: Mapping[str, object],
+    graph: ContextGraph | None,
+    visit_url: str | Unset | None,
+    taken: Taken,
+) -> None:
+    """Keep the grant an admission settled, with what its guard steps returned."""
+    if grant is None:
+        grant = Grant(file_path, dict(url_kwargs), getattr(request, "user", None))
+        keep_grant(request, grant)
+    if graph is not None:
+        grant.visit_url = visit_url
+        grant.steps = graph.steps
+        grant.taken = taken
+        grant.asked = frozenset()
 
 
 def forget_page_access(**kwargs: object) -> None:
@@ -455,11 +599,16 @@ def forget_page_access(**kwargs: object) -> None:
 
 
 __all__ = [
+    "ADMITTED",
     "AccessGate",
     "AccessStamp",
+    "Admission",
+    "Admitted",
     "PageAccess",
     "PageAdmission",
     "PageDeclarations",
+    "PageRefusal",
+    "RefusalReason",
     "access_stamp",
     "anonymous_admitted",
     "default_login",

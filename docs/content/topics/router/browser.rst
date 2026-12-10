@@ -333,11 +333,12 @@ Only the document event of ``router:before`` can cancel a navigation.
      - After the new content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status}``
-     - Once the navigation settled, with ``status`` ``complete``, ``hard``, or ``superseded``.
+     - Once the navigation settled, with ``status`` ``complete``, ``error``, ``hard``, or ``superseded``.
        It also fires once when the router boots, with ``initial: true``.
    * - ``router:error``
-     - ``{url, error}``
-     - When the request throws or the envelope fails to apply, before the hard load.
+     - ``{url, status}`` or ``{url, error}``
+     - With ``status`` when the server answers with a 4xx or 5xx status, which lands in place with no second request and keeps no snapshot.
+       With ``error`` when the request throws or the envelope fails to apply, before the hard load.
 
 The commit also fires ``next:navigated`` with ``action: "push"`` or ``"replace"``, and a Back or Forward step fires it with ``action: "pop"``, so code written against ``next:navigated`` sees router navigations as well, see :doc:`/content/ref/client-extras`.
 A Back or Forward step that a fresh snapshot answers sends no request, so it fires ``next:navigated`` alone, without ``router:start``, ``router:commit``, or ``router:end``.

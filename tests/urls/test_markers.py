@@ -9,7 +9,6 @@ from uuid import UUID
 import pytest
 from django.core.exceptions import BadRequest
 from django.http import HttpRequest, QueryDict
-from django.test import Client
 from django.urls import ResolverMatch
 
 from next.deps import RegisteredParameterProvider
@@ -316,6 +315,11 @@ class Level(IntEnum):
     HIGH = 2
 
 
+class Spelled(Enum):
+    ONE = 1
+    UNO = "1"
+
+
 class TestClosedSets:
     """A `Literal` or an `Enum` reads a value inside its set and refuses one outside."""
 
@@ -393,6 +397,23 @@ class TestClosedSets:
         filler = UrlByAnnotationProvider().compile_resolve(param)
         with pytest.raises(ParameterValueError):
             filler(_ctx(url_kwargs={"sort": "old"}))
+
+    def test_an_enum_value_two_members_spell_alike_reads_as_the_first(self) -> None:
+        param = inspect_parameter("sort", DUrl[Spelled])
+        ctx = _ctx(url_kwargs={"sort": "1"})
+        assert UrlByAnnotationProvider().resolve(param, ctx) is Spelled.ONE
+
+    def test_equal_literals_in_another_order_each_read_their_own_first(self) -> None:
+        text_first = Literal["1", 1]
+        number_first = Literal[1, "1"]
+        assert text_first == number_first
+        ctx = _ctx(url_kwargs={"sort": "1"})
+        provider = UrlKwargsProvider()
+        read = [
+            provider.resolve(inspect_parameter("sort", hint), ctx)
+            for hint in (text_first, number_first)
+        ]
+        assert [type(value) for value in read] == [str, int]
 
     def test_a_literal_segment_is_no_segment_name(self) -> None:
         param = inspect_parameter("sort", DUrl[Literal["top"]])
@@ -592,15 +613,15 @@ class TestMalformedValuesAnswer400:
             ("/flag/zzz/", 400, None),
         ],
     )
-    def test_a_page_reads_or_refuses(self, pages, url, status, content) -> None:
-        response = Client().get(url)
+    def test_a_page_reads_or_refuses(self, pages, url, status, content, client) -> None:
+        response = client.get(url)
         assert response.status_code == status
         if content is not None:
             assert response.content == content
 
-    def test_a_kwarg_read_by_name_as_no_text_reads_raises(self, pages) -> None:
+    def test_a_kwarg_read_by_name_as_no_text_reads_raises(self, pages, client) -> None:
         with pytest.raises(TypeError, match="URL kwarg of its name as time"):
-            Client().get("/clock/zzz/")
+            client.get("/clock/zzz/")
 
 
 _THIRD = """from fractions import Fraction
@@ -818,17 +839,40 @@ class TestConvertedSegments:
         ],
         ids=["plain", "marked", "stock", "stock_read_as_text"],
     )
-    def test_a_converted_segment_reaches_the_page(self, pages, url, content) -> None:
-        response = Client().get(url)
+    def test_a_converted_segment_reaches_the_page(
+        self, pages, url, content, client
+    ) -> None:
+        response = client.get(url)
         assert response.status_code == 200
         assert response.content == content
 
     def test_a_converted_segment_of_another_type_names_its_converter(
-        self, pages
+        self, pages, client
     ) -> None:
         with pytest.raises(
             TypeError,
             match=r'"thirds" converter of the "\S*misfit/<thirds:item>/" route hands '
             "it a Fraction",
         ):
-            Client().get("/misfit/2/")
+            client.get("/misfit/2/")
+
+
+class TestUnhashableMetadata:
+    """An annotation whose `Annotated` metadata is unhashable is read on every call."""
+
+    def test_a_marker_segment_reads_past_unhashable_metadata(self) -> None:
+        param = inspect_parameter("item", Annotated[DUrl[int], ["meta"]])
+        ctx = _ctx(url_kwargs={"item": "7"})
+        provider = UrlByAnnotationProvider()
+        assert provider.resolve(param, ctx) == 7
+        assert provider.compile_resolve(param)(ctx) == 7
+
+    def test_a_kwarg_by_name_reads_past_unhashable_metadata(self) -> None:
+        param = inspect_parameter("item", Annotated[int, ["meta"]])
+        ctx = _ctx(url_kwargs={"item": "7"})
+        assert UrlKwargsProvider().resolve(param, ctx) == 7
+
+    def test_an_unreadable_type_past_unhashable_metadata_is_refused(self) -> None:
+        param = inspect_parameter("item", Annotated[DUrl[time], ["meta"]])
+        with pytest.raises(TypeError, match="reads its DUrl value as time"):
+            UrlByAnnotationProvider().resolve(param, _ctx(url_kwargs={"item": "x"}))

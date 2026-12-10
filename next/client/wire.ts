@@ -16,6 +16,7 @@ import {
   REQUEST_FLAG,
   REQUEST_TIMEOUT_MS,
   STREAM_ACCEPT,
+  asUrl,
   bounded,
   markBusy,
   newId,
@@ -25,13 +26,19 @@ import {
   stamp,
   stamped,
 } from "./protocol";
-import type { PartialError, WireTransport } from "./protocol";
+import type { PartialError, RequestKind, WireTransport } from "./protocol";
 import { defaultClock, defaultFetch, defaultNavigate, defaultReload } from "./adapters";
 import type { Applied, BeforeApply, Envelope } from "./apply";
 import { createGuard } from "./assets";
 import type { Guard } from "./assets";
 
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
+// The answers that open the overload breaker of an origin.
+const OVERLOADED = new Set([429, 503]);
+// The first backoff a breaker opens for without a Retry-After, doubled on each overload
+// in a row, and the ceiling of every hold, a Retry-After included.
+const BACKOFF_MS = 1000;
+const BACKOFF_CAP_MS = 300_000;
 
 /** How one request ended, the value Next.partial.submit and Next.partial.fetch resolve. */
 export interface Outcome {
@@ -72,6 +79,33 @@ const zonesOf = (request: WireRequest): string[] => [
 
 /** Fetch stand-in so vitest can drive requests deterministically. */
 export type FetchAdapter = (input: string, init: RequestInit) => Promise<Response>;
+
+/** A send standing in for the fetch seam, handed it for a request of its own. */
+export type SendAdapter = (
+  input: string,
+  init: RequestInit,
+  fetch: FetchAdapter,
+) => Promise<Response>;
+
+/** A raw exchange of a caller that reads the answer itself, the router and prefetch. */
+export interface Exchange {
+  signal: AbortSignal;
+  kind: RequestKind;
+  headers?: Record<string, string>;
+  zone?: string;
+  // A speculative request is refused while the origin is overloaded.
+  speculative?: boolean;
+  // A plain request carries none of the partial headers, a document any cache may hold.
+  plain?: boolean;
+}
+
+// Retry-After in ms, from delta seconds or an HTTP date, undefined when unusable.
+function retryAfter(raw: string | null, now: number): number | undefined {
+  if (raw === null || raw.trim() === "") return undefined;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - now;
+  return ms >= 0 ? ms : undefined;
+}
 
 /** Clock stand-in so vitest can drive time deterministically. */
 export interface Clock {
@@ -131,7 +165,7 @@ export interface WireRequest {
   background?: boolean;
   boundaries?: Element[];
   // Sends the request in place of the fetch seam, a prefetched answer standing in.
-  send?: FetchAdapter | undefined;
+  send?: SendAdapter | undefined;
 }
 
 /** What a recognised envelope arrives with, read by name like ApplyOptions. */
@@ -217,6 +251,8 @@ export interface WireDeps {
   ) => Promise<Reply | string | undefined> | undefined;
   resolveZone?: (name: string, root: ParentNode, page?: string) => Element | null;
   reader?: () => StreamReader | undefined;
+  // The jitter source of the overload backoff.
+  random?: () => number;
 }
 
 // The lock identity of a mutation, its action and the instance of the form posting it,
@@ -251,6 +287,7 @@ export class Wire {
   readonly #tunnel: NonNullable<WireDeps["tunnel"]>;
   readonly #resolveZone: NonNullable<WireDeps["resolveZone"]>;
   readonly #reader: NonNullable<WireDeps["reader"]>;
+  readonly #random: () => number;
 
   // Latest-wins per-target GET queues and the mutation lock per uid and key. A queue
   // holds only its in-flight request, so a key goes once it settles or is aborted.
@@ -260,6 +297,10 @@ export class Wire {
   readonly #parseHooks = new Map<string, ParseHook>();
   // The elements each queued request fills, so a sweep can stop the ones left orphaned.
   readonly #fills = new WeakMap<AbortController, Element[]>();
+  // The overload breaker per origin, open until its time, struck once per overload in a
+  // row. Every request reports its answer here and every background or speculative one
+  // holds back while it is open.
+  readonly #breakers = new Map<string, { until: number; strikes: number }>();
   /** Harness seam, absent from the shipped bundles: abort everything, drop all state. */
   declare _reset: () => void;
 
@@ -282,6 +323,7 @@ export class Wire {
     this.#tunnel = deps.tunnel ?? (() => undefined);
     this.#resolveZone = deps.resolveZone ?? (() => null);
     this.#reader = deps.reader ?? (() => undefined);
+    this.#random = deps.random ?? (() => Math.random());
     TEST: this._reset = () => {
       for (const controller of this.#queues.values()) controller.abort();
       this.#queues.clear();
@@ -289,6 +331,7 @@ export class Wire {
         for (const resume of waiters.splice(0)) resume(false);
       this.#busy.clear();
       this.#parseHooks.clear();
+      this.#breakers.clear();
     };
   }
 
@@ -338,6 +381,83 @@ export class Wire {
       const fills = this.#fills.get(controller);
       if (fills?.length && fills.every((el) => !el.isConnected)) this.abort(key);
     }
+  }
+
+  /**
+   * The ms a request to the origin of url holds back, the open overload window or the
+   * jittered exponential backoff of a retry attempt, whichever is longer.
+   */
+  backoff(url: string, attempt = 0): number {
+    const origin = asUrl(url, this.#document.baseURI)?.origin ?? "";
+    const open = (this.#breakers.get(origin)?.until ?? 0) - this.#clock.now();
+    return Math.max(open, attempt > 0 ? this.#jitter(attempt) : 0, 0);
+  }
+
+  #jitter(attempt: number): number {
+    const ceiling = Math.min(BACKOFF_MS * 2 ** (attempt - 1), BACKOFF_CAP_MS);
+    return ceiling / 2 + (this.#random() * ceiling) / 2;
+  }
+
+  // An overload opens the breaker for its Retry-After or the next backoff. An answer
+  // under 500 closes it once the window is over, as one inside it was sent before.
+  #report(target: string, { status, headers }: Response): void {
+    const origin = new URL(target).origin;
+    const now = this.#clock.now();
+    const breaker = this.#breakers.get(origin);
+    if (OVERLOADED.has(status)) {
+      const strikes = (breaker?.strikes ?? 0) + 1;
+      const after = retryAfter(headers.get("Retry-After"), now);
+      const ms = Math.min(after ?? this.#jitter(strikes), BACKOFF_CAP_MS);
+      this.#breakers.set(origin, { until: now + ms, strikes });
+    } else if (status < 500 && (breaker?.until ?? 0) <= now)
+      this.#breakers.delete(origin);
+  }
+
+  // Resolves true once the overload window passes, false when the signal ends the wait.
+  #rest(target: string, signal: AbortSignal | undefined): Promise<boolean> {
+    return new Promise((resolve) => {
+      const timer = this.#clock.setTimeout(() => resolve(true), this.backoff(target));
+      signal?.addEventListener(
+        "abort",
+        () => {
+          this.#clock.clearTimeout(timer);
+          resolve(false);
+        },
+        { once: true },
+      );
+    });
+  }
+
+  /**
+   * Send one GET whose answer the caller reads itself, the router and the prefetch.
+   *
+   * It shares the shaping, the before-request event and the overload breaker of every
+   * other request, and the caller's signal carries the deadline it armed through arm.
+   */
+  async exchange(url: string, exchange: Exchange): Promise<Response> {
+    const {
+      signal,
+      kind,
+      headers = {},
+      zone,
+      speculative = false,
+      plain = false,
+    } = exchange;
+    const target = sameOrigin(url, this.#document);
+    if (target === undefined) throw new TypeError("cross-origin request refused");
+    if (speculative && this.backoff(target) > 0) throw new Error("origin overloaded");
+    this.#dispatch("partial:before-request", {
+      url,
+      method: "GET",
+      kind,
+      intent: { zone, uid: undefined },
+    });
+    const init: RequestInit = { signal, mode: "same-origin" };
+    if (!plain)
+      init.headers = this.headers({ headers, ...(zone ? { zone } : {}) }, "GET");
+    const response = await bounded(this.#fetch(target, init), signal);
+    this.#report(target, response);
+    return response;
   }
 
   /** Shape, queue or lock, send, and classify a single request. */
@@ -446,6 +566,14 @@ export class Wire {
         if (claiming) this.#claims.set(key, lose);
       }
       if (held.size === 0 && zones.length > 0) return none("dropped");
+      // A background request waits out an overload in its queue, so the poll ticks that
+      // find it still waiting are dropped and the poller backs off with the breaker.
+      if (
+        background &&
+        this.backoff(target) > 0 &&
+        !(await this.#rest(target, entry?.signal))
+      )
+        return none("dropped");
       if (entry) this.#fills.set(entry, targets);
       if (!background) targets.forEach(stamp);
       started = now();
@@ -559,6 +687,7 @@ export class Wire {
     this.#dispatch("partial:before-request", {
       url: request.url,
       method,
+      kind: SAFE_METHODS.has(method) && request.abortable !== true ? "zone" : "action",
       intent: { zone: request.zone, uid: request.uid },
     });
     // One signal ends the request on its deadline or a supersede, armed after a tunnel.
@@ -606,11 +735,14 @@ export class Wire {
       let reply = typeof tunneled === "object" ? tunneled : undefined;
       if (reply === undefined) {
         const response = await bounded(
-          (request.send ?? this.#fetch)(target, init),
+          request.send
+            ? request.send(target, init, this.#fetch)
+            : this.#fetch(target, init),
           deadline.signal,
         );
         reply = { response, url: response.url, redirected: response.redirected };
       }
+      this.#report(target, reply.response);
       // A safe-GET response that a newer request superseded is dropped unreported.
       if (!isCurrent()) return none("dropped");
       return await this.#classify(

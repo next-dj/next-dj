@@ -8,10 +8,11 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, override
 
 from django.template import Context
 
+from next.caches import Registry
 from next.seeding import COLLECTOR_KEY
 
 from .assets import CollectedAsset, default_kinds
@@ -186,18 +187,18 @@ class PlaceholderSlot:
     token: str
 
 
-class PlaceholderRegistry:
+class PlaceholderRegistry(Registry):
     """Mutable registry of placeholder slots, shipped empty."""
 
     def __init__(self) -> None:
         """Initialise an empty slot registry."""
+        super().__init__()
         self._slots: dict[str, PlaceholderSlot] = {}
-        self._version = 0
 
-    @property
-    def version(self) -> int:
-        """Return the registration counter, which a memo compares to detect a change."""
-        return self._version
+    @override
+    def clear(self) -> None:
+        """Drop every slot."""
+        self._slots.clear()
 
     def register(self, name: str, *, token: str) -> None:
         """Register the slot under its name, a repeat with another token raises."""
@@ -217,7 +218,7 @@ class PlaceholderRegistry:
             )
             raise ValueError(msg)
         self._slots[name] = PlaceholderSlot(name=name, token=token)
-        self._version += 1
+        self.changed()
 
     def get(self, name: str) -> PlaceholderSlot | None:
         """Return the slot registered under the given name or None."""

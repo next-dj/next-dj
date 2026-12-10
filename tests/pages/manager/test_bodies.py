@@ -3,6 +3,7 @@ from unittest import mock
 
 import pytest
 
+from next import djx
 from next.pages import page
 from next.pages.loaders import load_page_module, load_python_module_memo
 from next.pages.manager import Built, render as manager_render
@@ -38,7 +39,8 @@ class TestResolvePageBodyWithoutRender:
         module = load_python_module_memo(page_file)
         resolution = page_instance.resolve_page_body(page_file, module, dep_cache={})
 
-        assert resolution.body == "<p>static</p>"
+        assert isinstance(resolution.body, djx.Template)
+        assert resolution.body.source == "<p>static</p>"
         assert resolution.http_response is None
         assert resolution.dynamic is False
 
@@ -52,7 +54,8 @@ class TestResolvePageBodyWithoutRender:
             tmp_path / "page.py", None, dep_cache={}
         )
 
-        assert resolution.body == "<p>virtual</p>"
+        assert isinstance(resolution.body, djx.Template)
+        assert resolution.body.source == "<p>virtual</p>"
         assert resolution.dynamic is False
 
 
@@ -92,7 +95,7 @@ class TestAsyncBody:
         page_file = loaded_page(tmp_path, "async def render():\n    return 1\n")
         module, _error = load_page_module(page_file)
 
-        with pytest.raises(TypeError, match="must return str or HttpResponseBase"):
+        with pytest.raises(TypeError, match="must return a str, a compiled Template"):
             asyncio.run(page.aresolve_page_body(page_file, module, dep_cache={}))
 
     def test_a_static_body_resolves_in_one_segment(self, tmp_path) -> None:
@@ -103,7 +106,8 @@ class TestAsyncBody:
             page.aresolve_page_body(page_file, module, dep_cache={})
         )
 
-        assert resolution.body == "<p>static</p>"
+        assert isinstance(resolution.body, djx.Template)
+        assert resolution.body.source == "<p>static</p>"
         assert resolution.dynamic is False
 
     def test_a_prepared_context_skips_the_collection(self, tmp_path) -> None:
@@ -112,7 +116,7 @@ class TestAsyncBody:
         with mock.patch.object(page.contexts, "collect_context") as collect:
             html = page.render_composed(
                 page_file,
-                "{{ value }}",
+                djx.Template("{{ value }}"),
                 dep_cache={},
                 built=Built({"value": "ready"}, 0.0),
             )
@@ -149,3 +153,26 @@ class TestRenders:
         (tmp_path / "template.djx").write_text("x")
 
         assert page.renders(tmp_path / "page.py") is False
+
+
+class TestStaticTemplate:
+    """A static body resolved per request compiles once while its source holds."""
+
+    def test_an_unchanged_source_reuses_its_compile(self, tmp_path) -> None:
+        page_file = loaded_page(tmp_path, "template = '<p>static</p>'\n")
+        module = load_python_module_memo(page_file)
+
+        first = page._static_template(page_file, module)
+
+        assert page._static_template(page_file, module) is first
+
+    def test_a_changed_source_compiles_again(self, tmp_path) -> None:
+        page_file = loaded_page(tmp_path, "template = '<p>static</p>'\n")
+        module = load_python_module_memo(page_file)
+        first = page._static_template(page_file, module)
+        module.template = "<p>moved</p>"
+
+        moved = page._static_template(page_file, module)
+
+        assert moved is not first
+        assert moved.source == "<p>moved</p>"

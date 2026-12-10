@@ -5,7 +5,6 @@ import json
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 from urllib.parse import urljoin, urlsplit
@@ -27,6 +26,7 @@ from next.deps import bind_dep_cache, render_dep_cache
 from next.diagnostics import FailureLog, type_name
 from next.forms.origin import resolve_origin, resolve_url_to_match, resolve_url_to_page
 from next.pages import page as page_manager
+from next.pages.access import PageRefusal
 from next.pages.metadata import resolve_metadata
 from next.pages.metadata.fold import fold_metadata
 from next.pages.metadata.normalize import normalize_metadata
@@ -179,18 +179,14 @@ def _admit(
 
     Without `visit_url` the request is the visit. A 404 or a 400 is raised as is.
     """
-    try:
-        denial = page_manager.admission(
-            page_path,
-            request,
-            url_kwargs,
-            render_dep_cache(request),
-            visit_url=visit_url,
-        )
-    except PermissionDenied:
-        raise ForeignPageNotAuthorizedError(page_path, HTTPStatus.FORBIDDEN) from None
-    if denial is not None:
-        raise ForeignPageNotAuthorizedError(page_path, denial.status_code)
+    outcome = page_manager.admits(
+        page_path, request, url_kwargs, render_dep_cache(request), visit_url=visit_url
+    )
+    if isinstance(outcome, PageRefusal):
+        error = outcome.error
+        if error is not None and not isinstance(error, PermissionDenied):
+            raise error
+        raise ForeignPageNotAuthorizedError(page_path, outcome.status)
 
 
 def finished_zone(html: str) -> str:
@@ -559,6 +555,11 @@ class Patches:
     def head(self, resolved: "ResolvedMetadata") -> "Patches":
         """Queue the meta op of a head already resolved by a page render."""
         self._ops.append(Patch(op="meta", extras=_head_extras(resolved)))
+        return self
+
+    def title(self, text: str) -> "Patches":
+        """Queue a meta op that sets the document title alone."""
+        self._ops.append(Patch(op="meta", extras={"title": text}))
         return self
 
     def navigation(self, fields: "Mapping[str, Any]") -> "Patches":
@@ -1101,4 +1102,15 @@ class PatchResponse(HttpResponse):
         vary_on(self, vary)
 
 
-__all__ = ["DedupeMode", "HistoryMode", "PatchResponse", "Patches"]
+def unchanged(request: HttpRequest) -> PatchResponse:
+    """Return the envelope of no op, the answer of a submission still under way."""
+    patches = Patches(request)
+    backend = partial_backend_manager.get()
+    return PatchResponse(
+        backend.serialize_envelope(patches.envelope()),
+        content_type=backend.content_type,
+        version=patches.version,
+    )
+
+
+__all__ = ["DedupeMode", "HistoryMode", "PatchResponse", "Patches", "unchanged"]

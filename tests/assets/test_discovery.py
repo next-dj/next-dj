@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import shutil
+from operator import attrgetter
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import pytest
 from django.test import override_settings
@@ -19,12 +21,14 @@ from next.assets import (
 )
 from next.assets.collector import HashContentDedup, default_placeholders
 from next.assets.discovery import PathResolver, StemRegistry, _url_suffix, default_stems
-from next.assets.signals import asset_registered
+from next.assets.signals import asset_registered, asset_unresolved
 from next.caches import BoundedCache
 from next.components import ComponentInfo
 from next.pages.placeholder import ROOT_MARKER
 from next.stamps import RACY_MTIME_WINDOW_NS, trusted
+from next.testing import capture_signals
 from tests.support import (
+    TEST_ROOT_KEY,
     TICK_NS,
     AssetProvider,
     RecordingAssetBackend,
@@ -38,11 +42,13 @@ from tests.support import (
     static_names_resolved_by,
     touch_later,
 )
+from tests.support.cases.assets import LOGICAL_NAME_CASES
 
 
 if TYPE_CHECKING:
     from next.assets import AssetBackend
     from next.assets.discovery import _AssetPlan
+    from tests.support.cases.assets import LogicalNameCase
 
 
 class TestStemRegistryDefaults:
@@ -146,40 +152,18 @@ class TestPathResolverFindPageRoot:
         )
 
 
-class TestPathResolverLogicalNameForTemplate:
-    def test_root_level_template(self, tmp_path: Path) -> None:
-        resolver = PathResolver(lambda: ((tmp_path.resolve(), "site"),))
-        assert resolver.logical_name_for_template(tmp_path, tmp_path) == "site/index"
+class TestPathResolverLogicalName:
+    @pytest.mark.parametrize("case", LOGICAL_NAME_CASES, ids=attrgetter("id"))
+    def test_logical_name_for_directory_gives_the_expected_name(
+        self, tmp_path: Path, case: LogicalNameCase
+    ) -> None:
+        root = tmp_path.resolve()
+        resolver = PathResolver(lambda: ((root, "site"),))
+        directory = Path("/elsewhere") if case.rel is None else root / case.rel
+        page_root = root if case.root_key else None
+        name_for = getattr(resolver, f"logical_name_for_{case.method}")
 
-    def test_nested_template(self, tmp_path: Path) -> None:
-        nested = tmp_path / "blog" / "post"
-        nested.mkdir(parents=True)
-        resolver = PathResolver(lambda: ((tmp_path.resolve(), "site"),))
-        assert resolver.logical_name_for_template(nested, tmp_path) == "site/blog/post"
-
-    def test_no_root_fallbacks_to_directory_name(self, tmp_path: Path) -> None:
-        nested = tmp_path / "about"
-        nested.mkdir()
-        resolver = PathResolver(lambda: ())
-        assert resolver.logical_name_for_template(nested, None) == "about"
-
-
-class TestPathResolverLogicalNameForLayout:
-    def test_root_level_layout(self, tmp_path: Path) -> None:
-        resolver = PathResolver(lambda: ((tmp_path.resolve(), "site"),))
-        assert resolver.logical_name_for_layout(tmp_path, tmp_path) == "site/layout"
-
-    def test_nested_layout(self, tmp_path: Path) -> None:
-        nested = tmp_path / "docs"
-        nested.mkdir()
-        resolver = PathResolver(lambda: ((tmp_path.resolve(), "site"),))
-        assert resolver.logical_name_for_layout(nested, tmp_path) == "site/docs/layout"
-
-    def test_no_root_uses_fallback(self, tmp_path: Path) -> None:
-        nested = tmp_path / "section"
-        nested.mkdir()
-        resolver = PathResolver(lambda: ())
-        assert resolver.logical_name_for_layout(nested, None) == "section/layout"
+        assert name_for(directory, page_root) == case.expected
 
 
 class TestAssetDiscoveryPageTemplate:
@@ -1479,9 +1463,17 @@ class TestAssetDiscoveryComponents:
         assert "https://cdn.example.com/extra.js" in script_urls
 
 
-def _component_key(info: ComponentInfo) -> tuple[Path | None, Path | None, str]:
+def _component_key(
+    info: ComponentInfo,
+) -> tuple[Path | None, Path | None, str, Path, str]:
     """Return the cache key the discovery layer files a component plan under."""
-    return (info.template_path, info.module_path, info.name)
+    return (
+        info.template_path,
+        info.module_path,
+        info.name,
+        info.resolved_scope_root,
+        info.scope_relative,
+    )
 
 
 def _component_at(directory: Path, name: str, *, module: Path | None) -> ComponentInfo:
@@ -2418,3 +2410,108 @@ class TestAssetDiscoveryRootLayoutCut:
         assert [path for path, _mtime in plan.file_mtimes] == [
             root / "embed" / "layout.djx"
         ]
+
+
+def _scoped_component(
+    root: Path, scope: str, name: str = "card", *, css: str = ""
+) -> ComponentInfo:
+    """Write a composite component under `root/scope/_components` with a stylesheet."""
+    folder = (
+        root / scope / "_components" / name if scope else root / "_components" / name
+    )
+    folder.mkdir(parents=True)
+    template = folder / "component.djx"
+    template.write_text("<div/>")
+    (folder / "component.css").write_text(css)
+    return ComponentInfo(
+        name=name,
+        scope_root=root,
+        scope_relative=scope,
+        template_path=template,
+        module_path=None,
+        is_simple=False,
+    )
+
+
+class TestPathResolverLogicalNameForComponent:
+    """A component is named by its tree key and scope, a global one by name alone."""
+
+    def test_a_scoped_component_carries_key_and_scope(self, tmp_path: Path) -> None:
+        root = tmp_path.resolve()
+        resolver = PathResolver(lambda: ((root, "site"),))
+        info = _scoped_component(root, "blog")
+        assert resolver.logical_name_for_component(info) == "components/site/blog/card"
+
+    def test_a_root_scope_component_carries_the_key(self, tmp_path: Path) -> None:
+        root = tmp_path.resolve()
+        resolver = PathResolver(lambda: ((root, "site"),))
+        info = _scoped_component(root, "")
+        assert resolver.logical_name_for_component(info) == "components/site/card"
+
+    def test_a_keyless_tree_leaves_the_key_out(self, tmp_path: Path) -> None:
+        root = tmp_path.resolve()
+        resolver = PathResolver(lambda: ((root, None),))
+        info = _scoped_component(root, "blog")
+        assert resolver.logical_name_for_component(info) == "components/blog/card"
+
+    def test_a_global_component_is_named_by_name(self, tmp_path: Path) -> None:
+        resolver = PathResolver(lambda: ())
+        info = _scoped_component(tmp_path, "")
+        assert resolver.logical_name_for_component(info) == "components/card"
+
+
+class TestScopedComponentAssets:
+    """Two components of one name in two scopes register their own assets."""
+
+    def test_each_scope_registers_its_own_name(
+        self, tmp_path: Path, file_backend: RecordingAssetBackend
+    ) -> None:
+        root = tmp_path.resolve()
+        discovery = AssetDiscovery(AssetProvider(file_backend, (root,)))
+        blog = _scoped_component(root, "blog")
+        shop = _scoped_component(root, "shop")
+
+        discovery.discover_component_assets(blog, AssetCollector())
+        discovery.discover_component_assets(shop, AssetCollector())
+
+        assert file_backend.calls == [
+            (f"components/{TEST_ROOT_KEY}/blog/card", "css"),
+            (f"components/{TEST_ROOT_KEY}/shop/card", "css"),
+        ]
+
+    def test_a_keyless_tree_registers_without_the_key(
+        self, tmp_path: Path, file_backend: RecordingAssetBackend
+    ) -> None:
+        root = tmp_path.resolve()
+        discovery = AssetDiscovery(AssetProvider(file_backend, ((root, None),)))
+        discovery.discover_component_assets(
+            _scoped_component(root, "blog"), AssetCollector()
+        )
+        assert file_backend.calls == [("components/blog/card", "css")]
+
+
+class TestAssetUnresolvedSignal:
+    """A reference the backend cannot answer is announced with its error."""
+
+    def test_a_file_the_backend_refuses_is_announced(self, tmp_path: Path) -> None:
+        backend = mock.Mock()
+        backend.register_file.side_effect = ValueError("refused")
+        discovery = AssetDiscovery(AssetProvider(backend, (tmp_path.resolve(),)))
+        info = _scoped_component(tmp_path.resolve(), "blog")
+        with capture_signals(asset_unresolved) as recorder:
+            discovery.discover_component_assets(info, AssetCollector())
+        event = recorder.first_for(asset_unresolved)
+        assert event.sender is AssetDiscovery
+        assert event.kwargs["kind"] == "css"
+        assert event.kwargs["reference"].endswith("component.css")
+        assert isinstance(event.kwargs["error"], ValueError)
+
+    def test_a_module_reference_the_backend_refuses_is_announced(self) -> None:
+        backend = mock.Mock()
+        backend.resolve_url.side_effect = OSError("gone")
+        discovery = AssetDiscovery(AssetProvider(backend))
+        with capture_signals(asset_unresolved) as recorder:
+            assert discovery._module_asset("/static/a.css", "styles") is None
+        event = recorder.first_for(asset_unresolved)
+        assert event.kwargs["reference"] == "/static/a.css"
+        assert isinstance(event.kwargs["error"], OSError)

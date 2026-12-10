@@ -12,7 +12,7 @@ import pytest
 from django.conf.urls.i18n import i18n_patterns
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
-from django.test import Client, RequestFactory, override_settings
+from django.test import RequestFactory, override_settings
 from django.test.utils import override_script_prefix
 from django.urls import (
     Resolver404,
@@ -27,7 +27,8 @@ from django.urls import (
 )
 from django.urls.converters import REGISTERED_CONVERTERS, get_converters
 from django.utils import translation
-from django.utils.translation import get_language_from_path
+from django.utils.functional import lazy
+from django.utils.translation import get_language_from_path, gettext_lazy
 
 from next.urls import PageBackend, PageRuleVisibility, RouteVisibility, route_manager
 from next.urls.scope import (
@@ -808,6 +809,20 @@ class TestVisitorScope:
         assert moved is not held
         assert moved.body == held.body
 
+    def test_a_first_read_that_moves_the_stamp_reads_the_gates_again(
+        self, guarded: None
+    ) -> None:
+        stamps = iter([(-2, -2, -2)])
+
+        def stamp() -> tuple[int, int, int]:
+            return next(stamps, (-3, -3, -3))
+
+        held = visitor_scope(None)
+        with patch("next.urls.scope.access_stamp", side_effect=stamp):
+            moved = visitor_scope(None)
+            assert visitor_scope(None) is moved
+        assert moved.body == held.body
+
     def test_watched_template_edits_hold_no_table(self, guarded: None) -> None:
         with patch("next.urls.scope.access_stamp", return_value=None):
             first = visitor_scope(None)
@@ -836,11 +851,11 @@ class TestVisitorScope:
         assert scope_view.login_required is False
 
     def test_the_login_middleware_lets_a_visitor_fetch_their_table(
-        self, guarded: None
+        self, guarded: None, client
     ) -> None:
         with override_settings(MIDDLEWARE=[*_MIDDLEWARE, LOGIN_REQUIRED_MIDDLEWARE]):
             mine = visitor_scope(None)
-            response = Client().get(scope_url(mine))
+            response = client.get(scope_url(mine))
         assert response.status_code == 200
         assert response.content == mine.body
         assert json.loads(mine.body)["routes"] == [f"{PAGE_ROW}$"]
@@ -1055,3 +1070,70 @@ class TestBackendContract:
 
     def test_a_plain_view_is_unknown(self) -> None:
         assert GuessBackend({}).serves_page(path("x/", plain)) is None
+
+
+def _worded() -> str:
+    return "ueber/" if translation.get_language() == "de" else "about/"
+
+
+def _worded_regex() -> str:
+    return f"^{_worded()}$"
+
+
+_BILINGUAL = {"LANGUAGES": [("en", "English"), ("de", "German")], "LANGUAGE_CODE": "en"}
+
+
+class TestTranslatedRoutes:
+    """A translated route gives each language a table of its own, read in it."""
+
+    @pytest.mark.parametrize("regex", [False, True], ids=["path", "re_path"])
+    @pytest.mark.parametrize("nested", [False, True], ids=["route", "include"])
+    def test_each_language_gets_its_own_table(self, nested, regex) -> None:
+        module = types.ModuleType("scope_translated_urls")
+        worded = (
+            re_path(lazy(_worded_regex, str)(), page_view)
+            if regex
+            else path(lazy(_worded, str)(), page_view)
+        )
+        module.urlpatterns = [
+            path("x/", plain),
+            path("in/", include([worded])) if nested else worded,
+        ]
+        head = "in/" if nested else ""
+        with override_settings(ROOT_URLCONF=module, **_BILINGUAL):
+            english = route_scope()
+            with translation.override("de"):
+                german = route_scope()
+                assert visitor_scope(None) is german
+                response = scope_view(RequestFactory().get("/"), german.digest)
+                assert response.content == german.body
+                assert "immutable" in response["Cache-Control"]
+            assert route_scope() is english
+        clear_url_caches()
+        assert english.owns(f"{head}about/")
+        assert not english.owns(f"{head}ueber/")
+        assert german.owns(f"{head}ueber/")
+        assert not german.owns(f"{head}about/")
+        assert english.digest != german.digest
+
+    def test_a_gettext_lazy_regex_keys_the_table_on_the_language(self) -> None:
+        module = types.ModuleType("scope_gettext_urls")
+        module.urlpatterns = [re_path(gettext_lazy("^about/$"), page_view)]
+        with override_settings(ROOT_URLCONF=module, **_BILINGUAL):
+            english = route_scope()
+            with translation.override("de"):
+                german = route_scope()
+            assert route_scope() is english
+        clear_url_caches()
+        assert german is not english
+        assert english.owns("about/")
+        assert german.owns("about/")
+
+    def test_untranslated_routes_share_one_table_across_languages(self) -> None:
+        module = types.ModuleType("scope_plain_urls")
+        module.urlpatterns = [path("x/", include([path("about/", page_view)]))]
+        with override_settings(ROOT_URLCONF=module, **_BILINGUAL):
+            table = route_scope()
+            with translation.override("de"):
+                assert route_scope() is table
+        clear_url_caches()

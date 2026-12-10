@@ -17,9 +17,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.template.response import SimpleTemplateResponse
 from django.utils.cache import patch_cache_control, patch_vary_headers
 
-from next.caches import FRAMEWORK, PageCache
+from next.caches import SETTINGS, PageCache
 from next.conf.compression import OPT_OUT
 from next.conf.settings import fail_loudly
+from next.conf.shapes import is_int
 from next.csrf import (
     CsrfDelivery,
     csrf_delivery,
@@ -35,9 +36,10 @@ from next.pages.frames import allow_framing, frame_sources
 from next.pages.loaders import AncestorStamps
 from next.pages.metadata.markers import NOINDEX_DIRECTIVES, Metadata, robots_directives
 from next.pages.metadata.resolve import published_metadata, robots_contents
+from next.permissions.access import declarations
 from next.requests import held_next, next_of
 from next.site.headers import ROBOTS_HEADER, stamp_site_robots
-from next.utils import is_int, middleware_installed
+from next.utils import middleware_installed
 
 
 if TYPE_CHECKING:
@@ -353,8 +355,8 @@ def headers_problems(value: object) -> list[str]:
 class ResponsePolicy:
     """The cache, headers, framing and robots header of one page response.
 
-    `robots` is the static `X-Robots-Tag` used when no head was rendered, and a false
-    `compress` keeps every response of the page out of next.dj compression.
+    `robots` is the static `X-Robots-Tag` used when no head was rendered, a false
+    `compress` keeps the page out of compression, and a `personal` page is never shared.
     """
 
     cache: CacheControl | None = None
@@ -362,12 +364,18 @@ class ResponsePolicy:
     robots: str | None = None
     compress: bool = True
     frame: tuple[str, ...] | None = None
+    personal: bool = False
     offered: CacheControl | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Derive the private form a shared cache is stamped with until granted."""
+        """Make the cache of a personal page private, then derive the shared offer."""
         cache = self.cache
-        offered = cache.private() if cache is not None and cache.shared else None
+        offered = None
+        if cache is not None and cache.shared:
+            if self.personal:
+                object.__setattr__(self, "cache", cache.private())
+            else:
+                offered = cache.private()
         object.__setattr__(self, "offered", offered)
 
     @property
@@ -381,9 +389,11 @@ class _Declared:
     """The declarations of the `page.py` files above one page, with their load stamps.
 
     `dynamic` holds a callable `cache`, `policy` the rest, `uncached` drops its cache.
+    `epoch` holds the registry and declaration counters the personal flag was read at.
     """
 
     ancestors: AncestorStamps
+    epoch: tuple[int, int]
     policy: ResponsePolicy
     uncached: ResponsePolicy
     zone: ResponsePolicy
@@ -391,7 +401,7 @@ class _Declared:
     refused: bool = False
 
 
-_DECLARED: PageCache[Path, _Declared] = PageCache(depends=(FRAMEWORK,))
+_DECLARED: PageCache[Path, _Declared] = PageCache(depends=(SETTINGS,))
 
 
 def _merge_headers(merged: dict[str, tuple[str, str | None]], value: object) -> None:
@@ -403,8 +413,17 @@ def _merge_headers(merged: dict[str, tuple[str, str | None]], value: object) -> 
             merged[name.lower()] = (name, header)
 
 
+def _epoch(page: Page) -> tuple[int, int]:
+    """Return the counters a registration or an access declaration moves."""
+    return page.epoch, declarations.version
+
+
 def _read_declared(page: Page, file_path: Path) -> _Declared:
-    """Read `cache` from the page and `headers` from each `page.py`, the root first."""
+    """Read `cache` from the page and `headers` from each `page.py`, the root first.
+
+    A page its access or a guard step gates is personal, read before the chain loads.
+    """
+    epoch = _epoch(page)
     ancestors, modules = AncestorStamps.begin(file_path).loaded()
     merged: dict[str, tuple[str, str | None]] = {}
     own: object = None
@@ -422,10 +441,16 @@ def _read_declared(page: Page, file_path: Path) -> _Declared:
     static = page.static_metadata(file_path)
     compress = page_compress(file_path) is not False
     uncached = ResponsePolicy(
-        None, headers, _static_robots(static.metadata), compress=compress, frame=frame
+        None,
+        headers,
+        _static_robots(static.metadata),
+        compress=compress,
+        frame=frame,
+        personal=page.personal(file_path),
     )
     return _Declared(
         ancestors=ancestors,
+        epoch=epoch,
         policy=replace(uncached, cache=cache_control(own)),
         uncached=uncached,
         zone=ResponsePolicy(headers=headers, compress=compress, frame=frame),
@@ -434,8 +459,10 @@ def _read_declared(page: Page, file_path: Path) -> _Declared:
     )
 
 
-def _revalidated(held: _Declared) -> _Declared | None:
+def _revalidated(page: Page, held: _Declared) -> _Declared | None:
     """Return `held` while no `page.py` it was read from has reloaded, else `None`."""
+    if held.epoch != _epoch(page):
+        return None
     ancestors = held.ancestors.revalidated()
     if ancestors is None:
         return None
@@ -445,7 +472,7 @@ def _revalidated(held: _Declared) -> _Declared | None:
 def _declared(page: Page, file_path: Path) -> _Declared:
     """Return the declarations above `file_path`, read again once one reloads."""
     stored = _DECLARED.get(file_path)
-    held = None if stored is None else _revalidated(stored)
+    held = None if stored is None else _revalidated(page, stored)
     if held is None:
         held = _read_declared(page, file_path)
     elif held.refused:

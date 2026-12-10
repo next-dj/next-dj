@@ -8,10 +8,10 @@ from next.partial.manager import partial_backend_manager
 from next.partial.patches import Patches
 from next.partial.signals import field_validated
 
-from .csrf import _csrf_rotated, _stamp_csrf
-from .responses import _envelope_response
-from .scrub import _form_meta, _scrub_errors, _validate_targets
-from .targets import _form_zone, _origin_target, _zone_overrides
+from .csrf import csrf_rotated, stamp_csrf
+from .responses import envelope_response
+from .scrub import form_meta, scrub_errors, validate_targets
+from .targets import form_zone, origin_target, zone_overrides
 
 
 if TYPE_CHECKING:
@@ -44,27 +44,27 @@ def shape_validate(
 
     The origin page and both action layers already authorized it.
     """
-    rotated = _csrf_rotated(request)
+    rotated = csrf_rotated(request)
     form.is_valid()
-    requested = _validate_targets(form, intent.validate_fields)
-    _scrub_errors(form, requested)
+    requested = validate_targets(form, intent.validate_fields)
+    scrub_errors(form, requested)
 
     uid = action.uid
-    page_path, url_kwargs = _origin_target(request)
+    page_path, url_kwargs = origin_target(request)
     patches = Patches(request)
-    zone = _form_zone(request, page_path)
+    zone = form_zone(request, page_path)
     if zone is not None:
-        overrides = _zone_overrides(form, wizard, action.action_name)
+        overrides = zone_overrides(form, wizard, action.action_name)
         patches.morph(zone=zone, overrides=overrides, context=False)
     else:
         html = backend.render_invalid_page(
             request, action.action_name, form, page_path, url_kwargs, uid=uid
         )
         patches.morph_form(uid, html)
-    patches.set_form(_form_meta(uid, form))
-    _stamp_csrf(request, patches, rotated=rotated)
+    patches.set_form(form_meta(uid, form))
+    stamp_csrf(request, patches, rotated=rotated)
     _emit_field_validated(request, action, requested, form)
-    return _envelope_response(patches)
+    return envelope_response(patches)
 
 
 def _emit_field_validated(

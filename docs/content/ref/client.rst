@@ -183,7 +183,9 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        The initial seed counts as one large delta, so it lists every seeded key.
        An island reads ``changed`` to skip a re-render triggered by a foreign key.
    * - ``partial:before-request``
-     - ``{url, method, intent}``, where ``intent`` is ``{zone?, uid?}``.
+     - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?}``.
+       ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
+       A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
        The runtime fires it before the request leaves, and the event is not cancelable, so a listener observes rather than vetoes.
    * - ``partial:before-apply``
      - ``BeforeApply``, ``{envelope, boundaries, hold}``, the parsed envelope with a mutable op list, the boundary wrappers its ops touch, and ``hold()``.
@@ -575,10 +577,11 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - After the new content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status, initial?}``
-     - Once the navigation settled, ``status`` being ``complete``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
+     - Once the navigation settled, ``status`` being ``complete``, ``error``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
    * - ``router:error``
-     - ``{url, error}``
-     - When the request throws, outlives the request deadline of ``Next.partial.fetch``, or the envelope fails to apply, before the hard load.
+     - ``{url, status}`` or ``{url, error}``
+     - With ``status`` when the server answers the navigation with a 4xx or 5xx status, which the router lands in place without loading the address again.
+       With ``error`` when the request throws, outlives the request deadline of ``Next.partial.fetch``, or the envelope fails to apply, before the hard load.
 
 Router attributes
 ^^^^^^^^^^^^^^^^^
@@ -956,6 +959,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
      "partial:before-request": {
        url: string;
        method: string;
+       kind: RequestKind;
        intent: { zone?: string; uid?: string };
      };
      "partial:before-apply": BeforeApply;
@@ -990,7 +994,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
      "next:script-error": { name: string; url: string };
    }
 
-   export type { PartialError, PartialErrorKind } from "./protocol";
+   export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
    export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
    export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
    export type { ConsentChange } from "./consent";
@@ -1003,6 +1007,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
 ``PartialError`` is the discriminated union every ``partial:error`` payload inhabits, over the ``network``, ``timeout``, ``http``, ``parse``, ``op``, ``asset``, ``csrf``, ``undelivered``, and ``incomplete`` kinds, each with an optional ``zones`` list.
 ``BeforeApply`` is the payload of ``partial:before-apply`` and ``Settled`` the payload of ``partial:settled``.
 ``PartialErrorKind`` is its discriminant, aliased for a listener that switches on it.
+``RequestKind`` is the string union of the ``kind`` a ``partial:before-request`` payload carries.
 ``PartialSurface`` is declared in the partial module and not re-exported, so its name reaches a reader through this page rather than through an import.
 
 The plugin shape ``Next.use`` accepts stays module-local and carries no export.

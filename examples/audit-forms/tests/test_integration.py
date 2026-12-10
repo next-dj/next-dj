@@ -19,6 +19,7 @@ from django.http import HttpRequest
 
 from next.forms import FormActionNotFoundError
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
+from next.forms.drafts import decode_draft
 from next.forms.manager import form_action_manager
 from next.forms.signals import (
     action_dispatched,
@@ -321,9 +322,9 @@ class TestAccessDenied:
     def test_the_denial_row_survives_under_the_default_atomicity(
         self, next_client
     ) -> None:
-        wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
-            "wizard_class"
-        ]
+        wizard_class = form_action_manager.require_action_meta(
+            WIZARD_ACTION
+        ).wizard_class
         assert "atomic" not in vars(wizard_class.Meta)
         response = _post_step_unacknowledged(next_client, "identity", IDENTITY)
         assert response.status_code == 403
@@ -351,9 +352,7 @@ class TestSessionResume:
 
 
 def _wizard_storage_id() -> str:
-    wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
-        "wizard_class"
-    ]
+    wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION).wizard_class
     wizard = wizard_class(
         request=HttpRequest(),
         url_kwargs={"step": "identity"},
@@ -363,8 +362,9 @@ def _wizard_storage_id() -> str:
 
 
 def _cached_draft(session_key: str) -> dict:
-    key = f"next_wizard:{session_key}:{_wizard_storage_id()}"
-    return caches["wizards"].get(key) or {}
+    table = caches["wizards"].get(f"next_wizard:{session_key}") or {}
+    draft = decode_draft(table.get(_wizard_storage_id()))
+    return {} if draft is None else dict(draft.steps)
 
 
 class TestCacheBackedDrafts:
@@ -374,14 +374,13 @@ class TestCacheBackedDrafts:
         assert session_key is not None
         bucket = _cached_draft(session_key)
         assert set(bucket) == {"identity"}
-        assert bucket["identity"]["team"] == "Computing"
-        assert bucket["identity"]["email"] == "ada@example.com"
+        assert bucket["identity"]["team"] == ("Computing",)
+        assert bucket["identity"]["email"] == ("ada@example.com",)
 
     def test_drafts_stay_out_of_the_default_cache(self, next_client) -> None:
         _post_step(next_client, "identity", IDENTITY)
         session_key = next_client.session.session_key
-        key = f"next_wizard:{session_key}:{_wizard_storage_id()}"
-        assert caches["default"].get(key) is None
+        assert caches["default"].get(f"next_wizard:{session_key}") is None
 
     def test_drafts_round_trip_across_steps_through_the_cache(
         self, next_client
@@ -390,8 +389,8 @@ class TestCacheBackedDrafts:
         _post_step(next_client, "scope", SCOPE)
         bucket = _cached_draft(next_client.session.session_key)
         assert set(bucket) == {"identity", "scope"}
-        assert bucket["scope"]["project_slug"] == "engine"
-        assert bucket["identity"]["full_name"] == "Ada Lovelace"
+        assert bucket["scope"]["project_slug"] == ("engine",)
+        assert bucket["identity"]["full_name"] == ("Ada Lovelace",)
 
     def test_three_step_flow_completes_and_clears_the_cache(self, next_client) -> None:
         session_key_seen = []
@@ -825,9 +824,9 @@ class TestSharedFieldIsAcknowledgedLocally:
     """The wizard names its repeated field, so no check is silenced project-wide."""
 
     def test_the_wizard_declares_the_shared_field(self) -> None:
-        wizard_class = form_action_manager.require_action_meta(WIZARD_ACTION)[
-            "wizard_class"
-        ]
+        wizard_class = form_action_manager.require_action_meta(
+            WIZARD_ACTION
+        ).wizard_class
         assert wizard_class.Meta.shared_fields == "policy_acknowledged"
 
     def test_the_checks_pass_with_nothing_silenced(self, settings) -> None:

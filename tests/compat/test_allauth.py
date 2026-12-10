@@ -71,7 +71,7 @@ def factory_actions(allauth_env):
     def login_form_factory(request: HttpRequest) -> tuple[type, dict[str, HttpRequest]]:
         return account_forms.LoginForm, {"request": request}
 
-    @action("compat_allauth_login", form_class=login_form_factory)
+    @action("compat_allauth_login", form_class=login_form_factory, public=True)
     def login_handler(
         request: HttpRequest, form: account_forms.LoginForm
     ) -> HttpResponse:
@@ -80,7 +80,7 @@ def factory_actions(allauth_env):
     def signup_form_factory() -> tuple[type, dict[str, dict[str, object]]]:
         return account_forms.SignupForm, {"initial": {}}
 
-    @action("compat_allauth_signup", form_class=signup_form_factory)
+    @action("compat_allauth_signup", form_class=signup_form_factory, public=True)
     def signup_handler(
         request: HttpRequest, form: account_forms.SignupForm
     ) -> HttpResponse:
@@ -99,6 +99,11 @@ def subclass_action(allauth_env):
 
     class CompatAllauthLoginSub(Form, account_forms.LoginForm):
         """Login subclass that recovers the request from the allauth context."""
+
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
 
         def __init__(self, *args, request: HttpRequest | None = None, **kwargs) -> None:
             if request is None:

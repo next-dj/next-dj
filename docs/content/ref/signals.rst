@@ -21,9 +21,9 @@ A receiver that raises behaves differently by signal, and :ref:`topics-signals` 
 
 Most of the catalog is built with ``use_caching=True``, which makes Django key the receiver lookup on a weak reference to the sender.
 Code that sends one of those signals itself has to pass a weak-referenceable sender, so ``None``, a string, and an instance of a slots class without ``__weakref__`` all raise ``TypeError``.
-The realtime signals ``message_published``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` accept a sender without ``__weakref__``, because their receiver cache skips such a sender and looks its receivers up again.
-Two signals stay uncached and accept any sender.
-``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing.
+The realtime signals ``message_published``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` accept a sender without ``__weakref__``, because their receiver cache skips such a sender and looks its receivers up again.
+Three signals stay uncached and accept any sender.
+``provider_registered`` and ``settings_reloaded`` fire rarely enough that the weak-key bookkeeping buys nothing, and ``upstream_received`` keeps no cache.
 
 The dispatch-time form signals (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) share two keyword arguments.
 ``uid`` is the registry identity of the action, the value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
@@ -60,6 +60,21 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - The asset backend that registered the file
      - ``asset``, ``collector``
      - After a file is registered with a backend and added to the collector.
+   * - ``asset_unresolved``
+     - ``AssetDiscovery``, or ``NextStaticFilesFinder`` for a static lookup
+     - ``reference``, ``kind``, ``error``
+     - When the asset backend cannot answer a reference a page or component names, or the finder meets a ``next/`` path no co-located source maps to.
+       ``kind`` and ``error`` are ``None`` for a finder lookup.
+       Fired only when a receiver for the sender is connected.
+   * - ``batch_started``
+     - ``next.deps.Loader``
+     - ``loader``, ``keys``
+     - As one batch call of a ``Loader`` begins, ``keys`` the number of keys it loads.
+   * - ``batch_finished``
+     - ``next.deps.Loader``
+     - ``loader``, ``keys``, ``duration``, ``error``
+     - As that batch call ends, ``duration`` in seconds and ``error`` the exception it raised or ``None``.
+       Timed only while a receiver is connected when the call begins.
    * - ``boundary_failed``
      - The ``next.boundaries.contain`` function
      - ``id``, ``name``, ``addressing``, ``kind``, ``digest``, ``exception``, ``request``
@@ -80,6 +95,16 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``id``, ``name``, ``addressing``, ``mode``, ``lane``, ``reason``, ``error``, ``run_ms``
      - Right after the body of a deferred job returned or raised, through ``send_robust``, on the same thread and in the same context as ``boundary_job_started``, once for every job that started.
        ``error`` is what the body raised past its error boundary and ``None`` when it returned, its error UI rendered or not, and ``run_ms`` the time the body ran.
+   * - ``boundary_jobs_cut``
+     - ``next.defer.coordinator.machine.Machine``
+     - ``response_id``, ``totals``, ``hung``
+     - Once per response whose stream ran ``WRITE_GRACE`` past ``DEFER["DEADLINE"]`` and was cut.
+       ``totals`` holds the counts ``page_stream_closed`` reports, and ``hung`` counts the request-lane jobs the cut left running.
+   * - ``boundary_jobs_hung``
+     - ``next.defer.coordinator.machine.Machine``
+     - ``response_id``, ``jobs``, ``hung``
+     - When a response ends while jobs still run on the loop lane, which the process keeps as orphans rather than holding the response.
+       ``jobs`` names the ids of those jobs and ``hung`` is the number of orphans the process holds now, a gauge.
    * - ``boundary_settled``
      - ``next.defer.Job``
      - ``id``, ``name``, ``addressing``, ``mode``, ``state``, ``kind``, ``lane``, ``reason``, ``queue_ms``, ``run_ms``, ``request``
@@ -101,6 +126,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        The record is an ``ERROR`` for a token storage that failed to answer and an ``INFO`` for an expired token, a version change, or claims the storage lost, while any other refusal logs a ``WARNING`` there and on ``django.security.BoundaryTokenError``.
        ``reason`` is a ``TokenRejection``, one of ``malformed``, ``signature``, ``expired``, ``version``, ``binding``, ``url_mismatch``, ``too_large``, ``storage_miss``, and ``storage_down``, and ``component`` the component the server resolved the request to.
        The client is told only whether the token expired, so the reason reaches logs and receivers alone.
+   * - ``coding_negotiated``
+     - ``next.compression.manager.CompressionManager``
+     - ``request``, ``response``, ``coding``
+     - Once a response or stream negotiates a content coding from ``Accept-Encoding``.
+       Fired only when a receiver is connected.
    * - ``collector_finalized``
      - The asset manager
      - ``collector``, ``page_path``, ``request``
@@ -133,6 +163,15 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``topic``, ``message``, ``ephemeral``
      - After the broker accepts a publication.
        ``ephemeral`` is ``True`` for an unnumbered message, a presence snapshot, whose ``message.numbered`` is ``False`` and which never enters the replay log.
+   * - ``message_dropped``
+     - The realtime broker class
+     - ``topic``, ``message``, ``count``
+     - When a full stream queue on the hub of an event loop drops its oldest message to make room, ``count`` the queues that dropped it.
+   * - ``publish_failed``
+     - ``BrokerBackend``
+     - ``topic``, ``envelope``, ``error``, ``deferred``
+     - When the broker refuses a publication, which the next publication on the topic owes as a gap.
+       ``deferred`` is ``True`` for a publication that waited for the commit of its transaction.
    * - ``upstream_received``
      - The handler of the matched ``@on``
      - ``upstream``
@@ -238,6 +277,13 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``purpose`` is ``navigate`` or ``prefetch``, ``depth`` is the ``PrefetchDepth`` of the prefetch, ``shell`` or ``full``, and ``None`` for a navigation, and ``cut`` is ``slot``, ``body`` or ``visit``, and ``kept`` the ids of the layouts kept on screen, outer first.
        ``diverged_at`` names the first layout that did not match, ``reason`` why, ``id``, ``digest``, ``head`` or ``declaration``, or ``clear`` for a response that clears the router and so keeps no layout, and both are ``None`` when every layout matched.
        ``streamed`` is ``True`` when deferred boundaries follow the envelope as an event stream.
+   * - ``page_access_denied``
+     - ``next.pages.access.PageAdmission``
+     - ``file_path``, ``request``, ``status``, ``reason``
+     - Once per request a page refuses, on every entry, the page, a zone, a navigation, a boundary reload, and a form action naming the page.
+       ``reason`` is ``"login"``, ``"permission"``, ``"guard"``, ``"not_found"``, or ``"bad_request"``, and ``status`` the status of the answer.
+       A guard step asked again after a form handler sends nothing, and neither does a broken access chain, which answers its import error.
+       It is sent with ``send_robust``, so a raising receiver is logged and never turns the refusal into a 500.
    * - ``page_rendered``
      - ``Page``
      - ``file_path``, ``duration_ms``, ``styles_count``, ``scripts_count``, ``context_keys``, ``purpose``, ``depth``
@@ -269,11 +315,12 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        Under ASGI it is sent through ``asend_robust`` from the server loop, so a synchronous receiver runs on the request thread and an async one on the loop.
    * - ``page_stream_closed``
      - ``next.defer.StreamingPageResponse``, or ``next.defer.PartialStream`` for a partial response
-     - ``page_path``, ``sent``, ``failed``, ``late``, ``shed``, ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, ``cut``, ``duration_ms``, ``aborted``, ``partial``, ``request``
+     - ``page_path``, ``sent``, ``failed``, ``late``, ``shed``, ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, ``flushed``, ``cut``, ``duration_ms``, ``aborted``, ``partial``, ``request``
      - Once per streamed page or streamed partial response when its body ends, after the closing tags or the ``end`` event are written or when the reader left.
        ``sent`` counts the chunks or boundary frames written and ``failed`` those settled as an error, ``late`` and ``shed`` count the jobs that missed the deadline or were shed.
        ``timeouts`` counts the jobs settled as ``timeout``, ``abandoned`` the running jobs left behind when the stream ended, ``cancelled`` the queued jobs that never started, and ``dropped`` the settled outcomes never written.
-       ``cut`` is ``True`` when the stream ran ``WRITE_GRACE`` past ``DEFER["DEADLINE"]`` and was ended, which also logs a ``WARNING`` on the ``next.defer`` logger.
+       ``cut`` is ``True`` when the stream ran ``WRITE_GRACE`` past ``DEFER["DEADLINE"]`` and was ended, which also logs a ``WARNING`` on the ``next.defer`` logger and sends ``boundary_jobs_cut``.
+       A cut writes every settled outcome in its last write, which ``flushed`` counts, and closes each boundary still loading with its timeout UI.
        ``aborted`` is ``True`` when the reader left before the end or the jobs were cancelled.
        Under ASGI it is sent through ``asend_robust`` from the server loop, unless the server closed the response from a thread, which sends it there.
        The response owns the stream slot counted against ``MAX_STREAMS`` from the moment the view admits it, and releases it exactly once, as the body ends, as the response closes, or as a response never read is garbage collected.
@@ -285,11 +332,16 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``PatchOpRegistry``
      - ``name``
      - After a custom patch verb is registered through ``register_patch_op``.
-   * - ``prefetch_shed``
+   * - ``zone_shed``
      - ``next.router.navigation.Routing``
      - ``page_path``, ``waited_ms``, ``request``
-     - Once per client router prefetch answered ``429`` before any render, because ``ROUTER["SHED"]`` shed it, by default as the oldest job in the pool queue waited past ``QUEUE_TIMEOUT``.
+     - Once per client router prefetch or safe zone read answered ``429`` before any render, because ``ROUTER["SHED"]`` shed it, by default as the oldest job in the pool queue waited past ``QUEUE_TIMEOUT``.
        ``waited_ms`` is the wait the shed reported.
+   * - ``permission_registered``
+     - ``PermissionRegistry``
+     - ``name``, ``predicate``
+     - After ``add_perm`` binds a predicate to a permission name or rebinds the name to a redefined one, and not when the same predicate is added again.
+       ``predicate`` is the ``Predicate`` the registry holds for ``name``.
    * - ``provider_registered``
      - The ``RegisteredParameterProvider`` subclass
      - none
@@ -298,6 +350,11 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - ``FilePageBackend``
      - ``url_path``, ``file_path``
      - After a URL pattern is created for a discovered page.
+   * - ``response_compressed``
+     - ``next.compression.manager.CompressionManager``
+     - ``response``, ``coding``, ``size``, ``compressed_size``
+     - Once a buffered body is compressed, before the framework keeps the smaller of the two bodies.
+       Fired only when a receiver is connected.
    * - ``page_backend_loaded``
      - The page backend class
      - ``config``, ``instance``
@@ -334,6 +391,10 @@ Each family owns its own signal rather than sharing one, so a receiver connected
      - The sitemap backend class
      - ``config``, ``instance``
      - After one ``SEO["SITEMAP_BACKENDS"]`` entry is instantiated, once per entry on every manager reload.
+   * - ``sitemap_items_registered``
+     - ``SitemapItemsRegistry``
+     - ``entry``
+     - On every registration of an ``@sitemap.items`` callable, with the entry the registry stored.
    * - ``sse_stream_closed``
      - The concrete stream class
      - ``request``, ``duration_ms``, ``envelopes_sent``
@@ -551,10 +612,10 @@ Router
    :members:
 
 Boundaries, deferred boundaries, and compression
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``boundary_failed`` is defined in ``next.boundaries.signals``.
-``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, ``page_stream_declined``, and ``defer_backend_loaded`` are defined in ``next.defer.signals``, and ``compression_backend_loaded`` in ``next.compression.signals``.
+``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, ``page_stream_declined``, and ``defer_backend_loaded`` are defined in ``next.defer.signals``, and ``coding_negotiated``, ``compression_backend_loaded``, and ``response_compressed`` in ``next.compression.signals``.
 
 See also
 --------

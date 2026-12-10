@@ -120,7 +120,7 @@ The last column names what another application of the same project uses, the rec
 :doc:`application-layout` shows the ``scope`` dependency, the ``visible_to(scope)`` read, and the ``f(scope, *, ...)`` service in full.
 
 Four of these files load with no import of their own, so ``AppConfig.ready`` holds no import of them.
-When the ``next`` application is ready it imports ``deps.py``, then ``permissions.py``, then ``forms.py``, then ``signals.py`` of every installed application, all before any ``component.py``, the way ``django.contrib.admin`` imports ``admin.py``, see :doc:`/content/ref/settings`.
+When the ``next`` application is ready it imports ``deps.py``, then ``permissions.py``, then ``forms.py``, then ``signals.py`` of every installed application outside Django and next.dj, all before any ``component.py``, the way ``django.contrib.admin`` imports ``admin.py``, see :doc:`/content/ref/settings`.
 
 .. code-block:: python
    :caption: notes/apps.py

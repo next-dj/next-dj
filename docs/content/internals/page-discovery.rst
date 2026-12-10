@@ -196,7 +196,7 @@ A ``page.py`` still in that window also compiles from its source, bypassing ``__
 A layout rewritten as a root in the tick of its last read therefore cuts the chain on the next request, and a warm hit costs one ``stat`` and no clock read.
 
 ``Page.clear_template_caches`` drops all of them in one call.
-A rewrite whose mtime is set back to a settled value stays invisible to these memos, which is why ``next.testing.reset_page_cache`` calls it between renders of a file rewritten in place.
+A rewrite whose mtime is set back to a settled value stays invisible to these memos, which is why ``next.testing.reset_framework`` calls it between renders of a file rewritten in place.
 The same call runs ``forget_layout_texts``, which drops two memos that ``layout_chain`` and composition share.
 One keeps the source of each layout and the other the answer to whether it is a root, both under the mtime of the file.
 A layout is therefore read and lexed once for the root check, the composition, and the snapshot, until its mtime moves.

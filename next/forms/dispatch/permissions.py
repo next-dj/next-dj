@@ -11,6 +11,7 @@ from django.http.response import HttpResponseBase
 
 from next.caches import BoundedCache, PageCache
 from next.discovery import iter_pages_roots_with_components_folder_names
+from next.forms.build import resolve_and_call
 from next.forms.signals import form_access_denied
 from next.forms.uid import posted_origin_path
 from next.pages import page
@@ -27,8 +28,6 @@ from next.permissions.access import declared, login_redirect, signed_in
 from next.permissions.manager import permission_manager
 from next.permissions.markers import OPEN, AccessRule, Requirement, joined
 
-from .build import _resolve_and_call
-
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -44,7 +43,7 @@ if TYPE_CHECKING:
     from next.permissions.access import Lookup
     from next.permissions.markers import AccessObject
 
-    from . import _DispatchState
+    from . import DispatchState
 
     class _ViewPermissionHook(Protocol):
         """Anything exposing a DI-resolved view-level check_permissions classmethod."""
@@ -79,16 +78,16 @@ type HookLayer = Literal["view", "object"]
 type DenialReason = Literal["raised", "denied", "response"]
 
 
-def _branch(meta: "ActionMeta") -> "_Branch | None":
+def action_branch(meta: "ActionMeta") -> "_Branch | None":
     """Return the branch dispatch takes for an action, `None` when it declares none.
 
     The guard reads it too, so only the form branch defers its registered permissions.
     """
-    if meta.get("wizard_class") is not None:
+    if meta.wizard_class is not None:
         return "wizard"
-    if meta.get("form_class") is not None:
+    if meta.form_class is not None:
         return "form"
-    if meta.get("handler") is not None:
+    if meta.handler is not None:
         return "handler"
     return None
 
@@ -136,11 +135,11 @@ def guard_rule(meta: "ActionMeta") -> AccessRule:
 
     The rule is kept per guard until the permission registry changes.
     """
-    guard = meta.get("guard")
+    guard = meta.guard
     if guard is None:
         return OPEN
-    file_path = meta["file_path"]
-    on_form = _branch(meta) == "form"
+    file_path = meta.file_path
+    on_form = action_branch(meta) == "form"
     key = (guard, file_path, on_form)
     version = permission_manager.version
     held = _guard_rules.get(key)
@@ -150,7 +149,7 @@ def guard_rule(meta: "ActionMeta") -> AccessRule:
     return held.rule
 
 
-def _object_permissions(rule: AccessRule) -> tuple[str, ...]:
+def object_permissions(rule: AccessRule) -> tuple[str, ...]:
     """Return the guard permissions dispatch asks of the bound form, in guard order."""
     for requirement in rule.requirements:
         if requirement.obj == FORM_OBJECT:
@@ -163,23 +162,27 @@ def _origin_path(request: "HttpRequest") -> str:
     return posted_origin_path(request) or "/"
 
 
-def _check_access(
+def check_login(
     request: "HttpRequest", rule: AccessRule
 ) -> HttpResponseRedirect | None:
-    """Enforce a guard rule up to the bound form, with `AccessMixin` semantics.
+    """Send an anonymous user to log in when the guard rule asks a login.
 
-    Anonymous users are sent to log in, and a permission on the form waits for it.
+    It reads no row, so dispatch asks it before any admission that may.
     """
-    user = getattr(request, "user", None)
-    for requirement in rule.requirements:
-        if requirement.kind == "login":
-            if not signed_in(user):
-                return login_redirect(request, _origin_path(request))
-        elif requirement.obj is None and not cast("_PermissionHolder", user).has_perms(
-            requirement.perms
-        ):
-            raise PermissionDenied
+    if any(item.kind == "login" for item in rule.requirements) and not signed_in(
+        getattr(request, "user", None)
+    ):
+        return login_redirect(request, _origin_path(request))
     return None
+
+
+def check_permissions(request: "HttpRequest", rule: AccessRule) -> None:
+    """Refuse a user short of a guard permission, a permission on the form aside."""
+    user = cast("_PermissionHolder", getattr(request, "user", None))
+    for requirement in rule.requirements:
+        static = requirement.kind != "login" and requirement.obj is None
+        if static and not user.has_perms(requirement.perms):
+            raise PermissionDenied
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +284,17 @@ def _below(origin_page: Path | None, reach: Path) -> bool:
     return origin_page.resolve().parent.is_relative_to(reach)
 
 
+def unowned(meta: "ActionMeta") -> bool:
+    """Whether nothing states who may post the action, so dispatch refuses it.
+
+    Outside every page tree only a guard or `public` of the action or component does.
+    """
+    if meta.declares_access:
+        return False
+    owner = _owner(meta.file_path)
+    return owner.page is None and owner.own.undeclared
+
+
 def _owner_refusal(
     request: "HttpRequest",
     meta: "ActionMeta",
@@ -291,10 +305,12 @@ def _owner_refusal(
 
     A page-scoped action asks the guard steps of its page, a public one no default.
     """
-    owner = _owner(meta["file_path"])
+    if unowned(meta):
+        raise PermissionDenied
+    owner = _owner(meta.file_path)
     own, owner_page = owner.own, owner.page
     kwargs = origin_match.url_kwargs
-    public = meta.get("public", False)
+    public = meta.public
     if owner_page is None or own.requirements:
         denial = enforce(
             own,
@@ -310,7 +326,7 @@ def _owner_refusal(
     origin_page = origin_match.page_path
     if owner_page == origin_page:
         return None
-    guards = meta["scope"] == "page" and page.guarded(owner_page)
+    guards = meta.scope == "page" and page.guarded(owner_page)
     if guards and not _below(origin_page, owner.reach):
         raise PermissionDenied
     return page.admission(
@@ -324,7 +340,7 @@ def _owner_refusal(
     )
 
 
-def _check_tree_access(
+def check_tree_access(
     request: "HttpRequest",
     meta: "ActionMeta",
     origin_match: "OriginMatch",
@@ -349,13 +365,8 @@ def _check_tree_access(
                 visit_url=origin_match.origin,
             )
     except PermissionDenied:
-        _emit_form_access_denied(
-            request,
-            action_name,
-            meta.get("uid"),
-            layer="page",
-            reason="denied",
-            sender=sender,
+        emit_form_access_denied(
+            request, action_name, meta.uid, layer="page", reason="denied", sender=sender
         )
         raise
     return denial
@@ -377,7 +388,7 @@ def _normalize_permission(raw: object) -> "HttpResponse | None":
     raise TypeError(msg)
 
 
-def _emit_form_access_denied(
+def emit_form_access_denied(
     request: "HttpRequest",
     action_name: str,
     uid: str | None,
@@ -400,7 +411,7 @@ def _emit_form_access_denied(
 
 def _enforce_permission_hook(
     request: "HttpRequest",
-    state: "_DispatchState",
+    state: "DispatchState",
     *,
     hook: "Callable[..., Any] | None",
     layer: HookLayer,
@@ -412,7 +423,7 @@ def _enforce_permission_hook(
     if hook is None:
         return None
     try:
-        raw = _resolve_and_call(
+        raw = resolve_and_call(
             hook, request, state.url_kwargs, deps=(state.dep_cache, state.dep_stack)
         )
     except PermissionDenied:
@@ -422,7 +433,7 @@ def _enforce_permission_hook(
 
 
 def _resolve_permission_outcome(
-    raw: object, state: "_DispatchState", *, layer: HookLayer
+    raw: object, state: "DispatchState", *, layer: HookLayer
 ) -> "HttpResponse | None":
     """Normalise a hook return, recording a denial on `state`."""
     try:
@@ -435,8 +446,8 @@ def _resolve_permission_outcome(
     return denial
 
 
-def _enforce_view_permissions(
-    form_class: type, request: "HttpRequest", state: "_DispatchState"
+def enforce_view_permissions(
+    form_class: type, request: "HttpRequest", state: "DispatchState"
 ) -> "HttpResponse | None":
     """Run the view-level check_permissions hook, recording a denial on `state`."""
     present = getattr(form_class, "_has_check_permissions", False)
@@ -448,19 +459,19 @@ def _enforce_view_permissions(
     return _enforce_permission_hook(request, state, hook=hook, layer="view")
 
 
-def _declared_view_permissions(
-    meta: "ActionMeta", request: "HttpRequest", state: "_DispatchState"
+def declared_view_permissions(
+    meta: "ActionMeta", request: "HttpRequest", state: "DispatchState"
 ) -> "HttpResponse | None":
     """Run the `check_permissions` of the wizard or the form class the action declares.
 
     A `form_class` factory may load the row its form edits, so dispatch checks it later.
     """
-    declared: object = meta.get("wizard_class")
+    declared: object = meta.wizard_class
     if declared is None:
-        declared = meta.get("form_class")
+        declared = meta.form_class
     if not isinstance(declared, type):
         return None
-    return _enforce_view_permissions(declared, request, state)
+    return enforce_view_permissions(declared, request, state)
 
 
 def _permission_object(form: "django_forms.Form") -> "Model | None":
@@ -471,11 +482,11 @@ def _permission_object(form: "django_forms.Form") -> "Model | None":
     return None if instance._state.adding else instance
 
 
-def _enforce_registered_permissions(
+def enforce_registered_permissions(
     form: "django_forms.Form",
     request: "HttpRequest",
     permissions: tuple[str, ...],
-    state: "_DispatchState",
+    state: "DispatchState",
 ) -> None:
     """Check each registered guard permission against the object the form binds.
 
@@ -491,8 +502,8 @@ def _enforce_registered_permissions(
             raise PermissionDenied
 
 
-def _enforce_object_permissions(
-    form: "django_forms.Form", request: "HttpRequest", state: "_DispatchState"
+def enforce_object_permissions(
+    form: "django_forms.Form", request: "HttpRequest", state: "DispatchState"
 ) -> "HttpResponse | None":
     """Run the object-level has_object_permission hook after the form binds."""
     present = getattr(type(form), "_has_object_permission", False)

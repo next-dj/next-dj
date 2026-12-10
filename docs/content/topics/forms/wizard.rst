@@ -103,7 +103,7 @@ See :ref:`Preventing registration <topics-forms-actions-abstract>` for the ``Met
 An empty or missing list triggers the :checkcode:`next.forms.E008` system check and the wizard is not usable.
 
 Keep ``FileField`` and ``ImageField`` out of step forms.
-Wizard storage persists each step's ``cleaned_data`` between requests, and an uploaded file does not survive that round trip.
+Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip.
 The :checkcode:`next.forms.W006` check flags a file field in a static step.
 Collect the upload in a standalone form action instead.
 
@@ -120,11 +120,12 @@ The ``done`` method
 -------------------
 
 ``done`` runs once after the last step validates.
-It receives ``request`` and the merged ``cleaned_data`` of every stored step, so the keys from each step form are flattened into one mapping.
+It receives ``request`` and the merged ``cleaned_data`` of every step, each validated again from its stored data right before ``done``, so the keys from each step form are flattened into one mapping.
+A step that no longer validates, or whose object check now refuses, sends the visitor back to that step instead of running ``done``.
 For a wizard whose steps are ModelForms over a single model, the merged dict maps straight onto a model constructor.
 A field declared by two steps takes the value of the later step in the ``get_steps()`` order.
 Call ``self.get_cleaned_data_for_step(step)`` when the per-step value matters.
-It returns that step's stored dict, or ``None`` when the step has not been submitted.
+It binds the stored data of the step afresh and returns its cleaned data, or ``None`` when the step has not been submitted or no longer validates.
 
 .. code-block:: python
    :caption: finalising the wizard
@@ -176,7 +177,7 @@ A wizard module falls under the DI annotation rule.
 Do not add ``from __future__ import annotations`` to a module whose ``done`` the resolver inspects, see :doc:`/content/topics/dependency-injection`.
 
 The ``done`` return value
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The return value of ``done`` follows the same coercion as an action handler.
 
@@ -235,7 +236,7 @@ Inside the block the tag publishes two variables.
 ``wizard`` is the ``FormWizard`` instance, which exposes the navigation helpers below.
 
 Wizard template API
-~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~
 
 The ``wizard`` variable carries the methods used to build progress indicators and navigation.
 The zero-argument methods are auto-called by Django templates, so a template writes ``{{ wizard.current_step }}`` without parentheses.
@@ -356,7 +357,7 @@ A step value the route captures but ``get_steps`` does not list resolves to the 
 The captured value is compared as a string, so an ``[int:step]`` segment matches a numeric step name.
 
 The ``form`` variable has two sources
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``form`` published inside the ``{% form %}`` block is built differently on a GET than on a validation failure.
 
@@ -384,7 +385,7 @@ The hook reads the accumulated data through ``self.get_all_cleaned_data()`` and 
 When ``get_steps`` is not overridden it returns ``static_steps()``, a copy of ``Meta.steps``, and an override starts from that classmethod instead of repeating the declaration.
 The navigation helpers, the current-step resolution, and the final-step detection all read from ``get_steps``, so a conditional list flows through routing without extra wiring.
 ``done`` receives the merged data of the steps ``get_steps()`` lists at finish time only, in step order, so a step an edited answer dropped does not leak into ``done``.
-``get_all_cleaned_data()`` itself still returns every stored step.
+``get_all_cleaned_data()`` merges the same steps, while inside ``get_steps`` it merges every stored step, since no step list exists yet.
 
 Cross-step inputs
 -----------------

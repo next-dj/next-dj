@@ -9,6 +9,7 @@ from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 from django.test import RequestFactory
 
+from next.apps.areas import ROOT
 from next.caches import DEFAULT_CACHE_SIZE
 from next.conf import next_framework_settings
 from next.diagnostics import (
@@ -567,42 +568,24 @@ class TestDegraded:
         assert degraded() is False
 
 
-_WATCH = f"{watch_request.__module__}.{watch_request.__qualname__}"
-
-
-@pytest.fixture()
-def unwatched() -> Iterator[None]:
-    """Start a test with no request reset connected, restoring the state it found."""
-    connected = request_started.disconnect(dispatch_uid=_WATCH)
-    try:
-        yield
-    finally:
-        request_started.disconnect(dispatch_uid=_WATCH)
-        if connected:
-            request_started.connect(watch_request, dispatch_uid=_WATCH)
-
-
 class TestWatchRequest:
     """Every request starts clean, whatever entry point it reaches."""
 
     @pytest.mark.django_db()
-    def test_a_started_request_clears_an_earlier_mark(self, unwatched) -> None:
+    def test_a_started_request_clears_an_earlier_mark(self) -> None:
         mark_degraded(503)
         request_started.send(sender=None, environ={})
         assert degraded() is False
         assert degraded_status() is None
 
-    def test_a_clean_render_asks_no_reset_of_a_request(self, unwatched) -> None:
-        watch_degraded()
-        assert degraded() is False
-        assert request_started.disconnect(dispatch_uid=_WATCH) is False
-
     @pytest.mark.parametrize("status", [None, 503])
-    def test_a_mark_asks_the_next_request_to_start_clean(
-        self, unwatched, status: int | None
-    ) -> None:
+    def test_a_mark_connects_nothing(self, status: int | None) -> None:
+        before = list(request_started.receivers)
         mark_degraded(status)
-        assert request_started.disconnect(dispatch_uid=_WATCH) is True
+        assert request_started.receivers == before
+
+    def test_the_root_manifest_wires_the_reset_once(self) -> None:
+        assert (request_started, watch_request) in ROOT.connects
 
 
 class TestDegradedStatus:

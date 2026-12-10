@@ -191,7 +191,6 @@ export function defaultVisibility(): VisibilityAdapter {
 
 export function defaultRouterHost(): RouterHost {
   return {
-    fetch: defaultFetch(),
     listen(on) {
       const controller = new AbortController();
       const { signal } = controller;

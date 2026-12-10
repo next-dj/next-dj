@@ -3,7 +3,7 @@ from django.db import connection, transaction
 
 from next.defer.coordinator import Coordinator
 from next.defer.markers import Rendered
-from tests.defer.connections.shared import query
+from tests.defer.connections.shared import Timeouts, postgres_timeouts, query
 from tests.defer.coordinator.drivers.doubles import new_session, queue_job
 
 
@@ -17,14 +17,8 @@ class TestRequestLaneDeadline:
     """A request-lane job hands its deadline to PostgreSQL like a pool job does."""
 
     @pytest.fixture()
-    def calls(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
-        calls: list[tuple[object, ...]] = []
-        connection.ensure_connection()
-        connection.connection.create_function(
-            "set_config", 3, lambda *args: calls.append(args) or args[1]
-        )
-        monkeypatch.setattr(connection, "vendor", "postgresql")
-        return calls
+    def timeouts(self, monkeypatch: pytest.MonkeyPatch) -> Timeouts:
+        return postgres_timeouts(monkeypatch)
 
     def _run(self) -> None:
         session = new_session(deadline=60.0)
@@ -32,19 +26,22 @@ class TestRequestLaneDeadline:
         list(Coordinator().run(session))
 
     def test_a_request_lane_query_runs_under_the_deadline(
-        self, calls: list[tuple[object, ...]]
+        self, timeouts: Timeouts
     ) -> None:
         self._run()
-        assert [name for name, _, _ in calls] == [
-            "statement_timeout",
-            "idle_in_transaction_session_timeout",
+        assert [(name, local) for name, _, local in timeouts.calls] == [
+            ("statement_timeout", 0),
+            ("idle_in_transaction_session_timeout", 0),
+            ("statement_timeout", 0),
+            ("idle_in_transaction_session_timeout", 0),
         ]
+        assert timeouts.values["statement_timeout"] == "0"
         assert not connection.in_atomic_block
 
     def test_the_open_transaction_of_the_request_stays_untouched(
-        self, calls: list[tuple[object, ...]]
+        self, timeouts: Timeouts
     ) -> None:
         with transaction.atomic():
             self._run()
             assert connection.in_atomic_block
-        assert calls == []
+        assert timeouts.calls == []

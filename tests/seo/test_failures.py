@@ -171,11 +171,11 @@ class TestFailingSources:
     )
     @override_settings(DEBUG=True)
     def test_debug_raises_naming_the_source(
-        self, tmp_path, sources, path, raised, named
+        self, tmp_path, sources, path, raised, named, client
     ) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), **sources)
         with routed(root, **WITH_BASE), pytest.raises(raised) as caught:
-            Client().get(path)
+            client.get(path)
         notes = " ".join(caught.value.__notes__)
         assert "Raised" in notes
         assert "answers 503" in notes
@@ -209,28 +209,28 @@ class TestBackends:
         assert "RaisingBackend.sections()" in record.getMessage()
 
     @override_settings(DEBUG=True)
-    def test_debug_raises_naming_the_backend(self, tmp_path) -> None:
+    def test_debug_raises_naming_the_backend(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages")
         with (
             routed(root, **WITH_BASE, **_backends("RaisingBackend")),
             pytest.raises(RuntimeError, match="sections down") as caught,
         ):
-            Client().get("/sitemap.xml")
+            client.get("/sitemap.xml")
         assert (
             "Raised by tests.seo.test_failures.RaisingBackend.sections()."
             in caught.value.__notes__
         )
 
-    def test_a_refusal_is_never_contained(self, tmp_path) -> None:
+    def test_a_refusal_is_never_contained(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE, **_backends("RefusingBackend")):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 403
 
-    def test_a_404_answers_the_plain_body(self, tmp_path) -> None:
+    def test_a_404_answers_the_plain_body(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE, **_backends("MissingBackend")):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 404
         assert response.content == b"Not found"
 
@@ -264,13 +264,15 @@ class TestBackends:
         assert any("serves() raised" in r.getMessage() for r in caplog.records)
 
     @override_settings(DEBUG=True)
-    def test_debug_raises_from_serves_naming_the_backend(self, tmp_path) -> None:
+    def test_debug_raises_from_serves_naming_the_backend(
+        self, tmp_path, client
+    ) -> None:
         root = write_tree(tmp_path / "pages")
         with (
             routed(root, **WITH_BASE, **_backends("BrokenServesBackend")),
             pytest.raises(RuntimeError, match="serves down") as caught,
         ):
-            Client().get("/sitemap.xml")
+            client.get("/sitemap.xml")
         assert caught.value.__notes__[0].startswith(
             "tests.seo.test_failures.BrokenServesBackend.serves() raised, so "
             "/sitemap.xml stays mounted"
@@ -321,13 +323,13 @@ class TestSiteUrl:
         assert "NEXT_FRAMEWORK['SITE']['URL']" in record.getMessage()
 
     @override_settings(DEBUG=True)
-    def test_debug_raises_naming_the_setting(self, tmp_path) -> None:
+    def test_debug_raises_naming_the_setting(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", sitemap="")
         with (
             routed(root, SITE={"URL": _raising_url}),
             pytest.raises(RuntimeError) as caught,
         ):
-            Client().get("/sitemap.xml")
+            client.get("/sitemap.xml")
         assert "['URL'] \"_raising_url\"" in caught.value.__notes__[0]
 
 

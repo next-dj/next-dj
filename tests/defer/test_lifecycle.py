@@ -2,7 +2,6 @@ from pathlib import Path
 from urllib.parse import urljoin
 
 import pytest
-from django.test import Client
 
 from tests.support import routed, write_page
 
@@ -23,22 +22,19 @@ class TestFieldlessRedirect:
     @pytest.mark.parametrize(
         "path", ["//evil.com/x/", "/\\evil.com/x/", "///evil.com/"]
     )
-    def test_a_hostlike_path_stays_on_the_site(self, catch_all, path) -> None:
+    def test_a_hostlike_path_stays_on_the_site(self, catch_all, path, client) -> None:
         with routed(catch_all):
-            response = Client().get("/x", PATH_INFO=path, QUERY_STRING="_nb=t&a=1")
+            response = client.get("/x", PATH_INFO=path, QUERY_STRING="_nb=t&a=1")
         assert (response.status_code, response["Location"]) == (307, "?a=1")
 
-    def test_a_token_alone_leaves_an_empty_query(self, catch_all) -> None:
+    def test_a_token_alone_leaves_an_empty_query(self, catch_all, client) -> None:
         with routed(catch_all):
-            response = Client().get(
-                "/x", PATH_INFO="//evil.com/x/", QUERY_STRING="_nb=t"
-            )
+            response = client.get("/x", PATH_INFO="//evil.com/x/", QUERY_STRING="_nb=t")
         assert (response.status_code, response["Location"]) == (307, "?")
 
     def test_the_followed_redirect_renders_the_page_without_the_field(
-        self, catch_all
+        self, catch_all, client
     ) -> None:
-        client = Client()
         with routed(catch_all):
             redirect = client.get("/docs/a/?q=1&_nb=SENTINEL")
             response = client.get(

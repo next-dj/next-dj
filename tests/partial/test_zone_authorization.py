@@ -53,7 +53,7 @@ class TestAuthorizingOriginStillMorphs:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         calls: list[tuple[Path, str | None]] = []
-        original = patches_module.page_manager.admission
+        original = patches_module.page_manager.admits
 
         def _spy(page_path, request, url_kwargs, dep_cache, *, visit_url):
             calls.append((page_path, visit_url))
@@ -61,7 +61,7 @@ class TestAuthorizingOriginStillMorphs:
                 page_path, request, url_kwargs, dep_cache, visit_url=visit_url
             )
 
-        monkeypatch.setattr(patches_module.page_manager, "admission", _spy)
+        monkeypatch.setattr(patches_module.page_manager, "admits", _spy)
         Patches(partial_request()).morph(zone="alpha").morph(zone="beta")
         assert calls == [(_ZONED_PAGE, "/zoned/")]
 

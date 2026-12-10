@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pkgutil
 from importlib import import_module
-from typing import ClassVar
+from typing import override
 
 from django.template import Library
 
 import next.templatetags
+from next.caches import pure_cache
 from next.djx import Backend
 
 
@@ -23,13 +24,23 @@ def tag_libraries() -> tuple[str, ...]:
     return tuple(found)
 
 
+@pure_cache()
+def _framework_libraries() -> tuple[str, ...]:
+    """Return the tag libraries of the framework, imported on the first engine built."""
+    return tag_libraries()
+
+
 class NextTemplates(Backend):
     """`DjangoTemplates` with every next.dj tag library as a builtin.
 
-    The project's `OPTIONS` pass through, its builtins listed ahead of the framework's.
+    The project's `OPTIONS` pass through, its builtins listed after the framework's.
     """
 
-    libraries: ClassVar[tuple[str, ...]] = tag_libraries()
+    @classmethod
+    @override
+    def libraries(cls) -> tuple[str, ...]:
+        """Return every next.dj tag library, found once the first engine is built."""
+        return _framework_libraries()
 
 
 __all__ = ["NextTemplates", "tag_libraries"]

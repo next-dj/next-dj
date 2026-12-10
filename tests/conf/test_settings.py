@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import threading
+from http import HTTPStatus
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.core.handlers.wsgi import WSGIHandler
-from django.test import RequestFactory, override_settings
+from django.core.signals import got_request_exception, request_finished
+from django.test import Client, override_settings
 
 from next.components.checks import check_next_components_configuration
 from next.conf import NextFrameworkSettings, next_framework_settings
@@ -16,6 +17,7 @@ from next.conf.checks import check_next_framework_unknown_top_level_keys
 from next.conf.merge import merge_user_settings, mistyped
 from next.conf.settings import refuse_mistyped
 from next.errors import SettingShapeError
+from next.testing import capture_signals, override_next_settings
 from next.urls.checks import check_next_pages_configuration
 from tests.support.checks import written
 
@@ -100,23 +102,40 @@ class TestNextFrameworkSettingsDjangoIntegration:
             (problem,) = held.mistyped()
         assert problem.startswith(f"NEXT_FRAMEWORK[{setting_name!r}] must be")
 
-    def test_a_mistyped_key_refuses_every_request(self) -> None:
-        handler = WSGIHandler()
-        environ = RequestFactory().get("/").environ
+    def test_a_mistyped_key_is_refused(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"ASSET_VERSION": 5}):
             for _ in range(2):
                 with pytest.raises(SettingShapeError, match="ASSET_VERSION"):
-                    handler(environ, lambda *args: None)
+                    refuse_mistyped()
 
-    def test_a_non_dict_setting_refuses_every_request(self) -> None:
-        handler = WSGIHandler()
-        environ = RequestFactory().get("/").environ
+    def test_a_non_dict_setting_is_refused(self) -> None:
         with override_settings(NEXT_FRAMEWORK=["not a dict"]):
             (problem,) = next_framework_settings.mistyped()
             assert problem == "NEXT_FRAMEWORK must be a dict, got 'list'."
-            for _ in range(2):
-                with pytest.raises(SettingShapeError, match="must be a dict"):
-                    handler(environ, lambda *args: None)
+            with pytest.raises(SettingShapeError, match="must be a dict"):
+                refuse_mistyped()
+
+    def test_a_page_request_is_refused_through_django_error_handling(
+        self, client: Client
+    ) -> None:
+        client.raise_request_exception = False
+        with (
+            override_next_settings(ASSET_VERSION=5),
+            capture_signals(got_request_exception, request_finished) as recorder,
+        ):
+            response = client.get("/counted/")
+        assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert [event.signal for event in recorder.events] == [
+            got_request_exception,
+            request_finished,
+        ]
+
+    def test_a_request_outside_the_framework_views_is_served(
+        self, client: Client
+    ) -> None:
+        with override_next_settings(ASSET_VERSION=5):
+            response = client.get("/no-such-page/")
+        assert response.status_code == HTTPStatus.NOT_FOUND
 
     def test_usable_settings_let_a_request_through(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"ASSET_VERSION": "build-1"}):
@@ -646,9 +665,10 @@ class TestMergedSettingsAreImmutable:
         """A cyclic user value surfaces as ImproperlyConfigured, not RecursionError."""
         cyclic: list[Any] = []
         cyclic.append(cyclic)
-        # The merge runs on the first read, in the reload or in the access below.
+        refused = pytest.RaisesExc(ImproperlyConfigured, match="self-referential")
+        # The merge runs on the first read, in a reset of the reload or the access below.
         with (
-            pytest.raises(ImproperlyConfigured, match="self-referential"),
+            pytest.RaisesGroup(refused, allow_unwrapped=True, flatten_subgroups=True),
             override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": cyclic}),
         ):
             assert next_framework_settings.PAGE_BACKENDS

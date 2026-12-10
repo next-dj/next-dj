@@ -10,6 +10,11 @@ from next.forms import Form, PermissionOutcome
 class RegressionForm(Form):
     """Form whose invalid POST exercises the unchanged rerender contract."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponse | None:
@@ -22,6 +27,11 @@ class ValidateForm(Form):
 
     They prove validate scrubs file names and drops non-field errors.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
     email = forms.EmailField()
@@ -62,6 +72,11 @@ class ViewGuardValidateForm(Form):
     The denial must come from the view-permission layer before the form binds.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     email = forms.EmailField()
 
     @classmethod
@@ -88,6 +103,11 @@ class RotatingValidateForm(Form):
 
     The validate envelope stamps the fresh CSRF payload only when the request rotated.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     email = forms.EmailField()
 

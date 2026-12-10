@@ -303,10 +303,12 @@ class TestBreadcrumbsTag:
 class TestBreadcrumbTrail:
     """A routed page reverses each crumb against its own match."""
 
-    def test_every_ancestor_links_and_the_page_is_current(self, tmp_path: Path) -> None:
+    def test_every_ancestor_links_and_the_page_is_current(
+        self, tmp_path: Path, client
+    ) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/blog/hello/").content.decode()
+            html = client.get("/blog/hello/").content.decode()
         assert (
             '<nav aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li>'
             '<li><a href="/blog/" data-next-current="ancestor">Blog</a></li>'
@@ -314,19 +316,19 @@ class TestBreadcrumbTrail:
             "Post hello</a></li></ol></nav>"
         ) in html
 
-    def test_a_non_ascii_slug_is_current(self, tmp_path: Path) -> None:
+    def test_a_non_ascii_slug_is_current(self, tmp_path: Path, client) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/blog/café/").content.decode()
+            html = client.get("/blog/café/").content.decode()
         assert (
             '<li><a href="/blog/caf%C3%A9/" aria-current="page" '
             'data-next-current="page">Post café</a></li>'
         ) in html
 
-    def test_the_graph_gains_a_breadcrumb_list(self, tmp_path: Path) -> None:
+    def test_the_graph_gains_a_breadcrumb_list(self, tmp_path: Path, client) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            response = Client().get("/blog/hello/")
+            response = client.get("/blog/hello/")
         (trail,) = head_tags(response.content.decode()).jsonld
         assert trail == {
             "@type": "BreadcrumbList",
@@ -354,29 +356,31 @@ class TestBreadcrumbTrail:
         }
 
     def test_an_unrouted_ancestor_keeps_its_label_without_a_link(
-        self, tmp_path: Path
+        self, tmp_path: Path, client
     ) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            response = Client().get("/docs/intro/")
+            response = client.get("/docs/intro/")
         html = response.content.decode()
         assert "<li>Docs</li>" in html
         assert head_tags(html).jsonld == []
 
-    def test_a_directory_without_a_page_adds_no_crumb(self, tmp_path: Path) -> None:
+    def test_a_directory_without_a_page_adds_no_crumb(
+        self, tmp_path: Path, client
+    ) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/shop/item/").content.decode()
+            html = client.get("/shop/item/").content.decode()
         assert (
             '<ol><li><a href="/">Home</a></li>'
             '<li><a href="/shop/item/" aria-current="page" data-next-current="page">'
             "Item</a></li></ol>"
         ) in html
 
-    def test_false_drops_the_segment(self, tmp_path: Path) -> None:
+    def test_false_drops_the_segment(self, tmp_path: Path, client) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/hidden/leaf/").content.decode()
+            html = client.get("/hidden/leaf/").content.decode()
         assert "Hidden" not in html.split("<body>")[1]
         assert (
             '<a href="/hidden/leaf/" aria-current="page" data-next-current="page">'
@@ -384,11 +388,11 @@ class TestBreadcrumbTrail:
         ) in html
 
     def test_a_declared_breadcrumb_list_replaces_the_derived_one(
-        self, tmp_path: Path
+        self, tmp_path: Path, client
     ) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/own/list/").content.decode()
+            html = client.get("/own/list/").content.decode()
         assert head_tags(html).jsonld == [
             {
                 "@type": "BreadcrumbList",
@@ -396,13 +400,15 @@ class TestBreadcrumbTrail:
             }
         ]
 
-    def test_the_as_form_binds_the_crumbs(self, tmp_path: Path) -> None:
+    def test_the_as_form_binds_the_crumbs(self, tmp_path: Path, client) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         with routed(root, **WITH_BASE):
-            html = Client().get("/trail/").content.decode()
+            html = client.get("/trail/").content.decode()
         assert html == "Home|/|False;Trail|/trail/|True;"
 
-    def test_the_crumbs_follow_the_language_prefix(self, tmp_path: Path) -> None:
+    def test_the_crumbs_follow_the_language_prefix(
+        self, tmp_path: Path, client
+    ) -> None:
         root = _breadcrumb_tree(tmp_path / "pages")
         middleware = [
             *settings.MIDDLEWARE[:2],
@@ -413,7 +419,7 @@ class TestBreadcrumbTrail:
             override_settings(MIDDLEWARE=middleware, **I18N),
             routed(root, urlconf=I18N_PREFIXED_URLCONF, **WITH_BASE),
         ):
-            html = Client().get("/de/blog/hello/").content.decode()
+            html = client.get("/de/blog/hello/").content.decode()
         assert (
             '<li><a href="/de/">Home</a></li>'
             '<li><a href="/de/blog/" data-next-current="ancestor">Blog</a></li>'

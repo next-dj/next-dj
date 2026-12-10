@@ -158,7 +158,7 @@ Which tags span lines and which templates compile in that dialect is described u
 The closing forms ``{% /component %}``, ``{% endform %}``, and ``{% endzone %}`` stay single-line, which costs nothing because none of them takes an argument.
 
 Asset pipeline
----------------
+--------------
 
 .. describe:: {% collect_styles %}
 
@@ -375,15 +375,18 @@ Template backend
 .. autoclass:: next.templates.NextTemplates
 
 A project names ``next.templates.NextTemplates`` as the ``BACKEND`` of a ``TEMPLATES`` entry, and ``manage.py check`` reports :checkcode:`next.apps.E005` when no entry does.
-The backend wraps the ``OPTIONS`` of the entry, so every option of ``DjangoTemplates`` keeps its meaning, and it appends the framework libraries to the ``builtins`` the entry lists.
+The backend wraps the ``OPTIONS`` of the entry, so every option of ``DjangoTemplates`` keeps its meaning, and it lists the framework libraries in ``builtins`` ahead of the ones the entry lists.
+A project builtin therefore replaces a framework tag or filter of the same name in every template, which :checkcode:`next.apps.E007` reports with the engine, the name, and both libraries.
+``NextTemplates.libraries()`` is a classmethod that finds the framework libraries once, as the first engine is built.
 The framework never writes ``settings.TEMPLATES``, so ``diffsettings`` and every reader of the setting see what the project wrote.
 Django names an entry after its backend module unless it sets ``NAME``, so the entry is ``engines["templates"]``.
 
 The templates the engine loads and builds compile in the ``.djx`` dialect of ``next.djx``, the page, layout, component, and boundary files the framework reads, every template its loaders read, the target of an ``{% include %}`` or ``{% extends %}`` among them, and every string ``engines["templates"].from_string`` or ``next.djx.Template`` compiles.
 A ``django.template.Template`` built directly and ``Engine.from_string`` keep Django's own lexer, so a framework tag spread over lines stays text there, and ``next.djx.Template`` stands in for them.
-A block tag of a builtin library the engine adds, every next.dj library and any the entry lists in ``builtins``, may span lines in that dialect, so a component call can carry one argument per line, while a tag of Django's default libraries, a tag of a library loaded with ``{% load %}``, a variable, and a comment lex as Django lexes them.
+A block tag of a next.dj library may span lines in that dialect, so a component call can carry one argument per line, while a tag of Django's default libraries, a tag of a library the entry lists in ``builtins``, a tag of a library loaded with ``{% load %}``, a variable, and a comment lex as Django lexes them.
 The tag names come from the libraries themselves.
 The dialect has its own lexer and template class, so the lexing of every template of another engine is Django's.
+On Django 6.0 and later a ``TemplateSyntaxError`` raised while a named template compiles opens with ``Template: <name>,`` as stock Django writes it, and on Django 5.2 it carries the bare message, as Django 5.2 does.
 A ``{% component %}`` call reads which tags enclose it from the parser compiling it, whichever template class that parser serves, so a call inside ``{% cache %}`` renders its deferred calls in place.
 
 Unless the entry sets ``loaders``, the backend reads through ``next.djx.CachedLoader`` over ``next.djx.FilesystemLoader`` and, with ``APP_DIRS``, ``next.djx.AppDirectoriesLoader``, the loaders Django would pick, each building a ``next.djx.Template`` through the documented ``Loader.get_template`` of a custom loader.

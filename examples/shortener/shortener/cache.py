@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from functools import partial
+
 from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F
+
+from next.transactions import on_commit
 
 from .models import Link
 
@@ -33,17 +37,7 @@ def reset_clicks(slug: str) -> None:
     cache.delete(_key(slug))
 
 
-def flush_clicks() -> int:
-    """Transfer cached counters into the database and reset the cache.
-
-    Atomic ``cache.decr`` subtracts only the snapshot delta, keeping racing increments.
-    """
-    pending = pending_clicks()
-    if not pending:
-        return 0
-    with transaction.atomic():
-        for slug, delta in pending.items():
-            Link.objects.filter(slug=slug).update(clicks=F("clicks") + delta)
+def _settle(pending: dict[str, int]) -> None:
     for slug, delta in pending.items():
         key = _key(slug)
         try:
@@ -52,4 +46,24 @@ def flush_clicks() -> int:
             continue
         if remaining <= 0:
             cache.delete(key)
+
+
+def apply_clicks() -> int:
+    """Add the cached counters to the database and subtract them once it commits.
+
+    Atomic ``cache.decr`` subtracts only the snapshot delta, keeping racing increments.
+    A rollback drops the hook, so the cache keeps every click the database lost.
+    """
+    pending = pending_clicks()
+    if not pending:
+        return 0
+    for slug, delta in pending.items():
+        Link.objects.filter(slug=slug).update(clicks=F("clicks") + delta)
+    on_commit(partial(_settle, pending))
     return sum(pending.values())
+
+
+def flush_clicks() -> int:
+    """Persist the cached counters in one transaction and reset the cache."""
+    with transaction.atomic():
+        return apply_clicks()

@@ -109,6 +109,13 @@ class BoundaryDeadlineError(BoundaryRefusedError):
     message = "The deadline of the boundary passed before its job started."
 
 
+class BoundaryCancelledError(BoundaryRefusedError):
+    """Raised for a queued job its response left before a worker took it."""
+
+    kind = ErrorKind.TIMEOUT
+    message = "The response stopped waiting for the job before a worker took it."
+
+
 class ExecutorStoppedError(BoundaryRefusedError):
     """Raised for a job still queued when its executor stops."""
 
@@ -126,6 +133,7 @@ class InvariantError(ProtocolError):
 
 __all__ = [
     "BoundaryBindingError",
+    "BoundaryCancelledError",
     "BoundaryDeadlineError",
     "BoundaryError",
     "BoundaryMintError",

@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Final
-from weakref import WeakKeyDictionary
+from typing import Final
 
 from django import template
 from django.template.base import (
@@ -24,10 +22,6 @@ from next.interpolation import Interpolation, interpolated
 from next.permissions.nodes import granted_perms
 
 from .registry import may_defer
-
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 
 _SLOT_ARG_COUNT = 2
@@ -48,7 +42,7 @@ _OPTION_KEYS: Final = ("defer", "timeout")
 _ZONE_ONLY_KEYS: Final = ("reload", "delay")
 _CAPTURING_TAGS: Final = frozenset({"cache"})
 
-_sites: WeakKeyDictionary[Parser, Iterator[int]] = WeakKeyDictionary()
+_SITES: Final = "next.components.sites"
 
 
 def _strip_quotes(raw: str) -> str:
@@ -57,10 +51,9 @@ def _strip_quotes(raw: str) -> str:
 
 def _site_index(parser: Parser) -> int:
     """Return the position of the next component call among those of one template."""
-    counter = _sites.get(parser)
-    if counter is None:
-        counter = _sites[parser] = itertools.count()
-    return next(counter)
+    index: int = parser.extra_data.get(_SITES, 0)
+    parser.extra_data[_SITES] = index + 1
+    return index
 
 
 def _literal(expr: FilterExpression | Interpolation) -> object:

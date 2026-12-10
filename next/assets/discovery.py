@@ -10,10 +10,10 @@ import os
 import posixpath
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Final, NamedTuple, Protocol, override
 from urllib.parse import urlsplit
 
-from next.caches import BoundedCache
+from next.caches import BoundedCache, Registry
 from next.components.modules import load_component_module
 from next.conf import next_framework_settings
 from next.pages import loaders as pages_loaders
@@ -28,7 +28,7 @@ from next.utils import (
 
 from .assets import CollectedAsset, default_kinds
 from .collector import default_placeholders
-from .signals import asset_registered
+from .signals import asset_registered, asset_unresolved
 
 
 if TYPE_CHECKING:
@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 # Every cache below only bounds a caller that names unbounded paths.
 
 # What identifies the component a plan was built for.
-type _ComponentKey = tuple[Path | None, Path | None, str]
+type _ComponentKey = tuple[Path | None, Path | None, str, Path, str]
 
 
 class FoundAsset(NamedTuple):
@@ -80,7 +80,7 @@ def _rel_path_str(child: Path, root: Path) -> str | None:
     if child_str == root_str:
         return ""
     prefix = root_str + os.sep
-    if not child_str.startswith(prefix):  # pragma: no cover
+    if not child_str.startswith(prefix):
         return None
     rel = child_str[len(prefix) :]
     if os.sep != "/":  # pragma: no cover
@@ -120,6 +120,26 @@ def _resolved_parent(path: Path) -> Path:
         return parent
 
 
+COMPONENTS_NAMESPACE: Final = "components"
+"""The first segment of every component asset name, apart from page-tree names."""
+
+
+def component_directory(info: ComponentInfo) -> Path | None:
+    """Return the resolved folder of a component, `None` for one that owns no folder."""
+    source = info.template_path or info.module_path
+    if info.is_simple or source is None:
+        return None
+    return _resolved_parent(source)
+
+
+def _announce_unresolved(reference: str, kind: str, error: Exception) -> None:
+    """Send `asset_unresolved` for a reference the backend could not answer."""
+    if asset_unresolved.has_listeners(AssetDiscovery):
+        asset_unresolved.send(
+            sender=AssetDiscovery, reference=reference, kind=kind, error=error
+        )
+
+
 class BackendProvider(Protocol):
     """Contract consumed by the asset discovery layer, `AssetManager` implements it."""
 
@@ -133,29 +153,26 @@ class BackendProvider(Protocol):
         raise NotImplementedError
 
 
-class StemRegistry:
+class StemRegistry(Registry):
     """Map discovery role to registered filename stems."""
 
     def __init__(self) -> None:
         """Seed the registry with the built-in template, layout, and component roles."""
-        self._roles: dict[str, list[str]] = {
-            "template": ["template"],
-            "layout": ["layout"],
-            "component": ["component"],
-        }
-        self._version = 0
+        super().__init__()
+        self._roles: dict[str, list[str]] = {}
+        self.clear()
 
-    @property
-    def version(self) -> int:
-        """Return the registration counter, which a memo compares to detect a change."""
-        return self._version
+    @override
+    def clear(self) -> None:
+        """Hold the built-in template, layout and component stems alone."""
+        self._roles = {role: [role] for role in ("template", "layout", "component")}
 
     def register(self, role: str, stem: str) -> None:
         """Add a stem under the given role, creating the role when missing."""
         stems = self._roles.setdefault(role, [])
         if stem not in stems:
             stems.append(stem)
-            self._version += 1
+            self.changed()
 
     def stems(self, role: str) -> tuple[str, ...]:
         """Return registered stems for the role in registration order."""
@@ -253,6 +270,16 @@ class PathResolver:
         if key is None or rel is None:
             return None
         return f"{key}/{rel}/layout" if rel else f"{key}/layout"
+
+    def logical_name_for_component(self, info: ComponentInfo) -> str:
+        """Return the logical name of a component's assets, keyed by its tree and scope.
+
+        A keyless tree or a global root has no key segment, so E012 reports any clash.
+        """
+        scope_root = info.resolved_scope_root
+        key = next((key for root, key in self.page_roots() if root == scope_root), None)
+        parts = (COMPONENTS_NAMESPACE, key, info.scope_relative, info.name)
+        return "/".join(part for part in parts if part)
 
     @staticmethod
     def _fallback(directory: Path) -> str:
@@ -385,15 +412,21 @@ class AssetDiscovery:
         self, info: ComponentInfo, collector: AssetCollector
     ) -> None:
         """Collect co-located CSS, JS, and module asset lists for a component."""
-        source = info.template_path or info.module_path
-        if info.is_simple or source is None:
+        directory = component_directory(info)
+        if directory is None:
             # A simple component owns no folder, so a plan would only crowd the cache.
             return
-        key: _ComponentKey = (info.template_path, info.module_path, info.name)
+        key: _ComponentKey = (
+            info.template_path,
+            info.module_path,
+            info.name,
+            info.resolved_scope_root,
+            info.scope_relative,
+        )
         plan = self._planned(
             self._component_plan_cache,
             key,
-            lambda: self._build_component_asset_plan(info, _resolved_parent(source)),
+            lambda: self._build_component_asset_plan(info, directory),
         )
         self._apply_plan(plan, collector)
 
@@ -415,7 +448,7 @@ class AssetDiscovery:
         files = tuple(
             find_role_files(
                 component_dir,
-                logical_name=f"components/{info.name}",
+                logical_name=self._resolver.logical_name_for_component(info),
                 role="component",
                 stems=self._stems,
             )
@@ -473,6 +506,7 @@ class AssetDiscovery:
                 e,
                 extra={"reference": url, "kind": kind},
             )
+            _announce_unresolved(url, kind, e)
             return None
         return CollectedAsset(url=resolved, kind=kind)
 
@@ -494,6 +528,7 @@ class AssetDiscovery:
                 e,
                 extra={"source_path": str(found.source_path), "kind": found.kind},
             )
+            _announce_unresolved(str(found.source_path), found.kind, e)
             return
         asset = CollectedAsset(url=url, kind=found.kind, source_path=found.source_path)
         if collector.add(asset):

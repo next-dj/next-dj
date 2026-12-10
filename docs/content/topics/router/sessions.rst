@@ -85,8 +85,9 @@ Two answers refuse a prefetch before any render.
 
 ``429`` with ``Retry-After``
    ``ROUTER["SHED"]`` shed the prefetch, so a speculative render would only add load.
-   The default ``LoadShed`` sheds while the oldest job in the pool queue of deferred boundaries waits longer than ``DEFER["EXECUTOR"]["QUEUE_TIMEOUT"]``, and a project names its own ``PrefetchShed`` subclass to shed by another measure, see :ref:`ref-router`.
-   ``Retry-After`` holds the wait in whole seconds, at least one, and ``prefetch_shed`` reports each refusal.
+   The default ``LoadShed`` sheds while the oldest job in the pool queue of deferred boundaries waits longer than ``DEFER["EXECUTOR"]["QUEUE_TIMEOUT"]``, and a project names its own ``ZoneShed`` subclass to shed by another measure, see :ref:`ref-router`.
+   ``Retry-After`` holds the wait in whole seconds, at least one, and ``zone_shed`` reports each refusal.
+   A safe zone read meets the same answer, while a zone ``POST`` is never shed.
 
 Caching
 -------

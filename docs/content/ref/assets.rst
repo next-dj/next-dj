@@ -136,8 +136,8 @@ Staticfiles finder
 It maps assets such as ``template.css``, ``layout.js``, ``component.css``, and any registered stems to their source files under the ``next/`` staticfiles namespace.
 The ``layout`` and ``template`` files of a page tree are named after the key of the tree, see :ref:`topics-assets-name-resolution-colocated`.
 Discovery on a request takes its layouts from the cut ``layout_chain`` of the page, while the finder walks every ``layout.djx`` under the roots, so a layout above every root serves no asset on either side, which :checkcode:`next.assets.W015` reports.
-For page-tree assets the finder visits paths sorted, keeps the first file when two share a name, and logs a warning for the other, while a component collision keeps one file silently.
-``scan_page_tree_assets`` returns that mapping as a ``PageTreeScan``, and ``manage.py check`` reads it for :checkcode:`next.assets.E010`.
+The finder visits page-tree and component sources in a stable order, keeps the first file when two share a name, and logs a warning for the other.
+``scan_colocated_assets`` returns that mapping with the collisions as a ``ColocatedScan``, and ``manage.py check`` reads it for :checkcode:`next.assets.E012`.
 It surfaces every such asset to ``collectstatic`` for production output, to ``manage.py findstatic``, and to the staticfiles view that serves files directly while ``DEBUG`` is true.
 Asset URLs themselves come from ``staticfiles_storage.url``, not from the finder.
 
@@ -158,7 +158,7 @@ The project lists the finder in ``STATICFILES_FINDERS`` beside Django's two, and
    ]
 
 ``manage.py check`` reports :checkcode:`next.assets.E011` when ``django.contrib.staticfiles`` is installed and no entry is ``NextStaticFilesFinder`` or a subclass of it.
-Confirm it is active by running ``manage.py findstatic next/components/note_card.css``.
+Confirm it is active by running ``manage.py findstatic next/components/notes/pages/note_card.css``.
 
 A project that needs a different mapping subclasses ``NextStaticFilesFinder``, overrides ``find`` or ``list``, and lists the subclass in place of the framework entry.
 An overriding ``find`` answers ``[]`` on a miss whatever ``find_all`` says, because ``django.contrib.staticfiles.finders.find`` wraps any other answer in a list and reads a returned ``None`` as one more match, which turns a missing file into a 500 from the staticfiles view rather than a 404.

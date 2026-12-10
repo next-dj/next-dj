@@ -5,9 +5,8 @@ import json
 import logging
 import threading
 import time
-import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Protocol, runtime_checkable
@@ -19,9 +18,9 @@ from next.bridge.tasks import contextless
 from next.caches import FORK
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_value
+from next.conf.shapes import int_between, positive_number
 from next.partial.envelope import Envelope, Patch
 from next.partial.manager import asset_version
-from next.utils import int_between, positive_number
 
 from .errors import InvalidMemberError
 from .lifecycle import published
@@ -81,6 +80,11 @@ class PresenceBroker(Protocol):
     def touch(self, topic: str, connection: str, ttl: float) -> bool:
         """Push a connection's deadline out, False when it holds no record to push."""
 
+    def touch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch a connection on every topic in one round trip, returning the pruned."""
+
     def presence(self, topic: str) -> Presence:
         """Return the attendance snapshot of a topic, never with an expired attendee."""
 
@@ -94,6 +98,11 @@ class PresenceBroker(Protocol):
 
     async def atouch(self, topic: str, connection: str, ttl: float) -> bool:
         """Push a connection's deadline out through the asynchronous API."""
+
+    async def atouch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch a connection on every topic through the asynchronous API."""
 
     async def apresence(self, topic: str) -> Presence:
         """Return the attendance snapshot of a topic through the asynchronous API."""
@@ -320,7 +329,7 @@ class PresenceSchedule:
         self._retry = retry
         self._closed = False
         self.reset()
-        _SCHEDULES.add(self)
+        FORK.attach(self.reset)
 
     def reset(self) -> None:
         """Drop the pending topics, the lock and the thread, as a forked child must."""
@@ -471,18 +480,6 @@ class PresenceWindow(ABC):
     async def aannounce_presence(self, topic: str) -> None:
         """Announce from an event loop, the sync announce run on the shared pool."""
         await sync_to_async(self.announce_presence, thread_sensitive=False)(topic)
-
-
-_SCHEDULES: weakref.WeakSet[PresenceSchedule] = weakref.WeakSet()
-
-
-def _reset_schedules() -> None:
-    """Give every schedule a forked child inherits a fresh lock and no thread."""
-    for schedule in tuple(_SCHEDULES):
-        schedule.reset()
-
-
-FORK.attach(_reset_schedules)
 
 
 __all__ = [

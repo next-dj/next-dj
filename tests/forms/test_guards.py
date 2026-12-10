@@ -26,15 +26,16 @@ from next.forms import (
     RegistryFormActionBackend,
     action,
 )
-from next.forms.backends import build_action_guard
+from next.forms.backends import ActionMeta, build_action_guard
 from next.forms.base import _hook_func
+from next.forms.build import resolve_and_call
 from next.forms.checks import check_action_guard_permissions
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _resolve_and_call
 from next.forms.dispatch.permissions import (
-    _check_access,
-    _emit_form_access_denied,
     _normalize_permission,
+    check_login,
+    check_permissions,
+    emit_form_access_denied,
     guard_rule,
 )
 from next.forms.manager import form_action_manager
@@ -47,6 +48,13 @@ from tests.support.cases.forms import (
     PERMISSION_OUTCOME_CASES,
     PermissionHookCase,
 )
+
+
+def _check_access(request, rule):
+    denial = check_login(request, rule)
+    if denial is None:
+        check_permissions(request, rule)
+    return denial
 
 
 _LOGIN_NEXT = "/accounts/login/?next=/"
@@ -270,11 +278,15 @@ class TestGuardRegistration:
     ) -> None:
         meta = form_action_manager.default_backend.get_meta(action_name)
         assert meta is not None
-        assert meta.get("guard") == expected
+        assert meta.guard == expected
 
 
 def _rule(guard: ActionGuard) -> AccessRule:
-    return guard_rule({"guard": guard, "file_path": "/x/forms.py"})
+    return guard_rule(
+        ActionMeta(
+            name="x", uid="u", file_path="/x/forms.py", scope="shared", guard=guard
+        )
+    )
 
 
 class TestCheckAccess:
@@ -466,6 +478,7 @@ def _register_matrix_form(backend: RegistryFormActionBackend, form_class: type) 
             file_path=_FAKE_FILE,
             scope="shared",
             form_class=form_class,
+            public=True,
         )
     )
 
@@ -473,11 +486,21 @@ def _register_matrix_form(backend: RegistryFormActionBackend, form_class: type) 
 class _ViewHookForm(Form):
     """Bench-style form whose check_permissions is patched per matrix row."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
 
 
 class _ObjectHookForm(Form):
     """Form whose has_object_permission is patched per matrix row."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 
@@ -509,19 +532,24 @@ class TestNormalizePermission:
 
 
 class TestCallCheckPermissions:
-    """_resolve_and_call drives the view-level classmethod hook."""
+    """resolve_and_call drives the view-level classmethod hook."""
 
     def test_resolves_without_var_keyword(self, http_request) -> None:
         """A hook taking only request resolves and returns its outcome."""
 
         class _Form(BaseForm):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls, request: HttpRequest) -> PermissionOutcome:
                 assert request is sentinel
                 return False
 
         sentinel = http_request(method="POST")
-        result = _resolve_and_call(
+        result = resolve_and_call(
             _Form.check_permissions, sentinel, {"id": 5}, deps=({}, [])
         )
         assert result is False
@@ -531,13 +559,18 @@ class TestCallCheckPermissions:
         seen: dict[str, object] = {}
 
         class _Form(BaseForm):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls, **url_kwargs) -> PermissionOutcome:
                 seen.update(url_kwargs)
                 return None
 
         request = http_request(method="POST")
-        result = _resolve_and_call(
+        result = resolve_and_call(
             _Form.check_permissions, request, {"board_id": 7}, deps=({}, [])
         )
         assert result is None
@@ -545,12 +578,17 @@ class TestCallCheckPermissions:
 
 
 class TestCallHasObjectPermission:
-    """_resolve_and_call drives the bound object-level instance hook."""
+    """resolve_and_call drives the bound object-level instance hook."""
 
     def test_resolves_without_var_keyword(self, http_request) -> None:
         """A hook taking only request resolves and returns its outcome."""
 
         class _Form(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10, required=False)
 
             def has_object_permission(self, request: HttpRequest) -> PermissionOutcome:
@@ -559,7 +597,7 @@ class TestCallHasObjectPermission:
 
         sentinel = http_request(method="POST")
         form = _Form()
-        result = _resolve_and_call(
+        result = resolve_and_call(
             form.has_object_permission, sentinel, {"id": 5}, deps=({}, [])
         )
         assert result is False
@@ -569,6 +607,11 @@ class TestCallHasObjectPermission:
         seen: dict[str, object] = {}
 
         class _Form(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10, required=False)
 
             def has_object_permission(self, **url_kwargs) -> PermissionOutcome:
@@ -577,7 +620,7 @@ class TestCallHasObjectPermission:
 
         request = http_request(method="POST")
         form = _Form()
-        result = _resolve_and_call(
+        result = resolve_and_call(
             form.has_object_permission, request, {"board_id": 7}, deps=({}, [])
         )
         assert result is None
@@ -585,7 +628,7 @@ class TestCallHasObjectPermission:
 
 
 class TestEmitFormAccessDenied:
-    """_emit_form_access_denied fires only when a receiver is connected."""
+    """emit_form_access_denied fires only when a receiver is connected."""
 
     def test_emits_when_receiver_present(self, http_request) -> None:
         seen: list[dict[str, object]] = []
@@ -596,7 +639,7 @@ class TestEmitFormAccessDenied:
         request = http_request(method="POST")
         form_access_denied.connect(receiver)
         try:
-            _emit_form_access_denied(
+            emit_form_access_denied(
                 request,
                 "act",
                 "uid-1",
@@ -617,7 +660,7 @@ class TestEmitFormAccessDenied:
         """With no receiver connected the helper makes no send and raises nothing."""
         request = http_request(method="POST")
         assert form_access_denied.receivers == []
-        _emit_form_access_denied(
+        emit_form_access_denied(
             request,
             "act",
             None,
@@ -636,7 +679,10 @@ class TestBaseSentinelHooks:
     def test_base_form_has_object_permission_returns_none(self) -> None:
         # A concrete Form that never overrides the hook calls the base body.
         class _Plain(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         assert _Plain().has_object_permission() is None
 
@@ -649,13 +695,21 @@ class TestDetectionFlags:
 
     def test_unguarded_form_has_both_flags_false(self) -> None:
         class _Plain(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         assert _Plain._has_check_permissions is False
         assert _Plain._has_object_permission is False
 
     def test_view_hook_sets_only_view_flag(self) -> None:
         class _ViewOnly(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls) -> PermissionOutcome:
                 return None
@@ -665,6 +719,11 @@ class TestDetectionFlags:
 
     def test_object_hook_sets_only_object_flag(self) -> None:
         class _ObjOnly(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             def has_object_permission(self) -> PermissionOutcome:
                 return None
 
@@ -673,7 +732,10 @@ class TestDetectionFlags:
 
     def test_guarded_subclass_of_unguarded_flips_own_flag(self) -> None:
         class _Base(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         class _Guarded(_Base):
             @classmethod
@@ -796,6 +858,11 @@ class TestPermissionHookReturnContract:
 class _SpyDBViewForm(Form):
     """View-hook form reading the DB and recording every call."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
     calls: ClassVar[list[bool]] = []
 
@@ -807,6 +874,11 @@ class _SpyDBViewForm(Form):
 
 class _UnguardedControlForm(Form):
     """Unguarded control whose dispatch never touches a permission hook."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 
@@ -844,6 +916,11 @@ class TestGuardedViewFormDispatch:
 
 class _NamedUrlViewHookForm(Form):
     """View hook reading a named URL kwarg resolved as a typed positional param."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
     seen_names: ClassVar[list[str]] = []
@@ -925,6 +1002,11 @@ class TestStaticGuardPrecedesDynamicHook:
 class _ViewDeniesObjectSpyForm(Form):
     """Stacks a denying view hook over a spying object hook on one form."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
     object_calls: ClassVar[list[bool]] = []
 
@@ -998,6 +1080,7 @@ class TestFactoryFormClassRunsHooks:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=_board_factory,
+                public=True,
             )
         )
         meta = backend.get_meta("factory_action")
@@ -1018,6 +1101,7 @@ class TestFactoryFormClassRunsHooks:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=_board_tuple_factory,
+                public=True,
             )
         )
         meta = backend.get_meta("tuple_factory_action")
@@ -1130,7 +1214,7 @@ class TestObjectLevelOwnerEdit:
         assert _AnonInspectingModelForm.saw_anonymous == [True]
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestDepCacheReuse:
     """A Depends provider resolved in the hook is reused by later phases."""
 
@@ -1169,6 +1253,11 @@ class TestDepCacheReuse:
 
 class _DeniedForm(Form):
     """Form whose hooks deny by the parametrized reason for signal assertions."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 

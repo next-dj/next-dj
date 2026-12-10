@@ -1,6 +1,6 @@
 """One-level merge of the user `NEXT_FRAMEWORK` mapping over framework defaults.
 
-A user value replaces the default whole, a mistyped one keeps it and requests refuse.
+A user value replaces the default whole, a mistyped one keeps it and page views refuse.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ DICT_KEYS: Final[frozenset[str]] = frozenset(
     {
         "NEXT_JS_OPTIONS",
         "FORM_WIZARD_BACKEND",
+        "FORM_IDEMPOTENCY",
         "METADATA",
         "REALTIME",
         "SITE",
@@ -40,6 +41,7 @@ DICT_KEYS: Final[frozenset[str]] = frozenset(
         "TRANSACTIONS",
         "BOUNDARIES",
         "LOADER",
+        "BRIDGE",
         "DEFER",
         "COMPRESSION",
         "ROUTER",

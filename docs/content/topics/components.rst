@@ -424,7 +424,7 @@ An ``error.djx`` beside it makes an error boundary, which renders in place of th
 ``component.defer()`` in the ``component.py`` picks the delivery mode, ``stream`` in the same response or ``load``, ``visible``, or ``manual`` on a later request, see :doc:`boundaries/index`.
 
 Co-located assets
-------------------------
+-----------------
 
 A component folder can ship its own CSS, JS, and ECMAScript modules.
 

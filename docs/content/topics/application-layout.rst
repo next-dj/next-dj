@@ -197,7 +197,7 @@ A rule about who may act on one row goes into ``permissions.py`` as a predicate 
 
    add_perm("notes.edit_note", is_owner)
 
-The ``next`` application imports the ``permissions.py`` of every installed application at startup, after the ``deps.py`` modules and before the ``forms.py`` ones.
+The ``next`` application imports the ``permissions.py`` of every installed application outside Django and next.dj at startup, after the ``deps.py`` modules and before the ``forms.py`` ones.
 ``ObjectPermissionBackend`` in ``AUTHENTICATION_BACKENDS`` answers ``user.has_perm("notes.edit_note", note)`` from the predicate, so the ``Meta.permission_required`` of a form and the ``{% has_perm %}`` tag of a template ask the same rule.
 A predicate reads the user and the row and nothing else, and one declared as ``(user)`` reads the user alone, so a check that needs the request stays in the ``has_object_permission`` hook of the form.
 See :doc:`permissions` for the backend, the tag, and the forms integration.
@@ -231,7 +231,7 @@ The work then runs only once the archive is committed, and a rolled-back archive
    def record_archive(sender, note, scope, **kwargs) -> None:
        transaction.on_commit(lambda: record_event(scope, verb="archived", target=note))
 
-The ``next`` application imports the ``signals.py`` of every installed application at startup, so the receiver connects with no ``AppConfig.ready`` code.
+The ``next`` application imports the ``signals.py`` of every installed application outside Django and next.dj at startup, so the receiver connects with no ``AppConfig.ready`` code.
 An event that must survive a crash between the commit and the receiver is no job for a signal or for ``on_commit``, and it belongs to an outbox, see :ref:`topics-signals`.
 See :doc:`django:topics/signals` for the Django side and :doc:`signals` for the signals the framework itself sends.
 

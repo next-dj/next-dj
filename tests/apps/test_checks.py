@@ -11,27 +11,26 @@ from django.test import override_settings
 from next.apps.checks import (
     check_csrf_header_name,
     check_csrf_token_state,
-    check_shared_cache_guard,
     check_silenced_checks_known,
     check_templates_backend,
+    check_templates_builtins,
     check_templates_loaders,
 )
 from next.apps.codes import W_APPS_SILENCED_CHECK_UNKNOWN
 from next.checks import CheckCode
 from next.csrf import token_contract
-from next.middleware import SharedCacheGuardMiddleware
-from tests.support import check_ids, routed, write_page
+from tests.support import check_ids
 
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from django.http import HttpRequest
 
 
 _DJANGO_BACKEND = "django.template.backends.django.DjangoTemplates"
 _NEXT_BACKEND = "next.templates.NextTemplates"
 _STRINGS_BACKEND = "django.template.backends.dummy.TemplateStrings"
+_CLASHING = "tests.apps.clashing"
+_HUMANIZE = "django.contrib.humanize.templatetags.humanize"
 _UNKNOWN_SHAPED = "next.apps.W999"
 _UNKNOWN_OTHER = "next.W999"
 _UNKNOWN_FREE = "next.nowhere"
@@ -129,6 +128,54 @@ class TestTemplatesLoadersCheck:
         assert "next.djx.CachedLoader" in messages[0].hint
 
 
+class TestTemplatesBuiltinsCheck:
+    """``check_templates_builtins`` refuses a project builtin that shares a name."""
+
+    def test_the_default_entry_passes(self) -> None:
+        assert check_templates_builtins(app_configs=None) == []
+
+    def test_a_shared_tag_and_filter_are_errors_naming_both_libraries(self) -> None:
+        entry = {
+            "BACKEND": _NEXT_BACKEND,
+            "NAME": "site",
+            "OPTIONS": {"builtins": [_CLASHING]},
+        }
+        with override_settings(TEMPLATES=[entry]):
+            messages = check_templates_builtins(app_configs=None)
+        assert check_ids(messages) == ["next.apps.E007", "next.apps.E007"]
+        assert {message.level for message in messages} == {ERROR}
+        tag, filter_ = (message.msg for message in messages)
+        assert "'site'" in tag
+        assert f"{_CLASHING!r}" in tag
+        assert "tag 'component'" in tag
+        assert "'next.templatetags.components'" in tag
+        assert "filter 'next_page'" in filter_
+        assert "'next.templatetags.partial'" in filter_
+        assert "Rename the tag" in messages[0].hint
+
+    @pytest.mark.parametrize(
+        "builtins",
+        [
+            pytest.param([_HUMANIZE], id="third-party"),
+            pytest.param(["django.templatetags.static"], id="django"),
+            pytest.param(["next.templatetags.components"], id="framework-listed"),
+        ],
+    )
+    def test_a_builtin_sharing_no_name_passes(self, builtins: list[str]) -> None:
+        entry = {"BACKEND": _NEXT_BACKEND, "OPTIONS": {"builtins": builtins}}
+        with override_settings(TEMPLATES=[entry]):
+            assert check_templates_builtins(app_configs=None) == []
+
+    def test_a_stock_engine_listing_the_library_is_left_alone(self) -> None:
+        stock = {
+            "BACKEND": _DJANGO_BACKEND,
+            "NAME": "admin",
+            "OPTIONS": {"builtins": [_CLASHING]},
+        }
+        with override_settings(TEMPLATES=[stock, {"BACKEND": _NEXT_BACKEND}]):
+            assert check_templates_builtins(app_configs=None) == []
+
+
 class TestSilencedChecksKnown:
     """``check_silenced_checks_known`` reports silenced ids that match no check."""
 
@@ -212,102 +259,6 @@ class TestSilencedChecksKnown:
             SILENCED_SYSTEM_CHECKS=[_UNKNOWN_SHAPED, "next.apps.W003"]
         ):
             assert message.is_silenced()
-
-
-GUARD = "next.middleware.SharedCacheGuardMiddleware"
-UPDATE_CACHE = "django.middleware.cache.UpdateCacheMiddleware"
-COMBINED_CACHE = "django.middleware.cache.CacheMiddleware"
-SECURITY = "django.middleware.security.SecurityMiddleware"
-SESSIONS = "django.contrib.sessions.middleware.SessionMiddleware"
-
-
-class ProjectGuard(SharedCacheGuardMiddleware):
-    """A project subclass of the shared cache guard."""
-
-
-def _pages(tmp_path: Path, *sources: str) -> Path:
-    root = tmp_path / "pages"
-    root.mkdir()
-    for index, source in enumerate(sources):
-        write_page(root, f"p{index}", "template = 'x'\n" + source)
-    return root
-
-
-class TestSharedCacheGuard:
-    """A page that declares a shared cache needs the guard on the last seam."""
-
-    @pytest.mark.parametrize(
-        "middleware",
-        [
-            [GUARD, SECURITY, SESSIONS],
-            [UPDATE_CACHE, GUARD, SESSIONS],
-            [COMBINED_CACHE, GUARD, SESSIONS],
-            [f"{__name__}.ProjectGuard", SESSIONS],
-        ],
-        ids=["first", "below_update_cache", "below_the_combined_cache", "subclass"],
-    )
-    def test_the_guard_on_the_last_seam_is_silent(self, tmp_path, middleware) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_shared_cache_guard(app_configs=None) == []
-
-    @pytest.mark.parametrize(
-        "middleware", [[SESSIONS], [SESSIONS, GUARD], [GUARD, UPDATE_CACHE]]
-    )
-    def test_a_site_that_shares_no_page_needs_none(self, tmp_path, middleware) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = {'max_age': 60}\n", "")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_shared_cache_guard(app_configs=None) == []
-
-    @pytest.mark.parametrize(
-        "source",
-        ["cache = 60\n", "def cache():\n    return None\n"],
-        ids=["static", "callable"],
-    )
-    def test_a_missing_guard_is_an_error(self, tmp_path, source) -> None:
-        root = _pages(tmp_path, source, source)
-        with routed(root), override_settings(MIDDLEWARE=[SECURITY, SESSIONS]):
-            [error] = check_shared_cache_guard(app_configs=None)
-        assert (error.id, error.level) == ("next.apps.E001", ERROR)
-        assert error.msg.startswith("2 routed pages declare a cache a CDN may hold")
-        assert str(root / "p0" / "page.py") in error.msg
-        assert f"does not list {GUARD}" in error.msg
-        assert error.hint.startswith(f"List {GUARD} first")
-        assert error.obj is settings
-
-    def test_a_middleware_above_the_guard_is_an_error(self, tmp_path) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=[UPDATE_CACHE, SECURITY, SESSIONS, GUARD]),
-        ):
-            [error] = check_shared_cache_guard(app_configs=None)
-        assert (error.id, error.level) == ("next.apps.E002", ERROR)
-        assert f"lists {SECURITY}, {SESSIONS} above it" in error.msg
-        assert UPDATE_CACHE not in error.msg
-        assert error.hint.startswith(f"List {GUARD} first")
-
-    def test_the_django_cache_below_the_guard_is_an_error(self, tmp_path) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=[GUARD, SESSIONS, UPDATE_CACHE]),
-        ):
-            [error] = check_shared_cache_guard(app_configs=None)
-        assert error.id == "next.apps.E002"
-        assert f"lists {UPDATE_CACHE} below it" in error.msg
-        assert "above it" not in error.msg
-
-    def test_both_misplacements_are_named_in_one_error(self, tmp_path) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=[SESSIONS, GUARD, UPDATE_CACHE]),
-        ):
-            [error] = check_shared_cache_guard(app_configs=None)
-        assert f"lists {SESSIONS} above it" in error.msg
-        assert f" and {UPDATE_CACHE} below it" in error.msg
 
 
 def _renamed(request: HttpRequest) -> str:

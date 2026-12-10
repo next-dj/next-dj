@@ -851,7 +851,7 @@ class TestRuntimeBundlesDeployedCheck:
 
 
 class TestColocatedNameCollisionsCheck:
-    """`next.assets.E010` names two page-tree files served as one static name."""
+    """`next.assets.E012` names two co-located files served as one static name."""
 
     @staticmethod
     def _template(root: Path, rel: str) -> Path:
@@ -871,10 +871,29 @@ class TestColocatedNameCollisionsCheck:
             [error] = check_colocated_name_collisions()
 
         assert isinstance(error, Error)
-        assert error.id == "next.assets.E010"
+        assert error.id == "next.assets.E012"
         assert "next/site/about.css" in error.msg
         assert str(first / "about" / "template.css") in error.msg
         assert str(second / "about" / "template.css") in error.msg
+
+    def test_two_global_components_sharing_a_name_are_an_error(
+        self, tmp_path: Path
+    ) -> None:
+        first = tmp_path / "a" / "card" / "component.py"
+        second = tmp_path / "b" / "card" / "component.py"
+
+        with patched_watch_sources(components={first, second}):
+            [error] = check_colocated_name_collisions()
+
+        assert error.id == "next.assets.E012"
+        assert "next/components/card.css" in error.msg
+
+    def test_one_component_name_in_two_scopes_is_silent(self, tmp_path: Path) -> None:
+        blog = tmp_path / "blog" / "_components" / "card" / "component.py"
+        shop = tmp_path / "shop" / "_components" / "card" / "component.py"
+
+        with patched_watch_sources(pages=[tmp_path], components={blog, shop}):
+            assert check_colocated_name_collisions() == []
 
     def test_distinct_names_are_silent(self, tmp_path: Path) -> None:
         templates = {

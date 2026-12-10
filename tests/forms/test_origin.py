@@ -8,7 +8,7 @@ from django.test import RequestFactory
 from django.urls import ResolverMatch, clear_script_prefix, set_script_prefix
 
 from next.forms import Form, origin
-from next.forms.dispatch.build import _form_action_context_callable
+from next.forms.build import form_action_context_callable
 from next.forms.origin import (
     OriginMatch,
     _page_path_from_view,
@@ -264,5 +264,5 @@ class TestSiblingFormReRenderKwargs:
         req = http_request(
             method="POST", POST=_origin_post("/items/5/"), resolver_match=match
         )
-        _form_action_context_callable(SiblingInitialForm)(req)
+        form_action_context_callable(SiblingInitialForm)(req)
         assert SiblingInitialForm.seen == [{"id": 5}]

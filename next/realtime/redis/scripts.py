@@ -8,8 +8,8 @@ from typing import Final, Protocol, Self
 class LuaScript[R](Protocol):
     """A registered script, called with its keys and arguments."""
 
-    def __call__(self, *, keys: list[str], args: list[str]) -> R:
-        """Run the script, through its SHA once Redis has cached it."""
+    def __call__(self, *, keys: list[str], args: list[str], client: object = None) -> R:
+        """Run the script through its SHA, queued on `client` when it is a pipeline."""
 
 
 class ScriptClient[R](Protocol):
@@ -20,18 +20,19 @@ class ScriptClient[R](Protocol):
 
 
 PUBLISH: Final = """
-redis.call('HINCRBY', KEYS[1], 'seq', 1)
-local state = redis.call('HMGET', KEYS[1], 'seq', 'epoch')
-local epoch = state[2]
+local seq = redis.call('HINCRBY', KEYS[1], 'seq', 1)
+local epoch = redis.call('HGET', KEYS[1], 'epoch')
 local size = tonumber(ARGV[4])
-if state[1] == '1' or not epoch then
+if seq == 1 or not epoch then
   epoch = ARGV[3]
   redis.call('HSET', KEYS[1], 'epoch', epoch)
   if size > 0 then
     redis.call('DEL', KEYS[2])
   end
+elseif tonumber(ARGV[6]) > 0 then
+  seq = redis.call('HINCRBY', KEYS[1], 'seq', ARGV[6])
 end
-local payload = '{"seq":' .. state[1] .. ',"epoch":"' .. epoch .. '",'
+local payload = '{"seq":' .. seq .. ',"epoch":"' .. epoch .. '",'
   .. string.sub(ARGV[2], 2)
 if size > 0 then
   redis.call('LPUSH', KEYS[2], payload)
@@ -40,7 +41,27 @@ if size > 0 then
 end
 redis.call('PEXPIRE', KEYS[1], ARGV[5])
 redis.call('PUBLISH', ARGV[1], payload)
-return {state[1], epoch}
+return {seq, epoch}
+"""
+
+REPLAY: Final = """
+local state = redis.call('HMGET', KEYS[1], 'seq', 'epoch')
+local seq = tonumber(state[1]) or 0
+local epoch = state[2] or ''
+local missed = seq - tonumber(ARGV[2])
+if epoch ~= ARGV[1] or missed < 0 then
+  return {seq, epoch, 0}
+end
+if missed > 0 and missed > redis.call('LLEN', KEYS[2]) then
+  return {seq, epoch, 0}
+end
+local result = {seq, epoch, 1}
+if missed > 0 then
+  for _, payload in ipairs(redis.call('LRANGE', KEYS[2], 0, missed - 1)) do
+    result[#result + 1] = payload
+  end
+end
+return result
 """
 
 _CLOCK = """
@@ -303,6 +324,7 @@ class Scripts[R]:
     """Every script of the broker bound to one client, sync or async alike."""
 
     publish: LuaScript[R]
+    replay: LuaScript[R]
     join: LuaScript[R]
     touch: LuaScript[R]
     leave: LuaScript[R]
@@ -314,6 +336,7 @@ class Scripts[R]:
         """Register each script on `client`, which loads it on first call."""
         return cls(
             client.register_script(PUBLISH),
+            client.register_script(REPLAY),
             client.register_script(JOIN),
             client.register_script(TOUCH),
             client.register_script(LEAVE),
@@ -331,6 +354,7 @@ __all__ = [
     "JOIN",
     "LEAVE",
     "PUBLISH",
+    "REPLAY",
     "SNAPSHOT",
     "TOUCH",
     "AsyncScripts",

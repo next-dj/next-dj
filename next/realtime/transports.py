@@ -5,7 +5,7 @@ import threading
 from collections.abc import Sequence
 from typing import Final, TypeGuard
 
-from next.caches import FRAMEWORK, memo
+from next.caches import FRAMEWORK, lock, memo
 from next.conf.scopes import scope_setting
 
 
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 _websocket_mounted = threading.Event()
 _unmounted_warned = threading.Event()
-_warning_lock = threading.Lock()
+_warning_lock = lock()
 _TRANSPORTS: Final = frozenset({"sse", "ws"})
 
 

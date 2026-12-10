@@ -114,4 +114,4 @@ class TestBenchFormRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("bench_imported0")
         assert meta is not None
-        assert meta["file_path"] == str(Path(imported_forms_module.__file__).resolve())
+        assert meta.file_path == str(Path(imported_forms_module.__file__).resolve())

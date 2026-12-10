@@ -383,7 +383,20 @@ describe("trigger delegation", () => {
     document
       .querySelector("form")!
       .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(requests[0]!.headers).toBeUndefined();
+    expect(requests[0]!.headers).not.toHaveProperty("X-Next-Origin");
+  });
+
+  it("keys each submission once, the same key on every resend of it", () => {
+    document.body.innerHTML =
+      '<form action="/_next/form/u/" data-next-action="u"></form>';
+    const { triggers, requests } = makeTriggers();
+    detach = triggers.install(document);
+    const form = document.querySelector("form")!;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const keys = requests.map(({ headers }) => headers?.["X-Next-Idempotency-Key"]);
+    expect(keys).toEqual([expect.any(String), expect.any(String)]);
+    expect(keys[0]).not.toBe(keys[1]);
   });
 
   it("omits the key for a form without one", () => {

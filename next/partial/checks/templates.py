@@ -9,7 +9,7 @@ from django.core.checks import CheckMessage, Tags
 from django.template import TemplateDoesNotExist, TemplateSyntaxError
 
 from next.checks import NEXT, register
-from next.checks.common import first_visit, get_route_manager, iter_scanned_page_pairs
+from next.discovery import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.pages import page
 from next.pages.checks.composed import is_templated
 from next.partial.codes import E_COMPOSED_TEMPLATE_SYNTAX

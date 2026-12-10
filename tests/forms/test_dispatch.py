@@ -35,16 +35,16 @@ from next.forms import (
     RegistryFormActionBackend,
 )
 from next.forms.backends import ActionMeta
-from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import (
-    _construct_form,
-    _form_action_context_callable,
-    _resolve_form_class,
+from next.forms.build import (
+    construct_form,
+    form_action_context_callable,
+    resolve_form_class,
 )
+from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import (
     MISSING_ORIGIN,
     NO_ORIGIN_PAGE,
-    _normalize_handler_response,
+    normalize_handler_response,
 )
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
 from next.forms.signals import action_dispatched, wizard_completed
@@ -54,7 +54,12 @@ from next.pages import page
 from next.pages.loaders import load_page_module
 from next.pages.registry import PageContextRegistry
 from next.requests import RequestKind, next_of
-from next.testing import NextClient, capture_signals, override_dependency
+from next.testing import (
+    NextClient,
+    capture_signals,
+    override_dependency,
+    override_next_settings,
+)
 from next.transactions import AtomicOverride, on_commit
 from next.transactions.savepoints import WRITES
 from tests.support import DeferringProvider, bound_dependency, routed, write_page
@@ -80,17 +85,32 @@ def _origin_post(origin: str = "/") -> QueryDict:
 class WizardIdentityStep(Form):
     """First step of the dispatch wizard."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
 class WizardScopeStep(Form):
     """Second step of the dispatch wizard."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     scope = django_forms.CharField(max_length=100)
 
 
 class WizardExtraStep(Form):
     """Conditional step toggled by earlier answers."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     extra = django_forms.CharField(max_length=100)
 
@@ -100,6 +120,8 @@ class DispatchWizard(FormWizard):
 
     class Meta:
         """Two ordered steps routed through the wizard backend."""
+
+        public = True
 
         steps: ClassVar = [("identity", WizardIdentityStep), ("scope", WizardScopeStep)]
 
@@ -116,6 +138,8 @@ class ConditionalDispatchWizard(FormWizard):
 
     class Meta:
         """Two declared steps that a get_steps override can expand."""
+
+        public = True
 
         steps: ClassVar = [("identity", WizardIdentityStep), ("scope", WizardScopeStep)]
 
@@ -139,6 +163,8 @@ class KwargsDispatchWizard(FormWizard):
 
     class Meta:
         """One step routed through the wizard backend."""
+
+        public = True
 
         steps: ClassVar = [("identity", WizardIdentityStep)]
 
@@ -217,7 +243,7 @@ class TestFormActionDispatch:
         ids=("streaming", "file", "plain"),
     )
     def test_any_response_passes_as_is(self, answer: object) -> None:
-        assert _normalize_handler_response(answer, "h") is answer
+        assert normalize_handler_response(answer, "h") is answer
         assert FormActionDispatch.ensure_http_response(answer) is answer
 
     @pytest.mark.parametrize(
@@ -251,7 +277,7 @@ class TestFormActionDispatch:
                 return {}
 
         with pytest.raises(TypeError, match=r"^form action handler Handler returned"):
-            _normalize_handler_response({}, Handler())
+            normalize_handler_response({}, Handler())
 
     @pytest.mark.parametrize(
         ("post", "message"),
@@ -368,6 +394,15 @@ class TestDispatchViaClient:
         resp = client_no_csrf.get(url)
         assert resp.status_code == 405
 
+    def test_a_mistyped_setting_answers_an_action_with_a_server_error(
+        self, client_no_csrf
+    ) -> None:
+        url = form_action_manager.get_action_url("simple_form")
+        client_no_csrf.raise_request_exception = False
+        with override_next_settings(ASSET_VERSION=5):
+            resp = client_no_csrf.post(url, data={"name": "x"})
+        assert resp.status_code == 500
+
     def test_invalid_form_returns_200_with_errors(self, client_no_csrf) -> None:
         """Invalid POST returns 200 with validation errors when the origin resolves."""
         url = form_action_manager.get_action_url("simple_form")
@@ -379,7 +414,7 @@ class TestDispatchViaClient:
         assert b"error" in c.lower() or b"required" in c.lower() or b"name" in c
         meta = form_action_manager.default_backend.get_meta("simple_form")
         assert resp["X-Next-Form"] == "invalid"
-        assert resp["X-Next-Action"] == meta["uid"]
+        assert resp["X-Next-Action"] == meta.uid
 
     def test_invalid_form_without_origin_returns_400(self, client_no_csrf) -> None:
         """Invalid POST without _next_form_origin returns 400."""
@@ -437,6 +472,11 @@ class TestFormDispatchRenderInvalidPageBranches:
         backend = RegistryFormActionBackend()
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         def h(request: HttpRequest, form: F) -> HttpResponseRedirect:
@@ -444,7 +484,11 @@ class TestFormDispatchRenderInvalidPageBranches:
 
         backend.register_action(
             ActionRegistration(
-                name="only", file_path=_FAKE_FILE, scope="shared", handler=h
+                name="only",
+                file_path=_FAKE_FILE,
+                scope="shared",
+                handler=h,
+                public=True,
             )
         )
         req = http_request(method="GET")
@@ -461,6 +505,11 @@ class TestFormDispatchRenderInvalidPageBranches:
         backend = RegistryFormActionBackend()
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         def h(request: HttpRequest, form: F) -> HttpResponseRedirect:
@@ -468,7 +517,11 @@ class TestFormDispatchRenderInvalidPageBranches:
 
         backend.register_action(
             ActionRegistration(
-                name="frag", file_path=_FAKE_FILE, scope="shared", handler=h
+                name="frag",
+                file_path=_FAKE_FILE,
+                scope="shared",
+                handler=h,
+                public=True,
             )
         )
         req = http_request(method="GET")
@@ -491,6 +544,9 @@ class TestFormDispatchRenderInvalidPageBranches:
             name = django_forms.CharField(max_length=100)
 
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = mock_model
                 fields: ClassVar[list[str]] = ["name"]
 
@@ -513,6 +569,7 @@ class TestFormDispatchRenderInvalidPageBranches:
                 scope="shared",
                 handler=handler,
                 form_class=TestModelForm,
+                public=True,
             )
         )
 
@@ -533,6 +590,11 @@ class TestFormDispatchRenderInvalidPageBranches:
         backend = RegistryFormActionBackend()
 
         class TestForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=100)
 
         def handler(request: HttpRequest, form: TestForm) -> HttpResponseRedirect:
@@ -545,6 +607,7 @@ class TestFormDispatchRenderInvalidPageBranches:
                 scope="shared",
                 handler=handler,
                 form_class=TestForm,
+                public=True,
             )
         )
 
@@ -574,6 +637,11 @@ class TestFormDispatchRenderInvalidPageBranches:
         backend = RegistryFormActionBackend()
 
         class CustomDjangoForm(django_forms.Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=100)
 
         def handler(
@@ -588,6 +656,7 @@ class TestFormDispatchRenderInvalidPageBranches:
                 scope="shared",
                 handler=handler,
                 form_class=CustomDjangoForm,
+                public=True,
             )
         )
 
@@ -610,6 +679,11 @@ class TestFormDispatchRenderInvalidPageBranches:
         backend = RegistryFormActionBackend()
 
         class CustomForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=100)
 
             @classmethod
@@ -626,6 +700,7 @@ class TestFormDispatchRenderInvalidPageBranches:
                 scope="shared",
                 handler=handler,
                 form_class=CustomForm,
+                public=True,
             )
         )
 
@@ -648,13 +723,13 @@ class TestFormDispatchRenderInvalidPageBranches:
         post = _origin_post()
         request = http_request(method="POST", POST=post, FILES=None)
 
-        meta = {
-            "handler": None,
-            "form_class": None,
-            "uid": "fake_uid",
-            "file_path": _FAKE_FILE,
-            "scope": "shared",
-        }
+        meta = ActionMeta(
+            name="no_op",
+            uid="fake_uid",
+            file_path=_FAKE_FILE,
+            scope="shared",
+            public=True,
+        )
         with caplog.at_level(logging.WARNING, logger="next.forms.dispatch"):
             response = FormActionDispatch.dispatch(backend, request, "no_op", meta)
         assert response.status_code == 400
@@ -674,6 +749,11 @@ class TestDispatchOnValid:
         backend = RegistryFormActionBackend()
 
         class RedirectForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=100)
 
             def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
@@ -685,6 +765,7 @@ class TestDispatchOnValid:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=RedirectForm,
+                public=True,
             )
         )
 
@@ -704,6 +785,11 @@ class TestDispatchOnValid:
         runs: list[str] = []
 
         class NoneForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=100)
 
             def on_valid(self, request: HttpRequest) -> None:
@@ -716,6 +802,7 @@ class TestDispatchOnValid:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=NoneForm,
+                public=True,
             )
         )
 
@@ -755,6 +842,7 @@ class TestOriginAdmission:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=handler,
+                public=True,
             )
         )
         meta = backend.get_meta("origin_gate")
@@ -807,6 +895,7 @@ class TestOriginAdmission:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=shipped,
+                public=True,
             )
         )
         meta = backend.get_meta("unsupported_answer")
@@ -824,6 +913,11 @@ class TestOriginAdmission:
         self, http_request
     ) -> None:
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         def handler(form: F) -> HttpResponse:
@@ -837,6 +931,7 @@ class TestOriginAdmission:
                 scope="shared",
                 handler=handler,
                 form_class=F,
+                public=True,
             )
         )
         post = _origin_post(_PAGELESS_ORIGIN)
@@ -852,6 +947,11 @@ class TestOriginAdmission:
         self, http_request
     ) -> None:
         class DictForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
             def on_valid(self, request: HttpRequest) -> object:
@@ -864,6 +964,7 @@ class TestOriginAdmission:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=DictForm,
+                public=True,
             )
         )
         post = _origin_post()
@@ -881,6 +982,11 @@ class TestOriginAdmission:
         runs: list[str] = []
 
         class NoneForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
             def on_valid(self, request: HttpRequest) -> None:
@@ -893,6 +999,7 @@ class TestOriginAdmission:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=NoneForm,
+                public=True,
             )
         )
         post = _origin_post(_PAGELESS_ORIGIN)
@@ -922,6 +1029,11 @@ class TestShapeResponseHook:
                 return super().shape_response(request, outcome)
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         def handler(form: F) -> HttpResponse:
@@ -935,6 +1047,7 @@ class TestShapeResponseHook:
                 scope="shared",
                 handler=handler,
                 form_class=F,
+                public=True,
             )
         )
         post = _origin_post()
@@ -946,7 +1059,7 @@ class TestShapeResponseHook:
         response = FormActionDispatch.dispatch(backend, request, "hook_action", meta)
         assert response.status_code == 422
         assert response.content == b"rejected"
-        assert outcomes[0].uid == meta["uid"]
+        assert outcomes[0].uid == meta.uid
         assert outcomes[0].form is not None
 
     def test_success_none_return_never_reenters_invalid_envelope(
@@ -964,6 +1077,11 @@ class TestShapeResponseHook:
                 return response
 
         class NoneReturnForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
             def on_valid(self, request: HttpRequest) -> None:
@@ -976,6 +1094,7 @@ class TestShapeResponseHook:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=NoneReturnForm,
+                public=True,
             )
         )
         post = QueryDict(mutable=True)
@@ -997,6 +1116,11 @@ class TestShapeResponseHook:
         backend = RegistryFormActionBackend()
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         form = F(data={"name": ""})
@@ -1019,16 +1143,21 @@ class TestShapeResponseHook:
 
 
 class TestResolveFormClass:
-    """`_resolve_form_class` passes a class through, calls a factory, or raises."""
+    """`resolve_form_class` passes a class through, calls a factory, or raises."""
 
     def test_form_class_type_returned_as_is(self, http_request) -> None:
         """A `Form` subclass returns `(cls, {})` without DI resolution."""
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         request = http_request(method="POST")
-        cls, init_kwargs = _resolve_form_class(F, request, {})
+        cls, init_kwargs = resolve_form_class(F, request, {})
         assert cls is F
         assert init_kwargs == {}
 
@@ -1036,6 +1165,11 @@ class TestResolveFormClass:
         """A callable factory is invoked with DI-resolved kwargs each call."""
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         seen: dict[str, object] = {}
@@ -1046,7 +1180,7 @@ class TestResolveFormClass:
             return F
 
         request = http_request(method="POST")
-        cls, init_kwargs = _resolve_form_class(factory, request, {"model_name": "tag"})
+        cls, init_kwargs = resolve_form_class(factory, request, {"model_name": "tag"})
         assert cls is F
         assert init_kwargs == {}
         assert seen["model_name"] == "tag"
@@ -1056,13 +1190,18 @@ class TestResolveFormClass:
         """A factory returning `(cls, init_kwargs)` propagates kwargs through."""
 
         class F(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10)
 
         def factory(request: HttpRequest) -> tuple[type[Form], dict[str, object]]:
             return F, {"prefix": "x", "use_required_attribute": False}
 
         request = http_request(method="POST")
-        cls, init_kwargs = _resolve_form_class(factory, request, {})
+        cls, init_kwargs = resolve_form_class(factory, request, {})
         assert cls is F
         assert init_kwargs == {"prefix": "x", "use_required_attribute": False}
 
@@ -1080,7 +1219,7 @@ class TestResolveFormClass:
         """An object that is neither a type nor callable is a configuration error."""
         request = http_request(method="POST")
         with pytest.raises(TypeError, match=expected):
-            _resolve_form_class("not-a-form", request, {}, action_name=action_name)
+            resolve_form_class("not-a-form", request, {}, action_name=action_name)
 
     @pytest.mark.parametrize(
         ("action_name", "expected"),
@@ -1100,7 +1239,7 @@ class TestResolveFormClass:
 
         request = http_request(method="POST")
         with pytest.raises(TypeError, match=expected):
-            _resolve_form_class(bad_factory, request, {}, action_name=action_name)
+            resolve_form_class(bad_factory, request, {}, action_name=action_name)
 
     def test_a_pair_that_is_no_class_and_kwargs_raises(self, http_request) -> None:
         """Only `(cls, init_kwargs)` is the pair form, any other pair is the error."""
@@ -1110,11 +1249,16 @@ class TestResolveFormClass:
 
         request = http_request(method="POST")
         with pytest.raises(TypeError, match="factory must return a Form subclass"):
-            _resolve_form_class(bad_factory, request, {})
+            resolve_form_class(bad_factory, request, {})
 
 
 class _CustomInitForm(django_forms.Form):
     """Form whose constructor takes extra kwargs (mimicking AuthenticationForm)."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=10, required=False)
 
@@ -1135,11 +1279,11 @@ class TestFormClassInitKwargs:
             mock_post = MagicMock()
             mock_post.get.return_value = "ok"
             request = http_request(method="POST", POST=mock_post, FILES=None)
-            form = _construct_form(
+            form = construct_form(
                 _CustomInitForm, {"label_suffix": suffix}, request=request
             )
         else:
-            form = _construct_form(
+            form = construct_form(
                 _CustomInitForm, {"label_suffix": suffix}, request=None
             )
         assert isinstance(form, _CustomInitForm)
@@ -1149,7 +1293,7 @@ class TestFormClassInitKwargs:
         def factory(request: HttpRequest) -> tuple[type[django_forms.Form], dict]:
             return _CustomInitForm, {"label_suffix": "@"}
 
-        ctx_func = _form_action_context_callable(factory)
+        ctx_func = form_action_context_callable(factory)
         request = http_request(method="GET")
         ns = ctx_func(request)
         assert isinstance(ns.form, _CustomInitForm)
@@ -1175,6 +1319,7 @@ class TestFormClassInitKwargs:
                 scope="shared",
                 handler=handler,
                 form_class=factory,
+                public=True,
             )
         )
 
@@ -1192,7 +1337,7 @@ class TestFormClassInitKwargs:
         assert bound.label_suffix == "$"
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestDispatchSharedDepCache:
     """Dispatch threads a single dep_cache through factory, handler, and signals."""
 
@@ -1209,6 +1354,7 @@ class TestDispatchSharedDepCache:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=handler,
+                public=True,
             )
         )
 
@@ -1234,6 +1380,7 @@ class TestDispatchSharedDepCache:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=handler,
+                public=True,
             )
         )
 
@@ -1273,6 +1420,7 @@ class TestDispatchSharedDepCache:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=handler,
+                public=True,
             )
         )
         request = http_request(method="POST", POST=_origin_post())
@@ -1295,6 +1443,11 @@ class TestDispatchSharedDepCache:
             return "w"
 
         class WForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10, required=False)
 
         def factory(widget: str = Depends("widget")) -> type[Form]:
@@ -1309,7 +1462,7 @@ class TestDispatchSharedDepCache:
         dep_stack: list[str] = []
 
         with bound_dependency("widget", make_widget):
-            cls, _ = _resolve_form_class(factory, request, {}, (dep_cache, dep_stack))
+            cls, _ = resolve_form_class(factory, request, {}, (dep_cache, dep_stack))
             assert cls is WForm
             resolved = current_resolver().resolve_dependencies(
                 handler_like, request=request, _cache=dep_cache, _stack=dep_stack
@@ -1378,7 +1531,7 @@ class TestBuildWizardNamespace:
         assert isinstance(result.wizard, DispatchWizard)
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestWizardDispatchViaClient:
     """FormWizard step routing, finalisation, and re-render via the test client."""
 
@@ -1455,6 +1608,9 @@ class TestWizardDispatchViaClient:
 
         class EmptyDispatchWizard(FormWizard):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 steps: ClassVar = []
 
             def done(self, request, cleaned_data) -> HttpResponseRedirect:
@@ -1479,6 +1635,9 @@ class TestWizardDispatchViaClient:
 
         class FailingDoneWizard(FormWizard):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 steps: ClassVar = [
                     ("identity", WizardIdentityStep),
                     ("scope", WizardScopeStep),
@@ -1507,6 +1666,9 @@ class TestWizardDispatchViaClient:
 
         class NoneDoneWizard(FormWizard):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 steps: ClassVar = [
                     ("identity", WizardIdentityStep),
                     ("scope", WizardScopeStep),
@@ -1578,11 +1740,21 @@ class TestWizardDispatchViaClient:
 class PlainIdentityStep(django_forms.Form):
     """First plain-Django step, never registered as an action."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
 class PlainScopeStep(django_forms.Form):
     """Second plain-Django step, never registered as an action."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     scope = django_forms.CharField(max_length=100)
 
@@ -1592,6 +1764,8 @@ class PlainStepsWizard(FormWizard):
 
     class Meta:
         """Two bare Django form steps."""
+
+        public = True
 
         steps: ClassVar = [("identity", PlainIdentityStep), ("scope", PlainScopeStep)]
 
@@ -1654,6 +1828,8 @@ class InjectedDoneWizard(FormWizard):
 
     class Meta:
         """Two ordered steps routed through the wizard backend."""
+
+        public = True
 
         steps: ClassVar = [("identity", WizardIdentityStep), ("scope", WizardScopeStep)]
 
@@ -1746,6 +1922,7 @@ class TestWizardOutcomePayload:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 wizard_class=DispatchWizard,
+                public=True,
             )
         )
         return backend
@@ -1774,7 +1951,7 @@ class TestWizardOutcomePayload:
         outcome = outcomes[-1]
         assert outcome.kind == ActionOutcomeKind.WIZARD_ADVANCE
         assert isinstance(outcome.wizard, DispatchWizard)
-        assert outcome.uid == meta["uid"]
+        assert outcome.uid == meta.uid
         assert outcome.redirect_to == "/request/scope/"
 
     def test_wizard_invalid_outcome_carries_wizard(self, http_request) -> None:
@@ -1790,7 +1967,7 @@ class TestWizardOutcomePayload:
         )
         assert response.status_code == 200
         assert response["X-Next-Form"] == "invalid"
-        assert response["X-Next-Action"] == meta["uid"]
+        assert response["X-Next-Action"] == meta.uid
         outcome = outcomes[-1]
         assert outcome.kind == ActionOutcomeKind.INVALID
         assert isinstance(outcome.wizard, DispatchWizard)
@@ -1818,15 +1995,16 @@ def _writing_handler(*, status: int = 200, fail: bool = False):
     return handler
 
 
-def _atomic_meta(handler, **extra: object) -> dict[str, object]:
-    return {
-        "name": "atomic_probe",
-        "uid": "atomic_probe_uid",
-        "file_path": _FAKE_FILE,
-        "scope": "shared",
-        "handler": handler,
+def _atomic_meta(handler, **extra: object) -> ActionMeta:
+    return ActionMeta(
+        name="atomic_probe",
+        uid="atomic_probe_uid",
+        file_path=_FAKE_FILE,
+        scope="shared",
+        handler=handler,
+        public=True,
         **extra,
-    }
+    )
 
 
 def _post(http_request):
@@ -1910,6 +2088,7 @@ class TestActionTransaction:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 handler=_writing_handler(),
+                public=True,
             )
         )
         meta = backend.get_meta("atomic_probe")
@@ -1918,7 +2097,9 @@ class TestActionTransaction:
             connections.settings["default"], {"ATOMIC_REQUESTS": atomic_requests}
         ):
             view = BaseHandler().make_view_atomic(backend._action_view)
-        view(_post(http_request), uid=meta["uid"])
+        request = _post(http_request)
+        request._dont_enforce_csrf_checks = True
+        view(request, uid=meta.uid)
         assert view is backend._action_view
         assert _ACTION_EVENTS == ["atomic=True", "commit"]
 
@@ -1928,6 +2109,7 @@ class _RecordingGroupForm(ModelForm):
 
     class Meta:
         abstract = True
+        public = True
         model = Group
         fields = ("name",)
 

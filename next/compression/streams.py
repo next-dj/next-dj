@@ -178,7 +178,7 @@ class StreamEncoding:
     ) -> AsyncGenerator[bytes, None]:
         """Yield `chunks` encoded, flushed at `FLUSH_BYTES` or after a `quiet` pause.
 
-        The first chunk flushes at once, and unflushed bytes wait `quiet` at most.
+        The first chunk flushes at once, and every flush carries its own filler.
         """
         reader = _Reader(aiter(chunks))
         held = 0
@@ -187,17 +187,17 @@ class StreamEncoding:
             while (chunk := await reader.read(quiet if held else None)) is not None:
                 if chunk is _QUIET:
                     held = 0
-                    yield self._compressor.flush()
+                    yield self._flush()
                     continue
                 data = await self._afed(chunk)
                 held += len(chunk)
                 if first or held >= FLUSH_BYTES:
-                    data += self._compressor.flush()
+                    data += self._flush()
                     held = 0
                     first = False
                 if data:
                     yield data
-            tail = self.end()
+            tail = (self._pad() if held else b"") + self.end()
             if tail:
                 yield tail
         finally:
@@ -205,6 +205,15 @@ class StreamEncoding:
             aclose = getattr(chunks, "aclose", None)
             if callable(aclose):
                 await aclose()
+
+    def _pad(self) -> bytes:
+        """Return fresh filler compressed into the stream, empty where none fits."""
+        filler = _filler(self._frame, self._limit)
+        return self._compressor.compress(filler) if filler else b""
+
+    def _flush(self) -> bytes:
+        """Return the held writes flushed behind fresh filler, one length per flush."""
+        return self._pad() + self._compressor.flush()
 
     async def _afed(self, chunk: bytes) -> bytes:
         compress = self._compressor.compress

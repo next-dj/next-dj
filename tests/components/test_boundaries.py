@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 from django.template import Context, Engine, Template, TemplateSyntaxError
 from django.template.base import NodeList
-from django.test import Client, override_settings
+from django.test import override_settings
 
 from next.assets import AssetCollector, ScriptInjectionPolicy
 from next.assets.assets import CollectedAsset
@@ -482,8 +482,8 @@ def widget_pages(tmp_path: Path) -> Iterator[Path]:
 class TestPage:
     """A contained failure keeps the page up and every shared cache away."""
 
-    def test_the_page_renders_the_error_ui_and_goes_private(self) -> None:
-        response = Client().get("/home/")
+    def test_the_page_renders_the_error_ui_and_goes_private(self, client) -> None:
+        response = client.get("/home/")
         body = response.content.decode()
         assert response.status_code == 200
         assert '[<div id="b-' in body

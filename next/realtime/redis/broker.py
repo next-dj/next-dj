@@ -7,12 +7,8 @@ import json
 import logging
 import math
 import secrets
-import threading
 import time
-import weakref
 from collections.abc import (
-    AsyncGenerator,
-    AsyncIterator,
     Awaitable,
     Callable,
     Coroutine,
@@ -24,7 +20,6 @@ from collections.abc import (
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
-    asynccontextmanager,
     contextmanager,
 )
 from types import ModuleType, TracebackType
@@ -35,10 +30,11 @@ from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
-from next.caches import FORK
+from next.caches import FORK, lock
 from next.conf.checks import errors_for_unknown_keys
+from next.conf.shapes import is_int, non_negative_number
 from next.partial.envelope import Envelope
-from next.realtime.backends import BROKER_OPTIONS, BrokerBackend
+from next.realtime.backends import BROKER_OPTIONS, BrokerBackend, queue_size_errors
 from next.realtime.codes import (
     E_REALTIME_REDIS_CLIENT_INVALID,
     E_REALTIME_REDIS_HEALTH_INTERVAL_INVALID,
@@ -46,9 +42,9 @@ from next.realtime.codes import (
     E_REALTIME_REDIS_PREFIX_INVALID,
     E_REALTIME_REDIS_SUBSCRIBE_MAX_INVALID,
     E_REALTIME_REDIS_URL_INVALID,
-    W_REALTIME_REDIS_POOL_UNBOUNDED,
 )
 from next.realtime.errors import BrokerConnectionError
+from next.realtime.hub import BrokerFeed
 from next.realtime.lifecycle import apublished, published
 from next.realtime.messages import Message, Position, validate_topic, validate_topics
 from next.realtime.replay import INCOMPLETE, Replay, replay_after, replay_window
@@ -62,17 +58,8 @@ from next.realtime.roster import (
     presence_event,
     snapshot_message,
 )
-from next.utils import is_int, non_negative_number
 
-from .pubsub import (
-    AsyncPubSub,
-    PubSub,
-    aconfirm,
-    amessages,
-    confirm,
-    decode_message,
-    messages,
-)
+from .pubsub import AsyncPubSub, PubSub, RedisFeed, confirm, decode_message, messages
 from .scripts import AsyncScripts, ScriptClient, Scripts, SyncScripts
 
 
@@ -82,7 +69,14 @@ _DEFAULT_URL = "redis://localhost:6379/0"
 _DEFAULT_PREFIX = "next"
 _DEFAULT_HEALTH_CHECK_INTERVAL = 10.0
 _OPTIONS: Final = frozenset(
-    {"URL", "PREFIX", "HEALTH_CHECK_INTERVAL", "CLIENT", "SUBSCRIBE_MAX_CONNECTIONS"}
+    {
+        "URL",
+        "PREFIX",
+        "HEALTH_CHECK_INTERVAL",
+        "CLIENT",
+        "SUBSCRIBE_MAX_CONNECTIONS",
+        "QUEUE_SIZE",
+    }
 )
 _BRACES = frozenset("{}")
 _POOL_EXHAUSTED = (
@@ -91,7 +85,7 @@ _POOL_EXHAUSTED = (
 )
 _SUBSCRIPTIONS_EXHAUSTED = (
     "The Redis subscription pool is exhausted, so a new stream is refused. Raise "
-    "REALTIME.BROKER.OPTIONS.SUBSCRIBE_MAX_CONNECTIONS to serve more open streams."
+    "REALTIME.BROKER.OPTIONS.SUBSCRIBE_MAX_CONNECTIONS to serve more blocking streams."
 )
 _INVALID_LIMIT: Final = (
     f"{BROKER_OPTIONS}['SUBSCRIBE_MAX_CONNECTIONS'] must be a positive integer."
@@ -101,8 +95,6 @@ _HOLE = "\x00detail\x00"
 
 class _Pipeline(Protocol):
     def hmget(self, name: str, *keys: str) -> object: ...
-
-    def lrange(self, name: str, start: int, end: int) -> object: ...
 
 
 class _SyncPipeline(_Pipeline, Protocol):
@@ -238,7 +230,7 @@ class _TransportFailures:
 class RedisBroker(BrokerBackend, PresenceWindow):
     """Deliver messages across processes through Redis Pub/Sub.
 
-    Streams hold connections of their own pool, so open streams never starve publish.
+    A loop reads its topics over one Pub/Sub connection, apart from the command pool.
     """
 
     def __init__(
@@ -314,13 +306,13 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         self._async_clients: WeakKeyDictionary[
             asyncio.AbstractEventLoop, _LoopClient
         ] = WeakKeyDictionary()
-        self._async_lock = threading.Lock()
-        _BROKERS.add(self)
+        self._async_lock = lock()
+        FORK.attach(self.forget_clients)
 
     @classmethod
     @override
     def check_options(cls, options: Mapping[str, object]) -> list[CheckMessage]:
-        """Check the dependency, URL, prefix, interval, client and stream pool limit.
+        """Check the dependency, URL, prefix, interval, client and both pool limits.
 
         A subclass may read keys of its own, so only this class reports unknown keys.
         """
@@ -331,6 +323,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
             if cls is RedisBroker
             else []
         )
+        errors.extend(queue_size_errors(options))
         if importlib.util.find_spec("redis") is None:
             errors.append(
                 E_REALTIME_REDIS_PACKAGE_MISSING.emit(
@@ -386,29 +379,6 @@ class RedisBroker(BrokerBackend, PresenceWindow):
             )
         return errors
 
-    @classmethod
-    @override
-    def check_deployment(cls, options: Mapping[str, object]) -> list[CheckMessage]:
-        """Warn on the redis-py default stream pool (`next.realtime.W008`)."""
-        client = options.get("CLIENT")
-        if "SUBSCRIBE_MAX_CONNECTIONS" in options or (
-            isinstance(client, Mapping) and "max_connections" in client
-        ):
-            return []
-        return [
-            W_REALTIME_REDIS_POOL_UNBOUNDED.emit(
-                f"{cls.__qualname__} sets no connection limit, so each process serves "
-                "at most 100 open streams, the redis-py pool default, and refuses the "
-                "next one.",
-                hint=(
-                    f"Set {BROKER_OPTIONS}['SUBSCRIBE_MAX_CONNECTIONS'] to the open "
-                    "streams one process serves, which caps the subscription pool "
-                    "apart from the command pool."
-                ),
-                obj=settings,
-            )
-        ]
-
     def create_client(
         self, url: str, options: Mapping[str, object], *, asynchronous: bool
     ) -> object:
@@ -443,20 +413,22 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         return {**self._client_options, "max_connections": limit}
 
     @override
-    def publish(self, topic: str, envelope: Envelope) -> Message:
+    def publish(self, topic: str, envelope: Envelope, *, gap: int = 0) -> Message:
         """Atomically number and publish one envelope on a topic."""
         envelope = self.validate_publication(topic, envelope)
         published_at = time.time()
         with self._failures:
             row = self._scripts.publish(
                 keys=[self._sequence_key(topic), self._log_key(topic)],
-                args=self._script_args(topic, envelope, published_at),
+                args=self._script_args(topic, envelope, published_at, gap),
             )
         seq, epoch = cast("list[str]", row)
         return Message(topic, int(seq), envelope, published_at, epoch)
 
     @override
-    async def apublish(self, topic: str, envelope: Envelope) -> Message:
+    async def apublish(
+        self, topic: str, envelope: Envelope, *, gap: int = 0
+    ) -> Message:
         """Atomically number and publish one envelope through this loop's client."""
         envelope = self.validate_publication(topic, envelope)
         published_at = time.time()
@@ -464,7 +436,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         with self._failures:
             row = await scripts.publish(
                 keys=[self._sequence_key(topic), self._log_key(topic)],
-                args=self._script_args(topic, envelope, published_at),
+                args=self._script_args(topic, envelope, published_at, gap),
             )
         seq, epoch = cast("list[str]", row)
         return Message(topic, int(seq), envelope, published_at, epoch)
@@ -500,24 +472,14 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         return subscription()
 
     @override
-    def asubscribe(
-        self, topics: Sequence[str], *, timeout: float
-    ) -> AbstractAsyncContextManager[AsyncIterator[Message | None]]:
-        """Subscribe asynchronously once Redis confirms every channel."""
-        channels = self._channels(topics)
-
-        @asynccontextmanager
-        async def subscription() -> AsyncGenerator[AsyncIterator[Message | None]]:
-            pubsub = self._loop_client().subscriber.pubsub()
-            try:
-                with self._subscribe_failures:
-                    await pubsub.subscribe(*channels)
-                    buffered = await aconfirm(pubsub, channels)
-                yield amessages(pubsub, buffered, timeout, self._subscribe_failures)
-            finally:
-                await pubsub.aclose()
-
-        return subscription()
+    def open_feed(self, probe: float) -> BrokerFeed:
+        """Open the running loop's feed on one connection of its stream pool."""
+        return RedisFeed(
+            self._loop_client().subscriber.pubsub(),
+            self._channel,
+            probe=probe,
+            failures=self._subscribe_failures,
+        )
 
     @override
     def positions(self, topics: Sequence[str]) -> dict[str, Position]:
@@ -543,51 +505,29 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         return self._positions(selected, rows)
 
     def replay(self, topic: str, after: Position) -> Replay:
-        """Read the topic position and its log in one transaction, then cut the gap."""
+        """Read the position and only the missed tail of the log in one script."""
         validate_topic(topic)
         if not self.replay_size:
             return INCOMPLETE
-        pipe = self._redis.pipeline(transaction=True)
-        pipe.hmget(self._sequence_key(topic), "seq", "epoch")
-        pipe.lrange(self._log_key(topic), 0, -1)
         with self._failures:
-            row, logged = pipe.execute()
-        return self._replay(topic, after, row, logged)
+            row = self._scripts.replay(
+                keys=[self._sequence_key(topic), self._log_key(topic)],
+                args=[after.epoch, str(after.seq)],
+            )
+        return _replayed(after, cast("list[Any]", row))
 
     async def areplay(self, topic: str, after: Position) -> Replay:
-        """Read the topic position and its log in one asynchronous transaction."""
+        """Read the position and the missed tail through this loop's client."""
         validate_topic(topic)
         if not self.replay_size:
             return INCOMPLETE
-        client = self._loop_client().client
+        scripts = self._loop_client().scripts
         with self._failures:
-            async with client.pipeline(transaction=True) as pipe:
-                pipe.hmget(self._sequence_key(topic), "seq", "epoch")
-                pipe.lrange(self._log_key(topic), 0, -1)
-                row, logged = await pipe.execute()
-        return self._replay(topic, after, row, logged)
-
-    def _replay(
-        self,
-        topic: str,
-        after: Position,
-        row: Sequence[str | None],
-        logged: Sequence[str],
-    ) -> Replay:
-        """Decode the newest-first log down to the cursor and compare the two."""
-        current = self._positions((topic,), (row,))[topic]
-        if after.epoch != current.epoch:
-            return INCOMPLETE
-        found: list[Message] = []
-        for payload in logged:
-            message = decode_message(payload)
-            if message is None:
-                continue
-            if message.seq <= after.seq:
-                break
-            found.append(message)
-        found.reverse()
-        return replay_after(after, current, found)
+            row = await scripts.replay(
+                keys=[self._sequence_key(topic), self._log_key(topic)],
+                args=[after.epoch, str(after.seq)],
+            )
+        return _replayed(after, cast("list[Any]", row))
 
     def join(
         self, topic: str, connection: str, member: Member | None, ttl: float
@@ -630,6 +570,43 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         if claimed:
             self.schedule_presence(topic)
         return bool(present)
+
+    def touch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch every topic in one pipelined round trip, returning those pruned."""
+        calls = [self._touch_call(topic, connection, ttl) for topic in topics]
+        pipe = self._redis.pipeline(transaction=False)
+        for keys, args in calls:
+            self._scripts.touch(keys=keys, args=args, client=pipe)
+        with self._failures:
+            rows = pipe.execute()
+        return self._touched(topics, rows)
+
+    async def atouch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch every topic in one pipelined round trip through this loop's client."""
+        calls = [self._touch_call(topic, connection, ttl) for topic in topics]
+        entry = self._loop_client()
+        with self._failures:
+            async with entry.client.pipeline(transaction=False) as pipe:
+                for keys, args in calls:
+                    await entry.scripts.touch(keys=keys, args=args, client=pipe)
+                rows = await pipe.execute()
+        return self._touched(topics, rows)
+
+    def _touched(
+        self, topics: Sequence[str], rows: Sequence[Sequence[int]]
+    ) -> tuple[str, ...]:
+        """Schedule the claimed windows and return the topics that held no record."""
+        pruned: list[str] = []
+        for topic, (present, claimed) in zip(topics, rows, strict=True):
+            if claimed:
+                self.schedule_presence(topic)
+            if not present:
+                pruned.append(topic)
+        return tuple(pruned)
 
     def leave(self, topic: str, connection: str) -> None:
         """Forget a connection in one script that also prunes and claims the window."""
@@ -760,8 +737,9 @@ class RedisBroker(BrokerBackend, PresenceWindow):
 
     @override
     def close(self) -> None:
-        """Close the sync pools and schedule the close of clients on live loops."""
+        """Close the sync pools and schedule the close of hubs and clients on loops."""
         self.presence_schedule.close()
+        self.hubs.close()
         self._release()
 
     @override
@@ -771,6 +749,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         The clients of other loops close on theirs, the sync pools in a worker thread.
         """
         await self.presence_schedule.aclose(self.aannounce_presence)
+        await self.hubs.aclose()
         with self._async_lock:
             entry = self._async_clients.pop(asyncio.get_running_loop(), None)
         if entry is not None:
@@ -801,7 +780,6 @@ class RedisBroker(BrokerBackend, PresenceWindow):
 
     def forget_clients(self) -> None:
         """Drop the async clients a forked child inherits from its parent's loops."""
-        self._async_lock = threading.Lock()
         self._async_clients = WeakKeyDictionary()
 
     def _loop_client(self) -> _LoopClient:
@@ -849,7 +827,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         return tuple(self._channel(topic) for topic in selected)
 
     def _script_args(
-        self, topic: str, envelope: Envelope, published_at: float
+        self, topic: str, envelope: Envelope, published_at: float, gap: int
     ) -> list[str]:
         body = {
             "topic": topic,
@@ -861,6 +839,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
             json.dumps(body, separators=(",", ":")),
             secrets.token_hex(8),
             *self._window_args,
+            str(gap),
         ]
 
     @staticmethod
@@ -871,6 +850,19 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         for topic, (seq, epoch) in zip(topics, rows, strict=True):
             positions[topic] = Position(epoch or "", 0 if seq is None else int(seq))
         return positions
+
+
+def _replayed(after: Position, row: Sequence[Any]) -> Replay:
+    """Decode a replay script's position, verdict and newest-first missed messages."""
+    seq, epoch, complete, *logged = row
+    if not complete:
+        return INCOMPLETE
+    found = [
+        message
+        for message in (decode_message(payload) for payload in reversed(logged))
+        if message is not None
+    ]
+    return replay_after(after, Position(epoch, int(seq)), found)
 
 
 def _milliseconds(seconds: float) -> str:
@@ -900,18 +892,6 @@ def _members(payloads: Sequence[Any]) -> tuple[Member, ...]:
         for member in (decode_member(payload) for payload in payloads)
         if member is not None
     )
-
-
-_BROKERS: weakref.WeakSet[RedisBroker] = weakref.WeakSet()
-
-
-def _forget_async_clients() -> None:
-    """Reset per-loop client caches in a forked child."""
-    for broker in tuple(_BROKERS):
-        broker.forget_clients()
-
-
-FORK.attach(_forget_async_clients)
 
 
 __all__ = [

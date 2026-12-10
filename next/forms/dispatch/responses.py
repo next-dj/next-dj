@@ -32,7 +32,7 @@ if TYPE_CHECKING:
         def get_success_message(self, cleaned_data: dict[str, Any]) -> str | None: ...
 
 
-_HTTP_ERROR_FLOOR = 400
+HTTP_ERROR_FLOOR = 400
 
 MISSING_ORIGIN: Final = "Missing or invalid _next_form_origin"
 """The 400 of an action POST whose origin is absent or resolves to no route."""
@@ -68,7 +68,7 @@ class ActionOutcome:
     origin: str | None = None
 
 
-def _send_success_message(
+def send_success_message(
     request: "HttpRequest", source: object, cleaned_data: dict[str, Any]
 ) -> None:
     """Flash the declared success message through django.contrib.messages."""
@@ -77,21 +77,6 @@ def _send_success_message(
     message = cast("_SuccessMessageSource", source).get_success_message(cleaned_data)
     if message:
         messages.success(request, message)
-
-
-def _flash_success_before_rerender(
-    request: "HttpRequest",
-    source: object,
-    cleaned_data: dict[str, Any],
-    raw: HttpResponseBase | str | None,
-    page_path: "Path | None",
-) -> bool:
-    """Flash the success message ahead of an in-place origin re-render."""
-    # A None result re-renders at once, so the message must reach the store first.
-    if raw is None and page_path is not None:
-        _send_success_message(request, source, cleaned_data)
-        return True
-    return False
 
 
 def _handler_label(handler: "Callable[..., object] | str") -> str:
@@ -104,7 +89,7 @@ def _handler_label(handler: "Callable[..., object] | str") -> str:
     return label if filename is None else f"{label} ({filename})"
 
 
-def _normalize_handler_response(
+def normalize_handler_response(
     raw: object, handler: "Callable[..., object] | str"
 ) -> HttpResponseBase | str | None:
     """Coerce handler output to a response, a string or `None`, refusing any other."""
@@ -164,7 +149,7 @@ def ensure_http_response(
         if action_name is None
         else f"the handler of action {action_name!r}"
     )
-    response = _normalize_handler_response(response, handler)
+    response = normalize_handler_response(response, handler)
 
     if response is None:
         if request and action_name and backend:

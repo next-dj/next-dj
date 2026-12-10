@@ -32,7 +32,7 @@ from next.urls import (
     UrlByAnnotationProvider,
     UrlKwargsProvider,
 )
-from next.urls.parser import _coerce_url_value
+from next.urls.parser import text_reader
 from tests.support import (
     COERCE_URL_VALUE_CASES,
     URL_BY_ANNOTATION_RESOLVE_CASES,
@@ -200,13 +200,13 @@ class TestUrlKwargsProvider:
         assert provider.resolve(param, ctx) == case.expected
 
 
-class TestCoerceUrlValue:
-    """Table-driven checks for ``_coerce_url_value``."""
+class TestTextReader:
+    """Table-driven checks for the reader ``text_reader`` builds."""
 
     @pytest.mark.parametrize("case", COERCE_URL_VALUE_CASES, ids=lambda case: case.id)
     def test_coerce(self, case: CoerceUrlValueCase) -> None:
         """Apply the coercion of each type, passing on a value already of it."""
-        assert _coerce_url_value(case.raw, case.hint, "value") == case.expected
+        assert text_reader(case.hint, "value")(case.raw) == case.expected
 
 
 class TestUrlByAnnotationProvider:

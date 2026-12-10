@@ -12,6 +12,7 @@ from django.contrib.staticfiles.storage import StaticFilesStorage
 
 from next.assets import default_kinds, default_placeholders
 from next.assets.discovery import default_stems
+from next.components.info import ComponentInfo
 from next.deps import provider_registry
 from next.deps.resolver import _RESOLVER, current_resolver
 from tests.support.backends import TEST_ROOT_KEY
@@ -29,14 +30,6 @@ if TYPE_CHECKING:
     )
 
     import pytest
-
-
-def _advance_version(registry: object, *, reached: int = 0) -> None:
-    """Leave the version of `registry` past every generation it has carried.
-
-    Two states sharing a version would let a stale plan read as fresh.
-    """
-    registry._version = max(registry.version, reached) + 1
 
 
 @contextmanager
@@ -97,7 +90,7 @@ def bound_dependency(
 def restored_asset_registries() -> Generator[None, None, None]:
     """Put the stem, kind, and slot registries back the way the body found them.
 
-    An asset plan's generation check compares against them, so the counter advances.
+    An asset plan's generation check compares against them, so the restore is a change.
     """
     registries = (default_stems, default_kinds, default_placeholders)
     saved = [copy.deepcopy(registry.__dict__) for registry in registries]
@@ -105,10 +98,38 @@ def restored_asset_registries() -> Generator[None, None, None]:
         yield
     finally:
         for registry, state in zip(registries, saved, strict=True):
-            reached = registry.version
             registry.__dict__.clear()
             registry.__dict__.update(state)
-            _advance_version(registry, reached=reached)
+            registry.changed()
+
+
+def _scanned_components(
+    sources: AbstractSet[Path], pages: Iterable[Path | tuple[Path, str | None]]
+) -> list[ComponentInfo]:
+    """Return the component a scan finds behind each source, scoped to its page tree.
+
+    A source outside every page tree scans as a global component of its parent.
+    """
+    roots = [root[0] if isinstance(root, tuple) else root for root in pages]
+    infos: list[ComponentInfo] = []
+    for source in sorted(sources):
+        folder = source.parent
+        root = next((r for r in roots if folder.is_relative_to(r)), None)
+        scope_root = folder.parent if root is None else root
+        relative = (
+            folder.parent.parent.relative_to(scope_root).as_posix() if root else ""
+        )
+        infos.append(
+            ComponentInfo(
+                name=folder.name,
+                scope_root=scope_root,
+                scope_relative="" if relative == "." else relative,
+                template_path=source if source.suffix == ".djx" else None,
+                module_path=source if source.suffix == ".py" else None,
+                is_simple=False,
+            )
+        )
+    return infos
 
 
 @contextmanager
@@ -141,8 +162,8 @@ def patched_watch_sources(
             return_value=set(layouts),
         ),
         patch(
-            "next.assets.finders.get_component_paths_for_watch",
-            return_value=set(components),
+            "next.assets.finders.get_component_infos_for_watch",
+            return_value=_scanned_components(components, pages),
         ),
     ):
         yield
@@ -240,8 +261,10 @@ def patch_checks_route_manager_with_routers(
 
 
 @contextmanager
-def patch_checks_components_manager(*fake_backends) -> Generator[MagicMock, None, None]:
-    """Patch components-check settings and `ComponentsManager` with fake backends."""
+def patch_checks_components_manager(
+    *fake_backends, module: str = "next.components.checks"
+) -> Generator[MagicMock, None, None]:
+    """Patch settings and `ComponentsManager` with fake backends in a check module."""
     mock_ns = next_framework_settings_stand_in(
         COMPONENT_BACKENDS=[
             {
@@ -254,10 +277,8 @@ def patch_checks_components_manager(*fake_backends) -> Generator[MagicMock, None
     mock_manager = MagicMock()
     mock_manager.backends = tuple(fake_backends)
     with (
-        patch("next.components.checks.next_framework_settings", mock_ns),
-        patch(
-            "next.components.checks.get_components_manager", return_value=mock_manager
-        ),
+        patch(f"{module}.next_framework_settings", mock_ns),
+        patch(f"{module}.get_components_manager", return_value=mock_manager),
     ):
         yield mock_manager
 

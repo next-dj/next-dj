@@ -1,7 +1,7 @@
-.. _topics-assets-assets:
+.. _topics-assets:
 
 Assets
-=============
+======
 
 The asset pipeline discovers co-located CSS, JS, and module files, deduplicates them within a request, and injects them into HTML.
 

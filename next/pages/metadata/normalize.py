@@ -18,8 +18,8 @@ from typing import (
     get_type_hints,
 )
 
+from next.conf.shapes import is_int
 from next.deps.introspect import union_arms
-from next.utils import is_int
 
 from .dicts import (
     AlternatesDict,

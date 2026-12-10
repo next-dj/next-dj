@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.http.response import HttpResponseBase
-from django.test import Client
 
 from next.defer.lifecycle import boundary_token
 from next.lifecycle import PageCall, lifecycle
@@ -205,8 +204,8 @@ def remember_redirect(get_response):
 class TestForeignRequestNext:
     """A project middleware that claims `request.next` fails the page view by name."""
 
-    def test_the_page_view_names_the_attribute(self, settings) -> None:
+    def test_the_page_view_names_the_attribute(self, settings, client) -> None:
         settings.MIDDLEWARE = [*settings.MIDDLEWARE, f"{__name__}.remember_redirect"]
         owned = re.escape("next.dj owns request.next and refuses any other value")
         with pytest.raises(ImproperlyConfigured, match=owned):
-            Client().get("/")
+            client.get("/")

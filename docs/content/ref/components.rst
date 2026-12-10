@@ -74,7 +74,7 @@ Manager
 
 ``backends`` is the configured list in consultation order, and ``reload`` rebuilds it from the current ``NEXT_FRAMEWORK``.
 A framework settings reload does not rebuild the manager, it drops the cached backends along with the render pipeline and the router-walk claims, and the next access rebuilds them.
-``reload`` is therefore for a caller that swaps ``COMPONENT_BACKENDS`` some other way and wants the list rebuilt on the spot, which is what ``next.testing.reset_components`` does.
+``reload`` is therefore for a caller that swaps ``COMPONENT_BACKENDS`` some other way and wants the list rebuilt on the spot.
 ``reload(notify=False)`` builds the same list without sending ``component_backend_loaded`` for any of the instances, which is what a caller reloading from inside a receiver of that signal passes to avoid re-entering it.
 
 .. autoclass:: next.components.ComponentsManager

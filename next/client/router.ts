@@ -48,21 +48,21 @@ import {
   asUrl,
   bare,
   blank,
+  bounded,
   isRecord,
   mime,
   says,
   uid,
   webUrl,
 } from "./protocol";
-import type { Entry, PartialError } from "./protocol";
+import type { Entry, PartialError, RequestKind } from "./protocol";
 import { isPage, readTable } from "./routes";
 import type { Table } from "./routes";
 import { submitUrl } from "./submit";
 import type { Answer } from "./navigation";
-import type { FetchAdapter, Outcome } from "./wire";
+import type { Outcome } from "./wire";
 
 export interface RouterHost {
-  fetch: FetchAdapter;
   listen(on: (event: Event) => void): () => void;
   /** Call back each time the scroll height changes, until the signal aborts. */
   grown(on: () => void, signal: AbortSignal): void;
@@ -112,15 +112,23 @@ export interface Settings {
 }
 
 /** A request already on its way for a page, its answer never rejecting. */
-export interface Flight {
-  answer: Promise<Response | undefined>;
+export interface Flight<T = Response> {
+  answer: Promise<T | undefined>;
   stop: () => void;
+}
+
+/** A prefetched envelope and the response it came with. */
+export interface Kept {
+  raw: Record<string, unknown>;
+  response: Response;
 }
 
 export interface Prefetched {
   raw?: Record<string, unknown> | undefined;
   response?: Response | undefined;
   flight?: Flight | undefined;
+  // A prefetch still on its way, adopted when it answers before the page request does.
+  pending?: Flight<Kept> | undefined;
 }
 
 /** The view transition and the slot swap around one landing envelope. */
@@ -143,9 +151,11 @@ export interface HistoryHost extends Pick<
   | "nonce"
   | "rested"
   | "rest"
+  | "arm"
+  | "exchange"
+  | "backoff"
 > {
   partial: Pick<PartialSurface, "apply" | "layers">;
-  fetch: FetchAdapter;
   settings: () => Settings;
   context: () => Readonly<Record<string, unknown>>;
   region: (target: Target) => Bounds | undefined;
@@ -164,7 +174,7 @@ export interface HistoryHost extends Pick<
 
 /** The prefetch of the intent chunk, the cache a visit takes its answer from. */
 export interface Prefetcher {
-  take(href: string): Prefetched | Promise<Prefetched | undefined> | undefined;
+  take(href: string): Prefetched | undefined;
   prefetch(href: string): Promise<void>;
   drop(): void;
 }
@@ -194,6 +204,8 @@ export type RouterKernel = Pick<
   | "headers"
   | "version"
   | "arm"
+  | "exchange"
+  | "backoff"
   | "parse"
   | "sweep"
   | "rested"
@@ -276,6 +288,8 @@ interface Visit {
 }
 
 const IDLE = 2000;
+// How long a scroll restore waits for the page to grow tall enough.
+const SETTLE = 5000;
 const DROPPED: Outcome = { status: "dropped", applied: false };
 const PENDING = ATTR_PENDING;
 const NAVIGATING = ATTR_NAVIGATING;
@@ -353,10 +367,17 @@ const region = (kit: Kit, target: Target): Bounds | undefined =>
 async function loadTable(kit: Kit): Promise<void> {
   const { routes } = kit.state.cfg;
   if (!routes) return;
+  const controller = new AbortController();
+  const disarm = kit.kernel.arm(controller);
   try {
-    const response = await kit.host().fetch(routes, { mode: "same-origin" });
+    const { signal } = controller;
+    const response = await kit.kernel.exchange(routes, {
+      signal,
+      kind: "routes",
+      plain: true,
+    });
     if (!response.ok) throw new Error(`route table answered ${response.status}`);
-    kit.state.table = readTable(await response.json());
+    kit.state.table = readTable(await bounded(response.json(), signal));
   } catch (error) {
     // Without its table the router leaves every link to the browser, and says so.
     kit.kernel.fire("partial:error", {
@@ -364,6 +385,8 @@ async function loadTable(kit: Kit): Promise<void> {
       url: routes,
       error,
     } satisfies PartialError);
+  } finally {
+    disarm();
   }
 }
 
@@ -388,13 +411,16 @@ function requestPage(
   kit: Kit,
   href: string,
   signal: AbortSignal,
-  extra: Record<string, string> = {},
+  extra?: Record<string, string>,
+  kind: RequestKind = "navigation",
 ): Promise<Response> {
   const { cfg, chain } = kit.state;
   const declared = chain.slice(0, MAX_LAYOUTS).map(([id, digest]) => `${id}.${digest}`);
   while (declared.join().length > 1024) declared.pop();
-  return kit.host().fetch(href, {
-    headers: kit.kernel.headers({
+  return kit.kernel.exchange(href, {
+    signal,
+    kind,
+    headers: {
       [HEADER_NAVIGATE]: "1",
       [HEADER_LAYOUTS]: declared.join(),
       [HEADER_ORIGIN]: pathOf(location),
@@ -402,9 +428,9 @@ function requestPage(
         ? { [HEADER_ACCEPT]: STREAM_ACCEPT }
         : {}),
       ...extra,
-    }),
-    signal,
-    mode: "same-origin",
+    },
+    // A prefetch asks with its extra headers, and the breaker holds it back.
+    speculative: extra !== undefined,
   });
 }
 
@@ -480,19 +506,31 @@ function commit(
   kit.kernel.sweep();
 }
 
-// A scroll the page is still too short for lands as the page grows, until the page has
-// loaded, the visitor scrolls, presses or types, or another navigation starts.
-function settle(kit: Kit, restore: () => boolean): void {
+// A scroll the page is still too short for lands as the page grows, until the deadline,
+// a scroll the restore did not make, a press or a key, or another navigation.
+function settle(kit: Kit, restore: () => boolean, again = restore): void {
   const { state } = kit;
   state.unscroll();
   if (restore()) return;
   const controller = new AbortController();
   const { signal } = controller;
   const stop = (state.unscroll = (): void => controller.abort());
+  const timer = setTimeout(stop, SETTLE);
+  signal.addEventListener("abort", () => clearTimeout(timer));
+  // Where the restore left the window, so a scroll landing elsewhere is the visitor's.
+  let at = scrollY;
   kit.host().grown(() => {
-    if (restore()) stop();
+    if (again()) stop();
+    else at = scrollY;
   }, signal);
-  for (const type of ["load", "wheel", "touchstart", "keydown", "mousedown"])
+  addEventListener(
+    "scroll",
+    () => {
+      if (scrollY !== at) stop();
+    },
+    { signal, passive: true },
+  );
+  for (const type of ["wheel", "touchstart", "keydown", "mousedown"])
     addEventListener(type, stop, { signal, capture: true });
 }
 
@@ -500,9 +538,15 @@ function settle(kit: Kit, restore: () => boolean): void {
 function arrive(kit: Kit, visit: Visit, nodes: readonly Element[]): void {
   const { state, history } = kit;
   const { pop, scroll } = visit.how;
-  const restoreScroll = (): boolean =>
-    pop ? history.place(visit.from) : history.top(visit.url.hash);
-  if (scroll !== false) settle(kit, restoreScroll);
+  const { hash } = visit.url;
+  // A fragment still missing is waited for, with no jump back to the top as it grows.
+  if (scroll !== false && pop) settle(kit, () => history.place(visit.from));
+  else if (scroll !== false)
+    settle(
+      kit,
+      () => history.top(hash),
+      () => history.reveal(hash),
+    );
   if (pop || scroll === false || !(state.focus ?? history.focus)(nodes))
     (state.announce ?? history.announce)(document.title);
   visit.clearProgress();
@@ -571,10 +615,11 @@ function landEnvelope(
             visitHard(kit, visit, new Error("not applied"));
             return resolve(DROPPED);
           }
-          resolve({ status: "ok", applied: true, envelope });
+          // An error page lands like any other, keeping the status it answered with.
+          resolve({ status: response.ok ? "ok" : "error", applied: true, envelope });
           if (!layouts) return;
           if (envelope.csrf) flush(kit);
-          commit(kit, record, layouts, keepable);
+          commit(kit, record, layouts, keepable && response.ok);
           if (first) arrive(kit, visit, nodes);
         },
       });
@@ -586,27 +631,50 @@ function landEnvelope(
 }
 
 // The page itself: a pressed flight's answer, a request, or a plain document for a URL a
-// shared cache may hold, each read as the envelope, stream or markup it is.
-async function fetchPage(kit: Kit, visit: Visit, found?: Prefetched): Promise<void> {
+// shared cache may hold, each read as the envelope, stream or markup it is. An error
+// answer lands as the page it carries, and only a 409 of another release loads hard.
+async function fetchPage(
+  kit: Kit,
+  visit: Visit,
+  found: Prefetched | undefined,
+  signal: AbortSignal,
+  answered: () => void,
+): Promise<void> {
   const { kernel, state, history } = kit;
-  const { target, signal } = visit;
+  const { target } = visit;
   const path = pathOf(target);
   try {
     const plainly = history.plain(path);
     if (plainly) found?.flight?.stop();
-    const response = plainly
-      ? await kit.host().fetch(target.href, { signal, mode: "same-origin" })
-      : ((found?.flight && (await found.flight.answer)) ??
-        (await requestPage(kit, target.href, signal)));
+    // No await without a flight, so the request leaves before another visit can start.
+    let response: Response | undefined;
+    if (plainly)
+      response = await kernel.exchange(target.href, {
+        signal,
+        kind: "document",
+        plain: true,
+      });
+    else if (found?.flight) response = await found.flight.answer;
+    if (!response) {
+      signal.throwIfAborted();
+      response = await requestPage(kit, target.href, signal);
+    }
+    answered();
     visit.url = new URL(response.url || target.href);
     visit.url.hash = target.hash;
     const at = pathOf(visit.url);
+    const failed = !response.ok;
     const type = mime(response);
     const streamed = type === EVENT_STREAM;
-    const markup = type === "text/html" && (plainly || state.cfg.foreign === "extract");
+    const markup =
+      type === "text/html" && (plainly || failed || state.cfg.foreign === "extract");
+    if (failed) {
+      visit.status = "error";
+      emitRouter(kit, "error", { url: target.href, status: response.status });
+    }
     if (streamed) await loadReader(kit);
     const reader = streamed ? kernel.served("read") : undefined;
-    if (!response.ok) visitHard(kit, visit);
+    if (response.status === 409) visitHard(kit, visit);
     else if (reader)
       await reader(response, {
         signal,
@@ -622,18 +690,20 @@ async function fetchPage(kit: Kit, visit: Visit, found?: Prefetched): Promise<vo
         response,
       );
     else if (markup) {
-      history.share(path);
+      if (!failed) history.share(path);
       await landEnvelope(
         kit,
         visit,
         history.extract(await response.text(), at),
         response,
       );
-    } else {
+    } else if (!failed) {
       if (!streamed) history.remember(at);
       visitHard(kit, visit);
-    }
+    } else void response.body?.cancel().catch(() => undefined);
   } catch (error) {
+    // A whole page adopted from the prefetch stopped this request, the visit goes on.
+    if (signal.aborted && !visit.signal.aborted) return;
     visitHard(kit, visit, error);
   }
 }
@@ -646,9 +716,11 @@ async function navigate(kit: Kit, target: URL, how: How = {}): Promise<void> {
   const { trigger, pop } = how;
   const hit = pop ? undefined : intent(kit)?.take(target.href);
   const detail = { url: target.href, trigger, cached: hit !== undefined };
-  // A vetoed or an overtaken visit stops a pressed flight, even one still on its way.
-  const drop = (): void =>
-    void Promise.resolve(hit).then((found) => found?.flight?.stop());
+  // A vetoed or an overtaken visit stops what the prefetch still has on its way.
+  const drop = (): void => {
+    hit?.flight?.stop();
+    hit?.pending?.stop();
+  };
   if (!pop && !kernel.fire("router:before", detail, true)) return drop();
   state.active?.abort();
   state.unscroll();
@@ -688,14 +760,39 @@ async function navigate(kit: Kit, target: URL, how: How = {}): Promise<void> {
   emitRouter(kit, "start", { url: target.href });
   markProgress(kit, trigger);
   try {
-    const found = hit instanceof Promise ? await hit : hit;
-    const whole = found?.raw?.complete === true;
-    if (whole) found.flight?.stop();
+    const { raw, response, flight, pending } = hit ?? {};
+    const whole = raw?.complete === true;
+    if (whole) flight?.stop();
+    // The page request never waits for a prefetch in flight. Whichever answers first
+    // wins, and a whole page adopted from the prefetch stops the request.
+    const page = new AbortController();
+    const adoption = new AbortController();
+    signal.addEventListener("abort", () => {
+      page.abort(signal.reason);
+      adoption.abort();
+    });
+    const adopted =
+      pending &&
+      bounded(pending.answer, adoption.signal).then(
+        (kept) => {
+          if (!kept) return undefined;
+          if (kept.raw.complete === true) {
+            page.abort();
+            flight?.stop();
+          }
+          return landEnvelope(kit, visit, kept.raw, kept.response);
+        },
+        () => undefined,
+      );
     // A kept shell lands at once while the page request runs beside it.
-    const { raw, response } = found ?? {};
     await Promise.all([
       raw && response && landEnvelope(kit, visit, raw, response),
-      whole || fetchPage(kit, visit, found),
+      adopted,
+      whole ||
+        fetchPage(kit, visit, hit, page.signal, () => {
+          adoption.abort();
+          pending?.stop();
+        }),
     ]);
   } finally {
     visit.clearProgress();
@@ -776,12 +873,11 @@ export function createRouter(
   };
   const seams: HistoryHost = {
     ...kernel,
-    fetch: (input, init) => host.fetch(input, init),
     settings: () => state.cfg,
     region: (target) => region(kit, target),
     chain: (list) => (state.chain = list ?? state.chain),
     key: () => state.key,
-    ask: (href, signal, extra) => requestPage(kit, href, signal, extra),
+    ask: (href, signal, extra) => requestPage(kit, href, signal, extra, "prefetch"),
     owned: (url, el) => owned(kit, url, el),
     plain: (path) => kit.history.plain(path),
     going: () => state.bound,

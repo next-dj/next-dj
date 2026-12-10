@@ -275,6 +275,58 @@ class TestPagePlan:
 
 
 @pytest.mark.usefixtures("quiet")
+class _Backend:
+    def __init__(self, version: int) -> None:
+        self.version = version
+
+
+class TestPlanStamp:
+    """A held plan stands until one counter it was read at moves."""
+
+    @pytest.mark.parametrize(
+        "move",
+        [
+            lambda plan_page: setattr(plan_page, "epoch", plan_page.epoch + 1),
+            lambda _plan_page: setattr(
+                plan_module.registry.error_files,
+                "held",
+                not plan_module.registry.error_files.held,
+            ),
+        ],
+        ids=["epoch", "error_files"],
+    )
+    def test_a_moved_counter_rebuilds_the_plan(
+        self, page_instance, tmp_path, monkeypatch, move
+    ) -> None:
+        plans, template = _planned(page_instance, build_nested_page(tmp_path))
+        before = plans.of(template)
+        monkeypatch.setattr(
+            plan_module.registry.error_files,
+            "held",
+            plan_module.registry.error_files.held,
+        )
+        move(page_instance)
+        assert plans.of(template) is not before
+
+    @pytest.mark.parametrize(
+        "backends",
+        [(), (_Backend(0), _Backend(0)), (_Backend(99),)],
+        ids=["fewer", "more", "moved"],
+    )
+    def test_a_component_backend_change_rebuilds_the_plan(
+        self, page_instance, tmp_path, monkeypatch, backends
+    ) -> None:
+        held = (_Backend(0),)
+        monkeypatch.setattr(
+            type(components_manager), "backends", property(lambda _self: held)
+        )
+        plans = PagePlans(page_instance, build_nested_page(tmp_path))
+        before = plans.blind()
+        assert plans.blind() is before
+        held = backends
+        assert plans.blind() is not before
+
+
 class TestPlainPage:
     """A page its plan finds plain renders outside every optional block."""
 
@@ -363,7 +415,10 @@ class TestPlainPage:
     ) -> None:
         page_file = tmp_path / "dynamic" / "page.py"
         page_file.parent.mkdir()
-        page_file.write_text(f"def render(request):\n    return {_NAV!r}\n")
+        page_file.write_text(
+            "from django.utils.safestring import mark_safe\n\n"
+            f"def render(request):\n    return mark_safe({_NAV!r})\n"
+        )
         request = build_page_request()
         request.path = "/"
         response = unified_view(page_instance, page_file)(request)

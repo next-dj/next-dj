@@ -173,22 +173,34 @@ class TestGates:
         def refuse(_call, denial):
             return denial
 
+        def visit(_call):
+            return "?"
+
+        def later(_call):
+            return "?later"
+
         registry = Lifecycle()
         asked = _Participant("a", gated=Gate(admit=first, refuse=refuse))
         registry.register(asked)
-        registry.register(_Participant("b", gated=Gate(admit=second, answers=True)))
-        registry.register(_Participant("c"))
+        registry.register(
+            _Participant("b", gated=Gate(admit=second, visit=visit, serves=True))
+        )
+        registry.register(_Participant("c", gated=Gate(visit=later)))
+        registry.register(_Participant("d"))
         gates = registry.gates(RequestKind.ZONE)
         assert gates.admit == (first, second)
+        assert gates.visit is visit
         assert gates.refuse == (refuse,)
-        assert gates.answers is True
+        assert gates.serves is True
         assert registry.gates(RequestKind.ZONE) is gates
         assert asked.asked == [RequestKind.ZONE]
 
-    def test_no_gate_answers_nothing(self) -> None:
+    def test_no_gate_serves_or_visits_nothing(self) -> None:
         registry = Lifecycle()
         registry.register(_Participant("a"))
-        assert registry.gates(RequestKind.PAGE).answers is False
+        gates = registry.gates(RequestKind.PAGE)
+        assert gates.serves is False
+        assert gates.visit is None
 
 
 class TestPoints:

@@ -3,7 +3,6 @@ from unittest.mock import patch
 
 import pytest
 from django.core.checks import run_checks
-from django.test import Client
 
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.manager import page
@@ -22,7 +21,7 @@ from next.seo.checks.roots import (
 )
 from next.seo.manager import seo_manager
 from next.seo.registry import sitemap_items_registry
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.seo.sources import CALLS
 from tests.support import POSTS_ITEMS, routed, write_tree
 
@@ -50,7 +49,9 @@ class TestLoadedSeoRoots:
         with routed(root):
             assert loaded_seo_roots() is seo_manager.roots()
 
-    def test_a_check_run_executes_each_source_at_most_once(self, tmp_path) -> None:
+    def test_a_check_run_executes_each_source_at_most_once(
+        self, tmp_path, client
+    ) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("posts/[slug]",),
@@ -64,7 +65,7 @@ class TestLoadedSeoRoots:
                 ran = sorted(CALLS)
                 entries = sitemap_items_registry.entries_for(root / "sitemap.py")
                 run_checks()
-                Client().get("/sitemap.xml")
+                client.get("/sitemap.xml")
                 again = sitemap_items_registry.entries_for(root / "sitemap.py")
             assert ran == ["robots", "sitemap"]
             assert sorted(CALLS) == ["robots", "sitemap"]
@@ -77,7 +78,7 @@ class TestLoadedSeoRoots:
         with routed(root):
             first = loaded_seo_roots()
             assert loaded_seo_roots() is first
-            reset_check_caches()
+            reset_framework()
             assert loaded_seo_roots() is not first
 
     def test_a_router_that_fails_to_start_reads_no_tree(self, tmp_path) -> None:

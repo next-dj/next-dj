@@ -11,7 +11,7 @@ from datetime import date
 from types import MappingProxyType
 from typing import Final, TypeGuard, cast
 
-from next.utils import is_int
+from next.conf.shapes import is_int
 
 from .errors import RobotsRuleError, SitemapEntryError
 

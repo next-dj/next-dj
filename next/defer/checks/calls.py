@@ -18,7 +18,6 @@ from django.template.defaulttags import ForNode, IfNode, WithNode
 from next import djx
 from next.boundaries.options import DeferMode
 from next.checks import NEXT, register
-from next.checks.common import get_route_manager, iter_scanned_pages
 from next.components.context import component
 from next.components.defer import defer_declarations
 from next.components.info import BoundaryFiles, ComponentInfo
@@ -40,7 +39,11 @@ from next.defer.tokens.props import check_annotation, encode_props
 from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.providers import ParameterProvider
 from next.deps.resolver import current_resolver
-from next.discovery import iter_scanned_intercepts
+from next.discovery import (
+    get_route_manager,
+    iter_scanned_intercepts,
+    iter_scanned_pages,
+)
 from next.pages.checks.composed import (
     component_templates,
     components,

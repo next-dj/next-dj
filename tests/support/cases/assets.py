@@ -167,3 +167,32 @@ NESTED_ROOT_CASES: tuple[NestedRootCase, ...] = (
         ("next/inner/about.css", "next/inner/layout.css"),
     ),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class LogicalNameCase:
+    """One directory the resolver names, pinned to the logical name it must give.
+
+    `rel` is the directory under the page root, `None` puts it outside the root.
+    `root_key` is the key of the page root, `None` passes no page root at all.
+    """
+
+    id: str
+    method: str
+    rel: str | None
+    root_key: str | None
+    expected: str | None
+
+
+LOGICAL_NAME_CASES: tuple[LogicalNameCase, ...] = (
+    LogicalNameCase("template_root", "template", "", "site", "site/index"),
+    LogicalNameCase(
+        "template_nested", "template", "blog/post", "site", "site/blog/post"
+    ),
+    LogicalNameCase("template_no_root", "template", "about", None, "about"),
+    LogicalNameCase("template_outside_root", "template", None, "site", None),
+    LogicalNameCase("layout_root", "layout", "", "site", "site/layout"),
+    LogicalNameCase("layout_nested", "layout", "docs", "site", "site/docs/layout"),
+    LogicalNameCase("layout_no_root", "layout", "section", None, "section/layout"),
+    LogicalNameCase("layout_outside_root", "layout", None, "site", None),
+)

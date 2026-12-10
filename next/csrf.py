@@ -36,7 +36,7 @@ from next.conf.sentinels import UNSET, Unset
 from next.conf.shapes import alternatives, member, require
 from next.diagnostics import FailureLog
 from next.permissions.access import open_view
-from next.requests import held_next, next_of
+from next.requests import cross_site, held_next, next_of
 from next.site.headers import ROBOTS_HEADER
 from next.utils import request_header
 from next.wire import REQUEST_FLAG
@@ -57,7 +57,7 @@ _SENT_META: Final = "CSRF_COOKIE_NEEDS_UPDATE"
 Django documents neither, so `token_contract` checks them against `get_token`.
 """
 _META_PREFIX: Final = "HTTP_"
-_SAFE_METHODS: Final = ("GET", "HEAD")
+_SERVED: Final = ("GET", "HEAD")
 _SAME_ORIGIN: Final = "same-origin"
 
 
@@ -319,12 +319,11 @@ def secret_changed(request: HttpRequest) -> bool:
 
 def _refusal(request: HttpRequest) -> HttpResponse | None:
     """Return the error response for a request that gets no token, else `None`."""
-    if request.method not in _SAFE_METHODS:
-        return HttpResponseNotAllowed(_SAFE_METHODS)
+    if request.method not in _SERVED:
+        return HttpResponseNotAllowed(_SERVED)
     if request_header(request, REQUEST_FLAG) != "1":
         return HttpResponseBadRequest(f"{REQUEST_FLAG}: 1 is required")
-    fetch_site = request_header(request, "Sec-Fetch-Site")
-    if fetch_site is not None and fetch_site != _SAME_ORIGIN:
+    if cross_site(request):
         return HttpResponseForbidden("Only a same-origin request gets a token")
     return None
 

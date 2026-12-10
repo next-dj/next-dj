@@ -1,7 +1,7 @@
 .. _internals-asset-pipeline:
 
 Asset pipeline
-===============
+==============
 
 The asset subsystem discovers assets, collects them per request, deduplicates them, and emits the final HTML through the configured backend.
 
@@ -155,7 +155,7 @@ Modules
 
 ``next.assets.finders``.
    ``NextStaticFilesFinder`` exposes co-located page and component assets to Django staticfiles, so ``collectstatic`` copies them into ``STATIC_ROOT``.
-   The finder enumerates page-tree files through ``scan_page_tree_assets``, which visits sorted paths and resolves each name through the same ``PathResolver`` as discovery, with the key of the deepest page root containing the file.
+   The finder enumerates page-tree and component files through ``scan_colocated_assets``, which visits sorted paths and resolves each name through the same ``PathResolver`` as discovery, with the key of the deepest page root containing the file, and returns the mapping with its collisions as a ``ColocatedScan``.
    The routers hand the resolver ``(root, key)`` pairs through ``next.discovery.get_page_root_keys_for_watch``, and a root with no key names nothing.
    The finder holds the mapping it discovered and rebuilds it when the stem or kind registry moves, when the framework settings reload, when the reported page or component trees change, or, while ``DEBUG`` is true, when the mtime of any directory inside those trees moves.
    A directory scanned in the tick of its own mtime is held as unsettled, so the next lookup walks the trees again.

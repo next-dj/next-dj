@@ -58,7 +58,7 @@ Review these when a page root carries a ``sitemap.py``, a ``robots.py``, or a ``
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
 - A page a CDN caches declares ``cache`` with ``public`` or ``s_maxage``, and the CDN bypasses requests that carry ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
-- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, since no page reaches a shared cache without it, which :checkcode:`next.apps.E001` and :checkcode:`next.apps.E002` report, see :doc:`/content/topics/caching`.
+- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, since no page reaches a shared cache without it, which :checkcode:`next.pages.E057` and :checkcode:`next.pages.E058` report, see :doc:`/content/topics/caching`.
 - ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.assets.W013` report.
 
 See :doc:`/content/topics/seo/sitemaps` and :doc:`/content/topics/seo/robots` for the two files.
@@ -192,7 +192,6 @@ A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py``
 - :checkcode:`next.scripts.W003` reports a script over plain HTTP.
 - :checkcode:`next.consent.W001` reports an insecure consent cookie.
 - :checkcode:`next.realtime.W007` reports a process-local realtime broker in a project that uses realtime.
-- :checkcode:`next.realtime.W008` reports a Redis subscription pool left at the redis-py default of 100 connections.
 - :checkcode:`next.defer.W015` reports the connections one process may hold on a PostgreSQL alias without ``OPTIONS['pool']``, to be multiplied by the worker processes.
 - :checkcode:`next.defer.W014`, which every ``check`` runs, reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
 

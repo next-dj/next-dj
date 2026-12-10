@@ -145,8 +145,8 @@ Every instance answers on its own
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A request reaches whichever instance is free, so nothing may depend on an earlier request having reached the same one.
-A ``page.py`` or ``component.py`` registers its form actions only when it runs, so an instance may receive a form posted from a page it never rendered.
-A UID missing from the registry makes the bundled form backend run every routed ``page.py`` and every ``component.py`` once per configuration and look again, and a custom backend does the same through :func:`next.forms.declare_every_action`.
+A ``page.py`` or ``component.py`` registers its form actions only when it runs, so the framework runs every routed ``page.py`` and every ``component.py`` as it starts, and again before the first request after the routes or the framework settings change.
+An instance therefore answers a form posted from a page it never rendered, and a UID no file declares is a 404.
 The dispatch therefore needs no earlier ``GET`` and no warm-up call, see :doc:`/content/topics/forms/backends`.
 State that must outlive a request belongs in the database or the cache backend, never in a module global of the process.
 

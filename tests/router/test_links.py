@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Collection, Iterator
+from operator import attrgetter
 from unittest import mock
 
 import pytest
@@ -22,14 +23,16 @@ from next.router.links import (
 )
 from next.testing import override_next_settings
 from tests.support import I18N_ROUTED
+from tests.support.cases.hrefs import (
+    ANCESTOR,
+    HERE,
+    LINK_MARK_CASES,
+    NONE,
+    ORIGIN,
+    PAGE,
+    LinkMarkCase,
+)
 from tests.support.markup import HOSTILE, PARSER_VOID, flood
-
-
-ORIGIN = "https://example.com"
-HERE = "/docs/intro/"
-NONE = ""
-PAGE = PAGE_MARK
-ANCESTOR = ANCESTOR_MARK
 
 
 def mark_current(
@@ -98,71 +101,9 @@ def link_mark(
 class TestMatching:
     """Each link target resolves against the current URL before the paths compare."""
 
-    @pytest.mark.parametrize(
-        ("href", "path", "origin", "expected"),
-        [
-            ("/docs/intro/", HERE, ORIGIN, PAGE),
-            ("/docs/intro", HERE, ORIGIN, PAGE),
-            ("/docs", HERE, ORIGIN, ANCESTOR),
-            ("/docs/", HERE, ORIGIN, ANCESTOR),
-            ("/", HERE, ORIGIN, NONE),
-            ("/blog", HERE, ORIGIN, NONE),
-            ("/docs/intro/more", HERE, ORIGIN, NONE),
-            ("/doc", HERE, ORIGIN, NONE),
-            ("/docs/intr", HERE, ORIGIN, NONE),
-            ("intro", HERE, ORIGIN, NONE),
-            ("./", HERE, ORIGIN, PAGE),
-            ("../", HERE, ORIGIN, ANCESTOR),
-            ("../../", HERE, ORIGIN, NONE),
-            ("../../../..", HERE, ORIGIN, NONE),
-            ("./more/../", HERE, ORIGIN, PAGE),
-            ("?", HERE, ORIGIN, PAGE),
-            ("#top", HERE, ORIGIN, NONE),
-            ("", HERE, ORIGIN, NONE),
-            ("  /docs/intro  ", HERE, ORIGIN, PAGE),
-            ("/do\ncs/intro", HERE, ORIGIN, PAGE),
-            ("/docs/%69ntro", HERE, ORIGIN, PAGE),
-            ("/docs/%2e/intro", HERE, ORIGIN, PAGE),
-            ("/docs/%2E%2E/docs/intro", HERE, ORIGIN, PAGE),
-            ("/Docs/intro", HERE, ORIGIN, NONE),
-            ("/docs/intro?tab=a#f", HERE, ORIGIN, PAGE),
-            ("/docs/intro#f", HERE, ORIGIN, PAGE),
-            ("https://example.com/docs/intro", HERE, ORIGIN, PAGE),
-            ("HTTPS://Example.COM/docs", HERE, ORIGIN, ANCESTOR),
-            ("https://example.com", HERE, ORIGIN, NONE),
-            ("https://other.com/docs/intro", HERE, ORIGIN, NONE),
-            ("http://example.com/docs/intro", HERE, ORIGIN, NONE),
-            ("//example.com/docs/", HERE, ORIGIN, ANCESTOR),
-            ("//other.com/docs/intro", HERE, ORIGIN, NONE),
-            ("\\\\example.com\\docs", HERE, ORIGIN, ANCESTOR),
-            ("https:/docs/intro", HERE, ORIGIN, NONE),
-            ("mailto:someone@example.com", HERE, ORIGIN, NONE),
-            ("javascript:void(0)", HERE, ORIGIN, NONE),
-            ("https://example.com/docs/intro", HERE, "", NONE),
-            ("//example.com/docs", HERE, "", NONE),
-            ("intro", "/docs/intro", ORIGIN, PAGE),
-            ("./", "/docs/intro", ORIGIN, ANCESTOR),
-            ("other", "/docs/intro", ORIGIN, NONE),
-            ("/", "/", ORIGIN, PAGE),
-            ("", "/", ORIGIN, NONE),
-            ("/docs", "/", ORIGIN, NONE),
-            ("?", "/", ORIGIN, PAGE),
-            ("/docs", "docs/intro", ORIGIN, ANCESTOR),
-            ("/docs", "", ORIGIN, NONE),
-            ("/", "", ORIGIN, PAGE),
-            ("/%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82", "/привет/мир/", ORIGIN, ANCESTOR),
-            (
-                "/%d0%bf%d1%80%d0%b8%d0%b2%d0%b5%d1%82/%D0%BC%D0%B8%D1%80",
-                "/привет/мир/",
-                ORIGIN,
-                PAGE,
-            ),
-            ("/a b", "/a%20b/", ORIGIN, PAGE),
-            ("/files/%ff", "/files/%FF/", ORIGIN, PAGE),
-        ],
-    )
-    def test_the_rule(self, href, path, origin, expected) -> None:
-        assert link_mark(href, path, origin=origin) == expected
+    @pytest.mark.parametrize("case", LINK_MARK_CASES, ids=attrgetter("id"))
+    def test_the_rule(self, case: LinkMarkCase) -> None:
+        assert link_mark(case.href, case.path, origin=case.origin) == case.expected
 
     def test_references_in_the_href_are_decoded(self) -> None:
         assert link_mark("&#47;docs&#x2F;intro") == PAGE

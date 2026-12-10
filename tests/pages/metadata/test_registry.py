@@ -54,10 +54,10 @@ def page_file(tmp_path: Path) -> Path:
 class TestRegistration:
     """One callable per file, a re-executed module replacing the one before."""
 
-    def test_starts_empty_at_version_zero(
+    def test_starts_empty_at_a_version_of_its_own(
         self, registry: PageMetadataRegistry, page_file: Path
     ) -> None:
-        assert registry.version == 0
+        assert registry.version != PageMetadataRegistry().version
         assert registry.entry(page_file) is None
         assert registry.registered_names() == {}
         assert registry.misattributed() == ()
@@ -65,9 +65,10 @@ class TestRegistration:
     def test_register_stores_the_entry_and_bumps(
         self, registry: PageMetadataRegistry, page_file: Path
     ) -> None:
+        version = registry.version
         registry.register(page_file, _wallet_meta)
         assert registry.entry(page_file) == PageMetadataEntry(_wallet_meta, False)
-        assert registry.version == 1
+        assert registry.version > version
 
     def test_inherit_is_kept_on_the_entry(
         self, registry: PageMetadataRegistry, page_file: Path
@@ -81,10 +82,11 @@ class TestRegistration:
         self, registry: PageMetadataRegistry, page_file: Path
     ) -> None:
         registry.register(page_file, _wallet_meta)
+        version = registry.version
         rerun = _rerun(_other_meta)
         registry.register(page_file, rerun, inherit=True)
         assert registry.entry(page_file) == PageMetadataEntry(rerun, True)
-        assert registry.version == 2
+        assert registry.version > version
 
     def test_a_second_callable_of_one_run_is_refused(
         self, registry: PageMetadataRegistry, page_file: Path
@@ -137,16 +139,17 @@ class TestStamps:
         self, registry: PageMetadataRegistry, page_file: Path
     ) -> None:
         """A build that reads the new stamp then reads the new entry as well."""
-        seen: list[PageMetadataEntry | None] = []
-        stamp = registry._stamp
+        seen: list[tuple[PageMetadataEntry | None, tuple[int | None, ...]]] = []
+        changed = registry.changed
 
-        def recording(file_path: Path) -> None:
-            seen.append(registry.entry(file_path))
-            stamp(file_path)
+        def recording() -> int:
+            seen.append((registry.entry(page_file), registry.stamps((page_file,))))
+            return changed()
 
-        with patch.object(registry, "_stamp", side_effect=recording):
+        with patch.object(registry, "changed", side_effect=recording):
             registry.register(page_file, _wallet_meta)
-        assert seen == [PageMetadataEntry(func=_wallet_meta, inherit=False)]
+        assert seen == [(PageMetadataEntry(func=_wallet_meta, inherit=False), (None,))]
+        assert registry.stamps((page_file,)) == (registry.version,)
 
     def test_the_same_callable_again_keeps_the_stamp(
         self, registry: PageMetadataRegistry, page_file: Path

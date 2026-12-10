@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 from functools import partial
+from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from django.http import HttpRequest
+    from django.http.response import HttpResponseBase
 
 
 _URL = f"/seg_0/{STAND_IN_PK}/seg_2/"
@@ -81,13 +84,11 @@ def _holder(*perms: str) -> HttpRequest:
     return request
 
 
-def _refused(view: Callable[..., object], request: object, kwargs: dict) -> bool:
-    """Return whether `view` refuses `request` with a 403, as a timed call."""
-    try:
-        view(request, **kwargs)
-    except PermissionDenied:
-        return True
-    return False
+def _refused(
+    view: Callable[..., HttpResponseBase], request: object, kwargs: dict
+) -> bool:
+    """Return whether `view` answers `request` with a 403, as a timed call."""
+    return view(request, **kwargs).status_code == HTTPStatus.FORBIDDEN
 
 
 @pytest.mark.usefixtures("stand_in_scope")
@@ -139,10 +140,16 @@ class TestBenchPageAccess:
             )
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_declared_chain_refuses_a_missing_permission(
-        self, tmp_path: Path, benchmark
+    def test_declared_chain_renders_the_403_of_a_missing_permission(
+        self, tmp_path: Path, benchmark, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The 403 of the `obj=` requirement, after its row loads."""
+        """The 403 page Django's handler renders for the `obj=` requirement.
+
+        Its warning stays out of pytest's capture, which would format the traceback.
+        """
+        logger = logging.getLogger("django.request")
+        monkeypatch.setattr(logger, "handlers", [logging.NullHandler()])
+        monkeypatch.setattr(logger, "propagate", False)
         root = tmp_path / "pages"
         root.mkdir()
         _write_chain(root, "declared")

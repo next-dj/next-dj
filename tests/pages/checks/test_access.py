@@ -159,7 +159,7 @@ class TestDeclaringModules:
 
         assert error.obj == str(stray)
 
-    def test_a_component_module_is_silent(self, root) -> None:
+    def test_a_component_module_is_silent(self, root, client) -> None:
         card = root / "_components" / "card"
         card.mkdir(parents=True)
         (card / "component.py").write_text(_CARD)
@@ -167,7 +167,7 @@ class TestDeclaringModules:
         write_page(root, "a", page_source(template='{% component "card" %}'))
 
         with routed(root, COMPONENT_BACKENDS=COMPONENTS):
-            Client().get("/a/")
+            client.get("/a/")
             assert declared_files() == (card / "component.py",)
             assert check_declaring_modules() == []
 

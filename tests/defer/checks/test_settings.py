@@ -34,7 +34,7 @@ class TestCheckDeferSettings:
                 {"MORE": {"MAX_RESTORE": 3}},
                 "next.conf.E001",
                 "NEXT_FRAMEWORK['DEFER'] has unknown keys 'MORE'. Allowed keys are "
-                "ADMISSION, CONNECTION_STATE, DEADLINE, DEADLINE_TO_DB, DELIVERY, "
+                "ADMISSION, CONNECTION_STATE, DEADLINE, DEADLINE_CARRIER, DELIVERY, "
                 "EXECUTOR, MAX_BOUNDARIES, MAX_DEPTH, MAX_INSTANCES, MAX_PER_SITE, "
                 "MAX_STREAMS, NOSCRIPT, REQUEST_CONCURRENCY, SERVER, THREAD_STATE, "
                 "TOKENS, WRITE_GRACE, WRITE_TIMEOUT.",

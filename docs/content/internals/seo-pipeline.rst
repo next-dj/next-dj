@@ -235,7 +235,7 @@ Resets
 - ``seo_manager.reset`` is attached to the ``ROUTES`` source of ``next.caches``, since a router reload can change which roots exist.
 - It is attached to ``FRAMEWORK`` too, since the backends, the site config, and the fingerprint read settings.
 - ``seo_manager.refresh()`` resets it while ``DEBUG`` watches template edits and a source file of any root appeared, went, or moved on disk, and every SEO view asks it first, so an edited source shows without a restart.
-- ``next.testing.reset_check_caches`` and ``next.testing.reset_seo`` call ``reset_seo_sources``, which also drops the items registry, so a check run or a test after an in-place edit executes the sources again.
+- ``next.testing.reset_framework`` calls ``reset_seo_sources``, which also drops the items registry, so a check run or a test after an in-place edit executes the sources again.
 
 Autoreload
 ~~~~~~~~~~

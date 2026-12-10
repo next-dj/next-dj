@@ -33,6 +33,9 @@ class WindowFilterForm(Form):
         ),
     )
 
+    class Meta:
+        public = True
+
     @classmethod
     def get_initial(cls, request: HttpRequest) -> dict[str, str]:
         """Seed the select with the window the dashboard currently shows."""
@@ -62,6 +65,9 @@ class WindowFilterForm(Form):
 
 class PulseForm(Form):
     """Publish one refresh on the pulse topic, so every open realtime page re-reads."""
+
+    class Meta:
+        public = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Publish at once, since the pulse writes nothing a commit would guard."""

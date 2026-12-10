@@ -5,12 +5,11 @@ import xml.etree.ElementTree as ET
 import pytest
 from defusedxml import EntitiesForbidden
 from django.http import HttpResponse, StreamingHttpResponse
-from django.test import Client
 
 import next.testing.seo as seo_module
 from next.seo.manager import seo_manager
 from next.seo.registry import sitemap_items_registry
-from next.testing import SitemapUrl, assert_metadata, parse_sitemap, reset_seo
+from next.testing import SitemapUrl, assert_metadata, parse_sitemap, reset_framework
 from tests.support import BASE, POSTS_ITEMS, WITH_BASE, routed, write_tree
 
 
@@ -31,12 +30,12 @@ URLSET = """<?xml version="1.0" encoding="UTF-8"?>
 class TestParseSitemap:
     """A sitemap response is parsed as XML into its URLs."""
 
-    def test_a_served_sitemap_reads_back(self, tmp_path) -> None:
+    def test_a_served_sitemap_reads_back(self, tmp_path, client) -> None:
         root = write_tree(
             tmp_path / "pages", pages=("", "posts/[slug]"), sitemap=POSTS_ITEMS
         )
         with routed(root, **WITH_BASE):
-            urls = parse_sitemap(Client().get("/sitemap.xml"))
+            urls = parse_sitemap(client.get("/sitemap.xml"))
         assert urls == [SitemapUrl(f"{BASE}/"), SitemapUrl(f"{BASE}/posts/a/")]
 
     def test_an_index_reads_back_its_sitemaps(self) -> None:
@@ -89,7 +88,7 @@ class TestParseSitemap:
 
 
 class TestResetSeo:
-    """`reset_seo` drops the sources and every `@sitemap.items` registration."""
+    """`reset_framework` drops the SEO sources and every `@sitemap.items` entry."""
 
     def test_the_next_read_discovers_again(self, tmp_path) -> None:
         root = write_tree(
@@ -98,7 +97,7 @@ class TestResetSeo:
         with routed(root):
             roots = seo_manager.roots()
             version = seo_manager.version
-            reset_seo()
+            reset_framework()
             assert seo_manager.version != version
             assert sitemap_items_registry.entries_for(root / "sitemap.py") == ()
             assert seo_manager.roots() is not roots

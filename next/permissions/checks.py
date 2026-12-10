@@ -154,9 +154,9 @@ def _declared_places() -> dict[tuple[str, _Place], None]:
 def _guard_places() -> dict[tuple[str, _Place], None]:
     """Return each permission the guard of a form action names."""
     return {
-        (perm, (f"The guard of the form action {meta.get('name')!r}", "")): None
+        (perm, (f"The guard of the form action {meta.name!r}", "")): None
         for meta in iter_registered_actions()
-        if (guard := meta.get("guard")) is not None
+        if (guard := meta.guard) is not None
         for perm in guard.permissions
     }
 

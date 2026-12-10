@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import threading
 import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, override
 
-from next.caches import BoundedCache, LruCache
+from next.caches import BoundedCache, LruCache, Registry, lock
 
 from .defer import defer_declarations
 from .signals import component_registered, components_registered
@@ -31,7 +30,7 @@ class RegistryTally:
     def __init__(self) -> None:
         """Start with no registry counting one."""
         self._counts: dict[int, int] = {}
-        self._lock = threading.Lock()
+        self._lock = lock()
         self.held = False
 
     def note(self, registry: ComponentRegistry, count: int) -> None:
@@ -125,27 +124,19 @@ def _tally(infos: Sequence[ComponentInfo]) -> tuple[int, int]:
     return guarded, deferring
 
 
-class ComponentRegistry:
+class ComponentRegistry(Registry):
     """Holds discovered components and whether a directory is a global root."""
 
     def __init__(self) -> None:
-        """Create empty internal lists, indices, and the initial version."""
+        """Create empty internal lists and indices at a fresh version."""
+        super().__init__()
         self._ordered: list[ComponentInfo] = []
         self._by_name: dict[str, list[ComponentInfo]] = {}
         self._root_roots: set[Path] = set()
-        self._version = 0
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._error_files = 0
         self._deferring = 0
         weakref.finalize(self, _forget, id(self))
-
-    @property
-    def version(self) -> int:
-        """Monotonic counter bumped on every mutation."""
-        return self._version
-
-    def _bump(self) -> None:
-        self._version += 1
 
     def register(self, component: ComponentInfo) -> None:
         """Append one component and index it by name."""
@@ -153,7 +144,7 @@ class ComponentRegistry:
             self._ordered.append(component)
             self._by_name.setdefault(component.name, []).append(component)
             self._count_added((component,))
-            self._bump()
+            self.changed()
         component_registered.send(sender=ComponentRegistry, info=component)
 
     def register_many(self, components: Iterable[ComponentInfo]) -> None:
@@ -170,7 +161,7 @@ class ComponentRegistry:
             for c in added:
                 by_name.setdefault(c.name, []).append(c)
             self._count_added(added)
-            self._bump()
+            self.changed()
         components_registered.send(sender=ComponentRegistry, infos=added)
 
     def refresh_files(self) -> bool:
@@ -197,7 +188,7 @@ class ComponentRegistry:
             guarded, deferring = _tally(ordered)
             self._count_error_files(guarded)
             self._count_deferring(deferring)
-            self._bump()
+            self.changed()
         return True
 
     def _count_added(self, added: Sequence[ComponentInfo]) -> None:
@@ -246,15 +237,16 @@ class ComponentRegistry:
         """Return every path marked as a global root, as an immutable set."""
         return frozenset(self._root_roots)
 
+    @override
     def clear(self) -> None:
-        """Drop every registered component and reset tracked roots."""
+        """Drop every registered component and reset tracked roots, as a change."""
         with self._lock:
             self._ordered.clear()
             self._by_name.clear()
             self._root_roots.clear()
             self._count_error_files(0)
             self._count_deferring(0)
-            self._bump()
+            self.changed()
 
     def __len__(self) -> int:
         """Return the number of registered components."""

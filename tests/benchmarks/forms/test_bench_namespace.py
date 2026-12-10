@@ -10,6 +10,11 @@ from next.forms.manager import build_form_namespace_for_action, form_action_mana
 
 
 class _NamespaceForm(Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     title = forms.CharField()
     body = forms.CharField(widget=forms.Textarea)
 
@@ -26,6 +31,7 @@ def _register_namespace_action():
             file_path=__file__,
             scope="page",
             form_class=_NamespaceForm,
+            public=True,
         )
     )
 

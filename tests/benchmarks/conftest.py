@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from next.caches import FRAMEWORK, ROUTES, SETTINGS
 from next.components.registry import ComponentRegistry
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
 from tests.benchmarks.factories import (
@@ -24,8 +25,15 @@ _BENCH_ROOT = Path(__file__).parent
 
 def pytest_collection_modifyitems(config, items):
     for item in items:
-        if Path(item.fspath).is_relative_to(_BENCH_ROOT):
+        if item.path.is_relative_to(_BENCH_ROOT):
             item.add_marker(pytest.mark.perf)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cold_framework_state() -> None:
+    """Start every bench module on cold framework caches, whatever ran before it."""
+    for source in (SETTINGS, FRAMEWORK, ROUTES):
+        source.move()
 
 
 @pytest.fixture()
@@ -39,6 +47,7 @@ def populated_form_backend() -> RegistryFormActionBackend:
                 file_path=__file__,
                 scope="shared",
                 handler=noop_form_handler,
+                public=True,
             )
         )
     return backend

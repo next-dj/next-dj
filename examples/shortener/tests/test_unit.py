@@ -41,11 +41,16 @@ class TestFlushClicksNoPending:
 class TestFlushClicksDecrMissing:
     """`flush_clicks` tolerates a cache key vanishing between snapshot and decr."""
 
-    def test_missing_key_is_swallowed(self, make_link) -> None:
+    def test_missing_key_is_swallowed(
+        self, make_link, django_capture_on_commit_callbacks
+    ) -> None:
         make_link("gone")
         increment_clicks("gone")
-        with mock.patch.object(
-            cache_module.cache, "decr", side_effect=ValueError("missing")
+        with (
+            mock.patch.object(
+                cache_module.cache, "decr", side_effect=ValueError("missing")
+            ),
+            django_capture_on_commit_callbacks(execute=True),
         ):
             assert flush_clicks() == 1
         assert Link.objects.get(slug="gone").clicks == 1

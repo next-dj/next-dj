@@ -10,8 +10,11 @@ from typing import Protocol
 
 from django.http import HttpRequest
 
+from next.boundaries.failures import ErrorKind
 from next.bridge.context import ContextSnapshot
+from next.bridge.deadline import due
 from next.bridge.loop import background_loop, running_loop
+from next.bridge.request import wait
 from next.caches import FORK
 from next.conf.compression import compression_settings
 from next.defer.connections import Outlived, capture_states, lane_facts, settle_request
@@ -32,7 +35,7 @@ from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.pages.responses import shared_render
 
-from .outcomes import Outcomes, warn_cut
+from .outcomes import Outcomes
 
 
 _closing: set[Future[None]] = set()
@@ -94,7 +97,7 @@ def _own_scope(
 def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[None]:
     """Hold a scope for the jobs a thread drives, closed after them.
 
-    An untouched scope closes here, any other on its loop, unawaited on the loop thread.
+    An untouched scope closes here, any other on its loop, awaited until `due` off it.
     """
     if session.scope is not None:
         yield
@@ -110,6 +113,7 @@ def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[
                 _closing.add(closed)
                 closed.add_done_callback(_closing.discard)
             else:
+                wait(closed, until=due(), cancel=closed.cancel)
                 closed.result()
 
 
@@ -136,7 +140,10 @@ def _coordinator() -> Coordinator:
 def batches(
     request: HttpRequest | None, session: ResponseJobs
 ) -> Iterator[tuple[Piece, ...]]:
-    """Run the jobs of `session` in parallel and yield their pieces batch by batch."""
+    """Run the jobs of `session` in parallel and yield their pieces batch by batch.
+
+    A job the run handed no piece for settles last as an `error`, so no wrapper loads.
+    """
     prepare(session, request)
     outcomes = Outcomes(session, request)
     coordinator = _coordinator()
@@ -146,9 +153,9 @@ def batches(
     ):
         for emit in emits:
             yield tuple(outcomes.take(item) for item in emit.items)
-    finish = coordinator.finish
-    if finish is not None and finish.cut:
-        warn_cut(finish, request)
+    rest = outcomes.unsettled(ErrorKind.ERROR)
+    if rest:
+        yield rest
 
 
 def grant(
@@ -208,9 +215,9 @@ class StreamSource:
         """Whether the machinery of the run failed and stopped the jobs it held."""
         return self.coordinator.failed
 
-    def unsettled(self) -> tuple[Piece, ...]:
-        """Return an `error` piece for each boundary the run handed no piece for."""
-        return self.outcomes.unsettled()
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        """Return a piece of `kind` for each boundary the run handed no piece for."""
+        return self.outcomes.unsettled(kind)
 
     def pinning_rule(self) -> str | None:
         """Return the request-lane rule pinning a job, read in the state jobs run in."""

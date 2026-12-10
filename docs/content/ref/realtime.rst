@@ -160,16 +160,16 @@ The storage calls are left to the project, and ``self.store`` stands for whateve
    class QueueBroker(BrokerBackend):
        """Fan topic messages out through the project's own message queue."""
 
-       def publish(self, topic: str, envelope: Envelope) -> Message:
+       def publish(self, topic: str, envelope: Envelope, *, gap: int = 0) -> Message:
            envelope = self.validate_publication(topic, envelope)
-           seq, epoch = self.store.increment(topic)
+           seq, epoch = self.store.increment(topic, by=1 + gap)
            message = Message(topic, seq, envelope, time.time(), epoch)
            self.store.send(topic, message.as_dict())
            return message
 
-       async def apublish(self, topic: str, envelope: Envelope) -> Message:
+       async def apublish(self, topic: str, envelope: Envelope, *, gap: int = 0) -> Message:
            envelope = self.validate_publication(topic, envelope)
-           seq, epoch = await self.store.aincrement(topic)
+           seq, epoch = await self.store.aincrement(topic, by=1 + gap)
            message = Message(topic, seq, envelope, time.time(), epoch)
            await self.store.asend(topic, message.as_dict())
            return message
@@ -228,11 +228,12 @@ The storage calls are left to the project, and ``self.store`` stands for whateve
            self.store.close()
 
 ``listen`` returns only after the queue confirms the subscription, which is what makes the subscription live on entry.
+The skeleton overrides ``asubscribe`` with a subscription of its own per stream, and a broker that implements ``open_feed`` instead lets the default ``asubscribe`` share one ``BrokerFeed`` per event loop through the hub, see :doc:`/content/howto/write-a-broker-backend`.
+A publication the broker refuses sends ``publish_failed``, and the next publication on the topic passes ``gap`` so its ``seq`` skips the lost ones.
 ``Message.from_dict`` rejects wrong wire types with ``TypeError`` or ``ValueError``, so a backend that reads from an untrusted channel logs and skips such a payload.
 ``manage.py check`` reports a class that is not an importable concrete ``BrokerBackend`` subclass as :checkcode:`next.realtime.E008` and passes the ``OPTIONS`` mapping to the ``BrokerBackend.check_options`` classmethod of the configured class.
 ``check_options`` returns the system check messages for the options a backend reads, and the base implementation returns none.
 ``manage.py check --deploy`` passes the same mapping to the ``check_deployment`` classmethod through ``check_broker_deployment``, which returns the warnings a production deployment needs and none by default.
-``RedisBroker`` implements it to report a stream pool left at the redis-py default as :checkcode:`next.realtime.W008`.
 The skeleton keeps no replay log, so with a nonzero ``REPLAY['SIZE']`` the check warns with :checkcode:`next.realtime.W003`.
 :doc:`/content/howto/write-a-broker-backend` adds the log and walks through a ``RedisBroker`` subclass.
 
@@ -377,7 +378,8 @@ A path that does not import or does not name a callable raises ``ImproperlyConfi
 A stream that asks for presence on a broker without it raises ``ImproperlyConfigured`` when it is built, under WSGI and ASGI alike.
 A callable passed directly reaches a WebSocket ticket through its import path, and one without a stable path such as a lambda keeps the stream on SSE with the reason ``transform``, ``authorization``, or ``presence``.
 A ``transform`` may be an ``async def`` function, which the WebSocket and the ASGI stream await on the event loop, so it skips the worker pool.
-A synchronous transform runs on the shared pool there, and a WSGI stream runs either kind in its own thread.
+A synchronous transform runs on the ``REALTIME['WORKER_POOL']`` threads there, and a WSGI stream runs either kind in its own thread.
+A transform sees the message alone, so on an event loop it runs once per message and transform, and every stream of the loop with the same transform shares the frame it built.
 
 The stream joins after it read the topic positions and before it sends the replayed messages and ``hello``, and right after ``hello`` it sends the current snapshot of every topic.
 It refreshes its record once per heartbeat and leaves in the ``finally`` of the generator, on a disconnect, a cancellation, and a revoked grant alike.
@@ -632,7 +634,9 @@ The connection then runs in this order.
 
 #. The client opens ``WS_PATH`` with the session cookie.
    The server checks the ``Origin`` header and, on a refusal, closes before accepting, which a server reports as HTTP ``403``.
-#. The server accepts the connection and loads the session named by the cookie.
+#. The server accepts the connection and admits it under ``REALTIME['CONNECTIONS']`` before it reads any session.
+   A socket past ``MAX`` or past the handshake rate gets ``{"type": "error", "code": "busy", "retry": <ms>}`` and ``1013``, so a flood costs no session store read, and a server shutting down answers ``going_away`` and ``1001`` the same way.
+#. The server loads the session named by the cookie.
    Without a live session it sends ``{"type": "error", "code": "auth"}`` and closes with ``4401``.
 #. The client sends a ``sub`` frame within five seconds.
    A first frame that is not a valid ``sub``, or a silence past the deadline, ends in ``{"type": "error", "code": "protocol"}`` and ``4400``.
@@ -726,7 +730,7 @@ Server frames
      - The answer to an ``http`` frame, an HTTP reply or a refusal with ``status`` ``0``, see `Request tunnel`_.
    * - ``error``
      - ``{"type": "error", "code": "protocol"}``
-     - ``code`` is ``protocol``, ``auth``, ``unsupported``, or ``limit``.
+     - ``code`` is ``protocol``, ``auth``, ``unsupported``, ``limit``, ``busy``, or ``going_away``, the last two carrying ``retry`` in milliseconds.
        ``protocol`` and ``auth`` precede a close with ``4400``, ``4401``, or ``4403``, while ``unsupported`` leaves the socket open.
        ``limit`` refuses an ``up`` frame without an ``id`` and precedes the close with ``4429``.
        Every frame after ``sub`` draws a token, so a ``pong`` or an unsupported frame that finds the bucket empty gets no answer and counts towards ``4429`` as well.
@@ -788,8 +792,8 @@ Close codes
      - Sent when
    * - ``1001``
      - ``GOING_AWAY``
-     - A gateway shuts down.
-       The built-in socket never sends it, since the ASGI server closes open sockets itself.
+     - The server shuts down, after a ``going_away`` error frame whose ``retry`` holds a random reconnect delay in milliseconds up to ``CONNECTIONS['RECONNECT']``, so the clients of a restarting server spread their reconnects.
+       A gateway that shuts down sends it too.
    * - ``1009``
      - ``TOO_BIG``
      - An inbound frame exceeds 64 KiB.
@@ -800,8 +804,8 @@ Close codes
        The client reconnects with backoff.
    * - ``1013``
      - ``TRY_AGAIN``
-     - The broker subscription is lost or ends on its own.
-       The client reconnects with backoff.
+     - The broker subscription is lost or ends on its own, or the server refuses the handshake as busy after a ``busy`` frame with its ``retry`` delay.
+       The client reconnects with backoff, never sooner than a ``retry`` it was told.
        A gateway may send it to a client that stopped reading, which the built-in socket drops without a close frame.
    * - ``4400``
      - ``PROTOCOL``
@@ -881,7 +885,7 @@ Limits
 Upstream events
 ~~~~~~~~~~~~~~~
 
-Handlers register through ``@on`` in the modules ``REALTIME['HANDLERS']`` lists, or in the ``realtime`` module of every installed app when it is ``None``, see :doc:`/content/topics/realtime`.
+Handlers register through ``@on`` in the modules ``REALTIME['HANDLERS']`` lists, or in the ``realtime`` module of every installed app outside Django and next.dj when it is ``None``, see :doc:`/content/topics/realtime`.
 Every frame after ``sub`` draws one token from a bucket per connection, which holds ``UPSTREAM['BURST']`` tokens and refills at ``UPSTREAM['RATE']`` a second.
 A frame that finds the bucket empty is refused at once, an ``up`` with ``{"type": "ack", "ok": false, "error": "limit"}`` or, without an ``id``, with an ``error`` frame of the ``limit`` code, and an ``http`` with a ``limit`` refusal.
 Three refusals in a row with no admitted frame between them close the socket with ``4429``, ``TopicSocket.strikes`` in a subclass.
@@ -1203,7 +1207,8 @@ The path is compared below ``FORCE_SCRIPT_NAME`` or the ASGI ``root_path``, the 
 Django's ASGI handler does not speak lifespan, so for an ``http_app`` of exactly that class ``application`` answers it and closes the broker on shutdown.
 Any other HTTP application gets the lifespan events, a subclass of the handler that speaks lifespan included, and the broker closes before its shutdown complete goes out.
 An application that fails or returns before sending a lifespan event, such as a middleware around Django's handler, leaves the answer to ``application``.
-Shutdown waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and then closes the broker.
+Shutdown first sends every live socket away through ``WebSocketApp.shutdown()``, with ``going_away`` and ``1001``, refuses new handshakes, and gives each socket two heartbeats to unwind.
+It then waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and closes the broker.
 A broker that fails to close is logged and reported as ``lifespan.shutdown.failed``.
 Creating a ``WebSocketApp`` marks the process as serving ``ws``, which switches the default ``TRANSPORTS`` to ``["ws", "sse"]``.
 It also logs the session warnings of ``manage.py check`` as ``WARNING`` records on the ``next.realtime.asgi`` logger, and :checkcode:`next.realtime.W005` when the tunnel is on and an explicit ``origins`` entry is one the CSRF check would refuse.
@@ -1316,7 +1321,7 @@ A ``WebSocketApp`` logs the session warnings itself when it is created, since ``
 An error flags a routed ticket introspection endpoint that has no ``GATEWAY_TOKEN``.
 The checks run against the defaults when ``NEXT_FRAMEWORK`` has no ``REALTIME`` key.
 Errors flag invalid ``UPSTREAM`` and ``TUNNEL`` limits and upstream handlers that can never match.
-See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E043` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W008`.
+See :doc:`system-checks` for the ids :checkcode:`next.realtime.E001` to :checkcode:`next.realtime.E047` and :checkcode:`next.realtime.W001` to :checkcode:`next.realtime.W007`.
 
 See also
 --------

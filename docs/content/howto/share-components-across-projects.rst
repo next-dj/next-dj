@@ -102,8 +102,8 @@ A project can override a shared component by placing a component with the same n
    projects/admin/admin_app/pages/_components/button/component.djx
 
 The project copy wins because a page-tree component shadows a same-named ``DIRS`` component at equal score, whichever root was registered first.
-A component name is its directory name, so the override and the shared component publish their co-located assets under one static path, ``next/components/button.css``.
-The finder keeps one of the two files with no warning and no system check, so an override that ships its own ``component.css`` or ``component.js`` takes a name of its own.
+The override publishes its co-located assets under its page tree, ``next/components/admin_app/pages/button.css``, and the shared component under ``next/components/button.css``, so the two files never compete for one static path.
+Two shared roots that both ship a ``button`` component do compete, and ``manage.py check`` reports :checkcode:`next.assets.E012`.
 
 Static files
 ~~~~~~~~~~~~

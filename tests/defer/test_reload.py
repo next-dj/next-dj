@@ -6,8 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from django.core.exceptions import BadRequest, PermissionDenied
-from django.http import Http404
 from django.test import RequestFactory, override_settings
 
 from next.boundaries.failures import BoundaryFailure, ErrorKind
@@ -158,33 +156,6 @@ class TestResponses:
         assert response["Allow"] == "GET, HEAD"
         assert response["Cache-Control"] == "private, no-store"
         assert reload.RELOAD_HEADER not in response
-
-    @pytest.mark.parametrize(
-        ("exc", "status"),
-        [(Http404(), 404), (PermissionDenied(), 403), (BadRequest(), 400)],
-    )
-    def test_a_guard_failure_answers_as_a_page_would(
-        self, rf, exc: Exception, status: int
-    ) -> None:
-        response = reload.failed(rf.get("/"), exc)
-        assert response.status_code == status
-        assert response["Cache-Control"] == "private, no-store"
-        assert response["Referrer-Policy"] == "same-origin"
-        assert "X-Next-Boundary" in response["Vary"]
-        signal = reload.REFUSED_SIGNAL if status == 403 else None
-        assert response.get(reload.RELOAD_HEADER) == signal
-
-    @pytest.mark.parametrize(
-        ("site", "crossed"),
-        [(None, False), ("same-origin", False), ("same-site", True), ("none", True)],
-    )
-    def test_only_a_foreign_fetch_site_is_cross_site(
-        self, rf, site: str | None, *, crossed: bool
-    ) -> None:
-        headers = {} if site is None else {"HTTP_SEC_FETCH_SITE": site}
-        request = rf.get("/", **headers)
-        assert reload.cross_site(request) is crossed
-        assert "headers" not in vars(request)
 
 
 class TestRedeem:

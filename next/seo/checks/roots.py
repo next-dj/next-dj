@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from next.checks.common import get_route_manager
+from next.discovery import get_route_manager
 from next.pages import page
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.seo.manager import seo_manager

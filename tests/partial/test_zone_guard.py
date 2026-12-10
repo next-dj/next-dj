@@ -17,7 +17,7 @@ from next.partial import (
 )
 from next.partial.registry import zones_of
 from next.partial.render import render_zone
-from next.partial.shaping.targets import _declared_zones, _form_zone
+from next.partial.shaping.targets import _declared_zones, form_zone
 from next.partial.signals import zone_registered
 from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import (
@@ -376,7 +376,7 @@ class TestFormReRenderTarget:
     )
     def test_form_zone(self, tmp_path: Path, zones: str, expected) -> None:
         leaf = _page(tmp_path, _GUARDED)
-        assert _form_zone(build_zone_request(zones), leaf) == expected
+        assert form_zone(build_zone_request(zones), leaf) == expected
 
 
 class TestMorphZone:

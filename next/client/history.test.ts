@@ -128,7 +128,6 @@ function setup(options: Options = {}) {
   surface = own(runtime.partial);
   surface._configure({ reload: () => undefined });
   const host: RouterHost = {
-    fetch: (input, init) => fetch(input, init),
     listen: () => () => undefined,
     grown: (on, signal) => {
       grow = on;
@@ -977,7 +976,7 @@ describe("what the session store holds in another shape", () => {
 });
 
 describe("the scroll of a reloaded entry", () => {
-  it("is placed again as the page grows, until the page has loaded", () => {
+  it("is placed again as the page grows, until the visitor presses a key", () => {
     sessionStorage.setItem("nx:scroll", JSON.stringify([["k9", [120]]]));
     setup({ state: { next: 1, kind: "nav", key: "k9" } });
     expect(scrolled).toHaveBeenCalledWith(0, 120);
@@ -985,7 +984,7 @@ describe("the scroll of a reloaded entry", () => {
     grow();
     expect(scrolled).toHaveBeenCalledWith(0, 120);
     scrolled.mockClear();
-    window.dispatchEvent(new Event("load"));
+    window.dispatchEvent(new Event("keydown"));
     grow();
     expect(scrolled).not.toHaveBeenCalled();
   });

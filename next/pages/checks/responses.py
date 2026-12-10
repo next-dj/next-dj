@@ -13,27 +13,32 @@ from django.urls import NoReverseMatch
 from django.utils import translation
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    RunMemo,
-    first_visit,
-    get_route_manager,
-    iter_scanned_page_pairs,
-)
+from next.checks.common import RunMemo
 from next.conf import next_framework_settings
-from next.conf.defaults import USER_SETTING
+from next.conf.settings import user_settings
 from next.csrf import CsrfDelivery, csrf_delivery, csrf_url, delivery_mode
+from next.discovery import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.pages.codes import (
     E_PAGE_CSRF_DELIVERY_UNKNOWN,
     E_PAGE_CSRF_ENDPOINT_UNROUTED,
+    E_PAGE_PERSONAL_SHARED_CACHE,
     E_PAGE_RESPONSE_DECLARATION_INVALID,
+    E_PAGE_SHARED_CACHE_GUARD_MISPLACED,
+    E_PAGE_SHARED_CACHE_GUARD_MISSING,
     W_PAGE_CSRF_SESSIONS_PRIVATE,
     W_PAGE_SHARED_CSRF_TOKEN_TAG,
     W_PAGE_SHARED_LOCALE_MIXED,
 )
 from next.pages.frames import frame_problems
 from next.pages.loaders import load_python_module_memo
-from next.pages.responses import cache_control, cache_problems, headers_problems
-from next.utils import middleware_listed
+from next.pages.manager import page
+from next.pages.responses import (
+    SHARED_CACHE_GUARD,
+    cache_control,
+    cache_problems,
+    headers_problems,
+)
+from next.utils import is_middleware, middleware_listed
 
 from .composed import iter_composed_pages
 
@@ -51,6 +56,11 @@ _LOCALE_MIDDLEWARE: Final = "django.middleware.locale.LocaleMiddleware"
 _RUNTIME_TAG: Final = "collect_scripts"
 _MIN_LANGUAGES: Final = 2
 _NAMED_PAGES: Final = 3
+_UPDATE_CACHE: Final = "django.middleware.cache.UpdateCacheMiddleware"
+_GUARD_HINT: Final = (
+    f"List {SHARED_CACHE_GUARD} first in settings.MIDDLEWARE, or directly below "
+    "UpdateCacheMiddleware where that is listed."
+)
 
 
 def _page_modules() -> Iterator[tuple[Path, object, object, object]]:
@@ -100,8 +110,8 @@ def check_page_response_declarations(
 @register(NEXT)
 def check_csrf_delivery(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Require `CSRF_DELIVERY` to name a delivery mode (`next.pages.E054`)."""
-    raw = getattr(settings, USER_SETTING, None)
-    value = raw.get("CSRF_DELIVERY") if isinstance(raw, dict) else None
+    raw = user_settings()
+    value = None if raw is None else raw.get("CSRF_DELIVERY")
     if not isinstance(value, str) or delivery_mode(value):
         return []
     modes = ", ".join(repr(mode.value) for mode in CsrfDelivery)
@@ -170,21 +180,33 @@ def _listed(pages: tuple[Path, ...]) -> str:
     return f"{named} and {rest} more" if rest > 0 else named
 
 
+_declaring_paths: RunMemo[tuple[Path, ...]] = RunMemo()
 _shared_paths: RunMemo[tuple[Path, ...]] = RunMemo()
 
 
-def shared_page_paths() -> tuple[Path, ...]:
-    """Return each routed page a shared cache may store, built once per check run."""
+def _declaring_shared() -> tuple[Path, ...]:
+    """Return each routed page declaring a cache a shared cache may hold, once a run."""
     route_manager, _errors = get_route_manager()
     if route_manager is None:
         return ()
-    return _shared_paths.get(
+    return _declaring_paths.get(
         route_manager,
         lambda: tuple(
             path
             for path, cache, _headers, _frame in _page_modules()
             if _declared_shared(cache)
         ),
+    )
+
+
+def shared_page_paths() -> tuple[Path, ...]:
+    """Return each routed page a shared cache may store, a personal one never."""
+    route_manager, _errors = get_route_manager()
+    if route_manager is None:
+        return ()
+    return _shared_paths.get(
+        route_manager,
+        lambda: tuple(path for path in _declaring_shared() if not page.personal(path)),
     )
 
 
@@ -202,6 +224,94 @@ def private_pages_warning(cause: str, code: CheckCode) -> list[CheckMessage]:
     ]
 
 
+def _guard_position(middleware: list[str]) -> int | None:
+    """Return where the shared cache guard or a subclass sits, `None` when unlisted."""
+    for index, entry in enumerate(middleware):
+        if is_middleware(entry, SHARED_CACHE_GUARD):
+            return index
+    return None
+
+
+def _misplaced(middleware: list[str], position: int) -> list[str]:
+    """Return what keeps the guard at `position` from settling the final response."""
+    above = [
+        entry
+        for entry in middleware[:position]
+        if not is_middleware(entry, _UPDATE_CACHE)
+    ]
+    below = [
+        entry
+        for entry in middleware[position + 1 :]
+        if is_middleware(entry, _UPDATE_CACHE)
+    ]
+    problems = []
+    if above:
+        problems.append(
+            f"{', '.join(above)} above it, where a cookie reaches a response the "
+            "guard already let a shared cache store"
+        )
+    if below:
+        problems.append(
+            f"{', '.join(below)} below it, where no page is shared yet, so it "
+            "stores none"
+        )
+    return problems
+
+
+@register(NEXT)
+def check_shared_cache_guard(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Require the guard on the last seam of the response where a page is shared.
+
+    Only `UpdateCacheMiddleware` may sit above it, to store what the guard settled.
+    """
+    pages = shared_page_paths()
+    if not pages:
+        return []
+    declared = (
+        f"{len(pages)} routed pages declare a cache a CDN may hold, {pages[0]} "
+        "among them"
+    )
+    middleware = list(settings.MIDDLEWARE)
+    position = _guard_position(middleware)
+    if position is None:
+        return [
+            E_PAGE_SHARED_CACHE_GUARD_MISSING.emit(
+                f"{declared}, but settings.MIDDLEWARE does not list "
+                f"{SHARED_CACHE_GUARD}. A page only offers its shared cache and "
+                "that middleware alone grants it, on the final response, so every "
+                "such page is sent with Cache-Control: private.",
+                hint=_GUARD_HINT,
+                obj=settings,
+            )
+        ]
+    problems = _misplaced(middleware, position)
+    if not problems:
+        return []
+    return [
+        E_PAGE_SHARED_CACHE_GUARD_MISPLACED.emit(
+            f"{declared}, and settings.MIDDLEWARE lists {' and '.join(problems)}. "
+            f"The guard is {SHARED_CACHE_GUARD}.",
+            hint=_GUARD_HINT,
+            obj=settings,
+        )
+    ]
+
+
+@register(NEXT)
+def check_personal_shared_cache(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Refuse a shared cache on a page its access gates (`next.pages.E059`)."""
+    return [
+        E_PAGE_PERSONAL_SHARED_CACHE.emit(
+            f"{_named(page_path)} declares a cache a CDN may hold, but its access "
+            "rule or a guard step answers each visitor by who they are, so it is sent "
+            "with Cache-Control: private. Drop public and s_maxage from its cache.",
+            obj=str(page_path),
+        )
+        for page_path in _declaring_shared()
+        if page.personal(page_path)
+    ]
+
+
 @register(NEXT)
 def check_csrf_in_session(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Warn when `CSRF_USE_SESSIONS` makes shared pages private (`next.pages.W019`)."""
@@ -215,10 +325,12 @@ def check_csrf_in_session(*args: object, **kwargs: object) -> list[CheckMessage]
 
 
 def shared_pages() -> Iterator[tuple[Path, Template]]:
-    """Yield each page whose `cache` may let a shared cache store it."""
+    """Yield each page whose `cache` may let a shared cache store it, never personal."""
     for page_path, template in iter_composed_pages():
         module = load_python_module_memo(page_path)
-        if _declared_shared(getattr(module, "cache", None)):
+        if _declared_shared(getattr(module, "cache", None)) and not page.personal(
+            page_path
+        ):
             yield page_path, template
 
 
@@ -301,6 +413,8 @@ __all__ = [
     "check_csrf_endpoint_reversible",
     "check_csrf_in_session",
     "check_page_response_declarations",
+    "check_personal_shared_cache",
+    "check_shared_cache_guard",
     "check_shared_page_responses",
     "renders_runtime",
     "shared_page_paths",

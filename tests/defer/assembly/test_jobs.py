@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from collections.abc import Sequence
 from contextvars import copy_context
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from django.db import transaction
 from django.test import RequestFactory, override_settings
 
 from next.boundaries.options import BoundaryOptions
+from next.bridge.deadline import deadline
 from next.bridge.loop import background_loop
 from next.defer.assembly import assembled
 from next.defer.assembly.jobs import StreamSource, _closing, _job_scope, prepare
@@ -24,6 +26,7 @@ from next.defer.signals import boundary_settled
 from next.deps import Loader
 from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
+from next.diagnostics import degraded, watch_degraded
 from next.pages.responses import mark_shared_render
 from next.testing import capture_signals
 from tests.support.boundaries import make_call, make_job, open_session
@@ -150,6 +153,38 @@ class TestJobScope:
         assert asyncio.run_coroutine_threadsafe(release(), loop).result(WAIT) is True
         assert _closing == set()
 
+    def test_a_close_past_the_deadline_is_cancelled_and_raises(self) -> None:
+        with deferring() as held:
+            _loads(Loader(lambda keys: _keyed([], keys)), 6, [])
+        session = held.session
+        assert session is not None
+        copy_context().run(prepare, session, None)
+        holding = _job_scope(session, None)
+        holding.__enter__()
+        scope = session.scope
+        assert scope is not None
+        scope.on_close(lambda: None)
+        cancelled = threading.Event()
+        close = RequestScope.close
+
+        async def stuck(self: RequestScope) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        with (
+            patch.object(RequestScope, "close", stuck),
+            deadline(time.monotonic()),
+            pytest.raises(TimeoutError),
+        ):
+            holding.__exit__(None, None, None)
+        assert cancelled.wait(WAIT)
+        loop = background_loop.get()
+        asyncio.run_coroutine_threadsafe(close(scope), loop).result(WAIT)
+        assert _closed(scope) is True
+
     def test_a_scope_its_loop_never_touched_closes_without_a_round_trip(
         self, queued
     ) -> None:
@@ -179,23 +214,19 @@ class TestJobScope:
             assembled(lambda: queued()[0], collector=None, request=None)
         assert seen == [{"buffered": True}]
 
-    def test_an_inline_run_its_deadline_cut_is_warned_of(
-        self, queued, rf, caplog: pytest.LogCaptureFixture
+    def test_a_job_the_run_never_settled_shows_its_error_and_degrades(
+        self, queued
     ) -> None:
         def run(self, session, **kwargs):
-            self.finish = Finish(aborted=False, cut=True, totals=Totals(dropped=2))
+            self.finish = Finish(aborted=True, cut=False, totals=Totals())
             yield from ()
 
-        with (
-            patch.object(Coordinator, "run", run),
-            caplog.at_level("WARNING", logger="next.defer"),
-        ):
-            assembled(lambda: queued()[0], collector=None, request=rf.get("/shop/"))
-        [record] = caplog.records
-        assert record.getMessage().startswith(
-            "The deferred jobs of the response on /shop/ ran past"
-        )
-        assert "without 2 settled boundaries" in record.getMessage()
+        watch_degraded()
+        with patch.object(Coordinator, "run", run):
+            html = assembled(lambda: queued()[0], collector=None, request=None)
+        assert "F:error" in html
+        assert 'data-next-state="loading"' not in html
+        assert degraded()
 
 
 class TestStreamFacts:

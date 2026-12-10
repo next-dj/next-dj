@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from django.template import Origin, Template
 
 from next import djx
-from next.caches import PageCache
+from next.caches import SERIALS, PageCache
 from next.components.registry import deferred_components
 from next.deps.cache import render_dep_cache
 from next.pages.access import PageAdmission, PageDeclarations
@@ -38,7 +38,7 @@ from next.ports import assets_slot, render_deferred
 from next.requests import depth_of, purpose_of
 from next.seeding import seed_collector
 
-from .bodies import PageBodies
+from .bodies import Filled, PageBodies, PageBody
 from .declaring import DeclaringCalls
 from .gating import PageGating
 from .patterns import create_url_pattern
@@ -106,8 +106,11 @@ class Page(
         self._metadata_registry = PageMetadataRegistry(on_change=self._recolour)
 
     def _recolour(self) -> None:
-        """Move the epoch the memoised colours carry, after a write to a registry."""
-        self.epoch += 1
+        """Move the epoch the memoised colours carry, after a write to a registry.
+
+        Each move draws a fresh serial, so two registries writing at once lose neither.
+        """
+        self.epoch = SERIALS.draw()
 
     def register_template(self, file_path: Path, template_str: str) -> None:
         """Store rendered template source for `file_path`.
@@ -118,7 +121,7 @@ class Page(
         self._templates.compiled.pop(file_path)
         self._templates.composed_chains.pop(file_path)
         forget_page_path_info(file_path)
-        template_loaded.send(sender=Page, file_path=file_path)
+        template_loaded.send(sender=type(self), file_path=file_path)
 
     def clear_template_caches(self) -> None:
         """Drop every composed layer, the mtime snapshots, and the path facts.
@@ -132,7 +135,7 @@ class Page(
     def render_with_assets(
         self,
         file_path: Path,
-        template: Renderable | str,
+        template: Renderable,
         context_data: dict[str, object],
         *,
         request: HttpRequest | None = None,
@@ -143,18 +146,17 @@ class Page(
         Deferred calls settle first, so the assets their jobs add are injected too.
         """
         collector = seed_collector(file_path, context_data)
-        compiled = djx.Template(template) if isinstance(template, str) else template
         context = page_context(context_data, request)
         if deferred or deferred_components.held:
             layer = context.update({})
             html = render_deferred(
-                partial(compiled.render, context),
+                partial(template.render, context),
                 collector=collector,
                 request=request,
                 context=layer,
             )
         else:
-            html = compiled.render(context)
+            html = template.render(context)
         assets = assets_slot.get()
         result = assets.inject(html, collector, page_path=file_path, request=request)
         return result, collector
@@ -162,7 +164,7 @@ class Page(
     def _render_template_str(
         self,
         file_path: Path,
-        template: Renderable | str,
+        template: Renderable,
         start: float,
         request: HttpRequest | None,
         url_kwargs: Mapping[str, object],
@@ -207,7 +209,7 @@ class Page(
             request=request,
             deferred=GATE_KEY in context_data,
         )
-        if page_rendered.has_listeners(Page):
+        if page_rendered.has_listeners(type(self)):
             self._announce(file_path, start, request, collector, context_data)
         return result
 
@@ -221,7 +223,7 @@ class Page(
     ) -> None:
         """Send `page_rendered` for a render that began at `start`."""
         page_rendered.send(
-            sender=Page,
+            sender=type(self),
             file_path=file_path,
             duration_ms=(time.perf_counter() - start) * 1000,
             styles_count=len(collector.assets_in_slot("styles")),
@@ -269,7 +271,7 @@ class Page(
     def render_composed(
         self,
         file_path: Path,
-        body: str,
+        body: PageBody,
         request: HttpRequest | None = None,
         url_kwargs: Mapping[str, object] | None = None,
         *,
@@ -277,13 +279,15 @@ class Page(
         built: Built | None = None,
         skeleton: tuple[str, BoundaryChain] | None = None,
     ) -> str:
-        """Compose `body` through layouts and render, over a context `built` ahead.
+        """Render `body` in the compiled layouts, over a context `built` ahead.
 
         Its start is when the build of that context began, so the timing includes it.
         """
         start = time.perf_counter() if built is None else built.started
-        text, chain = self.layout_skeleton(file_path) if skeleton is None else skeleton
-        composed = self._layout_loader.fill_skeleton(text, body)
+        if skeleton is None:
+            skeleton = self.layout_skeleton(file_path)
+        chain = skeleton[1]
+        composed = self.filled(file_path, body, skeleton)
         with boundary_scope(chain):
             return self._render_template_str(
                 file_path,
@@ -312,6 +316,32 @@ class Page(
             return skeleton, chain
         held = templates.skeleton_chains.get(file_path)
         return skeleton, page_boundaries(file_path) if held is None else held
+
+    def compiled_skeleton(
+        self, file_path: Path, skeleton: tuple[str, BoundaryChain] | None = None
+    ) -> Template:
+        """Return the layout skeleton of `file_path` compiled once, its body a tag.
+
+        It is held while its source is the one `layout_skeleton` holds, so it goes too.
+        """
+        text = self.layout_skeleton(file_path)[0] if skeleton is None else skeleton[0]
+        held = self._templates.skeleton_compiled.get(file_path)
+        if held is not None and held[0] is text:
+            return held[1]
+        compiled = djx.Template(
+            text, origin=Origin(str(file_path)), name=str(file_path)
+        )
+        self._templates.skeleton_compiled[file_path] = (text, compiled)
+        return compiled
+
+    def filled(
+        self,
+        file_path: Path,
+        body: PageBody,
+        skeleton: tuple[str, BoundaryChain] | None = None,
+    ) -> Filled:
+        """Return the compiled layout skeleton of `file_path` holding `body`."""
+        return Filled(self.compiled_skeleton(file_path, skeleton), body)
 
     def composed_chain(self, file_path: Path) -> BoundaryChain:
         """Return the boundary chain the composed template of `file_path` holds."""
@@ -348,21 +378,17 @@ class Page(
     def render_plain(
         self,
         file_path: Path,
-        template: Renderable | str,
+        template: Renderable,
         request: HttpRequest,
         url_kwargs: Mapping[str, object],
         *,
         dep_cache: dict[str, Any],
-        body: str = "",
     ) -> str:
         """Render a page whose plan found no boundary, deferral or async callable.
 
-        `template` is the compiled page or a part of it, or the layout skeleton a
-        `render()` body fills. Nothing in it can defer, so it renders straight.
+        `template` is the compiled page, a part of it or a filled layout skeleton.
         """
         start = time.perf_counter()
-        if isinstance(template, str):
-            template = djx.Template(self._layout_loader.fill_skeleton(template, body))
         context_data = self._render_context(
             file_path, request, url_kwargs, None, dep_cache
         )
@@ -371,7 +397,7 @@ class Page(
         result = assets_slot.get().inject(
             html, collector, page_path=file_path, request=request
         )
-        if page_rendered.has_listeners(Page):
+        if page_rendered.has_listeners(type(self)):
             self._announce(file_path, start, request, collector, context_data)
         return result
 

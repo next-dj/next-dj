@@ -35,7 +35,7 @@ To confirm the finder is active, run the command below with a path that matches 
 .. code-block:: bash
    :caption: shell
 
-   uv run python manage.py findstatic next/components/note_card.css
+   uv run python manage.py findstatic next/components/notes/pages/note_card.css
 
 If the file is not found, check that ``next`` is in ``INSTALLED_APPS``, that ``STATICFILES_FINDERS`` lists the finder, and that the component named in the path exists.
 

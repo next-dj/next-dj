@@ -1,7 +1,7 @@
 .. _intro-tutorial03:
 
 Components and assets
-============================
+=====================
 
 Goal
 ----
@@ -132,9 +132,9 @@ The ``{% collect_styles %}`` tag emits one ``<link>`` per discovered stylesheet.
 ``{% collect_scripts %}`` does the same for JavaScript.
 Each asset is deduplicated by its URL, so the same file referenced from two components is emitted once.
 
-Reload ``/`` and confirm that the served HTML now contains ``<link rel="stylesheet" href="/static/next/components/note_card.css">``.
-The served name comes from the component rather than from the filename on disk.
-The file is ``component.css`` inside the ``note_card`` folder, and the pipeline publishes it under the logical name ``components/note_card`` in the ``next/`` staticfiles namespace.
+Reload ``/`` and confirm that the served HTML now contains ``<link rel="stylesheet" href="/static/next/components/notes/pages/note_card.css">``.
+The served name comes from the component and its page tree rather than from the filename on disk.
+The file is ``component.css`` inside the ``note_card`` folder of the ``notes/pages`` tree, and the pipeline publishes it under the logical name ``components/notes/pages/note_card`` in the ``next/`` staticfiles namespace.
 
 Add co-located JavaScript
 ~~~~~~~~~~~~~~~~~~~~~~~~~

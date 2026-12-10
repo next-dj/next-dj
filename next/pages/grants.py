@@ -134,22 +134,13 @@ def guard_seed(
     """
     if request is None:
         return _NO_SEED
-    namespace = held_next(request)
-    held = None if namespace is None else namespace.grants
-    if held is None:
+    grant = granted(request, page_path, url_kwargs)
+    if grant is None or grant.steps is not steps:
         return _NO_SEED
-    for grant in held:
-        if (
-            grant.steps is steps
-            and grant.user is getattr(request, "user", None)
-            and grant.page_path == page_path
-            and grant.url_kwargs == url_kwargs
-        ):
-            url = grant.visit_url
-            if not grant.asked or url is UNSET:
-                return GuardSeed(grant.taken)
-            return GuardSeed(grant.taken, GuardVisit(grant.asked, request, url))
-    return _NO_SEED
+    url = grant.visit_url
+    if not grant.asked or url is UNSET:
+        return GuardSeed(grant.taken)
+    return GuardSeed(grant.taken, GuardVisit(grant.asked, request, url))
 
 
 def spend_grants(request: object) -> None:

@@ -10,8 +10,15 @@ from typing import TYPE_CHECKING, Final
 from django import template
 from django.template.base import TokenType
 
-from next.pages.nodes import EndNode, FailedNode, LayoutSlotNode, PageBoundaryNode
+from next.pages.nodes import (
+    BodyNode,
+    EndNode,
+    FailedNode,
+    LayoutSlotNode,
+    PageBoundaryNode,
+)
 from next.pages.placeholder import (
+    BODY_TAG,
     BOUNDARY_END_TAG,
     BOUNDARY_TAG,
     FAILED_TAG,
@@ -121,6 +128,12 @@ def do_boundary(parser: Parser, token: Token) -> PageBoundaryNode:
 def do_end(_parser: Parser, _token: Token) -> EndNode:
     """Compile a closing boundary tag that a `{% extends %}` content took in."""
     return EndNode()
+
+
+@register.tag(name=BODY_TAG)
+def do_body(_parser: Parser, _token: Token) -> BodyNode:
+    """Compile the tag that stands for the body a page `render()` returns."""
+    return BodyNode()
 
 
 @register.tag(name=FAILED_TAG)

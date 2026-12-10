@@ -4,7 +4,14 @@ from next.bridge.deadline import remaining
 from next.identity import SubjectBinding
 
 from .admission import Admission, QueueDelay
-from .connections import ConnectionState, ThreadState
+from .connections import (
+    ConnectionState,
+    DeadlineCarrier,
+    NoDeadline,
+    SessionDeadline,
+    ThreadState,
+    TransactionDeadline,
+)
 from .errors import (
     BoundaryBindingError,
     BoundaryError,
@@ -29,6 +36,8 @@ from .response import PartialStream, StreamingPageResponse
 from .signals import (
     boundary_job_finished,
     boundary_job_started,
+    boundary_jobs_cut,
+    boundary_jobs_hung,
     boundary_settled,
     boundary_state_written,
     boundary_token_rejected,
@@ -71,6 +80,7 @@ __all__ = [
     "CacheStorage",
     "Capacity",
     "ConnectionState",
+    "DeadlineCarrier",
     "DefaultDeliveryPolicy",
     "DefaultServerProbe",
     "Delivery",
@@ -82,11 +92,13 @@ __all__ = [
     "InlineStorage",
     "Job",
     "LaneExecutor",
+    "NoDeadline",
     "PartialStream",
     "QueueDelay",
     "ServerFacts",
     "ServerKind",
     "ServerProbe",
+    "SessionDeadline",
     "SignedSeal",
     "SpillStorage",
     "StackedTokenBackend",
@@ -97,8 +109,11 @@ __all__ = [
     "TokenRejection",
     "TokenSeal",
     "TokenStorage",
+    "TransactionDeadline",
     "boundary_job_finished",
     "boundary_job_started",
+    "boundary_jobs_cut",
+    "boundary_jobs_hung",
     "boundary_settled",
     "boundary_state_written",
     "boundary_token_rejected",

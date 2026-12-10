@@ -111,12 +111,12 @@ The base class also offers seven optional override points.
 - ``shape_response``
 
 ``get_meta`` and multi-backend routing
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``get_meta(action_name, page_path=None)`` returns the stored ``ActionMeta`` for a name, or ``None`` when this backend does not own it.
-``ActionMeta`` is a ``TypedDict``.
-The keys ``name``, ``uid``, ``file_path``, and ``scope`` are required.
-The keys ``handler``, ``form_class``, ``wizard_class``, ``guard``, ``requires_runtime``, and ``transport`` are optional.
+``ActionMeta`` is a frozen dataclass.
+The fields ``name``, ``uid``, ``file_path``, and ``scope`` are required.
+The fields ``handler``, ``form_class``, ``wizard_class``, ``guard``, ``public``, ``requires_runtime``, ``transport``, and ``atomic`` take defaults.
 The ``guard`` value is the ``ActionGuard`` built from the declared ``login_required`` and ``permission_required`` requirements, ``None`` when the action declares none, so a custom backend can inspect the access rules of any action it stores.
 
 The base implementation returns ``None``.
@@ -126,14 +126,14 @@ The base implementation returns ``None``.
 ``FormActionManager`` asks each backend's ``get_meta`` in order and routes those two concerns to the first backend that answers with a non-``None`` meta.
 The URL reverse takes a different path.
 The manager calls each backend's ``get_action_url`` in order and returns the first answer, collecting ``FormActionNotFoundError`` suggestions along the way, so ``get_meta`` plays no part in it.
-The delegating method ``FormActionManager.get_action_meta`` exposes the meta resolution, and the ``{% form %}`` tag calls it to stamp the meta's ``uid`` key onto the ``data-next-action`` attribute of the rendered ``<form>`` element.
+The delegating method ``FormActionManager.get_action_meta`` exposes the meta resolution, and the ``{% form %}`` tag calls it to stamp the meta's ``uid`` onto the ``data-next-action`` attribute of the rendered ``<form>`` element.
 A custom backend whose ``get_meta`` returns ``None`` for its own actions still resolves their URLs through ``get_action_url``, so the ``{% form %}`` tag renders the form element.
 That form renders without ``data-next-action`` and without a bound form instance, and the dispatch-time signals carry ``uid=None``.
 Return a truthy meta for owned names to restore the attribute, the bound form, and the uid.
 A backend that defers entirely to ``RegistryFormActionBackend`` need not override ``get_meta``.
 
 ``iter_actions`` and the system checks
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``iter_actions()`` yields the ``ActionMeta`` of every action the backend owns.
 The base implementation yields nothing, and ``RegistryFormActionBackend`` yields its registry entries in registration order.
@@ -144,8 +144,8 @@ A subclass of ``RegistryFormActionBackend`` inherits a working implementation.
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``clear_registry()`` drops every action the backend stores.
-``FormActionManager.clear_registries`` calls it on each configured backend, which is what ``next.testing.reset_form_registration_state`` runs between tests.
-The neighbouring ``next.testing.reset_form_actions`` drops actions by another route, calling ``reload()`` to rebuild the backend list from settings instead of clearing the registries in place.
+``FormActionManager.clear_registries`` calls it on each configured backend.
+``FormActionManager.reload()`` drops actions by another route, rebuilding the backend list from settings instead of clearing the registries in place.
 The base implementation does nothing, because a backend that answers each lookup from its source holds nothing to drop.
 Implement it in a backend that keeps its own store, or its actions survive an isolation reset and leak into the next test.
 
@@ -198,7 +198,7 @@ The default envelope calls it on the invalid branch with the bound failing form,
 Override ``shape_response`` when the envelope itself changes, such as a different status code, extra headers, or a response other than a redirect on a wizard advance.
 
 Building a backend from scratch
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Most backends subclass ``RegistryFormActionBackend``.
 Implementing ``FormActionBackend`` directly is for a backend that stores actions somewhere other than the in-memory registry, such as a database or an external service.
@@ -215,7 +215,7 @@ The four abstract methods must all be present.
    from django.views.decorators.http import require_http_methods
 
    from next.forms import ActionRegistration, FormActionBackend
-   from next.forms.backends import ActionMeta
+   from next.forms.backends import ActionMeta, csrf_enforced
    from next.forms.dispatch import FormActionDispatch
 
    class CustomBackend(FormActionBackend):
@@ -226,6 +226,7 @@ The four abstract methods must all be present.
        def register_action(self, registration: ActionRegistration) -> None:
            self._actions[registration.name] = ActionMeta(
                name=registration.name,
+               uid=registration.name,
                handler=registration.handler,
                form_class=registration.form_class,
                wizard_class=registration.wizard_class,
@@ -238,23 +239,24 @@ The four abstract methods must all be present.
            return reverse("custom_form_action", kwargs={"uid": action_name})
 
        def generate_urls(self) -> list:
-           view = login_not_required(require_http_methods(["GET", "POST"])(self.dispatch))
+           guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
+           view = login_not_required(guarded)
            return [path("_next/custom/<str:uid>/", view, name="custom_form_action")]
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
            meta = self._actions.get(uid)
            if meta is None:
                return HttpResponseNotFound()
-           return FormActionDispatch.dispatch(self, request, meta["name"], meta)
+           return FormActionDispatch.dispatch(self, request, meta.name, meta)
 
-The skeleton keys its dispatch URL by the plain action name, where the bundled backend derives a hashed UID from the scope key and the name.
-Its meta leaves out the ``uid`` key, which a type checker reports and the pipeline tolerates, so the rendered forms carry no ``data-next-action`` attribute, as `get_meta and multi-backend routing`_ describes.
+The skeleton keys its dispatch URL and its ``uid`` by the plain action name, where the bundled backend derives a hashed UID from the scope key and the name.
 The pipeline reads ``file_path`` and ``scope`` of every meta to find the owner rule of the action, so a backend must store both.
-The bundled backend wraps its dispatch view in ``login_not_required`` and ``require_http_methods(["GET", "POST"])``, because the pipeline applies the page rule and the default login itself, and a from-scratch backend wraps its own view the same way.
+The bundled backend wraps its dispatch view in ``login_not_required``, ``require_http_methods(["GET", "POST"])``, and ``csrf_enforced``, because the pipeline applies the page rule and the default login itself, and a from-scratch backend wraps its own view the same way.
+A route ``generate_urls`` returns that carries ``csrf_exempt``, or that neither enforces CSRF itself nor sits behind ``CsrfViewMiddleware``, is :checkcode:`next.forms.E030`.
 
 ``dispatch`` answers an unknown UID with a 404, either by returning ``HttpResponseNotFound`` or by raising :exc:`~django.http.Http404` with a message.
-The bundled backend first runs every module that may declare the action, as `RegistryFormActionBackend`_ describes, and raises ``Http404`` only when none of them declares the UID, which happens to a form rendered before its action was renamed or removed and to a UID that was never issued.
-A from-scratch backend calls :func:`next.forms.declare_every_action` on a miss and looks again before it answers 404, so a process that never rendered the declaring page dispatches its forms as well.
+Every action is declared before the first request, as `RegistryFormActionBackend`_ describes, so the bundled backend raises ``Http404`` on a miss at once, which happens to a form rendered before its action was renamed or removed and to a UID that was never issued.
+A from-scratch backend that keeps its own store fills it from the same declarations and answers a miss with 404 the same way.
 Delegate the validation pipeline to ``FormActionDispatch.dispatch``, which takes the action name and its stored ``ActionMeta``, to reuse form binding, handler invocation, and error re-render.
 Delegating also keeps the authorization of the origin page, which the pipeline performs before any handler runs, so a backend that drives the pipeline by hand answers submissions no page ever approved.
 The declared return type is ``HttpResponseBase``, because a page that refuses the submission answers with its own response, which may be a streaming one.
@@ -265,9 +267,8 @@ RegistryFormActionBackend
 ``RegistryFormActionBackend`` is the bundled implementation.
 It keeps an in memory registry, builds dispatch URLs of the form ``/_next/form/<uid>/``, and runs the validation pipeline through ``FormActionDispatch``.
 The route is mounted before any action registers.
-A ``page.py`` registers its actions only when it runs, so a process may receive a form posted from a page it never rendered, which is the rule on a platform that spreads requests over several instances.
-A UID missing from the registry makes the backend run every routed ``page.py`` and every ``component.py`` once per configuration and look again, so any instance answers any form of its deployment, under WSGI and ASGI alike.
-Misses that arrive together wait for that one pass, and later misses of the same configuration cost a dictionary lookup, so a flood of unknown UIDs runs nothing more.
+A ``page.py`` registers its actions only when it runs, so the framework runs every routed ``page.py`` and every ``component.py`` through :func:`next.forms.declare_every_action` as it starts, and again before the first request after the routes or the framework settings change.
+Any instance therefore answers any form of its deployment, under WSGI and ASGI alike, a page it never rendered included, and an unknown UID costs a dictionary lookup.
 
 Subclass it to keep all of that behaviour and add a step of the project's own.
 
@@ -364,11 +365,9 @@ It returns ``None`` when no backend owns the action.
 Testing
 -------
 
-Tests that register actions through ``@action`` must drop the global registry between cases so action names from one test do not leak into the next.
-Call :func:`next.testing.reset_form_actions` from a pytest fixture or a ``setUp`` method.
-The helper invokes the manager's ``reload()``, which rebuilds the backend list from the current ``NEXT_FRAMEWORK["FORM_ACTION_BACKENDS"]`` setting and discards any actions registered against the previous backend instances.
-The rebuild marks the manager as loaded when at least one backend loads or the entry list is empty.
-A configuration whose entries all fail stays unloaded and is reread on the next access, as described above.
+A test that registers an action for one block wraps it in :func:`next.testing.override_form_action`, so the action name does not leak into the next test.
+The helper takes ``form_action_manager.snapshot_actions()`` and the registration diagnostics on entry and restores both on exit.
+A fixture that registers several actions does the same through ``snapshot_actions()`` and ``restore_actions(snapshot)`` of ``form_action_manager``.
 
 A test that registers extra actions on a live registry takes a snapshot first and restores it afterwards.
 ``form_action_manager.snapshot_actions()`` and ``form_action_manager.restore_actions(token)`` cover every configured backend and move the ``version`` token on the way back, so a cache keyed on it sees the rollback exactly as it sees a registration.

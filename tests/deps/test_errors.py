@@ -3,7 +3,18 @@ import copy
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
-from next.deps import UnansweredParameterError, UnboundObjectError
+from next.deps import (
+    UnansweredParameterError,
+    UnboundObjectError,
+    UnknownDependencyError,
+)
+from next.deps.errors import ATTRIBUTED
+
+
+class TestAttributed:
+    def test_both_errors_that_name_their_callable_are_listed(self) -> None:
+        assert (UnknownDependencyError, UnansweredParameterError) == ATTRIBUTED
+        assert all(hasattr(error, "attribute_to") for error in ATTRIBUTED)
 
 
 class TestUnboundObjectError:

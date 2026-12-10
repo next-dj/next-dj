@@ -5,8 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from next.components import FileComponentsBackend, components_manager
+from next.grammar import InterceptPage
 from next.urls.dispatcher import FilesystemTreeDispatcher, scan_pages_tree
-from next.utils import InterceptPage
 from tests.support import file_router, write_page
 
 

@@ -5,6 +5,7 @@ from django.http import HttpRequest
 from django.template import Template
 from django.test import override_settings
 
+from next import djx
 from next.conf import next_framework_settings
 from next.pages.processors import (
     _get_context_processors,
@@ -197,7 +198,10 @@ class TestPageContext:
         request = rf.get("/")
         request.current_app = "first"
         html, _ = page_instance.render_with_assets(
-            tmp_path / "page.py", "{% url 'polls:index' %}", {}, request=request
+            tmp_path / "page.py",
+            djx.Template("{% url 'polls:index' %}"),
+            {},
+            request=request,
         )
         assert html == "/first/"
 

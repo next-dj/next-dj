@@ -1,9 +1,11 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import ClassVar
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse
+from django.urls import URLPattern, path
 
 from next.errors import AsyncCallableError
 from next.forms import Form, FormWizard
@@ -137,3 +139,70 @@ class TestManagerRepr:
     def test_repr_names_the_backend_count(self) -> None:
         manager = FormActionManager([RegistryFormActionBackend()])
         assert repr(manager) == "<FormActionManager backends=1>"
+
+
+def _view(request: HttpRequest) -> HttpResponse:
+    return HttpResponse()
+
+
+_EXTRA: URLPattern = path("extra/", _view, name="extra")
+
+
+@pytest.fixture()
+def cleared() -> Iterator[MagicMock]:
+    with patch("next.forms.manager.clear_url_caches") as clear:
+        yield clear
+
+
+@pytest.fixture()
+def served() -> FormActionManager:
+    backend = RegistryFormActionBackend()
+    manager = FormActionManager([backend])
+    with patch.object(
+        backend, "generate_urls", return_value=[*backend.generate_urls(), _EXTRA]
+    ):
+        list(manager)
+    return manager
+
+
+class TestServedRoutes:
+    """The URL caches drop only once the routes a resolver holds really moved."""
+
+    def test_nothing_served_drops_nothing(self, cleared) -> None:
+        manager = FormActionManager([RegistryFormActionBackend()])
+        manager.clear_registries()
+        cleared.assert_not_called()
+
+    def test_a_registration_that_moves_no_route_drops_nothing(self, cleared) -> None:
+        manager = FormActionManager([RegistryFormActionBackend()])
+        list(manager)
+        manager.clear_registries()
+        cleared.assert_not_called()
+
+    def test_a_moved_route_drops_the_caches_once(self, served, cleared) -> None:
+        served.clear_registries()
+        served.clear_registries()
+        cleared.assert_called_once_with()
+
+    def test_a_populate_defers_the_check_to_its_outermost_end(
+        self, served, cleared
+    ) -> None:
+        with served.holding_routes():
+            with served.holding_routes():
+                served.clear_registries()
+            cleared.assert_not_called()
+        cleared.assert_called_once_with()
+
+    def test_a_reload_inside_a_populate_waits_for_its_end(
+        self, served, cleared
+    ) -> None:
+        with served.holding_routes():
+            served.reload()
+            cleared.assert_not_called()
+        cleared.assert_called_once_with()
+
+    def test_a_reload_that_moves_a_route_drops_the_caches(
+        self, served, cleared
+    ) -> None:
+        served.reload()
+        cleared.assert_called_once_with()

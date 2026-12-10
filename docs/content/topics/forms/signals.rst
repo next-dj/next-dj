@@ -12,6 +12,11 @@ Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, `
 ``request`` is the live ``HttpRequest`` being dispatched.
 Read the needed values from it inside the receiver and do not retain the object past the receiver call.
 
+``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed`` announce a write that is durable.
+They are sent once every transaction open around the action commits, together with the success flash and the clearing of a finished wizard draft, and a rollback drops them with the writes.
+They go out through ``send_robust``, so a receiver that raises is logged and the next receiver still runs, since the write it announces can no longer be undone.
+A test inside the transaction that pytest-django or ``TestCase`` wraps it in runs those callbacks through ``django_capture_on_commit_callbacks(execute=True)`` or ``captureOnCommitCallbacks(execute=True)``, see :doc:`/content/topics/testing`.
+
 .. contents::
    :local:
    :depth: 2
@@ -19,7 +24,7 @@ Read the needed values from it inside the receiver and do not retain the object 
 Connecting receivers
 --------------------
 
-Receivers live in ``signals.py``, which the ``next`` application imports from every installed app at startup, so every receiver is connected before the first request, see :doc:`/content/ref/settings`.
+Receivers live in ``signals.py``, which the ``next`` application imports from every installed app outside Django and next.dj at startup, so every receiver is connected before the first request, see :doc:`/content/ref/settings`.
 
 .. _topics-forms-signals-action-registered:
 

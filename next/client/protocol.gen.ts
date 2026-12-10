@@ -19,6 +19,7 @@ export const HEADER_LAYOUTS = "X-Next-Layouts";
 export const HEADER_PREFETCH = "X-Next-Prefetch";
 export const HEADER_ROUTER = "X-Next-Router";
 export const HEADER_TRANSPORT = "X-Next-Transport";
+export const HEADER_IDEMPOTENCY = "X-Next-Idempotency-Key";
 export const PREFETCH_SHELL = "1";
 export const PREFETCH_FULL = "full";
 export const MAX_LAYOUTS = 32;

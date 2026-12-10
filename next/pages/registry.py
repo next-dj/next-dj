@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, override
 
-from next.caches import PageCache
+from next.caches import PageCache, Registry, rlock
 from next.deps.cache import render_dep_cache
 from next.deps.resolver import current_resolver
 from next.introspect import (
@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
 
     from next.assets.serializers import JsContextSerializer
-    from next.deps.resolver import DependencyResolver
 
     from .context import ContextResult
 
@@ -123,47 +122,54 @@ def _step(key: str | None, entry: PageContextEntry, group: int) -> Step:
     )
 
 
-class PageContextRegistry:
-    """Register per-`page.py` context callables and merge their output."""
+class PageContextRegistry(Registry):
+    """Register per-`page.py` context callables and merge their output.
+
+    A write swaps in a new bucket under a lock, so a reader iterates one never mutated.
+    """
 
     def __init__(self, on_change: Callable[[], None] | None = None) -> None:
         """Start with an empty registry, calling `on_change` after every write."""
+        super().__init__()
         self._on_change = on_change
+        self._write = rlock()
         self._context_registry: dict[Path, dict[str | None, PageContextEntry]] = {}
         # Keyless callables share the `None` slot, so overwrites feed `next.pages.E008`.
         self._keyless_conflicts: dict[Path, list[str]] = {}
         self._misattributions = MisattributionLog()
-        self._version = 0
-        self._memo_version = 0
-        # Bounded, since a router may name page paths without end.
-        self._merge_order: PageCache[Path, _PageOrder] = PageCache()
-        self._inheritable: PageCache[Path, tuple[_OrderedEntries, ...]] = PageCache()
+        # Bounded, since a router may name page paths without end. Each entry carries
+        # the version read before its build, so a build a write overtook never serves.
+        self._merge_order: PageCache[Path, tuple[int, _PageOrder]] = PageCache()
+        self._inheritable: PageCache[Path, tuple[int, tuple[_OrderedEntries, ...]]] = (
+            PageCache()
+        )
         self._graphs: PageCache[Path, ContextGraph] = PageCache()
-        self._steps: PageCache[Path, RunOrder] = PageCache()
+        self._steps: PageCache[Path, tuple[int, RunOrder]] = PageCache()
 
-    @property
-    def version(self) -> int:
-        """Return a monotonic counter incremented on every write to the registry.
-
-        The per-path memos compare it to detect a write since they were built.
-        """
-        return self._version
-
-    def _bump(self) -> None:
-        """Increment the version so the per-path memos rebuild, and report the write."""
-        self._version += 1
+    @override
+    def changed(self) -> int:
+        """Draw the version so the per-path memos rebuild, and report the write."""
+        version = super().changed()
         if self._on_change is not None:
             self._on_change()
+        return version
 
+    @override
+    def clear(self) -> None:
+        """Drop every registered context so the next import repopulates it."""
+        with self._write:
+            self._context_registry = {}
+            self._keyless_conflicts = {}
+            self._misattributions.clear()
+
+    @override
     def reset(self) -> None:
-        """Drop every registered context so the next import repopulates it.
+        """Drop every registered context as one write.
 
         Re-executing a `page.py` overwrites only declared keys, so removed ones linger.
         """
-        self._context_registry.clear()
-        self._keyless_conflicts.clear()
-        self._misattributions.clear()
-        self._bump()
+        with self._write:
+            super().reset()
 
     def misattributed(self) -> tuple[MisattributedContext, ...]:
         """Return every registration bound to a file other than the one running it."""
@@ -265,17 +271,7 @@ class PageContextRegistry:
                 "an ancestor page.py cannot reference a descendant template's zone."
             )
             raise ValueError(msg)
-        bucket = self._context_registry.setdefault(file_path, {})
-        existing = bucket.get(None)
-        # Compare by name so a re-executed module (same name) is not a conflict.
-        if key is None and existing is not None:
-            existing_name = callable_name(existing.func)
-            new_name = callable_name(func)
-            if existing_name != new_name:
-                self._keyless_conflicts.setdefault(file_path, [existing_name]).append(
-                    new_name
-                )
-        bucket[key] = PageContextEntry(
+        entry = PageContextEntry(
             func=func,
             inherit_context=inherit_context,
             serialize=serialize,
@@ -283,19 +279,34 @@ class PageContextRegistry:
             zones=None if zone is None else frozenset({zone}),
             is_async=is_async,
         )
-        self._bump()
+        with self._write:
+            bucket = self._context_registry.get(file_path, {})
+            existing = bucket.get(None)
+            # Compare by name so a re-executed module (same name) is not a conflict.
+            if key is None and existing is not None:
+                existing_name = callable_name(existing.func)
+                new_name = callable_name(func)
+                if existing_name != new_name:
+                    conflicts = self._keyless_conflicts.get(file_path, [existing_name])
+                    self._keyless_conflicts[file_path] = [*conflicts, new_name]
+            self._context_registry[file_path] = {**bucket, key: entry}
+            self.changed()
         context_registered.send(
             sender=PageContextRegistry, file_path=file_path, key=key
         )
 
     def declare_guard(self, file_path: Path, key: str | None, *, guard: bool) -> None:
         """Record whether the `key` callable of `file_path` guards a gated shell."""
-        bucket = self._context_registry.get(file_path, {})
-        entry = bucket.get(key)
-        if entry is None or entry.guard is guard:
-            return
-        bucket[key] = entry._replace(guard=guard)
-        self._bump()
+        with self._write:
+            bucket = self._context_registry.get(file_path, {})
+            entry = bucket.get(key)
+            if entry is None or entry.guard is guard:
+                return
+            self._context_registry[file_path] = {
+                **bucket,
+                key: entry._replace(guard=guard),
+            }
+            self.changed()
 
     def collect_context(
         self,
@@ -354,39 +365,33 @@ class PageContextRegistry:
 
         It is built again once the registry, the providers or a binding it read moved.
         """
-        self._sync_memos()
         active = current_resolver()
-        graph = self._graphs.get(file_path)
-        if graph is None or not graph.current(active):
-            graph = self._build_graph(file_path, active)
-            self._graphs[file_path] = graph
-        return graph
-
-    def _build_graph(self, file_path: Path, active: DependencyResolver) -> ContextGraph:
-        """Compile the graph of `file_path`, each ancestor file a group of its own."""
         order = self.run_steps(file_path)
-        return compile_graph(order.steps, order.shielded, active)
+        graph = self._graphs.get(file_path)
+        if graph is not None and graph.steps is order.steps and graph.current(active):
+            return graph
+        graph = compile_graph(order.steps, order.shielded, active)
+        self._graphs[file_path] = graph
+        return graph
 
     def run_steps(self, file_path: Path) -> RunOrder:
         """Return the steps a render of `file_path` runs, an ancestor a group each.
 
         The page's own steps follow in group `-1`, with what its keyless merge shields.
         """
-        order = (
-            self._steps.get(file_path) if self._memo_version == self._version else None
-        )
-        if order is None:
-            self._sync_memos()
-            steps = [
-                _step(key, entry, group)
-                for group, entries in enumerate(self._inheritable_groups(file_path))
-                for key, entry in entries
-            ]
-            own = self._page_order(file_path)
-            steps.extend(_step(key, entry, -1) for key, entry in own.entries)
-            order = self._steps[file_path] = RunOrder(
-                tuple(steps), own.shielded, any(step.guard for step in steps)
-            )
+        version = self.version
+        held = self._steps.get(file_path)
+        if held is not None and held[0] == version:
+            return held[1]
+        steps = [
+            _step(key, entry, group)
+            for group, entries in enumerate(self._inheritable_groups(file_path))
+            for key, entry in entries
+        ]
+        own = self._page_order(file_path)
+        steps.extend(_step(key, entry, -1) for key, entry in own.entries)
+        order = RunOrder(tuple(steps), own.shielded, any(step.guard for step in steps))
+        self._steps[file_path] = (version, order)
         return order
 
     def run_order(self, file_path: Path) -> _OrderedEntries:
@@ -399,22 +404,14 @@ class PageContextRegistry:
         )
         return inherited + self._page_order(file_path).entries
 
-    def _sync_memos(self) -> None:
-        """Drop the per-path memos once the registry changed after they were built."""
-        if self._memo_version != self._version:
-            self._merge_order.clear()
-            self._inheritable.clear()
-            self._graphs.clear()
-            self._steps.clear()
-            self._memo_version = self._version
-
     def _page_order(self, file_path: Path) -> _PageOrder:
         """Return this file's callables in the order its own merge consumes them."""
-        self._sync_memos()
-        order = self._merge_order.get(file_path)
-        if order is None:
-            order = _page_order(self._context_registry.get(file_path, {}))
-            self._merge_order[file_path] = order
+        version = self.version
+        held = self._merge_order.get(file_path)
+        if held is not None and held[0] == version:
+            return held[1]
+        order = _page_order(self._context_registry.get(file_path, {}))
+        self._merge_order[file_path] = (version, order)
         return order
 
     def _inheritable_groups(self, file_path: Path) -> tuple[_OrderedEntries, ...]:
@@ -422,11 +419,12 @@ class PageContextRegistry:
 
         The page itself is left out, because its own merge runs those callables.
         """
-        self._sync_memos()
-        groups = self._inheritable.get(file_path)
-        if groups is None:
-            groups = tuple(self._build_inheritable_groups(file_path))
-            self._inheritable[file_path] = groups
+        version = self.version
+        held = self._inheritable.get(file_path)
+        if held is not None and held[0] == version:
+            return held[1]
+        groups = tuple(self._build_inheritable_groups(file_path))
+        self._inheritable[file_path] = (version, groups)
         return groups
 
     def inherited_levels(self, file_path: Path) -> tuple[int, ...]:

@@ -9,10 +9,17 @@ from django.test import RequestFactory, TestCase
 
 from next.partial import Envelope, Patch, Patches
 from next.partial.headers import REQUEST_ID
-from next.realtime import MemoryBroker, TopicPayloadError, apublish, delivery, publish
+from next.realtime import (
+    MemoryBroker,
+    TopicPayloadError,
+    apublish,
+    delivery,
+    outbox,
+    publish,
+)
 from next.realtime.messages import Message
 from next.realtime.roster import announce
-from next.realtime.signals import message_published
+from next.realtime.signals import message_published, publish_failed
 from next.testing import SignalRecorder
 
 
@@ -192,16 +199,47 @@ def test_publish_non_envelope_raises() -> None:
         publish("room:1", object(), on_commit=False)
 
 
-def test_publish_broker_failure_raises_without_signal(
+def test_publish_broker_failure_raises_and_owes_the_topic_a_number(
     memory_broker: MemoryBroker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail_publish(topic: str, envelope: Envelope):
+    published = memory_broker.publish
+
+    def fail_publish(topic: str, envelope: Envelope, *, gap: int = 0):
         raise RuntimeError
 
+    first = published("room:1", Patches(None).refresh(zone="results").envelope())
     monkeypatch.setattr(memory_broker, "publish", fail_publish)
-    with SignalRecorder(message_published) as recorder, pytest.raises(RuntimeError):
-        publish("room:1", Patches(None).refresh(zone="results"), on_commit=False)
+    patches = Patches(None).refresh(zone="results")
+    with (
+        SignalRecorder(message_published, publish_failed) as recorder,
+        pytest.raises(RuntimeError),
+    ):
+        publish("room:1", patches, on_commit=False)
     assert recorder.events_for(message_published) == []
+    [failed] = recorder.events_for(publish_failed)
+    assert failed.kwargs["topic"] == "room:1"
+    assert failed.kwargs["deferred"] is False
+    assert isinstance(failed.kwargs["error"], RuntimeError)
+    monkeypatch.setattr(memory_broker, "publish", published)
+    assert publish("room:1", patches, on_commit=False).seq == first.seq + 2
+    assert publish("room:1", patches, on_commit=False).seq == first.seq + 3
+
+
+def test_apublish_broker_failure_owes_the_topic_a_number(
+    memory_broker: MemoryBroker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail_publish(topic: str, envelope: Envelope, *, gap: int = 0):
+        raise ConnectionError(gap)
+
+    monkeypatch.setattr(memory_broker, "apublish", fail_publish)
+    patches = Patches(None).refresh(zone="results")
+    with SignalRecorder(publish_failed) as recorder:
+        for _ in range(2):
+            with pytest.raises(ConnectionError):
+                asyncio.run(apublish("room:2", patches))
+    assert [event.kwargs["error"].args for event in recorder] == [(0,), (1,)]
+    monkeypatch.undo()
+    assert asyncio.run(apublish("room:2", patches)).seq == 1
 
 
 @pytest.mark.django_db()
@@ -210,17 +248,21 @@ def test_publish_broker_failure_after_commit_is_logged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def fail_publish(topic: str, envelope: Envelope):
+    def fail_publish(topic: str, envelope: Envelope, *, gap: int = 0):
         raise ConnectionError(topic)
 
     monkeypatch.setattr(memory_broker, "publish", fail_publish)
     with (
         caplog.at_level(logging.ERROR, logger="django.db.backends.base"),
+        SignalRecorder(publish_failed) as recorder,
         TestCase.captureOnCommitCallbacks(execute=True),
         transaction.atomic(),
     ):
         publish("poll:down", Patches(None).refresh(zone="results"))
     assert "poll:down" in caplog.text
+    [failed] = recorder.events_for(publish_failed)
+    assert failed.kwargs["deferred"] is True
+    assert delivery.gaps.take("poll:down") == 1
 
 
 @pytest.mark.django_db(transaction=True)
@@ -229,7 +271,7 @@ def test_publish_broker_failure_in_autocommit_is_logged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def fail_publish(topic: str, envelope: Envelope):
+    def fail_publish(topic: str, envelope: Envelope, *, gap: int = 0):
         raise ConnectionError(topic)
 
     monkeypatch.setattr(memory_broker, "publish", fail_publish)
@@ -329,7 +371,7 @@ def test_an_async_transform_is_awaited_on_the_loop(transform: object) -> None:
 
     async def scenario() -> Message | None:
         threads.append(threading.current_thread())
-        return await delivery.atransformed(_message(), transform)
+        return await outbox.atransformed(_message(), transform)
 
     result = asyncio.run(scenario())
     assert result is not None
@@ -338,18 +380,18 @@ def test_an_async_transform_is_awaited_on_the_loop(transform: object) -> None:
 
 
 def test_an_async_transform_that_returns_none_skips_the_message() -> None:
-    assert asyncio.run(delivery.atransformed(_message(), _async_skip)) is None
+    assert asyncio.run(outbox.atransformed(_message(), _async_skip)) is None
 
 
 def test_a_failing_async_transform_skips_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    with caplog.at_level("ERROR", "next.realtime.delivery"):
-        assert asyncio.run(delivery.atransformed(_message(), _async_failing)) is None
+    with caplog.at_level("ERROR", "next.realtime.outbox"):
+        assert asyncio.run(outbox.atransformed(_message(), _async_failing)) is None
     assert "Realtime transform failed on room:5 seq 1" in caplog.text
 
 
 def test_a_sync_stream_runs_an_async_transform_to_completion() -> None:
-    result = delivery.transformed(_message(), _async_event)
+    result = outbox.transformed(_message(), _async_event)
     assert result is not None
     assert result.envelope.ops[0].extras["name"] == "room:seen"

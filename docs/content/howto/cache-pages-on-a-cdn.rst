@@ -27,6 +27,7 @@ Mark the page as shared
    cache: CacheDict = {"public": True, "max_age": 60, "s_maxage": 3600, "stale_while_revalidate": 86400}
 
 Browsers keep the page for a minute, the CDN for an hour, and the CDN serves a stale copy for a day while it revalidates.
+A page behind a login, a permission, or a guard step is never shared, and ``manage.py check`` reports a shared ``cache`` on it with :checkcode:`next.pages.E059`.
 The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
 
 .. code-block:: python
@@ -38,7 +39,7 @@ The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddlewar
        # ...
    ]
 
-Without the guard every shared page is sent ``private`` and ``manage.py check`` fails with :checkcode:`next.apps.E001`.
+Without the guard every shared page is sent ``private`` and ``manage.py check`` fails with :checkcode:`next.pages.E057`.
 ``cache`` applies to that one page, so every public page declares its own.
 A CDN-targeted header such as ``CDN-Cache-Control`` or ``Surrogate-Control`` cannot be set through ``headers``, since it would remain on a response the framework makes private, see :doc:`/content/topics/caching`.
 

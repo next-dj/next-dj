@@ -25,7 +25,7 @@ Walkthrough
 -----------
 
 Wrap the note list in a zone
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``{% zone %}`` block marks a :term:`zone`, a slice of a template the server can re-render on its own.
 A zone is an optimisation rather than required markup.
@@ -49,7 +49,7 @@ Reload ``/`` and confirm the list looks unchanged.
 The zone is invisible until something targets it.
 
 Filter the list as you type
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Add a search box above the list.
 It is a plain ``GET`` form that names the zone it updates.
@@ -131,8 +131,8 @@ The server re-renders only the ``note-list`` zone and answers with a single morp
         "html": "<ul data-next-zone=\"note-list\">…matching notes…</ul>"}
      ],
      "assets": [
-       {"kind": "css", "url": "/static/next/components/note_card.css", "load": "link"},
-       {"kind": "js", "url": "/static/next/components/note_card.js", "load": "script"}
+       {"kind": "css", "url": "/static/next/components/notes/pages/note_card.css", "load": "link"},
+       {"kind": "js", "url": "/static/next/components/notes/pages/note_card.js", "load": "script"}
      ],
      "form": null
    }
@@ -147,7 +147,7 @@ Without the runtime the same form is a plain ``GET`` that reloads the whole page
 The ``notes`` callable reads ``request.GET`` either way, so the zone fetch reuses the exact query parsing the full page uses.
 
 Create a note in place
-~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~
 
 The create form from :doc:`tutorial04` already posts through a registered action.
 Teach its handler to answer a :term:`partial request` with a patch instead of a redirect.

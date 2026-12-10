@@ -105,7 +105,7 @@ def _pass_over(form: "BaseForm | BaseFormSet[BaseForm]") -> _Pass:
     return _FormPass(form)
 
 
-def _validate_targets(
+def validate_targets(
     form: "BaseForm | BaseFormSet[BaseForm]", validate_fields: tuple[str, ...]
 ) -> frozenset[str]:
     """Return the requested field names with file fields removed.
@@ -123,7 +123,7 @@ def _file_field_names(form: "BaseForm | BaseFormSet[BaseForm]") -> frozenset[str
     )
 
 
-def _scrub_errors(
+def scrub_errors(
     form: "BaseForm | BaseFormSet[BaseForm]", requested: frozenset[str]
 ) -> None:
     """Drop every error the validate request did not ask to surface.
@@ -136,7 +136,7 @@ def _scrub_errors(
     walk.clear_cross_errors()
 
 
-def _form_meta(uid: str, form: "BaseForm | BaseFormSet[BaseForm]") -> FormMeta:
+def form_meta(uid: str, form: "BaseForm | BaseFormSet[BaseForm]") -> FormMeta:
     """Build the machine-readable form meta from a bound form's errors."""
     errors = wire_errors(form)
     return FormMeta(uid=uid, valid=not errors, errors=errors)

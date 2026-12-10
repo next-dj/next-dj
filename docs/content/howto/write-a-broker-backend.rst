@@ -24,17 +24,20 @@ Implement the broker contract
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``BrokerBackend`` is the abstract root of every broker.
-A subclass implements ``publish``, ``apublish``, ``subscribe``, ``asubscribe``, ``positions``, and ``apositions``, and may override ``close`` and ``aclose``.
+A subclass implements ``publish``, ``apublish``, ``subscribe``, ``positions``, and ``apositions``, and may override ``close`` and ``aclose``.
+For the async side it either implements ``open_feed(probe)`` or overrides ``asubscribe``.
+``open_feed`` returns a ``BrokerFeed`` of ``next.realtime.hub``, one multiplexed subscription that the hub of each event loop reads for every stream on that loop, listening to a topic only while a stream reads it.
+The hub decodes each message once and hands it to a bounded queue per stream, ``QUEUE_SIZE`` long, where a full queue drops its oldest message and sends ``message_dropped``.
 The constructor receives the whole ``BROKER`` entry and exposes its ``OPTIONS`` as ``self.options``, and ``manage.py check`` hands them to the ``check_options`` classmethod of the backend.
 ``check_options(options)`` receives the ``OPTIONS`` mapping and returns a list of Django system check messages, empty by default.
 A third-party broker overrides it to report a bad or missing option as an error before the first request.
 ``check_deployment(options)`` takes the same mapping under ``manage.py check --deploy`` alone and returns the warnings for a setting that works in development but not in production, empty by default.
-``RedisBroker`` overrides it to report :checkcode:`next.realtime.W008` for a stream pool left at the redis-py default.
 One instance serves the process, so every method runs from many threads and event loops at once.
 
 The rules that matter most are these.
 
 - ``publish`` calls ``validate_publication`` first, then assigns the next ``seq`` of the topic and fans the message out.
+  Its ``gap`` keyword numbers the message that many past the next ``seq``, which the framework passes for publications the broker refused before, so subscribers see the hole and resynchronise.
 - The counter and its epoch live together, and the broker draws a new random epoch whenever the counter starts again.
 - A subscription is live once its context is entered, and a wait longer than ``timeout`` yields ``None``.
 - Every transport failure surfaces as ``BrokerConnectionError``.
@@ -96,9 +99,10 @@ Without these methods and with a nonzero ``REPLAY['SIZE']``, ``manage.py check``
 Add presence
 ~~~~~~~~~~~~
 
-``PresenceBroker`` is a runtime-checkable ``Protocol`` too, so a broker reports attendance by defining ``join``, ``leave``, ``touch``, ``presence``, and their ``ajoin``, ``aleave``, ``atouch``, and ``apresence`` twins.
+``PresenceBroker`` is a runtime-checkable ``Protocol`` too, so a broker reports attendance by defining ``join``, ``leave``, ``touch``, ``touch_all``, ``presence``, and their ``ajoin``, ``aleave``, ``atouch``, ``atouch_all``, and ``apresence`` twins.
 ``join(topic, connection, member, ttl)`` records a connection until ``ttl`` seconds pass without a touch.
 ``touch`` pushes the deadline out and returns ``False`` when the record is gone, and the stream then joins again.
+``touch_all(topics, connection, ttl)`` touches every topic of one connection at once and returns the topics whose record is gone, so a store with a batched call refreshes a connection in one round trip.
 ``leave`` forgets the connection, and ``presence`` returns a ``Presence`` of the live connections without any expired one.
 
 The helpers live in ``next.realtime.roster``.
@@ -184,8 +188,14 @@ When more than one process announces, read the snapshot, record its version, and
        async def ajoin(self, topic, connection, member, ttl) -> None:
            self.join(topic, connection, member, ttl)
 
+       def touch_all(self, topics, connection, ttl) -> tuple[str, ...]:
+           return tuple(t for t in topics if not self.touch(t, connection, ttl))
+
        async def atouch(self, topic, connection, ttl) -> bool:
            return self.touch(topic, connection, ttl)
+
+       async def atouch_all(self, topics, connection, ttl) -> tuple[str, ...]:
+           return self.touch_all(topics, connection, ttl)
 
        async def aleave(self, topic, connection) -> None:
            self.leave(topic, connection)
@@ -207,7 +217,7 @@ When more than one process announces, read the snapshot, record its version, and
            super().close()
 
 The async twins call the synchronous methods, which suits a store that only touches memory, and a networked store awaits its own asynchronous client there instead.
-``isinstance(broker, PresenceBroker)`` holds only once all eight methods exist, and a stream refuses presence on a broker without them.
+``isinstance(broker, PresenceBroker)`` holds only once all ten methods exist, and a stream refuses presence on a broker without them.
 The store methods above are the part a project writes, and each has to prune expired records and count each member once.
 ``Presence.count`` is the number of distinct members plus every connection without a member, and the list holds at most ``presence_limits.size`` of them.
 

@@ -9,6 +9,15 @@ from django.test import RequestFactory
 
 from next.djx import Template
 from next.paths import ANCESTOR_MARK, PAGE_MARK
+from next.router import (
+    ChromeDigest,
+    ClientLayouts,
+    Cut,
+    CutKind,
+    NavigationCut,
+    ScannedPage,
+    VerifiedCut,
+)
 from next.router.digest import normalise
 from next.router.links import TemplateLinks
 from next.router.manager import client_router
@@ -222,8 +231,59 @@ class TestForeseenNavigation:
         never.assert_not_called()
 
 
+class _Unforeseeing(NavigationCut):
+    def cut(self, declared: ClientLayouts | None, shell: ScannedPage) -> Cut:
+        return Cut(CutKind.BODY)
+
+
+class _KeptCut(VerifiedCut):
+    pass
+
+
+class _Unstable(ChromeDigest):
+    source_stable = False
+
+
 class TestForesee:
-    def test_a_cut_of_the_project_foresees_nothing(self, tmp_path: Path) -> None:
+    """The cut and the digest declare whether fixed chrome decides a navigation."""
+
+    def test_a_cut_that_does_not_declare_it_foresees_nothing(
+        self, tmp_path: Path
+    ) -> None:
         request = RequestFactory().get("/")
-        with mock.patch.object(client_router, "cut", return_value=object()):
+        with mock.patch.object(client_router, "cut", return_value=_Unforeseeing()):
             assert foresee(request, tmp_path / "page.py", {}) is None
+
+    def test_an_unstable_digest_foresees_nothing(self, tmp_path: Path) -> None:
+        request = RequestFactory().get("/")
+        with mock.patch.object(client_router, "digest", return_value=_Unstable()):
+            assert foresee(request, tmp_path / "page.py", {}) is None
+
+    @pytest.mark.usefixtures("router_on")
+    def test_a_subclass_of_the_shipped_cut_keeps_the_slot_render(
+        self, tmp_path: Path
+    ) -> None:
+        pages = _fixed_tree(tmp_path / "pages")
+        calls: list[str] = []
+        original = SlotView.render
+
+        def counted(view: SlotView, context: Context) -> str:
+            calls.append(original(view, context))
+            return calls[-1]
+
+        with (
+            mock.patch.object(client_router, "cut", return_value=_KeptCut()),
+            mock.patch.object(SlotView, "render", counted),
+        ):
+            _navigation(pages, tmp_path)
+        assert len(calls) == 1
+
+    @pytest.mark.usefixtures("router_on")
+    def test_an_unstable_digest_renders_whole(self, tmp_path: Path) -> None:
+        pages = _fixed_tree(tmp_path / "pages")
+        with (
+            mock.patch.object(client_router, "digest", return_value=_Unstable()),
+            mock.patch.object(SlotView, "render") as never,
+        ):
+            _navigation(pages, tmp_path)
+        never.assert_not_called()

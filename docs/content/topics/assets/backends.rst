@@ -1,7 +1,7 @@
 .. _topics-assets-backends:
 
 Asset backends
-===============
+==============
 
 An asset backend resolves an asset file or an authored reference to a public URL and renders the link, script, and module tags.
 The framework ships ``StaticFilesBackend``.
@@ -136,7 +136,7 @@ A finished ``<link>`` or ``<script>`` is spliced into the document past the temp
 An override takes that obligation on with the method, so a renderer building its own markup runs every interpolated value through :func:`django.utils.html.escape` itself.
 
 Configuring the default backend
---------------------------------
+-------------------------------
 
 ``StaticFilesBackend`` reads three option keys for the rendered tag markup.
 

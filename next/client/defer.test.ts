@@ -31,9 +31,13 @@ function failure(status: number): Outcome {
 }
 
 let controller: AbortController;
+// The overload window the wire reports open, in ms, and the backoff of a retry.
+let overload: number;
+const RETRY_MS = 1000;
 
 beforeEach(() => {
   controller = new AbortController();
+  overload = 0;
   vi.useFakeTimers();
   sessionStorage.clear();
   history.replaceState(null, "", "/list/?q=1");
@@ -139,6 +143,7 @@ function harness(
       diagnostics: () => diagnostics,
       abort: (key) => void aborted.push(key),
       leave: (cause, go) => guard.leave(cause, go),
+      backoff: (_url, attempt = 0) => Math.max(overload, attempt > 0 ? RETRY_MS : 0),
     },
     { signal: controller.signal },
     reload,
@@ -740,8 +745,7 @@ describe("focus after a swap", () => {
 });
 
 describe("incomplete boundaries", () => {
-  it("re-requests each incomplete boundary once after a jittered delay", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+  it("re-requests each incomplete boundary once after the backoff of the wire", async () => {
     document.body.innerHTML =
       incomplete("b-1", "t1") +
       '<section data-next-zone="z">' +
@@ -765,7 +769,6 @@ describe("incomplete boundaries", () => {
   });
 
   it("retries a boundary the drain reports incomplete once, and scans no page for more", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
     const h = harness();
     document.body.innerHTML = incomplete("b-1", "t1") + incomplete("b-2", "t2");
     window.dispatchEvent(new Event("load"));
@@ -775,20 +778,19 @@ describe("incomplete boundaries", () => {
     expect(h.requests).toEqual([]);
     h.left(byId("b-1"));
     h.left(byId("b-1"));
-    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(RETRY_MS);
     await drain();
     expect(h.requests.map((request) => request.queue)).toEqual(["b-1"]);
   });
 
   it("retries a boundary whose own trip the stream left incomplete", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
     document.body.innerHTML = wrapper("b-1", LOAD);
     const h = harness();
     h.scan();
     await drain();
     expect(h.requests).toHaveLength(1);
     h.left(byId("b-1"));
-    vi.advanceTimersByTime(1);
+    vi.advanceTimersByTime(RETRY_MS);
     await drain();
     expect(h.requests.map((request) => request.queue)).toEqual(["b-1", "b-1"]);
   });
@@ -801,36 +803,38 @@ describe("incomplete boundaries", () => {
     expect(h.requests).toEqual([]);
   });
 
-  it.each([429, 503])("stops re-requesting after a %i", async (status) => {
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.1).mockReturnValueOnce(0.9);
-    document.body.innerHTML = incomplete("b-1", "t1") + incomplete("b-2", "t2");
-    const h = harness(() => failure(status));
-    vi.advanceTimersByTime(200);
+  it("holds a re-request back while the overload window of the origin is open", async () => {
+    document.body.innerHTML = incomplete("b-1", "t1");
+    const h = harness(() => failure(503));
+    overload = 3000;
+    vi.advanceTimersByTime(RETRY_MS);
+    expect(h.requests).toEqual([]);
+    overload = 0;
+    vi.advanceTimersByTime(2999);
+    expect(h.requests).toEqual([]);
+    vi.advanceTimersByTime(1);
     await drain();
-    vi.advanceTimersByTime(2000);
-    expect(h.requests).toHaveLength(1);
-    document.body.insertAdjacentHTML("beforeend", incomplete("b-3", "t3"));
-    settle([]);
-    vi.advanceTimersByTime(2000);
     expect(h.requests).toHaveLength(1);
   });
 
-  it("keeps re-requesting after an answer that is no overload", async () => {
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.1).mockReturnValueOnce(0.9);
+  it("re-requests every incomplete boundary whatever an earlier answer was", async () => {
     document.body.innerHTML = incomplete("b-1", "t1") + incomplete("b-2", "t2");
-    const h = harness(() => failure(404));
-    vi.advanceTimersByTime(200);
+    const h = harness(() => failure(503));
+    vi.advanceTimersByTime(RETRY_MS);
     await drain();
-    vi.advanceTimersByTime(2000);
     expect(h.requests).toHaveLength(2);
   });
 
-  it("sends no pending re-request once the runtime resets", () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5);
+  it.each([
+    [0, 0],
+    [3000, RETRY_MS],
+  ])("sends no pending re-request once the runtime resets", (open, before) => {
+    overload = open;
     document.body.innerHTML = incomplete("b-1", "t1");
     const h = harness();
+    vi.advanceTimersByTime(before);
     controller.abort();
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(5000);
     expect(h.requests).toEqual([]);
   });
 });

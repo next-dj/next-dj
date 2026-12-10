@@ -64,7 +64,7 @@ Renaming ``blog/pages/guides/`` to ``blog/pages/docs/`` moves every URL under it
 ``/guides/setup/`` now answers ``301 Moved Permanently`` with ``Location: /docs/setup/``.
 
 Move a page into or out of a route group
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A route group adds nothing to the URL or the URL name, see :ref:`topics-file-router-route-groups`.
 Moving ``blog/pages/login/`` to ``blog/pages/(auth)/login/`` keeps ``/login/`` and the name ``next:page_login``, so it needs no redirect and no ``Redirect`` row.

@@ -113,7 +113,7 @@ The framework system checks are registered by then, since ``next.apps.areas`` im
 2. The composition pass walks the manifests again and for each one binds its ``next.ports`` slots, runs its startup steps, registers its page declarations, its lifecycle participants, and its page script providers.
    The dependency resolver setting applies in the startup step of ``deps``, ahead of every area that imports user modules.
 3. The installers come last, the development server's reloader having been connected in the receiver pass through ``autoreload_started`` of the ``server`` manifest.
-   ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every installed application, in that order, so providers, object permissions, shared forms, upstream handlers, and receivers register before the first request arrives.
+   ``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every installed application outside Django and next.dj, in that order, so providers, object permissions, shared forms, upstream handlers, and receivers register before the first request arrives.
    The last, ``components.install()``, bootstraps the components into the Django runtime, after the providers a ``component.py`` may need are in place.
 
 Adding a feature touches its own manifest and one line of ``next.apps.areas``, and no central table.
@@ -127,7 +127,7 @@ The first request pays for what the boot left lazy.
 The router builds its patterns from the page tree on the first resolve, the resolver instantiates its providers on the first callable it fills, and a page module enters the mtime-keyed memo the first time something loads it.
 
 A warm request pays neither of those.
-It reads the structures those two stages left behind and compares the version counters that guard them, and :doc:`request-lifecycle` is the canonical account of what survives a response and what every request still computes.
+It reads the structures those two stages left behind and compares the versions that guard them, and :doc:`request-lifecycle` is the canonical account of what survives a response and what every request still computes.
 
 .. _internals-process-state:
 
@@ -137,12 +137,18 @@ Process state
 Every memo of the framework is built on a primitive of ``next.caches`` and names the sources its value follows.
 ``SETTINGS`` moves on any Django setting change and on every framework settings reload, ``FRAMEWORK`` on a framework reload only, ``ROUTES`` when the page routers reload, and ``FORK`` in a forked child.
 A ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``KeyedMemo``, ``Lazy`` or ``PerThread`` takes ``depends=``, ``memo(*sources)`` wraps a function in a ``functools`` cache the sources clear, and ``Source.attach`` runs a reset of a manager or a registry on every move.
-A move runs every reset attached to the source in the order each attached, so one move per source replaces a receiver written for each memo, and a memo that compares on read, like a page plan, reads ``Source.version`` instead.
+A move runs every reset attached to the source in the order each attached and then advances ``Source.version``, so one move per source replaces a receiver written for each memo, and a memo that compares on read, like a page plan, reads ``Source.version`` instead.
+A reset that raises is logged and stops no other reset, and the move raises an ``ExceptionGroup`` of every failure once all of them ran.
 ``Memo`` holds one value built on first read, and ``KeyedMemo`` holds one value while every read asks with a key equal to the one it was built for, such as a registry version or the root URL resolver.
 A ``KeyedMemo`` build that answers ``Unkept(value)`` serves its caller and keeps nothing, which is how a walk of a URLconf whose includes fail to import stays unmemoised.
 ``Lazy`` holds the value its build makes on first read or the one ``put`` places, which is how ``current_resolver()`` of ``next.deps`` and ``get_asset_manager()`` of ``next.assets`` answer the object in force after a swap, read at each use rather than bound once at import.
 ``PerThread`` holds one value per thread, built on the first read on that thread, and a move drops the value of every thread at once, which is how ``FORK`` hands a forked child fresh thread state.
 ``SERIALS`` draws numbers no other draw of the process returns, so two holders of a version never share one.
+A ``Registry`` draws a new ``version`` from ``SERIALS`` on every change, so a version is never a running count and two concurrent changes never share one, and ``reset`` puts back what the registry held when it was made, attached to the sources its ``depends=`` names.
+``WeakCache`` keeps an entry exactly as long as the object it is keyed by and takes ``depends=`` like the other caches.
+``lock()`` and ``rlock()`` return a ``ForkLock`` and a ``ForkRLock``, the locks every module of the framework holds, which a forked child finds free.
+``KeyedLocks`` holds one re-entrant lock per key, kept only while a thread holds or waits on it, and a forked child starts with none.
+``Memoised`` is the protocol of the function ``memo`` and ``pure_cache`` return, called as the function it wraps and cleared through ``cache_clear()``.
 ``pure_cache`` marks a function whose result follows only from its arguments and the code, and ``IdentityMemo`` holds a value while the object it was built from stays the same.
 A cache whose entries carry the mtime stamp they were read under declares ``depends=()``, since the stamp revalidates each entry on read.
 
@@ -190,22 +196,22 @@ The diagram below sketches which subsystem emits each signal and the typical rec
        Cache["Cache invalidation"]
        Watch["Long lived listeners"]
 
-       Pages -- "template_loaded, context_registered, metadata_registered, page_rendered" --> Audit
+       Pages -- "template_loaded, context_registered, metadata_registered, page_rendered, page_access_denied" --> Audit
        Seo -- "sitemap_backend_loaded" --> Audit
        Components -- "component_registered, components_registered, component_rendered, component_backend_loaded" --> Audit
        URLs -- "route_registered, intercept_registered, routes_reloaded, page_backend_loaded" --> Watch
        Forms -- "action_registered, action_dispatched, form_validation_failed, form_access_denied, wizard_step_submitted, wizard_completed, form_backend_loaded, wizard_backend_loaded" --> Audit
        Forms -- "action_dispatched" --> Cache
-       Assets -- "asset_registered, collector_finalized, html_injected, asset_backend_loaded" --> Audit
+       Assets -- "asset_registered, asset_unresolved, collector_finalized, html_injected, asset_backend_loaded" --> Audit
        Partial -- "zone_registered, zone_rendered, patch_op_registered, intercept_access_denied, field_validated, sse_stream_opened, sse_stream_closed, partial_backend_loaded" --> Audit
-       Realtime -- "broker_backend_loaded, message_published, stream_subscribed, stream_unsubscribed, upstream_received, upstream_rejected" --> Audit
+       Realtime -- "broker_backend_loaded, message_published, message_dropped, publish_failed, stream_subscribed, stream_unsubscribed, upstream_received, upstream_rejected" --> Audit
        Scripts -- "scripts_registered" --> Audit
        Consent -- "consent_backend_loaded" --> Audit
-       Deps -- "provider_registered" --> Audit
+       Deps -- "provider_registered, batch_started, batch_finished" --> Audit
        Boundaries -- "boundary_failed" --> Audit
-       Defer -- "boundary_settled, boundary_state_written, boundary_job_started, boundary_job_finished, boundary_token_rejected, page_stream_opened, page_stream_closed, page_stream_declined" --> Audit
-       Router -- "navigation_rendered, prefetch_shed, router_cleared" --> Audit
-       Compression -- "compression_backend_loaded" --> Audit
+       Defer -- "boundary_settled, boundary_state_written, boundary_job_started, boundary_job_finished, boundary_token_rejected, page_stream_opened, page_stream_closed, page_stream_declined, boundary_jobs_cut, boundary_jobs_hung, defer_backend_loaded" --> Audit
+       Router -- "navigation_rendered, zone_shed, router_cleared" --> Audit
+       Compression -- "compression_backend_loaded, coding_negotiated, response_compressed" --> Audit
        Server -- "watch_specs_ready" --> Watch
        Conf -- "settings_reloaded" --> Watch
        Conf -- "settings_reloaded" --> Cache
@@ -232,7 +238,7 @@ Its list of known exceptions is empty, so a new import that breaks a contract fa
    * - Layer
      - Areas
    * - foundation
-     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
+     - The flat cross-area modules (``next.backends``, ``next.caches``, ``next.diagnostics``, ``next.discovery``, ``next.djx``, ``next.errors``, ``next.grammar``, ``next.html``, ``next.identity``, ``next.intercept``, ``next.interpolation``, ``next.introspect``, ``next.lifecycle``, ``next.manifest``, ``next.marks``, ``next.paths``, ``next.ports``, ``next.requests``, ``next.seeding``, ``next.stamps``, ``next.utils``, ``next.wire``), plus ``next.conf``, ``next.site``, and the check tags of ``next.checks``.
    * - kernel
      - ``next.bridge``, ``next.permissions``, ``next.csrf``, ``next.transactions``, and ``next.compression`` at the bottom, then ``next.deps``, ``next.boundaries``, ``next.components``, ``next.pages``, ``next.assets``, ``next.forms``, and ``next.urls`` in that order.
    * - protocol
@@ -331,7 +337,7 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
    * - ``next.server``
      - ``autoreload``, ``watcher``, ``roots``, ``asgi``, ``manifest``, ``checks``, ``signals``.
    * - ``next.conf``
-     - ``settings``, ``defaults``, ``loader``, ``scopes``, ``merge``, ``frozen``, ``sentinels``, ``helpers``, ``imports``, ``shapes``, ``router``, ``defer``, ``boundaries``, ``compression``, ``transactions``, ``manifest``, ``checks``, ``signals``.
+     - ``settings``, ``defaults``, ``loader``, ``scopes``, ``merge``, ``frozen``, ``sentinels``, ``helpers``, ``imports``, ``shapes``, ``durations``, ``router``, ``defer``, ``boundaries``, ``bridge``, ``compression``, ``transactions``, ``manifest``, ``checks``, ``codes``, ``signals``.
    * - ``next.testing``
      - ``client``, ``capture``, ``isolation``, ``actions``, ``rendering``, ``loaders``, ``html``, ``patching``, ``deps``, ``metadata``, ``seo``, ``realtime``, ``responses``, ``streaming``, ``boundaries``, ``tokens``, ``plugin``.
        ``plugin`` is the only module in the area that imports pytest, and a suite loads it with ``-p next.testing.plugin``.
@@ -343,7 +349,11 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
      - A single flat module holding the protocols and slots one subsystem calls another through, each bound in ``AppConfig.ready`` to the implementation its owning area keeps, see :doc:`/content/ref/ports`.
        ``ActionOwners`` lets the body-source check read the directories that declare actions without importing ``next.forms``, ``FormRoutes`` lets the URL checks read the form action routes without importing ``next.forms``, ``RouteAccess`` lets the page watcher and the checks build routers without importing ``next.urls``, ``Assets`` lets the render path reach the asset manager without importing ``next.assets``, ``PageScan`` lets the checks execute the routed ``page.py`` modules without closing the loop back into ``next.pages.scan``, ``SeoRoutes`` lets the lazy urlpatterns append the SEO routes without importing ``next.seo``, ``page_scripts`` lets the release, the realtime offer, the stream flag, the client router and the third-party scripts add to a page head and init payload without the asset injector importing any of them, ``DeferralSink`` lets the template tags and the render paths queue a deferred component call without importing ``next.defer``, and ``RouterStamp`` and ``ZoneMarking`` let a form or action response carry the client router directives and the active-link marks without importing ``next.router``.
    * - ``next.utils``
-     - A single flat module holding the path helpers, the ``PageRoot`` value object, the directory-name grammars and the page-tree walk, the ``template_edits_watched`` predicate, the ``TreeSource`` loader of a file at the top of a page tree, ``redirect_or_fallback``, and the lexical HTML scan, ``open_elements`` for the elements a markup prefix leaves open and ``misrooted`` for a body without a single root, with the void and raw-text element sets the router's link pass and the boundary wrappers share, and ``parse_duration``, the one reader of a duration setting or option.
+     - A single flat module holding the path helpers, the ``PageRoot`` value object, the page-tree walk, the ``template_edits_watched`` predicate, the ``TreeSource`` loader of a file at the top of a page tree, and ``redirect_or_fallback``.
+   * - ``next.grammar``
+     - A single flat module holding the grammar of page-tree directory names and of the URL trails they route under, the route groups, bracket parameters, and intercept markers every area reads the same way.
+   * - ``next.html``
+     - A single flat module holding the lexical HTML scan, ``open_elements`` for the elements a markup prefix leaves open and ``misrooted`` for a body without a single root, with the void and raw-text element sets the router's link pass and the boundary wrappers share.
    * - ``next.identity``
      - A single flat module holding the subject a request proves, which realtime tickets and boundary tokens share, and ``SessionView``, the one delegate over a request's session that the tunnel, an SSE stream, the socket loads, and the deferred jobs read through without touching the store's class or salt.
        The delegate is its own type, not the store's, and names the store through ``store_class`` and drops its writes through ``discard()``.
@@ -358,7 +368,7 @@ The set of submodules differs by area, and :doc:`adding-an-area` states the cont
    * - ``next.stamps``
      - A single flat module holding the freshness stamps of files, which never trust an mtime written in the current clock tick.
    * - ``next.caches``
-     - A single flat module holding the sources of process state and the memo primitives built on them, ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``KeyedMemo``, ``Lazy``, ``PerThread``, ``memo``, ``pure_cache``, and ``IdentityMemo``, so every memo carries its own bound and names what drops it, see :ref:`internals-process-state`.
+     - A single flat module holding the sources of process state and the memo primitives built on them, ``BoundedCache``, ``PageCache``, ``LruCache``, ``Memo``, ``KeyedMemo``, ``Lazy``, ``PerThread``, ``WeakCache``, ``Registry``, ``Memoised``, ``memo``, ``pure_cache``, and ``IdentityMemo``, with the fork-safe ``lock()``, ``rlock()``, and ``KeyedLocks``, so every memo carries its own bound and names what drops it, see :ref:`internals-process-state`.
    * - ``next.introspect``
      - A single flat module naming a callable and the file it was declared in, which every area that registers a decorated object reads.
    * - ``next.seeding``

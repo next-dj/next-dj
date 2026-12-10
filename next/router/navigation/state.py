@@ -10,7 +10,6 @@ from next.conf.router import router_enabled
 from next.marks import fragment_marks
 from next.pages.layouts import mint_response_id
 from next.pages.loaders import layout_ids
-from next.router.backends import ChromeDigest
 from next.router.declarations import page_router
 from next.router.manager import client_router
 from next.router.render import RouterRender, router_render
@@ -96,7 +95,7 @@ class Routing:
         """Digest the layouts of `html`, fill their block and run the passes after."""
         response_id = self.response_id
         backend = client_router.digest()
-        fixed = self.fixed if type(backend) is ChromeDigest else NONE_FIXED
+        fixed = self.fixed if backend.source_stable else NONE_FIXED
         self.layouts = layouts = scanned_layouts(
             html, response_id, layout_ids(self.file_path), backend, fixed
         )

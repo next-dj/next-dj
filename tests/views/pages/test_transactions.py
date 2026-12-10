@@ -7,12 +7,11 @@ import pytest
 from asgiref.sync import async_to_sync
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group, Permission
-from django.core.exceptions import PermissionDenied
 from django.core.handlers.base import BaseHandler
 from django.db import connection, connections, transaction
 from django.db.utils import ConnectionHandler
 from django.http import HttpRequest
-from django.test import AsyncClient, Client, override_settings
+from django.test import AsyncClient, override_settings
 
 from next.pages.loaders import load_python_module_memo
 from next.partial.headers import BOUNDARY
@@ -221,11 +220,7 @@ class TestRefusalBeforeTransaction:
         user = _Refused()
         opened = self._opened(monkeypatch)
         with django_assert_num_queries(0):
-            if route == "boundary":
-                assert view(routed_request(route, user)).status_code == 403
-            else:
-                with pytest.raises(PermissionDenied):
-                    view(routed_request(route, user))
+            assert view(routed_request(route, user)).status_code == 403
         assert user.asked == [False]
         assert opened == []
         assert not Group.objects.filter(name="from-page").exists()
@@ -465,14 +460,14 @@ class TestBoundaryInsideALazyPage:
     """A page boundary undoes its writes inside a `"writes"` page on every `ATOMIC`."""
 
     def test_the_write_of_a_contained_failure_rolls_back(
-        self, guarded_pages: Path, source: str, atomic: object
+        self, guarded_pages: Path, source: str, atomic: object, client
     ) -> None:
         write_page(guarded_pages / "sec" / "leaf", source=source, body="{{ value }}")
         boundaries = {"ATOMIC": atomic}
         with routed(
             guarded_pages, COMPONENT_BACKENDS=COMPONENTS, BOUNDARIES=boundaries
         ):
-            response = Client().get("/sec/leaf/")
+            response = client.get("/sec/leaf/")
         assert response.status_code == 500
         assert b"sec error" in response.content
         assert not Group.objects.exists()

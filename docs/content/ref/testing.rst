@@ -117,11 +117,11 @@ They live in ``next.testing.capture``, which leaves the name ``signals`` to the 
 Isolation
 ~~~~~~~~~
 
-``reset_registries`` and its narrower variants clear the framework registries between tests.
-``reset_form_registration_state`` additionally clears the registration diagnostics and the cached wizard backend.
-``reset_scripts`` drops every discovered ``scripts.py`` and ``reset_seo`` the discovered SEO sources and the ``@sitemap.items`` registrations, for a test that rewrites a source, since outside ``DEBUG`` each one is read once.
-``reset_failure_logs`` makes every failure the framework contained log again, for a test that asserts on a log record whatever ran before it.
-``reset_check_caches`` drops every per-run system-check cache, for a test that runs checks after rewriting the page or component tree in place, see :doc:`system-checks`.
+``reset_framework`` puts the framework back in the state a freshly configured process holds.
+It moves the ``FRAMEWORK`` and ``ROUTES`` sources of ``next.caches`` and the ``CHECK_RUN`` source of ``next.checks.common``, so every backend, settings memo, route scan, discovered ``scripts.py`` and SEO source, failure log, and per-run check cache attached to them is dropped.
+It also drops the compiled page and component templates, the page registrations, and the asset kinds, placeholders, and stems a test added, and registers the default ones again.
+Registrations a module makes on import stay, since nothing imports that module again.
+A test calls it after rewriting a source on disk, after running checks against a tree it changed in place, or before asserting on a failure log that an earlier test already wrote, see :doc:`system-checks`.
 
 .. automodule:: next.testing.isolation
    :members:
@@ -155,6 +155,7 @@ A form action answers ``POST``, which the default ``TRANSACTIONS["UNSAFE"] = "au
 A test that posts an action therefore needs database access even when the action touches no table, the ``db`` fixture or ``@pytest.mark.django_db`` under pytest-django, which otherwise refuses the ``BEGIN`` with ``Database access not allowed``.
 An action declared with ``@action(atomic="writes")`` or ``Meta.atomic = "writes"`` opens its transaction right before its first write, so a test of an action that touches no table needs no database.
 An action that never reaches the database also opts out with ``@action(atomic=False)`` or ``Meta.atomic = False`` on its form, and a test opts its whole block out through the scope, with ``False`` or ``"writes"``.
+The signals, the success flash, and the draft clearing an action owes run once its transaction commits, so a test inside the transaction of the ``db`` fixture runs them through ``django_capture_on_commit_callbacks(execute=True)``, see :ref:`topics-testing-on-commit`.
 
 .. code-block:: python
 
@@ -446,7 +447,7 @@ A test that checks state between the shell and the chunks reads ``streaming_cont
 ``expire_boundary_token(request, claims, *, tokens=())`` mints one whose lifetime ended a second before now, or at the epoch for a backend other than the shipped stack.
 ``freeze_token_clock(at)`` holds the clock every token reads at the Unix second ``at`` inside the block and yields the ``FrozenClock``.
 ``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and :checkcode:`next.defer.E001` refuses it while ``DEBUG`` is off.
-``reset_failure_logs``, under `Isolation`_, makes a repeated failure log again.
+``reset_framework``, under `Isolation`_, makes a repeated failure log again.
 
 ``gated(name)`` holds every job of the component ``name`` inside the block and yields the ``ComponentGate`` that ``boundary_gate(component=name)`` yields, with its ``wait()`` and ``release()``.
 

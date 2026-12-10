@@ -1,6 +1,7 @@
 import time
 
-from next.bridge.deadline import deadline, remaining
+from next.bridge.deadline import deadline, due, remaining
+from next.testing import override_next_settings
 
 
 class TestRemaining:
@@ -23,3 +24,21 @@ class TestRemaining:
             with deadline(None):
                 assert remaining() is None
             assert remaining() is not None
+
+
+class TestDue:
+    def test_a_job_deadline_is_the_instant(self) -> None:
+        at = time.monotonic() + 60
+        with deadline(at):
+            assert due() == at
+
+    def test_outside_a_job_the_bridge_default_counts_from_now(self) -> None:
+        before = time.monotonic()
+        with override_next_settings(BRIDGE={"DEADLINE": "2s"}):
+            found = due()
+        assert found is not None
+        assert before + 2 <= found <= time.monotonic() + 2
+
+    def test_a_none_default_leaves_the_wait_unbounded(self) -> None:
+        with override_next_settings(BRIDGE={"DEADLINE": None}):
+            assert due() is None

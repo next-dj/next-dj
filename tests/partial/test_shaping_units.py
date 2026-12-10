@@ -18,20 +18,20 @@ from next.partial.errors import UnsafeHrefError
 from next.partial.headers import VARY_HEADERS
 from next.partial.manager import partial_backend_manager
 from next.partial.shaping import ActionRef
-from next.partial.shaping.csrf import _csrf_rotated, _stamp_csrf
+from next.partial.shaping.csrf import csrf_rotated, stamp_csrf
 from next.partial.shaping.outcomes import _redirect_as_visit
 from next.partial.shaping.scrub import (
     _file_field_names,
-    _form_meta,
-    _scrub_errors,
-    _validate_targets,
+    form_meta,
+    scrub_errors,
+    validate_targets,
 )
 from next.partial.shaping.targets import (
-    _form_zone,
-    _origin_target,
-    _resolve_step_target,
-    _should_push_steps,
-    _zone_overrides,
+    form_zone,
+    origin_target,
+    resolve_step_target,
+    should_push_steps,
+    zone_overrides,
 )
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 from tests.support import partial_request
@@ -120,17 +120,17 @@ class TestPushStepsGate:
     """`Meta.push_steps` and the backend default drive the history push gate."""
 
     def test_meta_push_steps_enables_the_push(self) -> None:
-        assert _should_push_steps(_PushWizard()) is True
+        assert should_push_steps(_PushWizard()) is True
 
     def test_default_off_without_meta_opt_in(self) -> None:
-        assert _should_push_steps(_PlainWizard()) is False
+        assert should_push_steps(_PlainWizard()) is False
 
     def test_backend_default_enables_the_push(self) -> None:
         backend = partial_backend_manager.get()
         original = backend._options
         backend._options = {"PUSH_WIZARD_STEPS": True}
         try:
-            assert _should_push_steps(_PlainWizard()) is True
+            assert should_push_steps(_PlainWizard()) is True
         finally:
             backend._options = original
 
@@ -146,19 +146,19 @@ class TestFormsetScrubbing:
 
     def test_validate_targets_drop_file_fields(self) -> None:
         formset = _bound_formset()
-        targets = _validate_targets(formset, ("form-0-email", "form-0-avatar"))
+        targets = validate_targets(formset, ("form-0-email", "form-0-avatar"))
         assert targets == frozenset({"form-0-email"})
 
     def test_scrub_keeps_only_requested_member_field(self) -> None:
         formset = _bound_formset()
-        _scrub_errors(formset, frozenset({"form-0-email"}))
+        scrub_errors(formset, frozenset({"form-0-email"}))
         assert set(formset.forms[0].errors) == {"email"}
         assert dict(formset.forms[1].errors) == {}
 
     def test_meta_errors_are_prefixed(self) -> None:
         formset = _bound_formset()
-        _scrub_errors(formset, frozenset({"form-0-email"}))
-        errors = _form_meta("uid", formset).errors
+        scrub_errors(formset, frozenset({"form-0-email"}))
+        errors = form_meta("uid", formset).errors
         assert list(errors) == ["form-0-email"]
 
     def test_form_meta_deleted_row_errors_are_ignored(self) -> None:
@@ -172,14 +172,14 @@ class TestFormsetScrubbing:
             }
         )
         formset.is_valid()
-        _scrub_errors(formset, frozenset({"form-0-email"}))
-        meta = _form_meta("uid", formset)
+        scrub_errors(formset, frozenset({"form-0-email"}))
+        meta = form_meta("uid", formset)
         assert meta.valid is True
         assert meta.errors == {}
 
     def test_error_count_sums_member_errors(self) -> None:
         formset = _bound_formset()
-        _scrub_errors(formset, frozenset({"form-0-email"}))
+        scrub_errors(formset, frozenset({"form-0-email"}))
         assert error_message_count(formset) == 1
 
     def test_error_count_sums_every_message_of_a_member_field(self) -> None:
@@ -196,7 +196,7 @@ class TestFormsetScrubbing:
             {"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "0", "form-0-code": "ab"}
         )
         formset.is_valid()
-        _scrub_errors(formset, frozenset({"form-0-code"}))
+        scrub_errors(formset, frozenset({"form-0-code"}))
         assert error_message_count(formset) == 2
 
     def test_cross_form_errors_leave_the_rendered_formset(self) -> None:
@@ -211,10 +211,10 @@ class TestFormsetScrubbing:
         )
         formset.is_valid()
         assert formset.non_form_errors()
-        _scrub_errors(formset, frozenset({"form-0-email"}))
+        scrub_errors(formset, frozenset({"form-0-email"}))
         assert list(formset.non_form_errors()) == []
         assert "no cross-form on blur" not in str(formset.non_form_errors())
-        assert NON_FIELD_ERRORS not in _form_meta("uid", formset).errors
+        assert NON_FIELD_ERRORS not in form_meta("uid", formset).errors
 
 
 class TestPlainFormScrubbing:
@@ -231,7 +231,7 @@ class TestPlainFormScrubbing:
 
         form = _Cross({"name": "ok"})
         form.is_valid()
-        _scrub_errors(form, frozenset({"name"}))
+        scrub_errors(form, frozenset({"name"}))
         assert "__all__" not in form.errors
 
     def test_form_meta_marks_valid_when_no_errors_survive(self) -> None:
@@ -240,7 +240,7 @@ class TestPlainFormScrubbing:
 
         form = _One({"name": "ok"})
         form.is_valid()
-        meta = _form_meta("uid", form)
+        meta = form_meta("uid", form)
         assert meta.valid is True
         assert meta.errors == {}
 
@@ -249,17 +249,17 @@ class TestCsrfRotation:
     """The CSRF meta is attached only when the token rotated."""
 
     def test_a_request_that_read_no_token_did_not_rotate(self) -> None:
-        assert _csrf_rotated(RequestFactory().post("/")) is False
+        assert csrf_rotated(RequestFactory().post("/")) is False
 
     def test_a_rotated_token_is_told(self) -> None:
         request = RequestFactory().post("/")
         rotate_token(request)
-        assert _csrf_rotated(request) is True
+        assert csrf_rotated(request) is True
 
     def test_rotated_request_stamps_the_csrf_payload(self) -> None:
         request = RequestFactory().post("/")
         patches = Patches.versioned("1")
-        _stamp_csrf(request, patches, rotated=True)
+        stamp_csrf(request, patches, rotated=True)
         envelope = patches.envelope().as_dict()
         assert "csrf" in envelope
         assert "token" in envelope["csrf"]
@@ -267,7 +267,7 @@ class TestCsrfRotation:
     def test_unrotated_request_leaves_no_csrf_meta(self) -> None:
         request = RequestFactory().post("/")
         patches = Patches.versioned("1")
-        _stamp_csrf(request, patches, rotated=False)
+        stamp_csrf(request, patches, rotated=False)
         assert "csrf" not in patches.envelope().as_dict()
 
 
@@ -298,37 +298,37 @@ class TestInvalidOutcomeWithoutAForm:
 
 
 class TestFormZoneWithoutAResolvedPage:
-    """`_form_zone` returns None when the origin resolves to no page."""
+    """`form_zone` returns None when the origin resolves to no page."""
 
     def test_none_page_path_yields_no_zone(self) -> None:
-        zone = _form_zone(partial_request(origin=None), None)
+        zone = form_zone(partial_request(origin=None), None)
         assert zone is None
 
 
 class TestOriginTarget:
-    """`_origin_target` resolves the request origin to a page path and kwargs."""
+    """`origin_target` resolves the request origin to a page path and kwargs."""
 
     def test_unresolvable_origin_yields_none_and_empty_kwargs(self) -> None:
-        page_path, url_kwargs = _origin_target(partial_request(origin=None))
+        page_path, url_kwargs = origin_target(partial_request(origin=None))
         assert page_path is None
         assert url_kwargs == {}
 
     def test_resolvable_origin_yields_its_page_and_kwargs(self) -> None:
         request = partial_request(origin="/items/42/")
-        page_path, url_kwargs = _origin_target(request)
+        page_path, url_kwargs = origin_target(request)
         assert page_path is not None
         assert url_kwargs == {"id": 42}
 
 
 class TestZoneOverrides:
-    """`_zone_overrides` hands the form tag the namespace it accepts."""
+    """`zone_overrides` hands the form tag the namespace it accepts."""
 
     def test_no_form_yields_no_overrides(self) -> None:
-        assert _zone_overrides(None, None, "step_form") == {}
+        assert zone_overrides(None, None, "step_form") == {}
 
     def test_the_action_key_carries_a_namespace_not_the_bare_form(self) -> None:
         form = forms.Form()
-        overrides = _zone_overrides(form, None, "step_form")
+        overrides = zone_overrides(form, None, "step_form")
         assert overrides["form"] is form
         assert overrides["step_form"].form is form
         assert overrides["step_form"].wizard is None
@@ -336,17 +336,17 @@ class TestZoneOverrides:
 
 
 class TestResolveStepTarget:
-    """`_resolve_step_target` resolves a step URL to its page identity."""
+    """`resolve_step_target` resolves a step URL to its page identity."""
 
     def test_unrouted_view_yields_no_target(self) -> None:
         request = RequestFactory().post("/")
-        assert _resolve_step_target(request, "/_next/form/deadbeef/") is None
+        assert resolve_step_target(request, "/_next/form/deadbeef/") is None
 
     def test_script_prefix_is_stripped_before_resolution(self) -> None:
         set_script_prefix("/app/")
         request = RequestFactory().post("/")
         try:
-            target = _resolve_step_target(request, "/app/wizard/identity/")
+            target = resolve_step_target(request, "/app/wizard/identity/")
             assert target is not None
             _page_path, url_kwargs = target
             assert url_kwargs == {"step": "identity"}

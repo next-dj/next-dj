@@ -9,10 +9,9 @@ from importlib import import_module
 from types import CodeType, MappingProxyType
 from typing import Final, TypeGuard, cast
 
-from django.utils.module_loading import autodiscover_modules
-
 from next.conf.scopes import scope_setting
 from next.introspect import is_async_callable
+from next.utils import import_app_modules
 
 from .lifecycle import areceived
 from .pool import PoolThread, handler_pool
@@ -119,9 +118,9 @@ class EventRoute:
             return _NO_PARAMS
         return MappingProxyType(found.groupdict())
 
-    def claim(self) -> PoolThread | None:
-        """Claim a pool thread for a sync handler, None for an async one."""
-        return handler_pool.claim() if self.pooled else None
+    async def claim(self) -> PoolThread | None:
+        """Claim a pool thread for a sync handler in turn, None for an async one."""
+        return await handler_pool.claim() if self.pooled else None
 
     async def __call__(
         self, upstream: Upstream, thread: PoolThread | None = None
@@ -130,7 +129,7 @@ class EventRoute:
         if not self.pooled:
             await cast("Callable[[Upstream], Awaitable[None]]", self.handler)(upstream)
             return
-        await (thread or handler_pool.claim()).run(self.handler, upstream)
+        await (thread or await handler_pool.claim()).run(self.handler, upstream)
 
 
 def _origin(handler: Handler) -> tuple[str, int, str] | None:
@@ -248,7 +247,7 @@ def on[H: Handler](pattern: str, name: str) -> Callable[[H], H]:
 async def dispatch(upstream: Upstream) -> bool:
     """Run the handler of one upstream event, False when no handler serves it.
 
-    A sync handler claims its thread before `upstream_received`, else `PoolFullError`.
+    A sync handler waits its turn for a pool thread before `upstream_received`.
     """
     found = handler_registry.resolve(upstream.topic, upstream.name)
     if found is None:
@@ -257,7 +256,7 @@ async def dispatch(upstream: Upstream) -> bool:
     if params:
         upstream = replace(upstream, params=params)
     with ExitStack() as stack:
-        thread = bound.claim()
+        thread = await bound.claim()
         if thread is not None:
             stack.callback(thread.give)
         await areceived(bound.handler, upstream)
@@ -286,10 +285,10 @@ def valid_modules(modules: object) -> TypeGuard[Sequence[str] | None]:
 
 
 def autodiscover_handlers() -> None:
-    """Import the handler modules, the `realtime` module of every app by default."""
+    """Import the handler modules, by default each project app's `realtime` module."""
     modules = handler_modules()
     if modules is None:
-        autodiscover_modules("realtime")
+        import_app_modules("realtime")
         return
     for module in modules:
         import_module(module)

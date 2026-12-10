@@ -36,6 +36,7 @@ def cross_row_action() -> Iterator[str]:
             scope="shared",
             handler=_save_rows,
             form_class=_cross_row_rows,
+            public=True,
         )
     )
     yield "cross_row_rows"
@@ -252,6 +253,7 @@ class TestResultRichResponseFallsThrough:
         assert response.content == b"<p>plain</p>"
 
 
+@pytest.mark.django_db(transaction=True)
 class TestSuccessFunnelMorphsAndDrainsMessages:
     """A None result morphs the form zone and drains messages to toasts.
 

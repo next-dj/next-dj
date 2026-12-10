@@ -187,7 +187,7 @@ def test_a_failing_transform_skips_its_message_on_replay_and_live(
     failures = [
         record.getMessage()
         for record in caplog.records
-        if record.name == "next.realtime.delivery"
+        if record.name == "next.realtime.outbox"
     ]
     assert failures == [
         f"Realtime transform failed on {ROOM_TOPIC} seq 2, skipping it",

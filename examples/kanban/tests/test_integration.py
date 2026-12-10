@@ -865,6 +865,7 @@ class TestBoardStream:
         assert '<div id="kanban-board" data-next-keep' in body
         assert init_payload(body)["board"]["topic"] == f"board:{board.pk}"
 
+    @pytest.mark.django_db(transaction=True)
     def test_the_stream_lists_a_signed_in_watcher(
         self, next_client: NextClient, board: Board, ada: User
     ) -> None:

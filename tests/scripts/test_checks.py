@@ -14,7 +14,7 @@ from next.scripts.checks import (
     check_scripts_need_the_runtime,
     check_scripts_sources,
 )
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.scripts.trees import write_tree
 from tests.support import check_ids, routed, write_page
 
@@ -211,9 +211,9 @@ class TestDeploy:
 
 @pytest.fixture()
 def _fresh_run():
-    reset_check_caches()
+    reset_framework()
     yield
-    reset_check_caches()
+    reset_framework()
 
 
 def _consented_run(root: Path, **framework: object):

@@ -155,8 +155,9 @@ A page outside every root keeps the fallback names, which come from the director
    A ``layout.css`` in ``notes/pages/archive/`` is published as ``next/notes/pages/archive/layout.css``, and one in a ``DIRS`` root ``site/`` as ``next/site/layout.css``.
 
 ``component`` role.
-   ``components/<name>``, where the name is the component directory name and no key is involved.
-   A ``component.css`` in ``_components/note_card/`` is published as ``next/components/note_card.css``.
+   ``components/``, then the key of the page tree, the directory that holds the ``_components`` folder relative to its page root, and the component name.
+   A keyless tree drops the key, and a component directly under the page root drops the directory.
+   A ``component.css`` in ``notes/pages/archive/_components/note_card/`` is published as ``next/components/notes/pages/archive/note_card.css``, and one in a global component root as ``next/components/note_card.css``.
 
 A logical name follows the file-system path, so it keeps a route group segment and the name of an intercept directory.
 A ``layout.css`` in ``notes/pages/(auth)/`` is published as ``next/notes/pages/(auth)/layout.css``, and one in ``(app)/`` as ``next/notes/pages/(app)/layout.css``, so the two never collide.
@@ -164,13 +165,13 @@ The parentheses stay in the ``static()`` URL as Django staticfiles writes them.
 Moving a page into or out of a group leaves its URL alone and renames its assets, see :ref:`topics-file-router-route-groups`.
 
 The stem is no part of the name, so two stems of one role in one directory compete for a single path, see :doc:`/content/howto/add-a-custom-stem`.
-The finder keeps the first file in sorted path order, logs a warning for the other, and ``manage.py check`` reports :checkcode:`next.assets.E010`.
+The finder keeps the first file in sorted path order, logs a warning for the other, and ``manage.py check`` reports :checkcode:`next.assets.E012`.
 
 .. warning::
 
-   A component name is its directory name and nothing else, so the page tree above it does not scope it.
-   Two ``_components/card/`` folders under different page trees therefore both resolve to ``next/components/card.css``, the finder keeps whichever it walked first, and the other file never reaches ``STATIC_ROOT`` or the browser.
-   Give component directories names that are unique across the project.
+   Components of global roots and of keyless trees carry no key, so two ``card`` components there resolve to the same ``next/components/card.css``.
+   The finder keeps the first, the other file never reaches ``STATIC_ROOT`` or the browser, and ``manage.py check`` reports :checkcode:`next.assets.E012`.
+   Give such component directories names that are unique across the project.
 
 Resolution and caching
 ----------------------

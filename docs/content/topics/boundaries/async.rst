@@ -133,9 +133,9 @@ The language, the URLconf, and the script prefix keep what the last callable tha
 A ``ThreadState`` backend captures such state on the request thread and applies it on the pool thread, and a ``ConnectionState`` backend replays per-connection state on the connection a pool thread opens, each naming the detected sources it ``covers``, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
 
 A pool job uses a connection of its own in autocommit, so it reads committed rows only and never the uncommitted writes of its request, which is why the ``atomic`` rule keeps such a request on one thread.
-Under ``DEFER["DEADLINE_TO_DB"]`` a PostgreSQL connection of a pool job carries the remaining time of the job as its statement timeout.
-The default ``"always"`` sets it in a transaction opened for it before the first query, ``"state"`` only inside the transaction a ``ConnectionState`` replay opens, and ``False`` never.
-A request-lane job gets the same timeout under ``"always"`` on a connection outside a transaction, while a connection inside the transaction of the request, or waiting for its first write to open one, stays untouched.
+The carrier of ``DEFER["DEADLINE_CARRIER"]`` hands a PostgreSQL connection of a pool job the remaining time of the job as its statement timeout.
+The default ``SessionDeadline`` sets it on the session before the first statement and restores the previous value as the job ends, so the job stays in autocommit, ``TransactionDeadline`` sets it only inside the transaction a ``ConnectionState`` replay opens, and ``NoDeadline`` never.
+A request-lane job gets the same timeout under ``SessionDeadline`` on a connection outside a transaction, while a connection inside the transaction of the request, or waiting for its first write to open one, stays untouched.
 
 The replay and the timeout wait for the first statement an execute wrapper sees, so ``cursor.callproc`` and the raw driver connection run without them, and a job reaches a stored procedure through ``cursor.execute("CALL ...")`` instead.
 A replay runs inside a transaction, so a ``durable=True`` atomic block in code a deferred job runs raises, :checkcode:`next.defer.W010`.
@@ -154,7 +154,7 @@ Limits
 - Thread-local state a library keeps without the framework detecting it does not reach a pool job, and the job reads it empty unless a ``ThreadState`` backend replays it.
 - A batch function that loads a key of its own batch, directly or through a callable it runs, fails that batch, since the wait would wait on itself.
 - A sync batch function runs on the thread of whichever waiting job claims its batch first, the request thread or a pool thread, under the database connection, the transaction, and the statement timeout of that job.
-  Every other job waiting on the batch receives what that call read, so a batch the request thread claims sees the uncommitted writes of the request, one a pool job claims sees committed rows only, and under ``DEFER["DEADLINE_TO_DB"]`` the query carries the remaining time of the claiming job.
+  Every other job waiting on the batch receives what that call read, so a batch the request thread claims sees the uncommitted writes of the request, one a pool job claims sees committed rows only, and under the carrier of ``DEFER["DEADLINE_CARRIER"]`` the query carries the remaining time of the claiming job.
 
 .. seealso::
 

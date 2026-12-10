@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
+
+from next.caches import lock
 
 
 if TYPE_CHECKING:
@@ -35,7 +36,7 @@ class InterceptTable:
         self._by_root: dict[Path, tuple[Intercept, ...]] = {}
         self._by_target: dict[Path, tuple[Intercept, ...]] = {}
         self._generation = 0
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     @property
     def generation(self) -> int:

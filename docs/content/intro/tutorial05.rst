@@ -61,10 +61,8 @@ Its ``admin_user`` fixture creates an account with database access, and ``force_
 
 .. note::
 
-   Do not call ``reset_registries()`` in an autouse fixture for this project.
-   It rebuilds the form-action backend from settings and drops every form registered at import.
-   Re-importing ``notes/forms.py`` will not re-register them because Python caches the module, so the next ``post_action`` raises ``FormActionNotFoundError``.
-   Reach for ``reset_registries()`` only in a test that deliberately swaps ``NEXT_FRAMEWORK`` backends, and re-register the affected forms inside that test.
+   The suite needs no reset fixture.
+   ``reset_framework()`` from ``next.testing`` serves a test that rewrites a source on disk or swaps ``NEXT_FRAMEWORK``, and it keeps every form registered at import.
 
 Write the first end-to-end test
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -260,7 +258,7 @@ Common pitfalls
 
 ``post_action`` raises ``FormActionNotFoundError``.
    A form class registers only when its module is imported.
-   The ``next`` application imports the ``forms.py`` of every installed application from ``AppConfig.ready()``, so ``notes/forms.py`` needs no wiring at all.
+   The ``next`` application imports the ``forms.py`` of every installed application outside Django and next.dj from ``AppConfig.ready()``, so ``notes/forms.py`` needs no wiring at all.
    A form or an ``@action`` handler declared inside the page tree registers with the ``page.py`` that holds it, so check that ``next_pages`` names the page root.
    The one case that needs a manual import is a project that sets ``FORM_AUTODISCOVER`` to ``False``, which turns the ``forms.py`` sweep off for every installed application.
 

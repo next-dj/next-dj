@@ -521,7 +521,7 @@ The ``upstream_received`` signal fires before each handler runs, with the handle
 Discovery
 ~~~~~~~~~
 
-The ``next`` application imports the ``realtime`` module of every installed application at startup, after every ``forms.py`` and before any ``signals.py``, the way Django's admin finds ``admin.py``, so handlers register by being defined there.
+The ``next`` application imports the ``realtime`` module of every installed application outside Django and next.dj at startup, after every ``forms.py`` and before any ``signals.py``, the way Django's admin finds ``admin.py``, so handlers register by being defined there.
 ``NEXT_FRAMEWORK["REALTIME"]["HANDLERS"]`` replaces that search with an explicit list of dotted module names, and an empty list imports nothing.
 
 .. code-block:: python

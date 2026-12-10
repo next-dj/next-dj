@@ -15,7 +15,7 @@ from django.urls.resolvers import RegexPattern
 from django.utils import translation
 
 from next.caches import KeyedMemo, Unkept
-from next.utils import join_trail, prefix_trail, regex_trail
+from next.grammar import join_trail, prefix_trail, regex_trail
 
 
 if TYPE_CHECKING:

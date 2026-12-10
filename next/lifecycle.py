@@ -126,6 +126,7 @@ type Responding = Callable[[PageCall, str], HttpResponseBase]
 type Finishing = Callable[[PageCall, HttpResponseBase], HttpResponseBase]
 type Serving = Callable[[PageCall], HttpResponseBase]
 type Admitting = Callable[[PageCall], HttpResponseBase | None]
+type Visiting = Callable[[PageCall], str]
 type Refusing = Callable[[PageCall, HttpResponseBase], HttpResponseBase]
 type Claiming = Callable[[HttpRequest], RequestKind | None]
 
@@ -148,13 +149,14 @@ class Share:
 class Gate:
     """What one participant does to a request of one kind before its page is read.
 
-    `refuse` shapes the refusal of the page access, and a gate that `answers` the kind
-    decides the access itself, so the page neither asks it nor composes its template.
+    `visit` names the URL the page access asks as a GET visit, `refuse` shapes its
+    refusal, and a gate that `serves` the kind answers it with no page template.
     """
 
     admit: Admitting | None = None
+    visit: Visiting | None = None
     refuse: Refusing | None = None
-    answers: bool = False
+    serves: bool = False
 
 
 class Participant(Protocol):
@@ -194,11 +196,12 @@ class Points:
 
 @dataclass(frozen=True, slots=True)
 class Gates:
-    """The gates of one kind, in registry order."""
+    """The gates of one kind, in registry order, `visit` the first one naming it."""
 
     admit: tuple[Admitting, ...] = ()
+    visit: Visiting | None = None
     refuse: tuple[Refusing, ...] = ()
-    answers: bool = False
+    serves: bool = False
 
 
 _NO_POINTS: Final = Points()
@@ -290,8 +293,9 @@ class Lifecycle:
             found = [gate for item in self._items if (gate := item.gate(kind))]
             held = Gates(
                 admit=tuple(gate.admit for gate in found if gate.admit),
+                visit=next((gate.visit for gate in found if gate.visit), None),
                 refuse=tuple(gate.refuse for gate in found if gate.refuse),
-                answers=any(gate.answers for gate in found),
+                serves=any(gate.serves for gate in found),
             )
             self._derived.gates[kind] = held
         return held

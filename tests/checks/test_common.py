@@ -16,14 +16,13 @@ from next.checks.common import (
     RunMemo,
     async_callable_error,
     async_refusal,
-    callable_problem,
-    class_problem,
     forget_run_memos,
     misplaced_errors,
     raw_scope,
     registration_file_errors,
     takes_request,
 )
+from next.conf.imports import callable_problem, class_problem
 from next.deps import current_resolver
 from next.deps.introspect import introspect_key
 from next.deps.resolver import forget_dep_caches
@@ -32,7 +31,7 @@ from next.errors import AsyncCallableError
 from next.pages.codes import E_PAGE_CONTEXT_UNCOLLECTED
 from next.pages.loaders import _page_roots, forget_page_roots
 from next.router import NavigationCut
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from next.urls import PageBackend, PageRoot, checks as urls_checks
 from next.urls.checks import check_reverse_name_collisions, check_url_patterns
 from tests.support import patch_checks_route_manager_with_routers, write_page
@@ -101,7 +100,7 @@ class TestCollectAllPatternsDedup:
 class TestRunMemo:
     """A run memo forgets its value on a check-cache reset."""
 
-    @pytest.mark.parametrize("forget", [forget_run_memos, reset_check_caches])
+    @pytest.mark.parametrize("forget", [forget_run_memos, reset_framework])
     def test_a_reset_drops_every_memo(self, forget) -> None:
         memo: RunMemo[str] = RunMemo()
         key = object()

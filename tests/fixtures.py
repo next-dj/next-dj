@@ -16,24 +16,32 @@ from django.utils.encoding import iri_to_uri
 
 from next import stamps, utils
 from next.bridge.loop import BackgroundLoop, background_loop
+from next.checks.common import forget_run_memos
 from next.components import registry as registry_module, tags as component_tags
 from next.components.context import component
 from next.components.registry import DeferredComponents
+from next.components.sources import reset_components_manager_cache
 from next.conf import NextFrameworkSettings, next_framework_settings
+from next.deps import DependencyResolver
 from next.deps.objects import forget_object_rows
 from next.diagnostics import reset_failure_logs, watch_degraded
-from next.forms.wizard import SessionFormWizardBackend, wizard_backend_manager
+from next.discovery import reset_route_manager_cache
+from next.forms.drafts import SessionFormWizardBackend
+from next.forms.wizard import wizard_backend_manager
 from next.intercept import intercepts
 from next.pages import Page, manager as manager_module
 from next.pages.declarations import page_declarations
 from next.pages.loaders import DjxTemplateLoader, PythonTemplateLoader
+from next.pages.manager import reset_page_registrations
 from next.pages.metadata.hreflang import forget_translated_urls
 from next.pages.registry import PageContextRegistry
 from next.permissions.access import _listed_middleware, login_by_default
 from next.permissions.manager import PermissionManager
+from next.seo.manager import reset_seo_sources
 from next.server.autoreload import RouteObserver
-from next.testing import override_next_settings, reset_check_caches
+from next.testing import override_next_settings
 from next.urls import URLPatternParser
+from next.urls.checks import reset_collected_patterns_cache
 from tests.support import (
     OBJECT_PERMISSION_BACKENDS,
     TICK_NS,
@@ -195,6 +203,17 @@ def _reload_next_framework_settings_after_test() -> Generator[None, None, None]:
 
 
 @pytest.fixture(autouse=True)
+def _lowered_deferred_flag() -> Generator[None, None, None]:
+    """Lower the deferred flag a test raised for good, so later pages stay plain."""
+    flag = registry_module.deferred_components
+    declared = flag.declared
+    yield
+    if flag.declared and not declared:
+        flag.declared = False
+        flag.held = flag._holds()
+
+
+@pytest.fixture(autouse=True)
 def _drop_temporary_component_contexts(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Generator[None, None, None]:
@@ -209,15 +228,25 @@ def _drop_temporary_component_contexts(
             component.registry.unregister(registered)
 
 
+def _forget_check_caches() -> None:
+    """Drop what one check run reads from disk, leaving every other memo held."""
+    reset_route_manager_cache()
+    forget_run_memos()
+    reset_components_manager_cache()
+    reset_collected_patterns_cache()
+    reset_page_registrations()
+    reset_seo_sources()
+
+
 @pytest.fixture(autouse=True)
 def _reset_check_caches() -> Generator[None, None, None]:
     """Drop the per-run check caches and the page module memo around each test.
 
     A leaked ``_FAILED_PATHS`` would arm the fail-loud probe of every later test.
     """
-    reset_check_caches()
+    _forget_check_caches()
     yield
-    reset_check_caches()
+    _forget_check_caches()
 
 
 @pytest.fixture(autouse=True)
@@ -454,6 +483,19 @@ def fresh_deferred_components(monkeypatch: pytest.MonkeyPatch) -> DeferredCompon
 def router_on() -> Generator[None, None, None]:
     """Run the test with the client router enabled."""
     with override_next_settings(ROUTER={"ENABLED": True}):
+        yield
+
+
+@pytest.fixture()
+def dependency_resolver(request: pytest.FixtureRequest) -> DependencyResolver:
+    """Build a resolver over the providers the indirect parameter's factories make."""
+    return DependencyResolver(*(factory() for factory in request.param))
+
+
+@pytest.fixture()
+def router_settings(request: pytest.FixtureRequest) -> Generator[None, None, None]:
+    """Run the test under the `ROUTER` mapping its indirect parameter carries."""
+    with override_next_settings(ROUTER=request.param):
         yield
 
 

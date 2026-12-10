@@ -20,7 +20,7 @@ Walkthrough
 -----------
 
 Read a single parameter
-~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~
 
 Declare the parameter with a type and a default.
 The default is used when the key is absent from the query string.
@@ -195,7 +195,7 @@ The resolution cache memoises the value by its registered name for the rest of t
 The template then reads ``{{ current_filters.q }}`` and iterates ``filtered_products``.
 
 Render the form
-~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 Search is idempotent, so the filter form uses ``method="get"`` and posts back to the same page.
 A bookmarked URL reproduces the same listing.
@@ -217,7 +217,7 @@ Reserve ``@action`` for POST side effects such as creating or deleting rows.
    </form>
 
 Share the snapshot across a layout chain
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Register a resolved value with ``inherit_context=True`` so nested pages receive the same instance through DI.
 The ``[category]`` bracket segment becomes a URL kwarg.

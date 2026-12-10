@@ -12,7 +12,7 @@ from django.core.handlers.wsgi import WSGIRequest
 from django.http import HttpRequest
 from django.test import RequestFactory
 
-from next.caches import LruCache
+from next.caches import BoundedCache
 from next.deps import (
     RESERVED_KEYS,
     DependencyCycleError,
@@ -720,6 +720,47 @@ class TestDependencyCycleError:
         assert "b" in cycle
         assert "Circular dependency" in str(exc_info.value)
 
+    def test_seeded_empty_stack_reports_the_full_path(self) -> None:
+        """A nested resolve sharing the dispatcher's empty stack sees every name."""
+        r = DependencyResolver()
+        cache = DependencyCache()
+        stack: list[str] = []
+
+        def hook(b: str = Depends("b")) -> str:
+            return b
+
+        def get_a() -> str:
+            return str(r.resolve_dependencies(hook, _cache=cache, _stack=stack))
+
+        def get_b(a: str = Depends("a")) -> str:
+            return a
+
+        def top(a: str = Depends("a")) -> str:
+            return a
+
+        r.register_dependency("a", get_a)
+        r.register_dependency("b", get_b)
+        with pytest.raises(DependencyCycleError) as exc_info:
+            r.resolve_dependencies(top, _cache=cache, _stack=stack)
+        assert exc_info.value.cycle == ["a", "b", "a"]
+
+    def test_template_resolve_keeps_the_seeded_empty_stack(self) -> None:
+        """The component path pushes onto the stack it was handed, even an empty one."""
+        r = DependencyResolver()
+        stack: list[str] = []
+        seen: list[list[str]] = []
+
+        def get_a() -> str:
+            seen.append(list(stack))
+            return "a"
+
+        def top(a: str = Depends("a")) -> str:
+            return a
+
+        r.register_dependency("a", get_a)
+        r.resolve_with_template_context(top, _stack=stack)
+        assert seen == [["a"]]
+
 
 class TestCachedAcceptsVarKeyword:
     """`cached_accepts_var_keyword` memoises the `**kwargs` answer per callable."""
@@ -844,7 +885,7 @@ class TestBoundedCaches:
     @pytest.fixture()
     def _tiny_memos(self, monkeypatch) -> None:
         for name in ("_signature_cache", "_type_hints_cache", "_var_keyword_cache"):
-            monkeypatch.setattr(_introspect_module, name, LruCache(1))
+            monkeypatch.setattr(_introspect_module, name, BoundedCache(1))
 
     @pytest.mark.usefixtures("_tiny_memos")
     def test_introspection_memos_drop_the_oldest_entry(self) -> None:
@@ -873,7 +914,7 @@ class TestBoundedCaches:
             return None
 
         instance = _minimal_resolver()
-        instance._plan_cache = LruCache(1)
+        instance._plan_cache = BoundedCache(1)
         instance.resolve_dependencies(first)
         instance.resolve_dependencies(second)
         assert list(instance._plan_cache) == [introspect_key(second)]
@@ -1072,10 +1113,10 @@ class TestUnknownDependencyErrorCopying:
         assert (clone.name, clone.param_name) == ("theme", "value")
 
 
-class TestMemoRecency:
-    """Every memo moves an entry it served to the fresh end, so the bound is LRU."""
+class TestMemoOrder:
+    """Every memo evicts in insertion order, so a hit writes nothing."""
 
-    def test_a_hit_makes_the_introspection_entry_the_freshest(self) -> None:
+    def test_a_hit_leaves_the_introspection_entries_in_place(self) -> None:
         def first(a: int = 0) -> None:
             return None
 
@@ -1090,11 +1131,10 @@ class TestMemoRecency:
             memo.clear()
             read(first)
             read(second)
-            assert list(memo)[-1] == introspect_key(second)
             read(first)
-            assert list(memo)[-1] == introspect_key(first)
+            assert list(memo) == [introspect_key(first), introspect_key(second)]
 
-    def test_a_hit_makes_the_plan_the_freshest(self) -> None:
+    def test_a_hit_leaves_the_plans_in_place(self) -> None:
         def first(a: int = 0) -> None:
             return None
 
@@ -1104,9 +1144,11 @@ class TestMemoRecency:
         instance = _minimal_resolver()
         instance.resolve_dependencies(first)
         instance.resolve_dependencies(second)
-        assert list(instance._plan_cache)[-1] == introspect_key(second)
         instance.resolve_dependencies(first)
-        assert list(instance._plan_cache)[-1] == introspect_key(first)
+        assert list(instance._plan_cache) == [
+            introspect_key(first),
+            introspect_key(second),
+        ]
 
 
 class TestProvisionalPlan:

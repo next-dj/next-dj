@@ -230,6 +230,8 @@ const outcome = await partial.submit({
 
 ### 9. Every board through one scope
 
+The forms in [`kanban/forms.py`](kanban/forms.py) live outside every page tree, and a shared action that declares nothing is refused. The demo lets a guest work every board, so the card, column and board forms and the sign-in form state `Meta.public = True`, and only the sign-out form asks `Meta.login_required = True`.
+
 Every board a page or a settings form loads by URL arrives as `DObject[Board]` from `next.deps`. The parameter is named after the `[int:board]` segment, so `board: DObject[Board]` reads the pk out of the `board` URL kwarg and loads the row through `Board.objects.visible_to(scope)`, and a pk that query does not return answers `404`. That is why the directory is `[int:board]` rather than `[int:id]`, because the kwarg name is the parameter name and a parameter called `id` would shadow the builtin. `manage.py check` reports a `DObject` whose route captures no kwarg of its name as `next.deps.W001`.
 
 `scope` is a named dependency the project registers itself, in [`kanban/deps.py`](kanban/deps.py):

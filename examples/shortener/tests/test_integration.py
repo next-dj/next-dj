@@ -9,8 +9,9 @@ import pytest
 from django.core.cache import cache
 from django.core.checks import run_checks
 from django.core.management import call_command
+from django.db import connection
 from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
-from shortener.models import Link
+from shortener.models import Link, LinkQuerySet
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import assert_metadata, envelope_of, find_anchor, find_form
@@ -63,6 +64,7 @@ class TestShorten:
         assert response["Location"] == "/"
         assert Link.objects.count() == 1
 
+    @pytest.mark.django_db(transaction=True)
     def test_success_message_flashes_on_home(self, next_client) -> None:
         response = next_client.post_action(
             "create_link_form",
@@ -120,7 +122,9 @@ class TestAdminLinkDetail:
 class TestFlushClicks:
     """The management command persists cached counters."""
 
-    def test_flush_transfers_pending_clicks_to_db(self, make_link) -> None:
+    def test_flush_transfers_pending_clicks_to_db(
+        self, make_link, django_capture_on_commit_callbacks
+    ) -> None:
         make_link("abc123")
         make_link("def456")
         increment_clicks("abc123")
@@ -128,7 +132,8 @@ class TestFlushClicks:
         increment_clicks("def456")
 
         buf = io.StringIO()
-        call_command("flush_clicks", stdout=buf)
+        with django_capture_on_commit_callbacks(execute=True):
+            call_command("flush_clicks", stdout=buf)
 
         assert "flushed 3 clicks" in buf.getvalue()
         assert Link.objects.get(slug="abc123").clicks == 2
@@ -532,3 +537,83 @@ class TestOpenActions:
         assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
             message.id for message in run_checks()
         }
+
+
+def _statements_in_transaction(run) -> list[tuple[str, bool]]:
+    seen: list[tuple[str, bool]] = []
+
+    def probe(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        seen.append((sql, connection.in_atomic_block))
+        return result
+
+    with connection.execute_wrapper(probe):
+        run()
+    return seen
+
+
+@pytest.mark.django_db(transaction=True)
+class TestViewTransactions:
+    """The stats page opens its transaction at the first write, the redirect opens none."""
+
+    def test_stats_read_runs_in_autocommit(self, next_client, make_link) -> None:
+        make_link(clicks=3)
+
+        seen = _statements_in_transaction(lambda: next_client.get("/admin/stats/"))
+
+        assert seen
+        assert not any(in_atomic for _, in_atomic in seen)
+
+    def test_stats_sync_opens_the_transaction_before_the_first_write(
+        self, next_client, make_link
+    ) -> None:
+        make_link(slug="hot")
+        increment_clicks("hot")
+
+        seen = _statements_in_transaction(
+            lambda: next_client.get("/admin/stats/?sync=1")
+        )
+
+        assert not seen[0][1]
+        updates = [in_atomic for sql, in_atomic in seen if sql.startswith("UPDATE")]
+        assert updates
+        assert all(updates)
+        assert Link.objects.get(slug="hot").clicks == 1
+
+    def test_failure_after_the_first_write_rolls_it_back(
+        self, next_client, make_link, monkeypatch
+    ) -> None:
+        make_link(slug="hot")
+        increment_clicks("hot")
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError
+
+        monkeypatch.setattr(LinkQuerySet, "aggregate", explode)
+        next_client.raise_request_exception = False
+
+        response = next_client.get("/admin/stats/?sync=1")
+
+        assert response.status_code == 500
+        assert Link.objects.get(slug="hot").clicks == 0
+        assert pending_clicks() == {"hot": 1}
+
+    def test_redirect_view_skips_the_request_transaction(
+        self, next_client, make_link
+    ) -> None:
+        make_link(slug="go")
+
+        seen = _statements_in_transaction(lambda: next_client.get("/s/go/"))
+
+        assert seen
+        assert not any(in_atomic for _, in_atomic in seen)
+
+    def test_pages_without_a_declaration_follow_atomic_requests(
+        self, next_client, make_link
+    ) -> None:
+        make_link()
+
+        seen = _statements_in_transaction(lambda: next_client.get("/admin/"))
+
+        assert seen
+        assert all(in_atomic for sql, in_atomic in seen if sql != "BEGIN")

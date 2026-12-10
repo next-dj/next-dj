@@ -33,6 +33,7 @@ from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import ResolverMatch
 
 from next.forms import Form, FormWizard, PermissionOutcome, SessionRotationError, action
+from next.forms.backends import ActionMeta
 from next.forms.checks import (
     actions as action_checks,
     check_invalid_action_transport,
@@ -60,12 +61,12 @@ from next.identity import SessionView
 from tests.support import check_ids
 
 
-@action("socket_vote", transport="any")
+@action("socket_vote", transport="any", public=True)
 def socket_vote() -> HttpResponse:
     return HttpResponse("voted")
 
 
-@action("plain_vote")
+@action("plain_vote", public=True)
 def plain_vote() -> HttpResponse:
     return HttpResponse("voted")
 
@@ -77,6 +78,8 @@ class SocketSignupForm(Form):
 
     class Meta:
         """Admits the tunnel."""
+
+        public = True
 
         transport = "any"
 
@@ -98,6 +101,8 @@ class SocketWizard(FormWizard):
     class Meta:
         """One step, admitting the tunnel."""
 
+        public = True
+
         steps: ClassVar = [("name", SocketStep)]
         transport = "any"
 
@@ -107,10 +112,10 @@ class SocketWizard(FormWizard):
         return HttpResponseRedirect("/done/")
 
 
-def _meta(name: str) -> dict[str, Any]:
+def _meta(name: str) -> ActionMeta:
     meta = form_action_manager.get_action_meta(name)
     assert meta is not None
-    return dict(meta)
+    return meta
 
 
 def _post(url: str, **kwargs: object) -> HttpResponse:
@@ -131,28 +136,28 @@ class TestDeclaration:
         ids=["action-kwarg", "form-meta", "wizard-meta"],
     )
     def test_an_opted_in_action_records_any(self, name: str) -> None:
-        assert _meta(name)["transport"] == "any"
+        assert _meta(name).transport == "any"
 
     def test_the_default_leaves_the_meta_without_the_key(self) -> None:
-        assert "transport" not in _meta("plain_vote")
+        assert _meta("plain_vote").transport == "http"
 
     def test_an_explicit_http_leaves_the_meta_without_the_key(self) -> None:
-        @action("explicit_http_vote", transport="http")
+        @action("explicit_http_vote", transport="http", public=True)
         def explicit_http_vote() -> HttpResponse:
             return HttpResponse("ok")
 
-        assert "transport" not in _meta("explicit_http_vote")
+        assert _meta("explicit_http_vote").transport == "http"
 
 
 class TestUnknownValue:
     """An unknown value registers the action for HTTP and feeds `next.forms.E023`."""
 
     def test_an_action_kwarg_falls_back_to_http(self) -> None:
-        @action("odd_vote", transport=cast("Transport", "ws"))
+        @action("odd_vote", transport=cast("Transport", "ws"), public=True)
         def odd_vote() -> HttpResponse:
             return HttpResponse("ok")
 
-        assert "transport" not in _meta("odd_vote")
+        assert _meta("odd_vote").transport == "http"
         assert registration_diagnostics.invalid_transport[-1][1] == "ws"
         assert "odd_vote" in registration_diagnostics.invalid_transport[-1][0]
 
@@ -161,15 +166,18 @@ class TestUnknownValue:
             email = django_forms.EmailField()
 
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 transport = "socket"
 
-        assert "transport" not in _meta("odd_transport_form")
+        assert _meta("odd_transport_form").transport == "http"
         owner, value = registration_diagnostics.invalid_transport[-1]
         assert "OddTransportForm" in owner
         assert value == "socket"
 
     def test_the_check_reports_each_unknown_value(self) -> None:
-        @action("checked_vote", transport=cast("Transport", "always"))
+        @action("checked_vote", transport=cast("Transport", "always"), public=True)
         def checked_vote() -> HttpResponse:
             return HttpResponse("ok")
 
@@ -228,7 +236,7 @@ def _dispatch(name: str, transport: str | None = None) -> HttpResponseBase:
     request = RequestFactory().post("/", {ORIGIN_FIELD_NAME: "/"})
     if transport is not None:
         request.scope = {TRANSPORT_SCOPE_KEY: transport}
-    return form_action_manager.default_backend.dispatch(request, _meta(name)["uid"])
+    return form_action_manager.default_backend.dispatch(request, _meta(name).uid)
 
 
 @pytest.mark.django_db()
@@ -574,6 +582,8 @@ class SocketSwallowingForm(Form):
     class Meta:
         """Admits the tunnel."""
 
+        public = True
+
         transport = "any"
 
     @classmethod
@@ -583,7 +593,7 @@ class SocketSwallowingForm(Form):
         return HttpResponse(status=403)
 
 
-@action("socket_swallow_write", transport="any")
+@action("socket_swallow_write", transport="any", public=True)
 def socket_swallow_write(request: HttpRequest) -> HttpResponse:
     Group.objects.create(name="tunnel-write")
     with suppress(SessionRotationError):
@@ -594,7 +604,7 @@ def socket_swallow_write(request: HttpRequest) -> HttpResponse:
 _REPLACED: dict[str, object] = {}
 
 
-@action("socket_replace_session", transport="any")
+@action("socket_replace_session", transport="any", public=True)
 def socket_replace_session(request: HttpRequest) -> HttpResponse:
     _REPLACED["pinned"] = request.session
     _REPLACED["key"] = request.session.session_key
@@ -611,7 +621,7 @@ def _tunneled_request(
     request.session = import_module(settings.SESSION_ENGINE).SessionStore()
     if saved:
         request.session.save()
-    uid = _meta(name)["uid"]
+    uid = _meta(name).uid
     return request, form_action_manager.default_backend.dispatch(request, uid)
 
 

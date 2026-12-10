@@ -178,8 +178,11 @@ class TestAuth:
         form = action_form(admin_client, body, "admin:logout")
         assert form_fields(form)["_next_form_origin"] == "/admin/"
 
-    def test_logout_clears_session(self, admin_client):
-        r = admin_client.post_action("admin:logout", {}, origin="/admin/")
+    def test_logout_clears_session(
+        self, admin_client, django_capture_on_commit_callbacks
+    ):
+        with django_capture_on_commit_callbacks(execute=True):
+            r = admin_client.post_action("admin:logout", {}, origin="/admin/")
         assert r.status_code == 302
         assert r["Location"] == "/admin/logout/"
         r2 = admin_client.get("/admin/")
@@ -424,7 +427,7 @@ class TestTreeAccess:
             "public (shadcn_admin/pages/(auth)/page.py)",
         )
         assert rows["admin:login"][1] == "public"
-        assert rows["admin:logout"][1:] == ("login (default)", "LOGIN_REQUIRED")
+        assert rows["admin:logout"] == ("action", "login", "shadcn_admin/forms.py")
 
     def test_the_permission_table_narrows_to_one_url(self):
         rows = permission_rows("/admin/library/book/1/history/")
@@ -1757,12 +1760,13 @@ class TestCustomBulkAction:
 class TestActivityLog:
     """`action_dispatched` receiver writes one row per admin:* action."""
 
-    def test_add_records_entry(self, admin_client):
-        admin_client.post_action(
-            "admin:add",
-            {"name": "Thriller", "slug": "thriller"},
-            origin="/admin/library/tag/add/",
-        )
+    def test_add_records_entry(self, admin_client, django_capture_on_commit_callbacks):
+        with django_capture_on_commit_callbacks(execute=True):
+            admin_client.post_action(
+                "admin:add",
+                {"name": "Thriller", "slug": "thriller"},
+                origin="/admin/library/tag/add/",
+            )
         entries = list(AdminActivityLog.objects.all())
         assert len(entries) == 1
         entry = entries[0]
@@ -1772,12 +1776,15 @@ class TestActivityLog:
         assert entry.object_repr == "Thriller"
         assert entry.user is not None
 
-    def test_bulk_action_records_its_actor(self, admin_client, admin_user, book):
-        admin_client.post_action(
-            "admin:bulk_action",
-            {"action": "mark_as_published", "_selected_action": [str(book.pk)]},
-            origin="/admin/library/book/",
-        )
+    def test_bulk_action_records_its_actor(
+        self, admin_client, admin_user, book, django_capture_on_commit_callbacks
+    ):
+        with django_capture_on_commit_callbacks(execute=True):
+            admin_client.post_action(
+                "admin:bulk_action",
+                {"action": "mark_as_published", "_selected_action": [str(book.pk)]},
+                origin="/admin/library/book/",
+            )
         entries = list(AdminActivityLog.objects.filter(action="bulk_action"))
         assert len(entries) == 1
         assert entries[0].user == admin_user
@@ -3005,7 +3012,7 @@ class TestAdminContractEdges:
     ):
         def registered() -> list[str]:
             return sorted(
-                str(entry.get("name"))
+                entry.name
                 for backend in form_action_manager.backends
                 for entry in backend.iter_actions()
             )

@@ -1,12 +1,10 @@
 """Base form classes and auto-registration machinery for next.forms."""
 
-import inspect
 import os
 import re
 import sys
 import warnings
 from collections.abc import Callable, Iterable
-from itertools import takewhile
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django import forms as django_forms
@@ -18,6 +16,7 @@ from django.forms.models import BaseModelForm as DjangoBaseModelForm, ModelFormM
 from django.forms.renderers import DjangoTemplates
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 
+from next.caches import pure_cache
 from next.conf import next_framework_settings
 from next.deps import render_dep_cache
 from next.deps.objects import (
@@ -30,18 +29,13 @@ from next.deps.resolver import current_resolver
 from next.introspect import ModuleLoad, current_load, refuse_async
 from next.transactions import AtomicOverride
 
-from .backends import (
-    ActionGuard,
-    ActionRegistration,
-    _resolved_path_str,
-    build_action_guard,
-)
-from .dispatch.build import _initial_form_kwargs, _resolve_and_call
+from .backends import ActionGuard, ActionRegistration, build_action_guard
+from .build import initial_form_kwargs, resolve_and_call
 from .manager import form_action_manager
 from .origin import url_kwargs_for_request
 from .registration import checked_atomic, registration_diagnostics
 from .transport import Transport, checked_transport
-from .uid import redirect_to_origin
+from .uid import redirect_to_origin, resolved_path
 
 
 if TYPE_CHECKING:
@@ -67,19 +61,19 @@ _ACRONYM_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(r"([A-Z]+)([A-Z][a-z])
 _CASE_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(r"([a-z\d])([A-Z])")
 
 
-def _to_snake_case(name: str) -> str:
+def to_snake_case(name: str) -> str:
     s1 = _ACRONYM_BOUNDARY_RE.sub(r"\1_\2", name)
     return _CASE_BOUNDARY_RE.sub(r"\1_\2", s1).lower()
 
 
-def _compute_scope(file_path: str) -> str:
+def compute_scope(file_path: str) -> str:
     """Return 'page' if file_path names an anchor file, otherwise 'shared'."""
     configured = next_framework_settings.FORM_ANCHOR_FILES
     anchor_names = (
         frozenset(configured) if configured is not None else _ANCHOR_FILE_NAMES
     )
     # The tail after the last separator equals PurePath.name for a resolved path.
-    name = _resolved_path_str(file_path).rpartition(os.sep)[2]
+    name = resolved_path(file_path).rpartition(os.sep)[2]
     return "page" if name in anchor_names else "shared"
 
 
@@ -170,13 +164,14 @@ def declares_abstract(cls: type) -> bool:
     return bool(getattr(meta, "__dict__", {}).get("abstract", False))
 
 
-def _builder_module(cls: type) -> str | None:
-    """Return the module of the metaclass code that ran `type.__new__` for cls.
+@pure_cache()
+def _builder_module(meta: type) -> str | None:
+    """Return the module of the metaclass code that ran `type.__new__` for `meta`.
 
     A class built without its own `__module__` takes the module of that code.
     """
-    metas = takewhile(lambda meta: meta is not type, inspect.getmro(type(cls)))
-    builders = [meta for meta in metas if "__new__" in vars(meta)]
+    mro = meta.__mro__
+    builders = [klass for klass in mro[: mro.index(type)] if "__new__" in vars(klass)]
     return builders[-1].__module__ if builders else None
 
 
@@ -186,12 +181,10 @@ def _module_file_of(cls: type) -> str | None:
     Neither the program module nor the module of a metaclass declares a form of the app.
     """
     name = cls.__module__
-    if name in (_PROGRAM_MODULE, _builder_module(cls)):
+    if name in (_PROGRAM_MODULE, _builder_module(type(cls))):
         return None
-    try:
-        return inspect.getfile(cls)
-    except (OSError, TypeError):
-        return None
+    found: object = getattr(sys.modules.get(name), "__file__", None)
+    return found if isinstance(found, str) and found else None
 
 
 def _register_owned[C: type](
@@ -226,7 +219,7 @@ def _built_file_of(cls: type, load: ModuleLoad) -> str | None:
     return _module_file_of(cls) if _held_by_module(cls) else str(load.file)
 
 
-def _when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
+def when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
     """Call `register` with cls and the file that owns it, unless cls is abstract.
 
     A class another module builds during a load waits for the end of that load.
@@ -244,12 +237,12 @@ def _when_owned[C: type](cls: C, register: Callable[[C, str], None]) -> None:
         )
 
 
-def _registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
+def registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None:
     """Run the shared registration policy, returning (scope, name, file_path)."""
     base = getattr(settings, "BASE_DIR", None)
     if base is not None:
-        resolved = _resolved_path_str(file_path)
-        base_root = _resolved_path_str(str(base))
+        resolved = resolved_path(file_path)
+        base_root = resolved_path(str(base))
         if resolved != base_root and not resolved.startswith(_root_prefix(base_root)):
             registration_diagnostics.outside_base_dir.append(
                 (cls.__qualname__, file_path)
@@ -261,49 +254,53 @@ def _registration_gate(cls: type, file_path: str) -> tuple[str, str, str] | None
         _record_invalid_meta_scope(cls, meta_scope)
         return None
 
-    scope = meta_scope if meta_scope is not None else _compute_scope(file_path)
-    return scope, _to_snake_case(cls.__name__), _resolved_path_str(file_path)
+    scope = meta_scope if meta_scope is not None else compute_scope(file_path)
+    return scope, to_snake_case(cls.__name__), resolved_path(file_path)
 
 
-def _meta_access(cls: type, key: str) -> object:
-    """Return the access key the nearest `Meta` along the MRO states, else None.
+_ACCESS_KEYS: Final = ("login_required", "permission_required", "public")
+
+
+def _meta_access(cls: type) -> dict[str, object]:
+    """Return each access key the nearest `Meta` along the MRO states, in one walk.
 
     An own `Meta` overrides only the access keys it states, so a heir never drops one.
     """
+    found: dict[str, object] = {}
     for klass in cls.__mro__:
         meta = vars(klass).get("Meta")
-        if meta is not None and hasattr(meta, key):
-            return getattr(meta, key)
-    return None
+        if meta is None:
+            continue
+        for key in _ACCESS_KEYS:
+            if key not in found and hasattr(meta, key):
+                found[key] = getattr(meta, key)
+    return found
 
 
-def _meta_guard(cls: type) -> ActionGuard | None:
-    """Build the access guard the `Meta` classes along the MRO declare."""
-    return build_action_guard(
-        login_required=bool(_meta_access(cls, "login_required")),
+def meta_policy(cls: type) -> tuple[ActionGuard | None, bool]:
+    """Return the access guard and the public statement the `Meta` classes declare."""
+    access = _meta_access(cls)
+    guard = build_action_guard(
+        login_required=bool(access.get("login_required")),
         permission_required=cast(
-            "str | Iterable[str] | None", _meta_access(cls, "permission_required")
+            "str | Iterable[str] | None", access.get("permission_required")
         ),
     )
+    return guard, bool(access.get("public"))
 
 
-def _meta_public(cls: type) -> bool:
-    """Return Meta.public, the statement that the action is open, read like a guard."""
-    return bool(_meta_access(cls, "public"))
-
-
-def _meta_requires_runtime(cls: type) -> bool:
+def meta_requires_runtime(cls: type) -> bool:
     """Return Meta.requires_runtime, inherited like the guard."""
     return bool(getattr(getattr(cls, "Meta", None), "requires_runtime", False))
 
 
-def _meta_transport(cls: type) -> Transport:
+def meta_transport(cls: type) -> Transport:
     """Return Meta.transport, inherited like the guard, HTTP for an unknown value."""
     value = getattr(getattr(cls, "Meta", None), "transport", "http")
     return checked_transport(value, f"Form class {cls.__qualname__!r}")
 
 
-def _meta_atomic(cls: type) -> AtomicOverride | None:
+def meta_atomic(cls: type) -> AtomicOverride | None:
     """Return the transaction Meta.atomic declares, inherited like the guard."""
     value = getattr(getattr(cls, "Meta", None), "atomic", None)
     return checked_atomic(value, f"Meta.atomic of {cls.__qualname__!r}")
@@ -319,7 +316,7 @@ def _declared_success_url(cls: type) -> str | None:
     return str(value)
 
 
-def _format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
+def format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
     """Interpolate Meta.success_message over cleaned_data, empty when undeclared."""
     template = getattr(getattr(cls, "Meta", None), "success_message", "")
     if not template:
@@ -327,7 +324,7 @@ def _format_success_message(cls: type, cleaned_data: dict[str, Any]) -> str:
     return str(template) % cleaned_data
 
 
-def _is_self_registered(cls: type) -> bool:
+def is_self_registered(cls: type) -> bool:
     """Return True when auto-registration stamped this exact class.
 
     A class still waiting for the end of its load is settled first.
@@ -341,27 +338,28 @@ def _is_self_registered(cls: type) -> bool:
 
 def _auto_register_form_class(cls: type) -> None:
     """Register a form subclass with form_action_manager once a file owns it."""
-    _when_owned(cls, _register_form_class)
+    when_owned(cls, _register_form_class)
 
 
 def _register_form_class(cls: type, file_path: str) -> None:
     """Register a form class as the action of the file that owns it."""
-    gate = _registration_gate(cls, file_path)
+    gate = registration_gate(cls, file_path)
     if gate is None:
         return
     setattr(cls, _SELF_REGISTERED_ATTR, True)
     scope, name, file_path = gate
+    guard, public = meta_policy(cls)
     form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=file_path,
             scope=scope,
             form_class=cls,
-            guard=_meta_guard(cls),
-            public=_meta_public(cls),
-            requires_runtime=_meta_requires_runtime(cls),
-            transport=_meta_transport(cls),
-            atomic=_meta_atomic(cls),
+            guard=guard,
+            public=public,
+            requires_runtime=meta_requires_runtime(cls),
+            transport=meta_transport(cls),
+            atomic=meta_atomic(cls),
         )
     )
 
@@ -380,12 +378,12 @@ def _hook_func(method: object) -> object:
     return getattr(method, "__func__", method)
 
 
-def _stamp_hook_flag(base_hook: object, override_hook: object) -> bool:
+def stamp_hook_flag(base_hook: object, override_hook: object) -> bool:
     """Return True when a subclass overrides the base hook, by __func__ identity."""
     return _hook_func(override_hook) is not _hook_func(base_hook)
 
 
-def _refuse_async_hooks(cls: type, hooks: tuple[str, ...]) -> None:
+def refuse_async_hooks(cls: type, hooks: tuple[str, ...]) -> None:
     """Refuse every hook among `hooks` that `cls` declares as `async def`."""
     for hook in hooks:
         refuse_async(getattr(cls, hook), f"{cls.__name__} hook")
@@ -415,10 +413,10 @@ class _PermissionHooks:
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Stamp the per-subclass hook-presence flags via __func__ identity."""
         super().__init_subclass__(**kwargs)
-        cls._has_check_permissions = _stamp_hook_flag(
+        cls._has_check_permissions = stamp_hook_flag(
             _PermissionHooks.check_permissions, cls.check_permissions
         )
-        cls._has_object_permission = _stamp_hook_flag(
+        cls._has_object_permission = stamp_hook_flag(
             _PermissionHooks.has_object_permission, cls.has_object_permission
         )
 
@@ -439,7 +437,7 @@ class _InitialSource(Protocol):
     def get_initial(cls) -> object: ...
 
 
-class _FormKwargsHook:
+class FormKwargsHook:
     """Opt-in DI-resolved constructor kwargs hook shared by both form bases.
 
     The presence flag keeps a form without the override on the `get_initial` path.
@@ -451,8 +449,8 @@ class _FormKwargsHook:
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Stamp the per-subclass hook-presence flag via __func__ identity."""
         super().__init_subclass__(**kwargs)
-        cls._has_get_form_kwargs = _stamp_hook_flag(
-            _FormKwargsHook.get_form_kwargs, cls.get_form_kwargs
+        cls._has_get_form_kwargs = stamp_hook_flag(
+            FormKwargsHook.get_form_kwargs, cls.get_form_kwargs
         )
 
     @classmethod
@@ -461,16 +459,16 @@ class _FormKwargsHook:
 
         It resolves `get_initial` in the cache its caller hangs on the request.
         """
-        initial_data = _resolve_and_call(
+        initial_data = resolve_and_call(
             cast("type[_InitialSource]", cls).get_initial,
             request,
             url_kwargs_for_request(request),
             deps=(render_dep_cache(request), []),
         )
-        return _initial_form_kwargs(cls, initial_data)
+        return initial_form_kwargs(cls, initial_data)
 
 
-class BaseForm(_FormKwargsHook, _PermissionHooks, DjangoBaseForm):
+class BaseForm(FormKwargsHook, _PermissionHooks, DjangoBaseForm):
     """Custom `BaseForm` extended with `get_initial` and `on_valid`."""
 
     default_renderer = _div_form_renderer
@@ -481,7 +479,7 @@ class BaseForm(_FormKwargsHook, _PermissionHooks, DjangoBaseForm):
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Register subclass in form_action_manager automatically."""
         super().__init_subclass__(**kwargs)
-        _refuse_async_hooks(cls, FORM_HOOKS)
+        refuse_async_hooks(cls, FORM_HOOKS)
         _auto_register_form_class(cls)
         _validate_instance_from_url(cls, is_model_form=False)
 
@@ -492,7 +490,7 @@ class BaseForm(_FormKwargsHook, _PermissionHooks, DjangoBaseForm):
 
     def get_success_message(self, cleaned_data: dict[str, Any]) -> str:
         """Return the flash message for a valid submission, empty string for none."""
-        return _format_success_message(type(self), cleaned_data)
+        return format_success_message(type(self), cleaned_data)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Redirect to Meta.success_url when declared, otherwise back to origin."""
@@ -502,7 +500,7 @@ class BaseForm(_FormKwargsHook, _PermissionHooks, DjangoBaseForm):
         return redirect_to_origin(request)
 
 
-class BaseModelForm(_FormKwargsHook, _PermissionHooks, _DjangoModelForm):
+class BaseModelForm(FormKwargsHook, _PermissionHooks, _DjangoModelForm):
     """Custom `BaseModelForm` with `get_initial` and `on_valid` support."""
 
     default_renderer = _div_form_renderer
@@ -513,7 +511,7 @@ class BaseModelForm(_FormKwargsHook, _PermissionHooks, _DjangoModelForm):
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Register subclass in form_action_manager automatically."""
         super().__init_subclass__(**kwargs)
-        _refuse_async_hooks(cls, FORM_HOOKS)
+        refuse_async_hooks(cls, FORM_HOOKS)
         _auto_register_form_class(cls)
         _validate_instance_from_url(cls, is_model_form=True)
 
@@ -547,7 +545,7 @@ class BaseModelForm(_FormKwargsHook, _PermissionHooks, _DjangoModelForm):
 
     def get_success_message(self, cleaned_data: dict[str, Any]) -> str:
         """Return the flash message for a valid submission, empty string for none."""
-        return _format_success_message(type(self), cleaned_data)
+        return format_success_message(type(self), cleaned_data)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Save this model form, then follow Meta.success_url or the origin."""

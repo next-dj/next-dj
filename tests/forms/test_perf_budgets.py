@@ -17,17 +17,32 @@ from tests.support import GuardedTenantForm, bound_dependency, build_post_reques
 class BudgetIdentityStep(Form):
     """First budget-wizard step."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
 class BudgetScopeStep(Form):
     """Second budget-wizard step."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     scope = django_forms.CharField(max_length=100)
 
 
 class BudgetExtraStep(Form):
     """Conditional budget-wizard step."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     extra = django_forms.CharField(max_length=100)
 
@@ -37,6 +52,8 @@ class BudgetWizard(FormWizard):
 
     class Meta:
         """Two ordered steps with the default URL parameter."""
+
+        public = True
 
         steps: ClassVar = [("identity", BudgetIdentityStep), ("scope", BudgetScopeStep)]
 
@@ -50,6 +67,8 @@ class ConditionalBudgetWizard(FormWizard):
 
     class Meta:
         """Two declared steps that get_steps can expand."""
+
+        public = True
 
         steps: ClassVar = [("identity", BudgetIdentityStep), ("scope", BudgetScopeStep)]
 
@@ -71,7 +90,7 @@ def _post_step(client, action: str, step: str, data: dict):
     return client.post(url, data=payload, follow=False)
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestWizardStorageRoundTripBudgets:
     """Deterministic storage budgets for the wizard dispatch hot paths.
 
@@ -81,26 +100,27 @@ class TestWizardStorageRoundTripBudgets:
     def test_mid_step_submit_budget(
         self, client_no_csrf, counting_wizard_backend
     ) -> None:
-        """A valid mid-wizard step pays one save and reads nothing."""
+        """A valid mid-wizard step pays one load for the version it follows, one save."""
         resp = _post_step(client_no_csrf, "budget_wizard", "identity", {"name": "Ada"})
         assert resp.status_code == 302
         assert resp.url == "/request/scope/"
         assert counting_wizard_backend.saves == 1
-        assert counting_wizard_backend.loads == 0
+        assert counting_wizard_backend.loads == 1
         assert counting_wizard_backend.clears == 0
 
     def test_final_step_submit_budget(
         self, client_no_csrf, counting_wizard_backend
     ) -> None:
-        """Finalisation pays one save, one load, and one clear."""
+        """Finalisation pays one load, one save, one claim, and one clear."""
         _post_step(client_no_csrf, "budget_wizard", "identity", {"name": "Ada"})
         counting_wizard_backend.reset_counts()
         resp = _post_step(client_no_csrf, "budget_wizard", "scope", {"scope": "ops"})
         assert resp.status_code == 302
         assert resp.url == "/thanks/"
         assert counting_wizard_backend.saves == 1
-        # Exact count today: the completion gate and merged cleaned data share one load.
+        # The order check, the save and the revalidation share one load.
         assert counting_wizard_backend.loads == 1
+        assert counting_wizard_backend.claims == 1
         assert counting_wizard_backend.clears == 1
 
     def test_invalid_step_rerender_budget(
@@ -151,6 +171,7 @@ class TestErrorRerenderFileReadBudget:
                 file_path=str(page_file),
                 scope="page",
                 form_class=SimpleForm,
+                public=True,
             )
         )
 
@@ -183,6 +204,11 @@ class TestErrorRerenderFileReadBudget:
 class _UnguardedBudgetForm(Form):
     """No permission hooks, so dispatch resolves only get_initial and on_valid."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
@@ -214,6 +240,7 @@ class TestPermissionHookResolveBudgets:
                 file_path="/fake/myapp/forms.py",
                 scope="shared",
                 form_class=form_class,
+                public=True,
             )
         )
         meta = backend.get_meta("budget_hook_action")

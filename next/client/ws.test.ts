@@ -375,6 +375,64 @@ describe("WebSocket stream transport", () => {
     expect(made.calls).toHaveLength(1);
   });
 
+  it("waits the server's hint after going_away or busy without counting a failure", async () => {
+    vi.useFakeTimers();
+    const made = harness();
+    made.fetch.mockImplementation(async () => grant());
+    createWebSocketTransport({
+      fallback: made.fallback,
+      fetch: made.fetch,
+      socket: made.socket,
+      origin: "https://example.test",
+      random: () => 0,
+    }).open("/stream/", made.sink);
+    const frames = [
+      ["going_away", 1001, 2000, 2000],
+      ["busy", 1013, 3000, 3000],
+      ["going_away", 1001, 1000, 1000],
+      ["busy", 1013, 9999999, 60000],
+    ] as const;
+    await vi.advanceTimersByTimeAsync(1000);
+    for (const [attempt, [code, close, retry, wait]] of frames.entries()) {
+      made.sockets[attempt]!.open();
+      made.sockets[attempt]!.message(JSON.stringify({ type: "error", code, retry }));
+      made.sockets[attempt]!.close(close);
+      expect(made.sink.closed).toHaveBeenCalledTimes(attempt + 1);
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(made.sockets).toHaveLength(attempt + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(made.sockets).toHaveLength(attempt + 2);
+    }
+    expect(made.calls).toHaveLength(0);
+  });
+
+  it("ignores a malformed hint and a hint before a different close", async () => {
+    vi.useFakeTimers();
+    const made = harness();
+    made.fetch.mockImplementation(async () => grant());
+    createWebSocketTransport({
+      fallback: made.fallback,
+      fetch: made.fetch,
+      socket: made.socket,
+      origin: "https://example.test",
+      random: () => 0,
+    }).open("/stream/", made.sink);
+    await vi.advanceTimersByTimeAsync(1000);
+    made.sockets[0]!.open();
+    made.sockets[0]!.message(JSON.stringify({ type: "error", code: "busy" }));
+    made.sockets[0]!.close(1013);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(made.sockets).toHaveLength(2);
+    made.sockets[1]!.open();
+    made.sockets[1]!.message(
+      JSON.stringify({ type: "error", code: "going_away", retry: 5000 }),
+    );
+    made.sockets[1]!.close(1006);
+    await vi.advanceTimersByTimeAsync(301);
+    expect(made.sockets).toHaveLength(3);
+  });
+
   it("falls back for malformed grants and invalid URL values", async () => {
     const malformed = harness();
     malformed.fetch.mockResolvedValue(

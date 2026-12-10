@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,7 +18,7 @@ from next.boundaries.failures import kind_of
 from next.boundaries.markup import note_retry
 from next.boundaries.scope import render_boundaries
 from next.bridge.deadline import deadline
-from next.caches import IdentityMemo
+from next.caches import IdentityMemo, lock
 from next.pages.processors import context_processors, page_context
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 
@@ -150,7 +149,7 @@ class Processed:
     def __init__(self) -> None:
         """Hold no result yet."""
         self._held: dict[tuple[Processor, ...], dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     def data(
         self, processors: tuple[Processor, ...], request: object

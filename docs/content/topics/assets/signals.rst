@@ -1,12 +1,12 @@
 .. _topics-assets-signals:
 
 Asset signals
-==============
+=============
 
 The asset pipeline emits ``asset_registered``, ``collector_finalized``, ``html_injected``, and ``asset_backend_loaded`` from ``next.assets.signals``.
 
 Import either from ``next.assets.signals`` or from the aggregator ``next.signals``.
-Receivers in the ``signals.py`` of an app connect at startup, before the first request, since the framework imports that module from every installed app.
+Receivers in the ``signals.py`` of an app connect at startup, before the first request, since the framework imports that module from every installed app outside Django and next.dj.
 
 .. contents::
    :local:
@@ -102,7 +102,7 @@ The sender is the asset manager.
    The active ``HttpRequest`` or ``None``.
 
 asset_backend_loaded
-~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~
 
 Fires after the asset manager instantiates a configured backend.
 The sender is the backend class.

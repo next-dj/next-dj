@@ -17,11 +17,12 @@ from next import djx
 from next.assets.collector import require_bundle
 from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup, stashing
+from next.conf.durations import parse_duration
 from next.errors import DurationError
 from next.pages.layouts import ZONE, enclosed, request_response_id
 from next.pages.skeletons import render_skeleton, zone_skeleton
 from next.seeding import REQUEST_KEY, TEMPLATE_PATH_KEY
-from next.utils import child_nodelists, parse_duration
+from next.utils import child_nodelists
 from next.wire import CURRENT_ATTR
 
 from .headers import SLUG

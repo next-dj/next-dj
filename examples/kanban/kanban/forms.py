@@ -48,6 +48,7 @@ class MoveCardForm(Form):
 
     class Meta:
         transport = "any"
+        public = True
 
     def __init__(
         self, *args: object, targets: QuerySet[Column] | None = None, **kwargs: object
@@ -95,6 +96,9 @@ class CreateCardForm(Form):
     body = django_forms.CharField(
         required=False, widget=ComponentWidget("textarea", rows=4)
     )
+
+    class Meta:
+        public = True
 
     def __init__(
         self, *args: object, columns: QuerySet[Column] | None = None, **kwargs: object
@@ -152,6 +156,9 @@ class CreateColumnForm(Form):
         required=False, min_value=1, widget=ComponentWidget("input", type="number")
     )
 
+    class Meta:
+        public = True
+
     def on_valid(
         self, request: HttpRequest, board: DObject[Board]
     ) -> HttpResponseRedirect:
@@ -169,6 +176,7 @@ class BoardSettingsForm(ModelForm):
 
     class Meta:
         abstract = True
+        public = True
 
     @classmethod
     def get_initial(cls, board: DObject[Board]) -> Board:
@@ -214,6 +222,9 @@ class SignInForm(Form):
     username = django_forms.CharField(max_length=150, widget=ComponentWidget("input"))
     password = django_forms.CharField(widget=ComponentWidget("input", type="password"))
 
+    class Meta:
+        public = True
+
     def clean(self) -> dict[str, object]:
         """Reject a username and password pair that names no active account."""
         cleaned = super().clean() or {}
@@ -233,6 +244,9 @@ class SignInForm(Form):
 
 class SignOutForm(Form):
     """End the session of the signed-in member."""
+
+    class Meta:
+        login_required = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Log out and go back to the board list."""

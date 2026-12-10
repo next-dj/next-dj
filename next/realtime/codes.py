@@ -11,12 +11,6 @@ E_REALTIME_BROKER_NOT_A_MAPPING: Final = CheckCode("next.realtime.E001")
 `None` counts as something other than a mapping. Leaving the key out keeps the default.
 """
 
-E_REALTIME_MEMORY_QUEUE_SIZE_INVALID: Final = CheckCode("next.realtime.E002")
-"""The `QUEUE_SIZE` option of `MemoryBroker` is not a positive integer.
-
-The option is `NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']['QUEUE_SIZE']`.
-"""
-
 E_REALTIME_REDIS_PACKAGE_MISSING: Final = CheckCode("next.realtime.E003")
 """`RedisBroker` is selected without the `redis` package installed.
 
@@ -222,6 +216,37 @@ E_REALTIME_HANDLERS_INVALID: Final = CheckCode("next.realtime.E043")
 modules it names, and an empty list imports none.
 """
 
+E_REALTIME_BROKER_QUEUE_SIZE_INVALID: Final = CheckCode("next.realtime.E044")
+"""The `QUEUE_SIZE` option of a built-in broker is not a positive integer.
+
+The option is `NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']['QUEUE_SIZE']`, which
+`MemoryBroker` and `RedisBroker` both read. It bounds each stream's queue on its event
+loop's hub, and a full queue drops its oldest message and sends `message_dropped`.
+"""
+
+E_REALTIME_HANDLER_POOL_INVALID: Final = CheckCode("next.realtime.E045")
+"""`REALTIME['HANDLER_POOL']` is not a mapping of a valid `SIZE` and `SHARE`.
+
+Each key is `None` for its default or an integer from `1` to `1024`, and no other key
+is allowed. `SIZE` counts the threads sync upstream handlers run on, `SHARE` caps the
+threads one connection holds at once.
+"""
+
+E_REALTIME_WORKER_POOL_INVALID: Final = CheckCode("next.realtime.E046")
+"""`REALTIME['WORKER_POOL']` is not a mapping of a valid `SIZE`.
+
+`SIZE` is `None` for the default or an integer from `1` to `1024`, and no other key is
+allowed. The pool runs WebSocket handshakes, access rechecks, identify and transforms.
+"""
+
+E_REALTIME_CONNECTIONS_INVALID: Final = CheckCode("next.realtime.E047")
+"""`REALTIME['CONNECTIONS']` holds a key or a value out of range.
+
+`MAX` is `None` or an integer from `1` to `10000000`, `RATE` a positive number of
+handshakes a second and `BURST` an integer from `1`, both up to `100000`, `RECONNECT`
+a positive number of seconds up to `3600`. No other key is allowed.
+"""
+
 W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE: Final = CheckCode("next.realtime.W001")
 """The WebSocket transport is on with `SessionBinding` and no `SessionMiddleware`.
 
@@ -294,26 +319,18 @@ several workers or hosts a publish reaches only its own process. The check carri
 clears it, and a single-process deployment lists the code in `SILENCED_SYSTEM_CHECKS`.
 """
 
-W_REALTIME_REDIS_POOL_UNBOUNDED: Final = CheckCode("next.realtime.W008")
-"""The `RedisBroker` sets no subscription pool size.
-
-The configured broker class is `RedisBroker` or a subclass of it, and its `OPTIONS` set
-neither `SUBSCRIBE_MAX_CONNECTIONS` nor `max_connections` in `CLIENT`. Every open stream
-holds one connection of the subscription pool, so the redis-py default of 100 caps the
-open streams of each process and refuses the next one. The check carries `deploy=True`.
-Setting `SUBSCRIBE_MAX_CONNECTIONS` to the open streams one process serves clears it.
-"""
-
 __all__ = [
     "E_REALTIME_BROKER_BACKEND_INVALID",
     "E_REALTIME_BROKER_NOT_A_MAPPING",
     "E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING",
+    "E_REALTIME_BROKER_QUEUE_SIZE_INVALID",
+    "E_REALTIME_CONNECTIONS_INVALID",
     "E_REALTIME_HANDLERS_INVALID",
     "E_REALTIME_HANDLER_DUPLICATE",
     "E_REALTIME_HANDLER_PATTERN_INVALID",
+    "E_REALTIME_HANDLER_POOL_INVALID",
     "E_REALTIME_HEARTBEAT_INVALID",
     "E_REALTIME_INTROSPECTION_TOKEN_MISSING",
-    "E_REALTIME_MEMORY_QUEUE_SIZE_INVALID",
     "E_REALTIME_PRESENCE_MEMBER_BYTES_INVALID",
     "E_REALTIME_PRESENCE_NOT_A_MAPPING",
     "E_REALTIME_PRESENCE_SIZE_INVALID",
@@ -340,10 +357,10 @@ __all__ = [
     "E_REALTIME_UPSTREAM_NOT_A_MAPPING",
     "E_REALTIME_UPSTREAM_RATE_INVALID",
     "E_REALTIME_UPSTREAM_TIMEOUT_INVALID",
+    "E_REALTIME_WORKER_POOL_INVALID",
     "E_REALTIME_WS_PATH_INVALID",
     "W_REALTIME_BROKER_PROCESS_LOCAL",
     "W_REALTIME_PRESENCE_BROKER_UNAWARE",
-    "W_REALTIME_REDIS_POOL_UNBOUNDED",
     "W_REALTIME_REPLAY_BROKER_UNAWARE",
     "W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE",
     "W_REALTIME_SESSION_BINDING_SIGNED_ENGINE",

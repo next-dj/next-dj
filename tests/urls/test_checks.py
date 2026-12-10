@@ -18,7 +18,7 @@ from next.deps.context import RECEIVER_NAMES
 from next.forms import RegistryFormActionBackend
 from next.forms.manager import form_action_manager
 from next.forms.uid import reverse_form_action
-from next.testing import override_next_settings, reset_check_caches
+from next.testing import override_next_settings, reset_framework
 from next.urls import PageBackend, PageRoot
 from next.urls.checks import (
     _collect_url_patterns,
@@ -305,7 +305,7 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[unskipped]):
             assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
-        reset_check_caches()
+        reset_framework()
         skipped = _TreeRouter(root_trees=[tree_a, tree_b], components_folder="widgets")
         with patch_checks_route_manager_with_routers(routers=[skipped]):
             assert check_url_patterns(None) == []
@@ -323,7 +323,7 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
-        reset_check_caches()
+        reset_framework()
         skipping = _TreeRouter(
             root_trees=[tree_a, tree_b], skip_names=frozenset({"drafts"})
         )
@@ -669,9 +669,7 @@ class TestFrameworkRoutesBeforeDiscovery:
         with routed(_tenant_tree(tmp_path)):
             assert list(tenant_backend.iter_actions()) == []
             assert check_framework_routes_reachable() == []
-        assert [meta["name"] for meta in tenant_backend.iter_actions()] == [
-            "tenant_ping"
-        ]
+        assert [meta.name for meta in tenant_backend.iter_actions()] == ["tenant_ping"]
 
     def test_a_pattern_above_the_include_is_still_an_error(
         self, tmp_path, tenant_backend: TenantFormActionBackend
@@ -781,7 +779,7 @@ class TestFrameworkRoutesReachable:
 
 def _url_messages(root: Path, *names: str, urlconf: str | None = None) -> list:
     with installed_apps(root, *names, urlconf=urlconf):
-        reset_check_caches()
+        reset_framework()
         return [*check_url_patterns(None), *check_reverse_name_collisions(None)]
 
 
@@ -883,7 +881,7 @@ class TestPagesTreeUrlChecks:
         with installed_apps(
             tmp_path, "audit", urlconf=urlconf, framework={"PAGE_BACKENDS": routers}
         ):
-            reset_check_caches()
+            reset_framework()
             messages = check_url_patterns(None)
 
         assert check_ids(messages) == []

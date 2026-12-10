@@ -23,7 +23,7 @@ from next.pages.metadata.scope import (
     site_segment,
     site_tier,
 )
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import next_framework_settings_stand_in
 
 
@@ -239,7 +239,7 @@ class TestForgetMetadataScope:
 
     @pytest.mark.parametrize(
         "reset",
-        [forget_metadata_scope, next_framework_settings.reload, reset_check_caches],
+        [forget_metadata_scope, next_framework_settings.reload, reset_framework],
         ids=["explicit", "settings_reload", "check_reset"],
     )
     def test_the_trigger_clears_both_memos(self, reset: Callable[[], object]) -> None:

@@ -17,7 +17,6 @@ import {
   HEADER_ORIGIN,
   HEADER_PREFETCH,
   HEADER_VERSION,
-  HEADER_ZONE,
   PREFETCH_FULL,
   PREFETCH_SHELL,
   ROUTER_CLEAR,
@@ -28,11 +27,13 @@ import {
   mime,
   says,
 } from "./protocol";
-import type { Flight, HistoryHost, Prefetched, Prefetcher } from "./router";
+import type { Flight, HistoryHost, Kept, Prefetched, Prefetcher } from "./router";
 import type { IntersectionAdapter } from "./triggers";
+import type { FetchAdapter } from "./wire";
 
 // A page the visitor may open next, queued until a request slot frees up. An urgent
-// wish (a press, a focus) jumps the queue, a viewport wish waits for a spare slot.
+// wish (a press, a focus) jumps the queue, a viewport wish waits for a spare slot. A
+// visit that finds it in flight adopts it, and the answer goes to the visit alone.
 interface Wish {
   urgent: boolean;
   settle: () => void;
@@ -40,6 +41,7 @@ interface Wish {
   el?: Element | undefined;
   stop?: (() => void) | undefined;
   controller?: AbortController;
+  adopt?: (kept: Kept | undefined) => void;
 }
 
 // A prefetched answer kept for the visit, the shell living longer than a full page.
@@ -57,6 +59,7 @@ interface Press {
   link: HTMLAnchorElement;
   timer: ReturnType<typeof setTimeout>;
   flight: Flight;
+  disarm: () => void;
   response?: Response;
 }
 
@@ -68,8 +71,6 @@ const SKIP =
 const MODE = ATTR_PREFETCH;
 const PRESS = ATTR_PRESS;
 const VIEWPORT = `[${MODE}=viewport] a[href],a[href][${MODE}=viewport]`;
-// The seconds a 429 or a 5xx pauses prefetching for, doubled on each one in a row.
-const RETRY = 30;
 // The refused and the fetched URLs a page remembers, the oldest dropped past this many.
 const REMEMBERED = 200;
 // The prefetches in flight at once, one kept free for an urgent wish.
@@ -96,8 +97,6 @@ export function createPrefetch(
   const refused = new Set<string>();
   const tried = new Set<string>();
   const seen = new WeakSet<Element>();
-  let pause = 0;
-  let wait = RETRY;
   let aimed: HTMLAnchorElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pressed: Press | undefined;
@@ -125,18 +124,22 @@ export function createPrefetch(
   ): Promise<Response> => {
     const [url = "", zone, origin = ""] = id.split(" ");
     return zone
-      ? host.fetch(url, {
-          headers: host.headers({
+      ? host.exchange(url, {
+          signal,
+          kind: "prefetch",
+          zone,
+          headers: {
             [HEADER_ACCEPT]: ACCEPT,
-            [HEADER_ZONE]: zone,
             [HEADER_ORIGIN]: origin,
             [HEADER_PREFETCH]: PREFETCH_FULL,
-          }),
-          signal,
-          mode: "same-origin",
+          },
+          speculative: true,
         })
       : host.ask(url, signal, { [HEADER_PREFETCH]: depth });
   };
+
+  // Whether the overload breaker of the origin holds every prefetch back.
+  const overloaded = (id: string): boolean => host.backoff(id.replace(/ .*/, "")) > 0;
 
   // A layer body stays unread for the layer to apply, so its record holds the facts
   // the cache reads. A navigation body is the envelope, kept when it lists layouts.
@@ -209,21 +212,16 @@ export function createPrefetch(
     return flying;
   };
 
-  // A 204 refuses this page for good, a 429 or a 5xx backs every prefetch off for its
-  // Retry-After or the doubling pause, and drops the wishes still queued.
+  // A 204 refuses this page for good, and an answer that opened the overload breaker
+  // drops the wishes still queued, the breaker holding back every prefetch after them.
   const obeyServer = (url: string, response: Response): void => {
-    const { status, headers } = response;
-    const after = Number(headers.get("Retry-After"));
-    if (status === 204) remember(refused, url);
-    if (status === 429 || status > 499) {
-      pause = Date.now() + 1000 * (after > 0 ? after : wait);
-      if (!(after > 0)) wait = Math.min(wait * 2, 300);
+    if (response.status === 204) remember(refused, url);
+    if (overloaded(url))
       for (const [queued, held] of wishes)
         if (!held.controller) {
           wishes.delete(queued);
           held.settle();
         }
-    } else if (response.ok) wait = RETRY;
   };
 
   const store = (
@@ -247,14 +245,13 @@ export function createPrefetch(
   };
 
   // An answer from another asset version would only load hard, so it counts as stale.
-  const freshEntry = (found: Cached | undefined): Cached | undefined => {
+  const current = (raw: Record<string, unknown>): boolean => {
     const known = host.version();
-    return found &&
-      found.expires > Date.now() &&
-      !(known && known !== found.raw.version)
-      ? found
-      : undefined;
+    return !known || known === raw.version;
   };
+
+  const freshEntry = (found: Cached | undefined): Cached | undefined =>
+    found && found.expires > Date.now() && current(found.raw) ? found : undefined;
 
   // A press that saw no click hands its answer to the cache, or stops it unread.
   const releasePress = (kept = true): void => {
@@ -263,12 +260,17 @@ export function createPrefetch(
     pressed = undefined;
     clearTimeout(held.timer);
     const { response } = held;
-    if (!kept || !response) held.flight.stop();
-    else
+    if (!kept || !response) {
+      held.disarm();
+      held.flight.stop();
+    } else
       void readAnswer(held.url, response)
         .then((raw) => store(held.key, raw, response, true))
         .catch(() => false)
-        .then((stored) => stored || held.flight.stop());
+        .then((stored) => {
+          held.disarm();
+          if (!stored) held.flight.stop();
+        });
   };
 
   // A press sends the full request at once, so the click that follows finds it under way.
@@ -282,7 +284,7 @@ export function createPrefetch(
       freshEntry(cache.get(key))?.raw.complete === true ||
       (queued?.controller && url.includes(" ")) ||
       refused.has(url) ||
-      pause > Date.now()
+      overloaded(url)
     )
       return;
     if (queued && !queued.controller) {
@@ -295,12 +297,12 @@ export function createPrefetch(
       key,
       link,
       timer: setTimeout(releasePress, HOLD),
+      disarm: host.arm(controller),
       flight: {
         answer: request(url, controller.signal, PREFETCH_FULL).then(
           (response) => {
             obeyServer(url, response);
-            const { status } = response;
-            if (status === 204 || status === 429 || status > 499) return undefined;
+            if (response.status === 204 || overloaded(url)) return undefined;
             held.response = response;
             return response;
           },
@@ -312,8 +314,10 @@ export function createPrefetch(
     pressed = held;
   };
 
+  // A wish ends on the deadline like any request, so a stalled one frees its slot.
   const send = (url: string, wish: Wish): void => {
     const controller = (wish.controller = new AbortController());
+    const disarm = host.arm(controller);
     const { signal } = controller;
     const key = cacheKey(url);
     void request(url, signal, PREFETCH_SHELL)
@@ -324,11 +328,17 @@ export function createPrefetch(
         if (signal.aborted) return;
         remember(tried, url);
         wish.stop?.();
-        if (!store(key, raw, response, wish.urgent)) cancelBody({ response });
+        if (wish.adopt && isRecord(raw) && current(raw)) {
+          preloadStyles(raw.assets, true);
+          wish.adopt({ raw, response });
+        } else if (wish.adopt || !store(key, raw, response, wish.urgent))
+          cancelBody({ response });
       })
       .catch(() => undefined)
       .then(() => {
+        disarm();
         wishes.delete(url);
+        wish.adopt?.(undefined);
         wish.settle();
         sendWishes();
       });
@@ -380,7 +390,7 @@ export function createPrefetch(
       !host.owned(new URL(url.split(" ")[0] ?? "")) ||
       freshEntry(cache.get(cacheKey(url))) ||
       refused.has(url) ||
-      pause > Date.now()
+      overloaded(url)
     )
       return Promise.resolve();
     let settle!: () => void;
@@ -401,33 +411,72 @@ export function createPrefetch(
     }
   };
 
+  // The visit that claims a press arms its own deadline over the flight.
   const claimPress = (url: string): Press | undefined => {
     const held = pressed;
     if (held?.url !== url) return undefined;
     pressed = undefined;
     clearTimeout(held.timer);
+    held.disarm();
     return held;
   };
 
+  // A prefetch in flight handed to a visit, which stops it once its own request answers
+  // first. An answer that still arrives after the stop is let go unread.
+  const adopt = (wish: Wish): Flight<Kept> => {
+    const answer = new Promise<Kept | undefined>((resolve) => (wish.adopt = resolve));
+    return {
+      answer,
+      stop: () => {
+        wish.controller?.abort();
+        void answer.then(cancelBody);
+      },
+    };
+  };
+
   // A visit takes the cached answer or the press in flight, never both for one URL, and
-  // waits for a prefetch already under way rather than asking again.
-  const takeAnswer = (
-    url: string,
-    held: Press | undefined,
-  ): Prefetched | Promise<Prefetched | undefined> | undefined => {
+  // adopts a prefetch still under way rather than waiting for it or asking it again.
+  const takeAnswer = (url: string, held: Press | undefined): Prefetched | undefined => {
     const wish = wishes.get(url);
     if (touched === url) touched = undefined;
-    if (wish?.controller) return wish.done.then(() => takeAnswer(url, held));
-    if (wish) {
-      wishes.delete(url);
-      wish.settle();
-    }
     const key = cacheKey(url);
     const kept = freshEntry(cache.get(key));
     if (kept) cache.delete(key);
     else evict(key);
-    if (!kept && !held) return undefined;
-    return { raw: kept?.raw, response: kept?.response, flight: held?.flight };
+    const pending = !kept && wish?.controller ? adopt(wish) : undefined;
+    if (wish && !wish.controller) {
+      wishes.delete(url);
+      wish.settle();
+    }
+    if (!kept && !held && !pending) return undefined;
+    return { raw: kept?.raw, response: kept?.response, flight: held?.flight, pending };
+  };
+
+  // The first useful answer of a prefetch in flight and of a request of one's own sent
+  // at once beside it, the loser stopped.
+  const race = async (
+    pending: Flight<Kept>,
+    target: string,
+    init: RequestInit,
+    fetch: FetchAdapter,
+  ): Promise<Response> => {
+    const own = new AbortController();
+    init.signal?.addEventListener("abort", () => own.abort(init.signal?.reason));
+    const mine = fetch(target, { ...init, signal: own.signal });
+    const theirs = pending.answer.then(
+      (kept) => kept?.response ?? Promise.reject(new Error("no prefetched answer")),
+    );
+    try {
+      const [response, adopted] = await Promise.any([
+        mine.then((response) => [response, false] as const),
+        theirs.then((response) => [response, true] as const),
+      ]);
+      if (adopted) own.abort();
+      else pending.stop();
+      return response;
+    } catch {
+      return mine;
+    }
   };
 
   const ownedLink = (el: Element | null): HTMLAnchorElement | undefined => {
@@ -573,20 +622,28 @@ export function createPrefetch(
     const found = takeAnswer(url, claimPress(url));
     return (
       found &&
-      (async (target, init) => {
+      (async (target, init, fetch) => {
         const { signal } = init;
-        const hit = await found;
-        const flight = hit?.flight;
-        if (signal?.aborted) {
+        const { flight, pending, response } = found;
+        const stop = (): void => {
           flight?.stop();
-          cancelBody(hit);
+          pending?.stop();
+        };
+        if (signal?.aborted) {
+          stop();
+          cancelBody(found);
           signal.throwIfAborted();
         }
-        if (hit?.response) flight?.stop();
-        else signal?.addEventListener("abort", () => flight?.stop());
-        return (
-          hit?.response ?? (flight && (await flight.answer)) ?? host.fetch(target, init)
-        );
+        if (response) {
+          stop();
+          return response;
+        }
+        signal?.addEventListener("abort", stop);
+        if (pending) return race(pending, target, init, fetch);
+        const answer = flight && (await flight.answer);
+        if (signal?.aborted) cancelBody({ response: answer });
+        signal?.throwIfAborted();
+        return answer ?? fetch(target, init);
       })
     );
   });

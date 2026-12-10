@@ -1,12 +1,17 @@
 import asyncio
+import contextlib
 import contextvars
-import gc
+import os
+import threading
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 
-from next.realtime.pool import HandlerPool, Lease, PooledSignal
-from next.testing import capture_signals
+from next.realtime.limits import PoolLimits
+from next.realtime.pool import HandlerPool, Lease, PooledSignal, WorkerPool
+from next.testing import capture_signals, override_next_settings
 from tests.support.starts import Request, held, spied_starts
+from tests.support.waits import QUIET, until_loop
 
 
 class _Slotted:
@@ -15,15 +20,11 @@ class _Slotted:
     __slots__ = ()
 
 
-class _Weak:
-    """A sender a weak reference reaches."""
-
-
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_a_sender_without_weak_references_reaches_its_receivers(
+def test_an_uncached_signal_reaches_a_sender_without_weak_references(
     *, asynchronous: bool
 ) -> None:
-    signal = PooledSignal(use_caching=True)
+    signal = PooledSignal()
     sender = _Slotted()
     with capture_signals(signal) as recorder:
         for _ in range(2):
@@ -32,34 +33,40 @@ def test_a_sender_without_weak_references_reaches_its_receivers(
             else:
                 signal.send_robust(sender=sender, n=1)
     assert [event.sender for event in recorder] == [sender, sender]
-    assert len(signal.sender_receivers_cache) == 0
 
 
-def test_a_weakly_referenced_sender_is_cached_until_it_goes() -> None:
+def test_an_async_send_without_receivers_stays_on_the_loop() -> None:
     signal = PooledSignal(use_caching=True)
-    sender = _Weak()
-    cache = signal.sender_receivers_cache
-    with capture_signals(signal):
-        signal.send_robust(sender=sender)
-        assert list(cache) == [sender]
-        del cache[sender]
-        assert len(cache) == 0
-    cache[sender] = []
-    del sender
-    gc.collect()
-    assert len(cache) == 0
+    assert asyncio.run(signal.asend_robust(sender=_Slotted)) == []
 
 
-def test_removing_a_sender_without_weak_references_is_a_miss() -> None:
-    cache = PooledSignal(use_caching=True).sender_receivers_cache
-    with pytest.raises(KeyError):
-        del cache[_Slotted()]
-    with pytest.raises(KeyError):
-        cache[_Slotted()]
+def test_an_async_send_runs_sync_receivers_off_and_async_ones_on_the_loop() -> None:
+    signal = PooledSignal(use_caching=True)
+    seen: dict[str, bool] = {}
 
+    def blocking(**kwargs: object) -> str:
+        seen["blocking"] = threading.current_thread() is threading.main_thread()
+        return "sync"
 
-def test_an_uncached_signal_keeps_the_plain_cache() -> None:
-    assert PooledSignal().sender_receivers_cache == {}
+    async def waiting(**kwargs: object) -> str:
+        seen["waiting"] = threading.current_thread() is threading.main_thread()
+        return "async"
+
+    def failing(**kwargs: object) -> None:
+        raise LookupError
+
+    signal.connect(blocking, weak=False)
+    signal.connect(waiting, weak=False)
+    signal.connect(failing, weak=False)
+    try:
+        responses = asyncio.run(signal.asend_robust(sender=_Slotted))
+    finally:
+        for receiver in (blocking, waiting, failing):
+            signal.disconnect(receiver)
+    assert seen == {"blocking": False, "waiting": True}
+    assert responses[0] == (blocking, "sync")
+    assert isinstance(responses[1][1], LookupError)
+    assert responses[2] == (waiting, "async")
 
 
 def test_a_worker_starts_outside_the_context_of_the_submitter(
@@ -79,33 +86,204 @@ def test_a_worker_starts_outside_the_context_of_the_submitter(
     assert seen == [None]
 
 
-def test_a_reset_pool_runs_on_fresh_threads_and_permits() -> None:
+def test_a_reset_pool_runs_on_fresh_threads_at_the_new_size() -> None:
     pool = HandlerPool()
-    executor, permits = pool.executor, pool.permits
-    pool.reset()
+    executor = pool.executor
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 3, "SHARE": 2}}):
+        pool.reset()
+        assert pool.executor is not executor
+        assert pool.limits == PoolLimits(3, 2)
+    pool.executor.shutdown()
+
+
+def test_a_forked_pool_forgets_its_threads_and_claims() -> None:
+    pool = HandlerPool()
+    executor = pool.executor
+    pool.forget()
     assert pool.executor is not executor
-    assert pool.permits is not permits
+    assert pool.busy == 0
+    executor.shutdown()
 
 
 def test_a_thread_given_back_on_the_loop_returns_to_its_lease() -> None:
     pool = HandlerPool()
     share = pool.share()
     released: list[bool] = []
-    with Lease(share, lambda: released.append(True)):
-        thread = pool.claim()
-        assert share.busy == 1
-        thread.give()
-        assert share.busy == 0
-        assert released == []
+
+    async def scenario() -> None:
+        with Lease(share, lambda: released.append(True)):
+            thread = await pool.claim()
+            assert (share.busy, pool.busy) == (1, 1)
+            thread.give()
+            assert (share.busy, pool.busy) == (0, 0)
+            assert released == []
+
+    asyncio.run(scenario())
     assert released == [True]
-    assert pool.permits.acquire(blocking=False)
 
 
-@pytest.mark.parametrize(("workers", "limit"), [(1, 1), (2, 1), (9, 4)])
-def test_a_connection_takes_half_the_pool_and_at_least_one_thread(
-    workers: int, limit: int
+@pytest.mark.parametrize(
+    ("setting", "limits"),
+    [
+        ({}, PoolLimits(min(32, (os.cpu_count() or 1) + 4), 0)),
+        ({"SIZE": 1}, PoolLimits(1, 1)),
+        ({"SIZE": 9}, PoolLimits(9, 2)),
+        ({"SIZE": 4, "SHARE": 9}, PoolLimits(4, 4)),
+        ({"SIZE": 8, "SHARE": 3}, PoolLimits(8, 3)),
+    ],
+)
+def test_a_connection_takes_a_quarter_of_the_pool_unless_set(
+    setting: dict[str, int], limits: PoolLimits
 ) -> None:
+    with override_next_settings(REALTIME={"HANDLER_POOL": setting}):
+        found = PoolLimits.handlers()
+    assert found.size == limits.size
+    assert found.share == (limits.share or max(1, limits.size // 4))
+
+
+@pytest.mark.parametrize(
+    "setting", [{"SIZE": 0}, {"SHARE": True}, {"OTHER": 1}, "big", {"SIZE": 2000}]
+)
+def test_a_misfit_pool_setting_refuses(setting: object) -> None:
+    with (
+        override_next_settings(REALTIME={"HANDLER_POOL": setting}),
+        pytest.raises(ImproperlyConfigured, match="HANDLER_POOL"),
+    ):
+        PoolLimits.handlers()
+
+
+def test_a_misfit_worker_pool_setting_refuses() -> None:
+    with (
+        override_next_settings(REALTIME={"WORKER_POOL": {"SIZE": -1}}),
+        pytest.raises(ImproperlyConfigured, match="WORKER_POOL"),
+    ):
+        PoolLimits.workers()
+
+
+async def _claimed(
+    pool: HandlerPool, lease: Lease, order: list[str], name: str
+) -> None:
+    with lease:
+        thread = await pool.claim()
+    order.append(name)
+    thread.give()
+
+
+def test_freed_threads_go_round_robin_so_busy_connections_starve_no_one() -> None:
+    order: list[str] = []
+
+    async def scenario(pool: HandlerPool) -> None:
+        hogs = [Lease(pool.share(), lambda: None) for _ in range(2)]
+        held = []
+        for hog in hogs:
+            with hog:
+                held.append(await pool.claim())
+        waiting = [
+            asyncio.ensure_future(_claimed(pool, hogs[0], order, "hog-a")),
+            asyncio.ensure_future(_claimed(pool, hogs[1], order, "hog-b")),
+        ]
+        await asyncio.sleep(0)
+        quiet = Lease(pool.share(), lambda: None)
+        waiting.append(asyncio.ensure_future(_claimed(pool, quiet, order, "quiet")))
+        await asyncio.sleep(QUIET)
+        assert order == []
+        held[0].give()
+        await until_loop(lambda: bool(order))
+        held[1].give()
+        await asyncio.gather(*waiting)
+
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 2, "SHARE": 1}}):
+        asyncio.run(scenario(HandlerPool()))
+    assert order[0] == "quiet"
+    assert sorted(order) == ["hog-a", "hog-b", "quiet"]
+
+
+def test_a_cancelled_claim_leaves_the_queue_and_a_granted_one_passes_on() -> None:
+    async def scenario(pool: HandlerPool) -> None:
+        first = await pool.claim()
+        waiting = asyncio.ensure_future(pool.claim())
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        granted = asyncio.ensure_future(pool.claim())
+        await asyncio.sleep(0)
+        first.give()
+        granted.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await granted
+        await until_loop(lambda: pool.busy == 0)
+        last = await pool.claim()
+        last.give()
+        assert pool.busy == 0
+
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
+        asyncio.run(scenario(HandlerPool()))
+
+
+def test_a_grant_to_a_closed_loop_takes_the_thread_back() -> None:
     pool = HandlerPool()
-    pool.workers = workers
-    share = pool.share()
-    assert (share.limit, share.busy) == (limit, 0)
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
+        thread = asyncio.run(pool.claim())
+        other = asyncio.new_event_loop()
+        waiting = other.create_task(pool.claim())
+        other.run_until_complete(asyncio.sleep(0))
+        waiting.cancel()
+        other.close()
+        thread.give()
+    assert pool.busy == 0
+
+
+def test_a_larger_size_after_a_reset_wakes_the_queued_claims() -> None:
+    async def scenario(pool: HandlerPool) -> None:
+        held = await pool.claim()
+        waiting = asyncio.ensure_future(pool.claim())
+        await asyncio.sleep(0)
+        with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 2}}):
+            pool.reset()
+            assert pool.limits.size == 2
+            second = await waiting
+        held.give()
+        second.give()
+
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
+        asyncio.run(scenario(HandlerPool()))
+
+
+def test_a_worker_pool_is_built_once_and_dropped_by_a_reset_or_fork() -> None:
+    pool = WorkerPool()
+    executor = pool.executor
+    assert pool.executor is executor
+    assert asyncio.run(pool.run(lambda: 7)) == 7
+    assert pool.submit(lambda: 8).result(5) == 8
+    pool.reset()
+    assert pool.executor is not executor
+    pool.reset()
+    pool.forget()
+    pool.reset()
+
+
+def test_a_claim_cancelled_after_its_grant_passes_the_thread_on() -> None:
+    async def scenario(pool: HandlerPool) -> None:
+        held = await pool.claim()
+        waiting = asyncio.ensure_future(pool.claim())
+        await asyncio.sleep(0)
+        held.give()
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await waiting
+        await until_loop(lambda: pool.busy == 0)
+
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
+        asyncio.run(scenario(HandlerPool()))
+
+
+def test_a_thread_returned_after_a_reset_frees_its_share() -> None:
+    async def scenario(pool: HandlerPool) -> None:
+        held = await pool.claim()
+        pool.reset()
+        held.give()
+        assert pool.busy == 0
+
+    asyncio.run(scenario(HandlerPool()))

@@ -8,9 +8,9 @@ from django.contrib.auth.models import Group
 from django.http import HttpRequest, HttpResponseRedirect
 
 from next.forms import BaseModelForm, Form, ModelForm
-from next.forms.base import _is_self_registered
+from next.forms.base import is_self_registered
+from next.forms.build import form_action_context_callable
 from next.forms.decorators import action as action_decorator
-from next.forms.dispatch.build import _form_action_context_callable
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.transactions import AtomicOverride
@@ -39,8 +39,8 @@ class TestActionDecorator:
 
         meta = form_action_manager.default_backend.get_meta("logout_test")
         assert meta is not None
-        assert meta["handler"] is logout_handler
-        assert meta.get("form_class") is None
+        assert meta.handler is logout_handler
+        assert meta.form_class is None
 
     def test_returns_original_function(self) -> None:
         """Decorator returns the original function unchanged."""
@@ -84,7 +84,7 @@ class TestActionDecorator:
 
         meta = form_action_manager.default_backend.get_meta("shared_scope_handler")
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
 
 
 class TestActionDecoratorBareForm:
@@ -99,8 +99,8 @@ class TestActionDecoratorBareForm:
 
         meta = form_action_manager.default_backend.get_meta("bare_form_handler")
         assert meta is not None
-        assert meta["handler"] is bare_form_handler
-        assert meta["scope"] == "shared"
+        assert meta.handler is bare_form_handler
+        assert meta.scope == "shared"
 
     def test_empty_parentheses_register_under_function_name(self) -> None:
         """@action() with no name registers the function under its own name."""
@@ -111,7 +111,7 @@ class TestActionDecoratorBareForm:
 
         meta = form_action_manager.default_backend.get_meta("empty_parens_handler")
         assert meta is not None
-        assert meta["handler"] is empty_parens_handler
+        assert meta.handler is empty_parens_handler
 
     def test_bare_form_on_class_records_the_misuse_without_registering(self) -> None:
         """A bare @action on a class is buffered for next.forms.E011, returned as is."""
@@ -139,8 +139,8 @@ class TestActionDecoratorAttribution:
 
         meta = form_action_manager.default_backend.get_meta("imported_handler_action")
         assert meta is not None
-        assert meta["file_path"] == str(Path(attribution.__file__).resolve())
-        assert meta["file_path"] != str(Path(__file__).resolve())
+        assert meta.file_path == str(Path(attribution.__file__).resolve())
+        assert meta.file_path != str(Path(__file__).resolve())
 
 
 class TestActionDecoratorScope:
@@ -158,7 +158,7 @@ class TestActionDecoratorScope:
             "page_scoped_handler", page_path
         )
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_invalid_scope_skips_registration_and_buffers_the_error(self) -> None:
         """An invalid scope value skips registration and feeds next.forms.E005."""
@@ -210,8 +210,8 @@ class TestActionDecoratorFormClass:
 
         meta = form_action_manager.default_backend.get_meta("send_abstract_contact")
         assert meta is not None
-        assert meta["form_class"] is AbstractContactForm
-        assert meta["handler"] is send_abstract_contact
+        assert meta.form_class is AbstractContactForm
+        assert meta.handler is send_abstract_contact
 
     def test_plain_django_form_class_is_accepted(self) -> None:
         """A vanilla django.forms class never self-registers and passes through."""
@@ -225,7 +225,7 @@ class TestActionDecoratorFormClass:
 
         meta = form_action_manager.default_backend.get_meta("send_plain_django")
         assert meta is not None
-        assert meta["form_class"] is PlainDjangoForm
+        assert meta.form_class is PlainDjangoForm
 
     def test_form_class_outside_base_dir_is_accepted(self, settings) -> None:
         """A Form class skipped by the BASE_DIR gate carries no marker."""
@@ -234,7 +234,7 @@ class TestActionDecoratorFormClass:
         class OutsideBaseDirForm(Form):
             name = forms.CharField(max_length=100)
 
-        assert not _is_self_registered(OutsideBaseDirForm)
+        assert not is_self_registered(OutsideBaseDirForm)
 
         @action_decorator("send_outside", form_class=OutsideBaseDirForm)
         def send_outside(request: HttpRequest) -> None:
@@ -242,7 +242,7 @@ class TestActionDecoratorFormClass:
 
         meta = form_action_manager.default_backend.get_meta("send_outside")
         assert meta is not None
-        assert meta["form_class"] is OutsideBaseDirForm
+        assert meta.form_class is OutsideBaseDirForm
 
 
 class TestBaseFormGetInitial:
@@ -298,7 +298,7 @@ class TestBaseFormGetInitial:
         with pytest.raises(
             TypeError, match=r"^CustomDjangoForm has no get_initial method"
         ):
-            _form_action_context_callable(CustomDjangoForm)(HttpRequest())
+            form_action_context_callable(CustomDjangoForm)(HttpRequest())
 
     def test_form_with_model_instance_but_not_modelform_raises_error(self) -> None:
         """Using instance parameter with non-ModelForm raises TypeError."""
@@ -314,7 +314,7 @@ class TestBaseFormGetInitial:
         with pytest.raises(
             TypeError, match=r"CustomForm is not a ModelForm\. Subclass next\.forms"
         ):
-            _form_action_context_callable(CustomForm)(request)
+            form_action_context_callable(CustomForm)(request)
 
     def test_context_func_with_modelform_returning_instance(self) -> None:
         """context_func creates form with instance when ModelForm returns instance."""
@@ -337,7 +337,7 @@ class TestBaseFormGetInitial:
                 return mock_instance
 
         request = HttpRequest()
-        result = _form_action_context_callable(TestModelForm)(request)
+        result = form_action_context_callable(TestModelForm)(request)
         assert hasattr(result, "form")
         assert result.form is not None
 
@@ -356,7 +356,7 @@ class TestBaseFormGetInitial:
         request = HttpRequest()
         request.method = "POST"
         request.POST = {"_next_form_origin": "/items/42/"}
-        result = _form_action_context_callable(FormWithId)(request)
+        result = form_action_context_callable(FormWithId)(request)
         assert hasattr(result, "form")
         assert result.form.initial.get("name") == "from-42"
 
@@ -373,7 +373,7 @@ class TestBaseFormGetInitial:
         request = HttpRequest()
         request.resolver_match = MagicMock()
         request.resolver_match.kwargs = {"item_id": 7}
-        result = _form_action_context_callable(FormWithId)(request)
+        result = form_action_context_callable(FormWithId)(request)
         assert result.form.initial.get("name") == "resolver-7"
 
     def test_context_func_origin_string_kwarg_stays_a_string(self) -> None:
@@ -389,7 +389,7 @@ class TestBaseFormGetInitial:
         request = HttpRequest()
         request.method = "POST"
         request.POST = {"_next_form_origin": "/groups/my-slug/"}
-        result = _form_action_context_callable(FormWithName)(request)
+        result = form_action_context_callable(FormWithName)(request)
         assert result.form.initial.get("slug") == "my-slug"
 
 
@@ -420,13 +420,13 @@ class TestActionPublic:
         action_decorator("public_unset")(_atomic_handler)
         meta = form_action_manager.default_backend.get_meta("public_unset")
         assert meta is not None
-        assert "public" not in meta
+        assert meta.public is False
 
     def test_the_statement_is_stored(self) -> None:
         action_decorator("public_set", public=True)(_atomic_handler)
         meta = form_action_manager.default_backend.get_meta("public_set")
         assert meta is not None
-        assert meta["public"] is True
+        assert meta.public is True
 
 
 class TestActionAtomic:
@@ -436,7 +436,7 @@ class TestActionAtomic:
         action_decorator("atomic_unset")(_atomic_handler)
         meta = form_action_manager.default_backend.get_meta("atomic_unset")
         assert meta is not None
-        assert "atomic" not in meta
+        assert meta.atomic is None
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -464,7 +464,7 @@ class TestActionAtomic:
         action_decorator("atomic_set", atomic=value)(_atomic_handler)
         meta = form_action_manager.default_backend.get_meta("atomic_set")
         assert meta is not None
-        assert meta["atomic"] == expected
+        assert meta.atomic == expected
 
     @pytest.mark.parametrize(
         ("value", "fragment"),
@@ -483,7 +483,7 @@ class TestActionAtomic:
         assert fragment in problem
         meta = form_action_manager.default_backend.get_meta("atomic_bad")
         assert meta is not None
-        assert "atomic" not in meta
+        assert meta.atomic is None
 
 
 class _QuietForm(Form):
@@ -521,7 +521,7 @@ class TestActionInheritsMetaAtomic:
         action_decorator("inherits_atomic", form_class=form_class)(_atomic_handler)
         meta = form_action_manager.default_backend.get_meta("inherits_atomic")
         assert meta is not None
-        assert meta["atomic"] == AtomicOverride(atomic=False)
+        assert meta.atomic == AtomicOverride(atomic=False)
 
     def test_the_atomic_option_wins(self) -> None:
         action_decorator("overrides_atomic", form_class=_QuietForm, atomic=True)(
@@ -529,7 +529,7 @@ class TestActionInheritsMetaAtomic:
         )
         meta = form_action_manager.default_backend.get_meta("overrides_atomic")
         assert meta is not None
-        assert meta["atomic"] == AtomicOverride(atomic=True)
+        assert meta.atomic == AtomicOverride(atomic=True)
 
     def test_an_explicit_none_keeps_the_method_rule(self) -> None:
         action_decorator("method_rule_atomic", form_class=_QuietForm, atomic=None)(
@@ -537,7 +537,7 @@ class TestActionInheritsMetaAtomic:
         )
         meta = form_action_manager.default_backend.get_meta("method_rule_atomic")
         assert meta is not None
-        assert "atomic" not in meta
+        assert meta.atomic is None
 
     def test_a_factory_form_class_declares_nothing(self) -> None:
         action_decorator("factory_atomic", form_class=lambda: _QuietForm)(
@@ -545,7 +545,7 @@ class TestActionInheritsMetaAtomic:
         )
         meta = form_action_manager.default_backend.get_meta("factory_atomic")
         assert meta is not None
-        assert "atomic" not in meta
+        assert meta.atomic is None
 
     def test_an_unusable_meta_atomic_is_recorded_and_dropped(self) -> None:
         action_decorator("misfit_atomic", form_class=_MisfitForm)(_atomic_handler)
@@ -556,4 +556,4 @@ class TestActionInheritsMetaAtomic:
         )
         meta = form_action_manager.default_backend.get_meta("misfit_atomic")
         assert meta is not None
-        assert "atomic" not in meta
+        assert meta.atomic is None

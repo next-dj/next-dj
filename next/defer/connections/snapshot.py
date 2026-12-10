@@ -7,17 +7,15 @@ from typing import Any, Final, TypeGuard
 from django.core.paginator import Page
 from django.db.models import QuerySet
 
+from next.bridge.querysets import evaluated, require_queryset_contract
 
-_CACHE: Final = "_result_cache"
+
 _LAZY: Final = (QuerySet, Page)
 
 
 def _unevaluated(value: object) -> TypeGuard[QuerySet[Any, Any]]:
-    """Whether `value` is a queryset that has not fetched its rows yet.
-
-    Django exposes no public flag, so this reads the cache its deletion collector reads.
-    """
-    return isinstance(value, QuerySet) and vars(value).get(_CACHE) is None
+    """Whether `value` is a queryset that has not fetched its rows yet."""
+    return isinstance(value, QuerySet) and not evaluated(value)
 
 
 def _fresh(value: object) -> object:
@@ -35,6 +33,7 @@ def fresh_querysets(data: Mapping[str, object]) -> dict[str, object]:
 
     A Django `Page` is copied with its `object_list` cloned the same way.
     """
+    require_queryset_contract()
     return {
         key: _fresh(value) if isinstance(value, _LAZY) else value
         for key, value in data.items()

@@ -707,29 +707,29 @@ class TestSharedDowngrade:
         assert anonymous["Cache-Control"] == "public, max-age=60"
         assert signed["Cache-Control"] == "private, max-age=60"
 
-    def test_a_render_carrying_a_csp_nonce_goes_private(self, tmp_path) -> None:
+    def test_a_render_carrying_a_csp_nonce_goes_private(self, tmp_path, client) -> None:
         root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
         with routed(root), override_settings(MIDDLEWARE=NONCE_MIDDLEWARE):
-            response = Client().get("/")
+            response = client.get("/")
         assert 'nonce="abc123"' in response.content.decode()
         assert response["Cache-Control"] == "private, max-age=60"
 
-    def test_a_render_without_a_nonce_stays_shared(self, tmp_path) -> None:
+    def test_a_render_without_a_nonce_stays_shared(self, tmp_path, client) -> None:
         root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
         with (
             routed(root, CSP_NONCE=False),
             override_settings(MIDDLEWARE=NONCE_MIDDLEWARE),
         ):
-            response = Client().get("/")
+            response = client.get("/")
         assert "nonce=" not in response.content.decode()
         assert response["Cache-Control"] == "public, max-age=60"
 
-    def test_a_template_reading_the_nonce_goes_private(self, tmp_path) -> None:
+    def test_a_template_reading_the_nonce_goes_private(self, tmp_path, client) -> None:
         source = "template = '<i>{{ request.csp_nonce }}</i>'\ncache = 60\n"
         root = _tree(tmp_path, ("", source))
         middleware = [*settings.MIDDLEWARE, f"{__name__}.lazy_csp_nonce"]
         with routed(root, CSP_NONCE=False), override_settings(MIDDLEWARE=middleware):
-            response = Client().get("/")
+            response = client.get("/")
         assert "<i>lazy123</i>" in response.content.decode()
         assert response["Cache-Control"] == "private, max-age=60"
 
@@ -1123,22 +1123,24 @@ class TestCacheMethods:
         )
         return _tree(tmp_path, ("", source))
 
-    def test_a_head_is_public(self, tmp_path) -> None:
+    def test_a_head_is_public(self, tmp_path, client) -> None:
         with routed(self._root(tmp_path)):
-            response = Client().head("/")
+            response = client.head("/")
         assert response["Cache-Control"] == "public"
 
     @pytest.mark.django_db()
-    def test_a_post_carries_no_cache(self, tmp_path) -> None:
+    def test_a_post_carries_no_cache(self, tmp_path, client) -> None:
         with routed(self._root(tmp_path)):
-            response = Client().post("/")
+            response = client.post("/")
         assert response.status_code == 200
         assert "Cache-Control" not in response
 
     @pytest.mark.parametrize("method", ["get", "head"])
-    def test_a_safe_method_on_a_static_page_is_public(self, tmp_path, method) -> None:
+    def test_a_safe_method_on_a_static_page_is_public(
+        self, tmp_path, method, client
+    ) -> None:
         with routed(_tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))):
-            response = getattr(Client(), method)("/")
+            response = getattr(client, method)("/")
         assert response["Cache-Control"] == "public, max-age=60"
         assert "Cookie" not in response["Vary"]
         assert "csrftoken" not in response.cookies
@@ -1146,10 +1148,10 @@ class TestCacheMethods:
     @pytest.mark.django_db()
     @pytest.mark.parametrize("method", ["post", "put", "patch", "delete", "options"])
     def test_any_other_method_on_a_static_page_carries_no_cache(
-        self, tmp_path, method
+        self, tmp_path, method, client
     ) -> None:
         with routed(_tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))):
-            response = getattr(Client(), method)("/")
+            response = getattr(client, method)("/")
         assert response.status_code == 200
         assert "Cache-Control" not in response
         assert "csrftoken" not in response.cookies
@@ -1442,7 +1444,7 @@ class TestRefusedMetadata:
         assert '<meta name="robots" content="noindex">' in response.content.decode()
 
     def test_a_raising_renderer_empties_the_head_and_is_never_shared(
-        self, tmp_path
+        self, tmp_path, client
     ) -> None:
         source = "template = 'x'\ncache = 3600\nmetadata = {'title': 'T'}\n"
         root = _tree(tmp_path, ("", source))
@@ -1450,7 +1452,7 @@ class TestRefusedMetadata:
             patch("next.pages.metadata.nodes.metadata_renderer", RaisingRenderer),
             routed(root),
         ):
-            response = Client().get("/")
+            response = client.get("/")
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
         assert "<title>" not in response.content.decode()
@@ -1687,6 +1689,53 @@ class TestPolicyMemo:
         assert not policy.shared
 
 
+class TestPersonalPolicy:
+    """A page its access or a guard step gates is never offered a shared cache."""
+
+    def test_a_ruled_page_keeps_only_the_private_part(
+        self, tmp_path, rf: RequestFactory
+    ) -> None:
+        source = (
+            "from next.pages import page\n\npage.login_required()\n"
+            "template = 'x'\ncache = {'public': True, 'max_age': 60, 's_maxage': 600}\n"
+        )
+        root = _tree(tmp_path, ("", source))
+        with routed(root):
+            policy = response_policy(page, root / "page.py", rf.get("/"), url_kwargs={})
+        assert policy.personal is True
+        assert not policy.shared
+        assert policy.cache == CacheControl((("private", True), ("max_age", 60)))
+
+    def test_a_callable_cache_of_a_guarded_page_stays_private(
+        self, tmp_path, rf: RequestFactory
+    ) -> None:
+        source = (
+            "from next.pages import context\n\ntemplate = 'x'\n\n\n"
+            "def cache():\n    return {'public': True, 's_maxage': 60}\n\n\n"
+            "@context('gate', guard=True)\ndef gate():\n    return 'open'\n"
+        )
+        root = _tree(tmp_path, ("", source))
+        with routed(root):
+            policy = response_policy(page, root / "page.py", rf.get("/"), url_kwargs={})
+        assert not policy.shared
+        assert policy.cache == CacheControl((("private", True),))
+
+    def test_a_registration_after_the_read_reads_the_chain_again(
+        self, tmp_path, rf: RequestFactory
+    ) -> None:
+        root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
+        file_path = root / "page.py"
+        request = rf.get("/")
+        with routed(root):
+            first = response_policy(page, file_path, request, url_kwargs={})
+            assert first.shared
+            page.contexts.register_context(file_path, "late", lambda: "v")
+            page.contexts.declare_guard(file_path, "late", guard=True)
+            policy = response_policy(page, file_path, request, url_kwargs={})
+        assert policy is not first
+        assert not policy.shared
+
+
 class TestVary:
     """A render whose HTML follows the cookie marks its request."""
 
@@ -1748,11 +1797,11 @@ class TestFinishing:
         ids=["page_without_a_head", "render_response", "lazy_render_response"],
     )
     def test_a_raising_indexable_keeps_every_cache_away(
-        self, tmp_path, source, layout
+        self, tmp_path, source, layout, client
     ) -> None:
         root = _tree(tmp_path, ("", source), layout=layout)
         with routed(root, **BROKEN_INDEXABLE):
-            response = Client().get("/")
+            response = client.get("/")
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Robots-Tag"] == "noindex, nofollow"
@@ -1895,11 +1944,11 @@ class TestZoneSkipsTheCallableCache:
         ],
         ids=["static", "render_response"],
     )
-    def test_a_zone_get_does_not_call_it(self, tmp_path, body) -> None:
+    def test_a_zone_get_does_not_call_it(self, tmp_path, body, client) -> None:
         root = _tree(tmp_path, ("", body + COUNTED_CACHE))
         with routed(root):
             zone = NextClient().get_zones("/", "box")
-            full = Client().get("/")
+            full = client.get("/")
         module, _error = load_page_module(root / "page.py")
         assert zone["Cache-Control"] == "private, no-store"
         assert full["Cache-Control"] == "public, max-age=60"

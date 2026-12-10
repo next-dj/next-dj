@@ -335,7 +335,7 @@ Use an empty layout that contains only the placeholder.
 A sibling ``page.py`` in the same directory can publish inherited context for every page under ``/api/`` without that layout injecting any visible markup.
 
 Layout scoped assets
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~
 
 Co-locate ``layout.css`` next to ``layout.djx`` to ship styles that apply only to pages under that directory.
 The asset collector emits the file only when a request reaches a page below that layout.
@@ -400,7 +400,7 @@ Any other exception type propagates regardless of the setting.
 Semantics live in :ref:`ref-settings`.
 
 Asset collector
-~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 The asset collector runs once per request.
 Both layouts and the page contribute to the same collection slot.

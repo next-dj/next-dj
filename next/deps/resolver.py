@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import threading
 from collections.abc import Coroutine
 from contextvars import ContextVar, Token
 from dataclasses import replace
@@ -15,15 +14,15 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, cast, overload, override
 
 from next.backends import resolve_setting_class
-from next.caches import ROUTES, SERIALS, Lazy, LruCache
+from next.caches import ROUTES, SERIALS, BoundedCache, Lazy, rlock
 from next.introspect import describe_callable, is_async_callable, is_coroutine_callable
 
 from .cache import _CACHE_MISS, _IN_PROGRESS, DependencyCache, request_memo
 from .context import RECEIVER_NAMES, RESERVED_KEYS, ResolutionContext
 from .errors import (
+    ATTRIBUTED,
     AsyncDependencyError,
     DependencyCycleError,
-    UnansweredParameterError,
     UnknownDependencyError,
 )
 from .introspect import (
@@ -34,6 +33,7 @@ from .introspect import (
     forget_introspection_caches,
     introspect_key,
 )
+from .markers import factory_key
 from .plan import (
     EMPTY_PLAN,
     AsyncPlan,
@@ -69,11 +69,22 @@ _CLAIMED_RESERVED = frozenset(
 )
 _UNCLAIMED_RESERVED: tuple[str, ...] = tuple(RESERVED_KEYS - _CLAIMED_RESERVED)
 
-_ATTRIBUTED = (UnknownDependencyError, UnansweredParameterError)
-
-_compiling: ContextVar[tuple[tuple[str, bool], ...]] = ContextVar(
+_compiling: ContextVar[tuple[tuple[str, str, bool], ...]] = ContextVar(
     "next_deps_compiling", default=()
 )
+_reached: ContextVar[_Settled | None] = ContextVar("next_deps_reached", default=None)
+
+
+class _Settled:
+    """Whether every plan an async compile reached was settled enough to cache."""
+
+    __slots__ = ("settled",)
+
+    def __init__(self) -> None:
+        """Start settled, until a reached plan reads unresolved hints."""
+        self.settled = True
+
+
 _shares: ContextVar[frozenset[str]] = ContextVar(
     "next_deps_shares", default=frozenset()
 )
@@ -359,7 +370,7 @@ class DependencyResolver:
         self._dependency_callables: dict[str, Callable[..., Any]] = {}
         self._async_dependency_callables: dict[str, Callable[..., Any]] = {}
         # Reentrant, as building a provider may resolve through this resolver.
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._head: list[ParameterProvider] = []
         self._auto: list[RegisteredParameterProvider] = []
         self._tail: list[ParameterProvider] = [_adopt_provider(p) for p in providers]
@@ -372,15 +383,15 @@ class DependencyResolver:
         self._syncing = False
         # Bumped on every `_providers` mutation, so stale plans recompile.
         self._providers_version = 0
-        self._plan_cache: LruCache[IntrospectKey, tuple[int, InjectionPlan]] = (
-            LruCache()
+        self._plan_cache: BoundedCache[IntrospectKey, tuple[int, InjectionPlan]] = (
+            BoundedCache()
         )
         # Dependency callables filling nothing, checked by identity so a rebind is seen.
         self._leaf_dependencies: dict[str, Callable[..., Any]] = {}
         self._dependencies_version = 0
         self._version = SERIALS.draw()
-        self._aplan_cache: LruCache[IntrospectKey, tuple[int, int, AsyncPlan]] = (
-            LruCache()
+        self._aplan_cache: BoundedCache[IntrospectKey, tuple[int, int, AsyncPlan]] = (
+            BoundedCache()
         )
 
     def _instantiate(
@@ -513,7 +524,9 @@ class DependencyResolver:
         _name, candidates, _fallback, resolved, filler = entry
         if filler is not None and not isinstance(filler, Unanswered):
             return True
-        return any(provider.can_handle(resolved, context) for provider in candidates)
+        return any(
+            provider.can_handle(resolved, context) for provider, _fill in candidates
+        )
 
     def register_dependency(
         self, name: str, callable_dep: Callable[..., Any]
@@ -708,13 +721,13 @@ class DependencyResolver:
         result: dict[str, Any] = {}
         try:
             for name, candidates, fallback, param, filler in plan:
-                for provider in candidates:
+                for provider, claimed in candidates:
                     if provider.can_handle(param, context):
-                        result[name] = provider.resolve(param, context)
+                        result[name] = claimed(context)
                         break
                 else:
                     result[name] = fallback if filler is None else filler(context)
-        except _ATTRIBUTED as exc:
+        except ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         return result
@@ -732,7 +745,8 @@ class DependencyResolver:
         form = loose.pop("form", None)
         cleaned_data = loose.pop("cleaned_data", None)
         context_data = loose.pop("_context_data", None) or {}
-        stack = loose.pop("_stack", None) or []
+        held_stack = loose.pop("_stack", None)
+        stack = [] if held_stack is None else held_stack
         for reserved in _UNCLAIMED_RESERVED:
             loose.pop(reserved, None)
 
@@ -769,7 +783,7 @@ class DependencyResolver:
             url_kwargs={},
             context_data={} if template_context is None else template_context,
             cache=cache,
-            stack=_stack or [],
+            stack=[] if _stack is None else _stack,
         )
 
         return self.resolve(func, context)
@@ -777,7 +791,7 @@ class DependencyResolver:
     def _compile_async_plan(self, func: Callable[..., Any]) -> tuple[AsyncPlan, bool]:
         """Compile the async plan for `func` and say whether it is settled to cache.
 
-        Unresolved hints mark the plan provisional, and an async generator is refused.
+        Unresolved hints of `func` or of a plan it reaches mark it provisional.
         """
         target = Colour.ASYNC if _awaitable(func) else Colour.BLOCKING
         try:
@@ -793,17 +807,25 @@ class DependencyResolver:
                 _Described(func),
                 exc_info=True,
             )
+            hints, settled = {}, False
+        else:
+            settled = True
+        reached = _Settled()
+        token = _reached.set(reached)
+        try:
             plan = compile_async_plan(
-                sig, {}, self._providers, self.skips, target, self._planned
+                sig, hints, self._providers, self.skips, target, self._planned
             )
-            return plan, False
-        plan = compile_async_plan(
-            sig, hints, self._providers, self.skips, target, self._planned
-        )
-        return plan, True
+        finally:
+            _reached.reset(token)
+        return plan, settled and reached.settled
 
     def _aplan_for(self, func: Callable[..., Any]) -> AsyncPlan:
-        """Return the async plan for `func`, recompiled once providers or bindings move.
+        """Return the async plan for `func`, kept until providers or bindings move."""
+        return self._settled_aplan(func)[0]
+
+    def _settled_aplan(self, func: Callable[..., Any]) -> tuple[AsyncPlan, bool]:
+        """Return the async plan for `func` and whether it was settled enough to cache.
 
         The versions are read before the compile, so a racing change stamps it stale.
         """
@@ -814,36 +836,44 @@ class DependencyResolver:
         try:
             entry = self._aplan_cache.get(key)
         except TypeError:
-            return self._compile_async_plan(func)[0]
+            return self._compile_async_plan(func)
         if (
             entry is not None
             and entry[0] == providers_version
             and entry[1] == dependencies_version
         ):
-            return entry[2]
+            return entry[2], True
         plan, settled = self._compile_async_plan(func)
         if settled:
             self._aplan_cache[key] = (providers_version, dependencies_version, plan)
-        return plan
+        return plan, settled
 
     def _planned(self, func: Callable[..., Any], key: str | None) -> AsyncPlan | None:
         """Return the async plan of `func` reached under `key`, None for an open cycle.
 
-        A cycle a deferring provider may break is left to the runtime stack check.
+        An inline call is marked by its identity, and a provisional plan leaves the
+        compile that reached it provisional too.
         """
-        mark = describe_callable(func) if key is None else key
+        mark = factory_key(func) if key is None else key
         chain = _compiling.get()
         deferred = edge_deferred()
-        keys = [named for named, _deferred in chain]
-        if mark in keys:
-            if not deferred and not any(edge for _named, edge in chain):
-                raise DependencyCycleError([*keys[keys.index(mark) :], mark])
+        marks = [held for held, _label, _deferred in chain]
+        if mark in marks:
+            if not deferred and not any(edge for _held, _label, edge in chain):
+                start = marks.index(mark)
+                labels = [label for _held, label, _edge in chain[start:]]
+                raise DependencyCycleError([*labels, labels[0]])
             return None
-        token = _compiling.set((*chain, (mark, deferred)))
+        label = describe_callable(func) if key is None else key
+        token = _compiling.set((*chain, (mark, label, deferred)))
         try:
-            return self._aplan_for(func)
+            plan, settled = self._settled_aplan(func)
         finally:
             _compiling.reset(token)
+        held = _reached.get()
+        if held is not None and not settled:
+            held.settled = False
+        return plan
 
     def awaits(self, func: Callable[..., Any], *, key: str) -> bool:
         """Return whether calling `func` on the async path awaits anything.
@@ -941,7 +971,7 @@ class DependencyResolver:
         token = _enter_shares(plan)
         try:
             result, _value = await _areplay(self, plan, context, None)
-        except _ATTRIBUTED as exc:
+        except ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         finally:
@@ -971,7 +1001,7 @@ class DependencyResolver:
         token = _enter_shares(plan)
         try:
             kwargs, value = await _areplay(self, plan, context, target)
-        except _ATTRIBUTED as exc:
+        except ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         finally:

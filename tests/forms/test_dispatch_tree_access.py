@@ -251,28 +251,35 @@ class TestForgedOrigin:
 def _outside(tmp_path: Path) -> Path:
     module = tmp_path / "elsewhere" / "forms.py"
     module.parent.mkdir()
-    module.write_text(_action("loose_note"))
+    free = _action("free_note").replace(
+        "form_class=free_noteForm)", "form_class=free_noteForm, public=True)"
+    )
+    module.write_text(_action("loose_note") + free)
     _load_python_module(module)
     return module
 
 
 @pytest.mark.django_db()
 class TestActionOutsideTheTree:
-    """An action declared outside every page tree answers the origin rule alone."""
+    """An action outside every page tree is refused until it states who may post."""
 
     @pytest.mark.parametrize(
-        ("origin", "kind", "status"),
+        ("action", "origin", "kind", "status"),
         [
-            ("/open/", "anonymous", 200),
-            ("/secret/", "anonymous", 302),
-            ("/secret/", "visitor", 403),
-            ("/secret/", "holder", 200),
+            ("free_note", "/open/", "anonymous", 200),
+            ("free_note", "/secret/", "anonymous", 302),
+            ("free_note", "/secret/", "visitor", 403),
+            ("free_note", "/secret/", "holder", 200),
+            ("loose_note", "/open/", "anonymous", 403),
+            ("loose_note", "/secret/", "holder", 403),
         ],
     )
-    def test_status(self, tmp_path: Path, origin: str, kind: str, status: int) -> None:
+    def test_status(
+        self, tmp_path: Path, action: str, origin: str, kind: str, status: int
+    ) -> None:
         root = _FORGED.write(tmp_path / "pages")
         _outside(tmp_path)
-        _assert_status(_post(root, kind, "loose_note", origin), status, origin)
+        _assert_status(_post(root, kind, action, origin), status, origin)
 
     def test_an_action_outside_every_tree_answers_to_no_page(self) -> None:
         held = _owner("/elsewhere/forms.py")
@@ -353,12 +360,13 @@ class TestLoginByDefault:
             pytest.param(
                 "hidden_note", "/shown/", "anonymous", 302, id="beside-public-origin"
             ),
-            pytest.param("loose_note", "/public/", "anonymous", 302, id="outside"),
+            pytest.param("loose_note", "/public/", "anonymous", 403, id="outside"),
             pytest.param(
-                "loose_note", "/public/", "visitor", 200, id="outside-visitor"
+                "loose_note", "/public/", "visitor", 403, id="outside-visitor"
             ),
+            pytest.param("free_note", "/public/", "anonymous", 200, id="free"),
             pytest.param(
-                "loose_note", "/open/", "anonymous", 302, id="outside-open-origin"
+                "free_note", "/open/", "anonymous", 302, id="free-open-origin"
             ),
         ],
     )

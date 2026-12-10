@@ -3,7 +3,7 @@
 The request thread and the background loop belong to the async runtime in `next.bridge`.
 """
 
-from .pool import BoundaryExecutor, LaneExecutor, retire_thread
+from .pool import BoundaryExecutor, LaneExecutor, boundary_executors, retire_thread
 
 
-__all__ = ["BoundaryExecutor", "LaneExecutor", "retire_thread"]
+__all__ = ["BoundaryExecutor", "LaneExecutor", "boundary_executors", "retire_thread"]

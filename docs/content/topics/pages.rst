@@ -74,26 +74,29 @@ Any other parameter with no default that nothing fills raises ``UnansweredParame
    from notes.models import Report
 
    from next import context
+   from next.djx import Template
    from next.urls import DUrl
+
+   BODY = Template("<section>Report {{ report.title }}</section>")
 
    @context("report")
    def report(report_id: DUrl[int]) -> Report:
        return Report.objects.get(pk=report_id)
 
-   def render(request: HttpRequest) -> str:
-       return "<section>Report {{ report.title }}</section>"
-
-.. warning::
-
-   The string that ``render`` returns is compiled as template source.
-   Request, user, and model data therefore belongs in ``@context`` callables and is read in the string with ``{{ ... }}``.
-   Interpolating such data into the string with an f-string, ``%``, ``str.format``, or concatenation lets a value that contains template syntax run as template code.
+   def render(request: HttpRequest) -> Template:
+       return BODY
 
 The return value follows a strict contract.
 
 String body.
-   The framework composes the string through the ancestor layouts.
-   Context processors, the asset collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
+   A plain ``str`` is data, escaped into the body slot of the layouts like any template variable, so request, user, and model data never runs as template code.
+   A string marked safe, such as the result of :func:`~django.utils.html.format_html` or :func:`~django.utils.safestring.mark_safe`, goes in as markup.
+
+Compiled template.
+   A compiled ``Template``, such as a ``next.djx.Template`` built once at module level, renders in the context of the page, so it reads every ``@context`` value with ``{{ ... }}``.
+   The layout skeleton around it is compiled once with a ``{% next:body %}`` slot, and each request fills that slot with its body.
+
+Either body composes through the ancestor layouts, and context processors, the asset collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
 
 :class:`~django.http.HttpResponseBase` subclass.
    Returned verbatim to the client.
@@ -290,10 +293,21 @@ A ``page.py`` that writes on a ``GET``, or a page that must not hold a transacti
 
    page.transaction(atomic=True, aliases=["default", "ledger"])
 
+``atomic="writes"`` opens the transaction on each alias right before its first write or ``next.transactions.on_commit`` hook, so a page that writes nothing opens none.
+``atomic=False`` keeps the page in autocommit.
+
 ``page.transaction()`` covers the full page, zone, boundary, and navigation requests of its page and none of the actions the page declares.
 A form action takes its own choice as ``@action(..., atomic=False)`` or ``Meta.atomic = False``, and ``TRANSACTIONS["RULE"]`` replaces the method table for the whole project, see ``TRANSACTIONS`` in :doc:`/content/ref/settings`.
 Inside an action an ``on_commit`` hook fires when the action's transaction commits, so a handler that sleeps, calls another service, or sends mail opts out to hold no connection in an open transaction, see :ref:`topics-forms-actions-transactions`.
 A streamed page writes its deferred boundaries after the view returned, so their jobs run outside this transaction, see :doc:`/content/topics/boundaries/async`.
+
+Plain Django views
+~~~~~~~~~~~~~~~~~~
+
+A plain Django view keeps the ``ATOMIC_REQUESTS`` wrapping of Django.
+A view of a project that mounts its own route and opens the transaction itself applies ``next.transactions.skip_atomic_requests`` to the final callable, so ``ATOMIC_REQUESTS`` leaves it alone on every alias.
+``next.transactions.atomic_scope`` names the transaction the ``TRANSACTIONS`` rule gives the request, and ``next.transactions.request_atomic`` opens it as a context manager.
+See :doc:`/content/ref/transactions` for these functions and :doc:`/content/howto/write-a-form-action-backend` for a view that uses them.
 
 Loading and error UI
 --------------------
@@ -581,24 +595,27 @@ The same holds for any other response a guard step returns, so a returned ``Http
    A redirect, a 403, or a paywall it returns answers a visit of the page URL and nothing else.
    A form submission that names this page as its origin, a zone morph against that origin, a wizard step advance into this page, and the reload of a client-trip boundary on it never call ``render``.
    Each of them asks the admission of the page, which is its declared access rule followed by its guard steps, the ``@context(..., guard=True)`` callables and the callables that take a ``DObject`` row.
+
    Access control therefore belongs in ``page.login_required()``, ``page.permission_required()``, or a guard step, which raises a 404 or a 403 or returns a response.
    ``manage.py check`` reports a ``render`` that refuses, by a redirect, a status of 300 or above, or a 404, a 403 or a 400 it raises, on a page with a form action or a zone and no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, the default login included.
    A page that only redirects moves the redirect into a guard step, since ``page.public()`` does not clear the check.
    See *Render paths and what each one runs* in :doc:`/content/internals/request-lifecycle` for the table, and :doc:`/content/security/overview` for the other layers an identity check can sit in.
 
-.. note::
+.. _topics-pages-admission-request:
 
-   The request a rule and a guard step are asked with describes the page, not the endpoint that asked on its behalf.
-   The framework builds a new request of the same class for a GET of the URL under admission, so ``request.method`` is ``GET``, ``request.path`` is the page URL, ``request.GET`` holds that URL's query string, and the body, the stream, and ``request.FILES`` are empty, while the user, the session, and everything else a middleware attached come through as the same objects.
-   No middleware runs again for it, so a value a middleware computed from the path of the live request, such as the language of an ``i18n_patterns`` prefix, stays the one of the live request.
-   A guard step that reads a query parameter, the method, or the path therefore answers a submission exactly as it answers a visit.
-   The method, the path, and the POST of the live request stay as they were, so the dispatcher reads its own POST as usual once the page has admitted the request.
-   What a guard step marks for the response comes back to the live request, so a cookie it read or a CSRF token it used reaches the response the dispatcher sends.
-   One caller cannot name a URL, ``Patches.morph(zone=..., page=...)`` addressing the foreign page by file path rather than by URL, and its admission asks as a GET with no query and the live path in place.
-   A page admits a request once, and until the action handler runs a re-render takes what the guard steps and the callables they read returned for the visit, while every other callable runs on the live request.
-   Once the handler has run, a re-render or a zone morph calls every context callable again, so it shows what the handler wrote.
-   A guard step is asked again on the same GET visit the admission used, so it answers as it answered the visit, while every other context callable gets the live request the re-render needs.
-   A guard step result the dispatcher forgets after a failed validation, such as a row a ``ModelForm`` changed in memory, is asked again on that visit as well.
+How an admission sees the request
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The request a rule and a guard step are asked with describes the page, not the endpoint that asked on its behalf.
+The framework builds a new request of the same class for a GET of the URL under admission, so ``request.method`` is ``GET``, ``request.path`` is the page URL, ``request.GET`` holds that URL's query string, and the body, the stream, and ``request.FILES`` are empty.
+The user, the session, and everything else a middleware attached come through as the same objects, while no middleware runs again, so a value a middleware computed from the live path, such as the language of an ``i18n_patterns`` prefix, stays the one of the live request.
+A guard step that reads a query parameter, the method, or the path therefore answers a submission exactly as it answers a visit.
+``Patches.morph(zone=..., page=...)`` names its foreign page by file path rather than by URL, so its admission asks as a GET with no query and the live path in place.
+
+The live request keeps its method, path, and POST, so the dispatcher reads its own POST once the page has admitted the request, and a cookie or CSRF token a guard step used reaches the response it sends.
+A page admits a request once, and until the action handler runs a re-render takes what the guard steps returned for the visit, while every other callable runs on the live request.
+Once the handler has run, a re-render or a zone morph calls every context callable again, a guard step on the same GET visit and every other callable on the live request, so it shows what the handler wrote.
+See :doc:`/content/internals/request-lifecycle` for the grant that holds the verdict and what each re-render reuses.
 
 JSON endpoint
 ~~~~~~~~~~~~~

@@ -18,13 +18,13 @@ from next.components.registry import DeferredComponents
 from next.defer import BoundaryPropsError
 from next.defer.manager import defer_manager
 from next.defer.tokens import BoundaryClaims
+from next.diagnostics import reset_failure_logs
 from next.signals import boundary_token_rejected
 from next.testing import (
     NextClient,
     capture_signals,
     freeze_token_clock,
     issue_boundary_token,
-    reset_failure_logs,
 )
 from tests.support import hosts as host, routed, write_page
 from tests.support.access import COMPONENTS
@@ -501,23 +501,27 @@ class TestShell:
         assert [found["mode"] for found in home] == ["visible", "load"]
         assert [found["mode"] for found in rows] == ["manual"]
 
-    def test_the_wrapper_is_idle_and_carries_its_loading_ui(self, pages: Path) -> None:
+    def test_the_wrapper_is_idle_and_carries_its_loading_ui(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages):
-            html, (card, _boom) = _shell(Client(), "/home/")
+            html, (card, _boom) = _shell(client, "/home/")
         assert card["rest"] == ' data-next-state="idle"'
         assert "aria-busy" not in html
         assert "data-next-carrier" not in html
         assert "<i>loading a</i>" in html
         assert "<!--b-" not in html
 
-    def test_no_context_function_runs_in_the_shell(self, pages: Path) -> None:
+    def test_no_context_function_runs_in_the_shell(self, pages: Path, client) -> None:
         with _routed(pages):
-            Client().get("/home/")
+            client.get("/home/")
         assert host.RUNS == []
 
-    def test_an_unbound_token_leaves_the_page_shareable(self, pages: Path) -> None:
+    def test_an_unbound_token_leaves_the_page_shareable(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages):
-            response = Client().get("/home/")
+            response = client.get("/home/")
         assert "private" not in response.get("Cache-Control", "")
 
     def test_a_user_bound_token_makes_the_shell_private(self, pages: Path) -> None:
@@ -525,9 +529,9 @@ class TestShell:
             response = _logged(_user("viewer")).get("/home/")
         assert "private" in response["Cache-Control"]
 
-    def test_a_query_carrier_is_named_on_the_wrapper(self, pages: Path) -> None:
+    def test_a_query_carrier_is_named_on_the_wrapper(self, pages: Path, client) -> None:
         with _routed(pages, CARRIER="query"):
-            html = Client().get("/home/").content.decode()
+            html = client.get("/home/").content.decode()
         assert 'data-next-carrier="query:_nb"' in html
 
     def test_a_denied_call_leaves_nothing_and_mints_nothing(
@@ -553,12 +557,14 @@ class TestShell:
         assert denied == []
         assert _op(response)["html"] == "<p>owned target</p>"
 
-    def test_an_undeclared_prop_is_refused_when_rendered(self, pages: Path) -> None:
+    def test_an_undeclared_prop_is_refused_when_rendered(
+        self, pages: Path, client
+    ) -> None:
         with (
             _routed(pages),
             pytest.raises(TemplateSyntaxError, match=r"next\.defer\.E004"),
         ):
-            Client().get("/extra/")
+            client.get("/extra/")
 
     def test_a_visitor_without_a_session_gets_the_boundary_streamed(
         self, pages: Path
@@ -608,11 +614,16 @@ class TestOversizedProps:
         ],
     )
     def test_a_long_query_renders_the_boundary_in_the_response(
-        self, pages: Path, caplog: pytest.LogCaptureFixture, asked: str, named: str
+        self,
+        pages: Path,
+        caplog: pytest.LogCaptureFixture,
+        asked: str,
+        named: str,
+        client,
     ) -> None:
         reset_failure_logs()
         with _routed(pages), caplog.at_level(logging.WARNING, logger="next.defer"):
-            response = Client().get(f"/search/?{urlencode({'q': asked})}")
+            response = client.get(f"/search/?{urlencode({'q': asked})}")
         html = response.content.decode()
         assert response.status_code == 200
         assert "data-next-token" not in html
@@ -623,16 +634,18 @@ class TestOversizedProps:
         assert "'search'" in record.getMessage()
         assert named in record.getMessage()
 
-    def test_a_short_query_keeps_its_client_trip(self, pages: Path) -> None:
+    def test_a_short_query_keeps_its_client_trip(self, pages: Path, client) -> None:
         with _routed(pages):
-            html, (found,) = _shell(Client(), "/search/?q=tea")
+            html, (found,) = _shell(client, "/search/?q=tea")
         assert found["mode"] == "visible"
         assert "<i>searching</i>" in html
         assert "found 3" not in html
 
-    def test_a_prop_no_token_carries_still_fails_the_render(self, pages: Path) -> None:
+    def test_a_prop_no_token_carries_still_fails_the_render(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages), pytest.raises(BoundaryPropsError, match="carries no dict"):
-            Client().get("/search/?q=tea&as=mapping")
+            client.get("/search/?q=tea&as=mapping")
 
     @override_settings(DEBUG=True)
     @pytest.mark.parametrize(
@@ -644,10 +657,10 @@ class TestOversizedProps:
         ],
     )
     def test_debug_lists_a_degraded_boundary_as_streamed(
-        self, pages: Path, url: str, listed: str | None
+        self, pages: Path, url: str, listed: str | None, client
     ) -> None:
         with _routed(pages):
-            response = Client().get(url)
+            response = client.get(url)
         assert response.get("X-Next-Boundaries") == listed
 
 
@@ -673,10 +686,11 @@ class TestNonFiniteProps:
         query: str,
         shown: str,
         named: str,
+        client,
     ) -> None:
         reset_failure_logs()
         with _routed(pages), caplog.at_level(logging.WARNING, logger="next.defer"):
-            response = Client().get(f"/ratio/?{query}")
+            response = client.get(f"/ratio/?{query}")
         html = response.content.decode()
         assert response.status_code == 200
         assert "data-next-token" not in html
@@ -688,9 +702,9 @@ class TestNonFiniteProps:
         assert "a number no token carries" in record.getMessage()
         assert named in record.getMessage()
 
-    def test_a_finite_query_keeps_its_client_trip(self, pages: Path) -> None:
+    def test_a_finite_query_keeps_its_client_trip(self, pages: Path, client) -> None:
         with _routed(pages):
-            html, (found,) = _shell(Client(), "/ratio/?x=1.5&d=2.25")
+            html, (found,) = _shell(client, "/ratio/?x=1.5&d=2.25")
         assert found["mode"] == "visible"
         assert "<i>measuring</i>" in html
         assert "ratio 1.5" not in html
@@ -700,9 +714,8 @@ class TestReload:
     """A reload redeems the token and answers the component alone in an envelope."""
 
     def test_the_round_trip_renders_the_component_from_its_props(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
-        client = Client()
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             response = _reload(client, "/home/", card)
@@ -731,8 +744,9 @@ class TestReload:
         assert isinstance(op["token"], str)
         assert "exp" not in op
 
-    def test_an_intended_failure_answers_its_error_ui(self, pages: Path) -> None:
-        client = Client()
+    def test_an_intended_failure_answers_its_error_ui(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages):
             _html, (found,) = _shell(client, "/missing/")
             op = _op(_reload(client, "/missing/", found))
@@ -745,9 +759,8 @@ class TestReload:
             reloaded = NextClient().get_boundary("/rendered/", "card", sku="r", n=2)
         assert reloaded.html == "<p>card r x4</p>"
 
-    def test_model_props_are_fetched_again(self, pages: Path) -> None:
+    def test_model_props_are_fetched_again(self, pages: Path, client) -> None:
         target = _user("target")
-        client = Client()
         url = f"/rows/{target.pk}/"
         with _routed(pages):
             _html, (found,) = _shell(client, url)
@@ -760,19 +773,21 @@ class TestReload:
         assert gone["k"] == "not_found"
         assert gone["html"] == "<b>not_found</b>"
 
-    def test_a_spilled_prop_past_max_bytes_round_trips(self, pages: Path) -> None:
+    def test_a_spilled_prop_past_max_bytes_round_trips(
+        self, pages: Path, client
+    ) -> None:
         sku = "s" * 3000
         write_page(
             pages, "long", _PUBLIC, body=f'{{% component "card" sku="{sku}" n=1 %}}'
         )
-        client = Client()
         with _routed(pages, STORAGE="next.defer.SpillStorage"):
             _html, (card,) = _shell(client, "/long/")
             response = _reload(client, "/long/", card)
         assert _op(response)["html"] == f"<p>card {sku} x2</p>"
 
-    def test_an_expired_token_answers_the_reload_signal(self, pages: Path) -> None:
-        client = Client()
+    def test_an_expired_token_answers_the_reload_signal(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages, MAX_AGE=60):
             with freeze_token_clock(1_000_000):
                 _html, (card, _boom) = _shell(client, "/home/")
@@ -783,8 +798,8 @@ class TestReload:
         assert response.content == b""
 
     def test_a_body_carrier_reload_passes_csrf(self, pages: Path) -> None:
-        client = Client(enforce_csrf_checks=True)
         # The layout holds no scripts slot, so the page sets no cookie of its own.
+        client = Client(enforce_csrf_checks=True)
         client.cookies["csrftoken"] = csrf = "s" * 32
         with _routed(pages, CARRIER="body"):
             _html, (card, _boom) = _shell(client, "/home/")
@@ -834,8 +849,7 @@ class TestRefusal:
         assert response["Cache-Control"] == "private, no-store"
         assert response["X-Next-Reload"] == "refused"
 
-    def test_a_tampered_token_is_refused(self, pages: Path) -> None:
-        client = Client()
+    def test_a_tampered_token_is_refused(self, pages: Path, client) -> None:
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             token = card["token"]
@@ -850,8 +864,7 @@ class TestRefusal:
             )
         self._refused(response)
 
-    def test_a_token_of_another_url_is_refused(self, pages: Path) -> None:
-        client = Client()
+    def test_a_token_of_another_url_is_refused(self, pages: Path, client) -> None:
         with _routed(pages):
             _html, (card,) = _shell(client, "/elsewhere/")
             response = _reload(client, "/home/", card)
@@ -865,9 +878,8 @@ class TestRefusal:
         ],
     )
     def test_a_token_of_a_component_the_page_does_not_hold_is_refused(
-        self, pages: Path, component: str, scope: str
+        self, pages: Path, component: str, scope: str, client
     ) -> None:
-        client = Client()
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             claims = BoundaryClaims.of(component, scope, url_path="/home/")
@@ -897,18 +909,16 @@ class TestRefusal:
         ],
     )
     def test_a_reload_out_of_its_page_is_refused(
-        self, pages: Path, headers: dict[str, str]
+        self, pages: Path, headers: dict[str, str], client
     ) -> None:
-        client = Client()
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             response = _reload(client, "/home/", card, **headers)
         self._refused(response)
 
     def test_a_token_without_the_partial_switch_never_reaches_the_reload(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
-        client = Client()
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             response = client.get(
@@ -919,10 +929,10 @@ class TestRefusal:
         assert response["Content-Type"].startswith("text/html")
 
     def test_a_page_the_visitor_may_not_open_refuses_before_the_token(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages), capture_signals(boundary_token_rejected) as recorder:
-            response = Client().get(
+            response = client.get(
                 "/private/",
                 headers={
                     "X-Next-Request": "1",
@@ -1000,7 +1010,7 @@ class TestPageGuards:
         ],
     )
     def test_an_unbound_replayed_token_meets_the_guard_of_the_page(
-        self, pages: Path, url: str, status: int
+        self, pages: Path, url: str, status: int, client
     ) -> None:
         with _routed(pages, BINDING="none"):
             _html, (found,) = _shell(_logged(_staff()), url)
@@ -1008,7 +1018,7 @@ class TestPageGuards:
             other = _logged(_user("other"))
             page = other.get(url)
             replayed = other.get(url, headers=_sent(found))
-            anonymous = Client().get(url, headers=_sent(found))
+            anonymous = client.get(url, headers=_sent(found))
         assert page.status_code == status
         assert (replayed.status_code, replayed.content) == (status, page.content)
         assert _shape(anonymous) == _shape(replayed)
@@ -1123,7 +1133,9 @@ class TestRevokedAccess:
 class TestObjectRule:
     """An object rule runs on the row fetched again, for the visitor of the reload."""
 
-    def test_a_reassigned_owner_holds_the_token_no_more(self, pages: Path) -> None:
+    def test_a_reassigned_owner_holds_the_token_no_more(
+        self, pages: Path, client
+    ) -> None:
         target = _user("target")
         url = f"/owned/{target.pk}/"
         backends = ["tests.support.hosts.OwnerBackend"]
@@ -1136,7 +1148,7 @@ class TestObjectRule:
             former = alice.get(url, headers=_sent(minted))
             _html, (fresh,) = _shell(bob, url)
             current = bob.get(url, headers=_sent(fresh))
-            reference = Client().get(url, headers=_sent(minted))
+            reference = client.get(url, headers=_sent(minted))
         assert denied == []
         assert _shape(former) == _shape(reference)
         assert former.status_code == 403
@@ -1162,7 +1174,7 @@ class TestObjectRule:
         }
 
     def test_a_vanished_row_is_named_only_to_a_visitor_the_rule_admits(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         target = _user("target")
         viewer = _logged(_user("viewer", "view_user"))
@@ -1172,7 +1184,7 @@ class TestObjectRule:
             User.objects.filter(pk=target.pk).delete()
             admitted = _op(viewer.get(url, headers=_sent(found)))
             plain = _logged(_user("plain")).get(url, headers=_sent(found))
-            anonymous = Client().get(url, headers=_sent(found))
+            anonymous = client.get(url, headers=_sent(found))
         assert (admitted["s"], admitted["k"]) == ("error", "not_found")
         assert _shape(plain) == _shape(anonymous)
         assert plain.status_code == 403
@@ -1183,8 +1195,9 @@ class TestMethods:
     """A reload answers `GET` and `HEAD`, and `POST` only under the body carrier."""
 
     @pytest.mark.parametrize("method", ["post", "put", "delete", "options", "patch"])
-    def test_another_method_is_not_allowed(self, pages: Path, method: str) -> None:
-        client = Client()
+    def test_another_method_is_not_allowed(
+        self, pages: Path, method: str, client
+    ) -> None:
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             response = getattr(client, method)("/home/", headers=_sent(card))
@@ -1193,8 +1206,9 @@ class TestMethods:
         assert _private_headers(response) == _PRIVATE_HEADERS
         assert host.RUNS == []
 
-    def test_a_head_answers_headers_without_rendering(self, pages: Path) -> None:
-        client = Client()
+    def test_a_head_answers_headers_without_rendering(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages):
             _html, (card, _boom) = _shell(client, "/home/")
             response = client.head("/home/", headers=_sent(card))
@@ -1203,8 +1217,9 @@ class TestMethods:
         assert _private_headers(response) == _PRIVATE_HEADERS
         assert host.RUNS == []
 
-    def test_a_put_under_the_body_carrier_carries_no_token(self, pages: Path) -> None:
-        client = Client()
+    def test_a_put_under_the_body_carrier_carries_no_token(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages, CARRIER="body"):
             _html, (card, _boom) = _shell(client, "/home/")
             response = client.put(
@@ -1222,10 +1237,9 @@ class TestReflection:
     """A token in the query string never reaches what the request reads."""
 
     def test_a_plain_navigation_renders_the_page_without_the_token(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages, CARRIER="query"):
-            client = Client()
             redirect = client.get("/echo/?q=1&_nb=SENTINEL")
             response = client.get(f"/echo/{redirect['Location']}")
         assert (redirect.status_code, redirect["Location"]) == (307, "?q=1")
@@ -1245,8 +1259,9 @@ class TestReflection:
         assert plain["Location"] == "?q=1"
         assert _private_headers(reload) == _PRIVATE_HEADERS
 
-    def test_a_body_token_without_the_switch_is_ignored(self, pages: Path) -> None:
-        client = Client()
+    def test_a_body_token_without_the_switch_is_ignored(
+        self, pages: Path, client
+    ) -> None:
         with _routed(pages, CARRIER="body"):
             _html, (card, _boom) = _shell(client, "/home/")
             response = client.post("/home/", {"_nb": card["token"]})

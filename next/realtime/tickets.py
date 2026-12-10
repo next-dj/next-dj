@@ -13,8 +13,8 @@ from django.urls import get_script_prefix
 from django.utils.module_loading import import_string
 
 from next.conf.scopes import scope_setting
+from next.conf.shapes import int_between
 from next.identity import bound_salt
-from next.utils import int_between
 
 from .binding import ticket_binding
 from .errors import InvalidTicketError

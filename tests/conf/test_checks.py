@@ -43,9 +43,11 @@ VALID_TYPED_VALUES: dict[str, object] = {
     "TRANSACTIONS": {},
     "BOUNDARIES": {},
     "LOADER": {},
+    "BRIDGE": {},
     "DEFER": {},
     "COMPRESSION": {},
     "ROUTER": {},
+    "FORM_IDEMPOTENCY": {},
     "ASSET_VERSION": "2026.9.19",
     "STRICT_CONTEXT": True,
     "STRICT_LOADING": False,
@@ -153,8 +155,8 @@ class TestValueTypeErrors:
         assert message.id == "next.conf.E006"
         assert message.msg == (
             "NEXT_FRAMEWORK must be a dict, got 'int'. The settings keep the "
-            "framework defaults and every request raises ImproperlyConfigured "
-            "until it is fixed."
+            "framework defaults and every page and action request raises "
+            "ImproperlyConfigured until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "
@@ -262,8 +264,8 @@ class TestMessageWording:
             (message,) = check_next_framework_value_types()
         assert message.msg == (
             "NEXT_FRAMEWORK['PAGE_BACKENDS'] must be a list or a tuple, got 'str'. "
-            "The settings keep its default and every request raises "
-            "ImproperlyConfigured until it is fixed."
+            "The settings keep its default and every page and action request "
+            "raises ImproperlyConfigured until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "
@@ -275,8 +277,8 @@ class TestMessageWording:
             (message,) = check_next_framework_value_types()
         assert message.msg == (
             "NEXT_FRAMEWORK['STRICT_CONTEXT'] must be a bool, got 'str'. "
-            "The settings keep its default and every request raises "
-            "ImproperlyConfigured until it is fixed."
+            "The settings keep its default and every page and action request "
+            "raises ImproperlyConfigured until it is fixed."
         )
         assert message.hint == (
             "Fix the value in settings.NEXT_FRAMEWORK, or silence this check "

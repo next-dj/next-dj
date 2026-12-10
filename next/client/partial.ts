@@ -53,6 +53,7 @@ import {
   ATTR_STREAM,
   CONTENT_TYPE,
   ECHO_LIMIT,
+  HEADER_IDEMPOTENCY,
   ORIGIN_FIELD,
   asString,
   currentUrl,
@@ -60,6 +61,7 @@ import {
   isBusy,
   markBusy,
   matching,
+  newId,
   now,
   requestTimeout,
   rest,
@@ -512,6 +514,7 @@ export function createPartial(deps: PartialDeps): Runtime {
         return await wire.fetch({
           ...action,
           ...sender,
+          headers: { ...sender.headers, [HEADER_IDEMPOTENCY]: newId() },
           url: action.action,
           method: "POST",
           uid: action.action,
@@ -591,6 +594,8 @@ export function createPartial(deps: PartialDeps): Runtime {
     version: () => assets.version(),
     headers: (headers) => wire.headers({ headers }, "GET"),
     arm: (controller) => wire.arm(controller),
+    exchange: (url, exchange) => wire.exchange(url, exchange),
+    backoff: (url, attempt) => wire.backoff(url, attempt),
     parse: (contentType, body) => wire.parseStream(contentType, body),
     sweep() {
       triggers.sweep();

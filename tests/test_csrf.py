@@ -485,9 +485,9 @@ class TestSecretChanged:
 class TestEndpoint:
     """`/_next/csrf/` hands a fresh masked token to the runtime of the same site."""
 
-    def test_a_token_answers_with_every_guarding_header(self, tmp_path) -> None:
+    def test_a_token_answers_with_every_guarding_header(self, tmp_path, client) -> None:
         with routed(_action_tree(tmp_path)):
-            response = Client().get("/_next/csrf/", **FLAG)
+            response = client.get("/_next/csrf/", **FLAG)
         assert response.status_code == 200
         assert response["Content-Type"] == "application/json"
         assert set(json.loads(response.content)) == {"header", "token"}
@@ -498,8 +498,7 @@ class TestEndpoint:
         assert response["X-Robots-Tag"] == "noindex"
         assert response.cookies["csrftoken"].value
 
-    def test_the_mask_changes_on_every_request(self, tmp_path) -> None:
-        client = Client()
+    def test_the_mask_changes_on_every_request(self, tmp_path, client) -> None:
         with routed(_action_tree(tmp_path)):
             first = json.loads(client.get("/_next/csrf/", **FLAG).content)
             second = json.loads(client.get("/_next/csrf/", **FLAG).content)
@@ -524,10 +523,10 @@ class TestEndpoint:
         ],
     )
     def test_only_a_flagged_same_origin_read_gets_a_token(
-        self, tmp_path, method, headers, status
+        self, tmp_path, method, headers, status, client
     ) -> None:
         with routed(_action_tree(tmp_path)):
-            response = getattr(Client(), method)("/_next/csrf/", **headers)
+            response = getattr(client, method)("/_next/csrf/", **headers)
         assert response.status_code == status
         assert response["Cache-Control"] == NEVER_CACHED
         assert response["Vary"] == "Cookie"
@@ -587,10 +586,10 @@ class TestLazyRoundTrip:
         assert page["Cache-Control"] == "private"
         assert accepted.status_code == 200
 
-    def test_lazy_delivery_defers_a_private_page_too(self, tmp_path) -> None:
+    def test_lazy_delivery_defers_a_private_page_too(self, tmp_path, client) -> None:
         source = ACTION_PAGE.replace('cache = {"public": True, "s_maxage": 300}\n', "")
         with routed(_action_tree(tmp_path, source), CSRF_DELIVERY="lazy"):
-            page = Client().get("/")
+            page = client.get("/")
         html = page.content.decode()
         assert not page.cookies
         assert "Cache-Control" not in page

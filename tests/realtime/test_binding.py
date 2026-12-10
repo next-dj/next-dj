@@ -622,7 +622,7 @@ def test_handshake_without_cookies_is_refused_before_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pooled = Mock(side_effect=AssertionError("pooled"))
-    monkeypatch.setattr(socket_module, "run_detached", pooled)
+    monkeypatch.setattr(socket_module, "worker_pool", pooled)
     assert asyncio.run(Handshake.from_cookies({})) is None
     pooled.assert_not_called()
 

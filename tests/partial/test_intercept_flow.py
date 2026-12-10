@@ -223,14 +223,14 @@ class TestAdmission:
         assert response.status_code == 403
         assert not response.has_header("ETag")
 
-    def test_a_target_403_on_a_zone_get_stays_bare(self, root: Path) -> None:
+    def test_a_target_403_on_a_zone_get_is_never_stored(self, root: Path) -> None:
         _site(root, target="view")
 
         with routed(root):
             response = _peek(_client("visitor"))
 
         assert response.status_code == 403
-        assert "no-store" not in response.get("Cache-Control", "")
+        assert _directives(response) >= _NO_STORE
         assert "X-Next-Zone" not in response.get("Vary", "")
 
     def test_the_denial_of_an_intercept_leaks_none_of_its_zone(

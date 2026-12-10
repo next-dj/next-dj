@@ -9,6 +9,7 @@ from typing import Final, Literal, Self, override
 from django.db import DEFAULT_DB_ALIAS, Error, connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from next.bridge.atomic import InheritingAtomic
 from next.caches import FORK, PerThread
 
 from .statements import StatementKind, nests, statement_kind
@@ -29,21 +30,6 @@ def _opening_kind(atomic: AtomicMode) -> int:
     if atomic is False:
         return _NEVER
     return StatementKind.WRITE
-
-
-class _Block(transaction.Atomic):
-    """A subtree's atomic block, which a durable block nests in as in the one below it.
-
-    Django lets a durable block nest only in a test case's, so production still refuses.
-    """
-
-    def __init__(self, connection: BaseDatabaseWrapper) -> None:
-        """Build the block on `connection`, a test case block when the one below is."""
-        super().__init__(connection.alias, savepoint=True, durable=False)
-        below = connection.atomic_blocks
-        self._from_testcase: bool = bool(below) and getattr(
-            below[-1], "_from_testcase", False
-        )
 
 
 class _Frame:
@@ -178,7 +164,7 @@ class _Guard:
 
     def _open(self, frame: _Frame) -> None:
         """Enter the subtree's atomic block, a transaction or a savepoint in one."""
-        block = _Block(self.connection)
+        block = InheritingAtomic(self.connection)
         block.__enter__()
         frame.block = block
         frame.acted = True

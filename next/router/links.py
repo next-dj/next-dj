@@ -1,6 +1,5 @@
 """Server pass that marks the navigation links pointing at the current URL."""
 
-import functools
 import re
 from collections import deque
 from collections.abc import Callable, Collection, Mapping
@@ -22,9 +21,9 @@ from next.conf.router import (
     LinkPass,
     router_settings,
 )
+from next.html import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 from next.partial.keys import MATCH_ATTR
 from next.paths import ANCESTOR_MARK, PAGE_MARK, home_paths, normal_path, path_mark
-from next.utils import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 from next.wire import CURRENT_ATTR
 
 from .digest import fold
@@ -198,7 +197,7 @@ def _skip(
     )
 
 
-_inside: Final = functools.lru_cache(maxsize=_INSIDE_MEMO)(_skip)
+_inside: Final = pure_cache(_INSIDE_MEMO)(_skip)
 
 
 @pure_cache(16)
@@ -296,7 +295,7 @@ def _read_link(raw: str) -> _Link:
     )
 
 
-_known_link: Final = functools.lru_cache(maxsize=_LINK_MEMO)(_read_link)
+_known_link: Final = pure_cache(_LINK_MEMO)(_read_link)
 
 
 def _link(raw: str) -> _Link:

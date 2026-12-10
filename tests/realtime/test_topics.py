@@ -24,7 +24,6 @@ from django.http.response import HttpResponseBase
 from django.test import (
     AsyncClient,
     AsyncRequestFactory,
-    Client,
     RequestFactory,
     override_settings,
 )
@@ -57,6 +56,7 @@ from tests.support.realtime import (
     signed_in_session,
 )
 from tests.support.sse import StalledSend, serve_stream
+from tests.support.waits import until_loop
 
 
 def _suppress_message(message):
@@ -633,9 +633,9 @@ urlpatterns = [path("stream/", _negotiating_view), path("sse/", _streaming_view)
 
 @pytest.mark.django_db()
 @override_settings(ROOT_URLCONF=__name__)
-def test_django_serves_the_rendered_ticket_reply(ws_available: None) -> None:
+def test_django_serves_the_rendered_ticket_reply(ws_available: None, client) -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": ["ws"]}}):
-        response = Client().get("/stream/", HTTP_X_NEXT_TRANSPORT="ws")
+        response = client.get("/stream/", HTTP_X_NEXT_TRANSPORT="ws")
     assert isinstance(response, JsonResponse)
     assert response.status_code == 200
     assert response.json()["transport"] == "ws"
@@ -820,9 +820,7 @@ def test_async_topic_stream_closes_after_logout(
         await sync_to_async(store.flush, thread_sensitive=False)()
         assert [event async for event in events] == []
         assert streams.live() == 0
-        assert {
-            task for task in asyncio.all_tasks() if task is not asyncio.current_task()
-        } == set()
+        await until_loop(lambda: asyncio.all_tasks() == {asyncio.current_task()})
 
     asyncio.run(scenario())
 
@@ -1287,14 +1285,13 @@ _CHAIN = [
 @pytest.mark.django_db(transaction=True)
 @override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
 def test_sse_through_the_middleware_loads_a_fallback_user_and_keeps_the_key(
-    memory_broker: MemoryBroker,
+    memory_broker: MemoryBroker, client
 ) -> None:
     with override_settings(SECRET_KEY=_OLD_SECRET, SECRET_KEY_FALLBACKS=[]):
         user, session = signed_in_session("chained")
     key = session.session_key
     stored = dict(SessionStore(key).load())
     _seen.clear()
-    client = Client()
     client.cookies["sessionid"] = key
     with override_settings(SECRET_KEY=_NEW_SECRET, SECRET_KEY_FALLBACKS=[_OLD_SECRET]):
         response = client.get("/sse/")
@@ -1308,11 +1305,11 @@ def test_sse_through_the_middleware_loads_a_fallback_user_and_keeps_the_key(
 @pytest.mark.django_db(transaction=True)
 @override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
 def test_sse_through_the_middleware_keeps_the_user_a_project_set(
-    memory_broker: MemoryBroker,
+    memory_broker: MemoryBroker, client
 ) -> None:
     bearer = get_user_model().objects.create_user("bearer-owner")
     _seen.clear()
-    response = Client().get("/sse/", headers={"Authorization": "Bearer bearer-owner"})
+    response = client.get("/sse/", headers={"Authorization": "Bearer bearer-owner"})
     with SseReader(response) as events:
         assert next(events).event == "next-hello"
     assert _seen == [bearer.pk]
@@ -1321,12 +1318,11 @@ def test_sse_through_the_middleware_keeps_the_user_a_project_set(
 @pytest.mark.django_db(transaction=True)
 @override_settings(ROOT_URLCONF=__name__, MIDDLEWARE=_CHAIN)
 def test_socket_ticket_negotiated_through_the_middleware_subscribes(
-    ws_available: None, memory_broker: MemoryBroker
+    ws_available: None, memory_broker: MemoryBroker, client
 ) -> None:
     _user, session = signed_in_session("socket-owner")
     key = session.session_key
     stored = dict(SessionStore(key).load())
-    client = Client()
     client.cookies["sessionid"] = key
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": ["ws"]}}):
         reply = client.get("/stream/", headers={"X-Next-Transport": "ws"})

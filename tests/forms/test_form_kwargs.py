@@ -16,8 +16,8 @@ from next.forms import (
     RegistryFormActionBackend,
 )
 from next.forms.base import BaseForm, BaseModelForm
+from next.forms.build import form_action_context_callable
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _form_action_context_callable
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.requests import next_of
@@ -36,6 +36,11 @@ def _kwargs_form(result: object, calls: list[str]) -> type[Form]:
     """Build a form whose overridden hook returns `result` and logs every hook."""
 
     class KwargsForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField(max_length=40)
 
         @classmethod
@@ -55,6 +60,11 @@ def _initial_only_form(calls: list[str]) -> type[Form]:
     """Build a form that only overrides get_initial."""
 
     class InitialOnlyForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField(max_length=40)
 
         @classmethod
@@ -96,6 +106,7 @@ def _dispatch(
             scope="shared",
             handler=handler or capture,
             form_class=form_class,
+            public=True,
         )
     )
     request = http_request(
@@ -117,7 +128,7 @@ def _posted_form(http_request, form_class: object) -> django_forms.Form:
 
 def _rendered_form(http_request, form_class: object) -> django_forms.Form:
     request = http_request(method="GET")
-    form = _form_action_context_callable(form_class)(request).form
+    form = form_action_context_callable(form_class)(request).form
     assert not form.is_bound
     return form
 
@@ -147,6 +158,9 @@ class TestHookPresenceFlag:
     def test_a_model_form_override_turns_the_flag_on(self) -> None:
         class GroupKwargsForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
 
@@ -177,6 +191,11 @@ class TestDefaultGetFormKwargs:
 
     def test_get_initial_reads_the_url_kwargs_of_the_origin(self, http_request) -> None:
         class SlugForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -190,6 +209,11 @@ class TestDefaultGetFormKwargs:
         self, http_request
     ) -> None:
         class TenantForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -207,6 +231,11 @@ class TestDefaultGetFormKwargs:
             return "bridged"
 
         class AsyncTenantForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -227,6 +256,9 @@ class TestDefaultGetFormKwargs:
 
         class GroupByNameForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -236,6 +268,11 @@ class TestDefaultGetFormKwargs:
 
     def test_a_model_instance_on_a_plain_form_is_refused(self, http_request) -> None:
         class InstanceForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -280,6 +317,11 @@ class TestOverrideOnPost:
         seen: dict[str, object] = {}
 
         class InjectedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -305,6 +347,11 @@ class TestOverrideOnPost:
         calls: list[str] = []
 
         class DeniedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -328,6 +375,11 @@ class TestOverrideOnPost:
         calls: list[str] = []
 
         class GatedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -357,6 +409,9 @@ class TestOverrideOnPost:
 
         class PrefixedGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -421,6 +476,11 @@ class TestOverrideOnValidateProbe:
         calls: list[str] = []
 
         class ProbedKwargsForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=3)
 
             @classmethod
@@ -459,6 +519,11 @@ class TestOverrideOnRender:
 
     def test_super_on_a_form_keeps_the_initial(self, http_request) -> None:
         class SuffixedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -569,6 +634,11 @@ class TestNoOverrideFastPath:
 class KwargsHookStep(Form):
     """Wizard step whose own kwargs hook must stay out of the wizard flow."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=40)
     hook_calls: ClassVar[list[str]] = []
 
@@ -583,6 +653,8 @@ class KwargsHookWizard(FormWizard):
 
     class Meta:
         """A single step whose form declares get_form_kwargs."""
+
+        public = True
 
         steps: ClassVar = [("identity", KwargsHookStep)]
 
@@ -626,6 +698,11 @@ def _shared_tenant_form() -> type[Form]:
     """Build a form whose override and get_initial both take the tenant dependency."""
 
     class SharedTenantForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField()
 
         @classmethod
@@ -654,7 +731,7 @@ class TestCallerCacheOnTheRequest:
 
         request = http_request(method="GET")
         with bound_dependency("tenant", tenant):
-            form = _form_action_context_callable(_shared_tenant_form())(request).form
+            form = form_action_context_callable(_shared_tenant_form())(request).form
         assert calls == ["tenant"]
         assert form.prefix == "acme"
         assert form.initial == {"name": "acme"}
@@ -669,7 +746,7 @@ class TestCallerCacheOnTheRequest:
         carried: dict[str, object] = {}
         request = http_request(method="GET")
         next_of(request).dep_cache = carried
-        build = _form_action_context_callable(_shared_tenant_form())
+        build = form_action_context_callable(_shared_tenant_form())
         with bound_dependency("tenant", tenant):
             form = build(request, {}).form
         assert form.prefix == "acme"

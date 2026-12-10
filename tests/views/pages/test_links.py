@@ -20,7 +20,10 @@ _NAV = '<nav><a href="/">Home</a><a href="/docs/">Docs</a></nav>'
 _HOME = '<a href="/" aria-current="page" data-next-current="page">Home</a>'
 _DOCS = '<a href="/docs/" aria-current="page" data-next-current="page">Docs</a>'
 _STATIC = f"template = {_NAV!r}"
-_AWAITED = f"async def render(request):\n    return {_NAV!r}\n"
+_AWAITED = (
+    "from django.utils.safestring import mark_safe\n\n\n"
+    f"async def render(request):\n    return mark_safe({_NAV!r})\n"
+)
 _PASS_OFF = {"ENABLED": False, "ACTIVE_LINKS": {"ENABLED": False}}
 
 

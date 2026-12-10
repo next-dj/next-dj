@@ -8,7 +8,8 @@ from django.apps import apps
 from django.conf import settings
 
 from next.checks import NEXT, SEO, register
-from next.checks.common import errors_for_unknown_keys, raw_scope, takes_request
+from next.checks.common import raw_scope, takes_request
+from next.conf.checks import errors_for_unknown_keys
 from next.conf.defaults import AUTO
 from next.introspect import describe_callable
 

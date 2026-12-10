@@ -10,7 +10,8 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import resolve_backend_class
 from next.checks import NEXT, SEO, register
-from next.checks.common import errors_for_unknown_keys, raw_scope
+from next.checks.common import raw_scope
+from next.conf.checks import errors_for_unknown_keys
 from next.conf.shapes import shown
 from next.seo.backends import SitemapBackend
 from next.seo.codes import E_SITEMAP_BACKEND_INVALID

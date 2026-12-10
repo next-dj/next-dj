@@ -262,11 +262,16 @@ _INERT_TAGS: Final = frozenset({"template", "noscript"})
 class _Dropped(HTMLParser):
     """Find the first script a swap drops, outside the template and noscript content."""
 
-    def __init__(self, nonce: str | None) -> None:
+    def __init__(self, nonce: Callable[[], str | None]) -> None:
         super().__init__(convert_charrefs=False)
         self.nonce = nonce
         self.inert = 0
         self.found: str | None = None
+
+    def _runs_inline(self, named: dict[str, str | None]) -> bool:
+        """Whether an inline script carries the response nonce, read here alone."""
+        nonce = self.nonce()
+        return bool(nonce) and named.get("nonce") == nonce
 
     @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -276,7 +281,7 @@ class _Dropped(HTMLParser):
             named = dict(attrs)
             if not _RUNS.search(named.get("type") or ""):
                 return
-            if "src" in named or not self.nonce or named.get("nonce") != self.nonce:
+            if "src" in named or not self._runs_inline(named):
                 self.found = self.get_starttag_text()
 
     @override
@@ -285,11 +290,11 @@ class _Dropped(HTMLParser):
             self.inert -= 1
 
 
-def dropped_script(html: str, nonce: str | None) -> str | None:
+def dropped_script(html: str, nonce: Callable[[], str | None]) -> str | None:
     """Return the opening tag of the first script a soft navigation would not run.
 
-    The client runs an inline script of a swap only under the response `nonce`, so a
-    `src` script or an inline one without that nonce is lost unless the page loads.
+    The client runs an inline script of a swap only under the response `nonce`, asked
+    for only once an inline script needs it, so a page with none mints no nonce.
     """
     if _SCRIPT_OPEN.search(html) is None:
         return None

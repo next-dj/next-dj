@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final, cast
-from weakref import WeakKeyDictionary
 
 from django.template import Template, TemplateDoesNotExist, TemplateSyntaxError
 
 from next import djx
+from next.caches import WeakCache
 from next.components.manager import components_manager
 from next.pages import page
 from next.pages.loaders import LayoutTemplateLoader
@@ -57,8 +57,8 @@ class _Entry:
     stamps: Stamps
 
 
-_zone_cache: "WeakKeyDictionary[Template, _Entry]" = WeakKeyDictionary()
-_layout_cache: "WeakKeyDictionary[Template, frozenset[str]]" = WeakKeyDictionary()
+_zone_cache: "WeakCache[Template, _Entry]" = WeakCache(depends=())
+_layout_cache: "WeakCache[Template, frozenset[str]]" = WeakCache(depends=())
 
 
 def _bound(template: "Template", page_path: "Path") -> tuple[frozenset[str], Stamps]:

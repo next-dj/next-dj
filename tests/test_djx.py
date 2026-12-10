@@ -28,6 +28,7 @@ from next.templates import NextTemplates
 
 
 _NEXT = "next.templates.NextTemplates"
+_CLASHING = "tests.apps.clashing"
 _STOCK = "django.template.backends.django.DjangoTemplates"
 _DJANGO_PATTERN = r"({%.*?%}|{{.*?}}|{#.*?#})"
 _MULTILINE_TAG = '{% component\n    "card"\n%}'
@@ -141,7 +142,7 @@ class TestParser:
 
 
 class TestBackend:
-    def test_the_framework_builtins_follow_the_project_s(self) -> None:
+    def test_the_project_builtins_follow_the_framework_s(self) -> None:
         backend = NextTemplates(
             {
                 "NAME": "n",
@@ -151,11 +152,11 @@ class TestBackend:
             }
         )
         builtins = backend.engine.builtins
-        assert builtins[3] == "django.templatetags.static"
-        assert builtins[4:] == list(NextTemplates.libraries)
+        assert builtins[3:-1] == list(NextTemplates.libraries())
+        assert builtins[-1] == "django.templatetags.static"
 
     def test_a_listed_framework_library_is_not_added_twice(self) -> None:
-        listed = NextTemplates.libraries[0]
+        listed = NextTemplates.libraries()[0]
         backend = NextTemplates(
             {
                 "NAME": "n",
@@ -177,14 +178,17 @@ class TestBackend:
 
     def test_a_missing_options_entry_reads_as_empty(self) -> None:
         backend = NextTemplates({"NAME": "n", "DIRS": [], "APP_DIRS": False})
-        assert backend.engine.builtins[3:] == list(NextTemplates.libraries)
+        assert backend.engine.builtins[3:] == list(NextTemplates.libraries())
 
     def test_a_backend_without_libraries_spans_no_tag(self) -> None:
         backend = djx.Backend({"NAME": "n", "DIRS": [], "APP_DIRS": False})
         assert djx.pattern_of(backend.engine).pattern == _DJANGO_PATTERN
 
-    def test_a_builtin_the_project_lists_spans_too(self) -> None:
-        backend = djx.Backend(
+    @pytest.mark.parametrize("backend_class", [djx.Backend, NextTemplates])
+    def test_a_builtin_the_project_lists_lexes_as_django_does(
+        self, backend_class: type[djx.Backend]
+    ) -> None:
+        backend = backend_class(
             {
                 "NAME": "n",
                 "DIRS": [],
@@ -192,7 +196,36 @@ class TestBackend:
                 "OPTIONS": {"builtins": ["django.templatetags.static"]},
             }
         )
-        assert djx.pattern_of(backend.engine).fullmatch("{% static\n 'a.css' %}")
+        source = "{% static\n 'a.css' %}"
+        lexer = djx.Lexer(source, djx.pattern_of(backend.engine))
+        assert _types(lexer) == _stock_types(source) == [TokenType.TEXT]
+
+    def test_a_framework_tag_spans_beside_a_project_builtin(self) -> None:
+        backend = NextTemplates(
+            {
+                "NAME": "n",
+                "DIRS": [],
+                "APP_DIRS": False,
+                "OPTIONS": {"builtins": ["django.templatetags.static"]},
+            }
+        )
+        assert djx.pattern_of(backend.engine).fullmatch(_MULTILINE_TAG)
+
+    def test_a_project_tag_of_a_framework_name_wins_and_lexes_as_django_does(
+        self,
+    ) -> None:
+        backend = NextTemplates(
+            {
+                "NAME": "n",
+                "DIRS": [],
+                "APP_DIRS": False,
+                "OPTIONS": {"builtins": [_CLASHING]},
+            }
+        )
+        pattern = djx.pattern_of(backend.engine)
+        assert not pattern.fullmatch(_MULTILINE_TAG)
+        assert pattern.fullmatch('{% slot\n    "body"\n%}')
+        assert backend.from_string('{% component "card" %}').render() == "CARD"
 
     @pytest.mark.parametrize(
         ("params", "found"),
@@ -297,11 +330,31 @@ class TestTemplate:
         with patch("next.djx.template_pass_slot", PortSlot[object]("unbound")):
             assert djx.Template("b", passes=True).render(Context()) == "b"
 
-    def test_a_syntax_error_names_the_origin(self) -> None:
+    def test_a_syntax_error_reads_as_the_running_django_s(self) -> None:
+        origin = Origin("/p/page.djx")
+        with pytest.raises(TemplateSyntaxError) as stock:
+            StockTemplate("{% nope %}", origin=origin)
         with pytest.raises(TemplateSyntaxError) as raised:
+            djx.Template("{% nope %}", origin=origin)
+        assert str(raised.value) == str(stock.value)
+        assert vars(raised.value).keys() == vars(stock.value).keys()
+
+    def test_a_syntax_error_names_the_origin_where_django_does(self) -> None:
+        with (
+            patch("next.djx._NAMES_ORIGIN", new=True),
+            pytest.raises(TemplateSyntaxError) as raised,
+        ):
             djx.Template("{% nope %}", origin=Origin("/p/page.djx"))
         assert str(raised.value).startswith("Template: /p/page.djx, Invalid block tag")
         assert vars(raised.value)["raw_error_message"].startswith("Invalid block tag")
+
+    def test_a_syntax_error_keeps_its_message_where_django_does(self) -> None:
+        with (
+            patch("next.djx._NAMES_ORIGIN", new=False),
+            pytest.raises(TemplateSyntaxError, match=r"^Invalid block tag") as raised,
+        ):
+            djx.Template("{% nope %}", origin=Origin("/p/page.djx"))
+        assert "raw_error_message" not in vars(raised.value)
 
     def test_a_syntax_error_of_an_unknown_origin_keeps_its_message(self) -> None:
         with pytest.raises(TemplateSyntaxError, match=r"^Invalid block tag"):
@@ -310,6 +363,7 @@ class TestTemplate:
     def test_a_syntax_error_without_arguments_keeps_them(self) -> None:
         error = TemplateSyntaxError()
         with (
+            patch("next.djx._NAMES_ORIGIN", new=True),
             patch.object(template_base.Parser, "parse", side_effect=error),
             pytest.raises(TemplateSyntaxError) as raised,
         ):

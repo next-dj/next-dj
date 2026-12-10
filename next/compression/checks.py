@@ -7,14 +7,7 @@ from django.conf import settings
 from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    DeclaringCall,
-    callable_problem,
-    class_problem,
-    import_backend_class,
-    misplaced_errors,
-    raw_scope,
-)
+from next.checks.common import DeclaringCall, misplaced_errors, raw_scope
 from next.conf.checks import error_for_misfit, error_for_unusable_path
 from next.conf.compression import (
     SCOPE,
@@ -24,6 +17,7 @@ from next.conf.compression import (
     TopicMode,
     compression_settings,
 )
+from next.conf.imports import callable_problem, class_problem, import_backend_class
 from next.conf.shapes import misfits
 from next.errors import SettingShapeError
 from next.pages.checks.access import load_declarations

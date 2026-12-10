@@ -41,6 +41,7 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("HEADER_PREFETCH", _HEADERS, "PREFETCH"),
     ("HEADER_ROUTER", _HEADERS, "ROUTER"),
     ("HEADER_TRANSPORT", "next/forms/transport.py", "TRANSPORT_HEADER"),
+    ("HEADER_IDEMPOTENCY", "next/forms/idempotency.py", "HEADER"),
     ("PREFETCH_SHELL", _HEADERS, "PREFETCH_SHELL"),
     ("PREFETCH_FULL", _HEADERS, "PREFETCH_FULL"),
     ("MAX_LAYOUTS", "next/router/markers.py", "MAX_LAYOUTS"),

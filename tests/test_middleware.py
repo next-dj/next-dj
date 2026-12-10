@@ -120,9 +120,11 @@ class TestTheSharedCacheOnTheLastSeam:
     """Whatever a middleware does to the response, the guard decides on what leaves."""
 
     @override_settings(MIDDLEWARE=CONDITIONAL, SESSION_SAVE_EVERY_REQUEST=True)
-    def test_a_304_that_sets_the_session_cookie_is_private(self, landing) -> None:
+    def test_a_304_that_sets_the_session_cookie_is_private(
+        self, landing, client
+    ) -> None:
         with routed(landing):
-            first = Client().get("/lp/")
+            first = client.get("/lp/")
             visitor = _signed_in()
             full = visitor.get("/lp/")
             revalidated = visitor.get("/lp/", headers={"If-None-Match": first["ETag"]})
@@ -150,7 +152,7 @@ class TestTheSharedCacheOnTheLastSeam:
         ids=["a_copy", "a_copy_with_a_cookie", "an_error"],
     )
     def test_a_replaced_response_is_judged_as_it_leaves(
-        self, landing, replacer, cache_control: str
+        self, landing, replacer, cache_control: str, client
     ) -> None:
         middleware = [
             SHARED_CACHE_GUARD,
@@ -158,13 +160,13 @@ class TestTheSharedCacheOnTheLastSeam:
             *BELOW_THE_GUARD,
         ]
         with override_settings(MIDDLEWARE=middleware), routed(landing):
-            response = Client().get("/lp/")
+            response = client.get("/lp/")
         assert response["Cache-Control"] == cache_control
 
     @override_settings(SESSION_SAVE_EVERY_REQUEST=True)
-    def test_a_stack_without_the_guard_shares_nothing(self, landing) -> None:
+    def test_a_stack_without_the_guard_shares_nothing(self, landing, client) -> None:
         with override_settings(MIDDLEWARE=BELOW_THE_GUARD), routed(landing):
-            first = Client().get("/lp/")
+            first = client.get("/lp/")
             visitor = _signed_in()
             revalidated = visitor.get("/lp/", headers={"If-None-Match": first["ETag"]})
         assert first["Cache-Control"] == PRIVATE

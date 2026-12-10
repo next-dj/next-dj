@@ -170,7 +170,8 @@ Each job has the earlier of its own ``timeout`` and ``DEFER["DEADLINE"]``, ten s
 
 A page whose boundaries all timed out still answers 200, so the degradation shows in the logs and the signals rather than in the status.
 A job that settles as ``timeout`` or ``overloaded`` without a result logs a ``WARNING`` on the ``next.defer`` logger, at most once per call site, outcome, and quiet period of ten minutes, naming the page path and the settings that bound it.
-A stream cut ``WRITE_GRACE`` seconds past the deadline logs a ``WARNING`` of its own, and ``page_stream_closed`` reports ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, and ``cut`` beside ``late`` and ``shed`` for every stream, see :doc:`/content/ref/signals`.
+A stream cut ``WRITE_GRACE`` seconds past the deadline writes every settled boundary in its last write, closes every boundary still loading with its timeout UI, and logs a ``WARNING`` of its own.
+``page_stream_closed`` reports ``timeouts``, ``abandoned``, ``cancelled``, ``dropped``, ``flushed``, and ``cut`` beside ``late`` and ``shed`` for every stream, and ``boundary_jobs_cut`` reports each cut, see :doc:`/content/ref/signals`.
 Under ASGI a write the client has not taken after ``DEFER["WRITE_TIMEOUT"]`` seconds closes the stream with a ``WARNING`` as well, and its slot and jobs go free, see :ref:`deployment-slow-clients` for the WSGI side and the proxy setting.
 
 Compression

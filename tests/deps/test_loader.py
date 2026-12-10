@@ -7,7 +7,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import Context, ContextVar, copy_context
 from functools import partial
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from asgiref.local import Local
@@ -20,6 +20,7 @@ from django.utils import translation
 
 from next.bridge import context, drive
 from next.bridge.context import ContextSnapshot
+from next.bridge.deadline import deadline
 from next.bridge.hops import QuitParentExecutor
 from next.bridge.loop import background_loop
 from next.deps import DependencyCycleError, Loader, MissingKeyError, rows
@@ -28,6 +29,7 @@ from next.deps.loader import _HUB, _hub, _loaders, drain_loaders, open_loaders
 from next.deps.objects import visible_rows
 from next.deps.runner import run_isolated, segment_runner
 from next.deps.scope import RequestScope
+from next.deps.signals import batch_finished, batch_started
 from next.testing import make_resolution_context
 from tests.support.deps import counted
 from tests.support.errors import BackendDownError, HaltError
@@ -35,6 +37,7 @@ from tests.support.errors import BackendDownError, HaltError
 
 CLOSED = "scope is closed"
 WAIT = 5.0
+QUIET = 0.05
 
 marker: ContextVar[str] = ContextVar("marker", default="unset")
 request_local = Local()
@@ -207,6 +210,13 @@ def outcome(call: Callable[[], object]) -> object:
     try:
         return call()
     except (RuntimeError, TypeError) as error:
+        return error
+
+
+def outcome_of(call: Callable[[], object]) -> object:
+    try:
+        return call()
+    except TimeoutError as error:
         return error
 
 
@@ -1969,3 +1979,133 @@ class TestRows:
         assert rows(Group).load_sync(str(group.pk)) == group
         with pytest.raises(MissingKeyError):
             rows(Group).load_sync(group.pk + 1)
+
+
+class TestDeadline:
+    """A thread waiting on a key past the deadline of its wait raises, not blocks."""
+
+    def test_a_wait_on_an_open_batch_past_its_deadline_raises(self) -> None:
+        loader = Loader(recording([]), max_batch=10, window=3600)
+
+        def job() -> object:
+            with deadline(time.monotonic() + QUIET):
+                return outcome_of(partial(loader.load_sync, 1))
+
+        async def scenario():
+            scope = request_memo.get().scope
+            with ThreadPoolExecutor(1) as pool:
+                [result] = await asyncio.gather(*on_threads(pool, job))
+            await scope.close()
+            return result
+
+        assert isinstance(run_request(scenario), TimeoutError)
+
+    def test_a_cancelled_admission_is_skipped_and_spared_by_the_close(self) -> None:
+        loader = Loader(recording([]))
+
+        async def scenario():
+            scope = request_memo.get().scope
+            hub = _hub(scope, asyncio.get_running_loop())
+            admitted = hub.admission(loader, 1)
+            admitted.cancel()
+            await next_turn()
+            pending = hub.admission(loader, 2)
+            pending.cancel()
+            hub.shut_down()
+            return hub.cached(loader, 1), admitted.cancelled(), pending.cancelled()
+
+        assert run_request(scenario) == (None, True, True)
+
+    def test_an_admission_cancelled_while_it_enters_keeps_its_cancel(self) -> None:
+        loader = Loader(recording([]))
+
+        async def scenario():
+            scope = request_memo.get().scope
+            hub = _hub(scope, asyncio.get_running_loop())
+            entered = type(hub).enter
+            found: list[Future[object]] = []
+
+            def cancelling(self, owner, key):
+                found[-1].cancel()
+                if key == 2:
+                    raise RuntimeError(key)
+                return entered(self, owner, key)
+
+            with patch.object(type(hub), "enter", cancelling):
+                for key in (1, 2):
+                    found.append(Future())
+                    hub.admit(loader, key, found[-1])
+            return [future.cancelled() for future in found]
+
+        assert run_request(scenario) == [True, True]
+
+
+class TestBatchSignals:
+    """A batch call announces its keys as it starts and its time as it ends."""
+
+    def _run(self, loader: Loader[int, object]) -> object:
+        async def scenario():
+            with suppress(HaltError):
+                return await loader.load(3)
+            return None
+
+        return run_request(scenario, runner=inline)
+
+    def test_a_sync_batch_reports_its_keys_and_seconds(self) -> None:
+        started = Mock()
+        finished = Mock()
+        loader = Loader(recording([]))
+        batch_started.connect(started, sender=Loader)
+        batch_finished.connect(finished, sender=Loader)
+        try:
+            assert self._run(loader) == 30
+        finally:
+            batch_started.disconnect(started, sender=Loader)
+            batch_finished.disconnect(finished, sender=Loader)
+        assert started.call_args.kwargs["keys"] == 1
+        assert started.call_args.kwargs["loader"] is loader
+        reported = finished.call_args.kwargs
+        assert (reported["keys"], reported["error"]) == (1, None)
+        assert reported["duration"] >= 0
+
+    def test_a_failing_async_batch_reports_its_error(self) -> None:
+        finished = Mock()
+
+        async def fetch(keys):
+            raise HaltError
+
+        loader = Loader(fetch)
+        batch_finished.connect(finished, sender=Loader)
+        try:
+            self._run(loader)
+        finally:
+            batch_finished.disconnect(finished, sender=Loader)
+        assert isinstance(finished.call_args.kwargs["error"], HaltError)
+
+    def test_a_failing_sync_batch_reports_its_error_to_a_start_listener(self) -> None:
+        started = Mock()
+
+        def fetch(keys):
+            raise HaltError
+
+        loader = Loader(fetch)
+        batch_started.connect(started, sender=Loader)
+        try:
+            self._run(loader)
+        finally:
+            batch_started.disconnect(started, sender=Loader)
+        assert started.call_args.kwargs["keys"] == 1
+
+    def test_an_async_batch_reports_to_a_start_listener(self) -> None:
+        started = Mock()
+
+        async def fetch(keys):
+            return list(keys)
+
+        loader = Loader(fetch)
+        batch_started.connect(started, sender=Loader)
+        try:
+            assert self._run(loader) == 3
+        finally:
+            batch_started.disconnect(started, sender=Loader)
+        started.assert_called_once()

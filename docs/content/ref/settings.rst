@@ -31,7 +31,7 @@ Its template tags reach the engines through ``next.templates.NextTemplates``, wh
        },
    ]
 
-The backend takes the ``OPTIONS`` of ``DjangoTemplates`` and wraps them unchanged, appending the framework tag libraries to the ``builtins`` the entry lists.
+The backend takes the ``OPTIONS`` of ``DjangoTemplates`` and wraps them unchanged, listing the framework tag libraries in ``builtins`` ahead of the ones the entry lists.
 Without a ``loaders`` option it reads through the loaders of ``next.djx``, and a ``loaders`` option lists only those, which :checkcode:`next.apps.E006` enforces.
 Pages, layouts, and components compile on the first entry that names it, and their processors come from its ``context_processors``.
 ``manage.py check`` reports :checkcode:`next.apps.E005` when no entry names it, see :ref:`ref-template-tags-backend`.
@@ -59,7 +59,9 @@ How values merge
 A key the project sets replaces the default for that key whole.
 A key the project leaves out keeps its default.
 
-A value of a type the key does not take leaves the key at its default, ``manage.py check`` reports it, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` naming the key, the type found, and the type it takes until the value is fixed.
+A value of a type the key does not take leaves the key at its default, ``manage.py check`` reports it, and every next.dj page view and form action view raises ``SettingShapeError`` naming the key, the type found, and the type it takes until the value is fixed.
+The error reaches Django's exception handling as any view error does, so ``handler500``, ``got_request_exception``, the ``django.request`` logger, and ``request_finished`` see it.
+A plain Django view and a request no next.dj view answers run as usual.
 Nothing below the top level is combined, so a nested ``OPTIONS`` dict, an entry inside a backend list, and a sub-key of a single backend dict all come from the project alone once the top-level key is present.
 The rule holds for every key, with no per-key exception.
 
@@ -145,7 +147,7 @@ Default value.
    ]
 
 ASSET_BACKENDS
-~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~
 
 List of asset backend configurations.
 
@@ -215,17 +217,37 @@ Default value.
        "OPTIONS": {},
    }
 
-The bundled ``SessionFormWizardBackend`` stores each step's cleaned data in the Django session through a typed value codec, so drafts share the durability of the session engine.
-It reads no ``OPTIONS`` keys.
+The bundled ``SessionFormWizardBackend`` stores the posted data of each step in the Django session, so drafts share the durability of the session engine.
+It reads ``CACHE_ALIAS``, the cache its completion claims go to, defaulting to ``"default"``, and ``MAX_DRAFTS``, the most drafts one visitor keeps, an integer from 1 defaulting to ``8``.
 The bundled ``CacheFormWizardBackend`` stores drafts in the Django cache instead.
-It reads two keys from ``OPTIONS``.
-``CACHE_ALIAS`` names the cache to use, defaulting to ``"default"``, and ``TIMEOUT`` sets the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
-A value off its shape, an ``OPTIONS`` that is no dict, an empty or non-string ``CACHE_ALIAS``, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
+It reads the same two keys, ``CACHE_ALIAS`` naming the cache the drafts live in, and ``TIMEOUT``, the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.
+A value off its shape, an ``OPTIONS`` that is no dict, an empty or non-string ``CACHE_ALIAS``, a ``MAX_DRAFTS`` below 1, or a ``TIMEOUT`` that is neither an integer from 0 nor ``None``, raises ``ImproperlyConfigured`` when the backend is built and draws :checkcode:`next.conf.E005`.
 
 Set ``BACKEND`` to a dotted path that subclasses ``FormWizardBackend`` to swap the persistence layer.
 A project value replaces the default dict whole, as :ref:`ref-settings-merge` describes, so the key names its ``BACKEND`` even when the point of setting it is ``OPTIONS``.
 ``manage.py check`` reports a value that is no dict as :checkcode:`next.forms.E009`, a missing or non-string ``BACKEND`` as :checkcode:`next.forms.E016`, a path that does not import as :checkcode:`next.forms.E017`, and a class outside the family as :checkcode:`next.forms.E018`.
-See :doc:`/content/topics/forms/wizard-backend` for the contract, the codec, and a custom backend.
+See :doc:`/content/topics/forms/wizard-backend` for the contract, the revalidation, and a custom backend.
+
+FORM_IDEMPOTENCY
+~~~~~~~~~~~~~~~~
+
+Dict holding where the outcome of a keyed form submission is kept, so one run answers every resend of it.
+
+Default value.
+
+.. code-block:: python
+
+   {"CACHE_ALIAS": "default", "TIMEOUT": 86400, "RETRY_AFTER": 1}
+
+The client runtime sends each submission with an ``X-Next-Idempotency-Key`` header, the same key on every resend of it, 1 to 128 characters from ``[A-Za-z0-9-]``, and any other value is a 400.
+The first request of a key for one session or user runs the action and stores its status, body, and the headers the client reads under ``CACHE_ALIAS`` for ``TIMEOUT`` seconds.
+A resend gets that stored response back and runs nothing, no handler, no signal, and no flash.
+A resend that arrives while the first run is still under way answers 409 with ``Retry-After`` of ``RETRY_AFTER`` seconds.
+A server error or a raised exception frees the key, so a resend runs the action again.
+A request without the header, or without a session or a signed-in user to hold the key under, runs as it always did.
+
+``TIMEOUT`` and ``RETRY_AFTER`` are whole seconds from 1, and a value off its shape draws :checkcode:`next.conf.E005`.
+``manage.py check`` reports a ``CACHE_ALIAS`` that ``CACHES`` does not configure as :checkcode:`next.forms.E031`, and one that names a ``DummyCache``, which keeps no key, as :checkcode:`next.forms.W020`.
 
 PARTIAL_BACKENDS
 ~~~~~~~~~~~~~~~~
@@ -233,7 +255,7 @@ PARTIAL_BACKENDS
 List of partial protocol backend configurations.
 The first entry is active and owns the patch wire format that partial rendering serialises over HTTP and Server-Sent Events.
 Entries after the first are ignored, and ``manage.py check`` reports them with :checkcode:`next.partial.W005`.
-The value has to be a list or a tuple, since any other shape leaves the default in place and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
+The value has to be a list or a tuple, since any other shape leaves the default in place and every page view and form action view raises ``SettingShapeError``.
 ``manage.py check`` reports it as :checkcode:`next.partial.E020` from the partial checks, which own the shape probe for this key.
 
 Default value.
@@ -305,6 +327,9 @@ Default value.
            "TIMEOUT": 10.0,
        },
        "TUNNEL": {"CONCURRENCY": 4, "TIMEOUT": 30.0, "MAX_REPLY_BYTES": 1048576},
+       "HANDLER_POOL": {"SIZE": None, "SHARE": None},
+       "WORKER_POOL": {"SIZE": None},
+       "CONNECTIONS": {"MAX": None, "RATE": 100.0, "BURST": 200, "RECONNECT": 5.0},
    }
 
 A key the project leaves out takes its default, and a value outside the shape of its key raises :exc:`~django.core.exceptions.ImproperlyConfigured` at its first read, so a server that runs no system checks refuses it too, while the check named for the key reports it earlier.
@@ -320,8 +345,11 @@ A key the project leaves out takes its default, and a value outside the shape of
      - Meaning
    * - ``next.realtime.MemoryBroker``
      - ``QUEUE_SIZE``, ``256``
-     - The bound of each subscriber queue, a positive integer.
-       A full queue drops its oldest message.
+     - The bound of each stream queue on the hub of its event loop, a positive integer that :checkcode:`next.realtime.E044` enforces.
+       A full queue drops its oldest message and sends ``message_dropped``.
+   * - ``next.realtime.RedisBroker``
+     - ``QUEUE_SIZE``, ``256``
+     - The same bound as for ``MemoryBroker``, enforced by the same :checkcode:`next.realtime.E044`.
    * - ``next.realtime.RedisBroker``
      - ``URL``, ``"redis://localhost:6379/0"``
      - The Redis connection URL, a non-empty string, and :checkcode:`next.realtime.E035` reports any other value.
@@ -342,8 +370,8 @@ A key the project leaves out takes its default, and a value outside the shape of
    * - ``next.realtime.RedisBroker``
      - ``SUBSCRIBE_MAX_CONNECTIONS``, unset
      - The cap of the subscription pool, a positive integer, and :checkcode:`next.realtime.E036` reports any other value.
-       Every open stream holds one connection of this pool, which stays apart from the command pool that publishing uses.
-       Unset, the pool takes ``max_connections`` from ``CLIENT``, or the redis-py default of 100, and ``manage.py check --deploy`` reports :checkcode:`next.realtime.W008` when neither is set.
+       The streams of one event loop share one connection of this pool, a blocking stream outside any loop holds one of its own, and the pool stays apart from the command pool that publishing uses.
+       Unset, the pool takes ``max_connections`` from ``CLIENT``, or the redis-py default of 100.
 
 ``MemoryBroker`` serves one process and does not coordinate sequence numbers across processes.
 ``manage.py check --deploy`` reports a ``MemoryBroker`` or a subclass of it as :checkcode:`next.realtime.W007` once realtime is in use, meaning ``NEXT_FRAMEWORK`` sets a non-empty ``REALTIME`` mapping, an ``@on`` handler is registered, the URLconf routes the ticket introspection view, or a routed ``page.py`` holds a ``TopicStream``.
@@ -368,7 +396,7 @@ Its socket rechecks the user by pk and auth hash without writing a cookie, so a 
 A subclass changes ``cookie_name`` or ``salt``, and a project binding implements ``issue``, ``credential``, ``subject`` and ``live``, with ``live_session`` for SSE and ``respond`` for what the negotiation reply carries, see :doc:`realtime` and :doc:`/content/howto/bind-tickets-to-your-own-identity`.
 
 ``HANDLERS`` selects the modules that register ``@on`` upstream handlers.
-``None`` imports the ``realtime`` module of every installed app, a list of dotted module names imports only those modules, and ``[]`` imports none.
+``None`` imports the ``realtime`` module of every installed app outside Django and next.dj, a list of dotted module names imports only those modules, and ``[]`` imports none.
 Any other value is reported as :checkcode:`next.realtime.E043`.
 
 ``WS_PATH`` sets the same-origin WebSocket route and defaults to ``/_next/ws/``, and it is the only place the route is configured.
@@ -423,6 +451,22 @@ A missing key takes its default, any key besides the five is reported as :checkc
 
 A missing key takes its default, any key besides the three is reported as :checkcode:`next.conf.E001`, and a value that is neither ``False`` nor a mapping is reported as :checkcode:`next.realtime.E028`.
 ``WebSocketApp`` reads both mappings once when it is created, and the ``hello`` frame tells the client ``MAX_BYTES`` and ``TIMEOUT``.
+
+``HANDLER_POOL`` sizes the threads that run sync upstream handlers.
+``SIZE`` is the thread count and ``SHARE`` caps the threads one connection holds at once, each ``None`` or an integer from ``1`` to ``1024``.
+``SIZE`` defaults to the size of the default executor of an event loop, the CPU count plus four and at most 32, and ``SHARE`` to a quarter of ``SIZE``, at least one.
+Any other value or key is :checkcode:`next.realtime.E045`.
+
+``WORKER_POOL`` sizes the threads that run WebSocket handshakes, access rechecks, ``identify``, and transforms.
+Its one key ``SIZE`` takes the same values and default as ``HANDLER_POOL``, and any other value or key is :checkcode:`next.realtime.E046`.
+Each of these threads opens database connections of its own, so a test that drives a signed-in stream runs under ``django_db(transaction=True)`` or a ``TransactionTestCase``, see :doc:`/content/topics/testing`.
+
+``CONNECTIONS`` bounds the WebSockets one ``WebSocketApp`` serves.
+``MAX`` caps the sockets served at once, ``None`` for no cap or an integer from ``1`` to ``10000000``.
+``RATE`` is the handshakes a second the app admits and ``BURST`` the handshakes it admits at once, both up to ``100000``.
+A handshake past either bound is answered with a ``busy`` frame and closed with ``1013``, before the session is read, so a flood costs no session store read.
+``RECONNECT`` is the upper bound in seconds of the random delay a refused or shut-down client waits before it reconnects, a positive number up to ``3600``.
+Any other value or key is :checkcode:`next.realtime.E047`.
 See :doc:`realtime` for the frames and the refusals.
 
 See :doc:`realtime` for the broker API and :doc:`/content/howto/stream-over-websockets` for setup.
@@ -430,7 +474,7 @@ See :doc:`realtime` for the broker API and :doc:`/content/howto/stream-over-webs
 Application modules
 -------------------
 
-``NextFrameworkConfig.ready`` imports five conventional modules from every installed app, the third-party ones included, the way Django's admin imports every ``admin.py``.
+``NextFrameworkConfig.ready`` imports five conventional modules from every installed app outside Django and next.dj, the third-party ones included, the way Django's admin imports every ``admin.py``.
 All ``deps`` modules load first, then all ``permissions`` modules, then all ``forms`` modules, then all ``realtime`` modules, then all ``signals`` modules, so a form finds the providers, named dependencies, and object permissions of every app already registered.
 An app without the module is skipped, and a module that fails to import raises its own error out of ``ready``.
 The ``deps``, ``permissions``, ``realtime``, and ``signals`` sweeps always run, and ``FORM_AUTODISCOVER`` turns off the ``forms`` one.
@@ -438,7 +482,7 @@ The ``deps``, ``permissions``, ``realtime``, and ``signals`` sweeps always run, 
 FORM_AUTODISCOVER
 ~~~~~~~~~~~~~~~~~
 
-Boolean that controls whether the ``forms`` submodule of every installed app is imported on startup.
+Boolean that controls whether the ``forms`` submodule of every installed app outside Django and next.dj is imported on startup.
 
 Default value ``True``.
 
@@ -552,7 +596,7 @@ JavaScript context
 ------------------
 
 NEXT_JS_OPTIONS
-~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 Dict passed to ``NextScriptBuilder.from_options`` for the bundled ``next.min.js`` runtime.
 Keys are the injection ``policy`` (``auto``, ``disabled``, or ``manual``) and the optional string templates ``preload_template``, ``script_tag_template``, ``init_template``, and ``chunk_template``, the script a streamed page pushes each chunk with.
@@ -571,7 +615,7 @@ Serialisation of ``window.Next.context`` is controlled by ``JS_CONTEXT_SERIALIZE
 See :doc:`/content/topics/assets/js-context` under *Runtime script options* for the full table and examples.
 
 JS_CONTEXT_SERIALIZER
-~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~
 
 Dotted path to a class that implements the ``JsContextSerializer`` protocol.
 The class is instantiated with no arguments and its ``dumps`` method encodes every value bound for ``window.Next.context``.
@@ -644,6 +688,25 @@ A missing key takes its default, any key besides the four is reported as :checkc
 ``manage.py check`` reports a ``RULE`` that does not import or names no callable as :checkcode:`next.conf.E004`, the same path raises :exc:`~django.core.exceptions.ImproperlyConfigured` when the rule is first read, and an ``ALIASES`` entry missing from ``DATABASES`` is reported as :checkcode:`next.transactions.W002`.
 A database alias with ``ATOMIC_REQUESTS`` set under a ``SAFE``, ``UNSAFE``, or ``RULE`` that stops following it is reported as :checkcode:`next.transactions.W001`.
 
+Async bridge
+------------
+
+BRIDGE
+~~~~~~
+
+Dict bounding each blocking wait of ``next.bridge``, the sync caller of ``drive`` and the request thread that waits on a deferred job alike.
+
+Default value.
+
+.. code-block:: python
+
+   {"DEADLINE": 30.0}
+
+``DEADLINE`` is the longest a blocking wait begun outside a deferred job lasts, a duration above zero in seconds or as a ``"2s"`` literal, or ``None`` for no bound.
+A wait inside a deferred job ends by the deadline of the job instead.
+A wait that runs out cancels its work and raises ``TimeoutError``, see :doc:`bridge`.
+Any key besides ``DEADLINE`` is reported as :checkcode:`next.conf.E001`, and a value outside its shape as :checkcode:`next.conf.E005`.
+
 Deferred work
 -------------
 
@@ -703,7 +766,10 @@ Default value.
        "THREAD_STATE": [],
        "ADMISSION": {"BACKEND": "next.defer.QueueDelay", "OPTIONS": {}},
        "DEADLINE": 10.0,
-       "DEADLINE_TO_DB": "always",
+       "DEADLINE_CARRIER": {
+           "BACKEND": "next.defer.SessionDeadline",
+           "OPTIONS": {},
+       },
        "WRITE_GRACE": 2.0,
        "WRITE_TIMEOUT": 10.0,
        "REQUEST_CONCURRENCY": 1,
@@ -775,11 +841,16 @@ Time limits
 ``WRITE_TIMEOUT``, above ``0``, is the seconds one write of a stream under ASGI may wait for the client before the stream closes, freeing its slot and its jobs.
 A WSGI server writes on its own thread beyond the reach of that setting.
 
-``DEADLINE_TO_DB`` hands the remaining time of a job to PostgreSQL as its statement timeout, at least 50 milliseconds.
-On the request lane it applies only to a connection outside a transaction of the request.
-``"always"`` sets it in a transaction opened for that alone before the first query, ``"state"`` only inside the transaction a ``ConnectionState`` replay opens, and ``False`` never.
-The timeout is set with ``set_config(..., true)``, local to that transaction, so it ends with it and holds under PgBouncer transaction pooling.
-Other database vendors get no timeout.
+``DEADLINE_CARRIER`` names the ``DeadlineCarrier`` that hands the remaining time of a job to each PostgreSQL connection it uses, as its ``statement_timeout`` and ``idle_in_transaction_session_timeout``, at least 50 milliseconds.
+Three carriers ship in ``next.defer``.
+
+- ``SessionDeadline``, the default, sets both timeouts on the session before the first statement and sets back the values they replaced as the job ends, so the job runs in autocommit as in plain Django.
+  A connection that refuses the restore is closed, so no other job inherits the timeouts.
+  On the request lane it reaches only a connection outside the transaction of the request and not waiting for its first write to open one.
+- ``TransactionDeadline`` sets both timeouts local to the transaction a ``ConnectionState`` replay opens, so nothing outlives the transaction and it holds under PgBouncer transaction pooling, while a connection no state replays on runs without a deadline.
+- ``NoDeadline`` hands the database no deadline, so a query runs as long as it takes.
+
+Other database vendors get no timeout from any carrier.
 
 Every duration of the scope is at most one day, ``86400`` seconds or ``"86400s"``, and a longer or non-finite one is outside its shape.
 
@@ -1083,7 +1154,7 @@ The string choices of ``SCOPE``, ``FOREIGN``, ``PREFETCH``, ``PRESS``, ``INTERCE
    The ``ChromeDigest`` subclass that normalises and digests their chrome.
 
 ``SHED``, default ``"next.router.LoadShed"``
-   The ``PrefetchShed`` subclass that decides whether a prefetch answers ``429`` to spare the server.
+   The ``ZoneShed`` subclass that decides whether a prefetch or a safe zone read answers ``429`` to spare the server.
    The default sheds while the pool queue of deferred boundaries waits past ``DEFER["EXECUTOR"]["QUEUE_TIMEOUT"]``, and sheds nothing in a process whose pool never started, see :doc:`router`.
 
 ``ACTIVE_LINKS``, default ``{"ENABLED": True, "PASS": "template", "CONTAINERS": ("nav", "[role=navigation]", "[data-next-nav]")}``
@@ -1151,10 +1222,10 @@ Several independent switches decide how loudly a broken piece fails.
      - Raises regardless of ``DEBUG``.
    * - :checkcode:`next.conf.E005`
      - A ``NEXT_FRAMEWORK`` value outside the shape its key takes, at the top level or inside a scope
-     - Always, on ``manage.py check``, and a mistyped top-level value also refuses every request while a value inside a scope raises at the first read of the scope.
+     - Always, on ``manage.py check``, and a mistyped top-level value also refuses every page view and form action view while a value inside a scope raises at the first read of the scope.
    * - :checkcode:`next.conf.E006`
      - A ``NEXT_FRAMEWORK`` that is not a dict at all
-     - Always, on ``manage.py check``, and every request is refused while startup and the checks run on the framework defaults.
+     - Always, on ``manage.py check``, and every page view and form action view is refused while startup and the checks run on the framework defaults.
 
 ``DEBUG=True`` turned on temporarily, for serving static files or profiling, also changes the error semantics of pages.
 A missed component that rendered as an empty string starts rendering an HTML comment, so the switch flips more than the error page and the toolbar.
@@ -1189,18 +1260,19 @@ LAZY_COMPONENT_MODULES
 ~~~~~~~~~~~~~~~~~~~~~~
 
 Controls bulk import of ``component.py`` modules in configured component roots during ``next.apps.components.install``.
-When ``True``, each ``component.py`` is imported on demand the first time ``get_component`` resolves it.
+When ``True``, each ``component.py`` is imported on demand the first time ``get_component`` resolves it, and ``AppConfig.ready`` imports no routed ``page.py`` either.
 Components discovered through ``_components`` directories beside page files are imported by the file router as it walks the page tree, regardless of this flag.
-A form action posted to a process that has not imported its ``component.py`` yet still dispatches, since the form backend imports every component module on a miss, see :doc:`/content/topics/forms/backends`.
+With the flag on, the actions of pages and components are declared before the first request instead, by a ``request_started`` receiver that imports every routed ``page.py`` and every ``component.py`` once.
+``manage.py check`` and the ``permissions`` management command declare them first too, so a form action posted to a process that has not imported its module yet still dispatches, see :doc:`/content/topics/forms/backends`.
 
 Default value ``False``.
 See :doc:`/content/deployment/settings` for production defaults and :doc:`/content/topics/testing` for the ``eager_load_components`` helper.
 
 Assets
--------------
+------
 
 ASSET_DISCOVERY_CACHE
-~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~
 
 Controls whether asset discovery keeps the plan it built for a page or a component.
 
@@ -1221,7 +1293,7 @@ The page-root lookup that maps a page file to its tree is memoised separately an
 See :doc:`/content/topics/assets/index` for the discovery rules.
 
 ASSET_VERSION
-~~~~~~~~~~~~~~
+~~~~~~~~~~~~~
 
 The version every rendered asset URL carries as a ``v`` query parameter.
 
@@ -1233,7 +1305,7 @@ That covers co-located files, module-list assets, tag assets, ``{% asset %}`` va
 The parameter is set after the backend ``asset_url`` hook, so a rewritten URL keeps the version, and a URL that already carries a query keeps every other pair while a ``v`` pair already in it is replaced rather than doubled.
 An opaque URI such as ``data:`` or ``blob:`` owns no query string, so it reaches the document exactly as it was written.
 
-A value of any type other than a string or ``None`` is reported at ``manage.py check`` as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A value of any type other than a string or ``None`` is reported at ``manage.py check`` as :checkcode:`next.conf.E005`, and every page view and form action view raises ``SettingShapeError`` until it is fixed.
 Read the value from the environment or from a build artefact so every worker of a deployment renders the same URL.
 
 A project on :doc:`ManifestStaticFilesStorage <django:ref/contrib/staticfiles>` leaves the key unset, because the manifest already versions each file by its content.
@@ -1319,7 +1391,7 @@ A custom value names a ``next.pages.MetadataRenderer`` subclass, whose ``render`
 The key is read through ``next.backends.resolve_setting_class``, documented in :doc:`backends`, and the renderer is built once and built again on ``settings_reloaded``.
 A path that fails to import or names anything else is reported as :checkcode:`next.pages.E056` and raises :exc:`~django.core.exceptions.ImproperlyConfigured` on every render, and :doc:`metadata` describes how a raising constructor falls back to ``HtmlMetadataRenderer``.
 
-A ``METADATA`` value that is not a dict is reported as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A ``METADATA`` value that is not a dict is reported as :checkcode:`next.conf.E005`, and every page view and form action view raises ``SettingShapeError`` until it is fixed.
 
 SEO
 ~~~
@@ -1358,7 +1430,7 @@ Default value ``True``.
 The nonce is the one django-csp or Django's own CSP middleware minted, read without a setting of its own, see :doc:`/content/security/csp-and-nonce`.
 A response whose render reads a nonce is sent with ``Cache-Control: private``, so ``manage.py check`` warns with :checkcode:`next.assets.W013` while a nonce is active beside a page a shared cache may keep.
 ``False`` suits a site that allows its scripts by hash or by source.
-A value that is no bool is reported as :checkcode:`next.conf.E005`, and every request raises :exc:`~django.core.exceptions.ImproperlyConfigured` until it is fixed.
+A value that is no bool is reported as :checkcode:`next.conf.E005`, and every page view and form action view raises ``SettingShapeError`` until it is fixed.
 
 CONSENT
 ~~~~~~~

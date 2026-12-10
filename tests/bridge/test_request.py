@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from concurrent.futures import Future
 from unittest.mock import MagicMock
 
@@ -7,10 +8,10 @@ import pytest
 from asgiref.sync import sync_to_async
 
 from next.bridge.hops import parent_loop, route_to
-from next.bridge.request import RequestThreadExecutor, request_executor, serve_until
+from next.bridge.request import RequestThreadExecutor, request_executor, wait
 from tests.bridge.shared import expiring, interrupt, submit_elsewhere
 from tests.support.errors import fail_hop
-from tests.support.waits import WAIT
+from tests.support.waits import QUIET, WAIT
 
 
 class TestRequestThreadExecutor:
@@ -172,22 +173,22 @@ class TestRequestExecutor:
         assert stale.closed is True
         future: Future[int] = Future()
         future.set_result(1)
-        serve_until(future)
+        wait(future, until=None)
         with request_executor() as fresh:
             assert fresh is not stale
         with request_executor() as later:
             assert later is not fresh
 
 
-class TestServeUntil:
-    """Tests for ``serve_until``."""
+class TestWait:
+    """Tests for ``wait``."""
 
     def test_a_thread_no_driver_serves_waits_plainly(self) -> None:
         future: Future[int] = Future()
         timer = threading.Timer(0.01, future.set_result, (7,))
         timer.start()
         with expiring(future):
-            serve_until(future)
+            wait(future, until=None)
         timer.join(WAIT)
         assert future.result(0) == 7
 
@@ -196,7 +197,7 @@ class TestServeUntil:
         with request_executor() as executor:
             submit_elsewhere(executor, lambda: future.set_result(threading.get_ident()))
             with expiring(future):
-                serve_until(future)
+                wait(future, until=None)
         assert future.result(0) == threading.get_ident()
 
     def test_a_wait_inside_a_hop_serves_the_hops_queued_behind_it(self) -> None:
@@ -206,11 +207,50 @@ class TestServeUntil:
         def waiting_hop() -> None:
             submit_elsewhere(executor, lambda: inner.set_result(1))
             with expiring(inner):
-                serve_until(inner)
+                wait(inner, until=None)
             outer.set_result(inner.result(0) + 1)
 
         with request_executor() as executor:
             submit_elsewhere(executor, waiting_hop)
             with expiring(outer):
-                serve_until(outer)
+                wait(outer, until=None)
         assert outer.result(0) == 2
+
+
+class TestWaitDeadline:
+    """A wait that runs past its instant cancels the work and raises."""
+
+    def test_a_plain_wait_past_its_instant_cancels_and_raises(self) -> None:
+        future: Future[int] = Future()
+        cancel = MagicMock()
+        with pytest.raises(TimeoutError, match="deadline of the wait"):
+            wait(future, until=time.monotonic() + QUIET, cancel=cancel)
+        cancel.assert_called_once_with()
+        assert not future.done()
+
+    def test_a_served_wait_past_its_instant_raises(self) -> None:
+        future: Future[int] = Future()
+        with request_executor(), pytest.raises(TimeoutError):
+            wait(future, until=time.monotonic() - 1)
+
+    def test_a_wait_past_its_instant_without_a_cancel_only_raises(self) -> None:
+        future: Future[int] = Future()
+        with pytest.raises(TimeoutError):
+            wait(future, until=time.monotonic() - 1)
+        assert not future.cancelled()
+
+    def test_an_unserving_wait_leaves_the_queued_hops_alone(self) -> None:
+        future: Future[int] = Future()
+        with request_executor() as executor:
+            submit_elsewhere(executor, lambda: future.set_result(1))
+            with pytest.raises(TimeoutError):
+                wait(future, until=time.monotonic() + QUIET, serve=False)
+            assert not future.done()
+            with expiring(future):
+                wait(future, until=None)
+        assert future.result(0) == 1
+
+    def test_a_done_future_returns_past_its_instant(self) -> None:
+        future: Future[int] = Future()
+        future.set_result(3)
+        wait(future, until=time.monotonic() - 1)

@@ -12,10 +12,11 @@ from django.contrib.staticfiles.storage import staticfiles_storage
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import get_route_manager, import_backend_class
 from next.components.sources import iter_serialized_component_context_keys
 from next.conf import import_class_cached, next_framework_settings
-from next.discovery import get_page_root_keys_for_watch
+from next.conf.imports import import_backend_class
+from next.conf.settings import user_settings
+from next.discovery import get_page_root_keys_for_watch, get_route_manager
 from next.pages.checks.layouts import iter_layout_ancestry
 from next.pages.checks.responses import private_pages_warning
 from next.pages.scan import iter_serialized_page_context_keys
@@ -28,10 +29,10 @@ from .codes import (
     E_ASSET_BACKEND_IMPORT_FAILED,
     E_ASSET_BACKEND_NOT_SUBCLASS,
     E_ASSET_BACKEND_PATH_NOT_STRING,
-    E_ASSET_COLOCATED_NAME_COLLISION,
     E_ASSET_FINDER_MISSING,
     E_ASSET_RENDERER_SIGNATURE,
     E_ASSET_SCRIPT_POLICY_UNKNOWN,
+    E_ASSET_STATIC_NAME_COLLISION,
     E_ASSET_TAG_TEMPLATE_UNFORMATTABLE,
     W_ASSET_BACKENDS_EMPTY,
     W_ASSET_CONTEXT_KEY_RESERVED,
@@ -50,7 +51,7 @@ from .codes import (
     W_ASSET_TAG_TEMPLATE_NO_URL,
 )
 from .discovery import PathResolver, default_stems, find_role_files
-from .finders import NextStaticFilesFinder, scan_page_tree_assets
+from .finders import NextStaticFilesFinder, scan_colocated_assets
 from .nonce import nonce_active
 from .runtime import (
     CHUNK_FIELDS,
@@ -350,8 +351,8 @@ def check_js_context_serializer(*args: object, **kwargs: object) -> list[CheckMe
 
 def _js_context_serializer_message() -> CheckMessage | None:
     """Return the configuration warning for `JS_CONTEXT_SERIALIZER`, if any."""
-    raw_framework = getattr(settings, "NEXT_FRAMEWORK", {}) or {}
-    if not isinstance(raw_framework, dict):
+    raw_framework = user_settings()
+    if raw_framework is None:
         return None
     path = raw_framework.get("JS_CONTEXT_SERIALIZER")
     if path is None or path == "":
@@ -489,15 +490,15 @@ def check_nonce_on_shared_pages(*args: object, **kwargs: object) -> list[CheckMe
 def check_colocated_name_collisions(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Reject two page-tree assets sharing one static name (`next.assets.E010`)."""
+    """Reject two co-located assets sharing one static name (`next.assets.E012`)."""
     return [
-        E_ASSET_COLOCATED_NAME_COLLISION.emit(
+        E_ASSET_STATIC_NAME_COLLISION.emit(
             f"{kept} and {lost} are both served as the static name {name}, so "
             "only the first reaches collectstatic and the page.",
             hint="Move or rename one of the two files so each name has one source.",
             obj=settings,
         )
-        for name, kept, lost in scan_page_tree_assets().collisions
+        for name, kept, lost in scan_colocated_assets().collisions
     ]
 
 

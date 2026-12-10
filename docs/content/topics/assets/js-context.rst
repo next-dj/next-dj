@@ -299,7 +299,7 @@ The runtime script defines ``window.Next`` before the collected scripts run.
 The runtime script is always the first tag in the ``scripts`` slot, ahead of every co-located, module-list, ``{% use_script %}``, and ``{% use_module %}`` asset, so any of those may safely read ``window.Next``.
 
 Client event API
-~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
 
 The ``Next`` object exposes an event API alongside ``window.Next.context``.
 Code that needs the context the moment it lands subscribes through ``Next.on`` rather than reading ``window.Next.context`` at an arbitrary time.

@@ -1,4 +1,4 @@
-"""The `.djx` template dialect, whose builtin block tags may span lines.
+"""The `.djx` template dialect, whose framework block tags may span lines.
 
 Only the framework backend compiles it, so every other engine lexes as Django does.
 """
@@ -6,8 +6,9 @@ Only the framework backend compiles it, so every other engine lexes as Django do
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast, override
 
+import django
 from django.template import (
     TemplateDoesNotExist,
     TemplateSyntaxError,
@@ -42,6 +43,8 @@ _ENTRY: Final = f'{{"BACKEND": "{_NAME}", "APP_DIRS": True}}'
 FILESYSTEM_LOADER: Final = "next.djx.FilesystemLoader"
 APP_DIRECTORIES_LOADER: Final = "next.djx.AppDirectoriesLoader"
 CACHED_LOADER: Final = "next.djx.CachedLoader"
+# Django names the template in a syntax error from 6.0 on, so 5.2 keeps the bare one.
+_NAMES_ORIGIN: Final = django.VERSION >= (6, 0)
 
 
 class _Located(Protocol):
@@ -61,12 +64,15 @@ def tag_pattern(names: Iterable[str]) -> re.Pattern[str]:
 
 @memo(SETTINGS, maxsize=16)
 def pattern_of(engine: Engine) -> re.Pattern[str]:
-    """Return the pattern `engine` lexes by, its added builtins' block tags spanning."""
-    defaults = frozenset(engine.default_builtins)
-    loaded = zip(engine.builtins, engine.template_builtins, strict=True)
-    return tag_pattern(
-        tag for name, library in loaded if name not in defaults for tag in library.tags
-    )
+    """Return the pattern `engine` lexes by, the framework block tags alone spanning.
+
+    The last builtin to define a tag owns it, as in Django's parser.
+    """
+    framework = frozenset(name for each in backends() for name in each.libraries())
+    owners: dict[str, str] = {}
+    for name, library in zip(engine.builtins, engine.template_builtins, strict=True):
+        owners.update(dict.fromkeys(library.tags, name))
+    return tag_pattern(tag for tag, name in owners.items() if name in framework)
 
 
 class Lexer(template_base.Lexer):
@@ -117,17 +123,20 @@ class DebugLexer(Lexer):
 class Backend(DjangoTemplates):
     """A Django backend that adds `libraries` as builtins and compiles the dialect.
 
-    It wraps the project's `OPTIONS` and loads through the dialect loaders by default.
+    It wraps the project's `OPTIONS`, its builtins last, and loads through the dialect.
     """
 
-    libraries: ClassVar[tuple[str, ...]] = ()
+    @classmethod
+    def libraries(cls) -> tuple[str, ...]:
+        """Return the tag libraries the backend adds, whose block tags span lines."""
+        return ()
 
     def __init__(self, params: Mapping[str, Any]) -> None:
         """Build the engine with the project options and the framework builtins."""
         options = dict(params.get("OPTIONS") or {})
         listed = list(options.get("builtins", ()))
-        added = [name for name in self.libraries if name not in listed]
-        options["builtins"] = [*listed, *added]
+        added = [name for name in self.libraries() if name not in listed]
+        options["builtins"] = [*added, *listed]
         settings = {**params, "OPTIONS": options}
         if "loaders" not in options:
             found = [FILESYSTEM_LOADER]
@@ -223,12 +232,13 @@ class Template(template_base.Template):
         return nodelist
 
     def _locate(self, error: Exception) -> None:
-        """Tell `error` where it arose, as Django's own compile does."""
+        """Tell `error` where it arose, as the compile of the running Django does."""
         located = cast("_Located", error)
         if self.engine.debug:
             located.template_debug = self.get_exception_info(error, located.token)
         if (
-            isinstance(error, TemplateSyntaxError)
+            _NAMES_ORIGIN
+            and isinstance(error, TemplateSyntaxError)
             and self.origin.name != UNKNOWN_SOURCE
             and error.args
         ):

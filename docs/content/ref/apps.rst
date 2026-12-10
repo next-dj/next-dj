@@ -49,9 +49,10 @@ Each signal below lists its receivers in the order they run, and each is connect
 ``apply_resolver_setting()`` points the dependency-injection singleton at the class named by ``DEPENDENCY_RESOLVER``, see :doc:`settings`.
 It runs ahead of every install because the two discovery steps import user modules, and a ``component.py``, a ``deps.py``, a ``permissions.py``, a ``forms.py``, or a ``signals.py`` that resolves at import time has to see the configured resolver rather than the base one.
 
-``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` submodules of every installed app, finishing one module name across all apps before it starts the next.
+``autodiscover.install()`` imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` submodules of every installed app outside Django and next.dj, finishing one module name across all apps before it starts the next.
 It runs ahead of ``components.install()``, so a ``component.py`` imported in the last step finds every provider and named dependency registered.
 The ``deps``, ``permissions``, ``realtime``, and ``signals`` sweeps always run, the way Django's admin imports every ``admin.py``, and ``FORM_AUTODISCOVER`` turns off the ``forms`` one, see :doc:`settings`.
+The walk covers project and third-party apps, and skips every app whose name is ``django``, ``next``, or starts with ``django.`` or ``next.``.
 The ``realtime`` sweep imports the modules that ``REALTIME["HANDLERS"]`` selects.
 
 The ``set`` steps bind every :doc:`next.ports <ports>` slot, ahead of every step that imports user code so that a module touching a framework path at import time never reads an unbound slot.
@@ -67,9 +68,12 @@ Public API
    :members:
 
 The installer submodules below run from ``NextFrameworkConfig.ready``.
-The framework writes no setting, the project lists ``next.assets.NextStaticFilesFinder`` in ``STATICFILES_FINDERS`` itself, see :ref:`ref-assets`, and its template tags reach the engines through the backend the project names in ``TEMPLATES``, see :ref:`ref-template-tags-backend`.
 None of them is part of the project-level public API.
 They are documented here for framework contributors and for projects that instrument startup behaviour.
+
+The framework writes no setting.
+The project lists ``NextStaticFilesFinder`` in ``STATICFILES_FINDERS``, see :ref:`ref-assets`.
+Template tags reach the engines through the ``TEMPLATES`` backend, see :ref:`ref-template-tags-backend`.
 
 Autodiscover installer
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -85,6 +89,7 @@ Components installer
 
 ``install()`` loads the component backends and populates their registries.
 Unless ``LAZY_COMPONENT_MODULES`` is true it also imports every discovered ``component.py``.
+The autodiscovery installer declares the form actions of every routed ``page.py`` and ``component.py`` at the same point, and leaves that to the first request when the flag is true.
 See :doc:`/content/internals/component-pipeline` for the discovery and load sequence.
 
 See also

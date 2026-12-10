@@ -21,19 +21,23 @@ from next.deps.scope import RequestScope
 class PlanEntry(NamedTuple):
     """One compiled plan entry read by field name instead of by position.
 
-    Building it from the raw tuple fails loudly when the plan grows a field.
+    Unpacking the raw tuple fails loudly when the plan grows a field.
     """
 
     name: str
     candidates: tuple[ParameterProvider, ...]
+    claims: tuple[ParameterFiller, ...]
     fallback: object
     param: inspect.Parameter
     filler: ParameterFiller | None
 
 
 def plan_entry(entry: ParameterPlan) -> PlanEntry:
-    """Return the named view of one compiled plan entry."""
-    return PlanEntry(*entry)
+    """Return the named view of one compiled plan entry, its candidates split apart."""
+    name, candidates, fallback, param, filler = entry
+    providers = tuple(provider for provider, _claim in candidates)
+    claims = tuple(claim for _provider, claim in candidates)
+    return PlanEntry(name, providers, claims, fallback, param, filler)
 
 
 def plan_entries(plan: InjectionPlan) -> tuple[PlanEntry, ...]:

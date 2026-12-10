@@ -1,43 +1,44 @@
-"""Import every module that declares form actions, the app `forms` ones on startup."""
+"""Declare every form action once per process, never on the request path of a miss.
 
-import threading
-from typing import Final
+Startup, the checks and the first request after the routes or the settings move walk.
+"""
 
-from django.utils.module_loading import autodiscover_modules
-
-from next.caches import FRAMEWORK, memo
+from next.caches import FRAMEWORK, ROUTES, memo
 from next.components.sources import import_live_component_modules
 from next.conf import next_framework_settings
 from next.discovery import discover_page_registrations
+from next.utils import import_app_modules
 
 
 def autodiscover_forms() -> None:
-    """Import the `forms` submodule of each installed app."""
+    """Import the `forms` submodule of each project app."""
     if not next_framework_settings.FORM_AUTODISCOVER:
         return
-    autodiscover_modules("forms")
-
-
-_DECLARING: Final = threading.Lock()
+    import_app_modules("forms")
 
 
 def declare_every_action() -> None:
-    """Run every routed `page.py` and every `component.py` once per configuration.
+    """Run every routed `page.py` and every `component.py` through its own loader.
 
-    Misses that reach a cold process together wait on one lock, so one walk runs.
+    A broken file is recorded by its loader and reported by the checks, as on a render.
     """
-    with _DECLARING:
-        _declare()
+    _declare()
 
 
-@memo(FRAMEWORK)
+@memo(ROUTES, FRAMEWORK)
 def _declare() -> None:
-    """Walk every page and component, a `pages()` tree and a lazy component included.
-
-    The route manager of the checks drives the walk, so a framework reload drops both.
-    """
+    """Walk the pages and the components once until the routes or the settings move."""
     discover_page_registrations()
     import_live_component_modules()
 
 
-__all__ = ["autodiscover_forms", "declare_every_action"]
+def declare_before_request(**kwargs: object) -> None:
+    """Redo the walk a move dropped before the request reaches any action.
+
+    A process whose walk stands pays one cache hit.
+    """
+    del kwargs
+    _declare()
+
+
+__all__ = ["autodiscover_forms", "declare_before_request", "declare_every_action"]

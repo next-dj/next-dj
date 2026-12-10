@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Final, TypeGuard
 
 from next.caches import IdentityMemo
+from next.conf.durations import parse_duration
 from next.errors import DurationError
-from next.utils import parse_duration
 
 from .merge import FROZEN_DEFAULTS
 from .settings import next_framework_settings

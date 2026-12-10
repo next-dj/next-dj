@@ -26,11 +26,11 @@ from next.forms import (
 )
 from next.forms.base import (
     _auto_register_form_class,
-    _compute_scope,
-    _is_self_registered,
     _module_file_of,
     _record_invalid_meta_scope,
-    _to_snake_case,
+    compute_scope,
+    is_self_registered,
+    to_snake_case,
 )
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
@@ -69,7 +69,7 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("shared_registration_form")
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
 
     def test_form_subclass_registers_in_page_scope(self, settings, tmp_path) -> None:
         """Form declared in page.py registers as scope='page'."""
@@ -87,7 +87,7 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("page_scope_form", fake_path)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_form_subclass_registers_in_component_scope(
         self, settings, tmp_path
@@ -107,7 +107,7 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("component_scope_form", fake_path)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_meta_scope_page_override(self, settings, tmp_path) -> None:
         """Meta.scope='page' overrides the filename-based detection."""
@@ -128,7 +128,7 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("meta_page_form", fake_path)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_meta_scope_shared_override(self, settings, tmp_path) -> None:
         """Meta.scope='shared' overrides the filename-based detection even for page.py."""
@@ -149,7 +149,7 @@ class TestAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("meta_shared_form")
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
 
     def test_meta_scope_invalid_records_error(self, shared_file) -> None:
         """Invalid Meta.scope is recorded as a diagnostic without registering."""
@@ -235,9 +235,9 @@ class TestAutoRegistration:
     @pytest.mark.parametrize("base", [Form, ModelForm], ids=["form", "model_form"])
     def test_the_framework_bases_serve_no_action(self, base) -> None:
         """`Form` and `ModelForm` are abstract, so importing them registers nothing."""
-        assert not _is_self_registered(base)
+        assert not is_self_registered(base)
         backend = form_action_manager.default_backend
-        assert backend.get_meta(_to_snake_case(base.__name__)) is None
+        assert backend.get_meta(to_snake_case(base.__name__)) is None
 
     def test_duplicate_name_same_scope_records_collision(self, shared_file) -> None:
         """Two registrations of one name with different handlers are a collision."""
@@ -338,8 +338,8 @@ class TestUserFormsPackageRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("packaged_models_form")
         assert meta is not None
-        assert meta["file_path"] == str(module_file.resolve())
-        assert meta["scope"] == "shared"
+        assert meta.file_path == str(module_file.resolve())
+        assert meta.scope == "shared"
 
     def test_form_in_forms_package_init_registers(
         self, settings, tmp_path, user_module
@@ -363,8 +363,8 @@ class TestUserFormsPackageRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("packaged_init_form")
         assert meta is not None
-        assert meta["file_path"] == str(module_file.resolve())
-        assert meta["scope"] == "shared"
+        assert meta.file_path == str(module_file.resolve())
+        assert meta.scope == "shared"
 
 
 class TestRouterLoadedPageRegistration:
@@ -392,8 +392,8 @@ class TestRouterLoadedPageRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("router_loaded_form", str(page_file))
         assert meta is not None
-        assert meta["file_path"] == str(page_file.resolve())
-        assert meta["scope"] == "page"
+        assert meta.file_path == str(page_file.resolve())
+        assert meta.scope == "page"
 
 
 _FACTORY_LIB = """
@@ -514,7 +514,7 @@ class TestFormOwner:
 
         abstract = type("OwnerlessAbstractForm", (Form,), body)
 
-        assert not _is_self_registered(abstract)
+        assert not is_self_registered(abstract)
 
     @pytest.mark.parametrize(
         ("build", "name"),
@@ -536,7 +536,7 @@ class TestFormOwner:
         backend = form_action_manager.default_backend
         meta = backend.get_meta(name, str(page_file))
         assert meta is not None
-        assert (meta["file_path"], meta["scope"]) == (str(page_file.resolve()), "page")
+        assert (meta.file_path, meta.scope) == (str(page_file.resolve()), "page")
 
     def test_a_module_first_imported_by_a_page_keeps_its_own_forms(
         self, factory_lib, tmp_path
@@ -547,10 +547,7 @@ class TestFormOwner:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("held_form")
         assert meta is not None
-        assert (meta["file_path"], meta["scope"]) == (
-            str(factory_lib.resolve()),
-            "shared",
-        )
+        assert (meta.file_path, meta.scope) == (str(factory_lib.resolve()), "shared")
 
     def test_a_form_of_another_module_registers_when_the_load_fails(
         self, factory_lib, tmp_path
@@ -600,7 +597,7 @@ class TestFormOwner:
         ):
             _hold_built_form(fileless, tmp_path / "page.py")
 
-        assert not _is_self_registered(fileless.HeldForm)
+        assert not is_self_registered(fileless.HeldForm)
 
 
 _LOGIN_PAGE = """
@@ -661,7 +658,7 @@ class TestModelFormFactoryAttribution:
 
         meta = form_action_manager.default_backend.get_meta("user_form", str(page_file))
         assert meta is not None
-        assert meta["file_path"] == str(page_file.resolve())
+        assert meta.file_path == str(page_file.resolve())
 
     @pytest.mark.parametrize("django_inside", [False, True], ids=["apart", "inside"])
     def test_a_class_built_outside_a_load_serves_no_action(
@@ -679,7 +676,7 @@ class TestModelFormFactoryAttribution:
 
         assert form_action_manager.default_backend.get_meta("user_form") is None
         assert registration_diagnostics.outside_base_dir == []
-        assert not any(_is_self_registered(form) for form in built)
+        assert not any(is_self_registered(form) for form in built)
 
 
 class TestAFormTypedIntoAShell:
@@ -725,7 +722,7 @@ class TestModelFormAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("author_model_form")
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
 
     def test_model_form_subclass_registers_in_page_scope(
         self, settings, tmp_path
@@ -747,7 +744,7 @@ class TestModelFormAutoRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("page_model_form", fake_path)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_diagnostics_clear_empties_both_lists(self) -> None:
         """registration_diagnostics.clear empties both tracking lists."""
@@ -937,12 +934,12 @@ class TestMetaPublic:
                 pass
 
         backend = form_action_manager.default_backend
-        assert backend.get_meta("open_heir")["public"] is True
-        assert "public" not in backend.get_meta("silent_form")
+        assert backend.get_meta("open_heir").public is True
+        assert backend.get_meta("silent_form").public is False
 
 
 class TestSelfRegisteredMarker:
-    """_is_self_registered reflects the own-dict auto-registration marker."""
+    """is_self_registered reflects the own-dict auto-registration marker."""
 
     def test_registered_class_is_marked(self) -> None:
         """A class that auto-registered carries the marker."""
@@ -950,7 +947,7 @@ class TestSelfRegisteredMarker:
         class MarkedForm(Form):
             name = django_forms.CharField()
 
-        assert _is_self_registered(MarkedForm)
+        assert is_self_registered(MarkedForm)
 
     def test_abstract_class_is_not_marked(self) -> None:
         """A Meta.abstract class skips registration and carries no marker."""
@@ -959,7 +956,7 @@ class TestSelfRegisteredMarker:
             class Meta:
                 abstract = True
 
-        assert not _is_self_registered(UnmarkedAbstractForm)
+        assert not is_self_registered(UnmarkedAbstractForm)
 
     def test_marker_is_not_inherited_by_unregistered_subclass(self) -> None:
         """A subclass that opted out via Meta.abstract does not inherit the marker."""
@@ -971,8 +968,8 @@ class TestSelfRegisteredMarker:
             class Meta:
                 abstract = True
 
-        assert _is_self_registered(MarkedBaseForm)
-        assert not _is_self_registered(OptedOutForm)
+        assert is_self_registered(MarkedBaseForm)
+        assert not is_self_registered(OptedOutForm)
 
 
 @pytest.mark.parametrize(
@@ -989,31 +986,31 @@ class TestSelfRegisteredMarker:
     ],
 )
 def test_to_snake_case(name: str, expected: str) -> None:
-    """_to_snake_case converts CamelCase class names to snake_case."""
-    assert _to_snake_case(name) == expected
+    """to_snake_case converts CamelCase class names to snake_case."""
+    assert to_snake_case(name) == expected
 
 
 class TestComputeScope:
-    """_compute_scope maps anchor file names to page scope, others to shared."""
+    """compute_scope maps anchor file names to page scope, others to shared."""
 
     def test_default_anchor_names(self, tmp_path) -> None:
         """Without FORM_ANCHOR_FILES, page.py and component.py are anchors."""
-        assert _compute_scope(str(tmp_path / "page.py")) == "page"
-        assert _compute_scope(str(tmp_path / "component.py")) == "page"
-        assert _compute_scope(str(tmp_path / "forms.py")) == "shared"
+        assert compute_scope(str(tmp_path / "page.py")) == "page"
+        assert compute_scope(str(tmp_path / "component.py")) == "page"
+        assert compute_scope(str(tmp_path / "forms.py")) == "shared"
 
     def test_form_anchor_files_setting_overrides_defaults(self, tmp_path) -> None:
         """FORM_ANCHOR_FILES replaces which file names count as anchors."""
         with override_settings(NEXT_FRAMEWORK={"FORM_ANCHOR_FILES": ["screen.py"]}):
-            assert _compute_scope(str(tmp_path / "screen.py")) == "page"
-            assert _compute_scope(str(tmp_path / "page.py")) == "shared"
+            assert compute_scope(str(tmp_path / "screen.py")) == "page"
+            assert compute_scope(str(tmp_path / "page.py")) == "shared"
         next_framework_settings.reload()
 
     def test_empty_form_anchor_files_disables_anchors(self, tmp_path) -> None:
         """An explicit empty FORM_ANCHOR_FILES means no file name is an anchor."""
         with override_settings(NEXT_FRAMEWORK={"FORM_ANCHOR_FILES": []}):
-            assert _compute_scope(str(tmp_path / "page.py")) == "shared"
-            assert _compute_scope(str(tmp_path / "component.py")) == "shared"
+            assert compute_scope(str(tmp_path / "page.py")) == "shared"
+            assert compute_scope(str(tmp_path / "component.py")) == "shared"
         next_framework_settings.reload()
 
 
@@ -1039,7 +1036,7 @@ class TestPermissionHookAnnotationSafety:
 def _registered_atomic(name: str) -> object:
     meta = form_action_manager.default_backend.get_meta(name)
     assert meta is not None
-    return meta.get("atomic")
+    return meta.atomic
 
 
 class TestMetaAtomic:

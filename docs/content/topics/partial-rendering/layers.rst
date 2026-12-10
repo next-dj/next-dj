@@ -90,7 +90,7 @@ A zone GET of a target with intercepts answers with the first step that applies.
 #. The intercept is picked.
 #. The access chain of the intercept refuses, and its response is the answer with no fallback to the target.
    A 403, a 404, or a login redirect arrives carrying ``private, no-store`` and the partial ``Vary``, since the same URL serves the target in full.
-   The project ``handler403`` and ``handler404`` render the 403 and the 404 inside the page view, so ``process_exception`` of a middleware never sees them, and ``intercept_access_denied`` announces each refusal instead, see :doc:`/content/ref/signals`.
+   The project ``handler403`` and ``handler404`` render the 403 and the 404 inside the page view, so ``process_exception`` of a middleware never sees them, and ``intercept_access_denied`` announces each refusal instead, and ``page_access_denied`` announces it once more for the page that refused, see :doc:`/content/ref/signals`.
 #. A dynamic body answers 400, only when no intercept serves.
 #. A stale asset version answers 409.
 #. The zone renders over the intercept page, and a zone the page does not declare answers 400.

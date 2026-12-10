@@ -1,5 +1,6 @@
 import copy
 import logging
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -28,19 +29,19 @@ from next.forms import (
     FormActionNotFoundError,
     RegistryFormActionBackend,
 )
-from next.forms.backends import (
-    RegistryBackendSnapshot,
-    _make_uid_for_action,
-    file_to_dotted_module,
-    scope_key_for,
-)
+from next.forms.backends import RegistryBackendSnapshot
 from next.forms.manager import (
     FormActionManager,
     form_action_manager,
     resolve_component_anchor,
 )
 from next.forms.registration import registration_diagnostics
-from next.forms.uid import URL_NAME_FORM_ACTION
+from next.forms.uid import (
+    URL_NAME_FORM_ACTION,
+    file_to_dotted_module,
+    make_action_uid,
+    scope_key_for,
+)
 from next.pages.loaders import load_page_module
 from next.partial import FormShaper
 from next.partial.headers import partial_intent
@@ -234,8 +235,8 @@ class TestFormActionManager:
         """Return the registry meta whose uid also keys the action URL."""
         meta = form_action_manager.get_action_meta("simple_form")
         assert meta is not None
-        assert meta["uid"]
-        assert meta["uid"] in form_action_manager.get_action_url("simple_form")
+        assert meta.uid
+        assert meta.uid in form_action_manager.get_action_url("simple_form")
 
     def test_get_action_meta_returns_none_for_unknown(self) -> None:
         """Return None when no backend knows the action name."""
@@ -269,13 +270,13 @@ class TestFormActionManager:
         manager = FormActionManager(backends=[NoMetaBackend(), registry])
         meta = manager.get_action_meta("meta_proxy_action")
         assert meta is not None
-        assert meta["uid"]
+        assert meta.uid
 
     def test_require_action_meta_returns_meta(self) -> None:
         """Return the same meta as get_action_meta for a known name."""
         meta = form_action_manager.require_action_meta("simple_form")
-        assert meta["name"] == "simple_form"
-        assert meta["uid"]
+        assert meta.name == "simple_form"
+        assert meta.uid
 
     def test_require_action_meta_raises_with_suggestions(self) -> None:
         """Raise FormActionNotFoundError carrying close matches for a near miss."""
@@ -342,7 +343,7 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("named")
         assert meta is not None
-        assert (backend.action_name(meta["uid"]), backend.action_name("x")) == (
+        assert (backend.action_name(meta.uid), backend.action_name("x")) == (
             "named",
             None,
         )
@@ -377,8 +378,8 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("my_action")
         assert meta is not None
-        assert meta["handler"] is my_handler
-        assert meta.get("form_class") is None
+        assert meta.handler is my_handler
+        assert meta.form_class is None
 
     def test_register_action_stores_form_class(self) -> None:
         """form_class is stored and handler is None when only form_class given."""
@@ -397,8 +398,8 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("my_form_action")
         assert meta is not None
-        assert meta["form_class"] is MyForm
-        assert meta.get("handler") is None
+        assert meta.form_class is MyForm
+        assert meta.handler is None
 
     def test_register_action_stores_both_form_class_and_handler(self) -> None:
         """When both form_class and handler are given, both are stored in meta."""
@@ -421,8 +422,8 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("dual_action")
         assert meta is not None
-        assert meta["form_class"] is DualForm
-        assert meta["handler"] is dual_handler
+        assert meta.form_class is DualForm
+        assert meta.handler is dual_handler
 
     def test_register_action_page_scope_uses_file_path_as_scope_key(
         self, tmp_path
@@ -441,7 +442,7 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("page_action", page_file)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_register_action_raises_on_uid_collision(self) -> None:
         """Raise ImproperlyConfigured when two distinct names share a UID."""
@@ -453,7 +454,7 @@ class TestRegistryFormActionBackend:
         )
         first_uid = next(iter(backend._uid_to_name))
         with (
-            patch("next.forms.backends._make_uid_for_action", return_value=first_uid),
+            patch("next.forms.backends.make_action_uid", return_value=first_uid),
             pytest.raises(ImproperlyConfigured, match="UID collision"),
         ):
             backend.register_action(
@@ -499,7 +500,7 @@ class TestRegistryFormActionBackend:
         assert f"{scope_key}:empty" not in registration_diagnostics.action_collisions
         meta = backend.get_meta("empty")
         assert meta is not None
-        assert meta["handler"] is handler
+        assert meta.handler is handler
 
     def test_registry_keys_are_scope_name_tuples(self) -> None:
         """Internal registry uses (scope_key, name) tuples as keys."""
@@ -546,7 +547,7 @@ class TestRegistryFormActionBackend:
         )
         meta = backend.get_meta("page_meta_test", page_path)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
 
     def test_get_meta_without_page_path_finds_any_scope(self) -> None:
         """get_meta without page_path scans all registrations."""
@@ -587,30 +588,16 @@ class TestRegistryFormActionBackend:
             backend.dispatch(req, "nonexistent_uid_xyz")
         assert "nonexistent_uid_xyz" in str(excinfo.value)
 
-    def test_a_miss_dispatches_what_declaring_every_action_registered(self) -> None:
-        """A uid missing from the registry is looked up again once every module ran."""
-        registration = ActionRegistration(
-            name="late", file_path=_FAKE_FILE, scope="shared", handler=lambda: None
-        )
-        probe = RegistryFormActionBackend()
-        probe.register_action(registration)
-        uid = probe.get_meta("late")["uid"]
-        backend = RegistryFormActionBackend()
+    def test_a_miss_is_a_404_that_imports_nothing(self) -> None:
+        """A uid missing from the registry is a 404, the walk ran before the request."""
         req = HttpRequest()
         req.method = "POST"
         with (
-            patch(
-                "next.forms.backends.declare_every_action",
-                side_effect=lambda: backend.register_action(registration),
-            ),
-            patch(
-                "next.forms.backends.FormActionDispatch.dispatch",
-                return_value=HttpResponse("dispatched"),
-            ) as dispatched,
+            patch("next.forms.autodiscover.discover_page_registrations") as walk,
+            pytest.raises(Http404),
         ):
-            response = backend.dispatch(req, uid)
-        assert response.content == b"dispatched"
-        assert dispatched.call_args.args[2] == "late"
+            RegistryFormActionBackend().dispatch(req, "0" * 20)
+        walk.assert_not_called()
 
     def test_clear_registry_empties_all_state(self) -> None:
         """clear_registry drops all registrations and UID mapping."""
@@ -652,7 +639,7 @@ class TestNameIndexScopeFilter:
         _register_action(backend, "shared_form")
         meta = backend.get_meta("shared_form", page_b)
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
         url = backend.get_action_url("shared_form", page_path=page_b)
         assert "_next/form/" in url
 
@@ -663,7 +650,7 @@ class TestNameIndexScopeFilter:
         _register_action(backend, "note_form", page_a, "page")
         meta = backend.get_meta("note_form")
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
         assert "_next/form/" in backend.get_action_url("note_form")
 
     def test_declaring_page_resolves_its_own_action(self, tmp_path) -> None:
@@ -673,7 +660,7 @@ class TestNameIndexScopeFilter:
         _register_action(backend, "note_form", page_a, "page")
         meta = backend.get_meta("note_form", page_a)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
         url = backend.get_action_url("note_form", page_path=page_a)
         assert "_next/form/" in url
 
@@ -689,7 +676,7 @@ class TestResolveComponentAnchor:
         )
         meta = resolve_component_anchor("anchor_component_action", comp)
         assert meta is not None
-        assert meta["scope"] == "page"
+        assert meta.scope == "page"
         assert meta is form_action_manager.get_action_meta(
             "anchor_component_action", page_path=comp
         )
@@ -1002,8 +989,8 @@ class TestIterActions:
                 )
             )
         metas = list(backend.iter_actions())
-        assert [meta.get("name") for meta in metas] == ["first_action", "second_action"]
-        assert all(meta.get("uid") for meta in metas)
+        assert [meta.name for meta in metas] == ["first_action", "second_action"]
+        assert all(meta.uid for meta in metas)
 
     def test_empty_registry_backend_yields_nothing(self) -> None:
         """A registry backend without registrations yields no metas."""
@@ -1450,7 +1437,7 @@ class TestPageUidAcrossDeploys:
                 for name in ("contact_form", "subscribe")
             ]
         assert all(meta is not None for meta in metas)
-        return [meta["uid"] for meta in metas if meta is not None]
+        return [meta.uid for meta in metas if meta is not None]
 
     def test_two_base_dirs_give_identical_uids(self, settings, tmp_path) -> None:
         """Blue and green releases of one tree answer the same dispatch URLs."""
@@ -1483,7 +1470,7 @@ class TestSharedScopeKeysAcrossApps:
             ("appone.forms", "contact_form"),
             ("apptwo.forms", "contact_form"),
         ]
-        uids = {meta["uid"] for meta in backend._registry.values()}
+        uids = {meta.uid for meta in backend._registry.values()}
         assert len(uids) == 2
 
 
@@ -1579,7 +1566,7 @@ class TestNameBindingClaim:
         _register_in_app(backend, tmp_path, "apptwo", "contact", lambda: "second")
         meta = backend.get_meta("contact")
         assert meta is not None
-        assert meta["handler"]() == "first"
+        assert meta.handler() == "first"
 
     def test_a_claiming_registration_takes_the_binding_over(self, tmp_path) -> None:
         backend = RegistryFormActionBackend()
@@ -1594,7 +1581,7 @@ class TestNameBindingClaim:
         )
         meta = backend.get_meta("contact")
         assert meta is not None
-        assert meta["handler"]() == "second"
+        assert meta.handler() == "second"
         assert backend.get_meta("contact", "/no/such/page.py") == meta
 
     def test_a_claim_on_an_unbound_name_binds_it(self, tmp_path) -> None:
@@ -1609,7 +1596,7 @@ class TestNameBindingClaim:
         )
         meta = backend.get_meta("contact")
         assert meta is not None
-        assert meta["handler"]() == "only"
+        assert meta.handler() == "only"
 
     def test_a_claim_still_reports_the_shared_name_collision(self, tmp_path) -> None:
         """Two shared actions under one name stay a collision, claimed or not."""
@@ -1804,7 +1791,7 @@ from django.http import HttpResponse
 from next.forms import action
 
 
-@action("lazy_save")
+@action("lazy_save", public=True)
 def lazy_save() -> HttpResponse:
     return HttpResponse("saved")
 """
@@ -1826,7 +1813,84 @@ def test_a_cold_process_dispatches_an_action_of_a_lazy_component(
     module = folder / "component.py"
     module.write_text(_LAZY_COMPONENT_ACTION)
     backends = [{**COMPONENTS[0], "DIRS": [str(tmp_path / "kit")]}]
-    uid = _make_uid_for_action(scope_key_for(str(module), "page"), "lazy_save")
+    uid = make_action_uid(scope_key_for(str(module), "page"), "lazy_save")
     with routed(root, COMPONENT_BACKENDS=backends, LAZY_COMPONENT_MODULES=True):
         response = post(f"/_next/form/{uid}/", {"_next_form_origin": "/"})
     assert response.content == b"saved"
+
+
+_KIT_FORMS = """
+from django import forms
+from django.http import HttpResponse
+
+from next.forms import Form
+
+
+class KitNoteForm(Form):
+    name = forms.CharField()
+
+    class Meta:
+        public = True
+
+    def on_valid(self) -> HttpResponse:
+        return HttpResponse("kit saved")
+"""
+
+
+@pytest.fixture()
+def kit_package(tmp_path, monkeypatch, settings) -> Path:
+    """Write a package of shared forms that only a `component.py` imports."""
+    settings.BASE_DIR = tmp_path
+    package = tmp_path / "coldkit"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "forms.py").write_text(_KIT_FORMS)
+    (package / "helpers.py").write_text("from coldkit import forms\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield package / "forms.py"
+    for name in ("coldkit", "coldkit.forms", "coldkit.helpers"):
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "post", [Client().post, async_to_sync(AsyncClient().post)], ids=["wsgi", "asgi"]
+)
+def test_a_cold_process_dispatches_a_form_a_component_reaches_two_imports_deep(
+    tmp_path, kit_package: Path, post
+) -> None:
+    """The walk before the request runs the component and every module it pulls in.
+
+    A broken page of the tree is recorded by its loader and stops nothing.
+    """
+    root = tmp_path / "pages"
+    write_page(root, "", "from next.pages import page\npage.public()\n", body="x")
+    write_page(root, "broken", "raise RuntimeError('boom')\n", body="x")
+    folder = tmp_path / "kit" / "card"
+    folder.mkdir(parents=True)
+    (folder / "component.djx").write_text("card")
+    (folder / "component.py").write_text("from coldkit import helpers\n")
+    backends = [{**COMPONENTS[0], "DIRS": [str(tmp_path / "kit")]}]
+    uid = make_action_uid(scope_key_for(str(kit_package), "shared"), "kit_note_form")
+    assert "coldkit.forms" not in sys.modules
+    with routed(root, COMPONENT_BACKENDS=backends, LAZY_COMPONENT_MODULES=True):
+        response = post(
+            f"/_next/form/{uid}/", {"_next_form_origin": "/", "name": "Ada"}
+        )
+    assert response.content == b"kit saved"
+
+
+@pytest.mark.django_db()
+def test_an_unknown_uid_is_a_404_that_runs_no_file(tmp_path) -> None:
+    root = tmp_path / "pages"
+    write_page(root, "", "from next.pages import page\npage.public()\n", body="x")
+    with routed(root):
+        Client().get("/")
+        with (
+            patch("next.pages.scan.load_python_module_memo") as page_load,
+            patch("next.components.backends.load_component_module") as component_load,
+        ):
+            response = Client().post("/_next/form/0123456789abcdef0123/", {})
+    assert response.status_code == 404
+    page_load.assert_not_called()
+    component_load.assert_not_called()

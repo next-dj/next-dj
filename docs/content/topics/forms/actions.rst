@@ -460,9 +460,9 @@ The page the submission names admits it too, through its access rule and its gua
 A ``render()`` runs only when its own page is visited, so a refusal written there never answers a submission.
 Declare the access requirements on the action itself for a check that stands on its own, such as a shared form outside any page tree.
 ``Meta.login_required`` and ``Meta.permission_required`` guard a class-bound form, and the same names are keyword arguments on ``@action``.
-An action declared outside every page tree answers to the rule of its origin page alone, so without a guard a client that names a public page reaches it.
-``manage.py check`` reports each such action with :checkcode:`next.forms.W016` in a project that declares access.
-State that the action is meant for everyone with ``Meta.public = True``, or ``@action(public=True)`` on a handler, to clear the warning.
+An action declared outside every page tree has no page rule to answer to, so the dispatcher refuses every POST to it with a 403 and sends ``form_access_denied`` until it states its access.
+``manage.py check`` reports each such action with :checkcode:`next.forms.W019`, in every project.
+A guard on the action states it, and so does ``Meta.public = True``, or ``@action(public=True)`` on a handler, for an action meant for everyone.
 The statement means what ``page.public()`` means for a page, so under the default login the dispatcher asks no login on behalf of the owner of the action.
 A requirement the page of its directory declares still binds, and the action still answers to the admission of its origin page.
 
@@ -520,7 +520,7 @@ It reads the model permissions off the model classes, so a ``Permission`` row cr
 .. _topics-forms-actions-dynamic-guards:
 
 Dynamic permission hooks
-~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 The static guard answers a fixed question frozen at import time, whether the user is authenticated and holds a named permission.
 A permission that depends on the request, the database, the current tenant, or the target row needs a decision taken per request.
@@ -648,7 +648,8 @@ UID stability
 -------------
 
 Each action gets a stable URL at ``/_next/form/<uid>/``.
-The UID is the first 16 hex characters of ``SHA-256("next:form:{scope_key}:{name}")``, where ``name`` is the derived action name and ``scope_key`` depends on the scope.
+The UID is 20 hex characters, the first 12 of ``SHA-256("next:form:{scope_key}")`` followed by the first 8 of ``SHA-256("next:form:{scope_key}:{name}")``, where ``name`` is the derived action name and ``scope_key`` depends on the scope.
+Every action is declared before the first request, so a UID no file declares is a 404 at once.
 
 Page scope.
    ``scope_key`` is ``<app label>:<path>`` with the path of the declaring ``page.py`` or ``component.py`` inside the deepest installed app that holds it.
@@ -985,9 +986,9 @@ The registration and scope checks are listed here, the wizard checks on :doc:`wi
    A file of a page tree declares actions that no declaration of its page, no ``inherit=True`` declaration above it, no ``Meta`` guard, and no default login guard, so anyone may post to them.
    It runs only in a project that declares access and keeps ``LOGIN_REQUIRED`` and ``LoginRequiredMiddleware`` off, see :doc:`/content/security/actions`.
 
-:checkcode:`next.forms.W016` (Warning)
-   A file outside every page tree declares actions with no guard, so only the rule of the origin page a client names guards them.
-   It runs under the same conditions as :checkcode:`next.forms.W018`, and a guard or a ``public`` statement on the action clears it.
+:checkcode:`next.forms.W019` (Warning)
+   A file outside every page tree declares actions that state no access, so the dispatcher refuses every POST to them with a 403.
+   It runs in every project, the default login included, and a guard or a ``public`` statement on the action clears it.
 
 :checkcode:`next.forms.W009` (Warning)
    An action declares ``Meta.success_message`` while the messages framework is not fully installed.

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import threading
 from typing import TYPE_CHECKING
 
+from next.caches import lock
 from next.requests import root_of
 
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .tokens.backends import IssuedSubject
 
 
-_lock = threading.Lock()
+_lock = lock()
 
 
 class RequestState:

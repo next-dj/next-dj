@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
@@ -19,31 +19,28 @@ from next.djx import (
     backend,
     backends,
 )
-from next.pages.checks.responses import shared_page_paths
-from next.pages.responses import SHARED_CACHE_GUARD
-from next.utils import is_middleware
 
 from .areas import CODE_MODULES
 from .codes import (
     E_APPS_CSRF_HEADER_UNSENDABLE,
     E_APPS_CSRF_TOKEN_STATE_UNREADABLE,
-    E_APPS_SHARED_CACHE_GUARD_MISPLACED,
-    E_APPS_SHARED_CACHE_GUARD_MISSING,
     E_APPS_TEMPLATES_BACKEND_MISSING,
+    E_APPS_TEMPLATES_BUILTIN_COLLISION,
     E_APPS_TEMPLATES_LOADER_FOREIGN,
     W_APPS_SILENCED_CHECK_UNKNOWN,
 )
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from django.template import Library
 
 
 _LOADER_HINT: Final = (
     f"List only {FILESYSTEM_LOADER}, {APP_DIRECTORIES_LOADER} and {CACHED_LOADER}, "
     f"or drop the loaders option. {CACHED_LOADER} may wrap any other loader, as "
     "Django's cached loader does."
-)
-_UPDATE_CACHE: Final = "django.middleware.cache.UpdateCacheMiddleware"
-_GUARD_HINT: Final = (
-    f"List {SHARED_CACHE_GUARD} first in settings.MIDDLEWARE, or directly below "
-    "UpdateCacheMiddleware where that is listed."
 )
 
 
@@ -83,6 +80,50 @@ def check_templates_loaders(*args: object, **kwargs: object) -> list[CheckMessag
     ]
 
 
+def _registered(library: Library) -> Iterator[tuple[str, str]]:
+    """Yield the kind and the name of every tag and filter `library` registers."""
+    yield from (("tag", name) for name in library.tags)
+    yield from (("filter", name) for name in library.filters)
+
+
+def _collisions(configured: Backend) -> Iterator[tuple[str, str, str, str]]:
+    """Yield each name a project builtin of `configured` shares with the framework.
+
+    Each item is the kind, the name, the project library and the framework library.
+    """
+    engine = configured.engine
+    framework = frozenset(configured.libraries())
+    defaults = frozenset(engine.default_builtins)
+    owners: dict[tuple[str, str], str] = {}
+    project: list[tuple[str, Library]] = []
+    for name, library in zip(engine.builtins, engine.template_builtins, strict=True):
+        if name in framework:
+            owners.update(dict.fromkeys(_registered(library), name))
+        elif name not in defaults:
+            project.append((name, library))
+    for name, library in project:
+        for kind, registered in _registered(library):
+            if (owner := owners.get((kind, registered))) is not None:
+                yield kind, registered, name, owner
+
+
+@register(Tags.templates, NEXT)
+def check_templates_builtins(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Refuse a project builtin that registers a name a framework library registers."""
+    return [
+        E_APPS_TEMPLATES_BUILTIN_COLLISION.emit(
+            f"The TEMPLATES entry {configured.name!r} lists the builtin {project!r}, "
+            f"whose {kind} {name!r} the next.dj library {owner!r} registers too, so "
+            f"it replaces the framework {kind} in every template the engine compiles.",
+            hint=f"Rename the {kind} of {project!r} or drop the library from the "
+            "builtins of the entry and load it where a template needs it.",
+            obj=settings,
+        )
+        for configured in backends()
+        for kind, name, project, owner in _collisions(configured)
+    ]
+
+
 def _silences_nothing(entry: str) -> CheckMessage:
     """Build the warning for a `SILENCED_SYSTEM_CHECKS` entry that silences nothing."""
     return W_APPS_SILENCED_CHECK_UNKNOWN.emit(
@@ -108,79 +149,6 @@ def check_silenced_checks_known(*args: object, **kwargs: object) -> list[CheckMe
         and str(entry) not in known
     )
     return [_silences_nothing(entry) for entry in unknown]
-
-
-def _guard_position(middleware: list[str]) -> int | None:
-    """Return where the shared cache guard or a subclass sits, `None` when unlisted."""
-    for index, entry in enumerate(middleware):
-        if is_middleware(entry, SHARED_CACHE_GUARD):
-            return index
-    return None
-
-
-def _misplaced(middleware: list[str], position: int) -> list[str]:
-    """Return what keeps the guard at `position` from settling the final response."""
-    above = [
-        entry
-        for entry in middleware[:position]
-        if not is_middleware(entry, _UPDATE_CACHE)
-    ]
-    below = [
-        entry
-        for entry in middleware[position + 1 :]
-        if is_middleware(entry, _UPDATE_CACHE)
-    ]
-    problems = []
-    if above:
-        problems.append(
-            f"{', '.join(above)} above it, where a cookie reaches a response the "
-            "guard already let a shared cache store"
-        )
-    if below:
-        problems.append(
-            f"{', '.join(below)} below it, where no page is shared yet, so it "
-            "stores none"
-        )
-    return problems
-
-
-@register(NEXT)
-def check_shared_cache_guard(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Require the guard on the last seam of the response where a page is shared.
-
-    Only `UpdateCacheMiddleware` may sit above it, to store what the guard settled.
-    """
-    pages = shared_page_paths()
-    if not pages:
-        return []
-    declared = (
-        f"{len(pages)} routed pages declare a cache a CDN may hold, {pages[0]} "
-        "among them"
-    )
-    middleware = list(settings.MIDDLEWARE)
-    position = _guard_position(middleware)
-    if position is None:
-        return [
-            E_APPS_SHARED_CACHE_GUARD_MISSING.emit(
-                f"{declared}, but settings.MIDDLEWARE does not list "
-                f"{SHARED_CACHE_GUARD}. A page only offers its shared cache and "
-                "that middleware alone grants it, on the final response, so every "
-                "such page is sent with Cache-Control: private.",
-                hint=_GUARD_HINT,
-                obj=settings,
-            )
-        ]
-    problems = _misplaced(middleware, position)
-    if not problems:
-        return []
-    return [
-        E_APPS_SHARED_CACHE_GUARD_MISPLACED.emit(
-            f"{declared}, and settings.MIDDLEWARE lists {' and '.join(problems)}. "
-            f"The guard is {SHARED_CACHE_GUARD}.",
-            hint=_GUARD_HINT,
-            obj=settings,
-        )
-    ]
 
 
 @register(NEXT)
@@ -215,8 +183,8 @@ def check_csrf_header_name(*args: object, **kwargs: object) -> list[CheckMessage
 __all__ = [
     "check_csrf_header_name",
     "check_csrf_token_state",
-    "check_shared_cache_guard",
     "check_silenced_checks_known",
     "check_templates_backend",
+    "check_templates_builtins",
     "check_templates_loaders",
 ]

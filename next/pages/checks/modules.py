@@ -8,10 +8,8 @@ from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    WALK_HINT,
-    async_callable_error,
-    async_refusal,
+from next.checks.common import WALK_HINT, async_callable_error, async_refusal
+from next.discovery import (
     first_visit,
     get_page_roots,
     get_route_manager,

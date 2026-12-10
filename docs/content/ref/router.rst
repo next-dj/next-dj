@@ -23,15 +23,15 @@ Every public name is importable from the package root.
        LayoutKey,
        LoadShed,
        NavigationCut,
-       PrefetchShed,
        ScannedLayout,
        ScannedPage,
        VerifiedCut,
+       ZoneShed,
        navigation_rendered,
-       prefetch_shed,
        router_backend_loaded,
        router_clear,
        router_cleared,
+       zone_shed,
    )
 
 Page declaration
@@ -49,34 +49,35 @@ Cut and digest
 ``ROUTER["CUT"]`` names the cut and ``ROUTER["DIGEST"]`` the digest, each built once per process and again after a settings reload, see :doc:`/content/topics/router/layouts`.
 
 .. autoclass:: next.router.NavigationCut
-   :members: cut
+   :members: cut, foresees
 
 .. autoclass:: next.router.VerifiedCut
    :members: cut
 
 .. autoclass:: next.router.ChromeDigest
-   :members: normalise, digest
+   :members: normalise, digest, source_stable
 
 The default normalisation leaves out every top-level zone but one that wraps the slot, the ``{% metadata %}`` head tags, and the placeholders the asset injector fills.
 It also drops every ``nonce`` attribute and empties the ``value`` that follows ``name="csrfmiddlewaretoken"`` inside the same tag.
 Every other per-render value stays in the digest and makes the layout diverge, see :doc:`/content/topics/router/layouts`.
 The digest is a blake2b digest of 8 bytes, written as 16 hex characters, and the root layout carries two in a row, the part up to the end of its ``<body>`` start tag and the rest.
 
-Prefetch shed
--------------
+Zone shed
+---------
 
-``ROUTER["SHED"]`` names the class that decides whether a prefetch yields to the work the process already holds, built once per process and again after a settings reload.
-A prefetch it sheds answers ``429`` before any render, with ``Retry-After`` in whole seconds and at least one, and sends ``prefetch_shed``.
+``ROUTER["SHED"]`` names the class that decides whether a prefetch or a safe zone read yields to the work the process already holds, built once per process and again after a settings reload.
+A request it sheds answers ``429`` before any render, with ``Retry-After`` in whole seconds and at least one, and sends ``zone_shed``.
+A zone request with an unsafe method, such as a form ``POST``, is never shed.
 
-.. autoclass:: next.router.PrefetchShed
+.. autoclass:: next.router.ZoneShed
    :members: waited
 
 .. autoclass:: next.router.LoadShed
    :members: waited
 
 ``LoadShed`` reads the server load of the ``next.ports`` slot that ``AppConfig.ready()`` binds to the pool of deferred boundaries, which reports a backlog once the oldest queued job has waited past ``DEFER["EXECUTOR"]["QUEUE_TIMEOUT"]``.
-Without that slot bound no prefetch is shed.
-The pool sees only deferred work, so a project whose request threads saturate first names a subclass that reads its own measure, the request and the page file of the prefetch at hand.
+Without that slot bound nothing is shed.
+The pool sees only deferred work, so a project whose request threads saturate first names a subclass that reads its own measure, the request and the page file of the request at hand.
 
 Manager
 -------
@@ -133,7 +134,7 @@ The first call of a request wins, and each request that clears sends ``router_cl
 Signals
 -------
 
-``navigation_rendered``, ``prefetch_shed``, and ``router_cleared`` are sent with ``Signal.send_robust``, and only while a receiver is connected.
+``navigation_rendered``, ``zone_shed``, and ``router_cleared`` are sent with ``Signal.send_robust``, and only while a receiver is connected.
 The submodules of the ``next.router.navigation`` package send them, with its ``Routing`` class as the sender.
 ``router_backend_loaded`` is sent by the manager with the backend class as the sender.
 :doc:`signals` lists their arguments.

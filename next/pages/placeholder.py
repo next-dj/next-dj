@@ -28,6 +28,7 @@ ROOT_MARKER = "{% layout root %}"
 BOUNDARY_TAG = "next:boundary"
 BOUNDARY_END_TAG = "/next:boundary"
 FAILED_TAG = "next:failed"
+BODY_TAG = "next:body"
 SLOT_TAG = "next:slot"
 SLOT_END_TAG = "/next:slot"
 NO_WRAPPER: Final = "-"
@@ -254,6 +255,7 @@ def _outside_html_comments(text: str, *, in_comment: bool) -> tuple[str, bool]:
 
 
 __all__ = [
+    "BODY_TAG",
     "BOUNDARY_END_TAG",
     "BOUNDARY_TAG",
     "FAILED_TAG",

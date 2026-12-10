@@ -70,7 +70,7 @@ A test is the place for everything a callable decides per row, the title of a no
 
 ``parse_sitemap`` answers the ``SitemapUrl`` values of a document, each with ``loc``, ``lastmod``, and ``alternates``, and parses it through ``defusedxml``, which the ``next.dj[testing]`` extra installs.
 A robots file is plain text, so a test asserts on ``response.content`` directly.
-``reset_seo`` drops the discovered sources and the ``@sitemap.items`` registrations, for a test that writes a ``sitemap.py`` of its own.
+``reset_framework`` drops the discovered sources and the ``@sitemap.items`` registrations, for a test that writes a ``sitemap.py`` of its own.
 
 See also
 --------

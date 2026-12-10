@@ -1,15 +1,20 @@
 import sys
-import threading
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from django.core.signals import request_started
 from django.test import override_settings
-from django.utils import module_loading
 
+from next import utils
 from next.forms import autodiscover
-from next.forms.autodiscover import autodiscover_forms, declare_every_action
+from next.forms.autodiscover import (
+    autodiscover_forms,
+    declare_before_request,
+    declare_every_action,
+)
 from next.forms.manager import form_action_manager
+from next.forms.manifest import manifest
 from next.forms.signals import action_registered
 from tests.support import AppFactory, throwaway_apps
 
@@ -90,7 +95,7 @@ def test_disabled_setting_skips_import(make_app, monkeypatch) -> None:
     def _boom(_target: str) -> None:
         pytest.fail("import attempted while disabled")
 
-    monkeypatch.setattr(module_loading, "import_module", _boom)
+    monkeypatch.setattr(utils, "import_module", _boom)
     with override_settings(NEXT_FRAMEWORK={"FORM_AUTODISCOVER": False}):
         autodiscover_forms()
 
@@ -99,7 +104,7 @@ def test_disabled_setting_skips_discovery_entirely(monkeypatch) -> None:
     def _boom(*args: str) -> None:
         pytest.fail("discovery attempted while disabled")
 
-    monkeypatch.setattr(autodiscover, "autodiscover_modules", _boom)
+    monkeypatch.setattr(autodiscover, "import_app_modules", _boom)
     with override_settings(NEXT_FRAMEWORK={"FORM_AUTODISCOVER": False}):
         autodiscover_forms()
 
@@ -135,7 +140,7 @@ def test_empty_app_list_is_noop(monkeypatch) -> None:
     def _boom(_target: str) -> None:
         pytest.fail("import attempted with no installed apps")
 
-    monkeypatch.setattr(module_loading, "import_module", _boom)
+    monkeypatch.setattr(utils, "import_module", _boom)
     autodiscover_forms()
 
 
@@ -156,7 +161,7 @@ def declared(monkeypatch) -> Iterator[list[str]]:
     autodiscover._declare.cache_clear()
 
 
-def test_declare_every_action_runs_once_per_configuration(declared) -> None:
+def test_the_walk_runs_once_per_configuration(declared) -> None:
     declare_every_action()
     declare_every_action()
     with override_settings(NEXT_FRAMEWORK={}):
@@ -165,22 +170,14 @@ def test_declare_every_action_runs_once_per_configuration(declared) -> None:
     assert declared == ["pages", "components", "pages", "components"]
 
 
-def test_misses_at_once_walk_the_trees_once(declared, monkeypatch) -> None:
-    entered = threading.Event()
-    release = threading.Event()
-
-    def slow() -> None:
-        declared.append("pages")
-        entered.set()
-        release.wait(5)
-
-    monkeypatch.setattr(autodiscover, "discover_page_registrations", slow)
-    threads = [threading.Thread(target=declare_every_action) for _ in range(4)]
-    for thread in threads:
-        thread.start()
-    entered.wait(5)
-    release.set()
-    for thread in threads:
-        thread.join(5)
-
+def test_a_request_redoes_the_walk_a_move_dropped(declared) -> None:
+    declare_every_action()
+    declare_before_request(sender=None)
     assert declared == ["pages", "components"]
+    with override_settings(NEXT_FRAMEWORK={}):
+        declare_before_request(sender=None)
+    assert declared == ["pages", "components", "pages", "components"]
+
+
+def test_the_walk_hears_every_request() -> None:
+    assert (request_started, declare_before_request) in manifest.connects

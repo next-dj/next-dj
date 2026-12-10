@@ -133,7 +133,7 @@ mix their windows. Giving each pager its own `param=` clears it.
 E_BACKENDS_NOT_A_SEQUENCE: Final = CheckCode("next.partial.E020")
 """`NEXT_FRAMEWORK['PARTIAL_BACKENDS']` is not a list or a tuple.
 
-The default protocol backend stays in place and every request raises
+The default protocol backend stays in place and page and action requests raise
 `ImproperlyConfigured` until it is fixed. The generic shape probe behind
 `next.conf.E005` leaves this key out, so the value is reported once.
 """

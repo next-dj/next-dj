@@ -4,7 +4,17 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from next.forms import Form, action
 
 
-class SimpleForm(Form):
+class PublicForm(Form):
+    """Base of the test forms, each open to everyone on purpose."""
+
+    class Meta:
+        """Abstract, so the base serves no action itself."""
+
+        abstract = True
+        public = True
+
+
+class SimpleForm(PublicForm):
     """Minimal form used by form action tests."""
 
     name = forms.CharField(max_length=100)
@@ -15,7 +25,7 @@ class SimpleForm(Form):
         return None
 
 
-class SimpleFormRedirect(Form):
+class SimpleFormRedirect(PublicForm):
     """Form that redirects on submission."""
 
     name = forms.CharField(max_length=100)
@@ -25,19 +35,19 @@ class SimpleFormRedirect(Form):
         return HttpResponseRedirect("/done/")
 
 
-class SimpleFormNoEmail(Form):
+class SimpleFormNoEmail(PublicForm):
     """Form without email field."""
 
     name = forms.CharField(max_length=100)
 
 
-class SimpleFormWithId(Form):
+class SimpleFormWithId(PublicForm):
     """Form with an id field for URL-kwargs tests."""
 
     name = forms.CharField(max_length=100)
     id = forms.IntegerField()
 
 
-@action("test_no_form")
+@action("test_no_form", public=True)
 def test_no_form_handler(request: HttpRequest) -> HttpResponse:
     return HttpResponse("ok", status=200)

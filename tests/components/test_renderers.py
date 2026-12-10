@@ -78,8 +78,11 @@ RENDERING_PAGE = (
     LOOPING_PAGE
     + f"""
 
+from next.djx import Template
+
+
 def render(value=Depends("site_label")):
-    return {LOOP_TEMPLATE!r}
+    return Template({LOOP_TEMPLATE!r})
 """
 )
 

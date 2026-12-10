@@ -5,12 +5,11 @@ The merge runs on first access and caches until `reload()` emits `settings_reloa
 
 from __future__ import annotations
 
-import threading
 from typing import TYPE_CHECKING, Any, ClassVar, override
 
 from django.conf import settings
 
-from next.caches import FRAMEWORK, SETTINGS
+from next.caches import FRAMEWORK, SETTINGS, lock
 from next.checks import CHECKING
 from next.errors import SettingShapeError
 
@@ -30,6 +29,15 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
+def user_settings() -> dict[str, Any] | None:
+    """Return `NEXT_FRAMEWORK` as the user wrote it, `None` when it is unset or no dict.
+
+    The merge reads it here too, so a check sees the very value the merge took.
+    """
+    raw = getattr(settings, USER_SETTING, None)
+    return raw if isinstance(raw, dict) else None
+
+
 class NextFrameworkSettings:
     """Lazy merged view of top-level keys declared in `DEFAULTS`.
 
@@ -46,7 +54,7 @@ class NextFrameworkSettings:
         self._merged_cache: dict[str, Any] | None = None
         self._mistyped: dict[str, str] = {}
         self._epoch = 0
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     def reload(self) -> None:
         """Drop the merge, move `SETTINGS` and `FRAMEWORK`, then emit the reload signal.
@@ -67,12 +75,12 @@ class NextFrameworkSettings:
         merged = self._merged_cache
         if merged is None:
             epoch = self._epoch
-            raw = getattr(settings, USER_SETTING, None)
-            if isinstance(raw, dict):
-                self._mistyped = mistyped(self.DEFAULTS, raw)
-            else:
-                self._mistyped = not_a_mapping(raw)
-                raw = None
+            raw = user_settings()
+            self._mistyped = (
+                not_a_mapping(getattr(settings, USER_SETTING, None))
+                if raw is None
+                else mistyped(self.DEFAULTS, raw)
+            )
             merged = merge_user_settings(self.DEFAULTS, raw)
             with self._lock:
                 if epoch == self._epoch:
@@ -106,10 +114,7 @@ class NextFrameworkSettings:
 
     @override
     def __setattr__(self, name: str, value: object) -> None:
-        """Allow only internal cache attributes and raise for declared keys."""
-        if name in {"_merged_cache", "_mistyped"}:
-            super().__setattr__(name, value)
-            return
+        """Refuse an assignment to a declared key, which only `NEXT_FRAMEWORK` sets."""
         if name in self.DEFAULTS:
             msg = (
                 f"Setting {name!r} cannot be assigned. Update "
@@ -130,10 +135,10 @@ def fail_loudly() -> bool:
     return bool(next_framework_settings.STRICT_LOADING or settings.DEBUG)
 
 
-def refuse_mistyped(**kwargs: object) -> None:
-    """Refuse each request while a top-level `NEXT_FRAMEWORK` value is mistyped.
+def refuse_mistyped() -> None:
+    """Refuse a page or action request while a `NEXT_FRAMEWORK` value is mistyped.
 
-    Startup and the checks read the default in its place, so the checks name it first.
+    Each view calls it first, so Django's exception handling answers the request.
     """
     found = next_framework_settings.mistyped()
     if found:

@@ -29,6 +29,8 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "discovery",
                     "djx",
                     "errors",
+                    "grammar",
+                    "html",
                     "identity",
                     "intercept",
                     "interpolation",

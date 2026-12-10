@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import inspect
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from operator import attrgetter
 from typing import (
     TYPE_CHECKING,
@@ -22,30 +23,35 @@ from typing import (
 
 from django.http import HttpRequest
 
+from next.caches import ROUTES, BoundedCache
 from next.deps import (
     READS_NOTHING,
     ContextReads,
     DDependencyBase,
     RegisteredParameterProvider,
 )
-from next.deps.introspect import union_arms
+from next.deps.introspect import UNION_ORIGINS
 from next.deps.markers import marker_origin, unwrap_annotated
 from next.deps.objects import names_object
 
 from .parser import (
     SUPPORTED_HINTS,
-    _coerce_url_value,
     fits,
     readable,
     route_converters,
     stock_converter,
+    text_reader,
     value_type,
 )
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from next.deps.context import ResolutionContext
     from next.deps.plan import ParameterFiller
+
+    from .parser import TextReader
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,8 +90,16 @@ class DQuery[T](DDependencyBase[T]):
     __slots__ = ()
 
 
-_OPEN_HINTS: Final = (inspect.Parameter.empty, object, Any)
-"""The hints any request fits, which a parameter named `request` may carry."""
+def _open_hint(annotation: object) -> bool:
+    """Return whether `annotation` is a hint any request fits, by identity alone.
+
+    Membership in a tuple would call `__eq__` of every generic alias it is asked about.
+    """
+    return (
+        annotation is inspect.Parameter.empty
+        or annotation is object
+        or annotation is Any
+    )
 
 
 _ANY_VALUE: Final = (object, Any)
@@ -101,12 +115,12 @@ def _request_annotation_class(annotation: object) -> type | None:
         return HttpRequest
     if isinstance(annotation, type):
         return annotation if issubclass(annotation, HttpRequest) else None
-    arms = union_arms(annotation)
-    if arms is not None:
-        non_none = [arg for arg in arms if arg is not type(None)]
+    origin = get_origin(annotation)
+    if origin in UNION_ORIGINS:
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
         if len(non_none) == 1:
             return _request_annotation_class(non_none[0])
-    elif get_origin(annotation) is Annotated:
+    elif origin is Annotated:
         return _request_annotation_class(get_args(annotation)[0])
     return None
 
@@ -139,7 +153,7 @@ class HttpRequestProvider(RegisteredParameterProvider):
         A subclass hint defers to the request in context, and any other hint is refused.
         """
         annotation = param.annotation
-        if isinstance(annotation, str) or annotation in _OPEN_HINTS:
+        if isinstance(annotation, str) or _open_hint(annotation):
             return param.name == "request"
         annotated = _request_annotation_class(annotation)
         if annotated is None:
@@ -197,12 +211,7 @@ class UrlByAnnotationProvider(RegisteredParameterProvider):
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
         """URL value for the parameter, read as the type the annotation names."""
-        key, hint = _url_parts(param)
-        raw = context.url_kwargs.get(key)
-        if raw is None or hint in _ANY_VALUE:
-            return raw
-        refusal = None if readable(hint) else _refusal(DUrl, param, hint)
-        return _read_segment(raw, hint, key, param.name, refusal, context)
+        return _fill_url(_compiled(_url_reading, param), context)
 
     @override
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller:
@@ -210,18 +219,7 @@ class UrlByAnnotationProvider(RegisteredParameterProvider):
 
         The replay is left with a lookup in `url_kwargs` and the reading itself.
         """
-        key, hint = _url_parts(param)
-        name = param.name
-        as_is = hint in _ANY_VALUE
-        refusal = None if as_is or readable(hint) else _refusal(DUrl, param, hint)
-
-        def fill(context: ResolutionContext) -> object:
-            raw = context.url_kwargs.get(key)
-            if raw is None or as_is:
-                return raw
-            return _read_segment(raw, hint, key, name, refusal, context)
-
-        return fill
+        return partial(_fill_url, _compiled(_url_reading, param))
 
 
 def _marker_args(annotation: object) -> tuple[object, ...]:
@@ -249,24 +247,88 @@ def _spelled(hint: object) -> str:
     return hint.__name__ if isinstance(hint, type) else repr(hint)
 
 
-def _refusal(marker: type, param: inspect.Parameter, hint: object) -> str:
+def _refusal(marker: type, param: str, hint: object) -> str:
     """Return the message refusing a marker parameter whose type reads no text."""
     name = marker.__name__
     return (
-        f'Parameter "{param.name}" reads its {name} value as {_spelled(hint)}, '
+        f'Parameter "{param}" reads its {name} value as {_spelled(hint)}, '
         f"which no text value is read as. {name} takes {SUPPORTED_HINTS}."
     )
 
 
-def _url_parts(param: inspect.Parameter) -> tuple[str, object]:
+def _url_parts(param: str, annotation: object) -> tuple[str, object]:
     """Return the segment a `DUrl` parameter reads and the type it reads it as."""
-    args = _marker_args(param.annotation)
-    return _url_key(args) or param.name, _url_type_hint(args)
+    args = _marker_args(annotation)
+    return _url_key(args) or param, _url_type_hint(args)
 
 
-def _query_parts(param: inspect.Parameter) -> tuple[object, bool]:
+@dataclass(frozen=True, slots=True)
+class _Reading:
+    """How one parameter reads its URL kwarg, compiled once into its plan entry.
+
+    `read` is `None` for a value taken as it came and for a type no text reads as.
+    """
+
+    key: str
+    name: str
+    hint: object
+    as_is: bool
+    refusal: str | None
+    read: TextReader | None
+    query: bool = False
+    many: bool = False
+
+
+def _reading(
+    key: str, name: str, hint: object, refusal: str | None, *, as_is: bool = False
+) -> _Reading:
+    """Return the reading of `hint`, its text reader built unless it reads nothing."""
+    read = None if as_is or refusal is not None else text_reader(hint, key)
+    return _Reading(key, name, hint, as_is, refusal, read)
+
+
+def _url_reading(param: inspect.Parameter) -> _Reading:
+    """Return the segment, the type, whether it is taken as is, and the refusal."""
+    key, hint = _url_parts(param.name, param.annotation)
+    as_is = hint in _ANY_VALUE
+    refusal = None if as_is or readable(hint) else _refusal(DUrl, param.name, hint)
+    return _reading(key, param.name, hint, refusal, as_is=as_is)
+
+
+_readings: BoundedCache[tuple[object, str, int], tuple[object, _Reading]] = (
+    BoundedCache(depends=(ROUTES,))
+)
+
+
+def _compiled(
+    build: Callable[[inspect.Parameter], _Reading], param: inspect.Parameter
+) -> _Reading:
+    """Return `build(param)` memoised by the name and the annotation object it reads.
+
+    Keyed by identity, as equal `Literal` hints may list their choices in another order.
+    """
+    annotation = param.annotation
+    key = (build, param.name, id(annotation))
+    held = _readings.get(key)
+    if held is not None:
+        return held[1]
+    reading = build(param)
+    # Held with its entry, the annotation keeps its id from naming another object.
+    _readings[key] = (annotation, reading)
+    return reading
+
+
+def _fill_url(reading: _Reading, context: ResolutionContext) -> object:
+    """Return the URL kwarg a `DUrl` reading names, read as its type."""
+    raw = context.url_kwargs.get(reading.key)
+    if raw is None or reading.as_is:
+        return raw
+    return _read_segment(raw, reading, context)
+
+
+def _query_parts(annotation: object) -> tuple[object, bool]:
     """Return the type a `DQuery` parameter reads each value as, and whether many."""
-    args = _marker_args(param.annotation)
+    args = _marker_args(annotation)
     hint = value_type(args[0]) if args else str
     if get_origin(hint) is not list and hint is not list:
         return hint, False
@@ -283,35 +345,36 @@ def marker_refusal(
     """
     origin = marker_origin(param.annotation)
     if origin is DUrl:
-        key, hint = _url_parts(param)
+        key, hint = _url_parts(param.name, param.annotation)
         if key in converted or hint in _ANY_VALUE:
             return None
     elif origin is DQuery:
-        hint = _query_parts(param)[0]
+        hint = _query_parts(param.annotation)[0]
     else:
         return None
-    return None if readable(hint) else _refusal(cast("type", origin), param, hint)
+    if readable(hint):
+        return None
+    return _refusal(cast("type", origin), param.name, hint)
 
 
 def query_reading(param: inspect.Parameter) -> tuple[object, bool]:
     """Return the type and the arity of a `DQuery` parameter, refusing an unread one."""
-    hint, many = _query_parts(param)
+    hint, many = _query_parts(param.annotation)
     if not readable(hint):
-        msg = _refusal(DQuery, param, hint)
+        msg = _refusal(DQuery, param.name, hint)
         raise TypeError(msg)
     return hint, many
 
 
-def _kwarg_hint(param: inspect.Parameter) -> object:
+def _kwarg_hint(annotation: object) -> object:
     """Return the type a parameter reads its URL kwarg as, `object` unannotated."""
-    annotation = param.annotation
     return object if annotation is inspect.Parameter.empty else value_type(annotation)
 
 
-def _kwarg_refusal(param: inspect.Parameter, hint: object) -> str:
+def _kwarg_refusal(param: str, hint: object) -> str:
     """Return the message refusing a parameter reading a URL kwarg as no text reads."""
     return (
-        f'Parameter "{param.name}" reads the URL kwarg of its name as '
+        f'Parameter "{param}" reads the URL kwarg of its name as '
         f"{_spelled(hint)}, which no text value is read as. A URL kwarg read by name "
         f"takes {SUPPORTED_HINTS}, or no annotation for the value as it came."
     )
@@ -326,10 +389,27 @@ def kwarg_refusal(
     """
     if marker_origin(param.annotation) is DQuery or param.name in converted:
         return None
-    hint = _kwarg_hint(param)
+    hint = _kwarg_hint(param.annotation)
     if hint in _ANY_VALUE or readable(hint):
         return None
-    return _kwarg_refusal(param, hint)
+    return _kwarg_refusal(param.name, hint)
+
+
+def _kwarg_reading(param: inspect.Parameter) -> _Reading:
+    """Return the reading of the URL kwarg a parameter takes by its name.
+
+    A `DQuery` refusal is raised before any reading, a plain one only for a text value.
+    """
+    name = param.name
+    annotation = param.annotation
+    if marker_origin(annotation) is DQuery:
+        hint, many = _query_parts(annotation)
+        refusal = None if readable(hint) else _refusal(DQuery, name, hint)
+        return replace(_reading(name, name, hint, refusal), query=True, many=many)
+    hint = _kwarg_hint(annotation)
+    as_is = hint in _ANY_VALUE
+    refusal = None if as_is or readable(hint) else _kwarg_refusal(name, hint)
+    return _reading(name, name, hint, refusal, as_is=as_is)
 
 
 def _project_converter(key: str, context: ResolutionContext) -> tuple[str, str] | None:
@@ -343,36 +423,31 @@ def _project_converter(key: str, context: ResolutionContext) -> tuple[str, str] 
     return match.route, converter
 
 
-def _read_segment(
-    raw: object,
-    hint: object,
-    key: str,
-    name: str,
-    refusal: str | None,
-    context: ResolutionContext,
-) -> object:
-    """Read a URL kwarg as `hint`, a value that already fits it as it is.
+def _read_segment(raw: object, reading: _Reading, context: ResolutionContext) -> object:
+    """Read a URL kwarg as the type of `reading`, a value that already fits it as it is.
 
     Any other value is read from its text, unless a project converter built it.
     """
+    hint = reading.hint
     if isinstance(raw, str):
         text = raw
     elif fits(raw, hint):
         return raw
     else:
+        key = reading.key
         built = _project_converter(key, context)
         if built is not None:
             route, converter = built
             msg = (
-                f'Parameter "{name}" reads URL kwarg "{key}" as {_spelled(hint)}, but '
-                f'the "{converter}" converter of the "{route}" route hands it a '
-                f"{type(raw).__name__}."
+                f'Parameter "{reading.name}" reads URL kwarg "{key}" as '
+                f'{_spelled(hint)}, but the "{converter}" converter of the "{route}" '
+                f"route hands it a {type(raw).__name__}."
             )
             raise TypeError(msg)
         text = str(raw)
-    if refusal is not None:
-        raise TypeError(refusal)
-    return _coerce_url_value(text, hint, key)
+    if reading.read is None:
+        raise TypeError(reading.refusal)
+    return reading.read(text)
 
 
 class UrlKwargsProvider(RegisteredParameterProvider):
@@ -398,23 +473,27 @@ class UrlKwargsProvider(RegisteredParameterProvider):
 
     @override
     def resolve(self, param: inspect.Parameter, context: ResolutionContext) -> object:
-        """URL value for the parameter, read as its annotation, a converted one as is.
+        """Return the URL value of the parameter, read as its annotation."""
+        return _fill_kwarg(_compiled(_kwarg_reading, param), context)
 
-        A `DQuery[list[T]]` parameter takes the one value a segment captures as a list.
-        """
-        name = param.name
-        raw = context.url_kwargs.get(name)
-        if raw is None:
-            return None
-        if marker_origin(param.annotation) is DQuery:
-            hint, many = query_reading(param)
-            value = _read_segment(raw, hint, name, name, None, context)
-            return [value] if many else value
-        hint = _kwarg_hint(param)
-        if hint in _ANY_VALUE:
-            return raw
-        refusal = None if readable(hint) else _kwarg_refusal(param, hint)
-        return _read_segment(raw, hint, name, name, refusal, context)
+    @override
+    def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller:
+        """Read the type off the annotation once, for the calls that find the kwarg."""
+        return partial(_fill_kwarg, _compiled(_kwarg_reading, param))
+
+
+def _fill_kwarg(reading: _Reading, context: ResolutionContext) -> object:
+    """Return the URL kwarg of the parameter name, read as the type of `reading`.
+
+    A `DQuery[list[T]]` parameter takes the one value a segment captures as a list.
+    """
+    raw = context.url_kwargs.get(reading.key)
+    if raw is None or reading.as_is:
+        return raw
+    if reading.query and reading.refusal is not None:
+        raise TypeError(reading.refusal)
+    value = _read_segment(raw, reading, context)
+    return [value] if reading.many else value
 
 
 class QueryParamProvider(RegisteredParameterProvider):
@@ -452,17 +531,18 @@ class QueryParamProvider(RegisteredParameterProvider):
         hint, many = query_reading(param)
         name = param.name
         textual = hint is str
+        read = text_reader(hint, name)
 
         def fill(context: ResolutionContext) -> object:
             request = context.request
             if request is None:
                 return _missing(param)
             if many:
-                return _resolve_multi(request, param, hint)
+                return _resolve_multi(request, param, read)
             raw = request.GET.get(name)
             if raw is None or not (raw or textual):
                 return _missing(param)
-            return _coerce_url_value(raw, hint, name)
+            return read(raw)
 
         return fill
 
@@ -473,7 +553,7 @@ def _missing(param: inspect.Parameter) -> object:
 
 
 def _resolve_multi(
-    request: HttpRequest, param: inspect.Parameter, hint: object
+    request: HttpRequest, param: inspect.Parameter, read: TextReader
 ) -> object:
     """Resolve a `DQuery[list[T]]` parameter from repeated query-string keys.
 
@@ -484,7 +564,7 @@ def _resolve_multi(
         raw_list = _expand_multi_value(request, param.name, raw_list)
     if not raw_list and param.default is not inspect.Parameter.empty:
         return param.default
-    return [_coerce_url_value(v, hint, param.name) for v in raw_list]
+    return [read(value) for value in raw_list]
 
 
 def _expand_multi_value(request: HttpRequest, name: str, plain: list[str]) -> list[str]:

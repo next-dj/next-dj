@@ -308,7 +308,7 @@ Vite hashes the filenames it builds, so the asset URLs need no `v` parameter and
 
 ### The vote action states that it is open
 
-`VoteForm` lives in [`polls/forms.py`](polls/forms.py), outside every page tree, so no page rule covers it. `Meta.public = True` declares the vote open to everyone on purpose, which is what `manage.py check` asks of such an action through `next.forms.W016`.
+`VoteForm` lives in [`polls/forms.py`](polls/forms.py), outside every page tree, so no page rule covers it. `Meta.public = True` declares the vote open to everyone on purpose, which is what `manage.py check` asks of such an action through `next.forms.W019`.
 
 ## Further reading
 

@@ -11,7 +11,7 @@ from next.intercept import Intercept, intercepts
 from next.pages.errors import PageModuleImportError
 from next.partial import Patches
 from next.partial.errors import ForeignPageNotAuthorizedError
-from next.partial.shaping.targets import _served_target
+from next.partial.shaping.targets import served_target
 from next.partial.signals import intercept_access_denied
 from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import partial_meta, routed, write_page
@@ -194,7 +194,7 @@ class TestRefusingInterceptOnTheActionPath:
         with routed(root):
             resolve("/photo/3/")
             with pytest.raises(PermissionDenied) as caught:
-                _served_target(request, target, {"pk": 3})
+                served_target(request, target, {"pk": 3})
 
         assert isinstance(caught.value.__cause__, ForeignPageNotAuthorizedError)
 
@@ -209,7 +209,7 @@ class TestRefusingInterceptOnTheActionPath:
         with routed(root):
             resolve("/photo/3/")
             with pytest.raises(PageModuleImportError):
-                _served_target(request, target, {"pk": 3})
+                served_target(request, target, {"pk": 3})
 
 
 class TestInterceptSkeleton:

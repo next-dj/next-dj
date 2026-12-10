@@ -14,7 +14,6 @@ from django.test import override_settings
 from next import realtime
 from next.realtime import Upstream, checks, handlers
 from next.realtime.checks import check_realtime_settings, check_upstream_handlers
-from next.realtime.errors import PoolFullError
 from next.realtime.handlers import (
     MAX_PATTERN_LENGTH,
     EventRoute,
@@ -27,9 +26,11 @@ from next.realtime.handlers import (
     valid_modules,
     valid_name,
 )
+from next.realtime.pool import HandlerPool, Lease, PoolThread
 from next.realtime.signals import upstream_received
 from next.testing import capture_signals
 from tests.support import check_ids
+from tests.support.waits import QUIET, until, until_loop
 
 
 @pytest.fixture()
@@ -459,11 +460,17 @@ def _upstream() -> Upstream:
     return Upstream("lobby", "typing", None, "alice", "subject", "c1")
 
 
+async def _held(pool: HandlerPool) -> PoolThread:
+    """Claim the one free thread, as a handler on another connection would."""
+    with Lease(pool.share(), lambda: None):
+        return await pool.claim()
+
+
 class TestPoolThreads:
     """A sync handler holds a handler pool thread until it returns."""
 
     def test_a_sync_route_claims_a_thread_when_called_without_one(
-        self, permits: threading.BoundedSemaphore
+        self, one_thread: HandlerPool
     ) -> None:
         threads: list[str] = []
 
@@ -472,33 +479,43 @@ class TestPoolThreads:
 
         asyncio.run(EventRoute.bind("lobby", "typing", typing)(_upstream()))
         assert threads[0].startswith("next-handler")
-        assert permits.acquire(blocking=False)
+        until(lambda: one_thread.busy == 0)
 
-    def test_a_full_pool_refuses_before_the_signal(
-        self, registry: HandlerRegistry, permits: threading.BoundedSemaphore
+    def test_a_full_pool_queues_the_event_before_its_signal(
+        self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         realtime.on("lobby", "typing")(_first)
-        assert permits.acquire(blocking=False)
-        with (
-            capture_signals(upstream_received) as recorder,
-            pytest.raises(PoolFullError),
-        ):
-            _send("lobby", "typing")
-        assert len(recorder) == 0
+
+        async def scenario() -> list[object]:
+            held = await _held(one_thread)
+            with capture_signals(upstream_received) as recorder:
+                task = asyncio.create_task(dispatch(_upstream()))
+                await asyncio.sleep(QUIET)
+                assert len(recorder) == 0
+                held.give()
+                assert await task is True
+            return list(recorder)
+
+        assert len(asyncio.run(scenario())) == 1
+        until(lambda: one_thread.busy == 0)
 
     def test_an_async_handler_takes_no_thread(
-        self, registry: HandlerRegistry, permits: threading.BoundedSemaphore
+        self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         realtime.on("lobby", "typing")(_quiet)
-        assert permits.acquire(blocking=False)
-        assert _send("lobby", "typing") is True
+
+        async def scenario() -> bool:
+            held = await _held(one_thread)
+            try:
+                return await dispatch(_upstream())
+            finally:
+                held.give()
+
+        assert asyncio.run(scenario()) is True
 
     @pytest.mark.parametrize("handler", [_first, _quiet], ids=["sync", "async"])
     def test_a_cancel_during_the_signal_gives_the_thread_back(
-        self,
-        registry: HandlerRegistry,
-        permits: threading.BoundedSemaphore,
-        handler: Handler,
+        self, registry: HandlerRegistry, one_thread: HandlerPool, handler: Handler
     ) -> None:
         realtime.on("lobby", "typing")(handler)
 
@@ -520,7 +537,7 @@ class TestPoolThreads:
                 upstream_received.disconnect(stall, sender=handler)
 
         asyncio.run(scenario())
-        assert permits.acquire(blocking=False)
+        assert one_thread.busy == 0
 
     @pytest.mark.parametrize(
         "handler",
@@ -533,7 +550,7 @@ class TestPoolThreads:
         assert EventRoute.bind("lobby", "typing", handler).pooled is False
 
     def test_a_sync_handler_returning_a_coroutine_is_awaited(
-        self, permits: threading.BoundedSemaphore
+        self, one_thread: HandlerPool
     ) -> None:
         done: list[str] = []
 
@@ -547,10 +564,10 @@ class TestPoolThreads:
         asyncio.run(route(_upstream()))
         assert route.pooled is True
         assert done == ["typing"]
-        assert permits.acquire(blocking=False)
+        until(lambda: one_thread.busy == 0)
 
     def test_a_cancelled_handler_keeps_its_thread_until_it_returns(
-        self, registry: HandlerRegistry, permits: threading.BoundedSemaphore
+        self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         entered = threading.Event()
         release = threading.Event()
@@ -567,9 +584,9 @@ class TestPoolThreads:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            assert not permits.acquire(blocking=False)
+            assert one_thread.busy == 1
             release.set()
-            assert await asyncio.to_thread(permits.acquire, timeout=5)
+            await until_loop(lambda: one_thread.busy == 0)
 
         asyncio.run(scenario())
 

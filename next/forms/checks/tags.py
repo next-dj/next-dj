@@ -67,7 +67,7 @@ def _unknown(
 def check_unknown_form_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Refuse a `{% form %}` whose literal action name no registered action answers."""
     components = component_templates()
-    registered = {meta["name"] for meta in iter_registered_actions()}
+    registered = {meta.name for meta in iter_registered_actions()}
     messages = [
         message
         for anchor, template in iter_composed_pages()

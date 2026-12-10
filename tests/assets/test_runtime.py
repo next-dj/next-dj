@@ -5,6 +5,7 @@ from decimal import Decimal
 from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 import pytest
 
@@ -769,8 +770,26 @@ class TestDroppedScript:
     def test_the_first_dropped_script(
         self, html: str, nonce: str | None, found: str | None
     ) -> None:
-        assert dropped_script(html, nonce) == found
+        assert dropped_script(html, lambda: nonce) == found
 
     def test_the_first_tag_wins(self) -> None:
         html = '<script src="/a.js"></script><script src="/b.js"></script>'
-        assert dropped_script(html, None) == '<script src="/a.js">'
+        assert dropped_script(html, lambda: None) == '<script src="/a.js">'
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            pytest.param("<p>no script</p>", id="none"),
+            pytest.param('<script src="/a.js"></script>', id="src"),
+            pytest.param('<script type="text/template">a()</script>', id="inert_type"),
+        ],
+    )
+    def test_no_inline_script_mints_no_nonce(self, html: str) -> None:
+        minted = mock.Mock(return_value="n")
+        dropped_script(html, minted)
+        minted.assert_not_called()
+
+    def test_an_inline_script_asks_for_the_nonce(self) -> None:
+        minted = mock.Mock(return_value="n")
+        assert dropped_script('<script nonce="n">a()</script>', minted) is None
+        minted.assert_called_once_with()

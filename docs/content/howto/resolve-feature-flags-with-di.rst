@@ -21,7 +21,7 @@ Walkthrough
 -----------
 
 Define the marker and the provider
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The marker is a Python 3.12 generic that subclasses ``DDependencyBase``.
 The provider claims any parameter whose annotation origin is ``DFlag`` and reads the flag name from the URL kwargs or the template context.
@@ -131,7 +131,7 @@ The next ``get_cached_flag`` call refetches from the database.
        """Drop the cached entry when the flag is removed from the database."""
        invalidate_flag(instance.name)
 
-``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app once the app registry is ready, see :doc:`/content/ref/settings`.
+``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app outside Django and next.dj once the app registry is ready, see :doc:`/content/ref/settings`.
 The receivers therefore need no ``AppConfig.ready`` code, and ``flags/apps.py`` stays the ``AppConfig`` ``startapp`` writes.
 
 Consume the marker in a component
@@ -175,7 +175,7 @@ The resolver matches the real annotation ``DFlag[Flag]``.
 PEP 563 would string-ify it, and the marker would then match only as far as the resolver can evaluate the string back into the class.
 
 Pass the flag name as a template prop
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Each ``{% component %}`` tag carries a literal ``flag_name``.
 The string flows into the component context and the provider reads it from ``context.context_data``.

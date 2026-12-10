@@ -2,15 +2,14 @@
 
 from typing import TYPE_CHECKING, Any
 
-from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse
+from django.http import HttpResponse
 from django.http.response import HttpResponseBase
 
 from next.assets.runtime import html_finish
 from next.intercept import Intercept
+from next.pages.access import Admitted
 from next.pages.manager import page
 from next.pages.responses import never_store, zone_policy
-from next.utils import exception_response
 
 from . import keys
 from .envelope import Envelope
@@ -45,7 +44,6 @@ if TYPE_CHECKING:
     from .stream import Deferred
 
 
-_SAFE_METHODS = frozenset({"GET", "HEAD"})
 _BAD_REQUEST = 400
 _VERSION_CONFLICT = 409
 _PROTOCOL = str(PROTOCOL)
@@ -72,7 +70,7 @@ def zone_response(
 
     An intercept serving the zones refuses on its own rule before any status check.
     """
-    served = _served_intercept(page_path, intent, request)
+    served = _served_intercept(page_path, intent)
     if served is not None:
         denial = _intercept_refusal(served, page_path, request, url_kwargs, dep_cache)
         if denial is not None:
@@ -81,7 +79,7 @@ def zone_response(
     elif dynamic_body:
         return _bad_request("zone in dynamic body")
     version = asset_version()
-    if request.method in _SAFE_METHODS and _version_conflict(intent, version):
+    if intent.safe and _version_conflict(intent, version):
         return _conflict()
     backend = partial_backend_manager.get()
     with streamable(request) as block:
@@ -107,7 +105,7 @@ def zone_response(
         if pending is not None:
             pending.release()
     body = backend.serialize_envelope(envelope)
-    vary = _VARY[request.method in _SAFE_METHODS, html_finish.get() is not None]
+    vary = _VARY[intent.safe, html_finish.get() is not None]
     return PatchResponse(
         body, content_type=backend.content_type, version=version, vary=vary
     )
@@ -157,14 +155,12 @@ def _streamed(
     return pending.respond(envelope, page_path=page_path, compress=compress)
 
 
-def _served_intercept(
-    page_path: "Path", intent: "PartialIntent", request: "HttpRequest"
-) -> "Path | None":
-    """Return the intercept page serving a zone GET of `page_path`, None for the page.
+def _served_intercept(page_path: "Path", intent: "PartialIntent") -> "Path | None":
+    """Return the intercept page serving a safe zone read of `page_path`, None for it.
 
-    A POST naming zones keeps the page, so a mutation never reaches an intercept.
+    An unsafe request naming zones keeps the page, so it never reaches an intercept.
     """
-    if request.method not in _SAFE_METHODS:
+    if not intent.safe:
         return None
     rule = pick_intercept(page_path, intent.zones)
     return None if rule is None else rule.file
@@ -181,16 +177,12 @@ def _intercept_refusal(
 
     The denial depends on the zone, so it is rendered here to be never stored.
     """
-    denial: HttpResponseBase | None
-    reason = "raised"
-    try:
-        denial = page.admission(served, request, url_kwargs, dep_cache)
-        reason = "response"
-    except (PermissionDenied, Http404) as exc:
-        denial = exception_response(request, exc)
-    if denial is None:
+    outcome = page.admits(served, request, url_kwargs, dep_cache)
+    if isinstance(outcome, Admitted):
         return None
+    denial = page.refusal_response(request, outcome)
     never_store(denial)
+    reason = "raised" if outcome.error is not None else "response"
     _announce_denial(served, target, request, denial.status_code, reason)
     return denial
 

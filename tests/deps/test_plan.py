@@ -1,4 +1,5 @@
 import inspect
+from dataclasses import FrozenInstanceError
 from operator import attrgetter
 from typing import Annotated, Any
 
@@ -768,6 +769,23 @@ class TestReplay:
         assert planned.resolve(_plain, context) == {"plain": "u"}
 
 
+class TestUnanswered:
+    """The filler of an unclaimed parameter is a value naming it, raising when called."""
+
+    def test_it_is_a_frozen_value(self) -> None:
+        filler = Unanswered("plain")
+        assert filler == Unanswered("plain")
+        with pytest.raises(FrozenInstanceError):
+            filler.name = "other"
+
+    def test_a_call_raises_naming_the_closest_key(self) -> None:
+        context = make_resolution_context(url_kwargs={"plains": 1})
+        with pytest.raises(UnansweredParameterError) as raised:
+            Unanswered("plain")(context)
+        assert raised.value.param_name == "plain"
+        assert raised.value.suggestion == "plains"
+
+
 class TestStaticCanHandle:
     """Each hook mirrors the context-free branches of its `can_handle`."""
 
@@ -1021,4 +1039,4 @@ class TestCompiledFillers:
     def test_the_default_hook_compiles_nothing(self) -> None:
         param = inspect_parameter("anything")
         assert ContextByNameProvider().compile_resolve(param) is None
-        assert UrlKwargsProvider().compile_resolve(param) is None
+        assert callable(UrlKwargsProvider().compile_resolve(param))

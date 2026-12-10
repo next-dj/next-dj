@@ -12,6 +12,11 @@ from next.partial import Patches, PatchResponse
 class InstanceRedirectForm(Form):
     """Form whose handler returns a row, which redirects to its canonical URL."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> Group:
@@ -27,6 +32,11 @@ class InternalRedirectForm(Form):
     The shaping layer packs the redirect into an internal visit the host approves.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
@@ -39,6 +49,11 @@ class ExternalRedirectForm(Form):
 
     The shaping layer packs the URL into a visit with the full-navigation marker.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -53,6 +68,11 @@ class AuthoredPatchForm(Form):
     A handler that returns a PatchResponse passes through unchanged.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> PatchResponse:
@@ -62,6 +82,11 @@ class AuthoredPatchForm(Form):
 
 class MetaSyncForm(Form):
     """Form whose handler syncs the head of the page it was posted from."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -79,6 +104,11 @@ class RichResponseForm(Form):
     A non-redirect rich response falls through to the existing full path.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
@@ -91,6 +121,11 @@ class RotatingResultForm(Form):
 
     A login mid-submit rotates the token, so the success envelope carries the fresh one.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -110,6 +145,11 @@ class RotatingInvalidForm(Form):
 
     The invalid-shape envelope must carry the fresh CSRF payload.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 

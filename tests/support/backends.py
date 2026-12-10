@@ -59,6 +59,23 @@ class RaisingBackend(FakeBackend):
         raise self.ERRORS[str(config["ERROR"])](msg)
 
 
+class ClosingBackend(FakeBackend):
+    """A backend holding resources, recording each release."""
+
+    def __init__(self, config: Mapping[str, Any]) -> None:
+        """Start with nothing released."""
+        super().__init__(config)
+        self.closed: list[str] = []
+
+    def close(self) -> None:
+        """Record a release from synchronous code."""
+        self.closed.append("sync")
+
+    async def aclose(self) -> None:
+        """Record a release from an event loop."""
+        self.closed.append("async")
+
+
 class CountingBackend(FakeBackend):
     """A backend counting how many times the family instantiated it."""
 
@@ -100,6 +117,7 @@ BETA = f"{__name__}.BetaBackend"
 FOREIGN = f"{__name__}.ForeignBackend"
 RAISING = f"{__name__}.RaisingBackend"
 COUNTING = f"{__name__}.CountingBackend"
+CLOSING = f"{__name__}.ClosingBackend"
 CONCRETE = f"{__name__}.ConcreteFakeBackend"
 ABSTRACT = f"{__name__}.AbstractFakeBackend"
 NOT_A_CLASS = f"{__name__}.not_a_class"

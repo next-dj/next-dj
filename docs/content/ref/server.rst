@@ -15,9 +15,13 @@ Public API
 Autoreload
 ~~~~~~~~~~
 
-``RouteObserver`` diffs the discovered route set once a second on a thread that the ``autoreload_started`` signal starts.
+``RouteObserver`` diffs the discovered route set whenever the reloader reports a change it judges, started by the ``autoreload_started`` signal.
+Under Watchman it watches ``**/*.djx`` of the page and component roots and judges each ``file_changed`` with no thread of its own, restarting through ``trigger_reload`` when the route set moved.
+Under another reloader a thread walks each root once a second and touches a sentinel file registered with the reloader through ``watch_dir``.
 A per-tree signature of directory mtimes and directory count gates the rescan, so an unchanged tree reuses the cached route set.
-When a page, an intercepting page, or a ``template.djx`` beside a ``page.py`` appears or goes, the observer touches a sentinel file registered with the reloader through ``watch_dir``, so Django's stat and Watchman reloaders both restart, while an edit to an existing template never restarts.
+When a page, an intercepting page, or a ``template.djx`` beside a ``page.py`` appears or goes, the server restarts, while an edit to an existing template never restarts.
+The sentinel lives in ``<tmp>/next-routes-<pid>``, named after the ``runserver`` process every reloading child shares, created ``0700`` for the user alone, reused by a restarted child, and removed by ``runserver`` on every exit.
+``sentinel_directory(pid)`` names that directory and ``remove_sentinel_directory(pid)`` removes it.
 See :doc:`/content/internals/autoreload` for what the reloader watches.
 
 .. automodule:: next.server.autoreload

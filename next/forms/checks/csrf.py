@@ -1,18 +1,26 @@
-"""System checks for how a page delivers the CSRF token to its forms."""
+"""System checks for how a page delivers the CSRF token and how actions enforce it."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, cast
 
+from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
 from next.csrf import CsrfDelivery, csrf_delivery
-from next.forms.codes import W_FORMS_CSRF_EAGER_SHARED_PAGE, W_FORMS_CSRF_FIELD_DEFERRED
+from next.forms.autodiscover import declare_every_action
+from next.forms.backends import CSRF_ENFORCED_ATTR
+from next.forms.codes import (
+    E_FORMS_ACTION_ROUTE_CSRF_EXEMPT,
+    W_FORMS_CSRF_EAGER_SHARED_PAGE,
+    W_FORMS_CSRF_FIELD_DEFERRED,
+)
 from next.forms.manager import form_action_manager
 from next.forms.nodes import FormNode
 from next.pages.checks.composed import iter_composed_pages
 from next.pages.checks.responses import renders_runtime, shared_pages, shared_warning
+from next.utils import middleware_listed
 
 
 if TYPE_CHECKING:
@@ -39,7 +47,7 @@ def _posts_bare(node: FormNode, page_path: Path) -> bool:
         if name is None
         else form_action_manager.get_action_meta(name, page_path=str(page_path))
     )
-    return meta is None or not meta.get("requires_runtime", False)
+    return meta is None or not meta.requires_runtime
 
 
 def _forms(template: Template) -> list[FormNode]:
@@ -112,6 +120,7 @@ def check_shared_page_forms(*args: object, **kwargs: object) -> list[CheckMessag
 
     A page a CDN may store is checked under every mode, a private one under `"lazy"`.
     """
+    declare_every_action()
     warnings: list[CheckMessage] = []
     shared: set[Path] = set()
     for page_path, template in shared_pages():
@@ -126,4 +135,35 @@ def check_shared_page_forms(*args: object, **kwargs: object) -> list[CheckMessag
     return warnings
 
 
-__all__ = ["check_shared_page_forms", "literal_action"]
+_CSRF_MIDDLEWARE: Final = "django.middleware.csrf.CsrfViewMiddleware"
+
+
+def _unguarded(view: object, *, middleware: bool) -> bool:
+    """Whether no CSRF check runs before `view`, exempt or unprotected."""
+    if getattr(view, "csrf_exempt", False):
+        return True
+    return not middleware and not getattr(view, CSRF_ENFORCED_ATTR, False)
+
+
+@register(Tags.security, NEXT)
+def check_action_routes_csrf(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Flag a route of a form action backend that no CSRF check guards."""
+    middleware = middleware_listed(settings.MIDDLEWARE or (), _CSRF_MIDDLEWARE)
+    return [
+        E_FORMS_ACTION_ROUTE_CSRF_EXEMPT.emit(
+            f"{type(backend).__name__} serves the form action route "
+            f"{str(pattern.pattern)!r} through a view no CSRF check guards, so a "
+            "cross-site page may post to its actions for a signed-in visitor.",
+            hint=(
+                "Wrap the view in next.forms.backends.csrf_enforced, drop its "
+                f"csrf_exempt, or list {_CSRF_MIDDLEWARE} in MIDDLEWARE."
+            ),
+            obj=type(backend),
+        )
+        for backend in form_action_manager.backends
+        for pattern in backend.generate_urls()
+        if _unguarded(pattern.callback, middleware=middleware)
+    ]
+
+
+__all__ = ["check_action_routes_csrf", "check_shared_page_forms", "literal_action"]

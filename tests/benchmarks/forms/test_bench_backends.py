@@ -22,6 +22,7 @@ class TestBenchFormActionBackend:
                         file_path=__file__,
                         scope="shared",
                         handler=noop_form_handler,
+                        public=True,
                     )
                 )
 
@@ -42,6 +43,7 @@ class TestBenchFormActionBackend:
                             file_path=__file__,
                             scope="shared",
                             handler=noop_form_handler,
+                            public=True,
                         )
                     )
 
@@ -83,6 +85,7 @@ class TestBenchScopedLookup:
                 file_path=__file__,
                 scope="page",
                 handler=noop_form_handler,
+                public=True,
             )
         )
         return backend

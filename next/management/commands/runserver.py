@@ -29,6 +29,7 @@ from next.server.asgi import (
     serve_development,
     speaks_websocket,
 )
+from next.server.autoreload import remove_sentinel_directory
 
 
 _STATICFILES = "django.contrib.staticfiles"
@@ -72,6 +73,17 @@ class Command(StaticfilesRunserverCommand):
         if apps.is_installed(_STATICFILES):
             return super().get_handler(*args, **options)
         return RunserverCommand.get_handler(self, *args, **options)
+
+    @override
+    def run(self, **options: Any) -> None:
+        """Serve as Django does, then remove the route sentinel the children shared.
+
+        A child that ends in `os._exit` runs no cleanup, so its reloading parent does.
+        """
+        try:
+            super().run(**options)
+        finally:
+            remove_sentinel_directory(os.getpid())
 
     @override
     def inner_run(self, *args: Any, **options: Any) -> None:

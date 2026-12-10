@@ -12,26 +12,17 @@ from django.urls import NoReverseMatch, Resolver404, resolve
 
 from next.caches import FRAMEWORK
 from next.checks import NEXT, SEO, register
-from next.checks.common import (
-    WALK_HINT,
-    class_problem,
-    errors_for_unknown_keys,
-    get_page_roots,
-    get_route_manager,
-    page_tree_skip_names,
-)
+from next.checks.common import WALK_HINT
 from next.conf import import_class_cached, next_framework_settings
+from next.conf.checks import errors_for_unknown_keys
+from next.conf.imports import class_problem
 from next.csrf import csrf_url, csrf_view
+from next.discovery import get_page_roots, get_route_manager, page_tree_skip_names
 from next.forms.uid import URL_NAME_FORM_ACTION, reverse_form_action
+from next.grammar import is_route_group
 from next.pages.access import routed_pages
 from next.ports import form_routes_slot
-from next.utils import (
-    UNMOUNTED,
-    PageRoot,
-    is_route_group,
-    missing_dirs_trees,
-    resolve_base_dir,
-)
+from next.utils import UNMOUNTED, PageRoot, missing_dirs_trees, resolve_base_dir
 
 from .backends import (
     FILE_ROUTER_CONFIG_KEYS,

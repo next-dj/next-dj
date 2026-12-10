@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from next.bridge import deadline
+from next.bridge import deadline, request
 from next.defer.coordinator import runner
 from next.defer.coordinator.drivers import base, loop, thread
 from next.defer.manager import defer_manager
@@ -47,12 +47,15 @@ def pools() -> Iterator[Callable[[int], CountingPool]]:
 
 
 @pytest.fixture()
-def hold_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[threading.Event], None]:
-    """Stop the clock the coordinator reads until the given event is set."""
+def hold_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Stop the clock the coordinator reads until the given event is set.
 
-    def hold(moving: threading.Event) -> None:
-        clock = HeldClock(moving)
-        for module in (base, deadline, loop, thread, runner):
+    A `jump` then moves it that many seconds at once.
+    """
+
+    def hold(moving: threading.Event, jump: float = 0.0) -> None:
+        clock = HeldClock(moving, jump)
+        for module in (base, deadline, loop, request, thread, runner):
             monkeypatch.setattr(module, "time", clock)
 
     return hold

@@ -17,7 +17,7 @@ from django.conf import settings
 from next.boundaries.options import BoundaryOptions
 from next.bridge.context import ContextSnapshot
 from next.bridge.tasks import StealableTask
-from next.caches import FORK
+from next.caches import FORK, lock
 from next.defer.coordinator import runner
 from next.defer.coordinator.machine import (
     Abandon,
@@ -37,6 +37,7 @@ from next.defer.ledger import ResponseJobs
 from next.defer.manager import defer_manager
 from next.defer.markers import Lane, LaneFacts, LaneRule, ServerKind, Timing
 from next.defer.policy import InlineNotice
+from next.defer.signals import boundary_jobs_cut
 from next.deps.loader import CountedJob, count_job
 from next.deps.scope import RequestScope
 
@@ -132,7 +133,9 @@ class Run:
     """
 
     __slots__ = (
+        "_lock",
         "abandoned",
+        "busy",
         "closed",
         "counted",
         "lane",
@@ -150,10 +153,27 @@ class Run:
         self.lane = lane
         self.queued = queued
         self.abandoned = False
+        self.busy = False
         self.closed = False
         self.reported: set[str] = set()
         self.work: StealableTask[None] | None = None
         self.counted = Counted(scope, max(task.deadline for task in unit.tasks))
+        self._lock = lock()
+
+    def begin(self) -> bool:
+        """Mark a job of the unit running, false once the driver left the unit."""
+        with self._lock:
+            self.busy = not self.abandoned
+            return self.busy
+
+    def done(self) -> None:
+        """Mark the running job of the unit returned."""
+        self.busy = False
+
+    def leave(self) -> None:
+        """Mark the unit left, so no job of it starts from now on."""
+        with self._lock:
+            self.abandoned = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,11 +237,22 @@ class Driver(ABC):
     _machine: Machine
     _runtime: Runtime
 
-    def __init__(self, owner: Owner, session: ResponseJobs, server: ServerKind) -> None:
-        """Hold the session, building nothing before the first batch is asked for."""
+    def __init__(
+        self,
+        owner: Owner,
+        session: ResponseJobs,
+        server: ServerKind,
+        *,
+        buffered: bool = False,
+    ) -> None:
+        """Hold the session, building nothing before the first batch is asked for.
+
+        `buffered` says the consumer writes nothing before the last batch.
+        """
         self._owner = owner
         self._session = session
         self._server = server
+        self._buffered = buffered
         self._runs: dict[str, Run] = {}
         self._running: set[Run] = set()
         self._pending: deque[Command] = deque()
@@ -252,6 +283,7 @@ class Driver(ABC):
             defer_manager.admission(),
             deadline=session.deadline,
             coalesce=self._owner.coalesce,
+            buffered=self._buffered,
         )
         self._opened = True
         self._take(self._machine.start(self._executor.capacity(), time.monotonic()))
@@ -343,11 +375,11 @@ class Driver(ABC):
         unit = run.unit
         counted = run.counted
         for task in unit.tasks:
-            if run.abandoned:
+            if not run.begin():
                 return
             counted.start()
-            self._post(
-                runner.run(
+            try:
+                report = runner.run(
                     self._runtime,
                     unit.id,
                     task,
@@ -356,7 +388,9 @@ class Driver(ABC):
                     queued=run.queued,
                     count=counted.job,
                 )
-            )
+            finally:
+                run.done()
+            self._post(report)
 
     def _refuse(self, run: Run, error: BaseException) -> None:
         self._shut(run)
@@ -383,7 +417,9 @@ class Driver(ABC):
         self._runs[report.unit].reported.add(report.job)
         now = time.monotonic()
         self._take(
-            self._machine.finished(report.job, report.result, report.timing, now)
+            self._machine.finished(
+                report.job, report.result, report.timing, now, ended=report.ended
+            )
         )
 
     def _closed(self, run: Run, error: BaseException | None) -> None:
@@ -397,14 +433,14 @@ class Driver(ABC):
                 self._report(Report(unit.id, task.job.id, missing, timing))
 
     def _drop(self, run: Run) -> None:
-        """Leave a unit, dropping its pool work no thread claimed yet."""
+        """Leave a unit, cancelling its pool work no thread claimed yet."""
         if run.abandoned or run.closed:
             return
-        run.abandoned = True
+        run.leave()
         self._running.discard(run)
         work = run.work
         if work is not None:
-            self._executor.steal(work)
+            self._executor.cancel(work)
 
     def _acknowledge(self) -> None:
         self._take(self._machine.written(time.monotonic()))
@@ -427,6 +463,22 @@ class Driver(ABC):
                 )
         self._owner.finish = self._finish
         self._owner.failed = self._logged
+
+    def _cut(self, hung: int) -> dict[str, object] | None:
+        """Return what `boundary_jobs_cut` announces of a cut run, `None` for none.
+
+        `hung` counts the request-lane units the cut left running.
+        """
+        finish = self._finish
+        if finish is None or not finish.cut:
+            return None
+        if not boundary_jobs_cut.has_listeners(Machine):
+            return None
+        return {
+            "response_id": self._session.response_id,
+            "totals": finish.totals,
+            "hung": hung,
+        }
 
     def _cancel_machine(self) -> list[Command]:
         try:

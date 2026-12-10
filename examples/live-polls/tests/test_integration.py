@@ -256,10 +256,13 @@ class TestVoteAction:
         assert choice.votes == rounds
 
     def test_signal_payload_carries_form_and_url_kwargs(
-        self, next_client: NextClient, poll: Poll
+        self, next_client: NextClient, poll: Poll, django_capture_on_commit_callbacks
     ) -> None:
         choice = poll.choices.get(text="Tabs")
-        with SignalRecorder(action_dispatched) as recorder:
+        with (
+            SignalRecorder(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             response = next_client.post_action(
                 "vote_form",
                 {"poll": poll.pk, "choice": choice.pk},

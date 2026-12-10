@@ -63,8 +63,8 @@ DOM_EVENTS = (
 EVENT_BRIDGE = """
 (() => {
   window.__nextEvents = [];
-  const record = (name, channel) => {
-    window.__nextEvents.push({ name, channel, at: Date.now() });
+  const record = (name, channel, kind) => {
+    window.__nextEvents.push({ name, channel, kind, at: Date.now() });
   };
   for (const name of %(dom)s) {
     document.addEventListener(name, () => record(name, "dom"));
@@ -89,7 +89,7 @@ EVENT_BRIDGE = """
       return;
     }
     for (const name of %(bus)s) {
-      window.Next.on(name, () => record(name, "bus"));
+      window.Next.on(name, (detail) => record(name, "bus", detail?.kind));
     }
   };
   subscribe();
@@ -355,10 +355,11 @@ def wait_for_presence(page: Page, timeout: int = 10_000) -> None:
 
 
 def _requested_count(page: Page) -> int:
-    """Return how many partial requests the bridge has recorded leaving so far."""
+    """Return how many zone and action requests the bridge has seen leave so far."""
     return page.evaluate(
         "() => (window.__nextEvents ?? [])"
-        ".filter((entry) => entry.name === 'partial:before-request').length"
+        ".filter((entry) => entry.name === 'partial:before-request'"
+        " && ['zone', 'action'].includes(entry.kind)).length"
     )
 
 

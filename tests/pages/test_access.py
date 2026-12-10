@@ -438,12 +438,11 @@ class TestLiftedRequirements:
 
         assert rule.sources == (root / "a" / "page.py",)
 
-    def test_the_view_carries_the_public_flag(self, root) -> None:
+    def test_the_view_carries_the_public_flag(self, root, client) -> None:
         write_page(root, "open", page_source("page.public()\n"))
         write_page(root, "shut", page_source())
 
         with routed(root):
-            client = Client()
             opened = client.get("/open/").resolver_match.func
             shut = client.get("/shut/").resolver_match.func
 

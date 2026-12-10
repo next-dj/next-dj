@@ -1,5 +1,4 @@
 import pytest
-from django.test import Client
 
 from next.assets.manager import get_asset_manager
 from next.partial import Patches, ZoneRenderResult
@@ -202,16 +201,18 @@ class TestZoneGetMergeIntent:
 class TestFullRenderUnchanged:
     """Without the partial switch the page render stays byte-for-byte."""
 
-    def test_full_render_keeps_zones_inline(self) -> None:
-        response = Client().get("/zoned/")
+    def test_full_render_keeps_zones_inline(self, client) -> None:
+        response = client.get("/zoned/")
         assert response.status_code == 200
         assert response["Content-Type"] == "text/html; charset=utf-8"
         body = response.content
         assert b'data-next-zone="alpha"' in body
         assert b'data-next-zone="beta"' in body
 
-    def test_full_render_paints_every_zone_and_stashes_the_skeleton(self) -> None:
-        body = Client().get("/zoned/").content.decode()
+    def test_full_render_paints_every_zone_and_stashes_the_skeleton(
+        self, client
+    ) -> None:
+        body = client.get("/zoned/").content.decode()
         assert (
             '<div data-next-zone="later" data-next-reload="loading" '
             'data-next-delay="300"><p>later hi</p></div>'
@@ -219,13 +220,13 @@ class TestFullRenderUnchanged:
         ) in body
         assert body.count("<template data-next-loading=") == 1
 
-    def test_full_render_has_no_partial_headers(self) -> None:
-        response = Client().get("/zoned/")
+    def test_full_render_has_no_partial_headers(self, client) -> None:
+        response = client.get("/zoned/")
         assert "X-Next-Version" not in response
         assert response["Content-Type"] != CONTENT_TYPE
 
-    def test_partial_switch_without_zone_falls_through(self) -> None:
-        response = Client().get("/zoned/", HTTP_X_NEXT_REQUEST="1")
+    def test_partial_switch_without_zone_falls_through(self, client) -> None:
+        response = client.get("/zoned/", HTTP_X_NEXT_REQUEST="1")
         assert response.status_code == 200
         assert response["Content-Type"] == "text/html; charset=utf-8"
 

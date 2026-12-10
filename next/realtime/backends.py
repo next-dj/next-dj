@@ -1,6 +1,7 @@
 """Broker contracts and the process-local in-memory implementation."""
 
 import asyncio
+import enum
 import itertools
 import json
 import math
@@ -10,7 +11,6 @@ import time
 from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from collections.abc import (
-    AsyncGenerator,
     AsyncIterator,
     Callable,
     Generator,
@@ -22,7 +22,6 @@ from collections.abc import (
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
-    asynccontextmanager,
     contextmanager,
 )
 from typing import Final, NamedTuple, Protocol, TypeGuard, override
@@ -31,14 +30,16 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.checks import CheckMessage
 
+from next.caches import lock, rlock
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.merge import FROZEN_DEFAULTS
-from next.conf.shapes import require
+from next.conf.shapes import is_int, require
 from next.partial.envelope import Envelope
-from next.utils import is_int
 
-from .codes import E_REALTIME_MEMORY_QUEUE_SIZE_INVALID
-from .lifecycle import apublished, published
+from .codes import E_REALTIME_BROKER_QUEUE_SIZE_INVALID
+from .errors import BrokerConnectionError
+from .hub import BrokerFeed, Hubs
+from .lifecycle import apublished, log_failures, published
 from .messages import Message, Position, validate_topic, validate_topics
 from .replay import INCOMPLETE, Replay, replay_after, replay_window
 from .roster import (
@@ -49,11 +50,14 @@ from .roster import (
     encode_member,
     presence_envelope,
 )
+from .signals import message_dropped
 
 
 _NEVER_PUBLISHED = Position(epoch="", seq=0)
 _QUEUE_SIZE: Final[int] = FROZEN_DEFAULTS["REALTIME"]["BROKER"]["OPTIONS"]["QUEUE_SIZE"]
 _MEMORY_OPTIONS: Final = frozenset({"QUEUE_SIZE"})
+_CLOSED: Final = "The memory broker closed, so its subscribers have to reconnect."
+_BEHIND: Final = "An event loop fell a whole queue behind the memory broker."
 BROKER_OPTIONS: Final = "NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']"
 """The setting path the option checks of every built-in broker report against."""
 
@@ -68,20 +72,40 @@ def valid_broker_options(value: object) -> TypeGuard[Mapping[str, object] | None
     return value is None or isinstance(value, Mapping)
 
 
+def queue_size_errors(options: Mapping[str, object]) -> list[CheckMessage]:
+    """Report a `QUEUE_SIZE` option that is no positive whole number of messages."""
+    if valid_queue_size(options.get("QUEUE_SIZE", _QUEUE_SIZE)):
+        return []
+    return [
+        E_REALTIME_BROKER_QUEUE_SIZE_INVALID.emit(
+            f"{BROKER_OPTIONS}['QUEUE_SIZE'] must be a positive integer.", obj=settings
+        )
+    ]
+
+
 class BrokerBackend(ABC):
-    """Fans published envelopes out to subscribers of one or more topics."""
+    """Fans published envelopes out to subscribers of one or more topics.
+
+    Asynchronous streams read through the hub of their event loop, fed by `open_feed`.
+    """
 
     def __init__(self, config: Mapping[str, object] | None = None) -> None:
-        """Read backend options from its settings entry."""
+        """Read backend options from its settings entry, `QUEUE_SIZE` among them."""
         options = None if config is None else config.get("OPTIONS")
         held = require(BROKER_OPTIONS, options, valid_broker_options, "a mapping")
         self.options: Mapping[str, object] = {} if held is None else held
+        self.queue_size = require(
+            f"{BROKER_OPTIONS}['QUEUE_SIZE']",
+            self.options.get("QUEUE_SIZE", _QUEUE_SIZE),
+            valid_queue_size,
+            "a positive whole number of messages",
+        )
+        self.hubs = Hubs(self.open_feed, size=self.queue_size, dropped=self.dropped)
 
     @classmethod
     def check_options(cls, options: Mapping[str, object]) -> list[CheckMessage]:
         """Return the system check messages for the `OPTIONS` this backend reads."""
-        del options
-        return []
+        return queue_size_errors(options)
 
     @classmethod
     def check_deployment(cls, options: Mapping[str, object]) -> list[CheckMessage]:
@@ -98,11 +122,16 @@ class BrokerBackend(ABC):
         return envelope
 
     @abstractmethod
-    def publish(self, topic: str, envelope: Envelope) -> Message:
-        """Publish an envelope and return its broker-assigned message."""
+    def publish(self, topic: str, envelope: Envelope, *, gap: int = 0) -> Message:
+        """Publish an envelope and return its broker-assigned message.
+
+        `gap` numbers the message that many past the next sequence, for lost publishes.
+        """
 
     @abstractmethod
-    async def apublish(self, topic: str, envelope: Envelope) -> Message:
+    async def apublish(
+        self, topic: str, envelope: Envelope, *, gap: int = 0
+    ) -> Message:
         """Publish an envelope through the asynchronous backend API."""
 
     def broadcast(self, topic: str, envelope: Envelope) -> Message:
@@ -119,11 +148,27 @@ class BrokerBackend(ABC):
     ) -> AbstractContextManager[Iterator[Message | None]]:
         """Subscribe until the context exits, yielding `None` on timeout."""
 
-    @abstractmethod
     def asubscribe(
         self, topics: Sequence[str], *, timeout: float
     ) -> AbstractAsyncContextManager[AsyncIterator[Message | None]]:
-        """Subscribe asynchronously until the context exits."""
+        """Subscribe through the running loop's hub until the context exits."""
+        selected = validate_topics(topics, at_least_one=True)
+        return self.hubs.get().subscription(selected, wait=timeout)
+
+    def open_feed(self, probe: float) -> BrokerFeed:
+        """Open the multiplexed subscription the hub of the running loop reads.
+
+        `probe` is the idle time after which the feed checks the broker still answers.
+        """
+        msg = f"{type(self).__qualname__} opens no feed, so it overrides asubscribe()."
+        raise NotImplementedError(msg)
+
+    def dropped(self, message: Message, count: int) -> None:
+        """Send `message_dropped` for a message `count` full queues made room for."""
+        responses = message_dropped.send_robust(
+            sender=type(self), topic=message.topic, message=message, count=count
+        )
+        log_failures("message_dropped", responses, "topic", message.topic)
 
     @abstractmethod
     def positions(self, topics: Sequence[str]) -> dict[str, Position]:
@@ -134,16 +179,27 @@ class BrokerBackend(ABC):
         """Return the latest topic positions through the asynchronous API."""
 
     def close(self) -> None:
-        """Release connections and threads held by the backend."""
-        return
+        """Release connections and threads held by the backend, its hubs too."""
+        self.hubs.close()
 
     async def aclose(self) -> None:
         """Release backend resources from an event loop, `close` run on the pool."""
+        await self.hubs.aclose()
         await sync_to_async(self.close, thread_sensitive=False)()
 
 
+class _Queued(enum.Enum):
+    """What enqueueing one message did to a subscriber."""
+
+    KEPT = "kept"
+    DROPPED = "dropped"
+    GONE = "gone"
+
+
 class _Subscriber(Protocol):
-    def enqueue(self, message: Message) -> bool: ...
+    def enqueue(self, message: Message) -> _Queued: ...
+
+    def close(self, reason: str) -> None: ...
 
 
 class _Logged(NamedTuple):
@@ -161,77 +217,127 @@ class _Entry(NamedTuple):
 
 
 class _SyncSubscriber:
+    """The bounded queue a blocking stream reads, dropping its oldest when full."""
+
     def __init__(self, size: int) -> None:
+        self.size = size
         self.queue: deque[Message] = deque(maxlen=size)
         self.condition = threading.Condition()
+        self.closed: str | None = None
 
-    def enqueue(self, message: Message) -> bool:
-        """Buffer one message and wake the blocked reader, True as no loop can close."""
+    def enqueue(self, message: Message) -> _Queued:
+        """Buffer one message and wake the reader, dropping the oldest when full."""
         with self.condition:
+            full = len(self.queue) == self.size
             self.queue.append(message)
             self.condition.notify()
-        return True
+        return _Queued.DROPPED if full else _Queued.KEPT
+
+    def close(self, reason: str) -> None:
+        """End the stream once its queue is read."""
+        with self.condition:
+            self.closed = reason
+            self.condition.notify()
 
 
-class _AsyncSubscriber:
+class _Ingress:
+    """The one queue a loop's hub reads from the memory broker, on any thread.
+
+    A queue that fills up fails the feed, so the streams of a stalled loop resync.
+    """
+
     def __init__(self, loop: asyncio.AbstractEventLoop, size: int) -> None:
         self.loop = loop
-        self.queue: deque[Message] = deque(maxlen=size)
-        self.lock = threading.Lock()
+        self.size = size
+        self.queue: deque[Message] = deque()
+        self.lock = lock()
         self.wake = asyncio.Event()
         self.wake_scheduled = False
+        self.closed: str | None = None
 
-    def enqueue(self, message: Message) -> bool:
+    def enqueue(self, message: Message) -> _Queued:
         """Buffer one message and schedule at most one loop wakeup."""
         with self.lock:
-            self.queue.append(message)
+            if self.closed is None:
+                if len(self.queue) >= self.size:
+                    self.closed = _BEHIND
+                else:
+                    self.queue.append(message)
             if self.wake_scheduled:
-                return True
+                return _Queued.KEPT
             self.wake_scheduled = True
+        return _Queued.KEPT if self._schedule() else _Queued.GONE
+
+    def close(self, reason: str) -> None:
+        """Fail the feed once its queue is read, from any thread."""
+        with self.lock:
+            if self.closed is None:
+                self.closed = reason
+            if self.wake_scheduled:
+                return
+            self.wake_scheduled = True
+        self._schedule()
+
+    def _schedule(self) -> bool:
+        """Wake the loop, False once it closed and nothing reads this queue again."""
         try:
             self.loop.call_soon_threadsafe(self._notify)
         except RuntimeError:
-            with self.lock:
-                self.wake_scheduled = False
             return False
         return True
 
     def _notify(self) -> None:
-        """Wake the async reader when a publisher has buffered messages."""
+        """Wake the hub's reader once a publisher buffered messages."""
         with self.lock:
             self.wake_scheduled = False
-            if self.queue:
-                self.wake.set()
+        self.wake.set()
 
-    async def get(self, wait_seconds: float) -> Message | None:
-        """Return the oldest buffered message, or `None` when the wait expires."""
+    async def drain(self, wait: float) -> tuple[Message, ...]:
+        """Return every buffered message, none once `wait` passes without one."""
+        with self.lock:
+            batch = tuple(self.queue)
+            self.queue.clear()
+            closed = self.closed
+            self.wake.clear()
+        if batch:
+            return batch
+        if closed is not None:
+            raise BrokerConnectionError(closed)
         try:
-            async with asyncio.timeout(wait_seconds):
+            async with asyncio.timeout(wait):
                 await self.wake.wait()
         except TimeoutError:
-            return None
-        with self.lock:
-            message = self.queue.popleft() if self.queue else None
-            if not self.queue:
-                self.wake.clear()
-            return message
+            return ()
+        return await self.drain(0)
 
 
-def _since_idle(
-    logged: tuple[_Entry, ...], now: float, ttl: float
-) -> tuple[Message, ...]:
-    """Keep the messages written since the log last sat a whole TTL without a write.
+class _MemoryFeed(BrokerFeed):
+    """The hub feed of one loop, registered as a single subscriber of its topics."""
 
-    A write after such a pause restarts the log, as the expiry of a Redis key does.
-    """
-    if not logged or now - logged[-1].at >= ttl:
-        return ()
-    start = 0
-    for index in range(len(logged) - 1, 0, -1):
-        if logged[index].at - logged[index - 1].at >= ttl:
-            start = index
-            break
-    return tuple(entry.message for entry in logged[start:])
+    def __init__(self, broker: "MemoryBroker", probe: float) -> None:
+        self._broker = broker
+        self._probe = probe
+        self._ingress = _Ingress(asyncio.get_running_loop(), broker.queue_size)
+
+    @override
+    async def listen(self, topics: Sequence[str]) -> None:
+        """Register the loop for the topics, live from this call on."""
+        self._broker.register(topics, self._ingress)
+
+    @override
+    async def unlisten(self, topics: Sequence[str]) -> None:
+        """Unregister the loop from the topics."""
+        self._broker.unregister(topics, self._ingress)
+
+    @override
+    async def receive(self) -> Sequence[Message]:
+        """Return the batch publishers queued since the last call."""
+        return await self._ingress.drain(self._probe)
+
+    @override
+    async def aclose(self) -> None:
+        """Unregister the loop from every topic."""
+        self._broker.detach(self._ingress)
 
 
 class _Roster:
@@ -384,15 +490,9 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         `clock` times expiry and presence, while `published_at` stays the wall clock.
         """
         super().__init__(config)
-        self._queue_size = require(
-            f"{BROKER_OPTIONS}['QUEUE_SIZE']",
-            self.options.get("QUEUE_SIZE", _QUEUE_SIZE),
-            valid_queue_size,
-            "a positive whole number of messages",
-        )
         self.clock = clock
         self.replay_size, self.replay_ttl = replay_window(replay)
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._positions: dict[str, _Logged] = {}
         self._logs: defaultdict[str, deque[_Entry]] = defaultdict(self._new_log)
         self._sweep_at = -math.inf
@@ -412,18 +512,14 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
             if cls is MemoryBroker
             else []
         )
-        if not valid_queue_size(options.get("QUEUE_SIZE", _QUEUE_SIZE)):
-            errors.append(
-                E_REALTIME_MEMORY_QUEUE_SIZE_INVALID.emit(
-                    f"{BROKER_OPTIONS}['QUEUE_SIZE'] must be a positive integer.",
-                    obj=settings,
-                )
-            )
-        return errors
+        return [*errors, *queue_size_errors(options)]
 
     @override
-    def publish(self, topic: str, envelope: Envelope) -> Message:
-        """Assign a topic sequence and notify all local subscribers."""
+    def publish(self, topic: str, envelope: Envelope, *, gap: int = 0) -> Message:
+        """Assign a topic sequence and notify all local subscribers.
+
+        A fresh epoch starts at 1 whatever the gap, its cursors all being new anyway.
+        """
         envelope = self.validate_publication(topic, envelope)
         with self._lock:
             now = self.clock()
@@ -433,7 +529,7 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
             position = (
                 Position(secrets.token_hex(8), 1)
                 if current is _NEVER_PUBLISHED
-                else Position(current.epoch, current.seq + 1)
+                else Position(current.epoch, current.seq + 1 + gap)
             )
             self._positions[topic] = _Logged(position, now)
             message = Message(
@@ -441,7 +537,9 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
             )
             if self.replay_size:
                 self._logs[topic].append(_Entry(message, now))
-            self._fan_out(topic, message)
+            dropped = self._fan_out(topic, message)
+        if dropped:
+            self.dropped(message, dropped)
         return message
 
     @override
@@ -450,14 +548,26 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         envelope = self.validate_publication(topic, envelope)
         with self._lock:
             message = Message(topic, 0, envelope, time.time())
-            self._fan_out(topic, message)
+            dropped = self._fan_out(topic, message)
+        if dropped:
+            self.dropped(message, dropped)
         return message
 
-    def _fan_out(self, topic: str, message: Message) -> None:
-        """Queue a message for every subscriber of its topic, under the broker lock."""
+    def _fan_out(self, topic: str, message: Message) -> int:
+        """Queue a message for every subscriber of its topic, counting the drops.
+
+        A loop's hub is one subscriber, its own streams' drops it reports itself.
+        """
+        dropped = 0
         for subscriber in tuple(self._subscribers.get(topic, ())):
-            if not subscriber.enqueue(message):
-                self._remove_subscriber(subscriber)
+            queued = subscriber.enqueue(message)
+            if queued is _Queued.KEPT:
+                continue
+            if queued is _Queued.DROPPED:
+                dropped += 1
+            else:
+                self.detach(subscriber)
+        return dropped
 
     def _position(self, topic: str, now: float) -> Position:
         """Return the position of a topic, never published once a TTL passed idle."""
@@ -485,21 +595,31 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
         return deque(maxlen=self.replay_size)
 
     @override
-    async def apublish(self, topic: str, envelope: Envelope) -> Message:
+    async def apublish(
+        self, topic: str, envelope: Envelope, *, gap: int = 0
+    ) -> Message:
         """Publish with the same ordering and fan-out contract as `publish`."""
-        return self.publish(topic, envelope)
+        return self.publish(topic, envelope, gap=gap)
 
     def replay(self, topic: str, after: Position) -> Replay:
-        """Return the logged messages after a cursor, incomplete on any gap."""
+        """Return the logged messages after a cursor, incomplete on any gap.
+
+        Only the missed tail is copied under the lock, an idle TTL restarting the epoch.
+        """
         validate_topic(topic)
         if not self.replay_size:
             return INCOMPLETE
         with self._lock:
-            now = self.clock()
-            current = self._position(topic, now)
-            log = self._logs.get(topic)
-            logged = () if log is None else tuple(log)
-        return replay_after(after, current, _since_idle(logged, now, self.replay_ttl))
+            current = self._position(topic, self.clock())
+            missed = current.seq - after.seq
+            if after.epoch != current.epoch or missed < 0:
+                return INCOMPLETE
+            log = self._logs.get(topic, ())
+            if missed > len(log):
+                return INCOMPLETE
+            tail = [entry.message for entry in itertools.islice(reversed(log), missed)]
+        tail.reverse()
+        return replay_after(after, current, tail)
 
     async def areplay(self, topic: str, after: Position) -> Replay:
         """Replay without leaving the event loop, the log lives in this process."""
@@ -520,6 +640,20 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
             claimed = roster.version != roster.published and self._claim(topic, now)
         if claimed:
             self.schedule_presence(topic)
+
+    def touch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch a connection on every topic at once, returning those with no record."""
+        return tuple(
+            topic for topic in topics if not self.touch(topic, connection, ttl)
+        )
+
+    async def atouch_all(
+        self, topics: Sequence[str], connection: str, ttl: float
+    ) -> tuple[str, ...]:
+        """Touch every topic without leaving the event loop."""
+        return self.touch_all(topics, connection, ttl)
 
     def touch(self, topic: str, connection: str, ttl: float) -> bool:
         """Move a connection's deadline, pruning the topic's expired ones first."""
@@ -625,13 +759,27 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
 
     @override
     def close(self) -> None:
-        """Broadcast the pending snapshots and stop the presence schedule."""
+        """Broadcast the pending snapshots, then end every subscriber's stream."""
         self.presence_schedule.close()
+        self._detach_all()
+        super().close()
 
     @override
     async def aclose(self) -> None:
-        """Announce the pending snapshots without blocking the loop, then stop."""
+        """Announce the pending snapshots off the loop's thread, then end streams."""
         await self.presence_schedule.aclose(self.aannounce_presence)
+        self._detach_all()
+        await self.hubs.aclose()
+
+    def _detach_all(self) -> None:
+        """Close and forget every subscriber, so none outlives the broker."""
+        with self._lock:
+            held = {
+                s for subscribers in self._subscribers.values() for s in subscribers
+            }
+            self._subscribers.clear()
+        for subscriber in held:
+            subscriber.close(_CLOSED)
 
     @override
     def subscribe(
@@ -639,15 +787,15 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
     ) -> AbstractContextManager[Iterator[Message | None]]:
         """Return a context manager for a blocking subscription iterator."""
         selected = validate_topics(topics, at_least_one=True)
-        subscriber = _SyncSubscriber(self._queue_size)
+        subscriber = _SyncSubscriber(self.queue_size)
 
         @contextmanager
         def subscription() -> Generator[Iterator[Message | None]]:
-            self._register(selected, subscriber)
+            self.register(selected, subscriber)
             try:
                 yield self._sync_messages(subscriber, timeout)
             finally:
-                self._unregister(selected, subscriber)
+                self.unregister(selected, subscriber)
 
         return subscription()
 
@@ -656,42 +804,27 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
     ) -> Iterator[Message | None]:
         while True:
             with subscriber.condition:
-                if not subscriber.queue:
+                if not subscriber.queue and subscriber.closed is None:
                     subscriber.condition.wait(timeout)
                 message = subscriber.queue.popleft() if subscriber.queue else None
+                closed = subscriber.closed
+            if message is None and closed is not None:
+                raise BrokerConnectionError(closed)
             yield message
 
     @override
-    def asubscribe(
-        self, topics: Sequence[str], *, timeout: float
-    ) -> AbstractAsyncContextManager[AsyncIterator[Message | None]]:
-        """Return a context manager for a bounded asynchronous subscription."""
-        selected = validate_topics(topics, at_least_one=True)
-        loop = asyncio.get_running_loop()
-        subscriber = _AsyncSubscriber(loop, self._queue_size)
+    def open_feed(self, probe: float) -> BrokerFeed:
+        """Open the running loop's feed, one subscriber the broker queues for."""
+        return _MemoryFeed(self, probe)
 
-        @asynccontextmanager
-        async def subscription() -> AsyncGenerator[AsyncIterator[Message | None]]:
-            self._register(selected, subscriber)
-            try:
-                yield self._async_messages(subscriber, timeout)
-            finally:
-                self._unregister(selected, subscriber)
-
-        return subscription()
-
-    async def _async_messages(
-        self, subscriber: _AsyncSubscriber, wait_seconds: float
-    ) -> AsyncIterator[Message | None]:
-        while True:
-            yield await subscriber.get(wait_seconds)
-
-    def _register(self, topics: Iterable[str], subscriber: _Subscriber) -> None:
+    def register(self, topics: Iterable[str], subscriber: _Subscriber) -> None:
+        """Queue every later message of `topics` for `subscriber`."""
         with self._lock:
             for topic in topics:
                 self._subscribers[topic].add(subscriber)
 
-    def _unregister(self, topics: Iterable[str], subscriber: _Subscriber) -> None:
+    def unregister(self, topics: Iterable[str], subscriber: _Subscriber) -> None:
+        """Stop queueing the messages of `topics` for `subscriber`."""
         with self._lock:
             for topic in topics:
                 subscribers = self._subscribers.get(topic)
@@ -701,11 +834,13 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
                 if not subscribers:
                     self._subscribers.pop(topic, None)
 
-    def _remove_subscriber(self, subscriber: _Subscriber) -> None:
-        for subscribed_topic, subscribers in tuple(self._subscribers.items()):
-            subscribers.discard(subscriber)
-            if not subscribers:
-                self._subscribers.pop(subscribed_topic, None)
+    def detach(self, subscriber: _Subscriber) -> None:
+        """Stop queueing any message for `subscriber`."""
+        with self._lock:
+            for topic, subscribers in tuple(self._subscribers.items()):
+                subscribers.discard(subscriber)
+                if not subscribers:
+                    self._subscribers.pop(topic, None)
 
     @override
     def positions(self, topics: Sequence[str]) -> dict[str, Position]:
@@ -725,6 +860,7 @@ __all__ = [
     "BROKER_OPTIONS",
     "BrokerBackend",
     "MemoryBroker",
+    "queue_size_errors",
     "valid_broker_options",
     "valid_queue_size",
 ]

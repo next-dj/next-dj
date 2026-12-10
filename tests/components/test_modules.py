@@ -1,4 +1,5 @@
 import os
+import threading
 from pathlib import Path
 from types import TracebackType
 from unittest.mock import patch
@@ -6,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from django.test import Client, override_settings
 
+from next.caches import DEFAULT_CACHE_SIZE
 from next.components import components_manager, modules
 from next.components.modules import (
     Loaded,
@@ -23,6 +25,7 @@ from tests.support import rewrite_in_tick, routed, touch_later
 from tests.support.access import COMPONENTS
 from tests.support.components import CALLS
 from tests.support.trees import layout_root, templated_page
+from tests.support.waits import QUIET, WAIT
 
 
 BODIES_THAT_RAISE = [
@@ -182,10 +185,89 @@ class TestTheLoadIsShared:
         won = Loaded(None)
 
         with (
-            patch.object(modules, "_FILL_LOCK", _WonElsewhere(path, won)),
+            patch.object(modules, "_FILLS", _WonElsewhere(path, won)),
             patch.object(modules, "_execute", side_effect=AssertionError),
         ):
             assert component_load(path) is won
+
+
+class TestFillLocks:
+    """Each file loads under a lock of its own, so one slow file holds up no other."""
+
+    def test_a_file_runs_once_while_more_files_than_any_bound_load_around_it(
+        self, tmp_path: Path
+    ) -> None:
+        held = tmp_path / "held.py"
+        entered, rerun, release = (threading.Event() for _ in range(3))
+        runs: list[Path] = []
+
+        def execute(path: Path) -> Loaded:
+            runs.append(path)
+            if path == held:
+                if entered.is_set():
+                    rerun.set()
+                entered.set()
+                release.wait(WAIT)
+            return Loaded(None, stamp=1)
+
+        with patch.object(modules, "_execute", side_effect=execute):
+            first = threading.Thread(target=component_load, args=(held,))
+            second = threading.Thread(target=component_load, args=(held,))
+            first.start()
+            try:
+                assert entered.wait(WAIT)
+                for index in range(DEFAULT_CACHE_SIZE + 1):
+                    component_load(tmp_path / f"{index}.py")
+                second.start()
+                assert not rerun.wait(QUIET)
+            finally:
+                release.set()
+                first.join(WAIT)
+            second.join(WAIT)
+        assert runs.count(held) == 1
+        assert len(modules._FILLS) == 0
+
+    def test_a_slow_load_holds_up_no_other_file(self, tmp_path: Path) -> None:
+        slow, quick = tmp_path / "slow.py", tmp_path / "quick.py"
+        entered, release = threading.Event(), threading.Event()
+
+        def execute(path: Path) -> Loaded:
+            if path == slow:
+                entered.set()
+                release.wait(WAIT)
+            return Loaded(None, stamp=1)
+
+        with patch.object(modules, "_execute", side_effect=execute):
+            worker = threading.Thread(target=component_load, args=(slow,))
+            worker.start()
+            try:
+                assert entered.wait(WAIT)
+                assert component_load(quick) == Loaded(None, stamp=1)
+                assert not release.is_set()
+            finally:
+                release.set()
+                worker.join(WAIT)
+        assert not worker.is_alive()
+
+    def test_a_module_that_loads_another_while_it_runs_gets_it(
+        self, tmp_path: Path
+    ) -> None:
+        inner = tmp_path / "inner" / "component.py"
+        outer = tmp_path / "outer" / "component.py"
+        inner.parent.mkdir()
+        outer.parent.mkdir()
+        inner.write_text("VALUE = 'inner'\n")
+        outer.write_text(
+            "from pathlib import Path\n"
+            "from next.components.modules import load_component_module\n"
+            f"INNER = load_component_module(Path({str(inner)!r}))\n"
+        )
+
+        loaded = load_component_module(outer)
+
+        assert loaded is not None
+        assert loaded.INNER is load_component_module(inner)
+        assert loaded.INNER.VALUE == "inner"
 
 
 class _WonElsewhere:
@@ -195,6 +277,10 @@ class _WonElsewhere:
         """Hold the load the winning thread would have stored."""
         self.path = path
         self.entry = entry
+
+    def hold(self, key: Path) -> "_WonElsewhere":
+        assert key == self.path
+        return self
 
     def __enter__(self) -> None:
         modules._LOADS[self.path] = self.entry

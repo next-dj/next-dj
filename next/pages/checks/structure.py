@@ -10,8 +10,9 @@ from django.conf import settings
 from django.urls.converters import get_converters
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    WALK_HINT,
+from next.checks.common import WALK_HINT
+from next.conf import next_framework_settings
+from next.discovery import (
     PageRootsError,
     first_visit,
     get_page_roots,
@@ -19,7 +20,7 @@ from next.checks.common import (
     page_tree_skip_names,
     read_page_roots,
 )
-from next.conf import next_framework_settings
+from next.grammar import normalise_route_name
 from next.pages.access import routed
 from next.pages.codes import (
     E_PAGE_ARGS_SYNTAX_INCOMPLETE,
@@ -30,7 +31,7 @@ from next.pages.codes import (
     E_PAGE_STRUCTURE_WALK_FAILED,
     W_PAGE_TREE_UNROUTED,
 )
-from next.utils import list_page_dir, normalise_route_name, routes_into, walk_page_tree
+from next.utils import list_page_dir, routes_into, walk_page_tree
 
 
 if TYPE_CHECKING:

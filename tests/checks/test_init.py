@@ -3,6 +3,9 @@ import inspect
 import pathlib
 
 import pytest
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import User
 from django.core import checks as django_checks
 from django.core.checks import CheckMessage
 from django.core.checks.registry import CheckRegistry
@@ -117,3 +120,55 @@ class TestRegister:
             and any(alias.name == "register" for alias in node.names)
         )
         assert direct == []
+
+
+class TestAppNarrowing:
+    """`manage.py check <app>` keeps the messages about that app and the project."""
+
+    @staticmethod
+    def _probe(obj: object) -> None:
+        @checks_package.register(checks_package.NEXT)
+        def check(*args: object, **kwargs: object) -> list[CheckMessage]:
+            return [django_checks.Warning("probe", obj=obj)]
+
+    @staticmethod
+    def _run(registry: CheckRegistry, *labels: str) -> list[object]:
+        chosen = [apps.get_app_config(label) for label in labels] or None
+        return [message.obj for message in registry.run_checks(app_configs=chosen)]
+
+    def test_a_file_of_another_app_is_left_out(self, local_registry) -> None:
+        inside = str(pathlib.Path(apps.get_app_config("auth").path) / "models.py")
+        self._probe(inside)
+        assert self._run(local_registry, "contenttypes") == []
+        assert self._run(local_registry, "auth") == [inside]
+
+    def test_a_file_outside_every_app_stays(self, local_registry, tmp_path) -> None:
+        self._probe(tmp_path)
+        assert self._run(local_registry, "auth") == [tmp_path]
+
+    def test_a_class_of_another_app_is_left_out(self, local_registry) -> None:
+        self._probe(User)
+        assert self._run(local_registry, "contenttypes") == []
+        assert self._run(local_registry, "auth") == [User]
+
+    def test_a_function_is_placed_by_its_module(self, local_registry) -> None:
+        self._probe(get_user_model)
+        assert self._run(local_registry, "contenttypes") == []
+
+    @pytest.mark.parametrize(
+        "obj", [None, "NEXT_FRAMEWORK['SITE']", int], ids=["none", "name", "builtin"]
+    )
+    def test_a_project_wide_subject_stays(self, local_registry, obj) -> None:
+        self._probe(obj)
+        assert self._run(local_registry, "auth") == [obj]
+
+    def test_a_run_naming_no_app_keeps_everything(self, local_registry) -> None:
+        self._probe(User)
+        assert self._run(local_registry) == [User]
+
+    def test_a_run_with_no_message_reads_no_app(self, local_registry) -> None:
+        @checks_package.register(checks_package.NEXT)
+        def check(*args: object, **kwargs: object) -> list[CheckMessage]:
+            return []
+
+        assert self._run(local_registry, "auth") == []

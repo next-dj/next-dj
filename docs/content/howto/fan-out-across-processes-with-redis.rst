@@ -44,8 +44,7 @@ The check validates the configured backend and its options.
 It reports a missing Redis library as :checkcode:`next.realtime.E003` and a negative, infinite, or non-numeric ``HEALTH_CHECK_INTERVAL`` as :checkcode:`next.realtime.E010`.
 It reports a ``CLIENT`` option that is not a mapping of keyword names, or that turns ``decode_responses`` off, as :checkcode:`next.realtime.E011`.
 It reports an empty or non-string ``URL`` as :checkcode:`next.realtime.E035`.
-It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as :checkcode:`next.realtime.E036`.
-``manage.py check --deploy`` reports a broker with neither ``SUBSCRIBE_MAX_CONNECTIONS`` nor ``CLIENT['max_connections']`` as :checkcode:`next.realtime.W008`.
+It reports a ``SUBSCRIBE_MAX_CONNECTIONS`` that is not a positive integer as :checkcode:`next.realtime.E036`, and a ``QUEUE_SIZE`` that is not a positive integer as :checkcode:`next.realtime.E044`.
 
 .. _howto-realtime-several-workers:
 
@@ -148,10 +147,12 @@ Use it for ``max_connections``, timeouts, or TLS settings.
 
 The broker keeps two connection pools per process and per event loop.
 The command pool serves publish, positions, replay, and presence, and each call returns its connection when it finishes.
-The subscription pool serves streams, and every open WebSocket and SSE stream holds one of its connections for as long as it stays open.
+The subscription pool serves streams.
+Every stream of one event loop reads one shared feed, a single multiplexed subscription on one connection of that pool, which listens to a topic only while a stream of the loop reads it.
+A blocking stream served on a thread, outside any event loop, holds a connection of its own for as long as it stays open.
 Open streams therefore never take a connection from publishing, however many of them a process holds.
 ``SUBSCRIBE_MAX_CONNECTIONS`` caps the subscription pool, and without it the subscription pool takes ``CLIENT['max_connections']``, or the redis-py default of 100 when that is unset too.
-Size it to the open streams one process serves at its peak, with headroom for reconnects, since a stream that reconnects opens its new subscription before Redis drops the old one.
+Size it to the event loops and blocking streams one process serves at its peak, with headroom for reconnects.
 A full subscription pool refuses the new stream with ``BrokerConnectionError``, so the WebSocket closes with ``1013`` and the SSE stream ends, and the browser reconnects later while the open streams keep running.
 The broker logs a warning that names ``SUBSCRIBE_MAX_CONNECTIONS`` each time, see :ref:`ref-realtime`.
 

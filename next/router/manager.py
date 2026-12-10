@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
@@ -13,7 +12,7 @@ from django.conf import settings
 from django.urls import NoReverseMatch, get_script_prefix, get_urlconf, reverse
 
 from next.backends import BackendRoot, resolve_setting_class
-from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS, LruCache
+from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS, LruCache, lock
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.router import (
     SCOPE,
@@ -36,7 +35,7 @@ from next.urls.scope import (
     visitor_scope,
 )
 
-from .backends import ChromeDigest, LoadShed, NavigationCut, PrefetchShed, VerifiedCut
+from .backends import ChromeDigest, LoadShed, NavigationCut, VerifiedCut, ZoneShed
 from .signals import router_backend_loaded
 from .speculation import encoded_rules
 
@@ -179,7 +178,7 @@ class _Seams:
 
     cut: NavigationCut
     digest: ChromeDigest
-    shed: PrefetchShed
+    shed: ZoneShed
     paths: tuple[str, str, str]
 
     def announce(self) -> None:
@@ -213,9 +212,9 @@ def _seams() -> _Seams:
         shed=_seam(
             "SHED",
             current.shed,
-            base=PrefetchShed,
+            base=ZoneShed,
             shipped=LoadShed,
-            base_path="next.router.PrefetchShed",
+            base_path="next.router.ZoneShed",
         ),
     )
 
@@ -229,7 +228,7 @@ class ClientRouterManager:
     def __init__(self) -> None:
         """Hold nothing until the first navigation or routed document."""
         self.composed: bool | None = None
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._seams: _Seams | None = None
         self._documents = LruCache[_Place, tuple[str, str]](_PLACES)
 
@@ -241,11 +240,6 @@ class ClientRouterManager:
         with self._lock:
             self._seams = None
             self._documents.clear()
-
-    def forked(self) -> None:
-        """Start a forked child with a fresh lock and nothing built."""
-        self._lock = threading.Lock()
-        self.forget()
 
     def _built(self) -> _Seams:
         """Build the backends under the lock unless a racer did, then announce them."""
@@ -266,7 +260,7 @@ class ClientRouterManager:
         """Return the digest `ROUTER["DIGEST"]` names, built on the first call."""
         return (self._seams or self._built()).digest
 
-    def shed(self) -> PrefetchShed:
+    def shed(self) -> ZoneShed:
         """Return the prefetch shed `ROUTER["SHED"]` names, built on the first call."""
         return (self._seams or self._built()).shed
 
@@ -299,7 +293,7 @@ class ClientRouterManager:
 
 
 client_router = ClientRouterManager()
-FORK.attach(client_router.forked)
+FORK.attach(client_router.forget)
 
 
 def forget_router(**kwargs: object) -> None:

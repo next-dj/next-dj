@@ -27,11 +27,12 @@ from next.defer.coordinator import (
     ThreadDriver,
     Unit,
 )
-from next.defer.coordinator.drivers import base
+from next.defer.coordinator.drivers import base, thread
 from next.defer.errors import ExecutorStoppedError
 from next.defer.executors import BoundaryExecutor
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Group, Lane, LaneChoice, LaneRule, PoolVerdict, Rendered
+from next.defer.signals import boundary_jobs_cut
 from next.deps import Loader
 from tests.defer.coordinator.drivers.doubles import (
     ATOMIC_WSGI,
@@ -57,6 +58,7 @@ from tests.defer.coordinator.drivers.doubles import (
     ident_body,
     ids_of,
     items_of,
+    listening,
     loading_body,
     meeting_body,
     named_site,
@@ -68,6 +70,7 @@ from tests.defer.coordinator.drivers.doubles import (
     scoped_session,
     sleeping_body,
     timings_of,
+    waking_body,
 )
 from tests.support.waits import QUIET
 
@@ -277,6 +280,28 @@ class TestThreadDriver:
         assert len(set(members)) == 1
         assert set(timings_of(batches)) == {job.id for job in jobs}
 
+    def test_a_group_its_stream_left_starts_no_further_member(self, pools) -> None:
+        started, release = threading.Event(), threading.Event()
+        ran: list[str] = []
+
+        def later() -> Rendered:
+            ran.append("later")
+            return Rendered("later", "")
+
+        session = new_session(per_site=1)
+        site = named_site("row")
+        first = queue_job(session, ready_body("first"), site=site)
+        queue_job(session, gated_body(started, release), site=site)
+        queue_job(session, later, site=site)
+        executor = pools()
+        stream = coordinator_over(executor).run(session)
+        assert ids_of([next(stream)]) == [[first.id]]
+        assert started.wait(WAIT)
+        stream.close()
+        release.set()
+        executor.shutdown(WAIT)
+        assert ran == []
+
     def test_a_group_member_past_its_deadline_never_starts(self, pools) -> None:
         ran: list[str] = []
 
@@ -403,7 +428,8 @@ class TestThreadDriver:
         assert not closing.is_alive()
         assert ran == ["first"]
         assert executor.queued == []
-        assert running in executor.asked
+        assert running in executor.cancelled
+        assert executor.asked == []
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
         assert coordinator.finish.totals.abandoned == 2
@@ -527,14 +553,17 @@ class TestThreadDriver:
         assert item.rendered is None
         assert isinstance(item.error, ExecutorStoppedError)
 
-    def test_a_capacity_reading_admits_queued_units_again(self) -> None:
-        session = new_session(deadline=0.2, per_request=1)
+    def test_a_capacity_reading_admits_queued_units_again(self, hold_clock) -> None:
+        moving = threading.Event()
+        hold_clock(moving)
+        session = new_session(deadline=0.2, grace=3600.0, per_request=1)
         held = queue_job(session, ready_body("held"))
         shed = queue_job(session, ready_body("shed"))
         executor = HeldPool(stealable=False)
         coordinator = coordinator_over(
             executor, admission=ScriptedAdmission(Admit.POOL, Admit.SHED)
         )
+        moving.set()
         batches = list(coordinator.run(session))
         assert ids_of(batches) == [[shed.id], [held.id]]
         assert items_of(batches)[held.id].kind is ErrorKind.TIMEOUT
@@ -543,7 +572,7 @@ class TestThreadDriver:
         self, pools, hold_clock
     ) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
-        hold_clock(started)
+        hold_clock(started, jump=3600.0)
         gated = gated_body(started, release)
 
         def hung() -> Rendered:
@@ -551,19 +580,43 @@ class TestThreadDriver:
             done.set()
             return rendered
 
-        session = new_session(deadline=0.2, grace=0.1)
+        session = new_session(deadline=5.0, grace=1.0)
         job = queue_job(session, hung)
+        queue_job(session, waking_body(started))
         coordinator = coordinator_over(pools())
+        cut: list[dict[str, object]] = []
         try:
-            batches = list(coordinator.run(session))
+            with listening(boundary_jobs_cut, cut):
+                batches = list(coordinator.run(session))
             freed_while_hung = not done.is_set()
         finally:
             release.set()
         assert freed_while_hung
-        assert started.is_set()
         assert items_of(batches)[job.id].kind is ErrorKind.TIMEOUT
+        finish = coordinator.finish
+        assert finish is not None
+        assert finish.cut
+        assert not finish.aborted
+        assert cut == [
+            {"response_id": session.response_id, "totals": finish.totals, "hung": 0}
+        ]
+
+    def test_a_cut_no_receiver_listens_for_announces_nothing(
+        self, pools, hold_clock
+    ) -> None:
+        started, release = threading.Event(), threading.Event()
+        hold_clock(started, jump=3600.0)
+        session = new_session(deadline=5.0, grace=1.0)
+        queue_job(session, gated_body(started, release))
+        queue_job(session, waking_body(started))
+        coordinator = coordinator_over(pools())
+        try:
+            list(coordinator.run(session))
+        finally:
+            release.set()
         assert coordinator.finish is not None
-        assert not coordinator.finish.aborted
+        assert coordinator.finish.cut
+        assert not boundary_jobs_cut.has_listeners(Machine)
 
     def test_an_empty_session_finishes_without_a_batch(self, pools) -> None:
         coordinator = coordinator_over(pools())
@@ -895,6 +948,17 @@ class TestThreadDriver:
         driver._command(Abandon(("u",)))
         executor.steal.assert_not_called()
         assert not run.abandoned
+
+    def test_a_report_queued_before_the_wait_is_armed_skips_the_wait(self) -> None:
+        driver = ThreadDriver(coordinator_over(HeldPool()), new_session())
+        driver._inbox.put(base.TICK)
+        with (
+            mock.patch.object(thread, "wait", side_effect=AssertionError) as waited,
+            mock.patch.object(driver, "_receive") as received,
+        ):
+            driver._block()
+        waited.assert_not_called()
+        received.assert_called_once_with(base.TICK)
 
     @pytest.mark.parametrize("method", ["_command", "_receive"])
     def test_a_command_or_message_of_no_known_kind_is_refused(

@@ -269,8 +269,8 @@ def test_malformed_body_without_the_bearer_is_still_denied() -> None:
 
 
 @pytest.mark.parametrize("method", ["get", "head", "put", "options", "delete"])
-def test_only_post_is_allowed(method: str) -> None:
-    response = getattr(Client(), method)(reverse("next_realtime:ticket"))
+def test_only_post_is_allowed(method: str, client) -> None:
+    response = getattr(client, method)(reverse("next_realtime:ticket"))
     assert response.status_code == 405
     assert response["Allow"] == "POST"
 

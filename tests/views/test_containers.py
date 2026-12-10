@@ -117,6 +117,20 @@ class TestWrapping:
         assert MARK in _render(template, r="navigation")
         assert MARK not in _render(template, r="main")
 
+    def test_plain_markup_before_a_dynamic_start_tag_reads_up_to_it(self) -> None:
+        template, whole = _compiled(
+            '<p title="a>b">x</p><!-- c --><div class="{{ c }}">'
+            '<a href="/docs/">D</a></div>'
+        )
+        assert whole
+        assert len(template.nodelist.get_nodes_by_type(ContainerNode)) == 1
+
+    def test_a_tag_name_reads_folded_as_the_document_pass_reads_it(self) -> None:
+        with override_next_settings(ROUTER={"ACTIVE_LINKS": {"CONTAINERS": ["kbd"]}}):
+            template = Template("<\u212abd>x</\u212abd><kbd>y</kbd>", passes=True)
+        assert compiled_containers(template, TemplateLinks(("kbd",)))
+        assert _wrapped(template) == ["<kbd>y</kbd>"]
+
     def test_raw_text_and_comments_hide_their_markup(self) -> None:
         template, whole = _compiled(
             '<script>let s = "<nav>";</script><!-- <nav> --><style>a{}</style>'

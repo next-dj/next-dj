@@ -7,16 +7,18 @@ import logging
 import threading
 import time
 from collections.abc import Hashable, Mapping, Sequence
-from concurrent.futures import Executor, Future, wait
-from contextlib import contextmanager
+from concurrent.futures import Executor, Future, InvalidStateError
+from contextlib import contextmanager, suppress
 from contextvars import Context, ContextVar, copy_context
 from functools import partial
 from itertools import count
 from typing import TYPE_CHECKING, Any, Final, cast, override
 
-from asgiref.sync import ThreadSensitiveContext, async_to_sync, sync_to_async
+from asgiref.sync import ThreadSensitiveContext, sync_to_async
 
+from next.bridge import drive
 from next.bridge.context import ContextSnapshot
+from next.bridge.deadline import due
 from next.bridge.hops import (
     QuitParentExecutor,
     current_executor,
@@ -25,9 +27,9 @@ from next.bridge.hops import (
     sensitive_context,
 )
 from next.bridge.loop import running_loop
-from next.bridge.request import serve_until
+from next.bridge.request import wait
 from next.bridge.tasks import StealableTask
-from next.caches import FORK, PerThread, pure_cache
+from next.caches import FORK, PerThread, lock, pure_cache
 from next.conf.loader import loader_settings
 from next.introspect import (
     callable_name,
@@ -40,6 +42,7 @@ from .cache import request_memo
 from .errors import DependencyCycleError, MissingKeyError
 from .runner import SegmentRunner, batch_scope, run_segment, segment_runner
 from .scope import _Failure, join_waits
+from .signals import batch_finished, batch_started
 
 
 if TYPE_CHECKING:
@@ -57,6 +60,8 @@ _HUB: Final[str] = "next.deps.loader"
 _CLOSED: Final[str] = "The request scope is closed, so no batch of it loads this key."
 
 _HALTED: Final[str] = "The batch function %s raised %s, kept as its keys' failure."
+
+_NS: Final = 1e9
 
 type _Route = tuple[Executor | None, SegmentRunner, ThreadSensitiveContext | None]
 
@@ -126,9 +131,25 @@ class _Held:
 _held = PerThread(_Held, depends=(FORK,))
 
 
-def _wait(future: Future[Any]) -> None:
-    """Block until `future` is done, serving no hop."""
-    wait((future,))
+def _started(loader: Loader[Any, Any], keys: int) -> int | None:
+    """Announce a batch call of `keys` keys and return when it began, if one listens."""
+    if batch_started.has_listeners(Loader):
+        batch_started.send_robust(sender=Loader, loader=loader, keys=keys)
+    if batch_finished.has_listeners(Loader):
+        return time.perf_counter_ns()
+    return None
+
+
+def _finished(
+    loader: Loader[Any, Any], keys: int, began: int | None, error: BaseException | None
+) -> None:
+    """Announce the end of a batch call that began at `began`, unless none listened."""
+    if began is None:
+        return
+    seconds = (time.perf_counter_ns() - began) / _NS
+    batch_finished.send_robust(
+        sender=Loader, loader=loader, keys=keys, duration=seconds, error=error
+    )
 
 
 def _refuse_cycle(batch: _Batch, key: object) -> None:
@@ -377,7 +398,7 @@ class _Hub:
         self._drivers: set[asyncio.Task[None]] = set()
         self.calls: set[asyncio.Future[Any]] = set()
         self._admitting: set[Future[_Entry]] = set()
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._serial = count()
         self.jobs = _JobCount(loop, self.flush)
 
@@ -433,11 +454,14 @@ class _Hub:
         try:
             entry = self.enter(loader, key)
         except BaseException as error:
-            admitted.set_exception(error)
+            # A thread whose wait ran out may cancel the admission meanwhile.
+            with suppress(InvalidStateError):
+                admitted.set_exception(error)
             if not isinstance(error, Exception):
                 raise
         else:
-            admitted.set_result(entry)
+            with suppress(InvalidStateError):
+                admitted.set_result(entry)
 
     def flush(self) -> None:
         """Close every open batch, as no running job of the request can add a key."""
@@ -515,7 +539,8 @@ class _Hub:
             admitting = list(self._admitting)
             self._admitting.clear()
         for admitted in admitting:
-            admitted.set_exception(RuntimeError(_CLOSED))
+            with suppress(InvalidStateError):
+                admitted.set_exception(RuntimeError(_CLOSED))
         for batch in list(self._open.values()):
             self._freeze(batch)
         entries = [entry for memo in self._memo.values() for entry in memo.values()]
@@ -620,26 +645,34 @@ class _Hub:
     def _call(self, batch: _Batch) -> None:
         """Call the sync batch function and settle every key with what it returned."""
         keys = batch.keys()
+        loader = batch.loader
+        began = _started(loader, len(keys))
         try:
-            found = _mapped(keys, batch.loader.batch(keys))
+            found = _mapped(keys, loader.batch(keys))
         except BaseException as error:
+            _finished(loader, len(keys), began, error)
             self._settle(batch, error)
             if not isinstance(error, Exception):
                 raise
         else:
+            _finished(loader, len(keys), began, None)
             self._settle(batch, found)
 
     async def _run_async(self, batch: _Batch) -> None:
         """Await the async batch function and settle every key with what it returned."""
         keys = batch.keys()
+        loader = batch.loader
+        began = _started(loader, len(keys))
         try:
-            result = await cast("Awaitable[object]", batch.loader.batch(keys))
+            result = await cast("Awaitable[object]", loader.batch(keys))
             found = _mapped(keys, result)
         except BaseException as error:
+            _finished(loader, len(keys), began, error)
             self._settle(batch, error)
             if not isinstance(error, Exception):
                 raise
         else:
+            _finished(loader, len(keys), began, None)
             self._settle(batch, found)
 
     def _abandon(self, batch: _Batch, error: BaseException) -> None:
@@ -757,8 +790,8 @@ class Loader[K: Hashable, V]:
     def load_sync(self, key: K) -> V:
         """Return the value of `key` on a thread, running a sync batch here if idle.
 
-        Nothing an async batch waits for needs this thread, as it makes no hop to one. A
-        thread inside a sync batch call serves no hop, so none waits on its outer frame.
+        A thread inside a batch call serves no hop, so none waits on its outer frame,
+        and a wait past the deadline of `due` raises, the batch left to its other keys.
         """
         _refuse_loop()
         key = self._keyed(key)
@@ -767,10 +800,11 @@ class Loader[K: Hashable, V]:
         if hub is None:
             return self._alone_sync(key)
         entry = hub.cached(self, key)
-        waiting = _wait if _held.get().batches else serve_until
+        until = due()
+        serve = not _held.get().batches
         if entry is None:
             admitted = hub.admission(self, key)
-            waiting(admitted)
+            wait(admitted, until=until, cancel=admitted.cancel, serve=serve)
             entry = admitted.result()
         if not entry.settled:
             batch = entry.batch
@@ -779,9 +813,9 @@ class Loader[K: Hashable, V]:
             jobs = hub.jobs
             jobs.signal(jobs.park, job)
             try:
-                waiting(batch.closed)
+                wait(batch.closed, until=until, serve=serve)
                 if self.awaits or not batch.task.run():
-                    waiting(batch.done)
+                    wait(batch.done, until=until, serve=serve)
             finally:
                 jobs.signal(jobs.resume, job)
         return cast("V", entry.result())
@@ -816,7 +850,7 @@ class Loader[K: Hashable, V]:
     def _alone_sync(self, key: K) -> V:
         """Call the batch function with `key` alone from a thread."""
         if self.awaits:
-            return async_to_sync(self._alone)(key)
+            return drive(partial(self._alone, key))
         keys = [key]
         return cast("V", _pick(_mapped(keys, self.batch(keys)), key))
 
@@ -872,7 +906,7 @@ class _Loaders:
         self.hub: _Hub | None = None
         self._captured: ContextSnapshot | None = None
         self._jobs: set[CountedJob] = set()
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     def adopt(self, captured: ContextSnapshot) -> None:
         """Run the batches started from now on in the context of `captured`."""

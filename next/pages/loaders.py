@@ -8,14 +8,13 @@ from __future__ import annotations
 import logging
 import os
 import stat
-import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Final, override
 
 from next.boundaries.markup import wrapper_tag
 from next.boundaries.options import DEFAULT_TAG
-from next.caches import FRAMEWORK, ROUTES, SETTINGS, PageCache, memo
+from next.caches import FRAMEWORK, ROUTES, SETTINGS, KeyedLocks, PageCache, lock, memo
 from next.conf import next_framework_settings
 from next.conf.imports import import_class_cached
 from next.conf.router import router_enabled
@@ -45,6 +44,7 @@ from .layouts import (
 )
 from .paths import page_path_info
 from .placeholder import (
+    BODY_TAG,
     BOUNDARY_END_TAG,
     BOUNDARY_TAG,
     FAILED_TAG,
@@ -69,8 +69,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# A token no template source contains, so filling the slot is unambiguous.
-_BODY_SLOT = "\x00next-page-body\x00"
+_BODY_SLOT: Final = f"{{% {BODY_TAG} %}}"
 
 PAGE_MODULE: Final = "page.py"
 _MODULE_NAME: Final = "page_module"
@@ -95,7 +94,9 @@ class _PageLoad:
 
 _MODULE_MEMO: PageCache[Path, _PageLoad] = PageCache(depends=())
 _FAILED_PATHS: set[Path] = set()
-_MEMO_WRITE_LOCK = threading.Lock()
+_MEMO_WRITE_LOCK = lock()
+# One lock per file, so the threads missing one stamp execute its `page.py` once.
+_LOADING: Final[KeyedLocks[Path]] = KeyedLocks()
 
 # Load stamp per path, kept on eviction since a re-exec at that mtime is a no-op.
 _stamps: dict[Path, int] = {}
@@ -301,7 +302,15 @@ def _page_load(file_path: Path) -> _PageLoad | None:
     if cached is not None and cached.stamp == mtime_ns:
         # Not reordered, since it runs up to three times per dispatch.
         return cached
+    with _LOADING.hold(file_path):
+        cached = _MODULE_MEMO.get(file_path)
+        if cached is not None and cached.stamp == mtime_ns:
+            return cached
+        return _executed(file_path, mtime_ns)
 
+
+def _executed(file_path: Path, mtime_ns: int) -> _PageLoad | None:
+    """Execute `file_path` as of `mtime_ns` and remember the load, `None` once gone."""
     stamp = stamp_of(mtime_ns)
     try:
         with declarations.collecting(file_path):
@@ -1021,19 +1030,15 @@ class LayoutTemplateLoader:
         return bool(layout_chain(file_path, cut=False))
 
     def compose_skeleton(self, file_path: Path) -> str:
-        """Return the layout chain for `file_path` with a slot where the body goes.
+        """Return the layout chain for `file_path` with a body tag where the body goes.
 
-        The chain depends on the path alone, so a per-request body fills a cached slot.
+        The chain depends on the path alone, so it compiles once for every body.
         """
         return self.compose_body(_BODY_SLOT, file_path)
 
     def compose_slotted(self, file_path: Path) -> tuple[str, BoundaryChain]:
         """Return what `compose_skeleton` returns with the chain the walk found."""
         return self.compose_chained(_BODY_SLOT, file_path)
-
-    def fill_skeleton(self, skeleton: str, body: str) -> str:
-        """Return `skeleton` with `body` substituted into its body slot."""
-        return skeleton.replace(_BODY_SLOT, body)
 
     def compose_body(self, body: str, file_path: Path) -> str:
         """Wrap `body` through the ancestor layout chain for `file_path`.

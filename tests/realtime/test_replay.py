@@ -19,7 +19,6 @@ from next.realtime import (
     Replay,
     ReplayingBroker,
 )
-from next.realtime.backends import _Entry, _since_idle
 from next.realtime.replay import (
     INCOMPLETE,
     MAX_SIZE,
@@ -291,16 +290,24 @@ def test_memory_publish_between_sweeps_still_restarts_an_expired_log(
     assert _seqs(broker.replay("poll:a", Position(fresh.epoch, 0))) == [1]
 
 
-def test_log_restarts_after_a_pause_of_exactly_the_ttl() -> None:
-    def entry(seq: int, at: float) -> _Entry:
-        return _Entry(Message("poll:1", seq, refresh_envelope(), 0.0, EPOCH), at)
+def test_log_restarts_after_a_pause_of_exactly_the_ttl(clock: ServerClock) -> None:
+    broker = MemoryBroker(clock=clock, replay={"SIZE": 10, "TTL": 5})
+    first = broker.publish("poll:1", refresh_envelope())
+    clock.advance(4.99)
+    assert _seqs(broker.replay("poll:1", Position(first.epoch, 0))) == [1]
+    clock.advance(0.01)
+    assert broker.replay("poll:1", Position(first.epoch, 0)) == INCOMPLETE
+    fresh = broker.publish("poll:1", refresh_envelope())
+    assert (fresh.seq, fresh.epoch != first.epoch) == (1, True)
+    assert _seqs(broker.replay("poll:1", Position(fresh.epoch, 0))) == [1]
 
-    first, second, third = entry(1, 0.0), entry(2, 5.0), entry(3, 9.99)
-    assert _since_idle((first,), 4.99, 5) == (first.message,)
-    assert _since_idle((first,), 5.0, 5) == ()
-    assert _since_idle((first, third), 9.99, 5) == (third.message,)
-    assert _since_idle((first, second), 5.0, 5.01) == (first.message, second.message)
-    assert _since_idle((first, second), 9.99, 5) == (second.message,)
+
+def test_memory_replay_past_the_log_is_incomplete_at_once(clock: ServerClock) -> None:
+    broker = MemoryBroker(clock=clock, replay={"SIZE": 2, "TTL": 60})
+    first, *_ = [broker.publish("poll:1", refresh_envelope()) for _ in range(4)]
+    assert broker.replay("poll:1", Position(first.epoch, 1)) == INCOMPLETE
+    assert _seqs(broker.replay("poll:1", Position(first.epoch, 2))) == [3, 4]
+    assert broker.replay("poll:1", Position(first.epoch, 4)).complete
 
 
 def test_replay_size_zero_stores_nothing_and_never_replays(harness: _Harness) -> None:
@@ -442,16 +449,16 @@ def test_redis_epoch_change_clears_the_log_in_the_publish_script(
     assert [message.seq for message in fresh.messages] == [restarted.seq]
 
 
-def test_redis_replay_skips_a_malformed_log_entry(
+def test_redis_replay_over_a_malformed_log_entry_is_incomplete(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     harness = _Harness("redis", monkeypatch, asynchronous=False)
     broker = harness.broker()
     first, *_ = _publish(broker, 2)
-    harness.redis.lpush("next:log:{poll:1}", "not json")
-    replay = broker.replay("poll:1", Position(first.epoch, 1))
-    assert _seqs(replay) == [2]
+    harness.redis.lset("next:log:{poll:1}", 0, "not json")
+    assert broker.replay("poll:1", Position(first.epoch, 1)) == INCOMPLETE
     assert "malformed realtime message" in caplog.text
+    assert _seqs(broker.replay("poll:1", Position(first.epoch, 2))) == []
 
 
 def test_redis_async_publish_writes_the_same_log(

@@ -194,7 +194,7 @@ App order in ``INSTALLED_APPS``
 
 Django runs every ``AppConfig.ready`` during application population, in ``INSTALLED_APPS`` order, so an app listed above ``next`` registers before ``NextFrameworkConfig.ready`` runs and an app listed below it registers after.
 For the registries on this page that ordering does not change the outcome.
-``NextFrameworkConfig.ready`` installs the autoreload, template, and staticfiles hooks, imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every app, so upstream handlers register there, then installs the component hooks and runs component discovery, and none of those steps read the kind, stem, placeholder, provider, named-dependency, or patch-verb registries.
+``NextFrameworkConfig.ready`` installs the autoreload, template, and staticfiles hooks, imports the ``deps``, ``permissions``, ``forms``, ``realtime``, and ``signals`` modules of every app outside Django and next.dj, so upstream handlers register there, then installs the component hooks and runs component discovery, and none of those steps read the kind, stem, placeholder, provider, named-dependency, or patch-verb registries.
 Each of those registries is read on the first render, the first dispatch, or the first ``manage.py check``, and the watch specs are resolved when the autoreload watcher starts, all of which happen after application population finishes.
 What matters is that the call sits in ``ready`` rather than in request-time code, not where the app sits in the list.
 
@@ -502,7 +502,8 @@ It implements ``next.lifecycle.Participant``, a ``name`` and three methods, and 
 ``Share`` holds five optional points.
 ``around`` wraps the serve after admission, ``block`` wraps the render, ``serve`` answers the kind in place of the page render, ``respond`` turns the HTML into a response, and ``finish`` passes every response on its way out.
 The innermost participant naming ``serve`` or ``respond`` is the one that answers.
-A ``Gate`` returned from ``gate`` runs before the page is read, its ``admit`` answering a request that needs no render and its ``refuse`` shaping an access refusal.
+A ``Gate`` returned from ``gate`` runs before the page is read, its ``admit`` answering a request that needs no render, its ``visit`` naming the URL the page access asks as a GET visit, and its ``refuse`` shaping an access refusal.
+A gate with ``serves`` set answers its kind with no page template.
 ``share`` and ``gate`` run once per page or kind, not per request, and a ``share`` that returns ``None`` keeps a page on the bare render, so a participant decides there whether it applies rather than on every request.
 A participant registered after ``next`` runs its blocks inside the framework's and its finish first, and registering one under a name already taken puts it in that place.
 See :ref:`internals-request-lifecycle-participants` for the steps every request runs.
@@ -528,7 +529,7 @@ A contained failure does not mark the page ``noindex`` in turn, since a callable
 A failure is logged on its first occurrence and then at most once every ten minutes while it keeps recurring, which the other pages call the FailureLog rate.
 The record that ends a quiet period carries the number of occurrences left out in its message and in its ``suppressed`` attribute.
 A log key names a source such as a file, a route, or a setting, never request data, and the keys a log holds are bounded.
-A reload of the framework settings, or ``next.testing.reset_failure_logs()``, makes every failure log again.
+A reload of the framework settings, or ``next.testing.reset_framework()``, makes every failure log again.
 
 A backend answer read on every route observer pass or static lookup goes through ``BackendReadLog`` instead, which drops an answer that raises or has the wrong type and never re-raises, under ``DEBUG`` included.
 

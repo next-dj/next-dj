@@ -25,7 +25,7 @@ import type { IntentFactory, Router } from "./router";
 import type { SseFactory } from "./sse";
 import type { Answer, Intent } from "./navigation";
 import type { PageRequest, Watch } from "./triggers";
-import type { FetchAdapter, Outcome, StreamReader } from "./wire";
+import type { Exchange, Outcome, SendAdapter, StreamReader } from "./wire";
 import type { WsTransportFactory } from "./ws";
 
 /** What each chunk exports to the runtime as it installs, by chunk name. */
@@ -56,7 +56,7 @@ export interface Handlers {
   /** Answer a popstate the router owns with the page it shows, served by the router. */
   pop: () => Answer | undefined;
   /** Hand a layer the answer prefetched for its link, served by the intent chunk. */
-  take: (href: string, zone: string) => FetchAdapter | undefined;
+  take: (href: string, zone: string) => SendAdapter | undefined;
   /** Send the request of a pagination link and settle its list, served by more. */
   page: (link: Element, request: PageRequest) => Promise<Outcome>;
 }
@@ -128,6 +128,10 @@ export interface Kernel {
   headers(headers: Record<string, string>): Headers;
   /** Abort a controller once the request deadline of the payload passes. */
   arm(controller: AbortController): () => void;
+  /** Send a GET whose answer the caller reads itself, through the wire's breaker. */
+  exchange(url: string, exchange: Exchange): Promise<Response>;
+  /** The ms a request to url holds back, the overload window or a retry's backoff. */
+  backoff(url: string, attempt?: number): number;
   /** Parse a response body as the parse hook of its content type does. */
   parse(contentType: string, body: string): unknown;
   /** Stop the requests and observers whose elements left the document. */

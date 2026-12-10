@@ -33,7 +33,7 @@ from next.caches import FRAMEWORK, ROUTES, KeyedMemo
 from .cache import _CACHE_MISS, DependencyCache, render_dep_cache
 from .context import ResolutionContext
 from .errors import MissingKeyError, UnboundObjectError
-from .introspect import cached_signature, union_arms
+from .introspect import UNION_ORIGINS, cached_signature
 from .loader import Loader
 from .markers import DDependencyBase, unwrap_annotated
 from .providers import READS_NOTHING, ContextReads, RegisteredParameterProvider
@@ -157,10 +157,10 @@ def _names_object_in_form(annotation: object) -> bool:
     """Whether a union, an `Annotated` or a `type` alias names `DObject` inside it."""
     if isinstance(annotation, TypeAliasType):
         return names_object(annotation.__value__)
-    arms = union_arms(annotation)
-    if arms is not None:
-        return any(map(names_object, arms))
-    return get_origin(annotation) is Annotated and names_object(get_args(annotation)[0])
+    origin = get_origin(annotation)
+    if origin in UNION_ORIGINS:
+        return any(map(names_object, get_args(annotation)))
+    return origin is Annotated and names_object(get_args(annotation)[0])
 
 
 def unresolved_object(annotation: object) -> bool:

@@ -3,7 +3,6 @@ import json
 import threading
 import time
 from collections.abc import Callable, Generator, Iterator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import fields
 from functools import partial
@@ -26,6 +25,7 @@ from next.realtime.tickets import TicketClaims
 from next.testing import SignalRecorder, capture_signals
 from next.testing.realtime import MemoryPort, SocketTicket
 from tests.support.realtime import ServerClock, issue_session_ticket, signed_in_session
+from tests.support.waits import until, until_loop
 
 
 _GRANTS = {"room": True}
@@ -498,18 +498,13 @@ def test_slow_handler_times_out_on_its_own_pool() -> None:
             await _close(port, task)
         return acks
 
-    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        ThreadPoolExecutor(1, thread_name_prefix="own") as pool,
-        patch.object(handler_pool, "executor", pool),
-        patch.object(handler_pool, "workers", 8),
-    ):
+    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}, "HANDLER_POOL": {"SIZE": 8}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         acks = asyncio.run(scenario())
     assert sorted(ack["id"] for ack in acks) == ["0", "1", "2"]
     assert {ack["error"] for ack in acks} == {"timeout"}
     assert threads
-    assert all(name.startswith("own") for name in threads)
+    assert all(name.startswith("next-handler") for name in threads)
 
 
 _GATE: dict[str, asyncio.Event] = {}
@@ -588,25 +583,12 @@ async def _open_pair(
     return port, task, other, other_task
 
 
-class _Returns(threading.BoundedSemaphore):
-    """Handler pool permits that tell when a thread comes back to the pool."""
-
-    def __init__(self, value: int) -> None:
-        super().__init__(value)
-        self.returned = threading.Event()
-
-    def release(self, n: int = 1) -> None:
-        super().release(n)
-        self.returned.set()
-
-
 _FAST = {"RATE": 1000, "BURST": 1000}
 
 
 @pytest.mark.django_db(transaction=True)
 def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns() -> None:
     first, second = _ticket(), _ticket()
-    permits = _Returns(8)
 
     async def scenario(entered: threading.Event, release: threading.Event) -> None:
         loop = asyncio.get_running_loop()
@@ -622,26 +604,26 @@ def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns() -> None:
                 assert await _frame(port) == _ack(str(index), "limit")
             other.push_json(_up("typing", id="1"))
             assert await _frame(other) == _ack("1")
-            permits.returned.clear()
             release.set()
-            assert await asyncio.to_thread(permits.returned.wait, 5)
+            await until_loop(lambda: handler_pool.busy == 0)
             port.push_json(_up("cursor", id="5"))
             assert await _frame(port) == _ack("5")
             await _close(port, task)
             await _close(other, other_task)
         assert port.close_code is None
 
-    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30, "CONCURRENCY": 1, **_FAST}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        patch.object(handler_pool, "permits", permits),
-        _blocking() as (entered, release),
-    ):
+    limits = {
+        "REALTIME": {
+            "UPSTREAM": {"TIMEOUT": 30, "CONCURRENCY": 1, **_FAST},
+            "HANDLER_POOL": {"SIZE": 8},
+        }
+    }
+    with override_settings(NEXT_FRAMEWORK=limits), _blocking() as (entered, release):
         asyncio.run(scenario(entered, release))
 
 
 @pytest.mark.django_db(transaction=True)
-def test_one_connection_runs_sync_handlers_on_its_share_of_the_pool() -> None:
+def test_one_connection_waits_for_its_share_while_another_runs() -> None:
     first, second = _ticket(), _ticket()
 
     async def scenario(entered: threading.Event, release: threading.Event) -> None:
@@ -649,36 +631,30 @@ def test_one_connection_runs_sync_handlers_on_its_share_of_the_pool() -> None:
         port.push_json(_up("block", id="1"))
         assert await asyncio.to_thread(entered.wait, 5)
         port.push_json(_up("typing", id="2"))
-        assert await _frame(port) == _ack("2", "limit")
         port.push_json(_up("cursor", id="3"))
         assert await _frame(port) == _ack("3")
         other.push_json(_up("typing", id="1"))
         assert await _frame(other) == _ack("1")
         release.set()
-        assert await _frame(port) == _ack("1")
-        port.push_json(_up("typing", id="4"))
-        assert await _frame(port) == _ack("4")
+        assert [await _frame(port), await _frame(port)] == [_ack("1"), _ack("2")]
         await _close(port, task)
         await _close(other, other_task)
         assert port.close_code is None
 
-    limits = {"REALTIME": {"UPSTREAM": _FAST}}
+    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 2}}}
     with (
         override_settings(NEXT_FRAMEWORK=limits),
-        patch.object(handler_pool, "workers", 2),
         capture_signals(upstream_received, upstream_rejected) as recorder,
         _blocking() as (entered, release),
     ):
         asyncio.run(scenario(entered, release))
-    assert _rejections(recorder) == ["limit"]
+    assert _rejections(recorder) == []
     received = recorder.events_for(upstream_received)
     assert [event.kwargs["upstream"].name for event in received].count("typing") == 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_full_pool_refuses_sync_events_of_every_connection(
-    permits: threading.BoundedSemaphore,
-) -> None:
+def test_a_full_pool_queues_sync_events_until_a_thread_frees() -> None:
     first, second = _ticket(), _ticket()
 
     async def scenario(entered: threading.Event, release: threading.Event) -> None:
@@ -686,28 +662,24 @@ def test_a_full_pool_refuses_sync_events_of_every_connection(
         port.push_json(_up("block", id="1"))
         assert await asyncio.to_thread(entered.wait, 5)
         other.push_json(_up("typing", id="1"))
-        assert await _frame(other) == _ack("1", "limit")
-        other.push_json(_up("typing"))
-        assert await _frame(other) == {"type": "error", "code": "limit"}
         other.push_json(_up("cursor", id="2"))
         assert await _frame(other) == _ack("2")
         release.set()
         assert await _frame(port) == _ack("1")
-        other.push_json(_up("typing", id="3"))
-        assert await _frame(other) == _ack("3")
+        assert await _frame(other) == _ack("1")
         await _close(port, task)
         await _close(other, other_task)
         assert other.close_code is None
 
-    limits = {"REALTIME": {"UPSTREAM": _FAST}}
+    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 1}}}
     with (
         override_settings(NEXT_FRAMEWORK=limits),
         capture_signals(upstream_rejected) as recorder,
         _blocking() as (entered, release),
     ):
         asyncio.run(scenario(entered, release))
-    assert _rejections(recorder) == ["limit", "limit"]
-    assert permits.acquire(blocking=False)
+    assert _rejections(recorder) == []
+    until(lambda: handler_pool.busy == 0)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1062,12 +1034,8 @@ def test_handler_sees_the_user_the_last_recheck_loaded(clock: ServerClock) -> No
         assert (await _frame(port))["ok"] is True
         await _close(port, task)
 
-    with (
-        patch.object(
-            socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
-        ),
-        ThreadPoolExecutor(1) as pool,
-        patch.object(handler_pool, "executor", pool),
+    with patch.object(
+        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
     ):
         asyncio.run(scenario())
     assert allowed == [True, True, False]

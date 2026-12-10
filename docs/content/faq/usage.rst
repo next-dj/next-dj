@@ -39,7 +39,7 @@ Serve the project through a WSGI or ASGI server and collect static files the sam
 See :doc:`/content/deployment/index` for the framework-specific checklist.
 
 Can I run Django REST Framework alongside next.dj
---------------------------------------------------
+-------------------------------------------------
 
 Yes, and the two do not interact.
 A DRF view is an ordinary Django view reached through an ordinary URLconf entry, so it coexists with file-routed pages the same way the admin does.

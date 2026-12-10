@@ -121,6 +121,7 @@ Going private
 
 A response a CDN keeps must not carry anything of one visitor, and the framework enforces it at runtime.
 A page never shares its own response.
+A gated page, one that requires a login or a permission, falls under the default login, or runs a guard step, answers each visitor by who they are, so it is always sent private and the shared form is never offered, which :checkcode:`next.pages.E059` reports for a shared ``cache`` on it.
 Its view stamps the declared cache in the private form, ``private`` in place of ``public`` and ``s-maxage`` with every other directive kept, and leaves the shared form as an offer on the request.
 ``next.middleware.SharedCacheGuardMiddleware`` decides once, on the response that leaves the middleware stack, and grants the shared form only when nothing on that response follows the visitor, see `The shared cache guard`_.
 The response stays private, with a warning naming the file logged at most once every ten minutes per page, when any of the following holds.
@@ -141,7 +142,7 @@ The shared cache guard
 ~~~~~~~~~~~~~~~~~~~~~~
 
 ``SharedCacheGuardMiddleware`` is the one place that lets a shared cache store a page, so a project that declares a shared ``cache`` lists it.
-Without it every such page is sent with the private form of its cache, a warning naming the page says so, and :checkcode:`next.apps.E001` fails ``manage.py check``.
+Without it every such page is sent with the private form of its cache, a warning naming the page says so, and :checkcode:`next.pages.E057` fails ``manage.py check``.
 
 The offer of a page holds only while the response still carries the ``Cache-Control`` the page stamped and answers a 2xx or a 304.
 A stream, a response sent ``private, no-store``, an error, or a response a middleware gave another ``Cache-Control`` is left as it is.
@@ -153,7 +154,7 @@ Every other directive stays, and the rewrite is logged at the FailureLog rate pe
 
 List it first in ``MIDDLEWARE``, so it sees every cookie the stack sets and the response the stack sends.
 A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it, never above it, so Django's cache stores the settled response.
-:checkcode:`next.apps.E002` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
+:checkcode:`next.pages.E058` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
 
 .. code-block:: python
    :caption: config/settings.py

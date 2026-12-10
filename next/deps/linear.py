@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 from typing import TYPE_CHECKING, Any, override
 
-from .errors import UnansweredParameterError, UnknownDependencyError
+from .errors import ATTRIBUTED
 from .introspect import (
     HINT_ERRORS,
     cached_signature,
@@ -74,7 +74,7 @@ class LinearDependencyResolver(DependencyResolver):
                     if param.default is inspect.Parameter.empty:
                         Unanswered(name)(context)
                     result[name] = fallback
-        except (UnknownDependencyError, UnansweredParameterError) as exc:
+        except ATTRIBUTED as exc:
             exc.attribute_to(func)
             raise
         return result

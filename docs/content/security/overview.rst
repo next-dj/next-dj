@@ -98,6 +98,7 @@ Caching and content negotiation.
    Every page the routed view renders carries ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, stamped by ``set_partial_vary``, and the partial responses and navigation envelopes carry the same set.
    A shared cache keyed on the URL alone must honour ``Vary`` or it can store a patch envelope under the URL and hand it to a plain browser visit.
    A ``render`` function that returns its own response short-circuits before the stamp, so a page that answers that way and is cached publicly sets the header itself.
+   A page gated by a login, a permission, or a guard step is always sent private, whatever ``cache`` it declares, and :checkcode:`next.pages.E059` reports a shared one.
 
 Open redirect.
    ``HttpResponseRedirect`` accepts any URL.
@@ -318,7 +319,7 @@ The framework system checks cover configuration mistakes that affect security.
 - :checkcode:`next.forms.W014` reports an action that opts in to the WebSocket tunnel while messages are stored in a cookie.
 - :checkcode:`next.realtime.W005` reports an explicit ``WebSocketApp`` origin that ``CSRF_TRUSTED_ORIGINS`` does not cover, whose tunneled posts fail the CSRF check.
 - :checkcode:`next.defer.W014` reports a project running ``AuthenticationMiddleware`` whose ``BINDING`` mints boundary tokens bound to nobody.
-- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.W016`, and :checkcode:`next.pages.E050` report access declarations that guard nothing, name no permission, or contradict the login default, and a ``render()`` that refuses where no guard step does, see :ref:`ref-system-checks`.
+- :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.deps.E007`, :checkcode:`next.pages.E040`, :checkcode:`next.pages.E041`, :checkcode:`next.forms.E021`, :checkcode:`next.forms.E022`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, :checkcode:`next.permissions.W003`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.W019`, and :checkcode:`next.pages.E050` report access declarations that guard nothing, name no permission, or contradict the login default, and a ``render()`` that refuses where no guard step does, see :ref:`ref-system-checks`.
 
 Run them with ``uv run python manage.py check``.
 

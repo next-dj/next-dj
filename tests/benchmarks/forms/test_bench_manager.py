@@ -23,6 +23,7 @@ def _make_populated_manager() -> FormActionManager:
                 file_path=__file__,
                 scope="shared",
                 handler=noop_form_handler,
+                public=True,
             )
         )
     return manager
@@ -59,6 +60,7 @@ class TestBenchRegisterThroughManager:
                         file_path=__file__,
                         scope="shared",
                         handler=noop_form_handler,
+                        public=True,
                     )
                 )
 
@@ -158,6 +160,7 @@ class TestBenchClearRegistries:
                         file_path=__file__,
                         scope="shared",
                         handler=noop_form_handler,
+                        public=True,
                     )
                 )
             return (), {}

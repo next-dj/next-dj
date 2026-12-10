@@ -150,7 +150,7 @@ class TestInstalledAppsSnapshot:
 class TestPrefixKwargsReachThePage:
     """A kwarg the prefix captures reaches `DUrl` on a page deep inside the tree."""
 
-    def test_a_pages_include_prefix(self, tmp_path) -> None:
+    def test_a_pages_include_prefix(self, tmp_path, client) -> None:
         write_app(tmp_path, "audit", {"pages": ()})
         write_page(
             tmp_path / "audit" / "pages", "log/[int:entry]", _ids_page("org", "entry")
@@ -160,7 +160,7 @@ class TestPrefixKwargsReachThePage:
         )
 
         with installed_apps(tmp_path, "audit", urlconf=urlconf):
-            response = Client().get("/org/7/audit/log/2/")
+            response = client.get("/org/7/audit/log/2/")
 
         assert response.status_code == 200
         assert response.content.decode().strip() == "7-2"
@@ -364,14 +364,16 @@ class TestPagesInTheUrlconf:
         ):
             pages("audit", "gone")
 
-    def test_the_urlconf_import_fails_like_a_missing_include(self, tmp_path) -> None:
+    def test_the_urlconf_import_fails_like_a_missing_include(
+        self, tmp_path, client
+    ) -> None:
         urlconf = write_urlconf(tmp_path, "ghost_urls", 'path("x/", pages("ghost"))')
 
         with (
             installed_apps(tmp_path, urlconf=urlconf),
             pytest.raises(LookupError, match="'ghost'"),
         ):
-            Client().get("/x/")
+            client.get("/x/")
 
 
 class TestMountedTree:

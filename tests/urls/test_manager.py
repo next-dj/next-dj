@@ -509,7 +509,7 @@ class TestGlobalInstances:
         assert response.content == b"success"
 
     def test_view_wrapper_render_returning_non_str_raises(self, tmp_path) -> None:
-        """A `render()` returning neither text nor an HttpResponse raises TypeError."""
+        """A `render()` returning no text, template or response raises TypeError."""
         router = file_router()
         render_module_path = tmp_path / "page.py"
         render_module_path.write_text(
@@ -522,7 +522,9 @@ class TestGlobalInstances:
         assert pattern is not None
 
         view_func = pattern.callback
-        with pytest.raises(TypeError, match="must return str or HttpResponse"):
+        with pytest.raises(
+            TypeError, match="must return a str, a compiled Template or"
+        ):
             view_func(RequestFactory().get("/test/"), other_param="value")
 
     def test_generate_root_urls_returns_empty_when_base_dir_none(self) -> None:
@@ -872,6 +874,7 @@ class TestLazyUrlPatterns:
                     file_path="/fake/app/forms.py",
                     scope="shared",
                     handler=lambda: None,
+                    public=True,
                 )
             )
             list(lazy)

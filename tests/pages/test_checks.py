@@ -26,7 +26,7 @@ from next.pages.checks import (
 )
 from next.pages.manager import page
 from next.pages.registry import PageContextRegistry
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from next.urls import PageBackend, PageRoot
 from tests.support import (
     PAGE_BODY_SOURCE_CASES,
@@ -605,7 +605,7 @@ def get_context_data() -> str:
 def get_context_data():
     return {}
             """)
-            reset_check_caches()
+            reset_framework()
             second = check_context_functions(None)
         assert second == []
 
@@ -1560,7 +1560,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         ):
             assert check_page_functions(None) == []
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1577,7 +1577,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         ):
             assert check_pages_structure(None) == []
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1597,7 +1597,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         assert [m.id for m in messages] == ["next.pages.E003"]
         assert 'Parameter directory "items/[id]"' in messages[0].msg
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1843,7 +1843,7 @@ class TestBracketDirectoryNamesDjangoRefuses:
         directory.mkdir(parents=True)
         (directory / "page.py").write_text('template = "ok"\n')
         router = file_router(app_dirs=False, dirs=[tmp_path])
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(routers=[router]):
             return check_pages_structure(None)
 

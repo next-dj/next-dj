@@ -1,5 +1,7 @@
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Never
@@ -55,7 +57,7 @@ from next.pages.loaders import (
     shared_layouts,
     template_source,
 )
-from next.pages.placeholder import ROOT_MARKER
+from next.pages.placeholder import BODY_TAG, ROOT_MARKER
 from next.pages.processors import _get_context_processors, _import_context_processor
 from next.stamps import RACY_MTIME_WINDOW_NS, stat_mtime_ns, trusted
 from next.utils import MAX_ANCESTOR_WALK_DEPTH
@@ -829,13 +831,10 @@ class TestLayoutTemplateLoader:
         [[], ["."], [".."], [".", "..", "../.."]],
         ids=["none", "sibling", "ancestor", "chain"],
     )
-    @pytest.mark.parametrize(
-        "body", ["<p>b</p>", "", "{% template %}"], ids=["body", "empty", "placeholder"]
-    )
-    def test_filled_skeleton_equals_a_direct_compose(
-        self, tmp_path, layouts, body
+    def test_the_skeleton_holds_one_body_tag_where_a_body_composes(
+        self, tmp_path, layouts
     ) -> None:
-        """Filling the cached skeleton reproduces `compose_body` to the character."""
+        """The skeleton is the chain composed around the body tag, which it holds once."""
         loader = LayoutTemplateLoader()
 
         page_dir = tmp_path / "a" / "b"
@@ -847,10 +846,10 @@ class TestLayoutTemplateLoader:
             target.write_text(f'<div class="l{index}">{{% template %}}</div>')
 
         skeleton = loader.compose_skeleton(page_file)
+        tag = f"{{% {BODY_TAG} %}}"
 
-        assert loader.fill_skeleton(skeleton, body) == loader.compose_body(
-            body, page_file
-        )
+        assert skeleton == loader.compose_body(tag, page_file)
+        assert skeleton.count(tag) == 1
 
     def test_compose_layout_hierarchy_skips_a_verbatim_placeholder(
         self, tmp_path
@@ -1607,6 +1606,38 @@ class TestPageModuleImportErrors:
 
         assert calls == [page_file]
         assert len(_loader_records(caplog, logging.ERROR)) == 1
+
+    def test_threads_missing_one_stamp_execute_the_file_once(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text("x = 1\n")
+        real_load = loaders_module._load_python_module
+        calls: list[Path] = []
+        entered = threading.Event()
+
+        def waiting(file_path: Path) -> object:
+            calls.append(file_path)
+            entered.set()
+            holders = loaders_module._LOADING._held[file_path]
+            deadline = time.monotonic() + 5
+            while holders.count < 2 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return real_load(file_path)
+
+        monkeypatch.setattr(loaders_module, "_load_python_module", waiting)
+        modules: list[object] = []
+        leader = threading.Thread(
+            target=lambda: modules.append(load_python_module_memo(page_file))
+        )
+        leader.start()
+        entered.wait(5)
+        modules.append(load_python_module_memo(page_file))
+        leader.join(5)
+
+        assert calls == [page_file]
+        assert modules[0] is modules[1]
+        assert len(loaders_module._LOADING) == 0
 
     def test_memo_reexecutes_on_mtime_change_and_updates_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"

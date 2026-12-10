@@ -38,6 +38,18 @@ class TestOutcomes:
         outcome = outcomes.take(Outcome(job, settled=ErrorKind.TIMEOUT))
         assert outcome.rendered.html == "F:timeout"
 
+    def test_a_nested_job_no_piece_came_for_settles_as_the_kind_asked(self) -> None:
+        session = open_session()
+        parent = make_job(session)
+        session.queue(parent)
+        child = make_job(session, parent=parent.id)
+        outcomes = Outcomes(session, None)
+        outcomes.take(Outcome(parent, Rendered("P", Delta(), nested=(child,))))
+        (piece,) = outcomes.unsettled(ErrorKind.TIMEOUT)
+        assert (piece.id, piece.rendered.html) == (child.id, "F:timeout")
+        assert piece.parent == parent.key
+        assert outcomes.unsettled(ErrorKind.TIMEOUT) == ()
+
     def test_a_lane_failure_is_logged_and_announced(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

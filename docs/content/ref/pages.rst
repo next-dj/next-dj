@@ -34,7 +34,7 @@ Public API
    :no-value:
 
    The process-wide ``Page`` coordinator that every router-built view renders through.
-   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admission`` and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
+   ``Page`` takes ``login_required``, ``permission_required``, and ``public`` from ``PageDeclarations`` and ``admits``, ``admission``, ``refusal_response``, ``personal``, and ``guarded`` from ``PageAdmission``, both documented with ``next.pages.access`` below.
    It takes ``atomic``, ``defer``, ``compress``, and ``router`` from ``DeclaringCalls``, typed methods that hand each call to its registered declaration, see `Declaration registry`_.
 
 Access declarations
@@ -55,9 +55,15 @@ The joined ``rule`` holds the requirements in the order the chain declared them 
 It refuses a broken chain, enforces the rule, and runs the guard steps of the page, against a GET visit of ``visit_url`` when the caller names one and against the request itself otherwise, ``guards=False`` asks the rule alone, and ``lifted=True`` asks no default login, which a public action passes for its owner.
 It runs the guard steps with the steps they read and nothing else, so a context callable no guard step reads runs in the render alone.
 A response a guard step returns, a redirect or any other, comes back as the answer of the admission, the way the login redirect of the rule does, and it leaves no grant.
+``Page.admits`` takes the same arguments and announces nothing.
+It returns ``ADMITTED`` of ``next.pages.access``, or a ``PageRefusal`` with the ``file_path``, the ``status``, the ``reason``, and the ``answer``, the response or the error the refusal stands for.
+``Page.admission`` asks ``admits``, sends ``page_access_denied`` for a refusal, and returns the refusing response or raises its error, ``None`` for an admitted request.
+``Page.refusal_response(request, refusal)`` turns a ``PageRefusal`` into the response a transport sends, announcing it the same way.
+Every refusal is announced once a request, see :doc:`signals`.
 An admission keeps a ``Grant`` of ``next.pages.grants`` on ``request.next`` for the page, its URL kwargs, and the user, so the same request asks a page once.
 The grant holds the verdict for the whole request and what the guard steps returned only until an action handler runs, so a context render before a handler takes those values and one after it calls every step again.
 ``Page.guarded(file_path)`` tells whether the context of a page runs a guard step.
+``Page.personal(file_path)`` tells whether a page answers each visitor by who they are, through a requirement, the default login, or a guard step, so the framework never offers it to a shared cache, see :checkcode:`next.pages.E059`.
 An ``AccessGate`` carries the ``lookup`` builder and the ``next_url`` a login returns to.
 ``url_lookup(request, url_kwargs, dep_cache)`` builds the ``lookup`` of a page, which loads the row an ``obj=DObject[Model]`` names from the same cache a ``DObject`` parameter reads.
 ``default_login(rule)`` tells whether the default login asks a login of a rule, true only for a rule without requirements that is not public while ``LOGIN_REQUIRED`` or ``LoginRequiredMiddleware`` turns it on, and ``anonymous_admitted(access)`` tells whether an anonymous request passes the rule of a page, which the sitemap reads to leave closed pages out.
@@ -411,7 +417,7 @@ See :doc:`system-checks` for each check identifier, its condition, and the full 
 Signals
 -------
 
-See :doc:`signals` and :doc:`/content/topics/signals` for the pages signals (``template_loaded``, ``context_registered``, ``metadata_registered``, ``page_rendered``).
+See :doc:`signals` and :doc:`/content/topics/signals` for the pages signals (``template_loaded``, ``context_registered``, ``metadata_registered``, ``page_rendered``, ``page_access_denied``).
 
 See also
 --------

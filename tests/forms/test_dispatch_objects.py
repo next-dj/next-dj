@@ -96,6 +96,11 @@ class _KwargsObjectForm(Form):
 class _ObjectStep(Form):
     """Single wizard step."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(required=False)
 
 
@@ -115,7 +120,7 @@ class _ObjectWizard(FormWizard):
 
 def _with_handler(handler: Callable[..., object]) -> ActionRegistration:
     return ActionRegistration(
-        name=_ACTION, file_path=_FAKE_FILE, scope="shared", handler=handler
+        name=_ACTION, file_path=_FAKE_FILE, scope="shared", handler=handler, public=True
     )
 
 
@@ -126,12 +131,17 @@ def _with_form(form_class: type[Form]) -> ActionRegistration:
         scope="shared",
         handler=_form_handler,
         form_class=form_class,
+        public=True,
     )
 
 
 def _with_wizard() -> ActionRegistration:
     return ActionRegistration(
-        name=_ACTION, file_path=_FAKE_FILE, scope="shared", wizard_class=_ObjectWizard
+        name=_ACTION,
+        file_path=_FAKE_FILE,
+        scope="shared",
+        wizard_class=_ObjectWizard,
+        public=True,
     )
 
 

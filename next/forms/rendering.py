@@ -71,7 +71,7 @@ def render_form_page_with_errors(
                 dep_cache=render_dep_cache(request),
                 chain=chain,
             )
-        _bind_form(built, request, params, meta.get("wizard_class"))
+        _bind_form(built, request, params, meta.wizard_class)
         rendered, _collector = page.render_with_assets(
             file_path, template, built, request=request
         )

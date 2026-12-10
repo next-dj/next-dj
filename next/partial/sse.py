@@ -15,8 +15,7 @@ from django.core.handlers.asgi import ASGIRequest
 from django.http import StreamingHttpResponse
 
 from next.conf.merge import FROZEN_DEFAULTS
-from next.conf.shapes import require
-from next.utils import positive_number
+from next.conf.shapes import positive_number, require
 
 from .envelope import Envelope
 from .headers import set_partial_vary

@@ -179,6 +179,15 @@ export function markBusy(
   };
 }
 
+/** What a partial:before-request names, so a listener tells an interaction from plumbing. */
+export type RequestKind =
+  | "zone"
+  | "action"
+  | "navigation"
+  | "prefetch"
+  | "routes"
+  | "document";
+
 /** The transport a request may ride, `any` letting a POST go over the open socket. */
 export type WireTransport = "http" | "any";
 

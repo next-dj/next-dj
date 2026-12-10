@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING, Final
 from django.conf import settings
 
 from next.checks import NEXT, register
-from next.checks.common import class_problem, raw_scope
+from next.checks.common import raw_scope
 from next.conf.checks import error_for_misfit, error_for_unusable_path
+from next.conf.imports import class_problem
 from next.conf.router import SCOPE, SHAPE, Eagerness, speculation_problem
 from next.conf.shapes import alternatives, misfits
-from next.router.backends import ChromeDigest, NavigationCut, PrefetchShed
+from next.router.backends import ChromeDigest, NavigationCut, ZoneShed
 from next.router.codes import E_ROUTER_SPECULATION_INVALID
 
 
@@ -42,7 +43,7 @@ def _seams(scope: Mapping[str, object]) -> Iterator[tuple[str, object, type, str
     """Yield the address, the written value, the base and the cost of each seam."""
     yield f"{PREFIX}['CUT']", scope.get("CUT"), NavigationCut, _NAVIGATION_FAILS
     yield f"{PREFIX}['DIGEST']", scope.get("DIGEST"), ChromeDigest, _NAVIGATION_FAILS
-    yield f"{PREFIX}['SHED']", scope.get("SHED"), PrefetchShed, _PREFETCH_FAILS
+    yield f"{PREFIX}['SHED']", scope.get("SHED"), ZoneShed, _PREFETCH_FAILS
 
 
 @register(NEXT)

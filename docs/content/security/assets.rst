@@ -1,7 +1,7 @@
 .. _security-assets:
 
 Asset security
-=====================
+==============
 
 The asset pipeline carries four security properties, origin control, content hashing, integrity attributes, and CSP nonces.
 
@@ -12,7 +12,9 @@ The asset pipeline carries four security properties, origin control, content has
 Origin control
 --------------
 
-The framework never edits ``STATICFILES_FINDERS``, the project lists ``NextStaticFilesFinder`` there itself, and that finder publishes only the co-located assets of page and component trees under the ``next/`` namespace.
+The framework never edits ``STATICFILES_FINDERS``.
+The project lists ``NextStaticFilesFinder`` there itself.
+That finder publishes only the co-located assets of page and component trees under the ``next/`` namespace.
 The framework's own application ``static/`` directory holds the built client runtime and no Python module, so Django's ``AppDirectoriesFinder`` hands ``collectstatic`` nothing beyond those bundles.
 Each application ``static/`` directory and each ``STATICFILES_DIRS`` entry is published on Django's own terms, and in production the web server answers the ``STATIC_URL`` prefix without consulting Django at all.
 Treat those directories as published space and keep out of them anything the project does not intend to hand out, see :doc:`/content/deployment/static-files`.

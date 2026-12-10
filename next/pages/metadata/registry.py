@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, override
 
-from next.caches import PageCache
+from next.caches import PageCache, Registry
 from next.introspect import (
     MisattributedContext,
     MisattributionLog,
@@ -52,7 +52,7 @@ def _one_run(first: Callable[..., Any], second: Callable[..., Any]) -> bool:
     )
 
 
-class PageMetadataRegistry:
+class PageMetadataRegistry(Registry):
     """Register the metadata callable of each `page.py` and memoise the chains.
 
     A per-file stamp changes only when a registration changes the callable a chain runs.
@@ -60,35 +60,28 @@ class PageMetadataRegistry:
 
     def __init__(self, on_change: Callable[[], None] | None = None) -> None:
         """Start with an empty registry, calling `on_change` after every write."""
+        super().__init__()
         self._on_change = on_change
         self._entries: dict[Path, PageMetadataEntry] = {}
         self._misattributions = MisattributionLog()
-        self._version = 0
         self._stamps: dict[Path, int] = {}
         self._chains: PageCache[Path, ChainEntry] = PageCache()
 
-    @property
-    def version(self) -> int:
-        """Monotonic counter bumped on every write."""
-        return self._version
-
-    def _bump(self) -> None:
-        """Increment the version after a write, then report the write."""
-        self._version += 1
+    @override
+    def changed(self) -> int:
+        """Draw the version of a write, then report the write."""
+        version = super().changed()
         if self._on_change is not None:
             self._on_change()
+        return version
 
-    def _stamp(self, file_path: Path) -> None:
-        """Set the stamp of `file_path` above every stamp issued so far."""
-        self._stamps[file_path] = self._version + 1
-
-    def reset(self) -> None:
+    @override
+    def clear(self) -> None:
         """Drop every registration and memoised chain for a re-executed `page.py`."""
         self._entries.clear()
         self._misattributions.clear()
         self._stamps.clear()
         self._chains.clear()
-        self._bump()
 
     def stamps(self, paths: tuple[Path, ...]) -> tuple[int | None, ...]:
         """Return the registration stamp of each path, `None` where none registered."""
@@ -164,14 +157,14 @@ class PageMetadataRegistry:
         self._entries[file_path] = PageMetadataEntry(
             func=func, inherit=inherit, is_async=is_async
         )
+        version = self.changed()
         # A chain build reads the stamps before the entries, so the entry goes first.
         if (
             existing is None
             or callable_name(existing.func) != callable_name(func)
             or existing.inherit != inherit
         ):
-            self._stamp(file_path)
-        self._bump()
+            self._stamps[file_path] = version
         if metadata_registered.has_listeners(PageMetadataRegistry):
             metadata_registered.send(
                 sender=PageMetadataRegistry, file_path=file_path, inherit=inherit

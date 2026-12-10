@@ -13,7 +13,6 @@ from django.http.multipartparser import MultiPartParserError
 from next.boundaries import boundary_failed, contain
 from next.boundaries.calls import BoundarySite
 from next.boundaries.failures import ErrorKind, kind_of, new_digest
-from next.defer.coordinator import Finish
 from next.defer.errors import BoundaryRefusedError
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Effects, Job, Outcome, Piece, Rendered, Timing
@@ -63,10 +62,6 @@ _ABSORBED: Final = (
     "status, so the boundary shows its %s error UI instead. Raise it in the view, "
     "or declare the @context callable raising it guard=True, for the status to "
     "reach the response."
-)
-_CUT: Final = (
-    "The deferred jobs of the response on %s ran past NEXT_FRAMEWORK['DEFER']"
-    "['DEADLINE'] plus WRITE_GRACE, so it was assembled without %d settled boundaries."
 )
 _NO_REQUEST: Final = "no request"
 _SECURITY: Final = (SuspiciousOperation, MultiPartParserError)
@@ -247,18 +242,6 @@ def _absorbed(
     )
 
 
-def warn_cut(finish: Finish, request: HttpRequest | None) -> None:
-    """Warn of an assembly its deadline cut, at a bounded rate per path."""
-    path = _path(request)
-    failure_log.emit(
-        logging.WARNING,
-        ("cut", path),
-        _CUT,
-        (path, finish.totals.dropped),
-        extra={"request": request},
-    )
-
-
 class Outcomes:
     """Turn the batches of a coordinator into outcomes, on the request thread.
 
@@ -306,11 +289,11 @@ class Outcomes:
         await _aannounce(piece, self.request)
         return piece
 
-    def unsettled(self) -> tuple[Piece, ...]:
-        """Return an `error` piece for each known job no piece was handed over for."""
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        """Return a piece of `kind` for each known job no piece was handed over for."""
         pieces: list[Piece] = []
         for job in [job for job in self.jobs.values() if job.id not in self.handed]:
-            piece = self._piece(job, job.error_ui(ErrorKind.ERROR))
+            piece = self._piece(job, job.error_ui(kind))
             _announce(piece, self.request)
             pieces.append(piece)
         return tuple(pieces)
@@ -327,4 +310,4 @@ class Outcomes:
         return Piece(job, rendered, timing, None if parent is None else parent.key)
 
 
-__all__ = ["MS", "Outcomes", "failure_log", "warn_cut"]
+__all__ = ["MS", "Outcomes", "failure_log"]

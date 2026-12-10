@@ -1,13 +1,17 @@
+import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
+from asgiref.sync import async_to_sync
+from django.http import StreamingHttpResponse
 
 from next.partial.headers import STREAM_ACCEPT
 from next.router import CutKind, Divergence
 from next.router.markers import MAX_LAYOUTS
-from next.testing import NextClient, declared_layouts
+from next.testing import AsyncNextClient, NextClient, declared_layouts
+from next.testing.client import _drain
 from tests.support import routed
 from tests.support.streams import streaming
 
@@ -137,3 +141,50 @@ class TestNavigate:
             navigation = browser.navigate("/sec/slow/", origin="/sec/slow/")
         assert navigation.kind is CutKind.SLOT
         assert len(navigation.kept) == 2
+
+
+class TestAsyncNavigate:
+    """`AsyncNextClient.navigate` drives the flow `NextClient.navigate` drives."""
+
+    def test_the_origin_document_declares_the_layouts(self, pages: Path) -> None:
+        with routed(pages, ROUTER={"ENABLED": True}):
+            navigation = async_to_sync(AsyncNextClient().navigate)(
+                "/sec/b/", origin="/sec/a/"
+            )
+        assert navigation.kind is CutKind.SLOT
+        assert navigation.response.asgi_request.headers["X-Next-Origin"] == "/sec/a/"
+
+    def test_a_refused_prefetch_cuts_nothing(self, pages: Path) -> None:
+        with routed(pages, ROUTER={"ENABLED": True}):
+            navigation = async_to_sync(AsyncNextClient().navigate)(
+                "/sec/opted/", origin="/sec/a/", prefetch=True
+            )
+        assert navigation.response.status_code == 204
+        assert navigation.kind is None
+
+    def test_a_streamed_navigation_reads_its_opening_envelope(
+        self, pages: Path
+    ) -> None:
+        with routed(pages, ROUTER={"ENABLED": True}), streaming():
+            navigation = async_to_sync(AsyncNextClient().navigate)(
+                "/sec/slow/", origin="/sec/slow/", headers={"Accept": STREAM_ACCEPT}
+            )
+        assert navigation.stream is not None
+        assert navigation.envelope is not None
+        assert navigation.kind is CutKind.SLOT
+
+
+class TestDrain:
+    """The async driver reads a stream whichever way it iterates."""
+
+    def test_a_sync_stream_is_read_whole(self) -> None:
+        response = StreamingHttpResponse(iter([b"a", b"b"]))
+        assert asyncio.run(_drain(response)) == [b"a", b"b"]
+
+    def test_an_async_stream_is_read_whole(self) -> None:
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b"a"
+            yield b"b"
+
+        response = StreamingHttpResponse(chunks())
+        assert asyncio.run(_drain(response)) == [b"a", b"b"]

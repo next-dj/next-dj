@@ -80,7 +80,7 @@ See :doc:`actions` for the anchor-file rule, the ``Meta.scope`` override, and th
 Autodiscover
 ------------
 
-At startup the ``next`` application imports the ``forms`` submodule of every installed app, so shared forms declared in ``app/forms.py`` register before the first request arrives.
+At startup the ``next`` application imports the ``forms`` submodule of every installed app outside Django and next.dj, so shared forms declared in ``app/forms.py`` register before the first request arrives.
 The ``deps`` modules of all apps load first, so a form finds every provider and named dependency in place.
 Set ``NEXT_FRAMEWORK["FORM_AUTODISCOVER"] = False`` to disable the automatic import and import the ``forms`` modules from ``AppConfig.ready`` instead.
 ``next.forms.autodiscover_forms()`` runs the same sweep on a manual call, and the key turns it off as well.

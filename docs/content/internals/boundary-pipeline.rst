@@ -258,7 +258,9 @@ A task that has not started when its deadline passes is skipped by the runner an
 A task that is running when it passes settles as ``timeout`` in the machine at once, and the machine counts it as late.
 Sync code cannot be interrupted, so the task keeps its thread until it returns, and its result is then dropped.
 
-A stream is cut ``WRITE_GRACE`` seconds past the deadline, and the client marks the boundaries it still owes as incomplete and fetches them again.
+A stream is cut ``WRITE_GRACE`` seconds past the deadline.
+Its last batch carries every outcome already settled, so a cut never drops one, and every boundary still loading closes with its timeout UI.
+A buffered or inline response is never cut by ``WRITE_GRACE``.
 The ``Abandon`` command stops the wait for running units and drops the queued pool work no thread claimed yet.
 
 State
@@ -326,8 +328,10 @@ State transfer
    The facts that make a job unsafe for the pool are detected once per process in ``connections/detection.py``, and they become the request-lane rules.
    The replay hooks into the execute wrappers, so ``cursor.callproc`` and the raw driver connection run without it.
 The deadline reaching the database
-   Under ``DEADLINE_TO_DB="always"`` a PostgreSQL job runs with ``statement_timeout`` and ``idle_in_transaction_session_timeout`` set local to a transaction, from the time its deadline leaves.
-   A request-lane job gets the same unless its connection is already inside the transaction of the request, since a local setting would outlive the job.
+   The ``DeadlineCarrier`` of ``DEFER["DEADLINE_CARRIER"]``, in ``connections/carriers.py``, hands a PostgreSQL job ``statement_timeout`` and ``idle_in_transaction_session_timeout`` from the time its deadline leaves.
+   The guard arms a connection before the first statement of the job, joins the transaction a ``ConnectionState`` replay holds, and disarms what it armed as the job ends.
+   ``SessionDeadline`` sets the session values and restores them, closing a connection that refuses the restore, and ``TransactionDeadline`` sets them local to the replay transaction.
+   A request-lane job is armed only on a connection outside the transaction of the request, since that connection outlives the job.
 
 Request state that lazy objects share, the user, the session, the messages, and the CSRF token, settles on the request thread before a stream starts, in ``connections/settle.py``.
 Lazy querysets are copied per job in ``connections/snapshot.py``, so no two jobs evaluate one.

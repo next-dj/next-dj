@@ -12,7 +12,6 @@ from next.conf.defer import (
     backend_option,
     backend_paths,
     backend_seconds,
-    deadline_mode,
     defer_count,
     defer_option,
     defer_read,
@@ -73,8 +72,12 @@ class TestMisfits:
             ({"DEADLINE": "-1s"}, ("DEADLINE",), "'-1s'"),
             ({"MAX_STREAMS": 0}, ("MAX_STREAMS",), "0"),
             ({"MAX_STREAMS": "many"}, ("MAX_STREAMS",), "'many'"),
-            ({"DEADLINE_TO_DB": True}, ("DEADLINE_TO_DB",), "True"),
-            ({"DEADLINE_TO_DB": 0}, ("DEADLINE_TO_DB",), "0"),
+            ({"DEADLINE_CARRIER": "always"}, ("DEADLINE_CARRIER",), "'always'"),
+            (
+                {"DEADLINE_CARRIER": {"BACKEND": 1}},
+                ("DEADLINE_CARRIER", "BACKEND"),
+                "1",
+            ),
             ({"NOSCRIPT": 1}, ("NOSCRIPT",), "1"),
             ({"CONNECTION_STATE": ["a", ""]}, ("CONNECTION_STATE",), "a list"),
             ({"EXECUTOR": []}, ("EXECUTOR",), "a list"),
@@ -158,7 +161,10 @@ class TestMisfits:
         "scope",
         [
             {"DEADLINE": "500ms", "WRITE_GRACE": 0, "MAX_STREAMS": 8},
-            {"DEADLINE_TO_DB": False, "NOSCRIPT": False},
+            {
+                "DEADLINE_CARRIER": {"BACKEND": "next.defer.NoDeadline"},
+                "NOSCRIPT": False,
+            },
             {"DELIVERY": {"OPTIONS": {"BOTS": r"bot|crawl", "SYNC_WORKERS": "stream"}}},
             {"SERVER": {"OPTIONS": {"INCREMENTAL": False, "CONCURRENT": None}}},
             {
@@ -377,7 +383,9 @@ class TestBackendOptions:
 class TestConnectionReads:
     def test_the_defaults(self) -> None:
         assert backend_paths("THREAD_STATE") == ()
-        assert deadline_mode() == "always"
+        assert (
+            defer_option("DEADLINE_CARRIER", "BACKEND") == "next.defer.SessionDeadline"
+        )
         assert parallel() is True
         assert sqlite_parallel() is False
         assert thread_local_middleware() == ()
@@ -385,7 +393,7 @@ class TestConnectionReads:
     def test_written_values(self) -> None:
         scope = {
             "CONNECTION_STATE": ["myapp.State"],
-            "DEADLINE_TO_DB": "state",
+            "DEADLINE_CARRIER": {"BACKEND": "next.defer.TransactionDeadline"},
             "EXECUTOR": {
                 "PARALLEL": False,
                 "SQLITE": "parallel",
@@ -394,18 +402,20 @@ class TestConnectionReads:
         }
         with override_settings(NEXT_FRAMEWORK={"DEFER": scope}):
             assert backend_paths("CONNECTION_STATE") == ("myapp.State",)
-            assert deadline_mode() == "state"
+            assert defer_option("DEADLINE_CARRIER", "BACKEND") == (
+                "next.defer.TransactionDeadline"
+            )
             assert parallel() is False
             assert sqlite_parallel() is True
             assert thread_local_middleware() == ("myapp.Middleware",)
 
     def test_misfits_raise_together(self) -> None:
         scope = {
-            "DEADLINE_TO_DB": True,
+            "DEADLINE_CARRIER": "always",
             "EXECUTOR": {"PARALLEL": "no", "SQLITE": "always"},
         }
         with override_settings(NEXT_FRAMEWORK={"DEFER": scope}):
-            for read in (deadline_mode, parallel, sqlite_parallel):
+            for read in (parallel, sqlite_parallel):
                 with pytest.raises(ImproperlyConfigured) as raised:
                     read()
                 assert str(raised.value).count(" must be ") == 3

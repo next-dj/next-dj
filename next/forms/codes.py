@@ -230,21 +230,6 @@ deliver, so the reply turns into `http_only` after the action ran. It runs only 
 `django.contrib.messages.storage.session.SessionStorage` clears it.
 """
 
-W_FORMS_OUTSIDE_ACTION_UNGUARDED: Final = CheckCode("next.forms.W016")
-"""A file outside every page tree declares actions that nothing guards.
-
-The file is no part of a page tree, so no page rule covers its actions, and neither a
-guard, `login_required` or `permission_required` on the form `Meta` or the `@action`,
-nor a requirement its `component.py` declares does. Only the rule of the origin page the
-client names guards such an action, and the default `on_valid` of a `ModelForm` calls
-`save()`. The heir of an abstract base that registers itself is such an action as well.
-Silent while the default login is on, through `LOGIN_REQUIRED` or a listed
-`LoginRequiredMiddleware`, and silent until the project declares access, as
-`next.forms.W018` is. A guard clears it, and so does the statement that the action is
-open to everyone, `Meta.public = True` on the class, `@action(public=True)` on the
-handler, or `component.public()` in the `component.py`.
-"""
-
 W_FORMS_WIZARD_FIELD_COLLISION: Final = CheckCode("next.forms.W017")
 """Two static wizard steps declare the same field name.
 
@@ -258,7 +243,7 @@ W_FORMS_ACTION_ACCESS_UNDECLARED: Final = CheckCode("next.forms.W018")
 The file is a `page.py` or another file of a page tree. No declaration of its page, no
 `inherit=True` declaration of a `page.py` above it, no `Meta` guard, and no default
 login guard covers them, so anyone may post to them. An action declared outside every
-page tree is `next.forms.W016`. Silent while the default login is on, through
+page tree is `next.forms.W019`. Silent while the default login is on, through
 `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` or a listed `LoginRequiredMiddleware`, and silent
 until the project declares access. A project declares access once it holds a
 `login_required()`, `permission_required()`, or `public()` in a `page.py` or a
@@ -267,9 +252,43 @@ declaration and states that the actions under it are open on purpose, as `public
 action states for that action, so they draw no warning here.
 """
 
+W_FORMS_OUTSIDE_ACTION_UNDECLARED: Final = CheckCode("next.forms.W019")
+"""A file outside every page tree declares actions that state no access.
+
+No page rule covers such a file, and neither a guard, `login_required` or
+`permission_required` on the form `Meta` or the `@action`, nor `public` there, nor a
+`component.public()` or requirement of its `component.py` states who may post, so
+dispatch refuses every POST with a 403 and announces it through `form_access_denied`.
+It fires whatever the project declares, the default login included. The heir of an
+abstract base that registers itself is such an action as well, and a form used only in
+a view of its own sets `Meta.abstract = True`.
+"""
+
+E_FORMS_ACTION_ROUTE_CSRF_EXEMPT: Final = CheckCode("next.forms.E030")
+"""A form action backend serves a route that no CSRF check guards.
+
+The view of a route `generate_urls()` returns carries `csrf_exempt`, or it neither
+enforces CSRF itself, as the view `csrf_enforced` wraps does, nor sits behind
+`django.middleware.csrf.CsrfViewMiddleware` in `MIDDLEWARE`. A cross-site page could
+then post to the action on behalf of a signed-in visitor.
+"""
+
+E_FORMS_IDEMPOTENCY_CACHE_MISSING: Final = CheckCode("next.forms.E031")
+"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names an alias `CACHES` does not configure.
+
+Every keyed form submission raises `InvalidCacheBackendError` until it is fixed.
+"""
+
+W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
+"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names a `DummyCache`, which keeps no key.
+
+Every resend of a submission then runs the action again.
+"""
+
 __all__ = [
     "E_FORMS_ACTION_NAME_COLLISION",
     "E_FORMS_ACTION_ON_CLASS",
+    "E_FORMS_ACTION_ROUTE_CSRF_EXEMPT",
     "E_FORMS_ACTION_SCOPE_INVALID",
     "E_FORMS_ACTION_UNKNOWN",
     "E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE",
@@ -281,6 +300,7 @@ __all__ = [
     "E_FORMS_BACKEND_WRONG_BASE",
     "E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION",
     "E_FORMS_DECLARATION_WITHOUT_PAGE",
+    "E_FORMS_IDEMPOTENCY_CACHE_MISSING",
     "E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM",
     "E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD",
     "E_FORMS_INSTANCE_FROM_URL_UNSCOPED",
@@ -299,7 +319,8 @@ __all__ = [
     "W_FORMS_CSRF_EAGER_SHARED_PAGE",
     "W_FORMS_CSRF_FIELD_DEFERRED",
     "W_FORMS_EMPTY_BRANCH",
-    "W_FORMS_OUTSIDE_ACTION_UNGUARDED",
+    "W_FORMS_IDEMPOTENCY_CACHE_DUMMY",
+    "W_FORMS_OUTSIDE_ACTION_UNDECLARED",
     "W_FORMS_OUTSIDE_BASE_DIR",
     "W_FORMS_PERMISSION_WITHOUT_AUTH",
     "W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES",

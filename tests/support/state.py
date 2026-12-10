@@ -17,6 +17,7 @@ class Rule(StrEnum):
     VARS = "vars"
     COUNTER = "counter"
     LOCAL = "local"
+    LOCK = "lock"
 
 
 _ADVICE: dict[Rule, str] = {
@@ -52,12 +53,28 @@ _ADVICE: dict[Rule, str] = {
         "thread in `PerThread(build, depends=...)` from next.caches, and a stack of "
         "nested blocks in a `ContextVar` set and reset around them."
     ),
+    Rule.LOCK: (
+        "a raw lock of `threading`, which a forked child inherits held. Take "
+        "`lock()` or `rlock()` from next.caches, which a fork renews."
+    ),
 }
 
 _FUNCTOOLS = frozenset({"cache", "lru_cache"})
+_LOCKS = frozenset({"Lock", "RLock"})
 _CACHES = frozenset(
-    {"BoundedCache", "PageCache", "LruCache", "Memo", "KeyedMemo", "Lazy", "PerThread"}
+    {
+        "BoundedCache",
+        "PageCache",
+        "LruCache",
+        "Memo",
+        "KeyedMemo",
+        "Lazy",
+        "PerThread",
+        "WeakCache",
+    }
 )
+# The primitives themselves build on the raw `threading` and `functools` parts.
+_PRIMITIVES = "next/caches.py"
 _CONTAINERS = frozenset(
     {
         "dict",
@@ -68,6 +85,7 @@ _CONTAINERS = frozenset(
         "deque",
         "Counter",
         "WeakSet",
+        "WeakKeyDictionary",
         "WeakValueDictionary",
         "bytearray",
     }
@@ -283,6 +301,9 @@ class _Module:
         }
         self.counts = _imported(self.tree, "itertools", "count")
         self.locals = _imported(self.tree, "threading", "local")
+        self.locks = frozenset().union(
+            *(_imported(self.tree, "threading", name) for name in _LOCKS)
+        )
         self.local_classes: frozenset[str] = frozenset()
         self.local_classes = self._local_classes()
 
@@ -300,7 +321,30 @@ class _Module:
                     Unit(self.file, node.lineno, name, Rule.GLOBAL)
                     for name in node.names
                 )
+        if self.file != _PRIMITIVES:
+            found.extend(self._raw_calls())
         return sorted(found, key=lambda unit: (unit.line, unit.name))
+
+    def _raw_calls(self) -> Iterator[Unit]:
+        """Yield every raw lock built and every functools cache wrapped by a call."""
+        for node in ast.walk(self.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if self._raw_lock(node.func):
+                yield Unit(self.file, node.lineno, ast.unparse(node), Rule.LOCK)
+            elif isinstance(node.func, ast.Call) and _called(node.func) in _FUNCTOOLS:
+                name = ast.unparse(node.args[0]) if node.args else ast.unparse(node)
+                yield Unit(self.file, node.lineno, name, Rule.FUNCTOOLS)
+
+    def _raw_lock(self, target: ast.expr) -> bool:
+        """Whether `target` names a lock class of `threading`."""
+        if isinstance(target, ast.Attribute):
+            return (
+                target.attr in _LOCKS
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "threading"
+            )
+        return isinstance(target, ast.Name) and target.id in self.locks
 
     def _body(
         self, statements: list[ast.stmt], scope: str, *, module: bool

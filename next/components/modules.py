@@ -6,10 +6,9 @@ A file runs once per edit, so its module state and registrations are never doubl
 from __future__ import annotations
 
 import logging
-import threading
 from typing import TYPE_CHECKING, Final, NamedTuple, TypeGuard
 
-from next.caches import FRAMEWORK, BoundedCache
+from next.caches import FRAMEWORK, BoundedCache, KeyedLocks
 from next.introspect import loading
 from next.permissions.access import declarations
 from next.stamps import fresh, snapshot
@@ -41,7 +40,8 @@ class Loaded(NamedTuple):
 
 
 _LOADS: BoundedCache[Path, Loaded] = BoundedCache(depends=(FRAMEWORK,))
-_FILL_LOCK: Final = threading.RLock()
+# One lock per file, so a slow `component.py` holds up only the readers of its own load.
+_FILLS: Final[KeyedLocks[Path]] = KeyedLocks()
 
 
 def _detached(exc: Exception) -> Exception:
@@ -69,7 +69,7 @@ def component_load(path: Path) -> Loaded:
     entry = _LOADS.get(path)
     if _current(entry, path):
         return entry
-    with _FILL_LOCK:
+    with _FILLS.hold(path):
         entry = _LOADS.get(path)
         if _current(entry, path):
             return entry

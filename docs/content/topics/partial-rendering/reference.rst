@@ -167,8 +167,9 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
        ``external=True`` skips same-host validation and takes an ``http`` or ``https`` href alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
      - none
    * - ``meta``
-     - ``meta()``
+     - ``meta()``, ``title()``
      - Sync the title, the description, the canonical link, and the robots meta the origin page would render with the given text or ``MetadataDict`` folded over its chain as the page's own segment.
+       ``title(text)`` queues a ``meta`` that sets the document title alone.
        The operation carries ``title``, ``description``, ``canonical``, and ``robots``, a ``null`` removing the tag and an absent key leaving it alone.
        No markup travels, see :doc:`/content/topics/seo/metadata`.
        An inherited metadata callable of an ancestor runs as in the render, after the guard of the origin page.

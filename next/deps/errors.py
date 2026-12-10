@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterable
 from difflib import get_close_matches
-from typing import Any, override
+from typing import Any, Final, override
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -143,6 +143,10 @@ class UnansweredParameterError(LookupError):
             f'Parameter "{self.param_name}"{owner} has no default, and no provider '
             f"fills it here. {advice}"
         )
+
+
+ATTRIBUTED: Final = (UnknownDependencyError, UnansweredParameterError)
+"""The errors a failed resolve names its callable on, the innermost one kept."""
 
 
 class UnboundObjectError(ImproperlyConfigured):

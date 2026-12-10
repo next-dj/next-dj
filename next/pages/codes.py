@@ -403,6 +403,35 @@ The value does not import or names no concrete `MetadataRenderer` subclass. The 
 only imports the dotted path, and every render raises `ImproperlyConfigured` for it.
 """
 
+E_PAGE_SHARED_CACHE_GUARD_MISSING: Final = CheckCode("next.pages.E057")
+"""A page declares a shared cache while `MIDDLEWARE` lists no shared cache guard.
+
+A routed page declares a `cache` a CDN may hold, a callable one included, while
+`settings.MIDDLEWARE` lists neither `next.middleware.SharedCacheGuardMiddleware` nor a
+subclass of it. Only the guard grants a shared cache, on the final response, so every
+such page is sent with `Cache-Control: private` until the middleware is listed first.
+"""
+
+E_PAGE_SHARED_CACHE_GUARD_MISPLACED: Final = CheckCode("next.pages.E058")
+"""The shared cache guard is not the last to see the response of a shared page.
+
+A routed page declares a `cache` a CDN may hold and `settings.MIDDLEWARE` lists a
+middleware other than `UpdateCacheMiddleware` above the guard, where a cookie it sets
+reaches a response the guard already let a shared cache store, or it lists
+`UpdateCacheMiddleware` below the guard, where no page is shared yet, so Django's cache
+stores none. A middleware is matched by its class, so a subclass counts as its base.
+Listing the guard first, or directly below `UpdateCacheMiddleware`, clears it.
+"""
+
+E_PAGE_PERSONAL_SHARED_CACHE: Final = CheckCode("next.pages.E059")
+"""A page its access gates declares a `cache` a shared cache may store.
+
+A routed page declares a `cache` with `public` or `s_maxage`, a callable one included,
+while its rule requires a login or a permission, the default login applies to it, or
+its context runs a guard step. Such a page answers each visitor by who they are, so it
+is always sent with `Cache-Control: private` and the shared part is never offered.
+"""
+
 W_LAYOUT_PLACEHOLDER_MISSING: Final = CheckCode("next.pages.W001")
 """A `layout.djx` carries no `{% template %}` placeholder.
 
@@ -679,6 +708,7 @@ __all__ = [
     "E_PAGE_MODULE_IMPORT_FAILED",
     "E_PAGE_PARAMETER_DIRECTORY_SERVES_NOTHING",
     "E_PAGE_PARAMETER_SYNTAX_INVALID",
+    "E_PAGE_PERSONAL_SHARED_CACHE",
     "E_PAGE_PROCESSOR_REQUEST_PARAMETER",
     "E_PAGE_PUBLIC_BESIDE_REQUIREMENT",
     "E_PAGE_RENDER_NOT_CALLABLE",
@@ -686,6 +716,8 @@ __all__ = [
     "E_PAGE_REQUEST_PROCESSOR_MISSING",
     "E_PAGE_RESPONSE_DECLARATION_INVALID",
     "E_PAGE_ROOTS_INVALID",
+    "E_PAGE_SHARED_CACHE_GUARD_MISPLACED",
+    "E_PAGE_SHARED_CACHE_GUARD_MISSING",
     "E_PAGE_STRUCTURE_WALK_FAILED",
     "E_PAGE_ZONE_CONTEXT_UNANSWERED",
     "E_PARENTHESISED_NAME_UNREADABLE",

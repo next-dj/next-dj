@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import bisect
 import enum
 import heapq
+import math
 from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -102,7 +102,10 @@ class Wake:
 
 @dataclass(frozen=True, slots=True)
 class Totals:
-    """What the signals report about one response, every count in jobs."""
+    """What the signals report about one response, every count in jobs.
+
+    `flushed` counts the outcomes a cut wrote in its last batch.
+    """
 
     late: int = 0
     shed: int = 0
@@ -110,11 +113,15 @@ class Totals:
     abandoned: int = 0
     cancelled: int = 0
     dropped: int = 0
+    flushed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class Finish:
-    """The response is over, `aborted` when the client left, `cut` past the grace."""
+    """The response is over, `aborted` when the client left, `cut` past the grace.
+
+    A cut writes every settled outcome in its last batch, so it never drops one.
+    """
 
     aborted: bool
     cut: bool
@@ -163,8 +170,8 @@ class _Unit:
         return [entry for entry in self.entries if entry.end is None]
 
 
-def _ordinal(unit: _Unit) -> tuple[int, ...]:
-    return unit.ordinal
+type _Queue = list[tuple[tuple[int, ...], str]]
+"""A heap of queued units by document order, each entry its ordinal and its id."""
 
 
 class Machine:
@@ -181,12 +188,14 @@ class Machine:
         "_coalesce",
         "_commands",
         "_counts",
+        "_cut_at",
         "_deadline",
         "_emitted",
         "_entries",
         "_facts",
         "_first",
         "_heap",
+        "_held",
         "_live",
         "_now",
         "_open",
@@ -210,9 +219,14 @@ class Machine:
         *,
         deadline: float,
         coalesce: float,
+        buffered: bool = False,
     ) -> None:
-        """Hold the plan, `deadline` being the monotonic instant `DEADLINE` ends."""
+        """Hold the plan, `deadline` being the monotonic instant `DEADLINE` ends.
+
+        A `buffered` consumer writes nothing before the last batch, so no grace cuts it.
+        """
         self._plan = plan
+        self._cut_at = math.inf if buffered else deadline + caps.write_grace
         self._caps = caps
         self._facts = facts
         self._admission = admission
@@ -223,8 +237,9 @@ class Machine:
         self._counts: Counter[str] = Counter()
         self._entries: dict[str, _Entry] = {}
         self._heap: list[tuple[float, tuple[int, ...], str]] = []
-        self._pool: list[_Unit] = []
-        self._request: list[_Unit] = []
+        self._pool: _Queue = []
+        self._held: _Queue = []
+        self._request: _Queue = []
         self._ready: list[tuple[tuple[int, ...], Outcome]] = []
         self._writing: tuple[Outcome, ...] = ()
         self._emitted: set[str] = set()
@@ -299,11 +314,18 @@ class Machine:
         return self._advance(now) or self._after(now)
 
     def finished(
-        self, job_id: str, result: Rendered | BaseException, timing: Timing, now: float
+        self,
+        job_id: str,
+        result: Rendered | BaseException,
+        timing: Timing,
+        now: float,
+        *,
+        ended: float | None = None,
     ) -> list[Command]:
         """Take the result of one task, dropped when its job already settled.
 
-        Every task of a run command reports once, unless its unit was abandoned.
+        A result returned before its deadline counts however late it arrives, `ended`
+        being the instant it returned. Each task of a run reports once at most.
         """
         if self._closed:
             return []
@@ -314,16 +336,15 @@ class Machine:
             raise ProtocolError(msg)
         if not isinstance(result, BaseException):
             self._check_nested(entry, result)
-        if done := self._advance(now):
-            return done
         entry.reported = True
         unit = entry.unit
         unit.open -= 1
         if not unit.open:
             self._open[unit.lane] -= 1
-        if entry.end is None:
+        returned = now if ended is None else min(ended, now)
+        if entry.end is None and returned < entry.deadline:
             self._accept(entry, unit, result, timing, now)
-        return self._after(now)
+        return self._advance(now) or self._after(now)
 
     def written(self, now: float) -> list[Command]:
         """Take the batch being written as written and queue the jobs it nests."""
@@ -363,7 +384,7 @@ class Machine:
         unit.placement = LaneChoice(PoolVerdict.REQUEST_FULL)
         unit.lane = Lane.POOL
         unit.keep_off_request = True
-        bisect.insort(self._pool, unit, key=_ordinal)
+        self._push(self._held, unit)
         return self._advance(now) or self._after(now)
 
     def full(self, unit_id: str, now: float) -> list[Command]:
@@ -388,7 +409,7 @@ class Machine:
             self._shed(unit, now)
         else:
             unit.lane = Lane.REQUEST
-            bisect.insort(self._request, unit, key=_ordinal)
+            self._push(self._request, unit)
         return self._advance(now) or self._after(now)
 
     def cancel(self, now: float) -> list[Command]:
@@ -448,17 +469,45 @@ class Machine:
         for entry in entries:
             entry.unit = unit
         self._units[unit.id] = unit
-        queue = self._pool if lane is Lane.POOL else self._request
-        bisect.insort(queue, unit, key=_ordinal)
+        self._push(self._pool if lane is Lane.POOL else self._request, unit)
+
+    def _push(self, queue: _Queue, unit: _Unit) -> None:
+        heapq.heappush(queue, (unit.ordinal, unit.id))
+
+    def _top(self, queue: _Queue) -> _Unit | None:
+        """Return the first unit of `queue` with a job left, dropping settled ones."""
+        while queue:
+            unit = self._units[queue[0][1]]
+            if unit.pending():
+                return unit
+            heapq.heappop(queue)
+        return None
 
     def _advance(self, now: float) -> list[Command]:
         self._expire(now)
-        if now < self._deadline + self._caps.write_grace:
+        if now < self._cut_at:
             return []
-        self._counts["dropped"] += len(self._ready)
-        self._ready.clear()
-        self._finish(aborted=False, cut=True)
+        self._cut()
         return self._out()
+
+    def _cut(self) -> None:
+        """Stop waiting for the running units and write every settled outcome at once.
+
+        Every job is past its deadline by now, so each settled, a late one as a timeout.
+        """
+        running = tuple(
+            unit.id
+            for unit in self._units.values()
+            if unit.phase is _Phase.RUNNING and unit.open
+        )
+        if running:
+            self._command(Abandon(running))
+        if self._ready:
+            items = self._take_ready()
+            self._counts["flushed"] += len(items)
+            self._command(Emit(items, first=self._first))
+            self._first = False
+        self._finish(aborted=False, cut=True)
 
     def _expire(self, now: float) -> None:
         heap = self._heap
@@ -557,41 +606,57 @@ class Machine:
             item = Outcome(entry.job, timing=timing, settled=ErrorKind.OVERLOADED)
             self._end(entry, End.SHED, item, now)
 
+    def _next_pool(self) -> _Unit | None:
+        """Return the first queued pool unit, one the request lane refused or not."""
+        pool = self._top(self._pool)
+        held = self._top(self._held)
+        if pool is None or (held is not None and held.ordinal < pool.ordinal):
+            return held
+        return pool
+
     def _pump_pool(self, now: float, *, everyone: bool) -> None:
         """Admit the queued units the credit takes, `everyone` admitting past it.
 
-        Past the credit one verdict serves the queue, so the first unit left holds all.
+        Past the credit a `POOL` verdict holds the queue, so an event costs one verdict.
         """
-        queue, self._pool = self._pool, []
-        for position, unit in enumerate(queue):
-            if not unit.pending():
-                continue
+        while (unit := self._next_pool()) is not None:
             free = self._open[Lane.POOL] < self._caps.per_request
             if not (free or everyone):
-                self._pool.extend(queue[position:])
                 return
             verdict = self._admission.admit(self._capacity)
+            if verdict is Admit.POOL and not free:
+                return
+            if verdict is Admit.REQUEST and unit.keep_off_request and not free:
+                self._spill(now)
+                return
+            heapq.heappop(self._held if unit.keep_off_request else self._pool)
             if verdict is Admit.SHED:
                 self._shed(unit, now)
             elif verdict is Admit.REQUEST and not unit.keep_off_request:
                 unit.lane = Lane.REQUEST
-                bisect.insort(self._request, unit, key=_ordinal)
-            elif free:
-                self._command(RunPool(self._dispatch(unit)))
-            elif verdict is Admit.POOL:
-                self._pool.extend(queue[position:])
-                return
+                self._push(self._request, unit)
             else:
-                self._pool.append(unit)
+                self._command(RunPool(self._dispatch(unit)))
+
+    def _spill(self, now: float) -> None:
+        """Hand the request lane the queued units it never refused, past the credit."""
+        while (unit := self._top(self._pool)) is not None:
+            verdict = self._admission.admit(self._capacity)
+            if verdict is Admit.POOL:
+                return
+            heapq.heappop(self._pool)
+            if verdict is Admit.SHED:
+                self._shed(unit, now)
+            else:
+                unit.lane = Lane.REQUEST
+                self._push(self._request, unit)
 
     def _pump_request(self) -> None:
         if self._open[Lane.REQUEST]:
             return
         units: list[Unit] = []
-        while self._request:
-            unit = self._request.pop(0)
-            if not unit.pending():
-                continue
+        while (unit := self._top(self._request)) is not None:
+            heapq.heappop(self._request)
             units.append(self._dispatch(unit))
             if self._facts.server is not ServerKind.ASGI:
                 break
@@ -603,6 +668,13 @@ class Machine:
             return
         if not self._first and self._live and now < self._ready_since + self._coalesce:
             return
+        items = self._take_ready()
+        self._writing = items
+        self._command(Emit(items, first=self._first))
+        self._first = False
+
+    def _take_ready(self) -> tuple[Outcome, ...]:
+        """Return the ready outcomes in document order, each emitted once."""
         batch = sorted(self._ready, key=_first_of)
         self._ready = []
         items = tuple(item for _, item in batch)
@@ -610,20 +682,18 @@ class Machine:
             if item.id in self._emitted:
                 raise InvariantError(_EMITTED_TWICE, item.id)
             self._emitted.add(item.id)
-        self._writing = items
-        self._command(Emit(items, first=self._first))
-        self._first = False
+        return items
 
     def _schedule(self) -> None:
         heap = self._heap
         while heap and self._entries[heap[0][2]].end is not None:
             heapq.heappop(heap)
-        at = self._deadline + self._caps.write_grace
+        at = self._cut_at
         if heap:
             at = min(at, heap[0][0])
         if self._ready and not self._writing:
             at = min(at, self._ready_since + self._coalesce)
-        if at != self._wake:
+        if at != self._wake and at < math.inf:
             self._wake = at
             self._command(Wake(at))
 

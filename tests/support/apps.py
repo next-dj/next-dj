@@ -11,6 +11,7 @@ from django.apps import AppConfig, apps as django_apps
 from django.conf import settings
 from django.test import override_settings
 
+from next.forms.registration import registration_diagnostics
 from next.urls.backends import _InstalledApps
 from tests.support.helpers import ROUTER_OFF, file_router_config_entry
 from tests.support.pages import write_page
@@ -145,6 +146,9 @@ def installed_apps(
     entry = file_router_config_entry(app_dirs=True, dirs=list(dirs))
     merged = {"PAGE_BACKENDS": [entry], "ROUTER": ROUTER_OFF, **(framework or {})}
     with ExitStack() as stack:
+        stack.callback(
+            registration_diagnostics.restore, registration_diagnostics.snapshot()
+        )
         stack.enter_context(importable_dir(root))
         stack.enter_context(
             override_settings(

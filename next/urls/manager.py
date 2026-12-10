@@ -9,8 +9,13 @@ from typing import TYPE_CHECKING, Any, Final, override
 from django.urls import URLPattern, URLResolver, clear_url_caches, path
 from django.urls.resolvers import RoutePattern
 
-from next.backends import backend_entries, load_backends, resolve_setting_class
-from next.caches import FRAMEWORK, ROUTES, SERIALS, KeyedMemo, Source
+from next.backends import (
+    BackendListManager,
+    backend_entries,
+    load_backends,
+    resolve_setting_class,
+)
+from next.caches import FRAMEWORK, ROUTES, SERIALS, KeyedMemo, Source, lock
 from next.csrf import CSRF_URL_NAME, csrf_view
 from next.forms.manager import form_action_manager
 from next.intercept import intercepts
@@ -39,17 +44,15 @@ Its version is a plain attribute, so reading the version token makes no port cal
 """
 
 
-class RouteManager:
+class RouteManager(BackendListManager[PageBackend]):
     """Load `PageBackend` instances from `NEXT_FRAMEWORK` and iterate them."""
 
     def __init__(self) -> None:
         """Empty backend list until the first load."""
+        super().__init__()
         self._version = SERIALS.draw()
-        self._backends: list[PageBackend] = []
         self._config_cache: list[dict[str, Any]] | None = None
-        self._loaded: bool = False
         self._building_thread: int | None = None
-        self._lock = threading.RLock()
 
     @property
     def version(self) -> int:
@@ -62,16 +65,10 @@ class RouteManager:
     def _bump(self) -> None:
         self._version = SERIALS.draw()
 
-    def _ensure_loaded(self) -> None:
-        """Build the backend list on the first read, whichever accessor asks.
-
-        The in-build escape is keyed on the building thread, so no backend recurses.
-        """
-        if self._loaded or self._building_thread == threading.get_ident():
-            return
-        with self._lock:
-            if not self._loaded:
-                self.reload()
+    @override
+    def _reentered(self) -> bool:
+        """Whether this thread is building the backends, which a read must not redo."""
+        return self._building_thread == threading.get_ident()
 
     @property
     def backends(self) -> tuple[PageBackend, ...]:
@@ -79,7 +76,7 @@ class RouteManager:
 
         The returned tuple is a snapshot detached from the live list.
         """
-        self._ensure_loaded()
+        self._ensure_backends()
         return tuple(self._backends)
 
     @override
@@ -103,11 +100,12 @@ class RouteManager:
 
     def owned(self) -> Generator[tuple[PageBackend, URLPattern | URLResolver]]:
         """Each pattern of each backend beside the backend that built it."""
-        self._ensure_loaded()
+        self._ensure_backends()
         for backend in self._backends:
             for pattern in backend.generate_urls():
                 yield backend, pattern
 
+    @override
     def reload(self, *, notify: bool = True) -> None:
         """Rebuild backends from `PAGE_BACKENDS` and notify listeners.
 
@@ -182,7 +180,7 @@ class _RoutedPages:
     def __init__(self) -> None:
         """Start with no build on record."""
         self._builds: KeyedMemo[int, dict[object, Patterns]] = KeyedMemo(depends=())
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     def builds(self) -> dict[object, Patterns]:
         """Return the patterns of each build of the router version in force."""

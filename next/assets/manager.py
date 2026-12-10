@@ -342,6 +342,11 @@ class AssetManager(BackendListManager[AssetBackend]):
         )
 
     def create_collector(self) -> AssetCollector:
+        """Return a new collector, from the swapped-in factory when a test set one."""
+        factory = collector_factory.peek()
+        return self.build_collector() if factory is None else factory()
+
+    def build_collector(self) -> AssetCollector:
         """Build a new `AssetCollector` wired with configured strategies."""
         self._ensure_backends()
         dedup = self._dedup_factory() if self._dedup_factory is not None else None
@@ -377,6 +382,34 @@ class AssetManager(BackendListManager[AssetBackend]):
         """Read the page trees again, dropping what was derived from the old ones."""
         self._cached_page_roots = None
         self._discovery = None
+
+
+class CollectorFactory:
+    """Where every render's collector comes from, the manager's own build by default.
+
+    It outlives the manager, so a swapped factory holds across a settings reload.
+    """
+
+    __slots__ = ("_factory",)
+
+    def __init__(self) -> None:
+        """Start with no factory swapped in."""
+        self._factory: Callable[[], AssetCollector] | None = None
+
+    def peek(self) -> Callable[[], AssetCollector] | None:
+        """Return the swapped-in factory, `None` while the manager builds."""
+        return self._factory
+
+    def swap(
+        self, factory: Callable[[], AssetCollector] | None
+    ) -> Callable[[], AssetCollector] | None:
+        """Put `factory` in place and return the one it replaced."""
+        previous, self._factory = self._factory, factory
+        return previous
+
+
+collector_factory: Final = CollectorFactory()
+"""The port every `AssetManager.create_collector` reads before it builds."""
 
 
 _MANAGER: Final[Lazy[AssetManager]] = Lazy(AssetManager, depends=(FRAMEWORK,))

@@ -7,16 +7,13 @@ from typing import Final
 from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    callable_problem,
-    class_problem,
-    import_backend_class,
-    raw_scope,
-)
+from next.checks.common import raw_scope
 from next.conf.checks import error_for_unusable_path
 from next.conf.defer import SCOPE
+from next.conf.imports import callable_problem, class_problem, import_backend_class
 from next.defer.admission import Admission
 from next.defer.connections.backends import ConnectionState, ThreadState
+from next.defer.connections.carriers import DeadlineCarrier
 from next.defer.executors import BoundaryExecutor
 from next.defer.policy import DeliveryPolicy
 from next.defer.probe import ServerProbe
@@ -40,6 +37,7 @@ _FAMILIES: Final = (
     _Family(("DELIVERY", "BACKEND"), DeliveryPolicy),
     _Family(("SERVER", "BACKEND"), ServerProbe),
     _Family(("TOKENS", "BACKEND"), BoundaryTokenBackend),
+    _Family(("DEADLINE_CARRIER", "BACKEND"), DeadlineCarrier),
 )
 
 _LISTS: Final = (

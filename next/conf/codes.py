@@ -27,16 +27,16 @@ E_CONF_WRONG_SHAPE: Final = CheckCode("next.conf.E005")
 """A `NEXT_FRAMEWORK` value has a type its key does not take.
 
 A top-level value leaves the key at its default, so startup and the checks still run
-while every request raises `ImproperlyConfigured`, and a value inside a scope raises it
-at the first read of that scope. Every other check that meets the value yields, so one
-mistake reads as one error, and a key that owns a code is reported under it.
+while page and action requests raise `ImproperlyConfigured`, and a value inside a scope
+raises it at the first read of that scope. Every other check that meets the value
+yields, so one mistake reads as one error, and a key owning a code is reported under it.
 """
 
 E_CONF_NOT_DICT: Final = CheckCode("next.conf.E006")
 """`NEXT_FRAMEWORK` is not a dict.
 
-Startup and the checks run on the framework defaults while every request raises
-`ImproperlyConfigured`. Its own code keeps it audible when `next.conf.E005` is silenced.
+Startup and the checks run on the framework defaults while page and action requests
+raise `ImproperlyConfigured`, and its own code keeps it audible when E005 is silenced.
 """
 
 __all__ = [

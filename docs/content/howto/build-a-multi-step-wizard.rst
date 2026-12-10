@@ -19,7 +19,7 @@ Walkthrough
 -----------
 
 Declare the steps and wizard
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Each data step is an ordinary ``ModelForm`` over the target model, and the final step only confirms the merged request.
 The wizard lists them in order.
@@ -67,13 +67,13 @@ On a ``ModelForm`` step that endpoint also saves a partial row outside the wizar
 :doc:`/content/topics/forms/wizard` covers the registration, scope, and ``Meta.steps`` semantics in depth.
 
 Route through the step segment
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The page directory is ``request/[step]/``, so the route captures a ``step`` kwarg that the wizard reads to pick the current step and swaps when it advances.
 See :doc:`/content/topics/forms/wizard` for the routing and back-navigation rules.
 
 Render the wizard
-~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
 
 The ``{% form %}`` tag publishes ``form`` for the current step and ``wizard`` for navigation.
 
@@ -92,7 +92,7 @@ Per-step drafts persist through the configured wizard backend (see :doc:`/conten
 A back link or a progress indicator builds on ``wizard.goto`` and ``wizard.step_names``, see the wizard template API in :doc:`/content/topics/forms/wizard`.
 
 Finalise the wizard
-~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~
 
 ``done`` receives the merged cleaned data of every step, so for ModelForm steps over one model the dict maps straight onto the constructor.
 The ``create`` call in the wizard above is the whole finaliser.

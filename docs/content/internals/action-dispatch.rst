@@ -12,7 +12,7 @@ A form submission travels from the template ``{% form %}`` tag through the valid
 Overview
 --------
 
-The dispatcher runs at ``/_next/form/<uid>/`` where the UID is the first 16 hex characters of a SHA-256 digest of the scope key and the action name.
+The dispatcher runs at ``/_next/form/<uid>/`` where the UID is 20 hex characters, a 12-character SHA-256 digest of the scope key followed by an 8-character digest of the scope key and the action name.
 The dispatcher loads the action handler, asks the admission of the pages the action answers to, enforces the declared access guard, builds the form, runs the validation chain, and either calls the handler or re-renders the origin page.
 A verb outside GET and POST is refused with HTTP 405 before the UID is looked up.
 A GET reaches the lookup, so an unknown UID answers HTTP 404 and a registered one answers HTTP 405.
@@ -92,15 +92,19 @@ Modules
 ``next.forms.manager``.
    ``FormActionManager`` aggregates the configured backends and yields their URL patterns.
    The per-action registry lives on each ``RegistryFormActionBackend``, not on the manager.
+   A registration that moves an action route drops Django's URL caches, delayed until the end of a resolver populate, so ``reverse()`` and ``{% url %}`` follow the routes of a custom backend too.
 
 ``next.forms.dispatch``.
    ``FormActionDispatch`` runs the pipeline per request.
    Manages the bound form, the dependency cache reuse, and the response selection.
    It is also the sender of ``form_access_denied``, ``action_dispatched``, and ``form_validation_failed``.
 
-``next.forms.dispatch.build``, ``next.forms.dispatch.permissions``, ``next.forms.dispatch.responses``, ``next.forms.dispatch.wizard``.
+``next.forms.build``.
+   Form construction and hook invocation shared by rendering and dispatch, through ``resolve_form_class``, ``form_for_class``, ``construct_form``, ``initial_form_kwargs``, ``resolve_and_call``, and ``form_action_context_callable``.
+
+``next.forms.dispatch.permissions``, ``next.forms.dispatch.responses``, ``next.forms.dispatch.wizard``.
    The pipeline bodies behind ``FormActionDispatch``, split by concern.
-   Form construction and hook invocation, guard and permission enforcement, outcome types and response coercion, and wizard step dispatch.
+   Guard and permission enforcement, outcome types and response coercion, and wizard step dispatch.
 
 ``next.forms.backends``.
    ``FormActionBackend`` abstract contract and ``RegistryFormActionBackend`` default implementation.
@@ -108,7 +112,7 @@ Modules
    ``FormActionManager`` delegates that to the shared ``load_backends`` helper every backend family uses.
 
 ``next.forms.errors``.
-   ``FormActionNotFoundError``, ``SessionRotationError``, ``UnstorableWizardValueError``, and ``UnregisteredComponentError``, re-exported from the package.
+   ``FormActionNotFoundError``, ``SessionRotationError``, and ``UnregisteredComponentError``, re-exported from the package.
 
 ``next.forms.base``.
    The form base classes, the ``__init_subclass__`` auto-registration gate, and the permission-hook presence flags the dispatcher reads.
@@ -156,7 +160,7 @@ Modules
    The signals the forms area sends.
 
 ``next.forms.autodiscover``.
-   The import of every installed app's ``forms`` module, so shared forms register on startup.
+   The import of the ``forms`` module of every installed app outside Django and next.dj, so shared forms register on startup.
 
 ``next.partial.shaping.shaper``.
    ``FormShaper``, the default ``ResponseShaper`` a backend imports from its ``OPTIONS["SHAPER"]`` dotted path on first use, so the forms path never imports ``next.partial``.
@@ -229,7 +233,7 @@ A request the static guard denies never reaches either hook.
 
 ``check_permissions`` is a view-level classmethod.
 For a declared wizard or form class the pipeline resolves it after origin resolution and the dependency-cache install, before the transaction opens.
-A factory ``form_class`` may load the row its form edits, so the pipeline runs the factory inside the transaction and resolves the hook on the class ``_resolve_form_class`` returns.
+A factory ``form_class`` may load the row its form edits, so the pipeline runs the factory inside the transaction and resolves the hook on the class ``resolve_form_class`` returns.
 Either way it runs before ``get_initial`` and form binding.
 
 ``has_object_permission`` is an object-level instance method.

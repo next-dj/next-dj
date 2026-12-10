@@ -22,13 +22,13 @@ import type { Outcome } from "./wire";
 
 const BATCH = ATTR_BATCH;
 
-export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend">;
+export type MoreHost = Pick<Kernel, "partial" | "serve" | "amend" | "backoff">;
 
 // The page token a batch of rows came with, null for the first page.
 type Token = string | null | undefined;
 
 export function createMore(
-  { partial, serve, amend }: MoreHost,
+  { partial, serve, amend, backoff }: MoreHost,
   listening: AddEventListenerOptions = {},
 ): void {
   const doc = document;
@@ -94,15 +94,17 @@ export function createMore(
   const pages = (target: string, suffix: string): boolean =>
     target === `${listOf(target)},${listOf(target)}${suffix}`;
 
-  // Send until an answer lands, a failure loading again with backoff while it may.
+  // Send until an answer lands, a failure loading again after the backoff of the wire,
+  // which outlasts any overload window the origin opened.
   async function load(
+    url: string,
     send: () => Promise<Outcome>,
     retries: number,
     may: () => boolean,
   ): Promise<Outcome> {
     let outcome = await send();
     for (let failed = 1; outcome.status === "error" && failed <= retries; failed++) {
-      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** failed));
+      await new Promise((resolve) => setTimeout(resolve, backoff(url, failed)));
       if (!may()) break;
       outcome = await send();
     }
@@ -126,6 +128,7 @@ export function createMore(
     const latest = (): boolean => loading.get(target) === run;
     // A sentinel that failed loads again, unless it left or a newer load took over.
     const outcome = await load(
+      request.url,
       () => partial.fetch(request),
       link.hasAttribute(ATTR_DEFER) ? 3 : 0,
       () => !listening.signal?.aborted && link.isConnected && latest(),

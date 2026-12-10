@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import threading
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, override
 
+from next.caches import rlock
 from next.conf import next_framework_settings
 
 from .modules import load_component_module
@@ -111,7 +111,7 @@ class FileComponentsBackend(ComponentsBackend):
         self._visibility_resolver = ComponentVisibilityResolver(self._registry)
 
         self._loaded = False
-        self._lock = threading.RLock()
+        self._lock = rlock()
 
     @property
     @override

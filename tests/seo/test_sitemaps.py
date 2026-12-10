@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from django.contrib.auth.models import User
-from django.test import Client, override_settings
+from django.test import override_settings
 from django.utils import translation
 
 from next.pages.metadata.hreflang import hreflang_urls, x_default_url
@@ -156,14 +156,14 @@ class TestListedTrails:
         refused = [r for r in caplog.records if "is refused" in r.getMessage()]
         assert len(refused) == 1
 
-    def test_the_sitemap_leaves_a_refused_page_out(self, tmp_path) -> None:
+    def test_the_sitemap_leaves_a_refused_page_out(self, tmp_path, client) -> None:
         root = write_metadata_tree(
             tmp_path / "pages",
             ("", "{'title': 'Home'}"),
             ("refused", f"{{'{UNKNOWN_KEY}': 'Refused'}}"),
         )
         with routed(root):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 200
         assert [url.loc for url in parse_sitemap(response)] == ["http://testserver/"]
 

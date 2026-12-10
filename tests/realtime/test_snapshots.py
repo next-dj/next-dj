@@ -14,6 +14,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
 from django.test import AsyncRequestFactory, RequestFactory, override_settings
 
+from next.caches import FORK
 from next.partial import Envelope, Patch, Patches
 from next.realtime import (
     BrokerConnectionError,
@@ -22,7 +23,6 @@ from next.realtime import (
     Message,
     Presence,
     TopicStream,
-    roster as roster_module,
 )
 from next.realtime.attendance import Attendance
 from next.realtime.manager import broker_manager
@@ -199,8 +199,8 @@ def test_redis_async_scripts_are_bound_once_per_loop(server, clock) -> None:
         entry, *_ = broker._async_clients.values()
         scripts = entry.scripts
         bound = [getattr(scripts, field.name) for field in fields(scripts)]
-        assert len(bound) == 6
-        assert len({id(script) for script in bound}) == 6
+        assert len(bound) == 7
+        assert len({id(script) for script in bound}) == 7
         await broker.aclose()
 
     asyncio.run(scenario())
@@ -382,7 +382,7 @@ def test_fork_hook_resets_every_broker_schedule(server, clock) -> None:
     remote.presence_schedule.schedule(TOPIC, 60)
     lock = memory.presence_schedule._condition
 
-    roster_module._reset_schedules()
+    FORK.move()
 
     for schedule in (memory.presence_schedule, remote.presence_schedule):
         assert schedule._thread is None

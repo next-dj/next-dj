@@ -49,6 +49,7 @@ class _Batches:
         self.failed = failed
         self.owed: tuple[Piece, ...] | None = ()
         self.closed = False
+        self.kinds: list[ErrorKind] = []
         self.idle: float | None = None
         self.finish: Finish | None = Finish(
             aborted=False, cut=False, totals=Totals(late=1, shed=2)
@@ -58,7 +59,8 @@ class _Batches:
     def pinning_rule(self) -> str | None:
         return self.pinned
 
-    def unsettled(self) -> tuple[Piece, ...]:
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        self.kinds.append(kind)
         if self.owed is None:
             raise RuntimeError(_MACHINERY)
         return self.owed

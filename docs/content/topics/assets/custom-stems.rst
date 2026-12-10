@@ -48,8 +48,8 @@ Add a stem when a project ships an asset under a filename that the default stems
 
    Two stems of one role share one logical static path per extension, because the path is built from the directory and drops the stem.
    ``template.css`` and ``page.css`` in one directory collide on ``.css``, while ``vendor.js`` beside ``component.css`` does not.
-   A directory holding both ``template.css`` and ``page.css`` therefore ships ``template.css`` only, the second file is dropped with a logged warning, and ``manage.py check`` reports :checkcode:`next.assets.E010`.
-   In a component folder the finder keeps one file of a colliding pair with no warning and no system check, so the clash surfaces only as the wrong file in the browser.
+   A directory holding both ``template.css`` and ``page.css`` therefore ships ``template.css`` only, the second file is dropped with a logged warning, and ``manage.py check`` reports :checkcode:`next.assets.E012`.
+   A component folder follows the same rule.
    Register an extra stem as a rename, not as an addition.
 
 Registering a stem

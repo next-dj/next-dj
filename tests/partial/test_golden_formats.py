@@ -43,7 +43,7 @@ class _Listed:
     def pinning_rule(self) -> None:
         return None
 
-    def unsettled(self) -> tuple[Piece, ...]:
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
         return ()
 
     def run(self, **_: object) -> Generator[tuple[Piece, ...], None, None]:

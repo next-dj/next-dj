@@ -74,7 +74,7 @@ Lanes
 -----
 
 .. autoclass:: next.defer.BoundaryExecutor
-   :members: submit, steal, capacity, shutdown
+   :members: submit, steal, cancel, capacity, shutdown
 
 .. autoclass:: next.defer.LaneExecutor
    :no-members:
@@ -104,6 +104,24 @@ A project executor subclasses ``BoundaryExecutor``, takes the settings entry in 
 ``DEFER["THREAD_STATE"]`` and ``DEFER["CONNECTION_STATE"]`` list the replay backends.
 Each replay backend names in ``covers`` the detected sources it replays, by the kind of a source or by its full ``kind:detail`` name.
 The kinds are ``routers`` and ``tenant_middleware`` for a ``ConnectionState``, and ``thread_local_middleware`` and the name of a detected library, such as ``django-crum``, for a ``ThreadState``, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
+
+Deadline carriers
+~~~~~~~~~~~~~~~~~
+
+A deadline carrier hands the remaining time of a job to each PostgreSQL connection the job uses.
+``DEFER["DEADLINE_CARRIER"]`` names it, see :doc:`settings`.
+
+.. autoclass:: next.defer.DeadlineCarrier
+   :members: standalone, reaches, arm, join, disarm
+
+.. autoclass:: next.defer.SessionDeadline
+   :no-members:
+
+.. autoclass:: next.defer.TransactionDeadline
+   :no-members:
+
+.. autoclass:: next.defer.NoDeadline
+   :no-members:
 
 Errors
 ------
@@ -191,11 +209,26 @@ A storage and a seal carry ``BoundaryClaims``, what one token proves, and ``sett
 .. autoclass:: next.defer.TokenStorage
    :members: inline, put, get, overflow
 
+.. autoclass:: next.defer.InlineStorage
+   :no-members:
+
+.. autoclass:: next.defer.CacheStorage
+   :no-members:
+
+.. autoclass:: next.defer.SpillStorage
+   :no-members:
+
 .. autoclass:: next.defer.StorageTerms
    :no-special-members:
 
 .. autoclass:: next.defer.TokenSeal
    :members: protects, available, seal, open
+
+.. autoclass:: next.defer.SignedSeal
+   :no-members:
+
+.. autoclass:: next.defer.EncryptedSeal
+   :no-members:
 
 .. autoclass:: next.defer.TokenRejection
    :no-special-members:
@@ -216,7 +249,7 @@ Signals
 -------
 
 ``boundary_failed`` lives in ``next.boundaries``, and the other boundary signals in ``next.defer``, all re-exported from ``next.signals``, see :doc:`signals`.
-Those are ``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
+Those are ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
 ``defer_backend_loaded`` is sent once per ``DEFER`` backend the manager builds, from ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER``, or ``TOKENS``.
 ``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, and ``boundary_state_written`` are sent by the ``Job`` of one deferred boundary, and ``page_stream_opened`` and ``page_stream_closed`` of a partial response by its ``PartialStream``.
 

@@ -49,7 +49,7 @@ With ``True``, a ``component.py`` is imported on the first render that resolves 
 See :ref:`ref-settings` and :doc:`/content/topics/testing` for lazy behaviour and testing helpers.
 
 Asset backend
---------------
+-------------
 
 .. code-block:: python
    :caption: config/settings.py
@@ -202,7 +202,7 @@ Each one has a default that suits a single process, and the page :doc:`boundarie
 
 - ``DEADLINE`` is the seconds every job of a response has before it settles as ``timeout``, and ``WRITE_GRACE`` the seconds past it a stream keeps writing.
 - ``WRITE_TIMEOUT`` closes an ASGI stream whose client takes no write for that long.
-- ``DEADLINE_TO_DB`` passes the remaining time to PostgreSQL as a statement timeout and defaults to ``"always"``.
+- ``DEADLINE_CARRIER`` passes the remaining time to PostgreSQL as its timeouts, on the session by default through ``SessionDeadline``, and ``TransactionDeadline`` keeps them local to a transaction for PgBouncer transaction pooling.
 - ``EXECUTOR["OPTIONS"]["SHUTDOWN_TIMEOUT"]`` is the grace a pool gives running jobs as the process exits.
 
 ``DEFER["TOKENS"]["OPTIONS"]`` sets the tokens of client-trip boundaries.

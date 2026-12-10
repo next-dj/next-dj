@@ -7,7 +7,7 @@ from django.test import override_settings
 from next.pages.checks import composed
 from next.pages.checks.composed import iter_composed_pages
 from next.pages.manager import page
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import file_router_config_entry, routed, write_page
 
 
@@ -90,6 +90,6 @@ class TestOncePerRun:
             first = list(iter_composed_pages())
             assert list(iter_composed_pages()) == first
             assert compose.call_count == 2
-            reset_check_caches()
+            reset_framework()
             list(iter_composed_pages())
             assert compose.call_count == 4

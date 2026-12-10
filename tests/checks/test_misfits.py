@@ -167,6 +167,7 @@ class TestOneMistakeOneReport:
     def test_every_scope_with_a_shape_is_probed(self) -> None:
         assert {module.SCOPE for module in _scopes()} == {
             "BOUNDARIES",
+            "BRIDGE",
             "COMPRESSION",
             "DEFER",
             "LOADER",

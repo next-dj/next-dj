@@ -8,19 +8,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    RunMemo,
-    discover_page_registrations,
-    get_route_manager,
-    iter_scanned_pages,
-    raw_scope,
-)
+from next.checks.common import RunMemo, raw_scope
 from next.components.context import component
 from next.components.sources import components_listed, import_component_modules
 from next.conf.checks import error_for_misfit
 from next.conf.loader import SCOPE, SHAPE
 from next.conf.shapes import misfits
-from next.discovery import iter_scanned_intercepts
+from next.discovery import (
+    discover_page_registrations,
+    get_route_manager,
+    iter_scanned_intercepts,
+    iter_scanned_pages,
+)
 from next.forms.base import FORM_HOOKS
 from next.forms.checks.sources import iter_registered_actions
 from next.forms.wizard import WIZARD_HOOKS
@@ -247,11 +246,11 @@ def _form_class_callables(form_class: object) -> Iterator[Callable[..., Any]]:
 def _form_callables() -> Iterator[Callable[..., Any]]:
     """Yield every handler, form factory, form hook and wizard hook registered."""
     for meta in iter_registered_actions():
-        handler = meta.get("handler")
+        handler = meta.handler
         if handler is not None:
             yield handler
-        yield from _form_class_callables(meta.get("form_class"))
-        wizard_class = meta.get("wizard_class")
+        yield from _form_class_callables(meta.form_class)
+        wizard_class = meta.wizard_class
         if wizard_class is None:
             continue
         yield from _hooks(wizard_class, WIZARD_HOOKS)

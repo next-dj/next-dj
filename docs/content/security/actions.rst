@@ -51,6 +51,13 @@ The dispatcher asks that rule and the guard steps of the owner page and of the o
 An anonymous POST is redirected to ``LOGIN_URL`` with the origin path as ``next``, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
 A refusal of the rule or of a guard step that raises ``PermissionDenied`` answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, while a response a guard step returns answers the POST as it is and sends no signal.
 
+Cross-site posts and resends
+----------------------------
+
+The dispatch view of the bundled backend is wrapped in :func:`~django.views.decorators.csrf.csrf_protect`, so a post without a valid CSRF token is refused even in a project whose ``MIDDLEWARE`` drops ``CsrfViewMiddleware``.
+``manage.py check`` reports a form action route that no CSRF check guards as :checkcode:`next.forms.E030`.
+A submission the client runtime resends carries the same ``X-Next-Idempotency-Key``, so a double click or a retry after a lost answer runs the action once and replays its outcome, see :ref:`ref-settings`.
+
 Over the WebSocket tunnel
 -------------------------
 
@@ -84,7 +91,7 @@ Give such an action a guard of its own through ``Meta.login_required`` and ``Met
 A form that a ``page.py`` builds while it loads, through a factory in a helper module or ``modelform_factory``, is declared by that page and answers to its rule like a class written there, see :ref:`topics-forms-actions-owner`.
 
 Under the default login
-------------------------
+-----------------------
 
 The action endpoint is marked with :func:`~django.contrib.auth.decorators.login_not_required`, because :class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` cannot tell which page an action serves.
 The dispatcher applies the default login itself, under ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` and under the middleware alike, so an owner rule that declares nothing and is not public requires a login, whatever origin the submission names, see :ref:`topics-access-default-login`.
@@ -102,8 +109,9 @@ One message covers every such action of the file, and its hint names the declara
 The warning runs only in a project that declares access and keeps the default login off, because a project without any access declaration keeps every action open by design.
 A project declares access once it holds a ``login_required()``, ``permission_required()``, or ``public()`` in a ``page.py`` or a ``component.py``, or a permission registered through ``add_perm``.
 A ``public()`` states that the actions under it are open on purpose, so they draw no warning.
-An action declared outside every page tree draws :checkcode:`next.forms.W016` instead, under the same conditions, unless it carries a guard or is stated public with ``Meta.public = True`` or ``@action(public=True)``.
-A ``component.py`` outside every tree states the same with ``component.public()``.
+An action declared outside every page tree answers no page rule, so the dispatcher refuses every POST to it with a 403 until it states its access.
+A guard, ``login_required`` or ``permission_required`` on its ``Meta`` or its ``@action``, or ``Meta.public = True`` and ``@action(public=True)`` state it, and a ``component.py`` outside every tree states it with ``component.public()`` or a requirement.
+:checkcode:`next.forms.W019` reports such an action in every project, the default login included.
 The heir of an abstract base in an ``app/forms.py`` is such an action, see :ref:`topics-forms-actions-abstract`.
 
 See also

@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from next.checks.common import RunMemo, discover_page_registrations, get_route_manager
+from next.checks.common import RunMemo
+from next.discovery import discover_page_registrations, get_route_manager
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.manager import page
 from next.pages.metadata.normalize import normalize_metadata

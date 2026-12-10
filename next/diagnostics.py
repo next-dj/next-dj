@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import threading
 from collections.abc import Callable, Generator, Hashable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -14,11 +13,11 @@ from typing import TYPE_CHECKING, Final, Self, override
 from weakref import WeakSet
 
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
-from django.core.signals import got_request_exception, request_started
+from django.core.signals import got_request_exception
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 
-from next.caches import FRAMEWORK, BoundedCache
+from next.caches import FRAMEWORK, BoundedCache, lock
 from next.conf.settings import fail_loudly
 
 
@@ -55,14 +54,8 @@ def watch_degraded() -> None:
 
 
 def watch_request(**kwargs: object) -> None:
-    """Start a request clean, so no mark of an earlier one on its thread lasts.
-
-    The first mark connects it, so a process that contains no failure pays nothing.
-    """
+    """Start a request clean, so no mark of an earlier one on its thread lasts."""
     _DEGRADED.set(_CLEAN)
-
-
-_WATCH: Final = f"{watch_request.__module__}.{watch_request.__qualname__}"
 
 
 def degraded() -> bool:
@@ -84,7 +77,6 @@ def mark_degraded(status: int | None = None) -> None:
 
     A plain mark keeps a status an earlier failure of the same render set.
     """
-    request_started.connect(watch_request, dispatch_uid=_WATCH)
     if status is not None:
         _DEGRADED.set(status)
     elif _DEGRADED.get() == _CLEAN:
@@ -244,7 +236,7 @@ class FailureLog:
         """Log through `logger` and forget every reported key on `settings_reloaded`."""
         self._logger = logger
         self._reports: BoundedCache[Hashable, _Report] = BoundedCache()
-        self._lock = threading.Lock()
+        self._lock = lock()
         _LOGS.add(self)
 
     def clear(self, **kwargs: object) -> None:

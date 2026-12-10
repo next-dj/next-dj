@@ -21,11 +21,11 @@ from next.ports import PortSlot
 from next.requests import PrefetchDepth, Purpose, purpose_of
 from next.router import (
     CutKind,
-    PrefetchShed,
+    ZoneShed,
     navigation_rendered,
-    prefetch_shed,
     router_clear,
     router_cleared,
+    zone_shed,
 )
 from next.testing import (
     NextClient,
@@ -53,7 +53,7 @@ def browser(layout_pages: dict[str, Path], tmp_path: Path) -> Iterator[NextClien
         yield NextClient()
 
 
-class ShedEverything(PrefetchShed):
+class ShedEverything(ZoneShed):
     """A project policy shedding every prefetch, noting what it was asked about."""
 
     seen: ClassVar[list[tuple[str, Path]]] = []
@@ -334,7 +334,7 @@ class TestGate:
         lag = Capacity(4, 4, 9, 2.2)
         with (
             mock.patch.object(DeferManager, "capacity", return_value=lag),
-            capture_signals(prefetch_shed) as recorder,
+            capture_signals(zone_shed) as recorder,
         ):
             response = navigate(layout_pages["b"], **{"X-Next-Prefetch": "1"})
         assert response.status_code == 429

@@ -37,12 +37,16 @@ class Runtime:
 
 @dataclass(frozen=True, slots=True)
 class Report:
-    """How one task of a unit ended, with what its job returned or raised."""
+    """How one task of a unit ended, with what its job returned or raised.
+
+    `ended` is the monotonic instant the job returned, `None` for one that never ran.
+    """
 
     unit: str
     job: str
     result: Rendered | BaseException
     timing: Timing
+    ended: float | None = None
 
 
 def skipped(unit: str, task: Task, placement: LaneChoice) -> Report:
@@ -102,7 +106,7 @@ def _run(
         rendered = _observed(job, timing, job.run)
     ran = (time.perf_counter_ns() - wall) / _NS
     result = rendered if capture.error is None else capture.error
-    return Report(unit, job.id, result, replace(timing, ran=ran))
+    return Report(unit, job.id, result, replace(timing, ran=ran), time.monotonic())
 
 
 def _observed(job: Job, timing: Timing, body: Callable[[], Rendered]) -> Rendered:

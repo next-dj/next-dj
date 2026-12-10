@@ -2,7 +2,7 @@ import pytest
 from django.conf import settings as django_settings
 
 from next.assets.collector import AssetCollector
-from next.assets.manager import AssetManager, get_asset_manager
+from next.assets.manager import collector_factory, get_asset_manager
 from next.components.manager import components_manager
 from next.deps import Depends, UnknownDependencyError, current_resolver
 from next.forms import ActionRegistration, FormActionNotFoundError
@@ -162,16 +162,17 @@ class TestOverrideFormAction:
                     file_path=str(forms_file),
                     scope="shared",
                     handler=original,
+                    public=True,
                 )
             )
             with override_form_action("_pt_existing", replacement):
                 inside = backend.get_meta("_pt_existing")
                 assert inside is not None
-                assert inside["handler"] is replacement
+                assert inside.handler is replacement
             after = backend.get_meta("_pt_existing")
             assert after is not None
-            assert after["handler"] is original
-            assert after["file_path"] == str(forms_file)
+            assert after.handler is original
+            assert after.file_path == str(forms_file)
             assert "_pt_existing" not in registration_diagnostics.shared_name_collisions
         finally:
             backend.restore(saved)
@@ -207,7 +208,7 @@ class TestOverrideComponentBackends:
 
 
 class TestPatchAssetCollector:
-    """`patch_asset_collector` swaps `create_collector` and restores it."""
+    """`patch_asset_collector` swaps the collector factory port and restores it."""
 
     def test_replaces_factory_and_captures_collector(self) -> None:
         manager = get_asset_manager()
@@ -215,7 +216,21 @@ class TestPatchAssetCollector:
             assert isinstance(proxy, AssetCollectorProxy)
             collector = manager.create_collector()
             assert proxy.collector is collector
-        assert manager.create_collector.__func__ is AssetManager.create_collector
+        assert collector_factory.peek() is None
+
+    def test_a_nested_settings_override_keeps_the_swap(self) -> None:
+        sentinel = AssetCollector()
+        with patch_asset_collector(lambda: sentinel) as proxy:
+            with override_next_settings(ASSET_DISCOVERY_CACHE=False):
+                assert get_asset_manager().create_collector() is sentinel
+            assert proxy.collector is sentinel
+
+    def test_nested_patches_restore_the_outer_one(self) -> None:
+        outer, inner = AssetCollector(), AssetCollector()
+        with patch_asset_collector(lambda: outer):
+            with patch_asset_collector(lambda: inner):
+                assert get_asset_manager().create_collector() is inner
+            assert get_asset_manager().create_collector() is outer
 
     def test_custom_factory(self) -> None:
         sentinel = AssetCollector()
@@ -233,4 +248,5 @@ class TestPatchAssetCollector:
         manager = get_asset_manager()
         with pytest.raises(RuntimeError), patch_asset_collector():
             raise _BOOM
-        assert manager.create_collector.__func__ is AssetManager.create_collector
+        assert collector_factory.peek() is None
+        assert isinstance(manager.create_collector(), AssetCollector)

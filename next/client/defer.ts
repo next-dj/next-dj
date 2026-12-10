@@ -42,7 +42,7 @@ const ZONE = `[${ATTR_ZONE}]`;
 
 export type DeferHost = Pick<
   Kernel,
-  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort" | "leave"
+  "partial" | "serve" | "hook" | "watch" | "diagnostics" | "abort" | "leave" | "backoff"
 >;
 
 type BoundaryOp = (InnerPatch | MorphPatch | ReplacePatch) & {
@@ -147,19 +147,20 @@ export function createDefer(
     else fetch();
   }
 
-  // Each boundary a stream left incomplete is retried once with jitter, and a 429 or
-  // a 5xx stops the retries, so a struggling server is not stampeded.
+  // Each boundary a stream left incomplete is retried once after a jittered backoff and
+  // no sooner than the overload breaker of its origin allows, so no stampede follows.
   function incomplete(el: Element): void {
     const target = el.hasAttribute(ATTR_TOKEN) ? el : el.closest(ZONE);
     if (halted || target === null || retried.has(target)) return;
     retried.add(target);
-    setTimeout(() => {
+    const url = partial.layers.urlFor(target);
+    const later = (): void => {
+      const wait = kernel.backoff(url);
       if (halted) return;
-      void request(target, true).then((outcome) => {
-        const status = statusOf(outcome);
-        if (status === 429 || status >= 500) halted = true;
-      });
-    }, Math.random() * 2000);
+      if (wait > 0) setTimeout(later, wait);
+      else void request(target, true);
+    };
+    setTimeout(later, kernel.backoff(url, 1));
   }
 
   // A navigation that lands twice morphs a boundary in place under the id of the new

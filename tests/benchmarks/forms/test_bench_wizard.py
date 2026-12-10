@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import datetime as dt
 import types
-from decimal import Decimal
 from typing import ClassVar
 
 import pytest
@@ -12,28 +10,47 @@ from django.http import HttpResponseRedirect
 from django.test import RequestFactory
 
 from next.forms.dispatch import FormActionDispatch
-from next.forms.manager import form_action_manager
-from next.forms.wizard import (
+from next.forms.drafts import (
     CacheFormWizardBackend,
-    FormWizard,
     SessionFormWizardBackend,
+    WizardDraft,
 )
+from next.forms.manager import form_action_manager
+from next.forms.wizard import FormWizard
 
 
 class _StepOne(forms.Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField()
 
 
 class _StepTwo(forms.Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     email = forms.EmailField()
 
 
 class _StepThree(forms.Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     note = forms.CharField()
 
 
 class _BenchWizard(FormWizard):
     class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
         steps: ClassVar = [("one", _StepOne), ("two", _StepTwo), ("three", _StepThree)]
         url_param = "step"
 
@@ -41,6 +58,8 @@ class _BenchWizard(FormWizard):
 class BenchDispatchWizard(FormWizard):
     class Meta:
         """Three ordered steps with the default URL parameter."""
+
+        public = True
 
         steps: ClassVar = [("one", _StepOne), ("two", _StepTwo), ("three", _StepThree)]
         url_param = "step"
@@ -114,20 +133,29 @@ class TestBenchWizardDispatch:
         benchmark(run)
 
 
+_STEP = {"name": ("x",), "age": ("30",), "day": ("2026-06-11",), "amount": ("9.50",)}
+
+
+def _draft() -> WizardDraft:
+    return WizardDraft(run="bench").with_step("one", _STEP)
+
+
 class TestBenchCacheWizardBackend:
-    """Cache-backed draft persistence, one step bucket per visitor."""
+    """Cache-backed draft persistence, one draft table per visitor."""
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
         return types.SimpleNamespace(session=_FakeSession())
 
     @pytest.mark.benchmark(group="forms.wizard")
-    def test_save_step(self, benchmark) -> None:
+    def test_save(self, benchmark) -> None:
         backend = CacheFormWizardBackend({})
         request = self._request()
+        draft = _draft()
 
         def run() -> None:
-            backend.save_step(request, "wiz", "one", {"name": "x", "age": 30})
+            backend.clear(request, "wiz", draft.run)
+            backend.save(request, "wiz", draft)
 
         benchmark(run)
 
@@ -135,34 +163,26 @@ class TestBenchCacheWizardBackend:
     def test_load(self, benchmark) -> None:
         backend = CacheFormWizardBackend({})
         request = self._request()
-        backend.save_step(request, "wiz", "one", {"name": "x", "age": 30})
+        backend.save(request, "wiz", _draft())
         benchmark(backend.load, request, "wiz")
 
 
 class TestBenchSessionWizardBackend:
-    """Session-backed draft persistence with the typed value codec."""
+    """Session-backed draft persistence through the shared codec."""
 
     @staticmethod
     def _request() -> types.SimpleNamespace:
         return types.SimpleNamespace(session={})
 
-    @staticmethod
-    def _step_data() -> dict[str, object]:
-        return {
-            "name": "x",
-            "age": 30,
-            "day": dt.date(2026, 6, 11),
-            "amount": Decimal("9.50"),
-        }
-
     @pytest.mark.benchmark(group="forms.wizard")
-    def test_save_step(self, benchmark) -> None:
+    def test_save(self, benchmark) -> None:
         backend = SessionFormWizardBackend({})
         request = self._request()
-        data = self._step_data()
+        draft = _draft()
 
         def run() -> None:
-            backend.save_step(request, "wiz", "one", data)
+            request.session.clear()
+            backend.save(request, "wiz", draft)
 
         benchmark(run)
 
@@ -170,5 +190,5 @@ class TestBenchSessionWizardBackend:
     def test_load(self, benchmark) -> None:
         backend = SessionFormWizardBackend({})
         request = self._request()
-        backend.save_step(request, "wiz", "one", self._step_data())
+        backend.save(request, "wiz", _draft())
         benchmark(backend.load, request, "wiz")

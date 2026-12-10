@@ -917,45 +917,45 @@ def test_a_joiner_waits_inside_the_join_hook_until_it_ends_or_is_cancelled() -> 
     asyncio.run(scenario())
 
 
-class TestCloseUnused:
-    """A scope its loop never touched closes on the calling thread."""
+def test_an_untouched_scope_closes_at_once() -> None:
+    scope = RequestScope({"seed": 1})
+    assert scope.close_unused() is True
+    assert scope._tree.closed is True
+    assert scope.get("seed") is _CACHE_MISS
 
-    def test_an_untouched_scope_closes_at_once(self) -> None:
-        scope = RequestScope({"seed": 1})
-        assert scope.close_unused() is True
-        assert scope._tree.closed is True
-        assert scope.get("seed") is _CACHE_MISS
 
-    def test_a_claimed_scope_is_left_to_its_loop(self) -> None:
-        scope = RequestScope()
+def test_a_claimed_scope_is_left_to_its_loop() -> None:
+    scope = RequestScope()
 
-        async def compute() -> object:
-            return 1
+    async def compute() -> object:
+        return 1
 
-        async def claim() -> object:
-            return await scope.resolve("k", compute)
+    async def claim() -> object:
+        return await scope.resolve("k", compute)
 
-        assert asyncio.run(claim()) == 1
-        assert scope.close_unused() is False
-        assert scope._tree.closed is False
+    assert asyncio.run(claim()) == 1
+    assert scope.close_unused() is False
+    assert scope._tree.closed is False
 
-    def test_a_scope_with_a_close_callback_or_a_layer_is_left_to_its_loop(self) -> None:
-        hooked = RequestScope()
-        hooked.on_close(lambda: None)
-        layered = RequestScope()
-        layered.layer().on_close(lambda: None)
-        assert (hooked.close_unused(), layered.close_unused()) == (False, False)
 
-    def test_an_untouched_layer_closes_alone(self) -> None:
-        scope = RequestScope()
-        layer = scope.layer()
-        seen: list[str] = []
-        assert layer.close_unused() is True
-        layer.on_close(lambda: seen.append("late"))
-        assert seen == ["late"]
-        assert _reuse(scope) == 42
-        with pytest.raises(RuntimeError, match="closed"):
-            _reuse(layer)
+def test_a_scope_with_a_close_callback_or_a_layer_is_left_to_its_loop() -> None:
+    hooked = RequestScope()
+    hooked.on_close(lambda: None)
+    layered = RequestScope()
+    layered.layer().on_close(lambda: None)
+    assert (hooked.close_unused(), layered.close_unused()) == (False, False)
+
+
+def test_an_untouched_layer_closes_alone() -> None:
+    scope = RequestScope()
+    layer = scope.layer()
+    seen: list[str] = []
+    assert layer.close_unused() is True
+    layer.on_close(lambda: seen.append("late"))
+    assert seen == ["late"]
+    assert _reuse(scope) == 42
+    with pytest.raises(RuntimeError, match="closed"):
+        _reuse(layer)
 
 
 async def _answer() -> int:
@@ -971,34 +971,32 @@ def _reuse(scope: RequestScope) -> object:
     return asyncio.run(main())
 
 
-class TestRenderScope:
-    """One async render opens a request scope seeded from the shell cache."""
+def test_the_scope_is_the_memo_of_the_render_and_closes_after() -> None:
+    async def main() -> tuple[object, RequestScope, object, object]:
+        async with render_scope({"user": "ada"}) as scope:
+            memo = request_memo.get()
+            seeded = scope.get("user")
+        return memo.scope, scope, seeded, request_memo.get()
 
-    def test_the_scope_is_the_memo_of_the_render_and_closes_after(self) -> None:
-        async def main() -> tuple[object, RequestScope, object, object]:
-            async with render_scope({"user": "ada"}) as scope:
-                memo = request_memo.get()
-                seeded = scope.get("user")
-            return memo.scope, scope, seeded, request_memo.get()
+    memo_scope, scope, seeded, after = asyncio.run(main())
 
-        memo_scope, scope, seeded, after = asyncio.run(main())
+    assert memo_scope is scope
+    assert seeded == "ada"
+    assert after is None
+    with pytest.raises(RuntimeError, match="closed"):
+        _reuse(scope)
 
-        assert memo_scope is scope
-        assert seeded == "ada"
-        assert after is None
-        with pytest.raises(RuntimeError, match="closed"):
-            _reuse(scope)
 
-    def test_the_scope_closes_when_the_render_fails(self) -> None:
-        scopes: list[RequestScope] = []
+def test_the_scope_closes_when_the_render_fails() -> None:
+    scopes: list[RequestScope] = []
 
-        async def main() -> None:
-            async with render_scope({}) as scope:
-                scopes.append(scope)
-                msg = "render failed"
-                raise ValueError(msg)
+    async def main() -> None:
+        async with render_scope({}) as scope:
+            scopes.append(scope)
+            msg = "render failed"
+            raise ValueError(msg)
 
-        with pytest.raises(ValueError, match="render failed"):
-            asyncio.run(main())
-        with pytest.raises(RuntimeError, match="closed"):
-            _reuse(scopes[0])
+    with pytest.raises(ValueError, match="render failed"):
+        asyncio.run(main())
+    with pytest.raises(RuntimeError, match="closed"):
+        _reuse(scopes[0])

@@ -11,7 +11,7 @@ from django.utils.html import escape
 from django.utils.translation import gettext
 
 from next.conf.boundaries import boundary_settings
-from next.utils import open_elements, root_ends, root_miss
+from next.html import open_elements, root_ends, root_miss
 from next.wire import (
     BOUNDARY_ATTR,
     DETAIL_ATTR,

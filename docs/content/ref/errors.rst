@@ -12,7 +12,7 @@ An exception that belongs to one subsystem lives in that subsystem's ``errors`` 
 None of those six page errors is a configuration error, so they subclass ``Exception``, ``TypeError``, and ``ValueError`` rather than the Django one, and :doc:`pages` documents all of them.
 
 ``InvalidDirsError`` is raised by ``classify_dirs_entries`` for a ``DIRS`` value that is no sequence of trees, which covers a bare string, because iterating a string would split it into one entry per character.
-``DurationError`` is a ``ValueError`` that ``parse_duration`` of ``next.utils`` raises for a duration that is no number of seconds or ``"2s"`` literal from zero up to one day, and each reader of a duration setting or option turns it into its own error.
+``DurationError`` is a ``ValueError`` that ``parse_duration`` of ``next.conf.durations`` raises for a duration that is no number of seconds or ``"2s"`` literal from zero up to one day, and each reader of a duration setting or option turns it into its own error.
 ``AsyncCallableError`` is raised when an action handler, a form hook, or a form factory is ``async def``, and when a ``render``, a context callable, or a metadata callable is an async generator, and carries the ``role`` and the described ``subject``.
 Six more classes of ``next.errors`` report a backend the shared loader cannot turn into a class.
 Each class carries the attributes of its own failure and nothing else, so a handler reads ``root_name`` and ``config`` off a ``BackendPathError`` and ``setting``, ``dotted``, and ``base_name`` off a ``SettingNotSubclassError``, and one class always carries its own set whichever loader raised it.
@@ -22,7 +22,8 @@ Each class carries the attributes of its own failure and nothing else, so a hand
 ``SettingError`` is the base of the errors a system check names as an unusable ``NEXT_FRAMEWORK`` value, ``SettingImportError``, ``SettingNotSubclassError``, and ``SettingShapeError``.
 A framework check that meets one yields to the check of that value, see :doc:`system-checks`.
 ``SettingShapeError`` reports a value outside the shape its key takes, one sentence per value on its ``problems`` attribute, each naming the key, the value found, and the shape it takes.
-The first read of a scope raises it for a value inside the scope, and every request raises it while a top-level value has a type its key does not take, see :doc:`settings`.
+The first read of a scope raises it for a value inside the scope, and every page view and form action view raises it at its entry while a top-level value has a type its key does not take.
+The raise goes through Django's exception handling like any view error, see :doc:`settings`.
 
 Public API
 ----------

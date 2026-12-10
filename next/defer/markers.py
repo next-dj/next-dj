@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -344,12 +345,16 @@ class LaneFacts:
 
 @dataclass(frozen=True, slots=True)
 class Capacity:
-    """The pool lane in one reading, `delay` being how long its oldest job waited."""
+    """The pool lane in one reading, `delay` being how long its oldest job waited.
+
+    `limit` bounds the queue, so admission reads the live pool and no setting.
+    """
 
     workers: int
     busy: int
     queued: int
     delay: float
+    limit: int = sys.maxsize
 
     @property
     def idle(self) -> int:

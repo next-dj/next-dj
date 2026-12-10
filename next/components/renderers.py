@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
-import threading
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -24,7 +23,7 @@ from django.template import (
 from django.utils.functional import SimpleLazyObject
 
 from next import djx
-from next.caches import DEFAULT_CACHE_SIZE, LruCache
+from next.caches import DEFAULT_CACHE_SIZE, LruCache, lock
 from next.conf import fail_loudly
 from next.deps import ResolutionContext, render_dep_cache
 from next.deps.cache import DependencyCache, request_memo
@@ -290,7 +289,7 @@ class CachedComponentTemplateLoader(ComponentTemplateLoader):
         """Start with an empty LRU cache of at most `maxsize` compiled templates."""
         self._compiled: LruCache[_SourceKey, _CompiledTemplate] = LruCache(maxsize)
         # Taken around the cache mutations alone, never around a read or a parse.
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     @override
     def load_template(self, info: ComponentInfo) -> Template | None:

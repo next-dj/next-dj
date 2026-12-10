@@ -186,7 +186,7 @@ The environment variable puts `STORAGES["staticfiles"]` on `ManifestStaticFilesS
 ```html
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js" integrity="sha384-G436+Z2n…" crossorigin="anonymous"></script>
 <script src="/static/dashboards/js/chart_theme.<hash>.js"></script>
-<script src="/static/next/components/render_chart.<hash>.js"></script>
+<script src="/static/next/components/obs/pages/render_chart.<hash>.js"></script>
 ```
 
 The name picked up a content hash, the vendor URL did not, and the widget's co-located file picked one up too, because `next.assets.NextStaticFilesFinder` exposes co-located assets to `collectstatic` under the same `next/` namespace the pipeline resolves them through. Writing `/static/dashboards/js/chart_theme.js` by hand in the same list produces that exact string instead. `collectstatic` copies the unhashed file next to the hashed one, so nothing breaks loudly. It is simply a URL that stays the same while the file behind it changes, which is the failure mode a long cache header turns into a support ticket. A name is what buys the hash, and the hash is what makes an asset URL safe to cache for a year.
@@ -260,6 +260,8 @@ Every group has at least one receiver. `TestSignalGroupsCovered` proves it by wa
 ### 7. The filter form, time-bucketing, and `action_dispatched`
 
 `WindowFilterForm` carries one `ChoiceField`. Subclassing `next.forms.Form` in [obs/forms.py](obs/forms.py) auto-registers the action as `window_filter_form`. Its `on_valid` reads `is_partial_request`. A non-partial apply returns a `HttpResponseRedirect` with `?window=...` so subsequent full renders inherit the new window through the `@context("window", inherit_context=True)` callable in `obs/pages/stats/page.py`. The `window` callable reads the posted value first, so a partial apply re-aggregates without a context override the provider chain would ignore.
+
+Both forms in `obs/forms.py` sit outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused.
 
 Behind the form, `metrics.incr` writes both a cumulative counter and a minute-floor bucket key. `metrics.read_window(kind, minutes)` sums every bucket whose timestamp is inside `[now - minutes, now]`. Bucket keys expire after `BUCKET_TTL_SECONDS = 3700`, just past the widest window the dashboard offers, so an hour-long view is always complete while the store stays bounded between flushes. The read path is otherwise side-effect free: it drops index entries whose bucket already expired but never evicts a live bucket, so a `read_window(kind, 5)` call cannot starve the next `read_window(kind, 60)`. The `live_stats` page-level context calls `read_window` so the chosen window narrows the aggregation in real time. The four cumulative sub-pages (`/stats/pages/`, `/stats/components/`, `/stats/forms/`, `/stats/assets/`) keep using `read_kind` for the lifetime totals. The counters and the index of their keys live in `CacheCounters` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)), the store the shortener and the feature flags count through as well. Every index update takes one lock and re-reads the index inside it, so a read that prunes expired buckets subtracts those keys from the current index and never writes back a copy it read earlier, which would erase a counter bumped in between.
 

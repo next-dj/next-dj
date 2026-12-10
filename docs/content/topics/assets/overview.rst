@@ -1,7 +1,7 @@
 .. _topics-assets-overview:
 
 Assets overview
-======================
+===============
 
 The asset pipeline finds CSS, JS, and module files that live next to pages and components.
 It deduplicates them across the request and injects link and script tags into placeholder slots inside the layout.

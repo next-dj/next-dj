@@ -1,302 +1,56 @@
-"""Declarative multi-step form wizard with a pluggable draft-storage backend."""
+"""Declarative multi-step form wizard over a pluggable draft-storage backend."""
 
-import datetime as dt
 import hashlib
 import types
-from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
-from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeGuard, cast, override
-from uuid import UUID
+from typing import TYPE_CHECKING, Any, ClassVar, Final, override
 
-from django.apps import apps
-from django.conf import settings
-from django.core.cache import caches
 from django.core.exceptions import ImproperlyConfigured
-from django.db.models import Model
 from django.http import HttpRequest, HttpResponseBase
+from django.utils.datastructures import MultiValueDict
 from django.utils.encoding import escape_uri_path
 
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK
-from next.conf.shapes import EMPTY, Section, Shape, enforce, pick, require, text
 from next.requests import next_of
 
-from .backends import ActionRegistration, scope_key_for
+from .backends import ActionRegistration
 from .base import (
     PermissionOutcome,
-    _format_success_message,
-    _meta_atomic,
-    _meta_guard,
-    _meta_public,
-    _meta_requires_runtime,
-    _meta_transport,
-    _refuse_async_hooks,
-    _registration_gate,
-    _stamp_hook_flag,
-    _to_snake_case,
-    _when_owned,
+    format_success_message,
+    meta_atomic,
+    meta_policy,
+    meta_requires_runtime,
+    meta_transport,
+    refuse_async_hooks,
+    registration_gate,
+    stamp_hook_flag,
+    to_snake_case,
+    when_owned,
 )
-from .errors import UnstorableWizardValueError
+from .drafts import FormWizardBackend, StepData, WizardDraft
 from .manager import form_action_manager
 from .registration import registration_diagnostics
 from .signals import wizard_backend_loaded
+from .uid import scope_key_for
 
 
 if TYPE_CHECKING:
-    from django.core.cache.backends.base import BaseCache
     from django.forms import Form as DjangoForm
 
 
 _FORM_WIZARD_BACKEND_KEY: Final[str] = "FORM_WIZARD_BACKEND"
 
-type _JSONValue = (
-    bool | int | float | str | list[_JSONValue] | dict[str, _JSONValue] | None
-)
+_SAVE_ATTEMPTS: Final = 3
+"""How often a step save reloads the draft another request moved before it gives up."""
 
 
-def _request_load_memo(request: "HttpRequest") -> dict[str, dict[str, Any]]:
-    """Return the request-scoped `{storage_id: loaded steps}` memo, creating it."""
+def _request_drafts(request: "HttpRequest") -> dict[str, object]:
+    """Return the request-scoped `{storage_id: draft}` memo, creating it."""
     namespace = next_of(request)
     memo = namespace.wizard_loads
     if memo is None:
         memo = namespace.wizard_loads = {}
     return memo
-
-
-def _ensure_session_key(request: "HttpRequest", *, create: bool) -> str:
-    """Return the request session key, optionally creating a session for it."""
-    session = getattr(request, "session", None)
-    if session is None:
-        return ""
-    if session.session_key is None:
-        if not create:
-            return ""
-        session.create()
-    return cast("str", session.session_key)
-
-
-class FormWizardBackend(ABC):
-    """Persists FormWizard step drafts between requests, keyed by storage id."""
-
-    @abstractmethod
-    def load(self, request: "HttpRequest", storage_id: str) -> dict[str, Any]:
-        """Return the `{step: cleaned_data}` mapping in step-save order."""
-
-    @abstractmethod
-    def save_step(
-        self, request: "HttpRequest", storage_id: str, step: str, data: dict[str, Any]
-    ) -> None:
-        """Persist cleaned data for a single step.
-
-        The write-through cache assumes a later `load` round-trips `data` verbatim.
-        """
-
-    @abstractmethod
-    def clear(self, request: "HttpRequest", storage_id: str) -> None:
-        """Drop every stored step for the wizard."""
-
-
-def usable_options(value: object) -> TypeGuard[Mapping[str, object]]:
-    """Whether a wizard backend `OPTIONS` value is a mapping."""
-    return isinstance(value, Mapping)
-
-
-def usable_timeout(value: object) -> TypeGuard[int | None]:
-    """Whether a `TIMEOUT` option is whole seconds from 0, or `None` for no expiry."""
-    return value is None or (
-        isinstance(value, int) and not isinstance(value, bool) and value >= 0
-    )
-
-
-WIZARD_OPTIONS: Final = "NEXT_FRAMEWORK['FORM_WIZARD_BACKEND']['OPTIONS']"
-"""Where a report names the `OPTIONS` of the wizard backend."""
-
-CACHE_OPTIONS: Final = Section(
-    {
-        "CACHE_ALIAS": Shape(text, "a non-empty string"),
-        "TIMEOUT": Shape(usable_timeout, "an integer from 0 or None"),
-    }
-)
-"""The `OPTIONS` of `CacheFormWizardBackend`, which its reader and its check share."""
-
-_CACHE_DEFAULTS: Final[Mapping[str, object]] = types.MappingProxyType(
-    {"CACHE_ALIAS": "default"}
-)
-
-
-class CacheFormWizardBackend(FormWizardBackend):
-    """Stores drafts in the Django cache, namespaced by session and storage id."""
-
-    def __init__(self, config: dict[str, Any] | None = None) -> None:
-        """Read `CACHE_ALIAS` and `TIMEOUT` from `OPTIONS`, refusing a misfit."""
-        raw = (config or EMPTY).get("OPTIONS", EMPTY)
-        options = require(WIZARD_OPTIONS, raw, usable_options, "a dict")
-        enforce(WIZARD_OPTIONS, options, CACHE_OPTIONS)
-        self.cache_alias: str = pick(options, "CACHE_ALIAS", text, _CACHE_DEFAULTS)
-        self._timeout_option: tuple[int | None] | None = (
-            (pick(options, "TIMEOUT", usable_timeout, EMPTY),)
-            if "TIMEOUT" in options
-            else None
-        )
-
-    def _cache(self) -> "BaseCache":
-        return caches[self.cache_alias]
-
-    def _timeout(self) -> int | None:
-        held = self._timeout_option
-        return settings.SESSION_COOKIE_AGE if held is None else held[0]
-
-    def _key(self, session_key: str, storage_id: str) -> str:
-        return f"next_wizard:{session_key}:{storage_id}"
-
-    @override
-    def load(self, request: "HttpRequest", storage_id: str) -> dict[str, Any]:
-        """Return the cached `{step: cleaned_data}` mapping for the visitor."""
-        session_key = _ensure_session_key(request, create=False)
-        if not session_key:
-            return {}
-        return dict(self._cache().get(self._key(session_key, storage_id), {}))
-
-    @override
-    def save_step(
-        self, request: "HttpRequest", storage_id: str, step: str, data: dict[str, Any]
-    ) -> None:
-        """Persist cleaned data for one step, creating a session when absent."""
-        session_key = _ensure_session_key(request, create=True)
-        if not session_key:
-            msg = (
-                "CacheFormWizardBackend requires Django sessions to key stored "
-                "steps. Add django.contrib.sessions to INSTALLED_APPS and "
-                "SessionMiddleware to MIDDLEWARE, or configure a custom backend "
-                "in FORM_WIZARD_BACKEND."
-            )
-            raise ImproperlyConfigured(msg)
-        key = self._key(session_key, storage_id)
-        bucket = dict(self._cache().get(key, {}))
-        bucket[step] = dict(data)
-        self._cache().set(key, bucket, self._timeout())
-
-    @override
-    def clear(self, request: "HttpRequest", storage_id: str) -> None:
-        """Drop the cached drafts for the visitor."""
-        session_key = _ensure_session_key(request, create=False)
-        if session_key:
-            self._cache().delete(self._key(session_key, storage_id))
-
-
-_CODEC_KEY: Final[str] = "__next_wizard__"
-
-_SCALAR_ENCODERS: Final[tuple[tuple[type, str, Callable[[Any], str]], ...]] = (
-    (dt.datetime, "datetime", dt.datetime.isoformat),
-    (dt.date, "date", dt.date.isoformat),
-    (dt.time, "time", dt.time.isoformat),
-    (Decimal, "decimal", str),
-    (UUID, "uuid", str),
-)
-
-_SCALAR_DECODERS: Final[dict[str, Callable[[str], object]]] = {
-    "datetime": dt.datetime.fromisoformat,
-    "date": dt.date.fromisoformat,
-    "time": dt.time.fromisoformat,
-    "decimal": Decimal,
-    "uuid": UUID,
-}
-
-
-def _encode_value(value: object) -> "_JSONValue":
-    """Encode one cleaned-data value into a JSON-safe tagged form."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    for scalar_type, tag, encode in _SCALAR_ENCODERS:
-        if isinstance(value, scalar_type):
-            return {_CODEC_KEY: tag, "value": encode(value)}
-    if isinstance(value, Model):
-        if value.pk is None:
-            raise UnstorableWizardValueError(value)
-        return {_CODEC_KEY: "model", "value": [value._meta.label_lower, str(value.pk)]}
-    if isinstance(value, (list, tuple)):
-        return [_encode_value(item) for item in value]
-    if isinstance(value, dict):
-        return _encode_mapping(value)
-    raise UnstorableWizardValueError(value)
-
-
-def _encode_mapping(value: dict[Any, Any]) -> "dict[str, _JSONValue]":
-    """Encode a mapping, escaping dicts that collide with the codec tag key."""
-    encoded: dict[str, _JSONValue] = {}
-    for key, item in value.items():
-        if not isinstance(key, str):
-            raise UnstorableWizardValueError(key)
-        encoded[key] = _encode_value(item)
-    if _CODEC_KEY in encoded:
-        return {_CODEC_KEY: "mapping", "value": encoded}
-    return encoded
-
-
-def _decode_value(value: object) -> object:
-    """Decode one stored session value back into its Python form."""
-    if isinstance(value, list):
-        return [_decode_value(item) for item in value]
-    if not isinstance(value, dict):
-        return value
-    tag = value.get(_CODEC_KEY)
-    if tag is None:
-        return {key: _decode_value(item) for key, item in value.items()}
-    payload = value["value"]
-    if tag == "mapping":
-        return {key: _decode_value(item) for key, item in payload.items()}
-    if tag == "model":
-        label, pk = payload
-        model = apps.get_model(label)
-        # A draft may outlive its row, so a deleted instance decodes to None.
-        return model._default_manager.filter(pk=pk).first()
-    return _SCALAR_DECODERS[tag](payload)
-
-
-class SessionFormWizardBackend(FormWizardBackend):
-    """Stores drafts in the request session with a typed value codec."""
-
-    def __init__(self, _config: dict[str, Any] | None = None) -> None:
-        """Accept the backend config mapping for factory parity."""
-
-    def _key(self, storage_id: str) -> str:
-        return f"_next_wizard:{storage_id}"
-
-    @override
-    def load(self, request: "HttpRequest", storage_id: str) -> dict[str, Any]:
-        """Return the decoded `{step: cleaned_data}` mapping for the visitor."""
-        session = getattr(request, "session", None)
-        if session is None:
-            return {}
-        raw = session.get(self._key(storage_id), {})
-        return {step: _decode_value(data) for step, data in raw.items()}
-
-    @override
-    def save_step(
-        self, request: "HttpRequest", storage_id: str, step: str, data: dict[str, Any]
-    ) -> None:
-        """Persist encoded cleaned data for one step in the session."""
-        session = getattr(request, "session", None)
-        if session is None:
-            msg = (
-                "SessionFormWizardBackend requires Django sessions to store "
-                "wizard drafts. Add django.contrib.sessions to INSTALLED_APPS "
-                "and SessionMiddleware to MIDDLEWARE, or configure a custom "
-                "backend in FORM_WIZARD_BACKEND."
-            )
-            raise ImproperlyConfigured(msg)
-        key = self._key(storage_id)
-        bucket = dict(session.get(key, {}))
-        bucket[step] = _encode_value(dict(data))
-        session[key] = bucket
-
-    @override
-    def clear(self, request: "HttpRequest", storage_id: str) -> None:
-        """Drop the stored drafts for the visitor."""
-        session = getattr(request, "session", None)
-        if session is not None:
-            session.pop(self._key(storage_id), None)
 
 
 # The settings key carries its own default path, so no fallback here.
@@ -338,29 +92,30 @@ WIZARD_HOOKS: Final = (
 
 def _auto_register_wizard_class(cls: "type[FormWizard]") -> None:
     """Register a FormWizard subclass with form_action_manager once a file owns it."""
-    _when_owned(cls, _register_wizard_class)
+    when_owned(cls, _register_wizard_class)
 
 
 def _register_wizard_class(cls: "type[FormWizard]", file_path: str) -> None:
     """Register a wizard class as the action of the file that owns it."""
-    gate = _registration_gate(cls, file_path)
+    gate = registration_gate(cls, file_path)
     if gate is None:
         return
     scope, name, file_path = gate
     if not list(getattr(getattr(cls, "Meta", None), "steps", []) or []):
         registration_diagnostics.wizard_without_steps.append(cls.__qualname__)
     cls._storage_scope_key = scope_key_for(file_path, scope)
+    guard, public = meta_policy(cls)
     form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=file_path,
             scope=scope,
             wizard_class=cls,
-            guard=_meta_guard(cls),
-            public=_meta_public(cls),
-            requires_runtime=_meta_requires_runtime(cls),
-            transport=_meta_transport(cls),
-            atomic=_meta_atomic(cls),
+            guard=guard,
+            public=public,
+            requires_runtime=meta_requires_runtime(cls),
+            transport=meta_transport(cls),
+            atomic=meta_atomic(cls),
         )
     )
 
@@ -382,8 +137,8 @@ class FormWizard:
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Register the wizard subclass automatically and stamp the hook flag."""
         super().__init_subclass__(**kwargs)
-        _refuse_async_hooks(cls, WIZARD_HOOKS)
-        cls._has_check_permissions = _stamp_hook_flag(
+        refuse_async_hooks(cls, WIZARD_HOOKS)
+        cls._has_check_permissions = stamp_hook_flag(
             FormWizard.check_permissions, cls.check_permissions
         )
         _auto_register_wizard_class(cls)
@@ -406,7 +161,7 @@ class FormWizard:
             self.base_path = base_path
         else:
             self.base_path = escape_uri_path(request.path)
-        self.wizard_id = _to_snake_case(type(self).__name__)
+        self.wizard_id = to_snake_case(type(self).__name__)
         # Read the own namespace so a subclass never borrows its ancestor's bucket.
         scope_key = (
             type(self).__dict__.get("_storage_scope_key") or type(self).__module__
@@ -421,9 +176,11 @@ class FormWizard:
             scope_key = f"{scope_key}|{bound!r}"
         self.storage_id = f"{_storage_scope_hash(scope_key)}:{self.wizard_id}"
         self._backend = wizard_backend_manager.get()
-        self._loaded: dict[str, Any] | None = None
+        self._draft: WizardDraft | None = None
+        self._cleaned: dict[str, dict[str, Any] | None] = {}
         self._steps_cache: list[tuple[str, type[DjangoForm]]] | None = None
         self._step_map_cache: dict[str, type[DjangoForm]] | None = None
+        self._resolving = False
 
     @classmethod
     def _meta(cls) -> object:
@@ -448,66 +205,112 @@ class FormWizard:
         del step
         return {}
 
-    def _stored_steps(self) -> dict[str, Any]:
-        """Return the stored `{step: data}` mapping, loaded once per request.
+    @property
+    def draft(self) -> WizardDraft:
+        """Return the stored draft of this run, loaded once per request.
 
         The memo on the request lets sibling wizard instances share one backend load.
         """
-        if self._loaded is None:
-            memo = _request_load_memo(self.request)
-            loaded = memo.get(self.storage_id)
-            if loaded is None:
-                loaded = self._backend.load(self.request, self.storage_id)
-                memo[self.storage_id] = loaded
-            self._loaded = loaded
-        return self._loaded
+        if self._draft is None:
+            memo = _request_drafts(self.request)
+            held = memo.get(self.storage_id)
+            if not isinstance(held, WizardDraft):
+                held = self._backend.load(self.request, self.storage_id)
+                held = WizardDraft.fresh() if held is None else held
+                memo[self.storage_id] = held
+            self._draft = held
+        return self._draft
 
-    def get_all_cleaned_data(self) -> dict[str, Any]:
-        """Return the merged cleaned data of every stored step."""
-        merged: dict[str, Any] = {}
-        for data in self._stored_steps().values():
-            merged.update(data)
-        return merged
+    def _hold(self, draft: WizardDraft) -> None:
+        """Take `draft` as the current one, so every derived answer is read again."""
+        _request_drafts(self.request)[self.storage_id] = draft
+        self._draft = draft
+        self._cleaned = {}
+        self._invalidate_step_caches()
+
+    def _stored_class(self, step: str) -> "type[DjangoForm] | None":
+        """Return the form class of `step`, the declared one while `get_steps` runs.
+
+        A `get_steps` that reads a stored step would otherwise ask itself again.
+        """
+        if self._resolving:
+            return dict(self.static_steps()).get(step)
+        return self.step_form_class(step)
+
+    def bind_step(self, step: str) -> "DjangoForm | None":
+        """Return the form of `step` bound to its stored data, `None` when none is."""
+        data = self.draft.steps.get(step)
+        form_class = self._stored_class(step)
+        if data is None or form_class is None:
+            return None
+        posted = MultiValueDict({name: list(values) for name, values in data.items()})
+        return form_class(posted, **self.get_form_kwargs(step))
 
     def get_cleaned_data_for_step(self, step: str) -> dict[str, Any] | None:
-        """Return the stored cleaned data for `step`, or None when not stored."""
-        data = self._stored_steps().get(step)
-        if data is None:
-            return None
-        return dict(data)
+        """Return the revalidated cleaned data of `step`, `None` unstored or invalid.
+
+        Each read binds the stored data afresh, so a row or a choice gone since fails.
+        A hook of the step that reads the step itself while it binds reads no data.
+        """
+        if step not in self._cleaned:
+            self._cleaned[step] = None
+            form = self.bind_step(step)
+            valid = form is not None and form.is_valid()
+            self._cleaned[step] = (
+                dict(form.cleaned_data) if form is not None and valid else None
+            )
+        held = self._cleaned[step]
+        return None if held is None else dict(held)
+
+    def get_all_cleaned_data(self) -> dict[str, Any]:
+        """Return the merged cleaned data of every live step that revalidates.
+
+        Within `get_steps` no step is live yet, so every stored step merges.
+        """
+        names = list(self.draft.steps) if self._resolving else self.step_names()
+        merged: dict[str, Any] = {}
+        for name in names:
+            merged.update(self.get_cleaned_data_for_step(name) or {})
+        return merged
 
     def completed_steps(self) -> list[str]:
         """Return the names of steps that already have stored data."""
-        return list(self._stored_steps())
+        return list(self.draft.steps)
 
-    def first_incomplete_step(self) -> str | None:
-        """Return the first step without stored data, or None when all are stored."""
-        completed = set(self._stored_steps())
+    def first_incomplete_step(self, before: str | None = None) -> str | None:
+        """Return the first step without stored data, only up to `before` when given.
+
+        The first step has nothing before it, so asking for it reads no storage.
+        """
         for name in self.step_names():
-            if name not in completed:
+            if name == before:
+                return None
+            if name not in self.draft.steps:
                 return name
         return None
 
-    def save_step(self, step: str, data: dict[str, Any]) -> None:
-        """Persist cleaned data for one step through the backend.
+    def save_step(self, step: str, data: StepData) -> bool:
+        """Store the posted data of `step` as the next version of the draft.
 
-        A loaded mapping is updated in place, so sibling instances see the write.
+        A draft another request moved first is read again, so its write is never lost.
         """
-        self._backend.save_step(self.request, self.storage_id, step, data)
-        stored = self._loaded
-        if stored is None:
-            stored = _request_load_memo(self.request).get(self.storage_id)
-        if stored is not None:
-            stored[step] = dict(data)
-            self._loaded = stored
-        self._invalidate_step_caches()
+        for _attempt in range(_SAVE_ATTEMPTS):
+            draft = self.draft.with_step(step, data)
+            if self._backend.save(self.request, self.storage_id, draft):
+                self._hold(draft)
+                return True
+            stored = self._backend.load(self.request, self.storage_id)
+            self._hold(WizardDraft.fresh() if stored is None else stored)
+        return False
+
+    def claim(self) -> bool:
+        """Take the completion of this run at its version, True for one request only."""
+        return self._backend.claim(self.request, self.storage_id, self.draft)
 
     def clear_storage(self) -> None:
-        """Drop every stored step for this wizard through the backend."""
-        self._backend.clear(self.request, self.storage_id)
-        _request_load_memo(self.request).pop(self.storage_id, None)
-        self._loaded = None
-        self._invalidate_step_caches()
+        """Drop the stored draft of this run through the backend."""
+        self._backend.clear(self.request, self.storage_id, self.draft.run)
+        self._hold(WizardDraft.fresh())
 
     def _invalidate_step_caches(self) -> None:
         """Drop cached steps so `get_steps` re-evaluates against fresh stored data."""
@@ -517,7 +320,11 @@ class FormWizard:
     def _resolved_steps(self) -> "list[tuple[str, type[DjangoForm]]]":
         """Return the `get_steps` output, cached until stored data changes."""
         if self._steps_cache is None:
-            self._steps_cache = list(self.get_steps())
+            self._resolving = True
+            try:
+                self._steps_cache = list(self.get_steps())
+            finally:
+                self._resolving = False
         return self._steps_cache
 
     def step_names(self) -> list[str]:
@@ -582,9 +389,9 @@ class FormWizard:
         if form_class is None:
             return None
         kwargs = dict(self.get_form_kwargs(step))
-        stored = self._stored_steps().get(step)
+        stored = self.get_cleaned_data_for_step(step)
         if stored is not None:
-            kwargs.setdefault("initial", dict(stored))
+            kwargs.setdefault("initial", stored)
         return form_class(**kwargs)
 
     def template_namespace(self) -> types.SimpleNamespace:
@@ -593,7 +400,7 @@ class FormWizard:
 
     def get_success_message(self, cleaned_data: dict[str, Any]) -> str:
         """Return the flash message sent after `done`, empty string for none."""
-        return _format_success_message(type(self), cleaned_data)
+        return format_success_message(type(self), cleaned_data)
 
     def done(
         self, request: HttpRequest, cleaned_data: dict[str, Any]
@@ -606,13 +413,4 @@ class FormWizard:
 FRAMEWORK.attach(wizard_backend_manager.reset)
 
 
-__all__ = [
-    "CACHE_OPTIONS",
-    "WIZARD_OPTIONS",
-    "CacheFormWizardBackend",
-    "FormWizard",
-    "FormWizardBackend",
-    "SessionFormWizardBackend",
-    "usable_options",
-    "wizard_backend_manager",
-]
+__all__ = ["FormWizard", "wizard_backend_manager"]

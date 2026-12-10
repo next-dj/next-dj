@@ -12,20 +12,20 @@ from typing import TYPE_CHECKING, Any, Self, override
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
 
+from next.conf.shapes import positive_number
 from next.identity import hold_session, request_subject
 from next.partial.sse import PatchStreamWriter, sse_heartbeat_seconds
 from next.partial.stream import StreamEnd, StreamHello, StreamSkip, stream_hello
-from next.utils import positive_number
 
 from .access import Access, AccessCheck, TopicAuthorizer
 from .attendance import Identifier, aattend, aattending, attend, attending
 from .binding import SUBJECT_SALT, ticket_binding
-from .delivery import atransformed, transformed
 from .errors import BrokerConnectionError
 from .lifecycle import StreamLifecycle
 from .manager import broker_manager
 from .messages import validate_topics
 from .negotiation import negotiate, wants_websocket
+from .outbox import atransformed, transformed
 from .replay import acatch_up, catch_up, format_event_id, parse_event_id
 from .roster import counted, presence_broker, require_presence, subscriber_snapshot
 from .signals import UnsubscribeReason

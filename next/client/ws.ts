@@ -25,6 +25,7 @@ const MAX_UP = 16384;
 const TUNNEL_S = 30;
 // A margin over the server's own timeout, so its timeout answer arrives first.
 const MARGIN_S = 5;
+const MAX_HINT_MS = 60000;
 
 type Frame = Record<string, unknown>;
 
@@ -221,6 +222,8 @@ export function createWebSocketTransport(
       let healthy: ReturnType<typeof setTimeout> | undefined;
       let renewing = false;
       let reauthed = false;
+      // The server's own reconnect delay, sent ahead of a 1001 or 1013 close.
+      let hint: number | undefined;
       const stopped = (): boolean => closed || fallbackMode;
       const quiet = (): void => {
         clearTimeout(watchdog);
@@ -310,6 +313,13 @@ export function createWebSocketTransport(
               reauthed = true;
               drop();
               void connect();
+              return;
+            }
+            const wait = hint;
+            hint = undefined;
+            if (wait !== undefined && (code === 1001 || code === 1013)) {
+              drop();
+              retry = setTimeout(() => void connect(), wait);
               return;
             }
             if (code === 4403) denied.add(url);
@@ -410,7 +420,14 @@ export function createWebSocketTransport(
                 link?.send('{"type":"pong"}');
               } else if (frame.type === "ack" || frame.type === "http")
                 link?.replies.get(String(frame.id))?.(frame);
-              else if (frame.type === "error" && frame.code === "auth") {
+              else if (
+                frame.type === "error" &&
+                (frame.code === "going_away" || frame.code === "busy")
+              ) {
+                const wait = frame.retry;
+                if (typeof wait === "number" && wait >= 0)
+                  hint = Math.min(wait, MAX_HINT_MS);
+              } else if (frame.type === "error" && frame.code === "auth") {
                 clearTimeout(watchdog);
                 watchdog = setTimeout(ended, NEGOTIATION_MS, 4401);
               }

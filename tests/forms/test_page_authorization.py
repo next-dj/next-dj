@@ -6,8 +6,9 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import override_settings
 
+from next.forms.backends import ActionMeta
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.permissions import _check_tree_access
+from next.forms.dispatch.permissions import check_tree_access
 from next.forms.origin import OriginMatch
 from next.forms.signals import action_dispatched, form_access_denied
 from next.pages.loaders import _load_python_module, load_page_module
@@ -301,10 +302,17 @@ def _match(page_path: Path | None, origin: str) -> OriginMatch:
 
 
 def _tree_denial(
-    request: HttpRequest, file_path: str, match: OriginMatch, *, scope: str = "page"
+    request: HttpRequest,
+    file_path: str,
+    match: OriginMatch,
+    *,
+    scope: str = "page",
+    public: bool = False,
 ) -> HttpResponseRedirect | None:
-    meta = {"file_path": file_path, "scope": scope}
-    return _check_tree_access(request, meta, match, {}, action_name="a", sender=object)
+    meta = ActionMeta(
+        name="a", uid="u", file_path=file_path, scope=scope, public=public
+    )
+    return check_tree_access(request, meta, match, {}, action_name="a", sender=object)
 
 
 @pytest.mark.django_db()
@@ -359,12 +367,23 @@ class TestOwnerGuardStepsGuardTheAction:
         assert response.status_code == status
         assert [event.kwargs["reason"] for event in recorder.events] == reasons
 
-    @pytest.mark.parametrize("file_path", [str(_OPEN_PAGE), "/elsewhere/x.py"])
+    @pytest.mark.parametrize(
+        ("file_path", "public"), [(str(_OPEN_PAGE), False), ("/elsewhere/x.py", True)]
+    )
     def test_an_owner_without_a_guard_step_adds_nothing(
-        self, http_request, file_path: str
+        self, http_request, file_path: str, public
     ) -> None:
         match = _match(None, "/_next/csrf/")
-        assert _tree_denial(http_request(), file_path, match) is None
+        assert _tree_denial(http_request(), file_path, match, public=public) is None
+
+    def test_an_action_nothing_owns_or_states_is_refused(self, http_request) -> None:
+        match = _match(None, "/_next/csrf/")
+        with (
+            capture_signals(form_access_denied) as recorder,
+            pytest.raises(PermissionDenied),
+        ):
+            _tree_denial(http_request(), "/elsewhere/x.py", match)
+        assert [event.kwargs["layer"] for event in recorder.events] == ["page"]
 
     def test_a_shared_action_answers_to_no_guard_step(self, rf) -> None:
         request = rf.post("/_next/form/x/")

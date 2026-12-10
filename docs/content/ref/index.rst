@@ -137,7 +137,7 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
    ``next.apps`` for the Django application configuration.
 
 :doc:`utils`
-   ``next.utils`` for ``PageRoot``, the directory-name grammars, and the shared path helpers.
+   ``next.utils`` for ``PageRoot`` and the shared path helpers, ``next.grammar`` for the directory-name grammars, ``next.html`` for the HTML scan, and ``next.conf.durations`` for durations.
 
 :doc:`errors`
    ``next.errors`` for the configuration exceptions shared by more than one subsystem.

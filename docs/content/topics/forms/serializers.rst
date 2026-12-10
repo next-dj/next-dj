@@ -45,7 +45,7 @@ Use these specs to inspect a form structure from Python or to render in a custom
 A spec describes a form rather than replacing it, so the handler keeps working with the bound Django form and only the rendering layer reads the spec.
 
 Building a spec
-----------------
+---------------
 
 The module provides three constructor helpers.
 

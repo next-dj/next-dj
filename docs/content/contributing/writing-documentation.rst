@@ -89,7 +89,7 @@ Internals.
    Overview, Pipeline (with a mermaid diagram), Implementation notes, Extension points, See also.
 
 One canonical source per fact
-------------------------------
+-----------------------------
 
 Each technical fact has one canonical home in the documentation tree.
 Examples are the resolution order for context, the exact order of startup hooks, and a specific setting name.

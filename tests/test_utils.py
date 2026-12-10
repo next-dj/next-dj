@@ -2,6 +2,7 @@ import importlib
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -20,18 +21,14 @@ from django.middleware.locale import LocaleMiddleware
 from django.template import Template
 from django.test import override_settings
 from django.utils.module_loading import import_string
-from django.utils.regex_helper import normalize
 
 from next.caches import FRAMEWORK, SETTINGS
 from next.conf import next_framework_settings
-from next.errors import DurationError, InvalidDirsError
+from next.errors import InvalidDirsError
+from next.grammar import InterceptPage
 from next.testing import capture_signals
 from next.urls.dispatcher import scan_pages_tree
 from next.utils import (
-    INTERCEPT_PATTERN,
-    MAX_DURATION,
-    ROUTE_GROUP_PATTERN,
-    InterceptPage,
     PageRoot,
     TreeSource,
     app_holding,
@@ -39,43 +36,22 @@ from next.utils import (
     classify_dirs_entries,
     exception_response,
     exec_module_file,
-    int_between,
-    is_dynamic_trail,
-    is_int,
-    is_intercept_name,
+    import_app_modules,
+    is_framework_app,
     is_middleware,
-    is_route_group,
     is_within,
-    join_trail,
     load_tree_source,
     middleware_installed,
     middleware_listed,
-    misrooted,
     missing_dirs_trees,
-    non_negative_number,
-    open_elements,
     page_roots_shape_error,
-    parse_duration,
-    parse_intercept,
-    positive_number,
-    prefix_trail,
     redirect_or_fallback,
-    regex_trail,
     resolve_base_dir,
-    resolve_intercept,
-    strip_route_groups,
     template_edits_watched,
     walk_page_tree,
 )
 from tests.support import rewrite_in_tick, write_page
-from tests.support.apps import fake_app_configs
-from tests.support.cases.grammar import (
-    INTERCEPT_NAME_CASES,
-    INTERCEPT_RESOLVE_CASES,
-    InterceptNameCase,
-    InterceptResolveCase,
-)
-from tests.support.markup import PARSER_VOID
+from tests.support.apps import fake_app_configs, throwaway_apps
 
 
 _OVERSIZE_TARGET = "/search/?q=" + "\u044f" * 3000
@@ -270,164 +246,6 @@ class TestResolveBaseDir:
             assert resolve_base_dir() is None
 
 
-class TestTypePredicates:
-    @pytest.mark.parametrize(
-        ("value", "integer"),
-        [(True, False), (0, True), (1.5, False), ("1", False)],
-        ids=["bool", "int", "float", "str"],
-    )
-    def test_a_bool_is_never_an_int(self, value: object, *, integer: bool) -> None:
-        assert is_int(value) is integer
-
-    @pytest.mark.parametrize(
-        ("value", "inside"),
-        [(0, False), (1, True), (3, True), (4, False), (True, False), (2.0, False)],
-        ids=["below", "low", "high", "above", "bool", "float"],
-    )
-    def test_int_between_takes_only_ints_inside_both_bounds(
-        self, value: object, *, inside: bool
-    ) -> None:
-        assert int_between(value, 1, 3) is inside
-
-    @pytest.mark.parametrize(
-        ("value", "inside"),
-        [
-            (0, False),
-            (0.5, True),
-            (2, True),
-            (2.5, False),
-            (float("inf"), False),
-            (float("nan"), False),
-            (True, False),
-            ("1", False),
-            (10**400, False),
-            (-(10**400), False),
-        ],
-        ids=[
-            "zero",
-            "float",
-            "ceiling",
-            "above",
-            "inf",
-            "nan",
-            "bool",
-            "str",
-            "huge-int",
-            "huge-negative",
-        ],
-    )
-    def test_positive_number_takes_finite_numbers_up_to_the_ceiling(
-        self, value: object, *, inside: bool
-    ) -> None:
-        assert positive_number(value, 2) is inside
-
-    @pytest.mark.parametrize(
-        ("value", "inside"),
-        [
-            (0, True),
-            (2.0, True),
-            (-0.5, False),
-            (2.5, False),
-            (float("nan"), False),
-            (10**400, False),
-        ],
-        ids=["zero", "ceiling", "negative", "above", "nan", "huge-int"],
-    )
-    def test_non_negative_number_takes_zero_too(
-        self, value: object, *, inside: bool
-    ) -> None:
-        assert non_negative_number(value, 2) is inside
-
-    @pytest.mark.parametrize("check", [positive_number, non_negative_number])
-    def test_an_unbounded_ceiling_takes_a_big_int_but_not_one_past_float(
-        self, check
-    ) -> None:
-        assert check(2**1023, float("inf")) is True
-        assert check(10**400, float("inf")) is False
-
-
-class TestIsDynamicTrail:
-    @pytest.mark.parametrize(
-        ("trail", "expected"),
-        [
-            ("", False),
-            ("about", False),
-            ("posts/[slug]", True),
-            ("posts/[int:id]/edit", True),
-            ("docs/[[path]]", True),
-            ("odd[", False),
-        ],
-        ids=["root", "static", "param", "typed", "wildcard", "unclosed"],
-    )
-    def test_a_bracket_segment_makes_a_trail_dynamic(
-        self, trail: str, *, expected: bool
-    ) -> None:
-        assert is_dynamic_trail(trail) is expected
-
-
-class TestPrefixTrail:
-    """A Django `path()` prefix reads as the bracket trail of the page directories."""
-
-    @pytest.mark.parametrize(
-        ("prefix", "trail"),
-        [
-            ("", ""),
-            ("/", ""),
-            ("shop/", "shop"),
-            ("/shop", "shop"),
-            ("w/<int:wallet>/ops/", "w/[int:wallet]/ops"),
-            ("<slug>/", "[slug]"),
-            ("a/<int:x>/<str:y>/", "a/[int:x]/[str:y]"),
-        ],
-        ids=["empty", "slash", "static", "leading", "typed", "untyped", "two"],
-    )
-    def test_a_prefix_becomes_a_trail(self, prefix: str, trail: str) -> None:
-        assert prefix_trail(prefix) == trail
-
-
-class TestJoinTrail:
-    """Two trails join with one slash, and an empty side adds nothing."""
-
-    @pytest.mark.parametrize(
-        ("head", "tail", "joined"),
-        [
-            ("", "", ""),
-            ("", "ops", "ops"),
-            ("w/[int:wallet]", "", "w/[int:wallet]"),
-            ("w/[int:wallet]", "ops/[int:pk]", "w/[int:wallet]/ops/[int:pk]"),
-        ],
-        ids=["both_empty", "no_head", "no_tail", "both"],
-    )
-    def test_the_join(self, head: str, tail: str, joined: str) -> None:
-        assert join_trail(head, tail) == joined
-
-
-class TestRegexTrail:
-    """A `re_path()` route reads as a trail the way Django reverses it."""
-
-    @pytest.mark.parametrize(
-        ("regex", "trail"),
-        [
-            ("^shop/", "shop"),
-            (r"^blog/(?P<year>[0-9]{4})/", "blog/[year]"),
-            (r"^v1\.0/", "v1.0"),
-            (r"^x/(\d+)/", "x/[_0]"),
-            ("^", ""),
-            ("^(?:en|de)/", "[[route]]"),
-            ("^(?i)shop/", "[[route]]"),
-        ],
-        ids=["static", "named", "escaped", "positional", "empty", "either", "flags"],
-    )
-    def test_a_regex_becomes_a_trail(self, regex: str, trail: str) -> None:
-        assert regex_trail(regex) == trail
-
-    def test_django_builds_the_reversal_form_the_trail_reads(self) -> None:
-        """The helper is undocumented, so its shape is pinned for every Django."""
-        assert normalize(r"^blog/(?P<year>[0-9]{4})/") == [("blog/%(year)s/", ["year"])]
-        with pytest.raises(ValueError, match="Non-reversible"):
-            normalize("^(?i)shop/")
-
-
 class TestPageRootTrails:
     """A tree answers routes under the prefix of the include that mounts it."""
 
@@ -535,78 +353,6 @@ class TestPrivateDirectories:
 
         assert routes == ["", "about"]
         assert registered == [("_components", tmp_path, "")]
-
-
-class TestRouteGroupNames:
-    """A directory named as an identifier in parentheses is a route group."""
-
-    @pytest.mark.parametrize(
-        "name", ["(app)", "(a-b)", "(a_b)", "(x1)", "(_x)"], ids=str
-    )
-    def test_a_group_name(self, name: str) -> None:
-        assert is_route_group(name) is True
-
-    @pytest.mark.parametrize(
-        "name",
-        [
-            "()",
-            "(a b)",
-            "((x))",
-            "(x",
-            "x)",
-            "([id])",
-            "(1x)",
-            "(.)x",
-            "(..)x",
-            "(...)x",
-            "(x)y",
-            "x",
-            "[id]",
-            "",
-        ],
-        ids=repr,
-    )
-    def test_not_a_group_name(self, name: str) -> None:
-        assert is_route_group(name) is False
-
-    @pytest.mark.parametrize(
-        ("name", "expected"),
-        [
-            ("(.)photo", True),
-            ("(.x", True),
-            ("(app)", False),
-            ("photo", False),
-            ("", False),
-        ],
-    )
-    def test_a_name_opening_with_the_marker_prefix_is_read_as_an_intercept(
-        self, name: str, *, expected: bool
-    ) -> None:
-        assert is_intercept_name(name) is expected
-
-    def test_the_pattern_matches_a_whole_name_only(self) -> None:
-        assert ROUTE_GROUP_PATTERN.fullmatch("(app)") is not None
-        assert ROUTE_GROUP_PATTERN.fullmatch("(app)x") is None
-        assert ROUTE_GROUP_PATTERN.fullmatch("x(app)") is None
-
-    @pytest.mark.parametrize(
-        ("raw", "stripped"),
-        [
-            ("", ""),
-            ("dash/stats", "dash/stats"),
-            ("(app)", ""),
-            ("(app)/dash/(x)/y", "dash/y"),
-            ("[id]/(g)/k", "[id]/k"),
-            ("(1x)/y", "(1x)/y"),
-        ],
-    )
-    def test_stripping_a_trail(self, raw: str, stripped: str) -> None:
-        assert strip_route_groups(raw) == stripped
-
-    def test_a_trail_without_parentheses_comes_back_as_is(self) -> None:
-        raw = "dash/stats"
-
-        assert strip_route_groups(raw) is raw
 
 
 class TestRouteGroupWalk:
@@ -814,25 +560,6 @@ class TestRouteGroupWalk:
             (Path("(app)/_components"), "(app)"),
             (Path("(app)/dash/_components"), "(app)/dash"),
         ]
-
-
-class TestInterceptNames:
-    """An intercept name is one marker kind followed by the segment it targets."""
-
-    @pytest.mark.parametrize("case", INTERCEPT_NAME_CASES, ids=lambda c: repr(c.name))
-    def test_parsing_a_name(self, case: InterceptNameCase) -> None:
-        assert parse_intercept(case.name) == case.parsed
-
-    def test_the_pattern_matches_a_whole_name_only(self) -> None:
-        assert INTERCEPT_PATTERN.fullmatch("(.)photo") is not None
-        assert INTERCEPT_PATTERN.fullmatch("x(.)photo") is None
-        assert INTERCEPT_PATTERN.fullmatch("(.)photo)") is None
-
-    @pytest.mark.parametrize(
-        "case", INTERCEPT_RESOLVE_CASES, ids=lambda c: f"{c.scope}|{c.marker}{c.rest}"
-    )
-    def test_resolving_a_target(self, case: InterceptResolveCase) -> None:
-        assert resolve_intercept(case.scope, case.marker, case.rest) == case.target
 
 
 class TestInterceptWalk:
@@ -1316,115 +1043,6 @@ class TestAppHolding:
             assert app_holding(app) is None
 
 
-class TestOpenElements:
-    """The elements left open at the end of a markup, with their attributes."""
-
-    def test_the_open_elements_keep_their_attributes(self) -> None:
-        markup = "<UL class='a'><li id=x><!-- <b> --><br><i></i><title><p></title>"
-        assert open_elements(markup) == [("ul", " class='a'"), ("li", " id=x")]
-
-    @pytest.mark.parametrize("name", PARSER_VOID)
-    def test_a_void_element_stays_closed(self, name: str) -> None:
-        assert open_elements(f"<div><{name} x=1><p>") == [("div", ""), ("p", "")]
-
-    @pytest.mark.parametrize(
-        ("markup", "names"),
-        [
-            ("<title-bar><p>", ["title-bar", "p"]),
-            ("<script-loader x='1'><p>", ["script-loader", "p"]),
-            ("<textarea-x/><p>", ["textarea-x", "p"]),
-            ("<!--><p>", ["p"]),
-            ("<!---><p>", ["p"]),
-            ("<!-- <i> --!><p>", ["p"]),
-            ("<!-- <i>", []),
-            ("<div/><span>", ["div", "span"]),
-            ("<svg/><p>", ["p"]),
-            ("<svg><path/><g>", ["svg", "g"]),
-            ("<math><mi/>", ["math"]),
-            ("<svg><foreignObject><div/>", ["svg", "foreignobject", "div"]),
-            ("<svg><foreignObject><svg><path/>", ["svg", "foreignobject", "svg"]),
-            ("<div><xmp></div></xmp><p>", ["div", "p"]),
-            ("<iframe><b>", []),
-            ("<noscript><b>", []),
-        ],
-    )
-    def test_the_scan_reads_markup_as_a_browser_does(
-        self, markup: str, names: list[str]
-    ) -> None:
-        assert [name for name, _attrs in open_elements(markup)] == names
-
-
-class TestMisrooted:
-    """How a body misses the one root element its boundary adopts."""
-
-    @pytest.mark.parametrize(
-        ("body", "found"),
-        [
-            ("<li>a</li>", None),
-            ("<li>a</li><li>b</li>", "2 root elements"),
-            ("", "0 root elements"),
-            ("text", "loose text"),
-            ("<div>a</div><style-x></style-x><p>b</p>", "3 root elements"),
-            ("<title-bar>a</title-bar>", None),
-            ("<!--><p>a</p>", None),
-            ("<div/><p>a</p></div>", None),
-            ("<svg/><p>a</p>", "2 root elements"),
-            ("<svg><path/></svg>", None),
-            ("<noframes></p><i></noframes>", None),
-        ],
-    )
-    def test_misrooted_names_how_a_body_misses_one_root(
-        self, body: str, found: str | None
-    ) -> None:
-        assert misrooted(body) == found
-
-
-class TestParseDuration:
-    @pytest.mark.parametrize(
-        ("value", "seconds"),
-        [
-            (0, 0.0),
-            (3, 3.0),
-            (0.25, 0.25),
-            ("2s", 2.0),
-            ("1.5s", 1.5),
-            ("500ms", 0.5),
-            ("0ms", 0.0),
-            (86_400, 86_400.0),
-            ("86400s", 86_400.0),
-        ],
-    )
-    def test_a_usable_duration_reads_as_seconds(self, value, seconds) -> None:
-        assert parse_duration(value) == seconds
-
-    @pytest.mark.parametrize(
-        "value",
-        [True, None, [1], -1, float("inf"), float("nan"), "5", "2 s", "-2s", "2m", ""],
-    )
-    def test_an_unusable_duration_is_refused(self, value) -> None:
-        with pytest.raises(DurationError, match="duration"):
-            parse_duration(value)
-
-    @pytest.mark.parametrize(
-        ("value", "shown"),
-        [
-            pytest.param(86_401, "86401", id="above-a-day"),
-            pytest.param(86_400.5, "86400.5", id="float-above-a-day"),
-            pytest.param("86401s", "'86401s'", id="literal-above-a-day"),
-            pytest.param("9" * 400 + "s", "'99999", id="infinite-literal"),
-            pytest.param(10**400, "a very large integer", id="overflowing-integer"),
-            pytest.param(-(10**400), "a very large integer", id="negative-overflow"),
-        ],
-    )
-    def test_a_duration_past_one_day_is_refused(self, value, shown: str) -> None:
-        with pytest.raises(DurationError, match="up to one day") as caught:
-            parse_duration(value)
-        assert shown in str(caught.value)
-
-    def test_the_cap_is_one_day(self) -> None:
-        assert MAX_DURATION == 86_400
-
-
 class TestExceptionResponse:
     """`exception_response` answers as Django's handler does on every supported Django."""
 
@@ -1468,3 +1086,52 @@ class TestExceptionResponse:
         response = exception_response(rf.get("/x/"), Http404("gone"))
         assert response.status_code == 404
         assert b"Page not found" in response.content
+
+
+class TestFrameworkApps:
+    """Django and next are framework apps, a lookalike third-party name is not."""
+
+    @pytest.mark.parametrize(
+        ("app_name", "framework"),
+        [
+            ("django", True),
+            ("django.contrib.auth", True),
+            ("next", True),
+            ("next.realtime", True),
+            ("django_htmx", False),
+            ("django_extensions", False),
+            ("nextcloud", False),
+            ("shop", False),
+        ],
+    )
+    def test_only_django_and_next_packages_count(self, app_name, framework) -> None:
+        assert is_framework_app(app_name) is framework
+
+
+class TestImportAppModules:
+    """A conventional module runs from every project and third-party app alone."""
+
+    def test_the_module_of_a_project_app_runs(self, tmp_path: Path) -> None:
+        with throwaway_apps(tmp_path, keep_installed=False) as make:
+            name = make(hooks="from . import LOADS\nLOADS.append('hooks')\n")
+            import_app_modules("hooks")
+            assert importlib.import_module(name).LOADS == ["hooks"]
+
+    def test_an_app_without_the_module_is_passed(self, tmp_path: Path) -> None:
+        with throwaway_apps(tmp_path, keep_installed=False) as make:
+            name = make()
+            import_app_modules("hooks")
+            assert f"{name}.hooks" not in sys.modules
+
+    def test_django_next_and_moduleless_apps_are_never_walked(self) -> None:
+        configs = [
+            apps.get_app_config("auth"),
+            apps.get_app_config("next"),
+            SimpleNamespace(name="shop", module=None),
+        ]
+        with (
+            patch.object(apps, "get_app_configs", return_value=configs),
+            patch("next.utils.import_module") as imported,
+        ):
+            import_app_modules("signals")
+        imported.assert_not_called()

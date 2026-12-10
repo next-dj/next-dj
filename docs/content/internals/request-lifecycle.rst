@@ -93,7 +93,8 @@ The skeleton runs the same steps for every request.
 2. Admit.
    The gates of the kind run before the page is read and before any transaction opens.
    An ``admit`` answers a request that needs no render.
-   The page access runs next unless a gate ``answers`` the kind itself, and each ``refuse`` shapes a refusal.
+   The page access runs next for every kind, against a GET visit of the URL the first ``visit`` names when a gate names one, and each ``refuse`` shapes a refusal.
+   A kind whose gate ``serves`` it is answered from its ``serve`` point with no page template read.
 3. Plan.
    ``PagePlans`` composes the page, analyses the template once, and asks every participant for its ``Share`` of each kind and method.
    The plan holds the result as ready tuples, so a request reads one ``Points`` and calls nothing to decide.
@@ -142,7 +143,7 @@ The ``defer`` participant is the entry to the boundary machinery, and :doc:`boun
 The ``router`` participant is the entry to the client router, and :doc:`router-pipeline` follows a navigation through the gate, the cut, and the envelope.
 
 A page none of them takes part in runs the bare render with no call on their behalf, so ``PagePlan.plain`` together with empty points is the fast path, not a second copy of the view.
-The plan is built again when the page, a counter it read, or ``lifecycle.version`` moves, and a settings change moves that version.
+The plan is built again when the page, a version it read, or ``lifecycle.version`` moves, and a settings change moves that version.
 
 Zone requests
 ~~~~~~~~~~~~~
@@ -160,7 +161,7 @@ Each layout substitutes the wrapped content into its ``{% template %}`` placehol
 The innermost layout wraps the page body, the outermost layout wraps everything.
 
 Asset collector
-~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 The collector accumulates assets touched during the render.
 Components contribute when they render through ``{% component %}``.
@@ -328,7 +329,7 @@ Injection plans.
    See :doc:`di-resolver` for both memos and the bounds they are held under.
 
 Component lookup.
-   The component registry holds an ordered list with a name index and a version counter, the visibility resolver derives its scope index from that counter, and the one loader in ``next.components.modules`` keeps each loaded ``component.py`` per file path.
+   The component registry holds an ordered list with a name index and a version drawn from the process-wide ``SERIALS`` source, the visibility resolver derives its scope index from that version, and the one loader in ``next.components.modules`` keeps each loaded ``component.py`` per file path.
 
 Compiled component templates.
    A component template is parsed once and kept under the files that define the component, revalidated against the mtime of the file the body was read from.
@@ -343,7 +344,7 @@ Every request still runs each ``@context`` function in order, resolves the param
 The dependency cache lives for a single page render, shared by its ``render()``, ``@context``, and metadata callables, and the form dispatch path shares one such cache across the stages of a single POST.
 
 An edit to a source file reaches the next request rather than the next restart.
-The module memo compares mtimes on every load, the version counters behind the route index, the component registry, and the asset plans are compared on every read, and under ``DEBUG`` the composition, component-template, and asset-plan caches re-stat their sources before a hit counts.
+The module memo compares mtimes on every load, the versions behind the route index, the component registry, and the asset plans are compared on every read, and under ``DEBUG`` the composition, component-template, and asset-plan caches re-stat their sources before a hit counts.
 
 Extension points
 ----------------

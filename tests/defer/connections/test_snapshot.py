@@ -63,14 +63,3 @@ class TestFreshQuerysets:
         assert fresh.paginator is paginator
         assert fresh.label == "first"
         assert fresh.elided == ["1", "2"]
-
-
-@pytest.mark.django_db()
-class TestQuerySetContract:
-    """The evaluation flag `fresh_querysets` reads is where Django keeps the rows."""
-
-    def test_the_row_cache_stays_empty_until_the_queryset_runs(self) -> None:
-        queryset = Group.objects.all()
-        assert vars(queryset)["_result_cache"] is None
-        list(queryset)
-        assert vars(queryset)["_result_cache"] == []

@@ -25,13 +25,13 @@ from next.forms.codes import (
     E_FORMS_TRANSPORT_INVALID,
     W_FORMS_ACTION_ACCESS_UNDECLARED,
     W_FORMS_EMPTY_BRANCH,
-    W_FORMS_OUTSIDE_ACTION_UNGUARDED,
+    W_FORMS_OUTSIDE_ACTION_UNDECLARED,
     W_FORMS_OUTSIDE_BASE_DIR,
     W_FORMS_PERMISSION_WITHOUT_AUTH,
     W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES,
     W_FORMS_TUNNELED_COOKIE_MESSAGES,
 )
-from next.forms.dispatch.permissions import COMPONENT_MODULE, owner_rule
+from next.forms.dispatch.permissions import COMPONENT_MODULE, owner_rule, unowned
 from next.pages.checks.access import access_in_use, load_declarations, tree_pages
 from next.pages.checks.branches import EmptyBranch, empty_branches
 from next.pages.checks.modules import declares_without_page, load_page
@@ -177,7 +177,7 @@ def _url_lookups() -> list[type[BaseModelForm]]:
     """Return every registered model form that declares `Meta.instance_from_url`."""
     found: dict[type[BaseModelForm], None] = {}
     for meta in iter_registered_actions():
-        form_class = meta.get("form_class")
+        form_class = meta.form_class
         if not (isinstance(form_class, type) and issubclass(form_class, BaseModelForm)):
             continue
         if getattr(getattr(form_class, "Meta", None), "instance_from_url", None):
@@ -223,32 +223,32 @@ def check_action_guard_permissions(
         return []
     return [
         W_FORMS_PERMISSION_WITHOUT_AUTH.emit(
-            f"Form action {meta.get('name')!r} declares permission_required "
+            f"Form action {meta.name!r} declares permission_required "
             "but django.contrib.auth is not in INSTALLED_APPS, so the "
             "permission check cannot resolve users or permissions.",
             obj=settings,
         )
         for meta in iter_registered_actions()
-        if (guard := meta.get("guard")) is not None and guard.permissions
+        if (guard := meta.guard) is not None and guard.permissions
     ]
 
 
 def _open_actions() -> dict[Path, list[str]]:
     """Return the actions of each page tree file that nothing guards, by file.
 
-    An action declared outside every tree is left to `next.forms.W016`.
+    An action declared outside every tree is left to `next.forms.W019`.
     """
     found: dict[Path, list[str]] = {}
     for meta in iter_registered_actions():
-        if meta.get("guard") is not None or meta.get("public"):
+        if meta.guard is not None or meta.public:
             continue
-        source = Path(meta["file_path"])
+        source = Path(meta.file_path)
         owner = owner_rule(source)
         if owner is None or owner.broken is not None:
             continue
         if owner.rule.requirements or owner.rule.public:
             continue
-        found.setdefault(source, []).append(meta["name"])
+        found.setdefault(source, []).append(meta.name)
     return found
 
 
@@ -279,38 +279,31 @@ def check_public_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 
 def _outside_actions() -> dict[Path, list[str]]:
-    """Return the actions declared outside every page tree that nothing guards, by file.
-
-    A `component.py` that declares a requirement owns its actions, so it is not here.
-    """
+    """Return the actions outside every page tree that dispatch refuses, by file."""
+    load_declarations()
     found: dict[Path, list[str]] = {}
     for meta in iter_registered_actions():
-        if meta.get("guard") is not None or meta.get("public"):
-            continue
-        source = Path(meta["file_path"])
-        if owner_rule(source) is not None or declared(source).public:
-            continue
-        found.setdefault(source, []).append(meta["name"])
+        if unowned(meta):
+            found.setdefault(Path(meta.file_path), []).append(meta.name)
     return found
 
 
 @register(NEXT)
 def check_outside_actions(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Warn about an unguarded action outside every page tree (`next.forms.W016`).
+    """Warn about an action outside every page tree that states no access.
 
-    It waits for the project to declare access, like `next.forms.W018` for a tree file.
+    Dispatch refuses such an action with a 403, whatever the project declares.
     """
-    if login_by_default() or not access_in_use():
-        return []
     return [
-        W_FORMS_OUTSIDE_ACTION_UNGUARDED.emit(
+        W_FORMS_OUTSIDE_ACTION_UNDECLARED.emit(
             f"{source} declares the actions {', '.join(map(repr, names))} outside "
-            "every page tree with no guard, so only the rule of the origin page a "
-            "client names guards them.",
+            "every page tree with no guard and no public statement, so dispatch "
+            "refuses every POST to them.",
             hint=(
                 "Set login_required or permission_required on the form Meta or the "
                 "@action, or declare the action public, with Meta.public = True or "
-                "@action(public=True), if it is meant for everyone."
+                "@action(public=True), if it is meant for everyone. A form used only "
+                "in a view of its own sets Meta.abstract = True."
             ),
             obj=str(source),
         )
@@ -406,9 +399,9 @@ def check_component_action_objects(
     load_declarations()
     found: dict[Path, tuple[tuple[str, ...], list[str]]] = {}
     for meta in iter_registered_actions():
-        source = Path(meta["file_path"])
+        source = Path(meta.file_path)
         if objects := _context_objects(source):
-            found.setdefault(source, (objects, []))[1].append(meta["name"])
+            found.setdefault(source, (objects, []))[1].append(meta.name)
     return [
         E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION.emit(
             f"{source} declares permission_required(obj=) on the context "
@@ -442,15 +435,15 @@ def check_success_message_framework(
         return []
     return [
         W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES.emit(
-            f"Form action {meta.get('name')!r} declares Meta.success_message "
+            f"Form action {meta.name!r} declares Meta.success_message "
             "but the messages framework is not fully installed. Add "
             "django.contrib.messages to INSTALLED_APPS and MessageMiddleware "
             "to MIDDLEWARE, or the submission will raise MessageFailure.",
             obj=settings,
         )
         for meta in iter_registered_actions()
-        if _declares_success_message(meta.get("form_class"))
-        or _declares_success_message(meta.get("wizard_class"))
+        if _declares_success_message(meta.form_class)
+        or _declares_success_message(meta.wizard_class)
     ]
 
 
@@ -476,9 +469,7 @@ def check_tunneled_cookie_messages(
     A tunneled reply cannot set a new cookie, so a flashed message refuses it.
     """
     tunneled = [
-        meta.get("name")
-        for meta in iter_registered_actions()
-        if meta.get("transport") == "any"
+        meta.name for meta in iter_registered_actions() if meta.transport == "any"
     ]
     if not tunneled or not _cookie_messages():
         return []

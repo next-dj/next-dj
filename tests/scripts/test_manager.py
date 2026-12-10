@@ -403,7 +403,7 @@ class TestSources:
         ids=["missing", "traversal"],
     )
     def test_an_unusable_file_drops_the_src_logged_once(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, error: Exception
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, error: Exception, client
     ) -> None:
         scripts = (
             "from next.scripts import Script\n"
@@ -411,7 +411,6 @@ class TestSources:
             "init='window.b=1'))\n"
         )
         root = write_tree(tmp_path / "pages", scripts=scripts)
-        client = Client()
         with (
             routed(root),
             patch(
@@ -435,12 +434,11 @@ class TestSources:
         html = get(write_tree(tmp_path / "pages", scripts=scripts)).content.decode()
         assert '<script src="/static/x/a.js" async data-next-script="a">' in html
 
-    def test_a_src_resolves_once_per_storage(self, tmp_path: Path) -> None:
+    def test_a_src_resolves_once_per_storage(self, tmp_path: Path, client) -> None:
         scripts = (
             "from next.scripts import Script\nscripts = (Script('a', src='x/a.js'),)\n"
         )
         root = write_tree(tmp_path / "pages", scripts=scripts)
-        client = Client()
         with (
             routed(root),
             patch.object(
@@ -685,10 +683,9 @@ class TestBrokenConsentBackend:
     """A consent backend that fails costs the gated scripts, never the page."""
 
     def test_the_page_renders_with_every_category_denied(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, client
     ) -> None:
         root = write_tree(tmp_path / "pages")
-        client = Client()
         client.cookies["next_consent"] = MARKETING
         with (
             routed(root, CONSENT=BROKEN_BACKEND),

@@ -85,7 +85,9 @@ CHART_JS_TAG = (
 )
 
 HASHED_CHART_THEME = re.compile(r"/static/dashboards/js/chart_theme\.[0-9a-f]+\.js")
-HASHED_RENDER_CHART = re.compile(r"/static/next/components/render_chart\.[0-9a-f]+\.js")
+HASHED_RENDER_CHART = re.compile(
+    r"/static/next/components/obs/pages/render_chart\.[0-9a-f]+\.js"
+)
 
 
 @pytest.fixture()
@@ -299,7 +301,7 @@ class TestJsxAssetPipeline:
         body = response.content.decode()
         assert CHART_JS_TAG in body
         assert body.index(CHART_JS) < body.index(
-            "/static/next/components/render_chart.js"
+            "/static/next/components/obs/pages/render_chart.js"
         )
 
 
@@ -321,7 +323,7 @@ class TestStaticNameResolution:
         assert (
             body.index(CHART_JS)
             < body.index("/static/dashboards/js/chart_theme.js")
-            < body.index("/static/next/components/render_chart.js")
+            < body.index("/static/next/components/obs/pages/render_chart.js")
         )
 
 
@@ -420,8 +422,13 @@ class TestFilterFormDispatch:
         assert '<select name="window"' in body
         assert 'value="1h" selected' in body
 
-    def test_post_redirects_with_window_querystring(self, next_client) -> None:
-        with SignalRecorder(action_dispatched) as recorder:
+    def test_post_redirects_with_window_querystring(
+        self, next_client, django_capture_on_commit_callbacks
+    ) -> None:
+        with (
+            SignalRecorder(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             response = next_client.post_action(
                 "window_filter_form", {"window": "1m"}, origin="/stats/"
             )
@@ -859,12 +866,17 @@ class TestMetricPulseVerb:
 class TestSignalGroupsCovered:
     """A walk through the dashboard increments every signal group at least once."""
 
-    def test_each_group_increments(self, next_client) -> None:
+    def test_each_group_increments(
+        self, next_client, django_capture_on_commit_callbacks
+    ) -> None:
         """Lifecycle-only signals are provoked inside the recorder window."""
         recorder_signals = [
             sig for signals in GROUP_SAMPLES.values() for sig in signals
         ]
-        with SignalRecorder(*recorder_signals) as recorder:
+        with (
+            SignalRecorder(*recorder_signals) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             next_framework_settings.reload()
 
             class _TestProbeProvider(RegisteredParameterProvider):

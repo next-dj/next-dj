@@ -95,19 +95,22 @@ class TestProviderRegistry:
     def test_add_appends_bumps_and_fires(self) -> None:
         registry = ProviderRegistry()
         assert len(registry) == 0
-        assert registry.version == 0
+        seen = [registry.version]
         with capture_signals(provider_registered) as recorder:
             registry.add(UrlKwargsProvider)
+            seen.append(registry.version)
             registry.add(FormProvider)
+        seen.append(registry.version)
         assert list(registry) == [UrlKwargsProvider, FormProvider]
-        assert registry.version == 2
+        assert seen == sorted(set(seen))
         assert [event.sender for event in recorder] == [UrlKwargsProvider, FormProvider]
 
     def test_replace_swaps_the_classes_and_moves_the_version(self) -> None:
         registry = ProviderRegistry()
         registry.add(UrlKwargsProvider)
+        version = registry.version
         registry.replace([FormProvider])
-        assert registry.version == 2
+        assert registry.version > version
         assert list(registry) == [FormProvider]
         # The index went back with the list, so the address is held once.
         registry.add(FormProvider)
@@ -117,7 +120,20 @@ class TestProviderRegistry:
         version = provider_registry.version
         late = _late(5)
         assert list(provider_registry)[-1] is late
-        assert provider_registry.version == version + 1
+        assert provider_registry.version > version
+
+    def test_reset_drops_every_class_and_moves_the_version(self) -> None:
+        registry = ProviderRegistry()
+        registry.add(UrlKwargsProvider)
+        version = registry.version
+        registry.reset()
+        assert list(registry) == []
+        assert registry.version > version
+        registry.add(UrlKwargsProvider)
+        assert list(registry) == [UrlKwargsProvider]
+
+    def test_two_registries_never_share_a_version(self) -> None:
+        assert ProviderRegistry().version != ProviderRegistry().version
 
 
 class TestResolverSync:

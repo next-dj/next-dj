@@ -28,7 +28,7 @@ from .merge import (
     accepted_value,
     expected_type,
 )
-from .settings import NextFrameworkSettings
+from .settings import NextFrameworkSettings, user_settings
 from .shapes import misfits, text
 
 
@@ -67,8 +67,8 @@ def check_next_framework_unknown_top_level_keys(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Reject keys under `NEXT_FRAMEWORK` that are not defined in defaults."""
-    raw = getattr(settings, USER_SETTING, None)
-    if raw is None or not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     allowed = frozenset(NextFrameworkSettings.DEFAULTS.keys())
     return errors_for_unknown_keys(raw, allowed=allowed, prefix="NEXT_FRAMEWORK")
@@ -107,8 +107,8 @@ def check_next_framework_value_types(
         return [
             E_CONF_NOT_DICT.emit(
                 f"NEXT_FRAMEWORK must be a dict, got {type(raw).__name__!r}. "
-                "The settings keep the framework defaults and every request "
-                "raises ImproperlyConfigured until it is fixed.",
+                "The settings keep the framework defaults and every page and "
+                "action request raises ImproperlyConfigured until it is fixed.",
                 hint=_SILENCE_HINT,
                 obj=settings,
             )
@@ -127,7 +127,8 @@ def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
         E_CONF_WRONG_SHAPE.emit(
             f"NEXT_FRAMEWORK[{key!r}] must be {expected_type(key)}, "
             f"got {type(raw[key]).__name__!r}. The settings keep its default and "
-            "every request raises ImproperlyConfigured until it is fixed.",
+            "every page and action request raises ImproperlyConfigured until it "
+            "is fixed.",
             hint=_SILENCE_HINT,
             obj=settings,
         )
@@ -169,8 +170,8 @@ _BOUNDARIES: Final = f"NEXT_FRAMEWORK[{boundaries.SCOPE!r}]"
 @register(NEXT)
 def check_boundaries_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate the keys, the value shapes and the `REPORTER` path of `BOUNDARIES`."""
-    raw = getattr(settings, USER_SETTING, None)
-    scope = raw.get(boundaries.SCOPE) if isinstance(raw, dict) else None
+    raw = user_settings()
+    scope = None if raw is None else raw.get(boundaries.SCOPE)
     if not isinstance(scope, dict):
         return []
     errors = [

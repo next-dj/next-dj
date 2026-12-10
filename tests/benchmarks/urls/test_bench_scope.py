@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from next.caches import ROUTES
 from next.urls.scope import visitor_scope
 from tests.support import QuietHolder, plain_get, routed, write_page
 from tests.support.access import page_source, restored_declarations
@@ -12,6 +13,8 @@ from tests.support.access import page_source, restored_declarations
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
+
+    from django.http import HttpRequest
 
 
 _PERMS = (
@@ -61,3 +64,28 @@ class TestBenchVisitorScope:
         table = visitor_scope(request)
         assert table.owns(f"p{gated - 1}/")
         assert benchmark(visitor_scope, request) is table
+
+    @pytest.mark.benchmark(group="urls.scope")
+    def test_anonymous_cold(self, gated: int, benchmark) -> None:
+        def forgotten() -> tuple[tuple[None], dict[str, object]]:
+            ROUTES.move()
+            return (None,), {}
+
+        table = benchmark.pedantic(
+            visitor_scope, setup=forgotten, rounds=20, iterations=1
+        )
+        assert not table.owns("p0/")
+
+    @pytest.mark.benchmark(group="urls.scope")
+    def test_permission_holder_cold(self, gated: int, benchmark) -> None:
+        request = plain_get("/")
+        request.user = QuietHolder(*_PERMS)
+
+        def forgotten() -> tuple[tuple[HttpRequest], dict[str, object]]:
+            ROUTES.move()
+            return (request,), {}
+
+        table = benchmark.pedantic(
+            visitor_scope, setup=forgotten, rounds=20, iterations=1
+        )
+        assert table.owns(f"p{gated - 1}/")

@@ -17,10 +17,12 @@ from next.forms.backends import FormActionBackend, RegistryFormActionBackend
 from next.pages.manager import page
 from next.partial import Envelope, PartialProtocolBackend, checks
 from next.partial.registry import register_patch_op
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import (
     PARTIAL_ROUTER_MANAGER_TARGETS,
     RootPagesRouter,
+    next_framework_settings_stand_in,
+    patch_checks_components_manager,
     patch_checks_route_manager_with_routers,
     patched_route_manager,
 )
@@ -615,17 +617,7 @@ def _component(*template_paths: Path | None) -> Generator[None, None, None]:
             )
         )
     backend._loaded = True
-    manager = MagicMock()
-    manager.backends = (backend,)
-
-    settings_ns = MagicMock()
-    settings_ns.COMPONENT_BACKENDS = [
-        {"BACKEND": "next.components.FileComponentsBackend"}
-    ]
-    with (
-        patch("next.partial.checks.zones.next_framework_settings", settings_ns),
-        patch("next.partial.checks.zones.get_components_manager", return_value=manager),
-    ):
+    with patch_checks_components_manager(backend, module="next.partial.checks.zones"):
         yield
 
 
@@ -683,8 +675,7 @@ class TestZoneInComponentCheck:
             assert checks.check_no_zone_in_component() == []
 
     def test_no_component_backends_is_silent(self) -> None:
-        settings_ns = MagicMock()
-        settings_ns.COMPONENT_BACKENDS = []
+        settings_ns = next_framework_settings_stand_in(COMPONENT_BACKENDS=[])
         with patch("next.partial.checks.zones.next_framework_settings", settings_ns):
             assert checks.check_no_zone_in_component() == []
 
@@ -976,11 +967,12 @@ def _form_backends(*backends, partial_active: bool) -> Generator[None]:
     """Point the next.partial.W002 check at form backends and a partial config."""
     manager = MagicMock()
     manager.backends = tuple(backends)
-    settings_ns = MagicMock()
-    settings_ns.PARTIAL_BACKENDS = (
-        [{"BACKEND": "next.partial.JsonPartialProtocolBackend"}]
-        if partial_active
-        else []
+    settings_ns = next_framework_settings_stand_in(
+        PARTIAL_BACKENDS=(
+            [{"BACKEND": "next.partial.JsonPartialProtocolBackend"}]
+            if partial_active
+            else []
+        )
     )
     with (
         patch("next.partial.checks.forms.form_action_manager", manager),
@@ -1215,8 +1207,7 @@ class TestAssetVersionCheckIsDeployOnly:
 @contextmanager
 def _partial_backends(configs: object) -> Generator[None]:
     """Point the next.partial.W005 check at the given PARTIAL_BACKENDS config value."""
-    settings_ns = MagicMock()
-    settings_ns.PARTIAL_BACKENDS = configs
+    settings_ns = next_framework_settings_stand_in(PARTIAL_BACKENDS=configs)
     with patch("next.partial.checks.backends.next_framework_settings", settings_ns):
         yield
 
@@ -1430,7 +1421,7 @@ class TestComposedPagesMemo:
         with _composed_pages((page_file, body)), _counting_collect() as compose:
             checks.check_duplicate_zone_names()
             assert compose.call_count == 1
-            reset_check_caches()
+            reset_framework()
             checks.check_zone_not_in_loop()
             assert compose.call_count == 2
 

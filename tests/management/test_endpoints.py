@@ -5,6 +5,7 @@ import pytest
 from django.urls import set_script_prefix
 
 from next.forms import ActionGuard, Form
+from next.forms.backends import ActionMeta
 from next.forms.dispatch.permissions import guard_rule
 from next.management.endpoints import (
     Endpoint,
@@ -210,7 +211,9 @@ class TestEndpoints:
         assert (endpoint.closed, endpoint.access) == (False, "public")
 
     def test_an_action_outside_every_tree_answers_to_its_guard(self, project) -> None:
-        meta = {"name": "x", "file_path": "/elsewhere/views.py"}
+        meta = ActionMeta(
+            name="x", uid="u", file_path="/elsewhere/views.py", scope="shared"
+        )
 
         endpoint = action_endpoint(meta)
 
@@ -219,7 +222,9 @@ class TestEndpoints:
     @pytest.mark.parametrize("file_path", ["/elsewhere/views.py", "open/forms.py"])
     def test_a_public_action_lifts_the_default_login(self, project, file_path) -> None:
         source = project / file_path
-        meta = {"name": "x", "file_path": str(source), "public": True}
+        meta = ActionMeta(
+            name="x", uid="u", file_path=str(source), scope="shared", public=True
+        )
 
         with login_required_middleware():
             endpoint = action_endpoint(meta)
@@ -239,7 +244,14 @@ class TestEndpoints:
         self, project, file_path: str, guard: ActionGuard | None
     ) -> None:
         source = project / file_path
-        meta = {"name": "x", "file_path": str(source), "public": True, "guard": guard}
+        meta = ActionMeta(
+            name="x",
+            uid="u",
+            file_path=str(source),
+            scope="shared",
+            public=True,
+            guard=guard,
+        )
 
         with login_required_middleware():
             endpoint = action_endpoint(meta)
@@ -420,7 +432,14 @@ class TestGuardRule:
     ) -> None:
         add_perm("auth.edit_group", owns_group)
         guard = ActionGuard(permissions=self.PERMISSIONS)
-        meta = {"name": "x", "file_path": "/app/forms.py", "guard": guard, **branch}
+        meta = ActionMeta(
+            name="x",
+            uid="u",
+            file_path="/app/forms.py",
+            scope="shared",
+            guard=guard,
+            **branch,
+        )
 
         endpoint = action_endpoint(meta)
 

@@ -9,11 +9,12 @@ from typing import TYPE_CHECKING, Final
 from django.conf import settings
 
 from next.checks import NEXT, register
-from next.checks.common import errors_for_unknown_keys, raw_scope
+from next.checks.common import raw_scope
 from next.conf import import_class_cached
+from next.conf.checks import errors_for_unknown_keys
 from next.conf.defaults import AUTO
 from next.conf.sentinels import UNSET
-from next.utils import is_int
+from next.conf.shapes import is_int
 
 from .backends import ConsentBackend, CookieConsentBackend
 from .codes import (

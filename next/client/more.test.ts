@@ -33,6 +33,11 @@ function rect(height: number, bottom = 0): DOMRect {
 
 type Send = () => Outcome | Promise<Outcome>;
 
+// The overload window the wire reports open, and the doubling backoff of its retries.
+let overload = 0;
+const backoff = (_url: string, attempt = 0): number =>
+  Math.max(overload, 500 * 2 ** attempt);
+
 function harness() {
   const amended: [string, string][] = [];
   const mounts: [string, (el: Element) => void][] = [];
@@ -61,6 +66,7 @@ function harness() {
         served = handler;
       }) as MoreHost["serve"],
       amend: (href, action) => void amended.push([href, action]),
+      backoff,
     },
     { signal: controller.signal },
   );
@@ -461,6 +467,23 @@ describe("{% more %} extras", () => {
     expect(h.amended).toEqual([]);
   });
 
+  it("loads a failed sentinel again only once the overload window closes", async () => {
+    feed('data-next-defer="visible" data-next-url="replace"');
+    const h = harness();
+    h.scan();
+    overload = 10_000;
+    try {
+      const done = h.page(more(), answering("error"), answering("ok", "c", "d"));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(h.fetched).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await done).status).toBe("ok");
+      expect(h.fetched).toHaveLength(2);
+    } finally {
+      overload = 0;
+    }
+  });
+
   it("settles the batch a retry lands and retries no further", async () => {
     feed('data-next-defer="visible" data-next-url="replace"');
     const h = harness();
@@ -611,6 +634,7 @@ describe("{% more %} extras", () => {
           served = handler;
         }) as MoreHost["serve"],
         amend: (href, action) => void amended.push([href, action]),
+        backoff: (url, attempt) => wire.backoff(url, attempt),
       },
       { signal: controller.signal },
     );

@@ -1,31 +1,24 @@
-"""Blocking work run off the event loop on a thread pool, with fresh DB connections."""
+"""Blocking work run off the event loop on bounded thread pools, with fresh DB links."""
 
 import asyncio
 import inspect
-import logging
-import os
-import threading
-from collections.abc import Awaitable, Callable, Iterator, MutableMapping
+from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar, Token
 from types import TracebackType
 from typing import Self, override
-from weakref import WeakKeyDictionary
 
 from asgiref.sync import sync_to_async
 from django.db import close_old_connections
 from django.dispatch import Signal
 
 from next.bridge.tasks import contextless
-from next.caches import FORK
+from next.caches import FORK, FRAMEWORK, lock
 
-from .errors import PoolFullError
+from .limits import PoolLimits
 
-
-_dispatch_logger = logging.getLogger("django.dispatch")
-_ROBUST_FAILURE = "Error calling %s in Signal.send_robust() (%s)"
-"""The message `Signal._log_robust_failure` logs, which django-stubs leave out."""
 
 type _Responses = list[tuple[Callable[..., object], object]]
 
@@ -52,15 +45,97 @@ async def run_pooled[**P, R](
     return await sync_to_async(call, thread_sensitive=False, executor=executor)()
 
 
-class ThreadShare:
-    """The handler pool threads one connection holds at most and holds now."""
+class _ContextlessExecutor(ThreadPoolExecutor):
+    """A thread pool whose workers start in an empty context, pinning no caller's."""
 
-    __slots__ = ("busy", "limit")
+    @override
+    def submit[**P, R](
+        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
+        """Queue the call, a worker it starts copying no context of the submitter."""
+        return contextless(super().submit, fn, *args, **kwargs)
+
+
+class WorkerPool:
+    """The bulkhead that handshakes, access rechecks and transforms run in.
+
+    A slow session store or transform then queues only these threads, not the loop's.
+    """
+
+    __slots__ = ("__weakref__", "_executor", "_lock")
+
+    def __init__(self) -> None:
+        """Start without threads until the first call."""
+        self._lock = lock()
+        self._executor: ThreadPoolExecutor | None = None
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        """Return the pool, built at the size the setting names now."""
+        with self._lock:
+            if self._executor is None:
+                size = PoolLimits.workers().size
+                self._executor = _ContextlessExecutor(
+                    size, thread_name_prefix="next-worker"
+                )
+            return self._executor
+
+    def submit[**P, R](
+        self, func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
+        """Queue a call from any thread, with fresh database links around it."""
+        return self.executor.submit(_fresh_links(func, *args, **kwargs))
+
+    async def run[**P, R](
+        self, func: Callable[P, R], *args: P.args, **kwargs: P.kwargs
+    ) -> R:
+        """Run a call on the pool and await it from the event loop."""
+        return await run_pooled(self.executor, func, *args, **kwargs)
+
+    def reset(self) -> None:
+        """Let the running calls finish and build the next pool on the next call."""
+        with self._lock:
+            executor, self._executor = self._executor, None
+        if executor is not None:
+            executor.shutdown(wait=False)
+
+    def forget(self) -> None:
+        """Drop the pool a forked child inherits, whose threads never ran in it."""
+        self._executor = None
+        self._lock = lock()
+
+
+worker_pool = WorkerPool()
+FORK.attach(worker_pool.forget)
+FRAMEWORK.attach(worker_pool.reset)
+
+
+class ThreadShare:
+    """The handler threads one connection holds now, at most `limit`, and its queue.
+
+    The pool's lock guards `busy`, `waiting` and `queued`, so any thread may move them.
+    """
+
+    __slots__ = ("busy", "limit", "queued", "waiting")
 
     def __init__(self, limit: int) -> None:
-        """Start with no thread busy and `limit` threads to take."""
+        """Start with no thread held and nothing waiting."""
         self.limit = limit
         self.busy = 0
+        self.queued = False
+        self.waiting: deque[_Waiter] = deque()
+
+
+class _Waiter:
+    """One claim waiting for a thread, resolved on the loop it waits on."""
+
+    __slots__ = ("future", "granted", "loop", "share")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, share: ThreadShare) -> None:
+        self.loop = loop
+        self.share = share
+        self.future: asyncio.Future[None] = loop.create_future()
+        self.granted = False
 
 
 _LEASE: ContextVar["Lease | None"] = ContextVar("next_realtime_lease", default=None)
@@ -72,12 +147,12 @@ class Lease:
     `release` runs once on the event loop, after the `with` block and the last thread.
     """
 
-    __slots__ = ("_closed", "_release", "_share", "_threads", "_token")
+    __slots__ = ("_closed", "_release", "_threads", "_token", "share")
     _token: Token["Lease | None"]
 
     def __init__(self, share: ThreadShare, release: Callable[[], None]) -> None:
         """Bind the lease to its connection's share and the slot it frees."""
-        self._share = share
+        self.share = share
         self._release: Callable[[], None] | None = release
         self._threads = 0
         self._closed = False
@@ -98,17 +173,12 @@ class Lease:
         self._closed = True
         self._settle()
 
-    def take(self) -> bool:
-        """Count one more thread for the event, False once the share is used up."""
-        if self._share.busy >= self._share.limit:
-            return False
-        self._share.busy += 1
+    def take(self) -> None:
+        """Count one more thread of the event, on the event loop."""
         self._threads += 1
-        return True
 
     def give(self) -> None:
-        """Count a thread of the event as returned."""
-        self._share.busy -= 1
+        """Count a thread of the event as returned, on the event loop."""
         self._threads -= 1
         self._settle()
 
@@ -122,22 +192,21 @@ class Lease:
 class PoolThread:
     """A claimed handler pool thread, given back when the handler on it returns."""
 
-    __slots__ = ("_executor", "_lease", "_permits")
+    __slots__ = ("_lease", "_pool", "_share")
 
     def __init__(
-        self,
-        executor: ThreadPoolExecutor,
-        permits: threading.BoundedSemaphore,
-        lease: Lease | None,
+        self, pool: "HandlerPool", share: ThreadShare, lease: Lease | None
     ) -> None:
-        """Hold a taken permit, the lease it counts against and the pool to run on."""
-        self._executor = executor
-        self._permits = permits
+        """Hold a granted thread, the share it counts against and the event it runs."""
+        self._pool = pool
+        self._share = share
         self._lease = lease
+        if lease is not None:
+            lease.take()
 
     def give(self) -> None:
-        """Return the thread to the pool and to the lease, on the event loop."""
-        self._permits.release()
+        """Return a thread no handler ran on, on the event loop."""
+        self._pool.release(self._share)
         if self._lease is not None:
             self._lease.give()
 
@@ -147,7 +216,9 @@ class PoolThread:
         A sync-looking handler that returns an awaitable is awaited, so `ok` means done.
         """
         loop = asyncio.get_running_loop()
-        outcome = await run_pooled(self._executor, self._call, loop, handler, event)
+        outcome = await run_pooled(
+            self._pool.executor, self._call, loop, handler, event
+        )
         if inspect.isawaitable(outcome):
             await outcome
 
@@ -156,72 +227,162 @@ class PoolThread:
     ) -> object:
         """Call the handler on the pool thread and give the thread back as it exits.
 
-        The thread outlives a cancelled await, so the permit comes back from here.
+        The thread outlives a cancelled await, so the share is freed from here.
         """
         try:
             return handler(event)
         finally:
-            self._permits.release()
+            self._pool.release(self._share)
             if self._lease is not None:
                 with suppress(RuntimeError):
                     loop.call_soon_threadsafe(self._lease.give)
 
 
-class _HandlerExecutor(ThreadPoolExecutor):
-    """A thread pool whose workers start in an empty context, pinning no caller's."""
-
-    @override
-    def submit[**P, R](
-        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
-    ) -> Future[R]:
-        """Queue the call, a worker it starts copying no context of the submitter."""
-        return contextless(super().submit, fn, *args, **kwargs)
-
-
 class HandlerPool:
-    """The bulkhead sync upstream handlers run in, apart from the pool Django shares.
+    """The bulkhead sync upstream handlers run in, shared fairly between connections.
 
-    A slow handler fills only these threads, and one connection only its share of them.
+    A claim waits its turn, freed threads going round-robin to connections under share.
     """
 
-    __slots__ = ("executor", "permits", "workers")
-    workers: int
-    executor: ThreadPoolExecutor
-    permits: threading.BoundedSemaphore
+    __slots__ = ("__weakref__", "_busy", "_executor", "_limits", "_lock", "_ready")
 
     def __init__(self) -> None:
-        """Size the pool like Django's default executor."""
-        self.reset()
+        """Start unsized, `REALTIME['HANDLER_POOL']` read on first use."""
+        self._lock = lock()
+        self._limits: PoolLimits | None = None
+        self._executor: ThreadPoolExecutor | None = None
+        self._busy = 0
+        self._ready: deque[ThreadShare] = deque()
+
+    @property
+    def limits(self) -> PoolLimits:
+        """Return the pool size and the share of one connection."""
+        with self._lock:
+            return self._sized()
+
+    @property
+    def busy(self) -> int:
+        """Return how many threads handlers hold now, a timed-out one's included."""
+        return self._busy
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        """Return the pool's threads, started on first use."""
+        with self._lock:
+            limits = self._sized()
+            if self._executor is None:
+                self._executor = _ContextlessExecutor(
+                    limits.size, thread_name_prefix="next-handler"
+                )
+            return self._executor
+
+    def _sized(self) -> PoolLimits:
+        """Read the limits once, under the lock, granting what a larger size frees."""
+        limits = self._limits
+        if limits is None:
+            limits = self._limits = PoolLimits.handlers()
+            self._grant(limits)
+        return limits
 
     def reset(self) -> None:
-        """Start a fresh executor and fresh permits, as a forked child has to."""
-        self.workers = min(32, (os.cpu_count() or 1) + 4)
-        self.executor = _HandlerExecutor(
-            self.workers, thread_name_prefix="next-handler"
-        )
-        self.permits = threading.BoundedSemaphore(self.workers)
+        """Read the setting again on next use, the running handlers left to finish."""
+        with self._lock:
+            executor, self._executor = self._executor, None
+            self._limits = None
+        if executor is not None:
+            executor.shutdown(wait=False)
+
+    def forget(self) -> None:
+        """Start over in a forked child, whose parent's threads and lock never ran."""
+        self._lock = lock()
+        self._executor = None
+        self._limits = None
+        self._busy = 0
+        self._ready = deque()
 
     def share(self) -> ThreadShare:
-        """Return a connection's share of the threads, half the pool."""
-        return ThreadShare(max(1, self.workers // 2))
+        """Return a fresh connection's share of the threads."""
+        return ThreadShare(self.limits.share)
 
-    def claim(self) -> PoolThread:
-        """Take a free thread under the current lease, else `PoolFullError`.
-
-        A permit stays taken until its handler returns, past a timeout too.
-        """
-        permits = self.permits
-        if not permits.acquire(blocking=False):
-            raise PoolFullError
+    async def claim(self) -> PoolThread:
+        """Take a thread under the current lease, waiting fairly while none is free."""
         lease = _LEASE.get()
-        if lease is not None and not lease.take():
-            permits.release()
-            raise PoolFullError
-        return PoolThread(self.executor, permits, lease)
+        share = self.share() if lease is None else lease.share
+        with self._lock:
+            size = self._sized().size
+            if self._busy < size and share.busy < share.limit and not share.waiting:
+                self._busy += 1
+                share.busy += 1
+                return PoolThread(self, share, lease)
+            waiter = _Waiter(asyncio.get_running_loop(), share)
+            share.waiting.append(waiter)
+            self._enqueue(share)
+        try:
+            await waiter.future
+        except asyncio.CancelledError:
+            self._withdraw(waiter)
+            raise
+        return PoolThread(self, share, lease)
+
+    def _withdraw(self, waiter: _Waiter) -> None:
+        """Drop a cancelled claim, passing on a thread it was granted meanwhile."""
+        with self._lock:
+            if not waiter.granted:
+                waiter.share.waiting.remove(waiter)
+                return
+        if not waiter.future.cancelled():
+            self.release(waiter.share)
+
+    def _enqueue(self, share: ThreadShare) -> None:
+        """Queue a share for the next freed thread, once, while under its limit."""
+        if share.waiting and share.busy < share.limit and not share.queued:
+            share.queued = True
+            self._ready.append(share)
+
+    def release(self, share: ThreadShare) -> None:
+        """Return a thread from any thread, handing it to the next share in turn."""
+        with self._lock:
+            self._busy -= 1
+            share.busy -= 1
+            self._enqueue(share)
+            if self._limits is not None:
+                self._grant(self._limits)
+
+    def _grant(self, limits: PoolLimits) -> None:
+        """Hand every free thread to the queued claims in turn, under the lock."""
+        while self._busy < limits.size and (waiter := self._next()) is not None:
+            try:
+                waiter.loop.call_soon_threadsafe(self._hand, waiter)
+            except RuntimeError:
+                self._busy -= 1
+                waiter.share.busy -= 1
+
+    def _next(self) -> _Waiter | None:
+        """Grant the first waiter of the next queued share, under the lock."""
+        while self._ready:
+            share = self._ready.popleft()
+            share.queued = False
+            if not share.waiting or share.busy >= share.limit:
+                continue
+            waiter = share.waiting.popleft()
+            waiter.granted = True
+            self._busy += 1
+            share.busy += 1
+            self._enqueue(share)
+            return waiter
+        return None
+
+    def _hand(self, waiter: _Waiter) -> None:
+        """Wake a granted waiter on its loop, or pass the thread on once it left."""
+        if waiter.future.done():
+            self.release(waiter.share)
+        else:
+            waiter.future.set_result(None)
 
 
 handler_pool = HandlerPool()
-FORK.attach(handler_pool.reset)
+FORK.attach(handler_pool.forget)
+FRAMEWORK.attach(handler_pool.reset)
 
 
 def _fresh_links[**P, R](
@@ -239,109 +400,29 @@ def _fresh_links[**P, R](
     return call
 
 
-class _SenderCache(MutableMapping[object, object]):
-    """A receiver cache keyed weakly by sender, which skips a sender weakref misses.
-
-    Django's `WeakKeyDictionary` raises `TypeError` there, the miss looks up anew.
-    """
-
-    __slots__ = ("_held",)
-
-    def __init__(self) -> None:
-        self._held: WeakKeyDictionary[object, object] = WeakKeyDictionary()
-
-    @override
-    def __getitem__(self, sender: object) -> object:
-        try:
-            return self._held[sender]
-        except TypeError as exc:
-            raise KeyError(sender) from exc
-
-    @override
-    def __setitem__(self, sender: object, receivers: object) -> None:
-        try:
-            self._held[sender] = receivers
-        except TypeError:
-            return
-
-    @override
-    def __delitem__(self, sender: object) -> None:
-        try:
-            del self._held[sender]
-        except TypeError as exc:
-            raise KeyError(sender) from exc
-
-    @override
-    def __iter__(self) -> Iterator[object]:
-        return iter(self._held)
-
-    @override
-    def __len__(self) -> int:
-        return len(self._held)
-
-
 class PooledSignal(Signal):
-    """A signal whose async send runs sync receivers on the shared pool, cleaned up.
+    """A signal whose async send runs its receivers off the loop, on the shared pool.
 
-    `Signal.asend_robust` queues every socket's sync receivers on one shared thread.
+    Django's `send_robust` runs on a pool thread and hands async receivers back.
     """
-
-    def __init__(self, *, use_caching: bool = False) -> None:
-        """Build the signal, its receiver cache taking a sender with no weakref."""
-        super().__init__(use_caching=use_caching)
-        if use_caching:
-            self.sender_receivers_cache = _SenderCache()
 
     @override
     async def asend_robust(self, sender: object, **named: object) -> _Responses:
-        """Run sync receivers off the loop, then await the async ones together."""
-        blocking, waiting = self._live_receivers(sender)
-        if not (blocking or waiting):
+        """Send off the loop, nothing at all while no receiver listens to `sender`."""
+        if not self.has_listeners(sender):
             return []
-        responses = (
-            await run_detached(self._robust, blocking, sender, named)
-            if blocking
-            else []
-        )
-        answers = await asyncio.gather(
-            *(self._awaited(receiver, sender, named) for receiver in waiting)
-        )
-        responses.extend(zip(waiting, answers, strict=True))
-        return responses
-
-    def _robust(
-        self,
-        receivers: list[Callable[..., object]],
-        sender: object,
-        named: dict[str, object],
-    ) -> _Responses:
-        responses: _Responses = []
-        for receiver in receivers:
-            try:
-                response = receiver(signal=self, sender=sender, **named)
-            except Exception as error:
-                reason = str(error)
-                _dispatch_logger.exception(_ROBUST_FAILURE, _name(receiver), reason)
-                response = error
-            responses.append((receiver, response))
-        return responses
-
-    async def _awaited(
-        self,
-        receiver: Callable[..., Awaitable[object]],
-        sender: object,
-        named: dict[str, object],
-    ) -> object:
-        try:
-            return await receiver(signal=self, sender=sender, **named)
-        except Exception as error:
-            reason = str(error)
-            _dispatch_logger.exception(_ROBUST_FAILURE, _name(receiver), reason)
-            return error
+        return await run_detached(self.send_robust, sender, **named)
 
 
-def _name(receiver: Callable[..., object]) -> object:
-    return getattr(receiver, "__qualname__", receiver)
-
-
-__all__ = ["HandlerPool", "PooledSignal", "handler_pool", "run_detached", "run_pooled"]
+__all__ = [
+    "HandlerPool",
+    "Lease",
+    "PoolThread",
+    "PooledSignal",
+    "ThreadShare",
+    "WorkerPool",
+    "handler_pool",
+    "run_detached",
+    "run_pooled",
+    "worker_pool",
+]

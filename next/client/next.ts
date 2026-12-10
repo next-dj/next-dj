@@ -11,14 +11,14 @@ import { readCsrf } from "./csrf";
 import type { Kernel, Modules } from "./kernel";
 import type { NavigatedDetail, NavigationState } from "./navigation";
 import { ATTR_STREAMED, LOADING, PROTOCOL, markBusy, scriptNonce } from "./protocol";
-import type { PartialError } from "./protocol";
+import type { PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
 import type { Settled } from "./wire";
 
 /** The client context store, shared by _init, the context op, and csrf meta. */
 export type NextContext = Readonly<Record<string, unknown>>;
 
-export type { PartialError, PartialErrorKind } from "./protocol";
+export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
 
 export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
 export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
@@ -45,6 +45,7 @@ export interface NextEventMap {
   "partial:before-request": {
     url: string;
     method: string;
+    kind: RequestKind;
     intent: { zone?: string; uid?: string };
   };
   "partial:before-apply": BeforeApply;

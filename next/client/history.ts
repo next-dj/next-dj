@@ -31,6 +31,8 @@ export interface History {
   place(key: string): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
   top(hash: string): boolean;
+  /** Scroll to a fragment once it is on the page, answering whether it is. */
+  reveal(hash: string): boolean;
   flush(): void;
   swap(
     record: Record<string, unknown>,
@@ -169,19 +171,34 @@ export function createHistory(
   const write = (): void => keep(FOREIGN, [...foreign]);
 
   const regions = (): Element[] => [...doc.querySelectorAll(`[${ATTR_SCROLL_REGION}]`)];
-  const scroll = (key: string, value?: number[]): number[] | undefined => {
-    const rows = stored(SCROLL, isRow).filter((row) => row[0] !== key || !value);
-    if (value) {
-      const kept = [...rows, [key, value]];
-      kept.splice(0, kept.length - bound());
-      keep(SCROLL, kept);
-    }
-    return rows.find((row) => row[0] === key)?.[1];
+  // Read once, as only this page writes the scroll rows of its tab while it lives.
+  let rows = stored(SCROLL, isRow);
+  const save = (key: string): void => {
+    rows = [
+      ...rows.filter((row) => row[0] !== key),
+      [key, [scrollY, ...regions().map((el) => el.scrollTop)]],
+    ];
+    rows.splice(0, rows.length - bound());
+    keep(SCROLL, rows);
   };
-  const save = (key: string): unknown =>
-    scroll(key, [scrollY, ...regions().map((el) => el.scrollTop)]);
+  // The element a fragment names, written or percent-decoded, as a browser finds it.
+  const named = (hash: string): HTMLElement | null => {
+    const id = hash.slice(1);
+    let decoded = id;
+    try {
+      decoded = decodeURIComponent(id);
+    } catch {
+      // A malformed escape names the element as written.
+    }
+    return id ? (doc.getElementById(id) ?? doc.getElementById(decoded)) : null;
+  };
+  const reveal = (hash: string): boolean => {
+    const target = named(hash);
+    target?.scrollIntoView();
+    return target !== null;
+  };
   const place = (key: string): boolean => {
-    const saved = scroll(key);
+    const saved = rows.find((row) => row[0] === key)?.[1];
     if (!saved) return true;
     const [y = 0, ...offsets] = saved;
     regions().forEach((el, index) => (el.scrollTop = offsets[index] ?? el.scrollTop));
@@ -217,7 +234,10 @@ export function createHistory(
   addEventListener(
     "pageshow",
     (event) => {
-      if (event.persisted) snapshots.clear();
+      if (!event.persisted) return;
+      snapshots.clear();
+      // The pages shown while this one sat in the back-forward cache wrote rows too.
+      rows = stored(SCROLL, isRow);
     },
     listening,
   );
@@ -293,11 +313,11 @@ export function createHistory(
       return fresh;
     },
     place,
+    reveal,
     top(hash) {
-      const target = hash ? doc.getElementById(hash.slice(1)) : null;
-      if (target) target.scrollIntoView();
-      else scrollTo(0, 0);
-      return !hash || target !== null;
+      if (reveal(hash)) return true;
+      scrollTo(0, 0);
+      return !hash;
     },
   };
 }

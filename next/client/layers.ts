@@ -20,7 +20,7 @@ import {
   pageKey,
 } from "./protocol";
 import type { markBusy } from "./protocol";
-import type { FetchAdapter } from "./wire";
+import type { SendAdapter } from "./wire";
 
 const ACCEPTED_ATTR = ATTR_ACCEPTED;
 const HEADING = "h1,h2,h3,h4,h5,h6,[role=heading]";
@@ -95,10 +95,10 @@ export interface LayerDeps {
     zone: string;
     queue?: string;
     headers?: Record<string, string>;
-    send?: FetchAdapter | undefined;
+    send?: SendAdapter | undefined;
   }) => Promise<unknown>;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
-  take?: (href: string, zone: string) => FetchAdapter | undefined;
+  take?: (href: string, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
   abort?: (key: string) => void;
   document?: Document;

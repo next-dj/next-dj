@@ -13,22 +13,21 @@ from django.http import (
     HttpResponseRedirect,
     QueryDict,
 )
-from django.test import Client
 
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.forms import ActionRegistration, Form, ModelForm, RegistryFormActionBackend
 from next.forms.base import _instance_from_url_db_fields, _instance_lookup_from_spec
+from next.forms.build import (
+    _accepts_var_keyword,
+    _call_get_initial,
+    form_action_context_callable,
+)
 from next.forms.checks import (
     check_instance_from_url_on_non_model_form,
     check_instance_from_url_unknown_field,
     check_instance_from_url_unscoped,
 )
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import (
-    _accepts_var_keyword,
-    _call_get_initial,
-    _form_action_context_callable,
-)
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -70,6 +69,8 @@ class GroupNoSpecForm(ModelForm):
 
     class Meta:
         """Bind to Group without a URL-driven instance lookup."""
+
+        public = True
 
         model = Group
         fields: ClassVar[list[str]] = ["name"]
@@ -150,6 +151,9 @@ class TestGetInitial:
 
         class GroupByIdAndSlugForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url: ClassVar[dict[str, str]] = {
@@ -190,6 +194,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class UnknownFieldForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "does_not_exist"
@@ -204,6 +211,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class PkLookupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url: ClassVar[dict[str, str]] = {"id": "pk"}
@@ -215,6 +225,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class ValidFieldForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -226,6 +239,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class RelatedLookupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name__iexact"
@@ -237,6 +253,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class NoModelForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 instance_from_url = "anything"
 
         assert not _flagged_unknown_field("NoModelForm")
@@ -257,6 +276,9 @@ class TestValidateInstanceFromUrlNonModelForm:
 
             class PlainFormWithSpec(Form):
                 class Meta:
+                    """Open to everyone on purpose."""
+
+                    public = True
                     instance_from_url = "x"
 
         assert any(
@@ -313,6 +335,7 @@ class TestInstanceFromUrlUnscopedCheck:
                     file_path=_FAKE_FILE,
                     scope="shared",
                     form_class=form_class,
+                    public=True,
                 )
             )
 
@@ -389,6 +412,11 @@ class TestCallGetInitial:
         seen: dict[str, object] = {}
 
         class NamedOnlyForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -455,6 +483,7 @@ class TestDispatchInstanceFromUrlEndToEnd:
                 scope="shared",
                 handler=_saving_handler,
                 form_class=form_class,
+                public=True,
             )
         )
         return backend
@@ -512,13 +541,13 @@ class TestGetRenderInstanceFromUrl:
     """The GET-render path binds the loaded instance to the unbound render form."""
 
     def test_render_binds_loaded_instance(self, http_request) -> None:
-        """`_form_action_context_callable` loads the URL instance onto the render form."""
+        """`form_action_context_callable` loads the URL instance onto the render form."""
         group = Group.objects.create(name="reviewers")
         post = QueryDict(mutable=True)
         post["_next_form_origin"] = "/groups/reviewers/"
         request = http_request(method="POST", POST=post)
 
-        namespace = _form_action_context_callable(GroupByNameForm)(request)
+        namespace = form_action_context_callable(GroupByNameForm)(request)
 
         assert namespace.form.instance.pk == group.pk
         assert namespace.form.instance.name == "reviewers"
@@ -530,7 +559,7 @@ class TestGetRenderInstanceFromUrl:
         request = http_request(method="POST", POST=QueryDict())
 
         with pytest.raises(Http404):
-            _form_action_context_callable(GroupByNameForm)(request)
+            form_action_context_callable(GroupByNameForm)(request)
 
     def test_render_no_spec_is_unbound_create(self, http_request) -> None:
         """A peer form with no spec renders unbound whatever the url kwargs."""
@@ -539,7 +568,7 @@ class TestGetRenderInstanceFromUrl:
         post["_next_form_origin"] = "/groups/reviewers/"
         request = http_request(method="POST", POST=post)
 
-        namespace = _form_action_context_callable(GroupNoSpecForm)(request)
+        namespace = form_action_context_callable(GroupNoSpecForm)(request)
 
         assert namespace.form.instance.pk is None
 
@@ -733,7 +762,7 @@ def save(form: UrlGroupForm) -> HttpResponse:
     ],
 )
 def test_the_page_and_its_form_load_the_row_once(
-    tmp_path: Path, django_assert_num_queries, source: str
+    tmp_path: Path, django_assert_num_queries, source: str, client
 ) -> None:
     group = Group.objects.create(name="auth:staff")
     root = tmp_path / "pages"
@@ -745,6 +774,6 @@ def test_the_page_and_its_form_load_the_row_once(
         "{% endform %}",
     )
     with routed(root), django_assert_num_queries(1):
-        response = Client().get(f"/{group.pk}/")
+        response = client.get(f"/{group.pk}/")
     assert response.status_code == 200
     assert response.content.decode().count("auth:staff") == 2

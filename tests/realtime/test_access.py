@@ -21,7 +21,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from next.identity import session_user, stored_session
-from next.realtime.access import Access, AccessCheck
+from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
 from next.realtime.pool import run_detached
 from tests.support.realtime import ServerClock, signed_in_session
@@ -656,3 +656,98 @@ def test_stored_session_of_an_expired_signed_cookie_is_gone() -> None:
     _user, session = signed_in_session()
     key = session.session_key
     assert stored_session(key) is None
+
+
+def _gone(key: str) -> None:
+    del key
+
+
+def _read(key: str, reload, clock: ServerClock, *, force: bool = False) -> _Request:
+    return _Request((AccessCheck, key), reload, 10, clock, force)
+
+
+def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
+    clock: ServerClock,
+) -> None:
+    reads: list[str] = []
+
+    def reload(key: str) -> tuple[object, float]:
+        reads.append(key)
+        return "user", 30.0
+
+    cache = Liveness()
+    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
+    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
+    assert cache.load(_read("k", reload, clock, force=True))[0] == "user"
+    clock.advance(10)
+    assert asyncio.run(cache.aload(_read("k", reload, clock)))[0] == "user"
+    assert reads == ["k", "k", "k"]
+    cache.clear()
+    assert cache.load(_read("k", _gone, clock)) is None
+
+
+def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reload(key: str) -> None:
+        entered.set()
+        release.wait(5)
+
+    cache = Liveness()
+
+    async def scenario() -> list[object]:
+        first = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+        assert await asyncio.to_thread(entered.wait, 5)
+        second = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+        release.set()
+        return [await first, await second]
+
+    assert asyncio.run(scenario()) == [None, None]
+
+
+def test_a_failed_liveness_read_is_retried_by_the_next_caller(
+    clock: ServerClock,
+) -> None:
+    calls: list[str] = []
+
+    def reload(key: str) -> None:
+        calls.append(key)
+        if len(calls) == 1:
+            raise ConnectionError(key)
+
+    cache = Liveness()
+    with pytest.raises(ConnectionError):
+        cache.load(_read("k", reload, clock))
+    assert cache.load(_read("k", reload, clock)) is None
+    assert calls == ["k", "k"]
+
+
+def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
+    check = AccessCheck(
+        ("a",),
+        authorizer=None,
+        session_key=None,
+        user=AnonymousUser(),
+        interval=10,
+        expires_at=clock() + 4,
+        clock=clock,
+    )
+    assert check.due
+    assert check.due_in() == 0
+    assert check.check() is Access.GRANTED
+    assert check.verdict is Access.GRANTED
+    assert check.due_in() == 4
+
+
+def test_a_failed_read_the_cache_already_dropped_is_left_alone(
+    clock: ServerClock,
+) -> None:
+    cache = Liveness()
+
+    def reload(key: str) -> None:
+        cache.clear()
+        raise ConnectionError(key)
+
+    with pytest.raises(ConnectionError):
+        cache.load(_read("k", reload, clock))

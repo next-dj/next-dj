@@ -77,11 +77,27 @@ class TestRegisterPatchOp:
     @pytest.mark.parametrize("verb", sorted(BUILTIN_OPS))
     def test_a_builtin_verb_is_refused_at_registration(self, verb: str) -> None:
         registry = PatchOpRegistry()
+        version = registry.version
         with pytest.raises(BuiltinPatchOpError) as caught:
             registry.register(verb)
         assert caught.value.name == verb
         assert registry.custom_names() == frozenset()
-        assert registry.version == 0
+        assert registry.version == version
+
+    def test_clear_drops_every_custom_verb(self) -> None:
+        registry = PatchOpRegistry()
+        registry.register("confetti")
+        registry.clear()
+        assert "confetti" not in registry
+        assert registry.custom_names() == frozenset()
+
+    def test_reset_moves_the_version(self) -> None:
+        registry = PatchOpRegistry()
+        registry.register("confetti")
+        version = registry.version
+        registry.reset()
+        assert registry.version > version
+        assert registry.custom_names() == frozenset()
 
     def test_a_refused_builtin_sends_no_signal(self) -> None:
         with (
@@ -101,10 +117,10 @@ class TestRegisterPatchOp:
 class TestRegistryRecords:
     """The registry keeps a name index and a version behind the names it reports."""
 
-    def test_a_fresh_registry_holds_nothing_at_version_zero(self) -> None:
+    def test_a_fresh_registry_holds_nothing_at_a_version_of_its_own(self) -> None:
         registry = PatchOpRegistry()
         assert registry.custom_names() == frozenset()
-        assert registry.version == 0
+        assert registry.version != PatchOpRegistry().version
 
     def test_custom_names_stays_an_unordered_frozenset(self) -> None:
         registry = PatchOpRegistry()
@@ -114,17 +130,20 @@ class TestRegistryRecords:
 
     def test_a_new_verb_bumps_the_version(self) -> None:
         registry = PatchOpRegistry()
+        seen = [registry.version]
         registry.register("confetti")
-        assert registry.version == 1
+        seen.append(registry.version)
         registry.register("sparkle")
-        assert registry.version == 2
+        seen.append(registry.version)
+        assert seen == sorted(set(seen))
 
     def test_re_registering_a_held_verb_leaves_the_version_alone(self) -> None:
         # a reload re-runs every register() call, so a bump would drop consumer caches
         registry = PatchOpRegistry()
         registry.register("confetti")
+        version = registry.version
         registry.register("confetti")
-        assert registry.version == 1
+        assert registry.version == version
 
     def test_re_registering_a_held_verb_does_not_duplicate_it(self) -> None:
         registry = PatchOpRegistry()

@@ -19,6 +19,7 @@ from next.requests import (
     RequestInfo,
     RequestKind,
     RequestNext,
+    cross_site,
     depth_of,
     held_next,
     mark_purpose,
@@ -518,3 +519,19 @@ class TestLoginNamespace:
         with capture_signals(router_cleared) as recorder:
             kinds_client.post("/login/", _CREDENTIALS)
         assert [event.kwargs["reason"] for event in recorder.events] == ["login"]
+
+
+class TestCrossSite:
+    """Only a `Sec-Fetch-Site` other than `same-origin` reads as another site."""
+
+    @pytest.mark.parametrize(
+        ("site", "crossed"),
+        [(None, False), ("same-origin", False), ("same-site", True), ("none", True)],
+    )
+    def test_only_a_foreign_fetch_site_is_cross_site(
+        self, site: str | None, *, crossed: bool
+    ) -> None:
+        headers = {} if site is None else {"HTTP_SEC_FETCH_SITE": site}
+        request = RequestFactory().get("/", **headers)
+        assert cross_site(request) is crossed
+        assert "headers" not in vars(request)

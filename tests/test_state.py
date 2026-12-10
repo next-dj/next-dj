@@ -119,9 +119,61 @@ class TestScan:
             ("Owner.items", Rule.CONTAINER),
         ]
 
-    def test_a_weak_keyed_memo_lives_with_its_key(self) -> None:
+    def test_a_weak_keyed_container_the_module_writes_is_named(self) -> None:
         source = "held = WeakKeyDictionary()\ndef note(key):\n    held[key] = 1\n"
+        assert _rules(source) == [("held", Rule.CONTAINER)]
+
+    def test_a_weak_cache_names_its_sources(self) -> None:
+        assert _rules("a = WeakCache()\nb = WeakCache(depends=())\n") == [
+            ("a", Rule.UNDECLARED)
+        ]
+
+    @pytest.mark.parametrize(
+        ("source", "name"),
+        [
+            ("_held = functools.lru_cache(maxsize=8)(build)\n", "build"),
+            ("from functools import cache\n_held = cache()(build)\n", "build"),
+            ("_held = lru_cache(8)()\n", "lru_cache(8)()"),
+        ],
+    )
+    def test_a_functools_cache_wrapped_by_a_call_is_named(self, source, name) -> None:
+        assert _rules(source) == [(name, Rule.FUNCTOOLS)]
+
+    def test_a_primitive_wrapped_by_a_call_passes(self) -> None:
+        assert _rules("_held = pure_cache(8)(build)\n") == []
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import threading\n_lock = threading.Lock()\n",
+            (
+                "import threading\nclass Held:\n    def __init__(self):\n"
+                "        self._lock = threading.RLock()\n"
+            ),
+            "from threading import Lock\n_lock = Lock()\n",
+            "from threading import RLock as Reentrant\n_lock = Reentrant()\n",
+        ],
+    )
+    def test_a_raw_lock_is_named(self, source) -> None:
+        assert [rule for _name, rule in _rules(source)] == [Rule.LOCK]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "_lock = lock()\n_reentrant = rlock()\n",
+            "_lock = rules.Lock()\n",
+            "from next.x import Lock\n_lock = Lock()\n",
+        ],
+    )
+    def test_a_lock_a_fork_renews_passes(self, source) -> None:
         assert _rules(source) == []
+
+    def test_the_primitives_build_on_raw_parts(self) -> None:
+        source = (
+            "import threading\n_lock = threading.Lock()\n"
+            "_held = functools.lru_cache(maxsize=8)(build)\n"
+        )
+        assert scan("next/caches.py", source) == []
 
     def test_a_reset_attached_to_a_source_declares_what_it_reaches(self) -> None:
         source = (

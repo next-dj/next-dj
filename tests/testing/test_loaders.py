@@ -17,7 +17,7 @@ from next.testing import (
     eager_load_pages,
     loaded_module,
     loaders,
-    reset_check_caches,
+    reset_framework,
     reset_loaded_pages,
 )
 from tests.support import DummyComponentsBackend, isolated_form_registries
@@ -123,7 +123,7 @@ class TestEagerLoadPages:
         _write_page(tmp_path / "page.py", _COUNTED)
         CONTEXT_CALLS.clear()
         eager_load_pages(tmp_path)
-        reset_check_caches()
+        reset_framework()
         assert eager_load_pages(tmp_path) == [(tmp_path / "page.py").resolve()]
         assert CONTEXT_CALLS == ["counted", "counted"]
 

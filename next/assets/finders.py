@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, override
+from time import monotonic
+from typing import TYPE_CHECKING, Final, NamedTuple, override
 
 from django.conf import settings
 from django.contrib.staticfiles.finders import BaseFinder
@@ -15,7 +17,8 @@ from django.core.files import File
 from django.core.files.storage import Storage
 
 from next.caches import FRAMEWORK
-from next.components import component_watch_roots, get_component_paths_for_watch
+from next.components import component_watch_roots
+from next.components.watch import get_component_infos_for_watch
 from next.discovery import (
     get_layout_djx_paths_for_watch,
     get_page_root_keys_for_watch,
@@ -25,7 +28,14 @@ from next.stamps import all_fresh, stamp_of
 from next.utils import template_edits_watched
 
 from .assets import StaticNamespace, default_kinds
-from .discovery import PageRootKeys, PathResolver, default_stems, find_role_files
+from .discovery import (
+    PageRootKeys,
+    PathResolver,
+    component_directory,
+    default_stems,
+    find_role_files,
+)
+from .signals import asset_unresolved
 
 
 if TYPE_CHECKING:
@@ -35,8 +45,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class PageTreeScan(NamedTuple):
-    """The co-located page-tree assets by logical path, and the names that collided.
+class ColocatedScan(NamedTuple):
+    """The co-located page-tree and component assets by logical path, and the clashes.
 
     Each collision holds the logical path, the file kept and the file dropped.
     """
@@ -64,16 +74,11 @@ def _add_stem_static_files(
     return dropped
 
 
-def scan_page_tree_assets() -> PageTreeScan:
-    """Map the co-located layout and template assets of every page tree.
+def _page_tree_sources(resolver: PathResolver) -> Iterator[tuple[Path, str, str]]:
+    """Yield the directory, logical name and role of every page-tree asset source.
 
     Paths are visited sorted, so a shared name always goes to the same file.
     """
-    out: dict[str, Path] = {}
-    collisions: list[tuple[str, Path, Path]] = []
-    # Resolved already, because that is what the watch layer promises.
-    page_roots = tuple(get_page_root_keys_for_watch())
-    resolver = PathResolver(lambda: page_roots)
     roles = (
         (
             "template",
@@ -89,37 +94,42 @@ def scan_page_tree_assets() -> PageTreeScan:
                 continue
             directory = path.parent.resolve()
             logical_name = name_for(directory, page_root)
-            if logical_name is None:
-                continue
-            for logical_path, kept, lost in _add_stem_static_files(
-                out, directory, logical_name, role
-            ):
-                logger.warning(
-                    "%s and %s share the static name %s, so only the first is served.",
-                    kept,
-                    lost,
-                    logical_path,
-                )
-                collisions.append((logical_path, kept, lost))
-    return PageTreeScan(out, tuple(collisions))
+            if logical_name is not None:
+                yield directory, logical_name, role
 
 
-def discover_colocated_assets() -> dict[str, Path]:
-    """Map staticfiles logical paths to absolute source files on disk.
+def _component_sources(resolver: PathResolver) -> Iterator[tuple[Path, str, str]]:
+    """Yield the folder, logical name and role of every component, in a stable order."""
+    for info in get_component_infos_for_watch():
+        directory = component_directory(info)
+        if directory is not None:
+            yield directory, resolver.logical_name_for_component(info), "component"
 
-    Every page tree and every component is scanned.
+
+def scan_colocated_assets() -> ColocatedScan:
+    """Map the co-located assets of every page tree and component to their sources.
+
+    The names come from the `PathResolver` request-time discovery names them by.
     """
-    out = scan_page_tree_assets().mapping
-
-    seen_component_dirs: set[Path] = set()
-    for component_source in get_component_paths_for_watch():
-        component_dir = component_source.parent.resolve()
-        if component_dir in seen_component_dirs:
-            continue
-        seen_component_dirs.add(component_dir)
-        logical_name = f"components/{component_dir.name}"
-        _add_stem_static_files(out, component_dir, logical_name, "component")
-    return out
+    out: dict[str, Path] = {}
+    collisions: list[tuple[str, Path, Path]] = []
+    # Resolved already, because that is what the watch layer promises.
+    page_roots = tuple(get_page_root_keys_for_watch())
+    resolver = PathResolver(lambda: page_roots)
+    for directory, logical_name, role in chain(
+        _page_tree_sources(resolver), _component_sources(resolver)
+    ):
+        for logical_path, kept, lost in _add_stem_static_files(
+            out, directory, logical_name, role
+        ):
+            logger.warning(
+                "%s and %s share the static name %s, so only the first is served.",
+                kept,
+                lost,
+                logical_path,
+            )
+            collisions.append((logical_path, kept, lost))
+    return ColocatedScan(out, tuple(collisions))
 
 
 class _MappedSourceStorage(Storage):
@@ -261,16 +271,16 @@ def _build_scan(roots: _ScanRoots) -> _Scan:
     registries = _registry_generation()
     watched = template_edits_watched()
     directories = _scan_directories(roots) if watched else ()
-    mapping = discover_colocated_assets()
+    mapping = scan_colocated_assets().mapping
     return _Scan(
         mapping, _MappedSourceStorage(mapping), roots, registries, watched, directories
     )
 
 
-def _scan_stale(scan: _Scan, roots: _ScanRoots) -> bool:
+def _scan_stale(scan: _Scan, roots: _ScanRoots, *, walk: bool) -> bool:
     """Whether anything the scan was read from has moved since.
 
-    Directory mtimes are compared only when the process watches template edits.
+    Directory mtimes are compared only on a `walk` in a process watching template edits.
     """
     if scan.registries != _registry_generation():
         return True
@@ -279,9 +289,15 @@ def _scan_stale(scan: _Scan, roots: _ScanRoots) -> bool:
     watched = template_edits_watched()
     if watched != scan.watched:
         return True
-    if not watched:
+    if not watched or not walk:
         return False
     return not all_fresh(scan.directories)
+
+
+_NAMESPACE_PREFIX: Final = f"{StaticNamespace.NEXT}/"
+
+SCAN_SETTLE_SECONDS: Final = 0.25
+"""How long a scan trusts the trees it stat'd, so a burst of lookups walks them once."""
 
 
 class NextStaticFilesFinder(BaseFinder):
@@ -290,6 +306,7 @@ class NextStaticFilesFinder(BaseFinder):
     def __init__(self) -> None:
         """Start with no held scan, built on the first lookup."""
         self._scan: _Scan | None = None
+        self._walked = -SCAN_SETTLE_SECONDS
 
     def _current_scan(self) -> _Scan:
         """Return the held scan, rebuilding it when what it read has moved.
@@ -298,9 +315,14 @@ class NextStaticFilesFinder(BaseFinder):
         """
         roots = _scan_roots()
         scan = self._scan
-        if scan is None or _scan_stale(scan, roots):
+        now = monotonic()
+        walk = now - self._walked >= SCAN_SETTLE_SECONDS
+        if walk:
+            self._walked = now
+        if scan is None or _scan_stale(scan, roots, walk=walk):
             scan = _build_scan(roots)
             self._scan = scan
+            self._walked = now
         return scan
 
     @override
@@ -313,6 +335,12 @@ class NextStaticFilesFinder(BaseFinder):
         """
         source = self._current_scan().mapping.get(path)
         if source is None:
+            if path.startswith(_NAMESPACE_PREFIX) and asset_unresolved.has_listeners(
+                NextStaticFilesFinder
+            ):
+                asset_unresolved.send(
+                    sender=NextStaticFilesFinder, reference=path, kind=None, error=None
+                )
             return []
         resolved = str(source)
         return [resolved] if find_all else resolved

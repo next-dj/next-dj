@@ -278,26 +278,39 @@ class TestDivergenceLog:
         assert caplog.records == []
 
 
-class TestRouting:
-    """The routed render state, and the active-link pass while the router is off."""
+@pytest.mark.usefixtures("router_settings")
+@pytest.mark.parametrize("router_settings", [{"ENABLED": False}], indirect=True)
+class TestRoutingOff:
+    """The routed render state and the active-link pass while the router is off."""
 
     def test_off_yields_nothing(self) -> None:
-        with (
-            override_next_settings(ROUTER={"ENABLED": False}),
-            routing(HttpRequest(), Path("page.py"), Purpose.DOCUMENT) as held,
-        ):
+        with routing(HttpRequest(), Path("page.py"), Purpose.DOCUMENT) as held:
             assert held is None
             assert router_render.get() is None
 
     def test_off_still_marks_the_active_links(self, rf) -> None:
-        with (
-            override_next_settings(ROUTER={"ENABLED": False}),
-            routing(rf.get("/docs/"), Path("page.py"), Purpose.DOCUMENT),
-        ):
+        with routing(rf.get("/docs/"), Path("page.py"), Purpose.DOCUMENT):
             finish = html_finish.get()
             assert finish is not None
             assert finish(NAV) == DOCS_MARKED
         assert html_finish.get() is None
+
+
+@pytest.mark.usefixtures("router_settings")
+@pytest.mark.parametrize("router_settings", [LINKS_OFF], indirect=True)
+class TestRoutingLinksOff:
+    """The routed render state while the router and the active-link pass are off."""
+
+    def test_off_with_the_pass_off_keeps_the_html(self, rf) -> None:
+        with routing(rf.get("/docs/"), Path("page.py"), Purpose.DOCUMENT):
+            finish = html_finish.get()
+            assert finish is not None
+            assert finish(NAV) is NAV
+
+
+@pytest.mark.usefixtures("router_on")
+class TestRouting:
+    """The routed render state while the router is on."""
 
     def test_the_page_block_binds_the_pass_and_unbinds_it(self, rf) -> None:
         with page_marking(rf.get("/docs/")) as held:
@@ -307,24 +320,12 @@ class TestRouting:
             assert finish(NAV) == DOCS_MARKED
         assert html_finish.get() is None
 
-    def test_off_with_the_pass_off_keeps_the_html(self, rf) -> None:
-        with (
-            override_next_settings(ROUTER=LINKS_OFF),
-            routing(rf.get("/docs/"), Path("page.py"), Purpose.DOCUMENT),
-        ):
-            finish = html_finish.get()
-            assert finish is not None
-            assert finish(NAV) is NAV
-
     def test_a_page_of_compiled_containers_marks_no_document(
         self, tmp_path: Path, rf
     ) -> None:
-        with (
-            override_next_settings(ROUTER={"ENABLED": True}),
-            routing(
-                rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT, fragments=True
-            ) as held,
-        ):
+        with routing(
+            rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT, fragments=True
+        ) as held:
             assert held is not None
             marks = fragment_marks.get()
             assert marks is not None
@@ -333,10 +334,7 @@ class TestRouting:
         assert fragment_marks.get() is None
 
     def test_on_binds_the_render(self, tmp_path: Path, rf) -> None:
-        with (
-            override_next_settings(ROUTER={"ENABLED": True}),
-            routing(rf.get("/"), tmp_path / "page.py", Purpose.NAVIGATE) as held,
-        ):
+        with routing(rf.get("/"), tmp_path / "page.py", Purpose.NAVIGATE) as held:
             assert held is not None
             assert router_render.get() is held.render
             assert html_finish.get() is None
@@ -346,23 +344,21 @@ class TestRouting:
     def test_a_shell_is_read_when_the_injector_never_finished(
         self, tmp_path: Path, rf
     ) -> None:
-        with override_next_settings(ROUTER={"ENABLED": True}):
-            held = Routing(rf.get("/"), tmp_path / "page.py", Purpose.NAVIGATE)
-            html = f"<p>{held.render.mark}</p>"
-            shell = held.settled(html)
-            assert shell.layouts == ()
-            assert held.settled(held.html or "") is shell
-            assert held.html == "<p>[]</p>"
+        held = Routing(rf.get("/"), tmp_path / "page.py", Purpose.NAVIGATE)
+        html = f"<p>{held.render.mark}</p>"
+        shell = held.settled(html)
+        assert shell.layouts == ()
+        assert held.settled(held.html or "") is shell
+        assert held.html == "<p>[]</p>"
 
     def test_the_router_entry_opens_no_container(self, tmp_path: Path, rf) -> None:
-        with override_next_settings(ROUTER={"ENABLED": True}):
-            request = rf.get("/docs/")
-            held = Routing(request, tmp_path / "page.py", Purpose.DOCUMENT)
-            entry = held.render.encoded()
-            script = f'<script>({{"$router":{entry},"$layouts":{held.render.mark}}})'
-            html = f'<body><p><a href="/docs/">D</a></p>{script}</script></body>'
-            with mock.patch.object(request, "get_full_path") as path:
-                done = held.finish(html)
+        request = rf.get("/docs/")
+        held = Routing(request, tmp_path / "page.py", Purpose.DOCUMENT)
+        entry = held.render.encoded()
+        script = f'<script>({{"$router":{entry},"$layouts":{held.render.mark}}})'
+        html = f'<body><p><a href="/docs/">D</a></p>{script}</script></body>'
+        with mock.patch.object(request, "get_full_path") as path:
+            done = held.finish(html)
         path.assert_not_called()
         assert done == html.replace(held.render.mark, "[]")
         assert '"[data-next-nav]"' in entry
@@ -371,15 +367,14 @@ class TestRouting:
     def test_a_container_beside_the_router_entry_is_marked(
         self, tmp_path: Path, rf, *, before: bool
     ) -> None:
-        with override_next_settings(ROUTER={"ENABLED": True}):
-            held = Routing(rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT)
-            script = (
-                f'<script>({{"$router":{held.render.encoded()},'
-                f'"$layouts":{held.render.mark}}})</script>'
-            )
-            body = f"{NAV}{script}" if before else f"{script}{NAV}"
-            done = held.finish(f"<html><body>{body}</body></html>")
-            shell = held.settled(done)
+        held = Routing(rf.get("/docs/"), tmp_path / "page.py", Purpose.DOCUMENT)
+        script = (
+            f'<script>({{"$router":{held.render.encoded()},'
+            f'"$layouts":{held.render.mark}}})</script>'
+        )
+        body = f"{NAV}{script}" if before else f"{script}{NAV}"
+        done = held.finish(f"<html><body>{body}</body></html>")
+        shell = held.settled(done)
         assert DOCS_MARKED in done
         start, end = shell.body or (0, 0)
         assert done[start:end] == done[len("<html><body>") : -len("</body></html>")]
@@ -389,12 +384,9 @@ class TestRouting:
         self, tmp_path: Path, rf, *, snapshot: bool
     ) -> None:
         options = RouterOptions(snapshot=snapshot)
-        with (
-            override_next_settings(ROUTER={"ENABLED": True}),
-            mock.patch(
-                "next.router.navigation.state.page_router", return_value=options
-            ) as read,
-        ):
+        with mock.patch(
+            "next.router.navigation.state.page_router", return_value=options
+        ) as read:
             held = Routing(rf.get("/"), tmp_path / "page.py", Purpose.DOCUMENT)
         read.assert_called_once_with(tmp_path / "page.py")
         assert held.render.snapshot is snapshot
@@ -411,17 +403,16 @@ class TestRouting:
             shared: bool,
             complete: bool,
         ) -> Envelope:
-            with override_next_settings(ROUTER={"ENABLED": True}):
-                held = Routing(request, tmp_path / "page.py", purpose)
-                shell = held.settled(html)
-                return navigation_envelope(
-                    request,
-                    held,
-                    shell,
-                    Cut(CutKind.BODY),
-                    shared=shared,
-                    complete=complete,
-                ).envelope()
+            held = Routing(request, tmp_path / "page.py", purpose)
+            shell = held.settled(html)
+            return navigation_envelope(
+                request,
+                held,
+                shell,
+                Cut(CutKind.BODY),
+                shared=shared,
+                complete=complete,
+            ).envelope()
 
         return build
 
@@ -674,7 +665,7 @@ class TestActionMarking:
         with mock.patch.object(
             FormActionDispatch, "_transported", side_effect=transported
         ):
-            FormActionDispatch.dispatch(mock.Mock(), request, "x", {})
+            FormActionDispatch.dispatch(mock.Mock(), request, "x", mock.Mock())
         assert seen == [DOCS_MARKED]
         assert html_finish.get() is None
 
@@ -868,6 +859,7 @@ class TestDirectives:
         assert (answer and answer.status_code) == status
 
     @pytest.mark.django_db()
+    @pytest.mark.usefixtures("router_on")
     def test_an_action_that_logs_in_clears(self, rf) -> None:
         request = rf.post("/_next/form/x/")
         user = mock.Mock(last_login=None)
@@ -876,13 +868,12 @@ class TestDirectives:
             user_logged_in.send(sender=type(user), request=request, user=user)
             return HttpResponse()
 
-        with (
-            override_next_settings(ROUTER={"ENABLED": True}),
-            mock.patch.object(
-                FormActionDispatch, "_transported", side_effect=transported
-            ),
+        with mock.patch.object(
+            FormActionDispatch, "_transported", side_effect=transported
         ):
-            response = FormActionDispatch.dispatch(mock.Mock(), request, "x", {})
+            response = FormActionDispatch.dispatch(
+                mock.Mock(), request, "x", mock.Mock()
+            )
         assert response["X-Next-Router"] == CLEAR
 
 

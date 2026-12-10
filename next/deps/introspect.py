@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import inspect
 from types import MethodType, UnionType
-from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
-from next.caches import ROUTES, LruCache
+from next.caches import ROUTES, BoundedCache
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-
-    from next.caches import BoundedCache
 
 
 type IntrospectKey = tuple[object, bool]
@@ -31,12 +37,17 @@ HINT_ERRORS: tuple[type[Exception], ...] = (
 
 _EMPTY = inspect.Parameter.empty
 
-# Bounded as the reloader mints new function objects per save, keyed by `__func__`.
-_signature_cache: LruCache[IntrospectKey, inspect.Signature] = LruCache(
+UNION_ORIGINS: Final[frozenset[object]] = frozenset({UnionType, Union})
+"""What `get_origin` answers for a union, whichever spelling built it."""
+
+# FIFO-bounded, as the reloader mints function objects per save and a hit writes none.
+_signature_cache: BoundedCache[IntrospectKey, inspect.Signature] = BoundedCache(
     depends=(ROUTES,)
 )
-_type_hints_cache: LruCache[IntrospectKey, dict[str, Any]] = LruCache(depends=(ROUTES,))
-_var_keyword_cache: LruCache[IntrospectKey, bool] = LruCache(depends=(ROUTES,))
+_type_hints_cache: BoundedCache[IntrospectKey, dict[str, Any]] = BoundedCache(
+    depends=(ROUTES,)
+)
+_var_keyword_cache: BoundedCache[IntrospectKey, bool] = BoundedCache(depends=(ROUTES,))
 
 
 def introspect_key(func: Callable[..., Any]) -> IntrospectKey:
@@ -145,6 +156,7 @@ def forget_introspection_caches() -> None:
 
 __all__ = [
     "HINT_ERRORS",
+    "UNION_ORIGINS",
     "IntrospectKey",
     "cached_accepts_var_keyword",
     "cached_signature",

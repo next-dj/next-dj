@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from next.forms.wizard import FormWizardBackend
+from next.forms.drafts import FormWizardBackend
 
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
+
+    from next.forms.drafts import WizardDraft
 
 
 class CountingWizardBackend(FormWizardBackend):
@@ -17,23 +19,27 @@ class CountingWizardBackend(FormWizardBackend):
         self.inner = inner
         self.loads = 0
         self.saves = 0
+        self.claims = 0
         self.clears = 0
 
     def reset_counts(self) -> None:
         self.loads = 0
         self.saves = 0
+        self.claims = 0
         self.clears = 0
 
-    def load(self, request: HttpRequest, storage_id: str) -> dict[str, Any]:
+    def load(self, request: HttpRequest, storage_id: str) -> WizardDraft | None:
         self.loads += 1
         return self.inner.load(request, storage_id)
 
-    def save_step(
-        self, request: HttpRequest, storage_id: str, step: str, data: dict[str, Any]
-    ) -> None:
+    def save(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
         self.saves += 1
-        self.inner.save_step(request, storage_id, step, data)
+        return self.inner.save(request, storage_id, draft)
 
-    def clear(self, request: HttpRequest, storage_id: str) -> None:
+    def claim(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
+        self.claims += 1
+        return self.inner.claim(request, storage_id, draft)
+
+    def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
         self.clears += 1
-        self.inner.clear(request, storage_id)
+        self.inner.clear(request, storage_id, run)

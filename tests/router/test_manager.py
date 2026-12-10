@@ -19,9 +19,9 @@ from next.router import (
     Cut,
     LoadShed,
     NavigationCut,
-    PrefetchShed,
     ScannedPage,
     VerifiedCut,
+    ZoneShed,
     manager as router_module,
     router_backend_loaded,
 )
@@ -45,7 +45,7 @@ class _Cut(NavigationCut):
         return VerifiedCut().cut(declared, shell)
 
 
-class _Shed(PrefetchShed):
+class _Shed(ZoneShed):
     def waited(self, request: object, page_path: object) -> float | None:
         return None
 
@@ -135,12 +135,12 @@ class TestBackends:
             forgetter.join(5)
         assert manager._seams is None
 
-    def test_a_forked_child_starts_with_a_fresh_lock(self) -> None:
+    def test_a_forked_child_frees_the_lock_and_builds_anew(self) -> None:
         manager = ClientRouterManager()
         manager.cut()
-        held = manager._lock
-        manager.forked()
-        assert manager._lock is not held
+        manager._lock.acquire()
+        manager._lock.renew()
+        manager.forget()
         assert manager._seams is None
 
 

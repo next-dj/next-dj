@@ -34,9 +34,9 @@ The wizard API deliberately reuses the formtools names where the semantics match
    * - ``get_form_kwargs(step)``
      - ``get_form_kwargs(step)``, same name and shape.
    * - ``get_all_cleaned_data()``
-     - ``get_all_cleaned_data()``, same name, returns the merged dict of every stored step.
+     - ``get_all_cleaned_data()``, same name, returns the merged dict of every live step, each validated again from its stored data.
    * - ``get_cleaned_data_for_step(step)``
-     - ``get_cleaned_data_for_step(step)``, same name, returns ``None`` when the step has no stored data.
+     - ``get_cleaned_data_for_step(step)``, same name, returns ``None`` when the step has no stored data or no longer validates.
    * - ``done(form_list, **kwargs)``
      - ``done(request, cleaned_data)``, receives the merged cleaned data instead of form instances.
    * - ``NamedUrlSessionWizardView`` and the named step URLs

@@ -9,6 +9,9 @@ from typing import Final
 REQUEST_FLAG: Final = "X-Next-Request"
 """The header marking a request the client runtime sends."""
 
+SEC_FETCH_SITE: Final = "Sec-Fetch-Site"
+"""The request header a browser names the site a request was made from by."""
+
 RESPONSE_FORM: Final = "X-Next-Form"
 """The response header naming the outcome of a form submission."""
 

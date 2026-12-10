@@ -3,18 +3,20 @@ from unittest import mock
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import BadRequest, PermissionDenied
-from django.http import HttpRequest, HttpResponseRedirect
+from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
+from django.http import Http404, HttpRequest, HttpResponseRedirect
 
-from next.pages import page
+from next.pages import Page, page
+from next.pages.access import ADMITTED, PageRefusal
 from next.pages.errors import PageModuleImportError
 from next.pages.grants import granted
 from next.pages.loaders import load_page_module
+from next.pages.signals import page_access_denied
 from next.partial import ForeignPageNotAuthorizedError, Patches
 from next.partial.errors import DynamicForeignPageError
 from next.partial.intercept import refuse_intercept
 from next.partial.shaping.outcomes import _step_denies
-from next.testing import NextClient
+from next.testing import NextClient, capture_signals
 from tests.support import partial_request, routed, write_page
 from tests.support.access import client_as
 from tests.support.cases.admission import (
@@ -119,6 +121,7 @@ _GUARDED_RENDER = """
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 
+from next.djx import Template
 from next.pages import context, page
 from tests.support.cases.admission import RAN, RENDERED
 
@@ -144,7 +147,7 @@ _ANSWERS = pytest.mark.parametrize(
     [
         ('HttpResponse("built")', b"built"),
         (_DOWNLOAD, b"rows"),
-        ('"<p>{{ gate }}</p>"', b"<p>member</p>"),
+        ('Template("<p>{{ gate }}</p>")', b"<p>member</p>"),
     ],
     ids=["response", "download", "body"],
 )
@@ -334,6 +337,25 @@ class TestIntercept:
         assert rendered == []
 
 
+class TestRaisedRefusalOfAProbe:
+    """A probe answering a 404 raises it as is, a 403 alone becomes a foreign refusal."""
+
+    def _root(self, tmp_path: Path) -> Path:
+        root = tmp_path / "pages"
+        load_page(write_page(root, "d", f"{_MISSING}\ntemplate = 'x'\n"))
+        return root
+
+    def test_an_intercept_raises_the_404(self, tmp_path: Path, rf) -> None:
+        root = self._root(tmp_path)
+        with routed(root), pytest.raises(Http404):
+            refuse_intercept(root / "d" / "page.py", _anonymous(rf.get("/d/")), {})
+
+    def test_an_origin_morph_raises_the_404(self, tmp_path: Path) -> None:
+        root = self._root(tmp_path)
+        with routed(root), pytest.raises(Http404):
+            Patches(_anonymous(partial_request(origin="/d/"))).morph(zone=ZONE)
+
+
 _BROKEN_GUARD = "raise RuntimeError\n"
 
 _SHAPE = """
@@ -390,6 +412,12 @@ class TestAdmission:
         assert page.admission(page_path, request, {}, {}, guards=False) is None
         assert page.guarded(page_path) is True
 
+    def test_a_lifted_undeclared_page_keeps_no_grant(self, tmp_path: Path, rf) -> None:
+        page_path = load_page(write_page(tmp_path, "shape", _SHAPE))
+        request = _anonymous(rf.get("/s/?q=1"))
+        assert page.admission(page_path, request, {}, {}, lifted=True) is None
+        assert granted(request, page_path, {}) is None
+
     def test_an_unguarded_page_answers_with_its_rule(self, tmp_path: Path, rf) -> None:
         page_path = load_page(write_page(tmp_path, "rule", _RULED))
         request = _anonymous(rf.get("/rule/"))
@@ -421,3 +449,184 @@ class TestAdmission:
             denial = page.admission(page_path, request, {}, {}, visit_url=case.url)
         assert (None if denial is None else denial.status_code) == case.refused
         assert rendered == []
+
+
+_PERMITTED = """
+from next.pages import page
+
+template = "x"
+
+page.permission_required("auth.view_user")
+"""
+
+_MISSING = """
+from django.http import Http404
+
+from next.pages import context, page
+
+page.public()
+
+
+@context("gate", guard=True)
+def gate() -> bool:
+    raise Http404
+"""
+
+_MALFORMED = """
+from django.core.exceptions import SuspiciousOperation
+
+from next.pages import context, page
+
+page.public()
+
+
+@context("gate", guard=True)
+def gate() -> bool:
+    raise SuspiciousOperation
+"""
+
+
+class TestDeniedSignal:
+    """`page_access_denied` announces each refused admission once, with its outcome."""
+
+    def _page(self, tmp_path: Path, source: str, trail: str = "d") -> Path:
+        page_path = load_page(write_page(tmp_path / "pages", trail, source))
+        RAN.clear()
+        return page_path
+
+    def test_a_login_redirect_is_announced(self, tmp_path: Path, rf) -> None:
+        page_path = self._page(tmp_path, _RULED)
+        request = _anonymous(rf.get("/d/"))
+        with capture_signals(page_access_denied) as recorder:
+            denial = page.admission(page_path, request, {}, {})
+        [event] = recorder.events
+        assert event.sender is Page
+        assert event.kwargs == {
+            "file_path": page_path,
+            "request": request,
+            "status": denial.status_code,
+            "reason": "login",
+        }
+        assert denial.status_code == 302
+
+    def test_a_guard_response_is_announced(self, tmp_path: Path, rf) -> None:
+        page_path = self._page(tmp_path, _REDIRECTING)
+        request = _anonymous(rf.get("/d/?go=1"))
+        with capture_signals(page_access_denied) as recorder:
+            page.admission(page_path, request, {}, {})
+        [event] = recorder.events
+        assert (event.kwargs["status"], event.kwargs["reason"]) == (301, "guard")
+
+    @pytest.mark.parametrize(
+        ("source", "raised", "status", "reason"),
+        [
+            (_GUARDED_RENDER.format(answer='""'), PermissionDenied, 403, "permission"),
+            (_MISSING, Http404, 404, "not_found"),
+            (_MALFORMED, SuspiciousOperation, 400, "bad_request"),
+        ],
+        ids=["permission", "not_found", "bad_request"],
+    )
+    def test_a_raised_refusal_is_announced_once_the_visit_is_back(
+        self,
+        tmp_path: Path,
+        rf,
+        source: str,
+        raised: type[Exception],
+        status: int,
+        reason: str,
+    ) -> None:
+        page_path = self._page(tmp_path, source)
+        request = _anonymous(rf.post("/_next/form/x/"))
+        with capture_signals(page_access_denied) as recorder, pytest.raises(raised):
+            page.admission(page_path, request, {}, {}, visit_url="/d/")
+        [event] = recorder.events
+        assert event.kwargs["request"] is request
+        assert (event.kwargs["status"], event.kwargs["reason"]) == (status, reason)
+
+    def test_a_page_view_announces_its_refusal_once(self, tmp_path: Path) -> None:
+        page_path = self._page(tmp_path, _PERMITTED)
+        with (
+            routed(page_path.parent.parent),
+            capture_signals(page_access_denied) as recorder,
+        ):
+            response = client_as("visitor").get("/d/")
+        assert response.status_code == 403
+        [event] = recorder.events
+        assert (event.kwargs["status"], event.kwargs["reason"]) == (403, "permission")
+
+    def test_a_request_announces_its_first_refusal_alone(
+        self, tmp_path: Path, rf
+    ) -> None:
+        page_path = self._page(tmp_path, _RULED)
+        request = _anonymous(rf.get("/d/"))
+        with capture_signals(page_access_denied) as recorder:
+            page.admission(page_path, request, {}, {})
+            page.admission(page_path, request, {}, {})
+        assert len(recorder) == 1
+
+    def test_a_query_announces_nothing(self, tmp_path: Path, rf) -> None:
+        page_path = self._page(tmp_path, _RULED)
+        request = _anonymous(rf.get("/d/"))
+        with capture_signals(page_access_denied) as recorder:
+            outcome = page.admits(page_path, request, {}, {})
+        assert isinstance(outcome, PageRefusal)
+        assert (outcome.status, outcome.reason) == (302, "login")
+        assert len(recorder) == 0
+
+    def test_an_admitted_query_is_the_one_admitted_outcome(
+        self, tmp_path: Path, rf
+    ) -> None:
+        page_path = self._page(tmp_path, _PERMITTED)
+        request = rf.get("/d/")
+        request.user = mock.Mock(is_authenticated=True, has_perms=lambda _perms: True)
+        assert page.admits(page_path, request, {}, {}) is ADMITTED
+
+    def test_a_raised_refusal_answers_as_django_would(self, tmp_path: Path, rf) -> None:
+        page_path = self._page(tmp_path, _MALFORMED)
+        request = _anonymous(rf.get("/d/"))
+        outcome = page.admits(page_path, request, {}, {})
+        assert isinstance(outcome, PageRefusal)
+        with capture_signals(page_access_denied) as recorder:
+            response = page.refusal_response(request, outcome)
+        assert response.status_code == 400
+        assert len(recorder) == 1
+
+    def test_a_failing_receiver_is_logged_not_raised(
+        self, tmp_path: Path, rf, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        page_path = self._page(tmp_path, _RULED)
+        request = _anonymous(rf.get("/d/"))
+
+        def failing(**kwargs: object) -> None:
+            raise RuntimeError
+
+        page_access_denied.connect(failing, sender=Page, weak=False)
+        try:
+            denial = page.admission(page_path, request, {}, {})
+        finally:
+            page_access_denied.disconnect(failing, sender=Page)
+        assert denial is not None
+        assert denial.status_code == 302
+        assert "page_access_denied receiver" in caplog.text
+
+    def test_a_granted_ask_and_its_reask_announce_nothing(
+        self, tmp_path: Path, rf
+    ) -> None:
+        page_path = self._page(tmp_path, _REDIRECTING)
+        request = _anonymous(rf.get("/d/"))
+        with capture_signals(page_access_denied) as recorder:
+            assert page.admission(page_path, request, {}, {}) is None
+            assert page.admission(page_path, request, {}, {}) is None
+        assert len(recorder) == 0
+        assert RAN == ["first", "second"]
+
+    def test_a_broken_chain_raises_unannounced(self, tmp_path: Path, rf) -> None:
+        write_page(tmp_path, "", _BROKEN_GUARD)
+        page_path = write_page(tmp_path, "a")
+        request = _anonymous(rf.get("/a/"))
+        with (
+            capture_signals(page_access_denied) as recorder,
+            pytest.raises(PageModuleImportError),
+        ):
+            page.admission(page_path, request, {}, {})
+        assert len(recorder) == 0

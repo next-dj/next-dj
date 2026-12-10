@@ -37,6 +37,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",
         "DEPENDENCY_RESOLVER": "next.deps.DependencyResolver",
         "LOADER": {"WINDOW": 0.001, "MAX_BATCH": 500},
+        "BRIDGE": {"DEADLINE": 30.0},
         "COMPONENT_BACKENDS": [
             {
                 "BACKEND": "next.components.FileComponentsBackend",
@@ -88,6 +89,9 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
                 "TIMEOUT": 10.0,
             },
             "TUNNEL": {"CONCURRENCY": 4, "TIMEOUT": 30.0, "MAX_REPLY_BYTES": 1048576},
+            "HANDLER_POOL": {"SIZE": None, "SHARE": None},
+            "WORKER_POOL": {"SIZE": None},
+            "CONNECTIONS": {"MAX": None, "RATE": 100.0, "BURST": 200, "RECONNECT": 5.0},
         },
         "DEV_SERVER": "next.server.asgi.UvicornServer",
         "TEMPLATE_LOADERS": ["next.pages.loaders.DjxTemplateLoader"],
@@ -128,6 +132,11 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "FORM_WIZARD_BACKEND": {
             "BACKEND": "next.forms.SessionFormWizardBackend",
             "OPTIONS": {},
+        },
+        "FORM_IDEMPOTENCY": {
+            "CACHE_ALIAS": "default",
+            "TIMEOUT": 86400,
+            "RETRY_AFTER": 1,
         },
         "TRANSACTIONS": {
             "SAFE": AUTO,
@@ -191,7 +200,10 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "THREAD_STATE": [],
             "ADMISSION": {"BACKEND": "next.defer.QueueDelay", "OPTIONS": {}},
             "DEADLINE": 10.0,
-            "DEADLINE_TO_DB": "always",
+            "DEADLINE_CARRIER": {
+                "BACKEND": "next.defer.SessionDeadline",
+                "OPTIONS": {},
+            },
             "WRITE_GRACE": 2.0,
             "WRITE_TIMEOUT": 10.0,
             "REQUEST_CONCURRENCY": 1,

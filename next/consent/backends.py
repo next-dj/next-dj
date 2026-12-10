@@ -7,7 +7,7 @@ from typing import Any, Final, override
 from django.http import HttpRequest
 
 from next.conf.defaults import DEFAULTS
-from next.utils import is_int
+from next.conf.shapes import is_int
 
 from .markers import NECESSARY, UNDECIDED, Consent
 

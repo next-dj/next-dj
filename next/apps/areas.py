@@ -7,6 +7,8 @@ area first, and lifecycle participants open their blocks in this order.
 from types import ModuleType
 from typing import Final
 
+from django.core.signals import request_started
+
 from next.assets.manifest import manifest as assets
 from next.boundaries.manifest import manifest as boundaries
 from next.bridge.manifest import manifest as bridge
@@ -16,6 +18,7 @@ from next.conf.manifest import manifest as conf
 from next.consent.manifest import manifest as consent
 from next.defer.manifest import manifest as defer
 from next.deps.manifest import manifest as deps
+from next.diagnostics import watch_request
 from next.forms.manifest import manifest as forms
 from next.manifest import Manifest
 from next.pages.manifest import manifest as pages
@@ -34,7 +37,7 @@ from next.views.manifest import manifest as views
 from . import codes
 
 
-ROOT: Final = Manifest("next")
+ROOT: Final = Manifest("next", connects=((request_started, watch_request),))
 """The flat modules at the root of the package, whose memos attach to their sources."""
 
 APPS: Final = Manifest("apps", codes=codes)

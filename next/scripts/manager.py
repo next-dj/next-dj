@@ -4,7 +4,6 @@ Strategy, category and consent split a render into head tags and manifest entrie
 """
 
 import logging
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,7 +21,7 @@ from next.assets import (
 )
 from next.assets.errors import AssetNotFoundError, AssetTraversalError
 from next.assets.runtime import CONSENT_PAYLOAD_KEY, SCRIPTS_PAYLOAD_KEY
-from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache
+from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, rlock
 from next.conf.sentinels import UNSET
 from next.consent import NECESSARY, UNDECIDED, Consent, get_consent
 from next.consent.manager import consent_configured, consent_payload, server_mode
@@ -81,7 +80,7 @@ class ScriptsManager:
         """Start with nothing discovered, in a registry of its own unless given one."""
         self._registry = registry if registry is not None else ScriptsRegistry()
         self._loaded = False
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._trees: dict[Path, tuple[Script, ...]] = {}
         self._roots_of: BoundedCache[Path, Path | None] = BoundedCache()
         self._kept: dict[Path, ScriptsSource | None] = {}

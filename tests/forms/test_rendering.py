@@ -41,6 +41,11 @@ PAGE_MODULE_FOR_FORM_TESTS = (
 class RenderWizardStep(Form):
     """Step form for the form-tag wizard render test."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
 
@@ -49,6 +54,8 @@ class RenderWizard(FormWizard):
 
     class Meta:
         """One step routed through the wizard backend."""
+
+        public = True
 
         steps: ClassVar = [("identity", RenderWizardStep)]
 
@@ -60,11 +67,21 @@ class RenderWizard(FormWizard):
 class UploadEnctypeForm(Form):
     """File-upload form used by the auto-enctype tests."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     doc = django_forms.FileField()
 
 
 class _BulkRowForm(django_forms.Form):
     """Single row of the formset rendered through the form tag."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     title = django_forms.CharField(max_length=20)
 
@@ -354,7 +371,7 @@ class TestFormTagRender:
         )
         assert meta is not None
         assert (
-            f'method="post" data-next-action="{meta["uid"]}"'
+            f'method="post" data-next-action="{meta.uid}"'
             ' enctype="multipart/form-data">'
         ) in html
 
@@ -768,6 +785,7 @@ class TestFormTagFormsetRender:
                 scope="page",
                 handler=lambda **kwargs: None,
                 form_class=build_bulk_rows,
+                public=True,
             )
         )
         html = self._render(form_engine, csrf_request)
@@ -784,6 +802,7 @@ class TestFormTagFormsetRender:
                 file_path=str(PAGE_MODULE_FOR_FORM_TESTS),
                 scope="page",
                 handler=lambda: None,
+                public=True,
             )
         )
         formset = _BulkRowFormset(initial=[{"title": "Draft"}])
@@ -806,6 +825,7 @@ class TestFormTagFormsetRender:
                 file_path=str(PAGE_MODULE_FOR_FORM_TESTS),
                 scope="page",
                 handler=lambda: None,
+                public=True,
             )
         )
         formset = _BulkRowFormset(
@@ -828,7 +848,11 @@ class TestFormTagFormsetRender:
 def _register_page_action(name: str, file_path: str) -> None:
     form_action_manager.default_backend.register_action(
         ActionRegistration(
-            name=name, file_path=file_path, scope="page", handler=lambda: None
+            name=name,
+            file_path=file_path,
+            scope="page",
+            handler=lambda: None,
+            public=True,
         )
     )
 
@@ -932,7 +956,7 @@ class TestComponentAnchoredActions:
         )
         meta = form_action_manager.get_action_meta("widget_save", page_path=comp)
         assert meta is not None
-        assert f'data-next-action="{meta["uid"]}"' in html
+        assert f'data-next-action="{meta.uid}"' in html
         assert "</form>" in html
 
     def test_page_anchored_action_resolves_inside_component_context(
@@ -1037,7 +1061,7 @@ class TestFormTagMarkupIdentity:
             "simple_form", page_path=str(PAGE_MODULE_FOR_FORM_TESTS)
         )
         assert meta is not None
-        uid = meta["uid"]
+        uid = meta.uid
         assert (
             f'<form action="/_next/form/{uid}/" method="post" data-next-action="{uid}">'
         ) in html
@@ -1051,7 +1075,7 @@ class TestFormTagMarkupIdentity:
         )
         meta = form_action_manager.get_action_meta("test_no_form")
         assert meta is not None
-        assert f'data-next-action="{meta["uid"]}">' in html
+        assert f'data-next-action="{meta.uid}">' in html
         assert "enctype" not in html
 
     def test_omits_data_next_action_without_meta(
@@ -1092,6 +1116,11 @@ class TestFormTagMarkupIdentity:
         """A form whose only file field uses ComponentFileWidget is multipart too."""
 
         class ComponentUploadForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             doc = django_forms.FileField(widget=ComponentFileWidget("echo"))
 
         html = self._render(

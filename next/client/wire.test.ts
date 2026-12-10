@@ -72,6 +72,7 @@ function makeWire(
     reload?: () => void;
     timeout?: number;
     resolveZone?: WireDeps["resolveZone"];
+    random?: () => number;
   } = {},
 ) {
   const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
@@ -100,6 +101,7 @@ function makeWire(
     ...(opts.reload === undefined ? {} : { reload: opts.reload }),
     ...(opts.timeout === undefined ? {} : { timeout: () => opts.timeout! }),
     ...(opts.resolveZone === undefined ? {} : { resolveZone: opts.resolveZone }),
+    ...(opts.random === undefined ? {} : { random: opts.random }),
     version: () => opts.version ?? "v1",
     csrf: opts.csrfSource ?? {
       current: () => opts.csrf,
@@ -1364,6 +1366,14 @@ describe("Wire before-request", () => {
     const ev = h.dispatched.find((d) => d.event === "partial:before-request");
     expect(ev!.detail.url).toBe("/list/");
     expect(ev!.detail.method).toBe("GET");
+    expect(ev!.detail.kind).toBe("zone");
+  });
+
+  it("names a mutation an action", async () => {
+    const h = makeWire(async () => envelopeResponse(ENVELOPE));
+    await h.wire.fetch({ url: "/save/", method: "POST", uid: "u" });
+    const ev = h.dispatched.find((d) => d.event === "partial:before-request");
+    expect(ev!.detail.kind).toBe("action");
   });
 });
 
@@ -2882,5 +2892,238 @@ describe("Wire send override", () => {
     expect(sent).toHaveLength(1);
     expect(new Headers(sent[0]!.init.headers).get("X-Next-Zone")).toBe("sheet");
     expect(sent[0]!.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("hands the send the fetch seam for a request of its own", async () => {
+    const h = makeWire(() => Promise.resolve(envelopeResponse('{"ops":[]}')));
+    const outcome = await h.wire.fetch({
+      url: "/m/",
+      zone: "sheet",
+      send: (url, init, fetch) => fetch(url, init),
+    });
+    expect(outcome.status).toBe("ok");
+    expect(h.calls).toHaveLength(1);
+  });
+});
+
+const busy = (status = 503, headers: Record<string, string> = {}): Response =>
+  new Response(null, { status, headers });
+
+describe("Wire exchange", () => {
+  it("shapes a GET the caller reads itself and announces it first", async () => {
+    const answer = envelopeResponse(ENVELOPE);
+    const h = makeWire(() => Promise.resolve(answer));
+    const signal = new AbortController().signal;
+    const response = await h.wire.exchange("/m/", {
+      signal,
+      kind: "prefetch",
+      zone: "sheet",
+      headers: { "X-Next-Prefetch": "full" },
+    });
+    expect(response).toBe(answer);
+    expect(h.calls[0]!.url).toBe(`${location.origin}/m/`);
+    expect(h.calls[0]!.init).toMatchObject({ signal, mode: "same-origin" });
+    const headers = new Headers(h.calls[0]!.init.headers);
+    expect(headers.get("X-Next-Zone")).toBe("sheet");
+    expect(headers.get("X-Next-Prefetch")).toBe("full");
+    expect(headers.get(REQUEST_FLAG)).toBe("1");
+    expect(h.dispatched).toEqual([
+      {
+        event: "partial:before-request",
+        detail: {
+          url: "/m/",
+          method: "GET",
+          kind: "prefetch",
+          intent: { zone: "sheet", uid: undefined },
+        },
+      },
+    ]);
+  });
+
+  it("sends a plain document request with none of the partial headers", async () => {
+    const h = makeWire(() => Promise.resolve(new Response("<p>x</p>")));
+    await h.wire.exchange("/doc/", {
+      signal: new AbortController().signal,
+      kind: "document",
+      plain: true,
+    });
+    expect(h.calls[0]!.init.headers).toBeUndefined();
+  });
+
+  it("refuses another origin without sending", async () => {
+    const h = makeWire(() => Promise.resolve(envelopeResponse(ENVELOPE)));
+    await expect(
+      h.wire.exchange("https://elsewhere.example/", {
+        signal: new AbortController().signal,
+        kind: "navigation",
+      }),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("ends with the caller's signal even when the transport ignores it", async () => {
+    const h = makeWire(() => new Promise<Response>(() => undefined));
+    const controller = new AbortController();
+    const sent = h.wire.exchange("/m/", {
+      signal: controller.signal,
+      kind: "navigation",
+    });
+    const reason = new Error("deadline");
+    controller.abort(reason);
+    await expect(sent).rejects.toBe(reason);
+  });
+
+  it("refuses a speculative request while the origin is overloaded, never a plain one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    try {
+      const replies = [busy(429, { "Retry-After": "2" }), envelopeResponse(ENVELOPE)];
+      const h = makeWire(() => Promise.resolve(replies.shift()!));
+      const signal = new AbortController().signal;
+      await h.wire.exchange("/a/", { signal, kind: "navigation" });
+      await expect(
+        h.wire.exchange("/b/", { signal, kind: "prefetch", speculative: true }),
+      ).rejects.toThrow("origin overloaded");
+      expect(h.calls).toHaveLength(1);
+      await h.wire.exchange("/c/", { signal, kind: "navigation" });
+      expect(h.calls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Wire overload breaker", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: 1_000_000 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function answered(...replies: Response[]) {
+    const h = makeWire(() => Promise.resolve(replies.shift()!), { random: () => 0 });
+    const send = (): Promise<unknown> => h.wire.fetch({ url: "/p/", zone: "z" });
+    return { ...h, send };
+  }
+
+  it("opens for the seconds of a Retry-After and closes once they pass", async () => {
+    const h = await answered(busy(429, { "Retry-After": "5" }));
+    await h.send();
+    expect(h.wire.backoff("/any/")).toBe(5000);
+    vi.advanceTimersByTime(4000);
+    expect(h.wire.backoff("/any/")).toBe(1000);
+    vi.advanceTimersByTime(1000);
+    expect(h.wire.backoff("/any/")).toBe(0);
+  });
+
+  it("reads a Retry-After that names a date", async () => {
+    const at = new Date(Date.now() + 7000).toUTCString();
+    const h = await answered(busy(503, { "Retry-After": at }));
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(7000);
+  });
+
+  it.each([
+    ["a malformed value", "soon"],
+    ["a negative value", "-3"],
+    ["a blank value", " "],
+    ["a date already past", "Thu, 01 Jan 1970 00:00:00 GMT"],
+  ])("backs off on its own for %s", async (_name, after) => {
+    const h = await answered(busy(503, { "Retry-After": after }));
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(500);
+  });
+
+  it("never holds past its ceiling, a Retry-After included", async () => {
+    const h = await answered(busy(429, { "Retry-After": "86400" }));
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(300_000);
+  });
+
+  it("doubles its jittered backoff on each overload in a row up to the ceiling", async () => {
+    const h = await answered(...Array.from({ length: 11 }, () => busy()));
+    const holds: number[] = [];
+    for (let strike = 0; strike < 11; strike += 1) {
+      await h.send();
+      holds.push(h.wire.backoff("/p/"));
+    }
+    expect(holds).toEqual([
+      500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 150000, 150000,
+    ]);
+  });
+
+  it("keeps the window through a success sent before it and closes after", async () => {
+    const h = await answered(
+      busy(),
+      envelopeResponse(ENVELOPE),
+      busy(500),
+      envelopeResponse(ENVELOPE),
+      busy(),
+    );
+    await h.send();
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(500);
+    vi.advanceTimersByTime(500);
+    await h.send();
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(0);
+    await h.send();
+    expect(h.wire.backoff("/p/")).toBe(500);
+  });
+
+  it("answers the jittered backoff of a retry attempt while closed", () => {
+    const h = makeWire(() => Promise.resolve(envelopeResponse(ENVELOPE)), {
+      random: () => 1,
+    });
+    expect(h.wire.backoff("/p/")).toBe(0);
+    expect(h.wire.backoff("http://[::1")).toBe(0);
+    expect(h.wire.backoff("/p/", 3)).toBe(4000);
+  });
+
+  it("answers the longer of the open window and a retry's backoff", async () => {
+    const h = await answered(busy(429, { "Retry-After": "3" }));
+    await h.send();
+    expect(h.wire.backoff("/p/", 1)).toBe(3000);
+    expect(h.wire.backoff("/p/", 5)).toBe(8000);
+  });
+
+  it("reads the default jitter source per hold", async () => {
+    const random = vi.spyOn(Math, "random").mockReturnValue(1);
+    const h = makeWire(() => Promise.resolve(busy()));
+    await h.wire.fetch({ url: "/p/", zone: "z" });
+    expect(h.wire.backoff("/p/")).toBe(1000);
+    expect(random).toHaveBeenCalled();
+  });
+
+  it("holds a background request in its queue until the window closes", async () => {
+    const h = await answered(
+      busy(429, { "Retry-After": "2" }),
+      envelopeResponse(ENVELOPE),
+    );
+    await h.send();
+    const tick = h.wire.fetch({ url: "/p/", zone: "z", background: true });
+    const dropped = await h.wire.fetch({ url: "/p/", zone: "z", background: true });
+    expect(dropped.status).toBe("dropped");
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await tick).status).toBe("ok");
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("drops a held background request a newer one of its zone supersedes", async () => {
+    const h = await answered(
+      busy(429, { "Retry-After": "2" }),
+      envelopeResponse(ENVELOPE),
+    );
+    await h.send();
+    const tick = h.wire.fetch({ url: "/p/", zone: "z", background: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const fresh = h.wire.fetch({ url: "/p/", zone: "z" });
+    expect((await tick).status).toBe("dropped");
+    expect((await fresh).status).toBe("ok");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.calls).toHaveLength(2);
   });
 });

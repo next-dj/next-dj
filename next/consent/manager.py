@@ -4,15 +4,14 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Final, Literal, TypeGuard
 
-from django.conf import settings
 from django.http import HttpRequest
 
 from next.assets.runtime import CONSENT_PAYLOAD_KEY
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK, memo
-from next.conf.defaults import AUTO, DEFAULTS, USER_SETTING
+from next.conf.defaults import AUTO, DEFAULTS
 from next.conf.scopes import scope_setting
-from next.conf.settings import fail_loudly
+from next.conf.settings import fail_loudly, user_settings
 from next.diagnostics import FailureLog, mark_degraded
 from next.pages.responses import shared_render
 from next.requests import next_of
@@ -48,8 +47,8 @@ consent_backend_manager: SingleBackendManager[ConsentBackend] = SingleBackendMan
 @memo(FRAMEWORK)
 def consent_configured() -> bool:
     """Whether the project sets `CONSENT`, so every page sends `$consent`."""
-    raw = getattr(settings, USER_SETTING, None)
-    return isinstance(raw, dict) and "CONSENT" in raw
+    raw = user_settings()
+    return raw is not None and "CONSENT" in raw
 
 
 def category_names(value: object) -> TypeGuard[Sequence[str]]:

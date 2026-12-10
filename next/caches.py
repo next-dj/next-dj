@@ -8,9 +8,11 @@ from __future__ import annotations
 import contextlib
 import functools
 import itertools
+import logging
 import os
 import threading
 import weakref
+from abc import ABC, abstractmethod
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum
@@ -21,6 +23,7 @@ from typing import (
     ClassVar,
     Final,
     Literal,
+    Protocol,
     cast,
     overload,
     override,
@@ -29,8 +32,10 @@ from weakref import WeakSet
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Hashable, Iterator
 
+
+logger = logging.getLogger(__name__)
 
 type Sources = tuple[Source, ...]
 
@@ -39,9 +44,6 @@ DEFAULT_CACHE_SIZE = 2048
 
 PAGE_HEADROOM: Final = 2
 """The entries a `PageCache` holds per routed page, covering its ancestor entries."""
-
-# Serialises `PageCache.fit`, so every page cache ends with the bound of the same call.
-_FIT_LOCK = threading.Lock()
 
 
 class _Pinned:
@@ -58,6 +60,114 @@ class _Pinned:
         return self._reset
 
 
+class _Mutex(Protocol):
+    """What a lock of `threading` answers, plain or re-entrant."""
+
+    def acquire(self, *, blocking: bool = True, timeout: float = -1) -> bool:
+        """Take the lock."""
+
+    def release(self) -> None:
+        """Let the lock go."""
+
+
+class _Renewable(ABC):
+    """A lock that a forked child holds free, as no thread of its parent can let it go.
+
+    Every lock of the framework is one, so a fork renews them all in one pass.
+    """
+
+    __slots__ = ("__weakref__", "_lock")
+
+    def __init__(self) -> None:
+        """Start free and enrol for renewal in a forked child."""
+        self._lock = self._make()
+        _LOCKS.enrol(self)
+
+    @abstractmethod
+    def _make(self) -> _Mutex:
+        """Return a free lock of the kind this one wraps."""
+
+    def __enter__(self) -> bool:
+        """Wait for the lock and hold it for the block."""
+        return self._lock.acquire()
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Let the lock go."""
+        self._lock.release()
+
+    def acquire(self, *, blocking: bool = True, timeout: float = -1) -> bool:
+        """Take the lock, waiting at most `timeout` seconds while `blocking`."""
+        return self._lock.acquire(blocking=blocking, timeout=timeout)
+
+    def release(self) -> None:
+        """Let the lock go."""
+        self._lock.release()
+
+    def renew(self) -> None:
+        """Take a free lock in place of one a thread of the parent may hold."""
+        self._lock = self._make()
+
+
+class ForkLock(_Renewable):
+    """A plain lock that a forked child holds free."""
+
+    __slots__ = ()
+
+    @override
+    def _make(self) -> threading.Lock:
+        return threading.Lock()
+
+    def locked(self) -> bool:
+        """Whether a thread holds the lock."""
+        return cast("threading.Lock", self._lock).locked()
+
+
+class ForkRLock(_Renewable):
+    """A re-entrant lock that a forked child holds free."""
+
+    __slots__ = ()
+
+    @override
+    def _make(self) -> _Mutex:
+        return threading.RLock()
+
+
+class _Locks:
+    """Every live lock of the framework, renewed together in a forked child."""
+
+    __slots__ = ("_held",)
+
+    def __init__(self) -> None:
+        """Start with no lock enrolled."""
+        self._held: WeakSet[_Renewable] = WeakSet()
+
+    def enrol(self, lock: _Renewable) -> None:
+        """Renew `lock` in every forked child for as long as it lives."""
+        self._held.add(lock)
+
+    def renew(self) -> None:
+        """Give every enrolled lock a free one."""
+        for lock in tuple(self._held):
+            lock.renew()
+
+
+_LOCKS: Final = _Locks()
+
+
+def lock() -> ForkLock:
+    """Return a new lock that a forked child holds free."""
+    return ForkLock()
+
+
+def rlock() -> ForkRLock:
+    """Return a new re-entrant lock that a forked child holds free."""
+    return ForkRLock()
+
+
+# Serialises `PageCache.fit`, so every page cache ends with the bound of the same call.
+_FIT_LOCK: Final = lock()
+
+
 class Source:
     """A named origin of process state, whose move runs every reset attached to it.
 
@@ -70,7 +180,7 @@ class Source:
         """Start at version zero with no reset attached."""
         self.name = name
         self.version = 0
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._resets: list[Callable[[], Callable[[], object] | None]] = []
         _SOURCES.append(self)
 
@@ -88,18 +198,31 @@ class Source:
             self._resets.append(held)
 
     def move(self) -> None:
-        """Advance the version, then run every live reset in the order it attached."""
+        """Run every live reset in the order it attached, then advance the version.
+
+        A reader stamping the version mid-move keeps the old one, so it builds again.
+        """
         with self._lock:
-            self.version += 1
             resets = [reset for ref in self._resets if (reset := ref()) is not None]
             if len(resets) < len(self._resets):
                 self._resets = [ref for ref in self._resets if ref() is not None]
-        for reset in resets:
-            reset()
+        failures = [
+            failure for reset in resets if (failure := self._run(reset)) is not None
+        ]
+        with self._lock:
+            self.version += 1
+        if failures:
+            msg = f"resets of the {self.name} source failed"
+            raise ExceptionGroup(msg, failures)
 
-    def forked(self) -> None:
-        """Take a free lock, as a forked child inherits one another thread may hold."""
-        self._lock = threading.Lock()
+    def _run(self, reset: Callable[[], object]) -> Exception | None:
+        """Run `reset` and return what it raised, logged, so it stops no other reset."""
+        try:
+            reset()
+        except Exception as error:
+            logger.exception("a reset of the %s source failed", self.name)
+            return error
+        return None
 
 
 _SOURCES: list[Source] = []
@@ -131,27 +254,48 @@ class Serials:
     def __init__(self) -> None:
         """Start at one, as zero stands for a version nothing has moved yet."""
         self._draws = itertools.count(1)
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     def draw(self) -> int:
         """Return the next serial number."""
         with self._lock:
             return next(self._draws)
 
-    def forked(self) -> None:
-        """Take a free lock, as a forked child inherits one another thread may hold."""
-        self._lock = threading.Lock()
-
 
 SERIALS: Final = Serials()
 """The process-wide draw every version and unique token in the framework takes from."""
 
 
+class Registry(ABC):
+    """A registry whose every change draws a new `version` from `SERIALS`.
+
+    A draw replaces the counter, so no concurrent change is lost or shares a version.
+    """
+
+    def __init__(self, *, depends: Sources = ()) -> None:
+        """Start at a fresh version and reset when a source in `depends` moves."""
+        self.version = SERIALS.draw()
+        for source in depends:
+            source.attach(self.reset)
+
+    def changed(self) -> int:
+        """Draw the version of a change just made, which a memo compares on read."""
+        version = self.version = SERIALS.draw()
+        return version
+
+    @abstractmethod
+    def clear(self) -> None:
+        """Put back what the registry held when it was made."""
+
+    def reset(self) -> None:
+        """Put back what the registry held when it was made, as a change."""
+        self.clear()
+        self.changed()
+
+
 def _forked() -> None:
-    """Free every source lock and the serial lock, then move `FORK` in the child."""
-    for source in _SOURCES:
-        source.forked()
-    SERIALS.forked()
+    """Free every lock of the framework, then move `FORK` in the child."""
+    _LOCKS.renew()
     FORK.move()
 
 
@@ -165,6 +309,58 @@ def _watch_forks() -> None:
 _watch_forks()
 
 
+class _Holders:
+    """The lock of one key and how many threads hold or wait on it."""
+
+    __slots__ = ("count", "lock")
+
+    def __init__(self) -> None:
+        """Start with a free re-entrant lock and no holder."""
+        self.lock = threading.RLock()
+        self.count = 0
+
+
+class KeyedLocks[K]:
+    """One re-entrant lock per key, kept exactly while a thread holds or waits on it.
+
+    Counting holders under a short guard drops a lock only when nobody can hold it.
+    """
+
+    __slots__ = ("__weakref__", "_guard", "_held")
+
+    def __init__(self) -> None:
+        """Start with no key held and drop every key in a forked child."""
+        self._guard = lock()
+        self._held: dict[K, _Holders] = {}
+        FORK.attach(self.forked)
+
+    def __len__(self) -> int:
+        """Return how many keys a thread holds or waits on."""
+        return len(self._held)
+
+    @contextlib.contextmanager
+    def hold(self, key: K) -> Iterator[None]:
+        """Hold the lock of `key` for the block, waiting while another thread has it."""
+        with self._guard:
+            holders = self._held.get(key)
+            if holders is None:
+                holders = self._held[key] = _Holders()
+            holders.count += 1
+        try:
+            with holders.lock:
+                yield
+        finally:
+            with self._guard:
+                holders.count -= 1
+                # A fork may have swapped the table while the forking thread held `key`.
+                if not holders.count and self._held.get(key) is holders:
+                    del self._held[key]
+
+    def forked(self) -> None:
+        """Drop every key, as a forked child has none of the threads that held them."""
+        self._held = {}
+
+
 class _Epoch:
     """The moves one memo has seen, which a build reads to tell it was overtaken."""
 
@@ -175,15 +371,25 @@ class _Epoch:
         self.value = 0
 
 
+class Memoised[R](Protocol):
+    """A memoised function, called as the one it wraps and cleared on demand."""
+
+    def __call__(self, *args: Hashable, **kwargs: Hashable) -> R:
+        """Return the held result for the arguments, built on the first call."""
+
+    def cache_clear(self) -> None:
+        """Drop every held result."""
+
+
 def memo[R](
     *depends: Source, maxsize: int | None = None
-) -> Callable[[Callable[..., R]], functools._lru_cache_wrapper[R]]:
+) -> Callable[[Callable[..., R]], Memoised[R]]:
     """Memoise a function until any source in `depends` moves.
 
     A hit stays one call of the `functools` cache, and an overtaken build runs again.
     """
 
-    def decorate(function: Callable[..., R]) -> functools._lru_cache_wrapper[R]:
+    def decorate(function: Callable[..., R]) -> Memoised[R]:
         epoch = _Epoch()
 
         @functools.wraps(function)
@@ -211,7 +417,7 @@ def memo[R](
 
 def pure_cache[R](
     maxsize: int | None = None,
-) -> Callable[[Callable[..., R]], functools._lru_cache_wrapper[R]]:
+) -> Callable[[Callable[..., R]], Memoised[R]]:
     """Memoise a function whose result follows only from its arguments and the code."""
     return functools.lru_cache(maxsize=maxsize)
 
@@ -357,6 +563,42 @@ class LruCache[K, V](BoundedCache[K, V]):
         except KeyError:
             return default
         return value
+
+
+class WeakCache[K, V]:
+    """A cache whose entries live exactly as long as the objects they are keyed by."""
+
+    __slots__ = ("__weakref__", "_entries")
+
+    def __init__(self, *, depends: Sources) -> None:
+        """Start empty, cleared when a source in `depends` moves."""
+        self._entries: weakref.WeakKeyDictionary[K, V] = weakref.WeakKeyDictionary()
+        for source in depends:
+            source.attach(self.clear)
+
+    def __getitem__(self, key: K) -> V:
+        """Return the entry under `key`, raising `KeyError` when there is none."""
+        return self._entries[key]
+
+    def __setitem__(self, key: K, value: V) -> None:
+        """Store `value` under `key` for as long as `key` lives."""
+        self._entries[key] = value
+
+    def __contains__(self, key: object) -> bool:
+        """Return whether `key` currently holds an entry."""
+        return key in self._entries
+
+    def __len__(self) -> int:
+        """Return how many entries are held."""
+        return len(self._entries)
+
+    def get(self, key: K) -> V | None:
+        """Return the entry under `key`, or `None` when there is none."""
+        return self._entries.get(key)
+
+    def clear(self) -> None:
+        """Drop every entry."""
+        self._entries.clear()
 
 
 class IdentityMemo[V]:
@@ -553,18 +795,26 @@ __all__ = [
     "SERIALS",
     "SETTINGS",
     "BoundedCache",
+    "ForkLock",
+    "ForkRLock",
     "IdentityMemo",
+    "KeyedLocks",
     "KeyedMemo",
     "Lazy",
     "LruCache",
     "Memo",
+    "Memoised",
     "PageCache",
     "PerThread",
+    "Registry",
     "Serials",
     "Source",
     "Sources",
     "Unkept",
+    "WeakCache",
+    "lock",
     "memo",
     "pure_cache",
+    "rlock",
     "sources",
 ]

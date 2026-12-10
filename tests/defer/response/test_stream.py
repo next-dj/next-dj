@@ -474,12 +474,14 @@ class _Batches:
         self.failed = failed
         self.owed: tuple[Piece, ...] = ()
         self.closed = False
+        self.kinds: list[ErrorKind] = []
         self.finish: Finish | None = Finish(
             aborted=False, cut=False, totals=Totals(late=1, shed=2)
         )
         self.pinned: str | None = None
 
-    def unsettled(self) -> tuple[Piece, ...]:
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        self.kinds.append(kind)
         return self.owed
 
     def pinning_rule(self) -> str | None:
@@ -612,7 +614,9 @@ class TestStreamingPageResponse:
         self, make_stream, caplog: pytest.LogCaptureFixture
     ) -> None:
         batches = _Batches(())
-        totals = Totals(late=1, shed=2, timeouts=3, abandoned=4, cancelled=5, dropped=6)
+        totals = Totals(
+            late=1, shed=2, timeouts=3, abandoned=4, cancelled=5, dropped=6, flushed=7
+        )
         batches.finish = Finish(aborted=False, cut=True, totals=totals)
         stream, _ = make_stream(batches)
         with (
@@ -624,14 +628,27 @@ class TestStreamingPageResponse:
         (event,) = recorder.events
         counts = ("late", "shed", "timeouts", "abandoned", "cancelled", "dropped")
         assert [event.kwargs[name] for name in counts] == [1, 2, 3, 4, 5, 6]
-        assert event.kwargs["cut"] is True
+        assert (event.kwargs["cut"], event.kwargs["flushed"]) == (True, 7)
+        assert batches.kinds == [ErrorKind.TIMEOUT]
         [record] = caplog.records
         assert record.getMessage() == (
             "The stream of a partial response on / ran past "
-            "NEXT_FRAMEWORK['DEFER']['DEADLINE'] plus WRITE_GRACE, so it was cut with "
-            "6 boundaries unwritten, which the client marks incomplete and fetches "
-            "again."
+            "NEXT_FRAMEWORK['DEFER']['DEADLINE'] plus WRITE_GRACE, so it was cut, its "
+            "last write carrying 7 settled boundaries and every boundary still "
+            "loading closed with its timeout UI."
         )
+
+    def test_a_cut_closes_each_unsent_boundary_with_its_timeout_ui(
+        self, make_stream
+    ) -> None:
+        held = _job(open_session())
+        batches = _Batches(())
+        batches.owed = (Piece(held, Rendered("F:timeout", Delta())),)
+        batches.finish = Finish(aborted=False, cut=True, totals=Totals())
+        stream, _ = make_stream(batches)
+        writes = list(stream)
+        assert held.id.encode() in writes[-1]
+        assert batches.kinds == [ErrorKind.TIMEOUT]
 
     def test_a_run_that_never_finished_reports_zero_and_no_cut(
         self, make_stream, caplog: pytest.LogCaptureFixture

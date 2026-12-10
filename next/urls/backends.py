@@ -19,9 +19,9 @@ from next.pages.loaders import has_body, load_page_module, renders_itself
 from next.permissions.access import holds, signed_in
 from next.ports import page_views_slot
 from next.utils import (
-    InterceptPage,
     PageRoot,
     classify_dirs_entries,
+    is_framework_app,
     is_within,
     resolve_base_dir,
     resolved_tree,
@@ -40,28 +40,19 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.urls import URLPattern, URLResolver
 
+    from next.grammar import InterceptPage
+
     from .scope import ScopeRow
     from .urlconf import MountPoint, UrlconfMounts
 
 
 logger = logging.getLogger(__name__)
 
-# Django's own apps and the framework's `next/pages` package hold no project pages.
-_NON_PAGE_APP_ROOTS = ("django", "next")
-
 FILE_ROUTER_CONFIG_KEYS = ("PAGES_DIR", "APP_DIRS", "OPTIONS", "DIRS")
 """The keys a file router entry carries beside BACKEND, OPTIONS and DIRS optional."""
 
 _REQUIRED_CONFIG_KEYS = ("PAGES_DIR", "APP_DIRS")
 """The keys an entry cannot leave out, since a partial entry is a settings mistake."""
-
-
-def _is_framework_app(app_name: str) -> bool:
-    """Whether the dotted app name belongs to Django or to next itself."""
-    return any(
-        app_name == root or app_name.startswith(f"{root}.")
-        for root in _NON_PAGE_APP_ROOTS
-    )
 
 
 def is_plain_subdir(name: str) -> bool:
@@ -398,7 +389,7 @@ class FilePageBackend(PageBackend):
         The snapshot comes from the caller, so nothing below opens the registry again.
         """
         for app_name in directories:
-            if not _is_framework_app(app_name):
+            if not is_framework_app(app_name):
                 yield app_name
 
     def _get_app_pages_path(

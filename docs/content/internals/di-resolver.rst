@@ -67,7 +67,7 @@ Modules
    A subclass of the base class enters ``provider_registry`` from ``__init_subclass__``, and the resolver instantiates the built-in providers from there on first use.
 
 ``next.deps.registry``.
-   The ``ProviderRegistry`` class and the ``provider_registry`` singleton, an ordered list of provider classes with a ``version`` counter.
+   The ``ProviderRegistry`` class and the ``provider_registry`` singleton, an ordered list of provider classes with a ``version`` drawn from the process-wide ``SERIALS`` source.
    A class registering under an address another class already holds takes its place in the list, so a dev reload of the declaring module leaves one entry rather than a pile of dead ones.
    The address pairs the class name with the file the body was compiled from, so two ``page.py`` files declaring the same provider name keep one entry each.
    A resolver keeps the version it last saw, and a change rebuilds every auto-registered instance from scratch in priority order under a lock.

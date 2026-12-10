@@ -22,7 +22,9 @@ from django.templatetags.cache import CacheNode
 
 from next.boundaries.markup import wrapper_tag
 from next.boundaries.options import DEFAULT_TAG
-from next.utils import child_nodelists, open_elements
+from next.caches import WeakCache
+from next.html import open_elements
+from next.utils import child_nodelists
 from next.wire import KEY_ATTR
 
 from .nodes import ComponentTagNode
@@ -33,16 +35,18 @@ if TYPE_CHECKING:
 
     from django import template
 
+    from .info import CallRoute
+
 
 _KEYED: Final = re.compile(
     rf"""(?:^|\s){KEY_ATTR}\s*=\s*(?:"(?P<double>[^"]*)"|'(?P<single>[^']*)')"""
 )
 _HOLE: Final = re.compile("\x00([0-9]+)\x00")
 
-_captures: WeakKeyDictionary[Template, tuple[IncludeNode, ...]] = WeakKeyDictionary()
-_contents: WeakKeyDictionary[
-    Template, tuple[frozenset[int], tuple[IncludeNode, ...]]
-] = WeakKeyDictionary()
+_captures: WeakCache[Template, tuple[IncludeNode, ...]] = WeakCache(depends=())
+_contents: WeakCache[Template, tuple[frozenset[int], tuple[IncludeNode, ...]]] = (
+    WeakCache(depends=())
+)
 
 type _Piece = str | FilterExpression
 
@@ -229,6 +233,7 @@ class Known:
     placed: WeakKeyDictionary[Template, _Placed] = field(
         default_factory=WeakKeyDictionary
     )
+    route: CallRoute | None = None
 
 
 def significant(node: Node) -> bool:

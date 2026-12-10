@@ -54,7 +54,7 @@ _ORIGIN = "http://testserver"
 _PAGE = "/"
 
 
-@action("tunnel_echo", transport="any")
+@action("tunnel_echo", transport="any", public=True)
 def tunnel_echo(request: HttpRequest) -> HttpResponse:
     return HttpResponse(f"echo {request.POST.get('n')}")
 
@@ -67,19 +67,19 @@ def tunnel_guarded() -> HttpResponse:
 _RUNS: dict[str, int] = {}
 
 
-@action("tunnel_plain")
+@action("tunnel_plain", public=True)
 def tunnel_plain() -> HttpResponse:
     _RUNS["tunnel_plain"] = _RUNS.get("tunnel_plain", 0) + 1
     return HttpResponse("plain")
 
 
-@action("tunnel_denied", transport="any")
+@action("tunnel_denied", transport="any", public=True)
 def tunnel_denied() -> HttpResponse:
     _RUNS["tunnel_denied"] = _RUNS.get("tunnel_denied", 0) + 1
     raise PermissionDenied
 
 
-@action("tunnel_missing", transport="any")
+@action("tunnel_missing", transport="any", public=True)
 def tunnel_missing() -> HttpResponse:
     _RUNS["tunnel_missing"] = _RUNS.get("tunnel_missing", 0) + 1
     raise Http404
@@ -90,56 +90,56 @@ def tunnel_perm() -> HttpResponse:
     return HttpResponse("permitted")
 
 
-@action("tunnel_whoami", transport="any")
+@action("tunnel_whoami", transport="any", public=True)
 def tunnel_whoami(request: HttpRequest) -> HttpResponse:
     return HttpResponse(
         f"{request.user.is_authenticated} {request.session.get('seen')}"
     )
 
 
-@action("tunnel_write", transport="any")
+@action("tunnel_write", transport="any", public=True)
 def tunnel_write(request: HttpRequest) -> HttpResponse:
     request.session["seen"] = "tunnel"
     return HttpResponse("wrote")
 
 
-@action("tunnel_pickle", transport="any")
+@action("tunnel_pickle", transport="any", public=True)
 def tunnel_pickle(request: HttpRequest) -> HttpResponse:
     return HttpResponse(str(bool(pickle.dumps(request.session))))
 
 
-@action("tunnel_inbox", transport="any")
+@action("tunnel_inbox", transport="any", public=True)
 def tunnel_inbox(request: HttpRequest) -> HttpResponse:
     return HttpResponse(",".join(str(note) for note in messages.get_messages(request)))
 
 
-@action("tunnel_token", transport="any")
+@action("tunnel_token", transport="any", public=True)
 def tunnel_token(request: HttpRequest) -> HttpResponse:
     get_token(request)
     return HttpResponse("token")
 
 
-@action("tunnel_cookie", transport="any")
+@action("tunnel_cookie", transport="any", public=True)
 def tunnel_cookie() -> HttpResponse:
     response = HttpResponse("cookie")
     response.set_cookie("theme", "dark")
     return response
 
 
-@action("tunnel_login", transport="any")
+@action("tunnel_login", transport="any", public=True)
 def tunnel_login(request: HttpRequest) -> HttpResponse:
     user = get_user_model().objects.create_user("tunnel-user")
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     return HttpResponse("in")
 
 
-@action("tunnel_logout", transport="any")
+@action("tunnel_logout", transport="any", public=True)
 def tunnel_logout(request: HttpRequest) -> HttpResponse:
     logout(request)
     return HttpResponse("out")
 
 
-@action("tunnel_cart_login", transport="any")
+@action("tunnel_cart_login", transport="any", public=True)
 def tunnel_cart_login(request: HttpRequest) -> HttpResponse:
     request.session["cart"] = ["sku-1"]
     user = get_user_model().objects.create_user("tunnel-cart-user")
@@ -147,7 +147,7 @@ def tunnel_cart_login(request: HttpRequest) -> HttpResponse:
     return HttpResponse("in")
 
 
-@action("tunnel_swallow", transport="any")
+@action("tunnel_swallow", transport="any", public=True)
 def tunnel_swallow(request: HttpRequest) -> HttpResponse:
     try:
         request.session.cycle_key()
@@ -157,7 +157,7 @@ def tunnel_swallow(request: HttpRequest) -> HttpResponse:
     return HttpResponse("rotated")
 
 
-@action("tunnel_rotate", transport="any")
+@action("tunnel_rotate", transport="any", public=True)
 def tunnel_rotate(request: HttpRequest) -> HttpResponse:
     how = request.POST.get("how", "")
     request.session["cart"] = ["sku-1"]
@@ -170,12 +170,12 @@ def tunnel_rotate(request: HttpRequest) -> HttpResponse:
     return HttpResponse("rotated")
 
 
-@action("tunnel_session_type", transport="any")
+@action("tunnel_session_type", transport="any", public=True)
 def tunnel_session_type(request: HttpRequest) -> HttpResponse:
     return HttpResponse(type(request.session).__name__)
 
 
-@action("tunnel_flash", transport="any")
+@action("tunnel_flash", transport="any", public=True)
 def tunnel_flash(request: HttpRequest) -> HttpResponse:
     messages.success(request, "saved")
     return HttpResponse("flashed")
@@ -188,6 +188,8 @@ class TunnelSignupForm(Form):
 
     class Meta:
         """Admits the tunnel and redirects after a valid post."""
+
+        public = True
 
         transport = "any"
         success_url = "/done/"
@@ -510,7 +512,7 @@ def test_rotated_csrf_token_is_stale(
 _SLOW: dict[str, threading.Event] = {}
 
 
-@action("tunnel_slow", transport="any")
+@action("tunnel_slow", transport="any", public=True)
 def tunnel_slow() -> HttpResponse:
     _SLOW["started"].set()
     _SLOW["released"] = _SLOW["release"].wait(5)

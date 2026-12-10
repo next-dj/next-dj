@@ -5,7 +5,8 @@ import functools
 import threading
 import time
 from collections.abc import Callable, Generator
-from concurrent.futures import Future, InvalidStateError, wait
+from concurrent import futures
+from concurrent.futures import Future, InvalidStateError
 from contextlib import contextmanager, suppress
 from queue import Empty, SimpleQueue
 from typing import Any, override
@@ -19,6 +20,7 @@ from .tasks import StealableTask
 
 
 _UNSERVED = "The request thread no longer serves this coroutine."
+_LATE = "The work did not finish before the deadline of the wait on it."
 
 
 class RequestThreadExecutor(QuitParentExecutor):
@@ -128,17 +130,31 @@ def request_executor() -> Generator[RequestThreadExecutor]:
             serving.executor = None
 
 
-def serve_until(future: Future[Any], /) -> None:
-    """Block until `future` is done, running the hops queued for this thread meanwhile.
+def wait(
+    future: Future[Any],
+    /,
+    *,
+    until: float | None,
+    cancel: Callable[[], object] | None = None,
+    serve: bool = True,
+) -> None:
+    """Block until `future` is done or the `time.monotonic()` instant `until` passes.
 
-    A thread no driver serves, such as a pool thread, has no hops and waits plainly.
+    The thread runs its queued hops meanwhile unless `serve` is false, and a wait that
+    runs out calls `cancel` to stop the work, then raises `TimeoutError`.
     """
-    executor = _serving.get().executor
+    timeout = None if until is None else max(0.0, until - time.monotonic())
+    executor = _serving.get().executor if serve else None
     if executor is None or executor.closed:
-        wait((future,))
+        futures.wait((future,), timeout)
+    else:
+        future.add_done_callback(lambda _: executor.wake())
+        executor.serve(future, timeout)
+    if future.done():
         return
-    future.add_done_callback(lambda _: executor.wake())
-    executor.serve(future)
+    if cancel is not None:
+        cancel()
+    raise TimeoutError(_LATE)
 
 
 def _arrive(settle: Callable[[contextvars.Context], object]) -> None:
@@ -158,4 +174,4 @@ async def arrive_on(
     await _ARRIVE(settle)
 
 
-__all__ = ["RequestThreadExecutor", "arrive_on", "request_executor", "serve_until"]
+__all__ = ["RequestThreadExecutor", "arrive_on", "request_executor", "wait"]

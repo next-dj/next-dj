@@ -9,7 +9,7 @@ from django.contrib.auth.models import User
 from django.contrib.sessions.models import Session
 from django.db import connection
 from django.http import HttpRequest, HttpResponse
-from django.test import Client, override_settings
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 
 from next.csrf import csrf_url
@@ -219,8 +219,8 @@ class TestPostActionPartialHeaders:
 class TestEnvelopeHelpers:
     """The structural envelope view answers questions about ops and targets."""
 
-    def test_envelope_of_rejects_non_envelope(self) -> None:
-        response = Client().get("/zoned/")
+    def test_envelope_of_rejects_non_envelope(self, client) -> None:
+        response = client.get("/zoned/")
         with pytest.raises(AssertionError, match="not a patch envelope"):
             envelope_of(response)
 
@@ -672,3 +672,62 @@ class TestFollowBoundary:
     def test_a_hand_built_envelope_is_refused(self) -> None:
         with pytest.raises(TypeError, match="test client"):
             NextClient().follow_boundary(PartialEnvelope({"ops": []}), "card")
+
+
+@pytest.mark.django_db(transaction=True)
+class TestAsyncBoundaries:
+    """`AsyncNextClient` reaches a client-trip boundary as `NextClient` does."""
+
+    @pytest.mark.parametrize("carrier", [None, "query", "body"])
+    def test_the_component_reloads_through_each_carrier(
+        self, trip_pages: Path, carrier: str | None
+    ) -> None:
+        options = {} if carrier is None else {"CARRIER": carrier}
+        with routed(
+            trip_pages,
+            COMPONENT_BACKENDS=COMPONENTS,
+            DEFER={"TOKENS": {"OPTIONS": options}},
+        ):
+            reloaded = async_to_sync(AsyncNextClient().get_boundary)(
+                "/shop/", "card", sku="b"
+            )
+        assert reloaded.html == "<p>card b</p>"
+        assert reloaded.response.asgi_request.path == "/shop/"
+
+    def test_a_minted_token_reloads_as_is(self, trip_pages: Path) -> None:
+        with routed(trip_pages, COMPONENT_BACKENDS=COMPONENTS):
+            client = AsyncNextClient()
+            token = async_to_sync(client.boundary_token)("/shop/", "card", sku="c")
+            response = async_to_sync(client.reload_boundary)("/shop/", token)
+        assert envelope_of(response).ops[0]["html"] == "<p>card c</p>"
+
+    @pytest.mark.parametrize(
+        ("app", "middleware"),
+        [
+            (
+                "django.contrib.sessions",
+                {_SESSION_MIDDLEWARE, _AUTH_MIDDLEWARE, _MESSAGE_MIDDLEWARE},
+            ),
+            ("django.contrib.auth", {_AUTH_MIDDLEWARE}),
+        ],
+    )
+    def test_the_component_reloads_without_the_app(
+        self, trip_pages: Path, app: str, middleware: set[str]
+    ) -> None:
+        installed = [name for name in settings.INSTALLED_APPS if name != app]
+        layers = [name for name in settings.MIDDLEWARE if name not in middleware]
+        with (
+            override_settings(INSTALLED_APPS=installed, MIDDLEWARE=layers),
+            routed(trip_pages, COMPONENT_BACKENDS=COMPONENTS, DEFER=_CARRIED),
+        ):
+            reloaded = async_to_sync(AsyncNextClient().get_boundary)(
+                "/shop/", "card", sku="b"
+            )
+        assert reloaded.html == "<p>card b</p>"
+
+    def test_a_rendered_wrapper_is_followed(self, trip_pages: Path) -> None:
+        with routed(trip_pages, COMPONENT_BACKENDS=COMPONENTS):
+            client = AsyncNextClient()
+            document = async_to_sync(client.get)("/shop/")
+            reloaded = async_to_sync(client.follow_boundary)(document, "card")
+        assert reloaded.html == "<p>card a</p>"

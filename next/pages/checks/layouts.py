@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
-from next.checks.common import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.components.sources import get_components_manager
+from next.discovery import first_visit, get_route_manager, iter_scanned_page_pairs
 from next.pages.codes import (
     E_LAYOUT_ROOT_MARKER_MISPLACED,
     W_LAYOUT_DOCUMENT_NESTED,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from next.bridge import drive
 from next.bridge.loop import running_loop
+from next.caches import rlock
 
 from .cache import _CACHE_MISS, RequestMemo, request_memo
 from .errors import DependencyCycleError
@@ -66,7 +66,7 @@ class _Tree:
         """Open the tree on the request loop, `None` until a resolve binds one."""
         self.loop = loop
         self.closed = False
-        self.guard = threading.RLock()
+        self.guard = rlock()
         self.slots: dict[str, object] = {}
 
 

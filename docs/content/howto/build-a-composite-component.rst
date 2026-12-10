@@ -97,7 +97,7 @@ Verification
 ------------
 
 Open the page and confirm the card renders with the slot content.
-View the HTML source and confirm a ``<link>`` to ``/static/next/components/info_card.css`` appears in ``<head>``, because a component asset is named after the component rather than after the file stem.
+View the HTML source and confirm a ``<link>`` to ``/static/next/components/notes/pages/info_card.css`` appears in ``<head>``, because a component asset is named after its page tree and the component rather than after the file stem.
 
 See also
 --------

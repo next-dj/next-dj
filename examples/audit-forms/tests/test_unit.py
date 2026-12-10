@@ -48,7 +48,7 @@ FILING = {
 
 
 def _wizard_class():
-    return form_action_manager.require_action_meta(WIZARD_ACTION)["wizard_class"]
+    return form_action_manager.require_action_meta(WIZARD_ACTION).wizard_class
 
 
 def _step_form(name: str):
@@ -62,7 +62,7 @@ def _wizard(step: str, stored: dict[str, dict[str, object]] | None = None):
         request=request, url_kwargs={"step": step}, base_path=f"/request/{step}/"
     )
     for name, data in (stored or {}).items():
-        wizard.save_step(name, data)
+        wizard.save_step(name, {key: (str(value),) for key, value in data.items()})
     return wizard
 
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from django.core.handlers.asgi import ASGIRequest
 from django.db import connections
 
 from next.boundaries.failures import ErrorKind
+from next.caches import lock
 from next.defer.coordinator import Totals
 from next.defer.markers import Delivery
 from next.defer.signals import page_stream_closed, page_stream_opened
@@ -38,8 +38,8 @@ logger = logging.getLogger("next.defer")
 _FAILED: Final = "The stream of a page failed, so it ends with what it already wrote."
 _CUT: Final = (
     "The stream of %s on %s ran past NEXT_FRAMEWORK['DEFER']['DEADLINE'] plus "
-    "WRITE_GRACE, so it was cut with %d boundaries unwritten, which the client marks "
-    "incomplete and fetches again."
+    "WRITE_GRACE, so it was cut, its last write carrying %d settled boundaries and "
+    "every boundary still loading closed with its timeout UI."
 )
 _STALLED: Final = (
     "The client of %s on %s took no write for %.1f seconds, so its stream was closed "
@@ -73,8 +73,8 @@ class Batches(Protocol):
     def failed(self) -> bool:
         """Whether the machinery of the run failed and stopped the jobs it held."""
 
-    def unsettled(self) -> tuple[Piece, ...]:
-        """Return an `error` piece for each boundary the run handed no piece for.
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        """Return a piece of `kind` for each boundary the run handed no piece for.
 
         It renders error UIs, so an async stream calls it on the request thread.
         """
@@ -125,7 +125,7 @@ class Lifetime:
         self.sender = sender
         self.partial = partial
         self.opened = time.monotonic()
-        self.lock = threading.Lock()
+        self.lock = lock()
         self.started = False
         self.ended = False
         self.logged = False
@@ -210,6 +210,7 @@ class Lifetime:
             "cancelled": totals.cancelled,
             "dropped": totals.dropped,
             "cut": finish is not None and finish.cut,
+            "flushed": totals.flushed,
             "duration_ms": (time.monotonic() - self.opened) * 1000,
             "aborted": aborted,
             "partial": self.partial,
@@ -227,7 +228,7 @@ class Lifetime:
             logging.WARNING,
             ("cut", page),
             _CUT,
-            (page, self.request.path, finish.totals.dropped),
+            (page, self.request.path, finish.totals.flushed),
             extra={"request": self.request},
         )
 

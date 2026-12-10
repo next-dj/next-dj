@@ -15,6 +15,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def _collect(observer: RouteObserver, root: Path) -> None:
+    observer._collect_routes([root], {root: _tree_dir_signature(root)})
+
+
 @pytest.mark.walltime()
 class TestBenchTreeSignature:
     @pytest.mark.parametrize(
@@ -39,8 +43,8 @@ class TestBenchCollectRoutes:
             "next.server.autoreload.get_pages_directories_for_watch", lambda: [tmp_path]
         )
         observer = RouteObserver()
-        observer._collect_routes()
-        benchmark(observer._collect_routes)
+        _collect(observer, tmp_path)
+        benchmark(_collect, observer, tmp_path)
 
     @pytest.mark.benchmark(group="server.autoreload")
     def test_collect_routes_fresh(self, tmp_path: Path, monkeypatch, benchmark) -> None:
@@ -49,11 +53,7 @@ class TestBenchCollectRoutes:
             "next.server.autoreload.get_pages_directories_for_watch", lambda: [tmp_path]
         )
 
-        def run() -> None:
-            observer = RouteObserver()
-            observer._collect_routes()
-
-        benchmark(run)
+        benchmark(lambda: _collect(RouteObserver(), tmp_path))
 
 
 class TestBenchWatchDirectories:

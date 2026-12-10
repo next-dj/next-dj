@@ -24,12 +24,14 @@ import {
   ATTR_POLL,
   ATTR_TARGET,
   ATTR_TRANSPORT,
+  HEADER_IDEMPOTENCY,
   HEADER_MERGE,
   HEADER_ORIGIN,
   currentUrl,
   fire,
   isBusy,
   matching,
+  newId,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
@@ -262,11 +264,15 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     const zone = targetZone(form);
     // The form's own key, so the response morphs this instance.
     const key = form.getAttribute(ATTR_KEY);
+    const from = sender(form);
     return {
       url,
       method: "POST",
       uid: form.getAttribute(ATTR_ACTION) ?? url,
-      ...sender(form),
+      ...from,
+      // One key per submission, so the server runs the action once however often the
+      // transport resends it.
+      headers: { ...from.headers, [HEADER_IDEMPOTENCY]: newId() },
       ...(zone !== null ? { zone } : {}),
       ...(key !== null ? { key } : {}),
       body,

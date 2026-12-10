@@ -50,7 +50,7 @@ class TestSeams:
             ({"CUT": "next.router.navigation.CLEAR"}, "names no class"),
             ({"DIGEST": "next.router.VerifiedCut"}, "is no subclass of ChromeDigest"),
             ({"CUT": "next.router.NavigationCut"}, "is an abstract class"),
-            ({"SHED": "next.router.ChromeDigest"}, "is no subclass of PrefetchShed"),
+            ({"SHED": "next.router.ChromeDigest"}, "is no subclass of ZoneShed"),
         ],
     )
     def test_an_unusable_path(self, scope: dict[str, object], problem: str) -> None:

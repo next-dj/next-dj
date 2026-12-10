@@ -51,7 +51,8 @@ Registration and questions
 ``add_perm(name, predicate) -> None`` registers the function under the permission name.
 A function of the same qualified name defined again in the same file, as a module that runs twice under the development server defines it, replaces the one the name held, so an edited ``page.py`` that registers a permission imports again.
 The name and duplicate rules are in :doc:`/content/topics/permissions`.
-The ``permissions.py`` module of every installed application is imported at startup, so that is where ``add_perm`` calls live.
+A name that gets a predicate, or a redefined one, sends ``permission_registered`` with ``PermissionRegistry`` as the sender and ``name`` and ``predicate`` as keyword arguments, and adding the same predicate again sends nothing, see :doc:`signals`.
+The ``permissions.py`` module of every installed application outside Django and next.dj is imported at startup, so that is where ``add_perm`` calls live.
 
 ``has_perm(user, perm, obj=None)`` answers from the registered predicates alone.
 An inactive user holds nothing, an unregistered name answers ``False``, and the function neither asks another backend nor grants a superuser anything a predicate refuses.

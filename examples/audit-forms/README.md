@@ -209,7 +209,7 @@ Each step posts only its visible fields plus the framework's hidden `_next_form_
 },
 ```
 
-Two options earn the swap for a flow that carries names, emails, and free-text reasons. `CACHE_ALIAS` sends drafts to `CACHES["wizards"]`, a store of their own rather than the application cache, so clearing one does not clear the other. `TIMEOUT` gives every draft a half-hour lifetime that a session cookie would not enforce on its own. Draft keys are `next_wizard:<session key>:<storage id>`, so `SessionMiddleware` still names the bucket even though nothing is stored in the session itself.
+Two options earn the swap for a flow that carries names, emails, and free-text reasons. `CACHE_ALIAS` sends drafts to `CACHES["wizards"]`, a store of their own rather than the application cache, so clearing one does not clear the other. `TIMEOUT` gives every draft a half-hour lifetime that a session cookie would not enforce on its own. The drafts of a visitor sit in one table under the key `next_wizard:<session key>`, capped by `MAX_DRAFTS` and keyed inside by storage id, so `SessionMiddleware` still names the bucket even though nothing is stored in the session itself.
 
 The effect on the page is the same either way: on `GET` of step 2 the team summary already reads "Computing", which is what `tests/test_integration.py::TestSessionResume` asserts. `TestCacheBackedDrafts` adds the storage half. The bucket is stored in the `wizards` alias, stays out of `default`, and is emptied once `done` runs.
 
@@ -484,7 +484,7 @@ The receipt page builds its body in Python, because one URL answers in two forma
 # access/pages/request/[int:access_request]/receipt/page.py
 def render(
     request: HttpRequest, access_request: DObject[AccessRequest]
-) -> str | HttpResponse:
+) -> Template | HttpResponse:
     if not access_request.is_filed():
         msg = "No receipt before the backend records the filing."
         raise Http404(msg)
@@ -497,7 +497,7 @@ A `render()` body has no zones of its own, so a zone GET of the receipt URL answ
 
 The receipt exists only for a filed request, and that rule holds for the modal as well. The intercept is the page that serves the zone, so its `page.py` declares the same `@context("filed", guard=True)` step as the page it covers, both reading the `filed_request` dependency of section 13, and an unfiled request answers `404` before the modal opens. A `?format=txt` zone GET gets the text download `render()` returned, as is.
 
-The string `render()` returns is template source, composed into the layout and rendered with the page context. `RECEIPT` is therefore a constant, and the request data reaches it through `@context("receipt")`, escaped like any template variable. Interpolating `access_request.full_name` into the string would let a requester named `{{ ... }}` run template code. `AccessRequest.receipt_lines()` feeds the HTML page, the modal, and the `.txt` download alike.
+The compiled `next.djx.Template` that `render()` returns is composed into the layout and rendered with the page context. `RECEIPT` is therefore a module-level constant compiled once, and the request data reaches it through `@context("receipt")`, escaped like any template variable. Interpolating `access_request.full_name` into the template source would let a requester named `{{ ... }}` run template code. `AccessRequest.receipt_lines()` feeds the HTML page, the modal, and the `.txt` download alike.
 
 #### Access
 

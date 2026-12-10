@@ -15,6 +15,7 @@ The coroutine runs on the event loop of the ASGI server when the calling thread 
 Every thread-sensitive call the coroutine makes, a ``sync_to_async`` call and the Django async ORM among them, runs on the calling thread while it waits, so it shares the connection and the transaction of the sync code around it.
 Context variables and asgiref ``Local`` values of the caller reach the coroutine, and the values it writes come back when ``drive`` returns.
 Calling ``drive`` on a thread that runs an event loop raises ``RuntimeError``, since such code awaits the coroutine directly.
+A ``drive`` that outlives its deadline cancels the coroutine and raises ``TimeoutError``, the deadline of the current deferred job inside one and ``BRIDGE["DEADLINE"]`` from the call otherwise, see :doc:`settings`.
 
 .. automodule:: next.bridge
    :members: drive
@@ -29,22 +30,29 @@ The submodules are imported by their full path, by the framework areas that need
 ``next.bridge.loop``
    ``BackgroundLoop``, the daemon thread with one event loop that a caller outside a server loop runs coroutines on, started by the first caller, forgotten in a forked child, and stopped as the interpreter exits, and ``server_loop()``, which answers the server loop running the calling thread.
 ``next.bridge.request``
-   ``RequestThreadExecutor``, the executor the waiting request thread serves, and ``serve_until(future)``, which blocks until the future is done and runs the hops queued for the thread meanwhile, a plain wait on a thread no driver serves.
+   ``RequestThreadExecutor``, the executor the waiting request thread serves, and ``wait(future, *, until, cancel=None, serve=True)``, which blocks until the future is done or the ``time.monotonic()`` instant ``until`` passes.
+   The thread runs the hops queued for it meanwhile unless ``serve`` is false, a plain wait on a thread no driver serves.
+   A wait that runs out calls ``cancel`` to stop the work and raises ``TimeoutError``.
 ``next.bridge.context``
    ``ContextSnapshot``, the snapshot of a request's context that work deferred from the request restores on its own thread or loop.
 ``next.bridge.tasks``
    ``StealableTask``, a unit of work that runs at most once on whichever caller claims it first, and ``contextless``, which starts a thread or a loop in an empty context so nothing it holds pins the caller's values.
 ``next.bridge.deadline``
-   ``remaining()``, the seconds left before the deadline of the current job, and ``deadline(at)``, which runs a block under one.
+   ``remaining()``, the seconds left before the deadline of the current job, ``due()``, the instant a blocking wait begun now ends by, and ``deadline(at)``, which runs a block under one.
 ``next.bridge.hops``
    The one module that reads or writes the private surface of asgiref, see below.
+``next.bridge.routes``, ``next.bridge.querysets``, ``next.bridge.atomic``
+   The modules that read the private surface of Django, see below.
 
 Deadlines
 ---------
 
 A deferred job runs under the deadline of its boundary, and code inside it reads the time left through ``remaining()``, ``None`` outside a job or for a boundary without a ``timeout``.
+``due()`` answers the ``time.monotonic()`` instant every blocking wait of the framework ends by, the deadline of the current job inside one and ``BRIDGE["DEADLINE"]`` seconds from now otherwise, ``None`` when the setting is ``None``.
 
 .. autofunction:: next.bridge.deadline.remaining
+
+.. autofunction:: next.bridge.deadline.due
 
 .. autofunction:: next.bridge.deadline.deadline
 
@@ -68,6 +76,24 @@ Its contract tests pin the asgiref releases the runtime is known to work on.
 :checkcode:`next.bridge.E001` reports an installed asgiref the hops cannot use, and :checkcode:`next.bridge.W001` one the contract tests have not run on, both from ``next.bridge.checks``, see :doc:`system-checks`.
 The first ``drive`` of a process raises the error of :checkcode:`next.bridge.E001` and logs the warning of :checkcode:`next.bridge.W001` to ``next.bridge.hops``, since a server such as gunicorn or uvicorn runs no system check.
 The background loop reports a failure of its own tasks and callbacks to the ``next.bridge`` logger.
+
+The Django surface
+------------------
+
+Three modules read a private attribute of Django, each the one place that reads it, with contract tests that pin the Django releases they work on.
+Each holds a probe the system check runs and that the first use repeats, raising :exc:`~django.core.exceptions.ImproperlyConfigured` with the same text, since a server runs no system check.
+
+``next.bridge.routes``
+   ``raw_route`` and ``raw_regex`` read the route a ``path()`` and the regex a ``re_path()`` was built from, a lazy one still unread, and ``translated_route`` tells a pattern that reads per language.
+   ``route_language(translated=...)`` answers the language routes read in, ``None`` while none is translated, so the trie index and the client route table key on the language only for a translated pattern, ``re_path()`` included.
+   ``anchored_end`` tells a converter route that matches a whole path from one that matches a prefix.
+   :checkcode:`next.bridge.E002` reports a Django without ``_route``, :checkcode:`next.bridge.E003` one whose ``path()`` regex no longer ends with ``\Z``, and :checkcode:`next.bridge.E004` one without ``_regex``.
+``next.bridge.querysets``
+   ``evaluated`` tells a queryset whose rows are already read from a lazy one, so a deferred job queries only the lazy ones its context holds.
+   :checkcode:`next.bridge.E005` reports a Django without ``_result_cache``.
+``next.bridge.atomic``
+   ``InheritingAtomic`` is a savepoint block that takes the test case mark of the block it opens inside, so a durable block nested in a protected subtree still nests in a test case and production still refuses it.
+   :checkcode:`next.bridge.E006` reports a Django without ``_from_testcase``.
 
 See also
 --------

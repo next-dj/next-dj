@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from next.assets.nonce import resolve_nonce
 from next.assets.runtime import dropped_script
 from next.pages.loaders import layout_ids
-from next.router.backends import ChromeDigest, VerifiedCut
 from next.router.digest import regions
 from next.router.manager import client_router
 from next.router.markers import Cut, CutKind, Divergence, ScannedLayout, ScannedPage
@@ -46,7 +45,8 @@ def scripted(request: HttpRequest, cut: Cut, shell: ScannedPage) -> Cut:
     if cut.kind is CutKind.VISIT:
         return cut
     script = dropped_script(
-        _authored(swapped(shell, cut), shell.response_id), resolve_nonce(request)
+        _authored(swapped(shell, cut), shell.response_id),
+        lambda: resolve_nonce(request),
     )
     if script is None:
         return cut
@@ -92,11 +92,11 @@ def foresee(
 ) -> Foreseen | None:
     """Return the slot cut a navigation lands on when fixed chrome decides it alone.
 
-    The shipped cut and digest decide it from source digests, and a clear forbids it.
+    The cut and the digest declare whether they allow it, and a clear forbids it.
     """
-    if type(client_router.cut()) is not VerifiedCut:
-        return None
-    if type(client_router.digest()) is not ChromeDigest or clearing(request):
+    cutter = client_router.cut()
+    stable = client_router.digest().source_stable
+    if not (cutter.foresees and stable) or clearing(request):
         return None
     ids = layout_ids(file_path)
     if not ids or any(ident not in fixed for ident in ids):
@@ -105,7 +105,7 @@ def foresee(
         ScannedLayout(ident, fixed[ident][0], NOTHING, NOTHING, fixed[ident][1])
         for ident in ids
     )
-    cut = client_router.cut().cut(declaration(request), ScannedPage("", "", layouts))
+    cut = cutter.cut(declaration(request), ScannedPage("", "", layouts))
     if cut.kind is not CutKind.SLOT:
         return None
     return Foreseen(cut, layouts)

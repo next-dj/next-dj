@@ -2,7 +2,13 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
-from next.realtime.limits import SocketLimits, TokenBucket, TunnelLimits, UpstreamLimits
+from next.realtime.limits import (
+    ConnectionLimits,
+    SocketLimits,
+    TokenBucket,
+    TunnelLimits,
+    UpstreamLimits,
+)
 from tests.support.realtime import ServerClock
 
 
@@ -83,3 +89,21 @@ def test_bad_tunnel_raises(tunnel: object) -> None:
         pytest.raises(ImproperlyConfigured),
     ):
         TunnelLimits.configured()
+
+
+@pytest.mark.parametrize(
+    "connections",
+    [{"MAX": 0}, {"RATE": 0}, {"BURST": True}, {"RECONNECT": -1}, {"OTHER": 1}, "many"],
+)
+def test_misfit_connection_limits_refuse(connections: object) -> None:
+    with (
+        override_settings(NEXT_FRAMEWORK={"REALTIME": {"CONNECTIONS": connections}}),
+        pytest.raises(ImproperlyConfigured, match="CONNECTIONS"),
+    ):
+        ConnectionLimits.configured()
+
+
+def test_connection_limits_read_every_key() -> None:
+    connections = {"MAX": 5, "RATE": 2, "BURST": 3, "RECONNECT": 1}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"CONNECTIONS": connections}}):
+        assert ConnectionLimits.configured() == ConnectionLimits(5, 2.0, 3, 1.0)

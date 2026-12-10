@@ -423,13 +423,4 @@ describe("the growth seam of the router", () => {
     height.restore();
     document.body.replaceChildren();
   });
-
-  it("fetches through the fetch of the page", async () => {
-    const answer = new Response("ok");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve(answer)),
-    );
-    await expect(defaultRouterHost().fetch("/x/", {})).resolves.toBe(answer);
-  });
 });

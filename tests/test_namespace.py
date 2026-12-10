@@ -33,6 +33,7 @@ OWNERS: dict[str, str] = {
     "boundary_token": "next/defer/lifecycle.py",
     "intent": "next/partial/headers.py",
     "grants": "next/pages/grants.py",
+    "refusal": "next/pages/access.py",
     "csrf_deferred": "next/csrf.py",
     "csrf_payload": "next/csrf.py",
     "nonce": "next/csrf.py",

@@ -8,12 +8,11 @@ from __future__ import annotations
 import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from unittest import mock
 
 from django.conf import settings as django_settings
 from django.test import override_settings
 
-from next.assets.manager import get_asset_manager
+from next.assets.manager import collector_factory, get_asset_manager
 from next.components.manager import components_manager
 from next.deps.resolver import current_resolver
 from next.forms.backends import ActionRegistration
@@ -127,21 +126,24 @@ class AssetCollectorProxy:
 def patch_asset_collector(
     factory: Callable[[], AssetCollector] | None = None,
 ) -> Generator[AssetCollectorProxy]:
-    """Replace `create_collector` of the asset manager for the block.
+    """Make every collector of the block through `factory`, the manager's build else.
 
-    The yielded proxy holds the latest collector, so tests skip parsing HTML.
+    The swap sits on the factory port, so a settings override inside the block keeps it.
     """
-    manager = get_asset_manager()
-    original = manager.create_collector
     proxy = AssetCollectorProxy()
 
     def _create() -> AssetCollector:
-        collector = factory() if factory is not None else original()
+        collector = (
+            factory() if factory is not None else get_asset_manager().build_collector()
+        )
         proxy.collector = collector
         return collector
 
-    with mock.patch.object(manager, "create_collector", _create):
+    previous = collector_factory.swap(_create)
+    try:
         yield proxy
+    finally:
+        collector_factory.swap(previous)
 
 
 __all__ = [

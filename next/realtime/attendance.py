@@ -6,7 +6,6 @@ import logging
 import math
 import secrets
 import time
-import weakref
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -20,8 +19,10 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from typing import cast
 
+from next.caches import WeakCache
+
 from .errors import BrokerConnectionError
-from .pool import run_detached
+from .pool import worker_pool
 from .roster import Member, PresenceBroker, presence_broker
 
 
@@ -66,7 +67,7 @@ class Identifier:
         return cast("UserIdentify", self.function)(user, topic)
 
 
-_ARITY: weakref.WeakKeyDictionary[Identify, bool] = weakref.WeakKeyDictionary()
+_ARITY: WeakCache[Identify, bool] = WeakCache(depends=())
 """Each identify's signature, read once and dropped with the callable itself."""
 
 
@@ -132,11 +133,16 @@ class Attendance:
             self.broker.join(topic, self.connection, member, self.ttl)
         self._due_at = self._clock() + self._interval
 
+    @property
+    def due(self) -> bool:
+        """Whether a heartbeat has passed since the last join or touch."""
+        return self._clock() >= self._due_at
+
     def touch(self) -> None:
-        """Push every deadline out, joining again where the record was pruned."""
-        for topic, member in self.members.items():
-            if not self.broker.touch(topic, self.connection, self.ttl):
-                self.broker.join(topic, self.connection, member, self.ttl)
+        """Push every deadline out in one round trip, joining where one was pruned."""
+        topics = tuple(self.members)
+        for topic in self.broker.touch_all(topics, self.connection, self.ttl):
+            self.broker.join(topic, self.connection, self.members[topic], self.ttl)
         self._due_at = self._clock() + self._interval
 
     def leave(self) -> None:
@@ -150,7 +156,7 @@ class Attendance:
     def refreshed[T](self, items: Iterator[T]) -> Iterator[T]:
         """Pass items through, touching once a heartbeat has passed since the last."""
         for item in items:
-            if self._clock() >= self._due_at:
+            if self.due:
                 self.touch()
             yield item
 
@@ -161,10 +167,11 @@ class Attendance:
         self._due_at = self._clock() + self._interval
 
     async def atouch(self) -> None:
-        """Push every deadline out through the asynchronous API."""
-        for topic, member in self.members.items():
-            if not await self.broker.atouch(topic, self.connection, self.ttl):
-                await self.broker.ajoin(topic, self.connection, member, self.ttl)
+        """Push every deadline out in one asynchronous round trip."""
+        topics = tuple(self.members)
+        for topic in await self.broker.atouch_all(topics, self.connection, self.ttl):
+            member = self.members[topic]
+            await self.broker.ajoin(topic, self.connection, member, self.ttl)
         self._due_at = self._clock() + self._interval
 
     async def aleave(self) -> None:
@@ -182,7 +189,7 @@ class Attendance:
     async def arefreshed[T](self, items: AsyncIterator[T]) -> AsyncIterator[T]:
         """Pass items through, touching asynchronously once a heartbeat has passed."""
         async for item in items:
-            if self._clock() >= self._due_at:
+            if self.due:
                 await self.atouch()
             yield item
 
@@ -204,15 +211,18 @@ def attending[T](
 
 @asynccontextmanager
 async def aattending[T](
-    attendance: Attendance | None, items: AsyncIterator[T]
+    attendance: Attendance | None, items: AsyncIterator[T], *, refresh: bool = True
 ) -> AsyncGenerator[AsyncIterator[T]]:
-    """Join for the block through the asynchronous API, leaving on every way out."""
+    """Join for the block through the asynchronous API, leaving on every way out.
+
+    Without `refresh` the caller touches from a timer, so delivery never waits on it.
+    """
     if attendance is None:
         yield items
         return
     try:
         await attendance.ajoin()
-        yield attendance.arefreshed(items)
+        yield attendance.arefreshed(items) if refresh else items
     finally:
         await attendance.aleave()
 
@@ -243,12 +253,12 @@ async def aattend(
     connection: str | None = None,
     subject: Subject = "",
 ) -> Attendance:
-    """Resolve each topic's member on the shared pool, where `identify` may query."""
+    """Resolve each topic's member on the worker pool, where `identify` may query."""
     capable = presence_broker(broker)
     if identify is None:
         members = _identities(None, user, topics, subject)
     else:
-        members = await run_detached(_identities, identify, user, topics, subject)
+        members = await worker_pool.run(_identities, identify, user, topics, subject)
     return Attendance(capable, members, heartbeat=heartbeat, connection=connection)
 
 

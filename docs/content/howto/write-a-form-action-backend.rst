@@ -168,7 +168,7 @@ A from-scratch backend overrides the hook so its actions participate in checks s
 
 The fragment shows only the storage and the hook.
 A from-scratch backend also implements the four abstract methods ``register_action``, ``get_action_url``, ``generate_urls``, and ``dispatch``, which fill and consume ``self._metas``.
-The yielded dicts carry the required ``name``, ``uid``, ``file_path``, and ``scope`` keys, the target, and the access ``guard``, the same shape ``get_meta`` returns.
+The yielded values carry the required ``name``, ``uid``, ``file_path``, and ``scope`` fields, the target, and the access ``guard``, the same ``ActionMeta`` ``get_meta`` returns.
 
 Mount a view of your own
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -194,7 +194,7 @@ The view then opens the transaction itself, the one ``atomic_scope`` names for t
 
        def dispatch(self, request: HttpRequest, uid: str) -> HttpResponseBase:
            meta = self._metas[uid]
-           scope = atomic_scope(request, RequestKind.ACTION, meta.get("atomic"))
+           scope = atomic_scope(request, RequestKind.ACTION, meta.atomic)
            with request_atomic(scope):
                return self._run(request, meta)
 

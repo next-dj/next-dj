@@ -117,9 +117,11 @@ Prefetch and shed
 ~~~~~~~~~~~~~~~~~
 
 A prefetch is a navigation request with a depth, ``shell`` for the page without its deferred jobs and ``full`` for the page a press may show.
-The gate checks that the page allows it, then ``shed`` asks the ``PrefetchShed`` backend whether the process is behind.
-``LoadShed`` answers with the age of the oldest waiting job, and the response is a 429 with ``Retry-After``, which makes the client back off before it prefetches again.
-``prefetch_shed`` reports each one.
+The gate checks that the page allows it, then ``shed`` asks the ``ZoneShed`` backend whether the process is behind.
+A zone request with a safe method meets the same ``shed``, while a zone ``POST`` always goes through.
+``LoadShed`` answers with the age of the oldest waiting job, and the response is a 429 with ``Retry-After``, which makes the client back off before it asks again.
+``zone_shed`` reports each one.
+A navigation or a zone request a cross-site page sends meets an empty 403 before either gate.
 A project without deferred boundaries binds no load, so nothing sheds.
 
 The client side

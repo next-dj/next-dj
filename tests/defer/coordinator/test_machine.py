@@ -81,6 +81,7 @@ def _machine(
     admission: _Admission | None = None,
     deadline: float = 10.0,
     coalesce: float = 0.002,
+    buffered: bool = False,
 ) -> Machine:
     return Machine(
         units if isinstance(units, JobPlan) else JobPlan(tuple(units)),
@@ -89,6 +90,7 @@ def _machine(
         admission or _Admission(),
         deadline=deadline,
         coalesce=coalesce,
+        buffered=buffered,
     )
 
 
@@ -301,6 +303,39 @@ class TestRefused:
         assert _request(machine.capacity(CAPACITY, 0.02)) == []
         assert _pool(machine.finished("j0", _ok(), Timing(), 0.03)) == ["j1"]
 
+    @pytest.mark.parametrize(
+        ("verdict", "requested", "emitted"),
+        [
+            (Admit.REQUEST, [["j2"]], []),
+            (Admit.SHED, [], [[("j2", ErrorKind.OVERLOADED)]]),
+            (Admit.POOL, [], []),
+        ],
+    )
+    def test_units_behind_a_refused_one_still_reach_the_request_lane(
+        self,
+        verdict: Admit,
+        requested: list[list[str]],
+        emitted: list[list[tuple[str, ErrorKind | None]]],
+    ) -> None:
+        admission = _Admission(
+            Admit.POOL, Admit.REQUEST, Admit.POOL, Admit.REQUEST, verdict
+        )
+        machine = _machine(
+            [_job("j0"), _job("j1"), _job("j2")],
+            caps=_caps(per_request=1),
+            facts=ASGI,
+            admission=admission,
+        )
+        assert _pool(machine.start(CAPACITY, 0.0)) == ["j0"]
+        assert _request(machine.capacity(CAPACITY, 0.005)) == [["j1"]]
+        assert machine.refused("j1", 0.01) == []
+        commands = machine.capacity(CAPACITY, 0.02)
+        assert _request(commands) == requested
+        assert [
+            [(item.id, item.kind) for item in emit.items] for emit in _emits(commands)
+        ] == emitted
+        assert len(admission.calls) == 5
+
     def test_a_unit_without_a_permit_goes_to_the_pool(self) -> None:
         machine = _machine(
             [_job("j0")], facts=ASGI, admission=_Admission(Admit.REQUEST)
@@ -413,11 +448,50 @@ class TestDeadlines:
         assert _emitted(machine.finished("j0", _ok(), Timing(), 1.0)) == [["j0"]]
         assert machine.tick(4.0) == [Wake(6.0)]
         assert machine.totals == Totals(late=1, timeouts=1)
-        finish = _finish(machine.tick(6.0))
+        abandon, emit, finish = machine.tick(6.0)
+        assert abandon == Abandon(("j1",))
+        assert isinstance(emit, Emit)
+        assert [(item.id, item.kind) for item in emit.items] == [
+            ("j1", ErrorKind.TIMEOUT)
+        ]
         assert finish == Finish(
-            aborted=False, cut=True, totals=Totals(late=1, timeouts=1, dropped=1)
+            aborted=False, cut=True, totals=Totals(late=1, timeouts=1, flushed=1)
         )
         assert machine.written(6.5) == []
+
+    def test_a_cut_with_nothing_waiting_writes_no_batch(self) -> None:
+        machine = _machine([_job("j0")], deadline=4.0)
+        machine.start(CAPACITY, 0.0)
+        machine.finished("j0", _ok(), Timing(), 1.0)
+        assert machine.tick(6.0) == [Finish(aborted=False, cut=True, totals=Totals())]
+
+    def test_a_result_returned_in_time_counts_however_late_it_arrives(self) -> None:
+        machine = _machine([_job("j0", deadline=1.0)], deadline=4.0)
+        machine.start(CAPACITY, 0.0)
+        commands = machine.finished("j0", _ok(), Timing(), 7.0, ended=0.5)
+        (emit,) = _emits(commands)
+        assert emit.items[0].rendered == _ok()
+        finish = _finish(commands)
+        assert finish.cut
+        assert finish.totals == Totals(flushed=1)
+
+    def test_a_result_returned_past_its_deadline_settles_as_a_timeout(self) -> None:
+        machine = _machine([_job("j0", deadline=1.0)])
+        machine.start(CAPACITY, 0.0)
+        (emit,) = _emits(machine.finished("j0", _ok(), Timing(), 1.2, ended=1.1))
+        assert emit.items[0].kind is ErrorKind.TIMEOUT
+
+    def test_a_buffered_consumer_is_never_cut(self) -> None:
+        machine = _machine([_job("j0"), _job("j1")], deadline=4.0, buffered=True)
+        machine.start(CAPACITY, 0.0)
+        assert _emitted(machine.finished("j0", _ok(), Timing(), 1.0)) == [["j0"]]
+        assert machine.tick(9.0) == []
+        commands = machine.written(9.0)
+        assert _emitted(commands) == [["j1"]]
+        finish = _finish(machine.written(9.5))
+        assert finish == Finish(
+            aborted=False, cut=False, totals=Totals(late=1, timeouts=1)
+        )
 
     @pytest.mark.parametrize(
         "event",
@@ -432,9 +506,11 @@ class TestDeadlines:
         machine = _machine([_job("j0"), _job("j1")])
         machine.start(CAPACITY, 0.0)
         machine.finished("j0", _ok(), Timing(), 0.1)
-        finish = _finish(event(machine))
+        commands = event(machine)
+        assert _emitted(commands) == [["j1"]]
+        finish = _finish(commands)
         assert finish.cut
-        assert finish.totals == Totals(late=1, timeouts=1, dropped=1)
+        assert finish.totals == Totals(late=1, timeouts=1, flushed=1)
 
     def test_a_nested_job_found_past_the_deadline_settles_at_once(self) -> None:
         child = _job("j0.0", parent="j0")
@@ -764,6 +840,7 @@ class _RandomDriver:
         return job
 
     def apply(self, commands: list[Command]) -> None:
+        cut = any(isinstance(command, Finish) and command.cut for command in commands)
         for command in commands:
             assert not self.finishes
             if isinstance(command, RunPool):
@@ -776,7 +853,7 @@ class _RandomDriver:
             elif isinstance(command, Abandon):
                 self._drop(set(command.ids))
             elif isinstance(command, Emit):
-                self._emit(command)
+                self._emit(command, last=cut)
             elif isinstance(command, Finish):
                 self.finishes.append(command)
 
@@ -790,13 +867,13 @@ class _RandomDriver:
             if unit_id in unit_ids:
                 del self.running[job_id]
 
-    def _emit(self, emit: Emit) -> None:
+    def _emit(self, emit: Emit, *, last: bool) -> None:
         for item in emit.items:
             assert item.id not in self.emitted
             parent = self.jobs[item.id].parent
             assert parent is None or parent in self.written
             self.emitted[item.id] = item
-        assert not self.writing
+        assert last or not self.writing
         self.writing.append(emit)
 
     def _result(self, job: Job) -> Rendered | Exception:

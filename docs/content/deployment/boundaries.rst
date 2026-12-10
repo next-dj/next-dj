@@ -98,11 +98,12 @@ PgBouncer in transaction pooling mode suits the framework when two rules hold.
 Set ``DISABLE_SERVER_SIDE_CURSORS`` to ``True`` on the alias, see :doc:`django:ref/databases`.
 Keep state that a job needs in transaction-local form.
 
-The statement timeout that ``DEADLINE_TO_DB`` sets and the replay of a ``ConnectionState`` both use ``set_config(..., true)``, which ends with the transaction and stays on the server connection that runs it.
+Name ``next.defer.TransactionDeadline`` in ``DEFER["DEADLINE_CARRIER"]``, so the timeouts of a job ride the transaction a ``ConnectionState`` replay opens.
+That carrier and the replay both use ``set_config(..., true)``, which ends with the transaction and stays on the server connection that runs it, while the default ``SessionDeadline`` sets session-level values a transaction pooler could hand to another client.
 A ``SET`` without ``LOCAL`` in project code, or an advisory lock held across transactions, leaks to the next client of the server connection.
 See :ref:`deployment-pooler` for the serverless case and :doc:`/content/howto/replay-request-state-on-a-pool-thread` for the replay.
 
-``DEADLINE_TO_DB`` defaults to ``"always"``, so a job on PostgreSQL runs under a statement timeout equal to the time left of ``DEADLINE``, and a hung query stops holding its thread.
+The default ``SessionDeadline`` carrier runs a job on PostgreSQL under a statement timeout equal to the time left of ``DEADLINE``, so a hung query stops holding its thread.
 Other database vendors get no timeout, and the job that outran its deadline keeps its thread until the driver returns.
 A SQLite project keeps its jobs on the request thread unless ``SQLITE`` is ``"parallel"``, and a ``DEBUG`` run logs a warning when that default serialised two boundaries.
 
@@ -241,14 +242,14 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - The error UI of kind ``overloaded``
      - ``next.defer`` at ``WARNING``
      - ``boundary_settled``, ``page_stream_closed`` with ``shed``
-   * - A router prefetch while the queue is behind
-     - Nothing, the click loads the page
+   * - A router prefetch or a safe zone read while the queue is behind
+     - Nothing for a prefetch, the click loads the page, and a retry after ``Retry-After`` for a zone read
      - None
-     - ``prefetch_shed``
+     - ``zone_shed``
    * - A stream that outran ``DEADLINE`` plus ``WRITE_GRACE``
-     - The boundaries not yet written wait, and the client fetches each once more after a short random delay, only where a token or a zone lets it, so a streaming boundary outside a zone shows its error UI until the page reloads
+     - The last write carries every settled boundary, and every boundary still loading shows its timeout UI
      - ``next.defer`` at ``WARNING``
-     - ``page_stream_closed`` with ``cut``, ``abandoned``, and ``dropped``
+     - ``boundary_jobs_cut``, ``page_stream_closed`` with ``cut``, ``flushed``, and ``abandoned``
    * - A token storage that is down
      - A boundary minted without a token streams instead, and a reload answers ``409`` and reloads the page once
      - ``next.defer`` at ``ERROR`` with the traceback

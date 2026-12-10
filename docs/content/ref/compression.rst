@@ -7,7 +7,7 @@ Module summary
 --------------
 
 ``next.compression`` encodes responses in the content coding a client accepts, zstd, brotli or gzip, negotiated per request from ``Accept-Encoding``.
-It imports no other area package, only Django, the standard library, and the shared layers ``next.conf``, ``next.checks``, and ``next.utils``.
+Its runtime imports no other area package, only Django, the standard library, and the shared layers ``next.caches``, ``next.conf``, ``next.checks``, ``next.errors``, and ``next.utils``, while its system checks read the page declarations of ``next.pages``.
 ``NEXT_FRAMEWORK["COMPRESSION"]`` configures it, see :doc:`settings`.
 
 Codecs
@@ -146,12 +146,13 @@ Compression of HTML is the industry default and the risk is managed, not removed
 Django masks the CSRF token per response, and CSP nonces are random per response.
 
 Every gzip body and gzip stream carries a header file name of random length, up to ``PADDING`` bytes, the field Django's ``GZipMiddleware`` pads, so every gzip length carries noise whatever the media type.
-Every buffered body the middleware compresses, and every write of a self-compressing stream, also ends with filler of random length its format ignores, up to ``PADDING`` characters, in any coding.
+Every buffered body the middleware compresses, and every flush of a next.dj stream, also ends with filler of random length its format ignores, up to ``PADDING`` characters, in any coding.
+A next.dj stream is padded the same way whether it compresses itself or ``STREAMS`` of ``"middleware"`` leaves it to the middleware, at each sync write and at each coalesced flush, the last one included.
 HTML, XHTML, XML and any ``+xml`` type get ``<!--...-->``, CSS and JavaScript ``/*...*/``, and an event stream a ``:...`` comment line, each filled with letters, digits, ``.`` and ``_``.
 JSON and any ``+json`` type get trailing blanks, which a JSON parser skips, so a patch envelope stays valid JSON.
 
 Plain text, CSV, NDJSON and other types get no filler, so under zstd or brotli their lengths carry no noise.
-A stream the middleware wraps gets the gzip header noise alone, with no filler after its writes.
+A stream of another app that the middleware wraps gets the gzip header noise alone, with no filler, since its write boundaries can fall inside a tag, raw text, a comment, or a JSON value.
 
 Realtime topic streams stay uncompressed by default, since one stream interleaves content other users wrote with the subscriber's own.
 A page or view that renders a secret beside reflected input opts out of compression, see the next section, or through ``EXCLUDE``.

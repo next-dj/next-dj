@@ -34,18 +34,7 @@ from .html import (
     init_payload,
 )
 from .ids import code_problems
-from .isolation import (
-    reset_check_caches,
-    reset_component_templates,
-    reset_components,
-    reset_failure_logs,
-    reset_form_actions,
-    reset_form_registration_state,
-    reset_page_cache,
-    reset_registries,
-    reset_scripts,
-    reset_seo,
-)
+from .isolation import reset_framework
 from .loaders import (
     eager_load_components,
     eager_load_pages,
@@ -149,17 +138,8 @@ __all__ = [
     "read_stream",
     "render_component_by_name",
     "render_page",
-    "reset_check_caches",
-    "reset_component_templates",
-    "reset_components",
-    "reset_failure_logs",
-    "reset_form_actions",
-    "reset_form_registration_state",
+    "reset_framework",
     "reset_loaded_pages",
-    "reset_page_cache",
-    "reset_registries",
-    "reset_scripts",
-    "reset_seo",
     "resolve_action_url",
     "resolve_call",
     "sse_events",

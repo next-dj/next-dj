@@ -20,6 +20,7 @@ from .scanner import ComponentScanner
 
 if TYPE_CHECKING:
     from .backends import ComponentsBackend
+    from .info import ComponentInfo
 
 
 logger = logging.getLogger(__name__)
@@ -52,11 +53,11 @@ def component_watch_roots() -> list[Path]:
     ]
 
 
-def _collect_paths_for_one_pages_root(
+def _infos_under_one_pages_root(
     scanner: ComponentScanner, comp_name: str, root: Path
-) -> set[Path]:
-    """Gather component paths under one pages tree root."""
-    result: set[Path] = set()
+) -> list[ComponentInfo]:
+    """Gather the components under one pages tree root."""
+    result: list[ComponentInfo] = []
     try:
         for path in root.glob(f"**/{comp_name}"):
             if not path.is_dir():
@@ -66,37 +67,54 @@ def _collect_paths_for_one_pages_root(
             except ValueError:
                 continue
             scope_relative = "/".join(rel_parent.parts) if rel_parent.parts else ""
-            for info in scanner.scan_directory(path, root, scope_relative):
-                result |= paths_from_component_info(info)
+            result.extend(scanner.scan_directory(path, root, scope_relative))
     except OSError as e:
         logger.debug("Cannot scan %s for component dirs %s: %s", root, comp_name, e)
     return result
 
 
-def _collect_component_paths_under_page_trees() -> set[Path]:
-    """Collect component paths from page backends without mutating registries."""
-    result: set[Path] = set()
-    scanner = ComponentScanner()
+def _infos_under_page_trees(scanner: ComponentScanner) -> list[ComponentInfo]:
+    """Collect the components of page backends without mutating registries."""
+    result: list[ComponentInfo] = []
     for backend in iter_page_backends_for_watch():
         comp_name = components_folder_name_for_watch(backend)
         if comp_name is None:
             continue
         for root in page_root_paths_for_watch(backend):
-            result |= _collect_paths_for_one_pages_root(scanner, comp_name, root)
+            result += _infos_under_one_pages_root(scanner, comp_name, root)
     return result
 
 
-def _collect_component_paths_from_backend_dirs() -> set[Path]:
-    """Collect paths from the trees each components backend reports watching."""
-    result: set[Path] = set()
-    scanner = ComponentScanner()
+def _infos_from_backend_dirs(scanner: ComponentScanner) -> list[ComponentInfo]:
+    """Collect the components of the trees each components backend reports watching."""
+    result: list[ComponentInfo] = []
     for root in component_watch_roots():
         try:
-            for info in scanner.scan_directory(root, root, ""):
-                result |= paths_from_component_info(info)
+            result.extend(scanner.scan_directory(root, root, ""))
         except OSError as e:
             logger.debug("Cannot scan component root %s: %s", root, e)
     return result
+
+
+def _info_order(info: ComponentInfo) -> tuple[str, str, str, str, str]:
+    """Return the sort key that orders components the same in every process."""
+    return (
+        str(info.resolved_scope_root),
+        info.scope_relative,
+        info.name,
+        str(info.template_path or ""),
+        str(info.module_path or ""),
+    )
+
+
+def get_component_infos_for_watch() -> list[ComponentInfo]:
+    """Return every component on disk in a stable order, page trees and backend trees.
+
+    A scanner of its own keeps both the component and the router registries still.
+    """
+    scanner = ComponentScanner()
+    found = _infos_under_page_trees(scanner) + _infos_from_backend_dirs(scanner)
+    return sorted(found, key=_info_order)
 
 
 def refresh_component_files() -> bool:
@@ -111,17 +129,17 @@ def refresh_component_files() -> bool:
 
 
 def get_component_paths_for_watch() -> set[Path]:
-    """Return filesystem paths that matter for the dev component reloader.
-
-    A scanner of its own keeps both the component and the router registries still.
-    """
-    page_paths = _collect_component_paths_under_page_trees()
-    extra_paths = _collect_component_paths_from_backend_dirs()
-    return page_paths | extra_paths
+    """Return filesystem paths that matter for the dev component reloader."""
+    return {
+        path
+        for info in get_component_infos_for_watch()
+        for path in paths_from_component_info(info)
+    }
 
 
 __all__ = [
     "component_watch_roots",
+    "get_component_infos_for_watch",
     "get_component_paths_for_watch",
     "refresh_component_files",
 ]

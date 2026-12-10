@@ -29,7 +29,8 @@ from next.defer.tokens import (
     backends as token_backends,
 )
 from next.defer.tokens.claims import Pairs
-from next.testing import capture_signals, reset_failure_logs
+from next.diagnostics import reset_failure_logs
+from next.testing import capture_signals
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
 from tests.support.cases.admission import RENDERED
@@ -152,19 +153,17 @@ class TestAbstractContract:
         assert BoundaryTokenBackend.__abstractmethods__ == {"issue", "open", "settle"}
 
     def test_a_minted_token_reloads_through_a_project_backend(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages, BACKEND=f"{__name__}.MemoryTokenBackend"):
-            client = Client()
             response = _reload(client, _wrapper(client))
         assert response.status_code == 200
         assert _html(response) == "<p>card a</p>"
 
     def test_a_project_backend_refusal_answers_one_announced_403(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages, BACKEND=f"{__name__}.MemoryTokenBackend"):
-            client = Client()
             found = _wrapper(client)
             MemoryTokenBackend.held[found["token"]] = BoundaryClaims.of(
                 "card", "elsewhere", url_path="/home/"
@@ -181,9 +180,8 @@ class TestAbstractContract:
 class TestBodyCarrier:
     """The body carrier answers a reload `POST` that carries the token field."""
 
-    def test_a_token_in_its_form_field_reloads(self, pages: Path) -> None:
+    def test_a_token_in_its_form_field_reloads(self, pages: Path, client) -> None:
         with _routed(pages, OPTIONS={"CARRIER": "body"}):
-            client = Client()
             found = _wrapper(client)
             assert 'data-next-carrier="body:_nb"' in found["rest"]
             response = client.post(
@@ -198,7 +196,7 @@ class TestBodyCarrier:
 class TestRefusals:
     """A refused reload stays one answer whatever a receiver or the cache does."""
 
-    def test_a_raising_receiver_leaves_the_403(self, pages: Path) -> None:
+    def test_a_raising_receiver_leaves_the_403(self, pages: Path, client) -> None:
         def broken(**kwargs: object) -> None:
             msg = "receiver failed"
             raise RuntimeError(msg)
@@ -206,7 +204,6 @@ class TestRefusals:
         boundary_token_rejected.connect(broken, weak=False)
         try:
             with _routed(pages):
-                client = Client()
                 response = _reload(client, _wrapper(client), "1.1.forged")
         finally:
             boundary_token_rejected.disconnect(broken)
@@ -214,33 +211,30 @@ class TestRefusals:
         assert response[RELOAD_HEADER] == REFUSED_SIGNAL
 
     def test_debug_names_the_reason_of_a_refusal(
-        self, pages: Path, caplog: pytest.LogCaptureFixture
+        self, pages: Path, caplog: pytest.LogCaptureFixture, client
     ) -> None:
         with (
             _routed(pages),
             override_settings(DEBUG=True),
             caplog.at_level(logging.WARNING, logger="next.defer"),
         ):
-            client = Client()
             response = _reload(client, _wrapper(client), "1.1.forged")
         assert response.status_code == 403
         assert response[REJECTED_HEADER] == "malformed"
         assert response.content == b""
         assert "its text is not one the token backend mints" in caplog.text
 
-    def test_production_names_no_reason(self, pages: Path) -> None:
+    def test_production_names_no_reason(self, pages: Path, client) -> None:
         with _routed(pages):
-            client = Client()
             response = _reload(client, _wrapper(client), "1.1.forged")
         assert response.status_code == 403
         assert response.content == b""
         assert REJECTED_HEADER not in response
 
     def test_a_token_of_another_claims_version_reloads_the_page(
-        self, pages: Path, monkeypatch: pytest.MonkeyPatch
+        self, pages: Path, monkeypatch: pytest.MonkeyPatch, client
     ) -> None:
         with _routed(pages):
-            client = Client()
             found = _wrapper(client)
             monkeypatch.setattr(token_backends, "VERSIONS", (VERSION + 1,))
             with capture_signals(boundary_token_rejected) as recorder:
@@ -256,9 +250,9 @@ class TestRefusals:
         pages: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        client,
     ) -> None:
         with _routed(pages, OPTIONS=_CACHED):
-            client = Client()
             found = _wrapper(client)
             monkeypatch.setattr(caches["default"], "get", fail_cache)
             with caplog.at_level(logging.ERROR, logger="next.defer"):
@@ -269,11 +263,11 @@ class TestRefusals:
         assert isinstance(record.exc_info[1].__cause__, ConnectionError)
 
     def test_a_cache_down_at_mint_renders_the_page_without_a_token(
-        self, pages: Path, monkeypatch: pytest.MonkeyPatch
+        self, pages: Path, monkeypatch: pytest.MonkeyPatch, client
     ) -> None:
         monkeypatch.setattr(caches["default"], "set", fail_cache)
         with _routed(pages, OPTIONS=_CACHED):
-            response = Client().get("/home/")
+            response = client.get("/home/")
         html = response.content.decode()
         assert response.status_code == 200
         assert "data-next-token" not in html
@@ -291,6 +285,7 @@ from django.http import (
 )
 
 from next import context, page
+from next.djx import Template
 from tests.support.cases.admission import RENDERED
 
 page.public()
@@ -312,11 +307,11 @@ def gate(request: HttpRequest) -> str | HttpResponse:
     return held
 
 
-def render(request: HttpRequest) -> str | HttpResponseRedirect:
+def render(request: HttpRequest) -> Template | HttpResponseRedirect:
     RENDERED.append(request.COOKIES.get("gate", ""))
     if request.COOKIES.get("gate") == "login":
         return HttpResponseRedirect("/login/")
-    return '{% component "card" sku="a" %}'
+    return Template('{% component "card" sku="a" %}')
 """
 
 _MEMBERS = "from next import page\n\npage.login_required()\n"
@@ -393,9 +388,10 @@ class TestPageAdmission:
         assert "no-store" in response["Cache-Control"]
         assert b"card" not in response.content
 
-    def test_a_rule_refusal_reaches_the_client_private(self, gated: Path) -> None:
+    def test_a_rule_refusal_reaches_the_client_private(
+        self, gated: Path, client
+    ) -> None:
         with _routed(gated):
-            client = Client()
             client.force_login(User.objects.create_user("member", password="x"))
             found = _wrapper(client, "/members/")
             client.logout()
@@ -413,18 +409,16 @@ class TestPageAdmission:
 
     @pytest.mark.parametrize("carrier", ["header", "query", "body"])
     def test_the_component_renders_against_a_visit_without_the_token(
-        self, gated: Path, carrier: str
+        self, gated: Path, carrier: str, client
     ) -> None:
         with _routed(gated, OPTIONS={"CARRIER": carrier}):
-            client = Client()
             found = _wrapper(client, "/echo/?q=1")
             response = _carried(client, found, carrier)
         assert response.status_code == 200
         assert _html(response) == "<p>GET /echo/?q=1 [] 0</p>"
 
-    def test_unheld_perms_refuse_an_admitted_reload(self, gated: Path) -> None:
+    def test_unheld_perms_refuse_an_admitted_reload(self, gated: Path, client) -> None:
         with _routed(gated, BACKEND=f"{__name__}.MemoryTokenBackend"):
-            client = Client()
             found = _wrapper(client)
             held = MemoryTokenBackend.held[found["token"]]
             MemoryTokenBackend.held[found["token"]] = replace(

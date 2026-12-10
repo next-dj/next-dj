@@ -33,10 +33,12 @@ from django.urls.converters import (
     StringConverter,
     UUIDConverter,
 )
-from django.urls.resolvers import RoutePattern
+from django.urls.resolvers import RegexPattern, RoutePattern
+from django.utils import translation
 from django.utils.cache import patch_cache_control
 
 from next.backends import resolve_setting_class
+from next.bridge.routes import require_route_contract, route_language, translated_route
 from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
 from next.pages.access import access_stamp
 from next.permissions.access import open_view
@@ -51,7 +53,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
     from django.http import HttpRequest
-    from django.urls.resolvers import RegexPattern
 
     from next.pages.access import AccessStamp
 
@@ -73,6 +74,9 @@ OTHER_ROW: Final = "-"
 
 LONGEST: Final = 512
 """The longest path, script prefix included, the table decides, a longer one is none."""
+
+_WORDED: Final = (RoutePattern, RegexPattern)
+"""The patterns whose text a `gettext_lazy` call may translate per language."""
 
 _ANY: Final = PathConverter.regex
 _STOPS: Final[dict[str, re.Pattern[str] | None]] = {
@@ -569,10 +573,36 @@ def _rows(urlconf: str | None) -> list[ScopeRow]:
     return list(_walk(get_resolver(urlconf).url_patterns, _Part(), None, None))
 
 
+def _translated(entries: Iterable[URLPattern | URLResolver]) -> bool:
+    """Return whether a route or regex among `entries`, at any depth, is translated."""
+    for entry in entries:
+        pattern = entry.pattern
+        if isinstance(pattern, _WORDED) and translated_route(pattern):
+            return True
+        if isinstance(entry, URLResolver) and _translated(entry.url_patterns):
+            return True
+    return False
+
+
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _walked(urlconf: str | None) -> tuple[ScopeRow, ...]:
-    """Return every row of the URLconf `urlconf` names, held until the routes move."""
-    return tuple(_rows(urlconf))
+def _translated_urlconf(urlconf: str | None) -> bool:
+    """Return whether a route of the URLconf `urlconf` names reads per language."""
+    require_route_contract()
+    return _translated(get_resolver(urlconf).url_patterns)
+
+
+def _language(urlconf: str | None) -> str | None:
+    """Return the language the routes of `urlconf` read in, the key the trie shares."""
+    return route_language(translated=_translated_urlconf(urlconf))
+
+
+@memo(SETTINGS, ROUTES, maxsize=64)
+def _walked(urlconf: str | None, language: str | None) -> tuple[ScopeRow, ...]:
+    """Return every row of the URLconf in `language`, held until the routes move."""
+    if language is None:
+        return tuple(_rows(urlconf))
+    with translation.override(language):
+        return tuple(_rows(urlconf))
 
 
 def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
@@ -593,9 +623,9 @@ def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
 
 
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _scope(prefix: str, urlconf: str | None) -> RouteScope:
-    """Build the table of the URLconf `urlconf` names under the script prefix."""
-    return _table(prefix, _walked(urlconf))
+def _scope(prefix: str, urlconf: str | None, language: str | None) -> RouteScope:
+    """Build the table of the URLconf in `language` under the script prefix."""
+    return _table(prefix, _walked(urlconf, language))
 
 
 @dataclass(frozen=True, slots=True)
@@ -625,9 +655,11 @@ def _built() -> RouteVisibility:
 _VISIBILITY: Final = Memo[RouteVisibility](depends=(SETTINGS,))
 
 
-def _read_gates(urlconf: str | None, stamp: AccessStamp | None) -> _Gates:
-    """Read the gate of every row of the URLconf `urlconf` names."""
-    rows = _walked(urlconf)
+def _read_gates(
+    urlconf: str | None, language: str | None, stamp: AccessStamp | None
+) -> _Gates:
+    """Read the gate of every row of the URLconf in `language`."""
+    rows = _walked(urlconf, language)
     gates = tuple(map(_VISIBILITY.get(_built).gate, rows))
     asked = (gate for gate in gates if not isinstance(gate, bool))
     sets = tuple(dict.fromkeys(itertools.chain.from_iterable(asked)))
@@ -635,28 +667,38 @@ def _read_gates(urlconf: str | None, stamp: AccessStamp | None) -> _Gates:
     return _Gates(rows, gates, sets, public=public, stamp=stamp)
 
 
-_GATES: Final = BoundedCache[str | None, _Gates](
+type _Table = tuple[str | None, str | None]
+"""The URLconf a table is built from and the language its routes read in."""
+
+_GATES: Final = BoundedCache[_Table, _Gates](
     _VISITORS, depends=(SETTINGS, ROUTES, FRAMEWORK)
 )
-_VISIBLE: Final = LruCache[tuple[str, str | None, _Profile], tuple[_Gates, RouteScope]](
+_VISIBLE: Final = LruCache[tuple[str, _Table, _Profile], tuple[_Gates, RouteScope]](
     _VISITORS, depends=(SETTINGS, ROUTES, FRAMEWORK)
 )
 
 
-def _gates(urlconf: str | None) -> _Gates:
-    """Return the gates of the URLconf, held while no rule of a page can have moved."""
+def _gates(table: _Table) -> _Gates:
+    """Return the gates of the table, held while no rule of a page can have moved."""
+    urlconf, language = table
     stamp = access_stamp()
     if stamp is None:
-        return _read_gates(urlconf, stamp)
-    held = _GATES.get(urlconf)
+        return _read_gates(urlconf, language, stamp)
+    held = _GATES.get(table)
     if held is None or held.stamp != stamp:
-        held = _read_gates(urlconf, stamp)
+        held = _read_gates(urlconf, language, stamp)
         # A first read loads the page modules it judges, which moves the stamp.
         moved = access_stamp()
         if moved != stamp:
-            held = _read_gates(urlconf, moved)
-        _GATES[urlconf] = held
+            held = _read_gates(urlconf, language, moved)
+        _GATES[table] = held
     return held
+
+
+def _current() -> _Table:
+    """Return the URLconf of this thread and the language its routes read in."""
+    urlconf = get_urlconf()
+    return urlconf, _language(urlconf)
 
 
 def _admits(gate: RowGate, profile: _Profile) -> bool:
@@ -665,13 +707,13 @@ def _admits(gate: RowGate, profile: _Profile) -> bool:
 
 
 def _visible(
-    request: HttpRequest | None, prefix: str, urlconf: str | None, gates: _Gates
+    request: HttpRequest | None, prefix: str, table: _Table, gates: _Gates
 ) -> RouteScope:
     """Return the table `gates` leave the visitor of `request`, held per profile."""
     if gates.public:
-        return _scope(prefix, urlconf)
+        return _scope(prefix, *table)
     profile = _VISIBILITY.get(_built).held(request, gates.sets)
-    key = (prefix, urlconf, profile)
+    key = (prefix, table, profile)
     held = _VISIBLE.get(key)
     if held is None or held[0] is not gates:
         shown = [
@@ -695,12 +737,12 @@ def route_scope() -> RouteScope:
 
     A visitor gets it only while every row shows to everyone, see `visitor_scope`.
     """
-    return _scope(get_script_prefix(), get_urlconf())
+    return _scope(get_script_prefix(), *_current())
 
 
 def public_routes(urlconf: str | None) -> bool:
     """Return whether every row of the URLconf `urlconf` names shows to everyone."""
-    return _gates(urlconf).public
+    return _gates((urlconf, _language(urlconf))).public
 
 
 def visitor_scope(request: HttpRequest | None) -> RouteScope:
@@ -708,8 +750,8 @@ def visitor_scope(request: HttpRequest | None) -> RouteScope:
 
     A row shows when `ROUTE_VISIBILITY` admits the visitor, and the rest are pruned.
     """
-    urlconf = get_urlconf()
-    return _visible(request, get_script_prefix(), urlconf, _gates(urlconf))
+    table = _current()
+    return _visible(request, get_script_prefix(), table, _gates(table))
 
 
 def stranded_pages() -> list[Stranded]:
@@ -757,9 +799,9 @@ def scope_view(request: HttpRequest, digest: str) -> HttpResponse:
 
     Only a table that shows every row to everyone is public, another digest revalidates.
     """
-    urlconf = get_urlconf()
-    gates = _gates(urlconf)
-    found = _visible(request, get_script_prefix(), urlconf, gates)
+    table = _current()
+    gates = _gates(table)
+    found = _visible(request, get_script_prefix(), table, gates)
     response = HttpResponse(found.body, content_type="application/json")
     if digest != found.digest:
         patch_cache_control(response, private=True, no_cache=True)

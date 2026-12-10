@@ -119,6 +119,7 @@ PLAIN = "x = 1\n"
 
 COUNTED = """
 from next.deps import Depends
+from next.djx import Template
 from next.pages import page
 
 
@@ -128,7 +129,7 @@ def seen(counter=Depends("counter")):
 
 
 def render(request, counter=Depends("counter")):
-    return "<p>body</p>{% metadata %}"
+    return Template("<p>body</p>{% metadata %}")
 
 
 @page.metadata
@@ -629,9 +630,7 @@ class TestRenderContextPathPrecompute:
     ) -> None:
         """A ``render()`` page sees it too, through the skeleton refresh."""
         leaf = tmp_path / "leaf"
-        page_file = write_dynamic_page(
-            leaf, returns="'<p>{{ current_template_path }}</p>'"
-        )
+        page_file = write_dynamic_page(leaf, body="<p>{{ current_template_path }}</p>")
         view = unified_view(page_instance, page_file)
         assert view(build_page_request()).content == f"<p>{page_file}</p>".encode()
 
