@@ -126,6 +126,8 @@ A constant outside the grammar or the bounds raises ``TemplateSyntaxError``, whi
 Any other value, a variable or a filter chain such as ``poll=job.poll_interval`` or ``poll=interval|default:"15s"``, resolves on every render of the zone, the full page and a zone render alike.
 A value of ``None`` or ``""`` renders the wrapper without ``data-next-poll``, and the next tick drops the zone without a request.
 A missing variable resolves to ``None`` as in any Django template, and ``|default:"15s"`` turns it into an interval.
+A flag of the context turns into an interval through the ``yesno`` filter of :doc:`django:ref/templates/builtins`, as in ``poll=job.running|yesno:"5s,"``.
+A true flag polls every five seconds, and ``False`` or ``None`` resolve to ``""``, which renders the zone without polling.
 A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` naming the zone and the value under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]``.
 Otherwise the zone renders without polling, and the ``next.partial.zone`` logger writes a warning, rate-limited per zone.
 
