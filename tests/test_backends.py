@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import threading
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -6,7 +8,6 @@ from django.dispatch import Signal
 from django.test import override_settings
 from django.urls.resolvers import URLResolver
 
-from next import backends
 from next.backends import (
     BackendListManager,
     SingleBackendManager,
@@ -29,6 +30,7 @@ from tests.support.backends import (
     ABSTRACT,
     ALPHA,
     BETA,
+    CLOSING,
     CONCRETE,
     COUNTING,
     FOREIGN,
@@ -43,6 +45,7 @@ from tests.support.backends import (
     FakeBackend,
 )
 from tests.support.races import LockWonByAnotherThread
+from tests.support.waits import WAIT
 
 
 _DICT_SETTING = "FORM_WIZARD_BACKEND"
@@ -98,11 +101,15 @@ class TestResolveBackendClass:
         assert klass is AlphaBackend
 
     def test_class_outside_the_family_is_improperly_configured(self) -> None:
-        with pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"):
+        with pytest.raises(
+            ImproperlyConfigured, match="is not a subclass of FakeBackend"
+        ):
             resolve_backend_class({"BACKEND": FOREIGN}, base=FakeBackend)
 
     def test_dotted_path_naming_a_function_is_improperly_configured(self) -> None:
-        with pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"):
+        with pytest.raises(
+            ImproperlyConfigured, match="is not a subclass of FakeBackend"
+        ):
             resolve_backend_class({"BACKEND": NOT_A_CLASS}, base=FakeBackend)
 
 
@@ -232,7 +239,7 @@ class TestAbstractFamilyRoot:
 
     def test_resolve_names_the_abstract_root_in_its_messages(self) -> None:
         with pytest.raises(
-            ImproperlyConfigured, match="is not a AbstractFakeBackend subclass"
+            ImproperlyConfigured, match="is not a subclass of AbstractFakeBackend"
         ):
             resolve_backend_class({"BACKEND": ALPHA}, base=AbstractFakeBackend)
 
@@ -353,7 +360,9 @@ class TestFailuresPropagate:
     def test_backend_outside_the_family_escapes(self) -> None:
         with (
             override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": FOREIGN}}),
-            pytest.raises(ImproperlyConfigured, match="is not a FakeBackend subclass"),
+            pytest.raises(
+                ImproperlyConfigured, match="is not a subclass of FakeBackend"
+            ),
         ):
             _manager().get()
 
@@ -423,23 +432,97 @@ class TestCachingAndReset:
             assert manager.reset() is backend
             assert manager.peek() is None
 
-    def test_forget_drops_the_backend_and_swaps_the_lock(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+    def test_forget_drops_the_backend_without_closing_it(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": CLOSING}}):
             manager = _manager()
             first = manager.get()
-            lock = manager._lock
             manager.forget()
-            assert manager._lock is not lock
             assert manager.get() is not first
+        assert first.closed == []
 
     def test_a_forked_child_frees_the_lock_and_keeps_the_backend(self) -> None:
         with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
             manager = _manager()
             backend = manager.get()
             manager._lock.acquire()
-            backends._forked()
+            manager._lock.renew()
             assert manager._lock.acquire(blocking=False)
+            manager._lock.release()
             assert manager.get() is backend
+
+    def test_the_class_resolves_without_a_build(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            manager = _manager()
+            assert manager.backend_class() is AlphaBackend
+            assert manager.peek() is None
+            backend = manager.get()
+            assert manager.backend_class() is type(backend)
+
+    def test_an_async_get_builds_once_and_then_reads_the_held_backend(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            manager = _manager()
+            backend = asyncio.run(manager.aget())
+            assert asyncio.run(manager.aget()) is backend
+
+    def test_close_releases_a_closing_backend_once(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": CLOSING}}):
+            manager = _manager()
+            backend = manager.get()
+            manager.close()
+            manager.close()
+            asyncio.run(manager.aclose())
+            assert backend.closed == ["sync"]
+            again = manager.get()
+            asyncio.run(manager.aclose())
+            assert again.closed == ["async"]
+
+    def test_close_leaves_a_backend_without_resources_alone(self) -> None:
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            manager = _manager()
+            manager.get()
+            manager.close()
+            manager.get()
+            asyncio.run(manager.aclose())
+            assert manager.peek() is None
+
+    def test_a_receiver_reading_the_manager_from_another_thread_never_waits(
+        self,
+    ) -> None:
+        signal = Signal()
+        seen: list[FakeBackend] = []
+        manager = SingleBackendManager(_DICT_SETTING, base=FakeBackend, signal=signal)
+
+        def receiver(sender, **kwargs) -> None:
+            worker = threading.Thread(target=lambda: seen.append(manager.get()))
+            worker.start()
+            worker.join(WAIT)
+
+        signal.connect(receiver, weak=False)
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            backend = manager.get()
+        assert seen == [backend]
+
+    def test_concurrent_first_reads_build_and_announce_once(self) -> None:
+        signal = Signal()
+        recorder = _Recorder()
+        signal.connect(recorder, weak=False)
+        barrier = threading.Barrier(8)
+        built: list[FakeBackend] = []
+        manager = SingleBackendManager(_DICT_SETTING, base=FakeBackend, signal=signal)
+
+        def read() -> None:
+            barrier.wait()
+            built.append(manager.get())
+
+        with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
+            workers = [threading.Thread(target=read) for _ in range(8)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(WAIT)
+        assert len(built) == 8
+        assert len({id(backend) for backend in built}) == 1
+        assert len(recorder.calls) == 1
 
     def test_a_backend_another_thread_built_under_the_lock_is_kept(self) -> None:
         CountingBackend.instances = 0
@@ -464,6 +547,15 @@ class TestConfigReader:
         backend = manager.get()
         assert type(backend) is AlphaBackend
         assert backend.config == entry
+
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_a_sequence_reader_names_its_first_mapping(self, sequence) -> None:
+        manager = SingleBackendManager(
+            _UNKNOWN_SETTING,
+            base=FakeBackend,
+            config=lambda: sequence(["skip", {"BACKEND": ALPHA}]),
+        )
+        assert type(manager.get()) is AlphaBackend
 
     @pytest.mark.parametrize("read", [lambda: "not an entry", lambda: None])
     def test_a_reader_without_an_entry_takes_the_default(self, read) -> None:

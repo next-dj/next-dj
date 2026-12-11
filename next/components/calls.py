@@ -25,9 +25,9 @@ from next.boundaries.options import DeferMode
 from next.boundaries.scope import claim_wrapper
 from next.boundaries.stash import loading_content
 from next.diagnostics import mark_degraded
+from next.html import misrooted
 from next.permissions.nodes import Guards, rendered_under, rendering_guards
 from next.seeding import REQUEST_KEY
-from next.utils import misrooted
 
 from .access import passed
 from .boundaries import UNDISCLOSED, Attempt, current_attempt, deferral_sink

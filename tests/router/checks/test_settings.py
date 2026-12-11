@@ -10,7 +10,7 @@ from tests.support.checks import written
 
 
 class TestSettings:
-    """`next.conf.E001` and `next.conf.E002` name each misshapen `ROUTER` entry."""
+    """`next.conf.E001` and `next.conf.E005` name each misshapen `ROUTER` entry."""
 
     def test_a_clean_scope(self) -> None:
         with override_next_settings(ROUTER={"ENABLED": False}):
@@ -30,7 +30,7 @@ class TestSettings:
             messages = check_router_settings()
         assert [message.id for message in messages] == [
             "next.conf.E001",
-            "next.conf.E002",
+            "next.conf.E005",
         ]
         assert "'BOGUS'" in messages[0].msg
         assert (
@@ -50,7 +50,7 @@ class TestSeams:
             ({"CUT": "next.router.navigation.CLEAR"}, "names no class"),
             ({"DIGEST": "next.router.VerifiedCut"}, "is no subclass of ChromeDigest"),
             ({"CUT": "next.router.NavigationCut"}, "is an abstract class"),
-            ({"SHED": "next.router.ChromeDigest"}, "is no subclass of PrefetchShed"),
+            ({"SHED": "next.router.ChromeDigest"}, "is no subclass of ZoneShed"),
         ],
     )
     def test_an_unusable_path(self, scope: dict[str, object], problem: str) -> None:

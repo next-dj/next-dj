@@ -40,16 +40,16 @@ A submodule grows into a package of its own only when one concern splits across 
 
 Module names are one word.
 A compound name such as ``dispatch_build.py`` is not used, so a split turns the module into a package of one-word submodules instead.
-``next/forms/dispatch/`` is the worked example, with ``build``, ``permissions``, ``responses``, and ``wizard`` behind the façade in ``__init__.py``, and the import path stays ``next.forms.dispatch``.
+``next/forms/dispatch/`` is the worked example, with ``effects``, ``permissions``, ``responses``, and ``wizard`` behind the façade in ``__init__.py``, and the import path stays ``next.forms.dispatch``.
 The single exception is ``next/templatetags/next_static.py``, whose name Django dictates.
 
 The recurring per-area module names are fixed, so a reader finds the same concern under the same name in every area.
 ``registry.py`` holds the ordered registrations, ``manager.py`` the façade over the backends, ``backends.py`` the settings-driven contract, ``markers.py`` the frozen dataclasses, ``providers.py`` the dependency providers, ``signals.py`` the area signals, ``checks.py`` the system checks, ``dispatch.py`` the action pipeline, ``ports.py`` the area's implementation of the cross-area protocols, and ``errors.py`` the area's public exceptions.
 
 Machinery shared across areas lives in a flat module at the root of ``next/`` rather than in a package, and never in a package whose name starts with an underscore.
-``backends.py``, ``caches.py``, ``csrf.py``, ``diagnostics.py``, ``discovery.py``, ``errors.py``, ``intercept.py``, ``interpolation.py``, ``introspect.py``, ``middleware.py``, ``paths.py``, ``ports.py``, ``seeding.py``, ``signals.py``, ``stamps.py``, and ``utils.py`` are those modules.
+``backends.py``, ``caches.py``, ``csrf.py``, ``diagnostics.py``, ``discovery.py``, ``djx.py``, ``errors.py``, ``grammar.py``, ``html.py``, ``identity.py``, ``intercept.py``, ``interpolation.py``, ``introspect.py``, ``lifecycle.py``, ``manifest.py``, ``marks.py``, ``middleware.py``, ``paths.py``, ``ports.py``, ``requests.py``, ``seeding.py``, ``signals.py``, ``stamps.py``, ``templates.py``, ``utils.py``, and ``wire.py`` are those modules, and :ref:`internals-subsystem-dependencies` places each one in its layer.
 ``next/ports.py`` holds the narrow Protocol ports that let one area call another without importing it, each one reached through a slot that ``AppConfig.ready()`` binds once at startup.
-The protocol and the slot live there, the implementation lives in the ``ports.py`` of the area that owns it, so ``next/urls/ports.py`` supplies the route access and ``next/static/ports.py`` the static assets.
+The protocol and the slot live there, the implementation lives in the ``ports.py`` of the area that owns it, so ``next/urls/ports.py`` supplies the route access and ``next/assets/ports.py`` the assets.
 
 Annotations
 ~~~~~~~~~~~
@@ -70,11 +70,11 @@ System checks
 ~~~~~~~~~~~~~
 
 Every check lives next to the subsystem it validates.
-An id reads ``next.<area>.<level letter><number>``, such as :checkcode:`next.static.W004`.
-Each area numbers its errors and its warnings from 001, and a number is never issued twice.
+An id reads ``next.<area>.<level letter><number>``, such as :checkcode:`next.assets.W016`.
+Each area numbers its errors and its warnings from 001, a changed condition takes a new number, and the id of a removed check is never reused.
 A new check function lands in the area's checks and registers with ``@register`` when that module is imported.
 A new area's checks module is named by the ``checks`` field of the area manifest, and ``tests/checks/test_catalog.py`` fails until it is.
-The area's checks are one module while one file holds them, and a package of one-word submodules once it does not, as in ``next/forms/checks/``, ``next/partial/checks/``, ``next/seo/checks/``, and ``next/pages/checks/``, the largest of the four.
+The area's checks are one module while one file holds them, and a package of one-word submodules once it does not, as in ``next/forms/checks/``, ``next/partial/checks/``, ``next/seo/checks/``, and ``next/pages/checks/``, the largest of them.
 A check builds its message through a ``CheckCode`` constant declared in the ``codes.py`` of its area, which the ``codes`` field of the manifest names, see :ref:`internals-adding-an-area-codes`.
 Every checks module is held to the coverage gate like any other module, and a branch no configuration reaches is removed.
 

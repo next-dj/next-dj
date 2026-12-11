@@ -40,7 +40,7 @@ uv run pytest
 
 `seed_demo` writes the demo catalog from [`catalog/demo.py`](catalog/demo.py), four categories with a tagline each, 24 numbered products, and one `iPhone 15` row the routing walkthrough links to. Migrations carry schema only, so the listing is empty until the command runs.
 
-Tailwind loads via the Play CDN in [`marketplace/layout.djx`](marketplace/layout.djx). No Node, no build step. Components carry co-located CSS and JS that the static collector picks up, deduplicates, and emits exactly once per page. Each listing publishes the set of zones its filter may re-render, so the filter panel auto-submits as you type, the results, the count, the pager, and the chip strip refresh together, and the all-products listing grows on scroll without a full reload while a category listing paginates. The `filter_panel` component ships a small `component.js` that runs live constraint validation on the search field (minimum 3 characters) through the native Constraint Validation API, rewired through `Next.partial.onMount` so it survives a morphed panel. Every behaviour degrades to a plain GET when the runtime is absent.
+Tailwind loads via the Play CDN in [`marketplace/layout.djx`](marketplace/layout.djx). No Node, no build step. Components carry co-located CSS and JS that the asset collector picks up, deduplicates, and emits exactly once per page. Each listing publishes the set of zones its filter may re-render, so the filter panel auto-submits as you type, the results, the count, the pager, and the chip strip refresh together, and the all-products listing grows on scroll without a full reload while a category listing paginates. The `filter_panel` component ships a small `component.js` that runs live constraint validation on the search field (minimum 3 characters) through the native Constraint Validation API, rewired through `Next.partial.onMount` so it survives a morphed panel. Every behaviour degrades to a plain GET when the runtime is absent.
 
 ## Walking the code
 
@@ -105,18 +105,18 @@ Each layer contributes a meaningful piece of UI. None of the layouts are decorat
 [`catalog/pages/catalog/[category]/page.py`](catalog/pages/catalog/%5Bcategory%5D/page.py) registers `category` as inherit-context. Everything downstream reads that one instance: `products`, `total` and `all_brands` on the same page take it as a DI parameter, the breadcrumb in [`[category]/layout.djx`](catalog/pages/catalog/%5Bcategory%5D/layout.djx) reads it from the template context, and `submit_url` in the `filter_panel` component takes it to decide whether the filter form posts back to a category listing.
 
 ```python
-@context("category", inherit_context=True)
-def category(category: str) -> Category:
+@context("current_category", inherit_context=True)
+def current_category(category: str) -> Category:
     return get_object_or_404(Category, slug=category)
 ```
 
 The parameter is the URL slug and nothing else. An inherited callable runs once per request, for the page that declares it as for every page below, so the slug is looked up once and the row is what everyone downstream reads. Django's `get_object_or_404` turns the slug into a row or a 404, and the landing of section 13 runs the same lookup.
 
-The product detail page in [`catalog/pages/catalog/[category]/[slug]/page.py`](catalog/pages/catalog/%5Bcategory%5D/%5Bslug%5D/page.py) declares `category: Category` and gets the inherited instance through [`next/pages/context.py`](../../next/pages/context.py)'s `ContextByDefaultProvider`. No re-query, no kwargs threading, no helper.
+The product detail page in [`catalog/pages/catalog/[category]/[slug]/page.py`](catalog/pages/catalog/%5Bcategory%5D/%5Bslug%5D/page.py) declares `current_category: Category` and gets the inherited instance through [`next/pages/context.py`](../../next/pages/context.py)'s `ContextByDefaultProvider`. No re-query, no kwargs threading, no helper. The context key is `current_category` and not `category` on purpose. The URL already captures a `category` kwarg, the slug as a `str`, and one name for two types would leave every `category` parameter meaning whichever of the two its page happens to provide. With two names a parameter `category: str` is always the slug of the URL and `current_category: Category` is always the row, in a page, in a form handler and in the `filter_panel` component, which takes `current_category: Category | None` and needs no `isinstance` to tell them apart.
 
 ### 6. Co-located CSS, JS, and scoped components
 
-`product_card` is rendered six times on the catalog listing and three more times on the home page. Its [`component.css`](catalog/pages/_components/product_card/component.css) emits `transition` and `:hover` rules. The static collector emits exactly one `<link rel="stylesheet">` per asset URL across both pages. The [`tests/test_integration.py::TestRouting::test_product_card_css_dedup`](tests/test_integration.py) and [`test_home_page_reuses_product_card_css`](tests/test_integration.py) tests assert this directly. The component lives at [`pages/_components/`](catalog/pages/_components/) one level above the catalog tree because both the home page and the listing render it.
+`product_card` is rendered six times on the catalog listing and three more times on the home page. Its [`component.css`](catalog/pages/_components/product_card/component.css) emits `transition` and `:hover` rules. The asset collector emits exactly one `<link rel="stylesheet">` per asset URL across both pages. The [`tests/test_integration.py::TestRouting::test_product_card_css_dedup`](tests/test_integration.py) and [`test_home_page_reuses_product_card_css`](tests/test_integration.py) tests assert this directly. The component lives at [`pages/_components/`](catalog/pages/_components/) one level above the catalog tree because both the home page and the listing render it.
 
 `pagination` reads `products`, the `Window` of the category listing, and `total` straight from the template context of its call site. Its Previous and Next links are the `previous` and `next` page numbers the window carries, and its one `@component.context` callable, `position`, turns them and the count into `Page 2 of 3`, an empty string for a page past the last one.
 
@@ -166,15 +166,11 @@ Without the runtime the form is a plain `<form method="get">` and the sentinel i
 The live filter syncs the query string with `replaceState`, the right choice for a value that changes on every keystroke. A preset filter is the opposite, a single deliberate jump to a named view, so it earns a real history entry the back button can return from. That is the one place the catalog reaches for a POST `@action`. [`catalog/forms.py`](catalog/forms.py) registers `preset_filter_form`, a `Form` whose `preset` field maps to a canonical querystring such as `?sort=price_asc`. The preset bar in [`catalog/pages/catalog/template.djx`](catalog/pages/catalog/template.djx) renders the form with `zone=filter_zones`, the same page-local key the live filter reads, so an apply refreshes the listing exactly as far as a keystroke does.
 
 ```python
-request.GET = QueryDict(mutable=True)
-request.GET.update(params)
-patches = Patches(request).push_url(target)
-for zone in LISTING_ZONES:
-    patches.morph(zone=zone)
-return patches.response()
+patches = Patches(request).morph_url(target, *LISTING_ZONES)
+return patches.meta(preset.title).response()
 ```
 
-The handler points `request.GET` at the preset's params before morphing, so the cached search, the product count, the active-filter chips, and the "Show more" link all agree with the URL `push_url` writes to history. `push_url` validates the href against the request host, so the envelope carries a `url` op with `action: "push"` and a same-site target. The chained `.meta(preset.title)` adds a `meta` op that sets `document.title` on the client, folded through the title template of the origin page, so the tab reads `Cheapest first · next.dj catalog` after the apply just as it would after a navigation. Without the runtime the apply falls back to a redirect to the same canonical URL, so the preset stays a plain link.
+`morph_url` renders the listing zones for a GET visit of the preset URL, a request of its own whose `GET` holds the preset's query, so the cached search, the product count, the active-filter chips, and the "Show more" link all agree with that URL. The POST the handler runs in stays as it arrived, so nothing that already read its query sees another one. The catalog page admits the visit the way it admits any GET of that URL before a zone renders, and a page that refuses it answers the action with a 403. `morph_url` validates the href against the request host and puts a `url` op with `action: "push"` ahead of the zones in the same envelope, so the address bar and the listing move together, and `history="replace"` moves the address without a history entry. The chained `.meta(preset.title)` adds a `meta` op that sets `document.title` on the client, folded through the title template of the origin page, so the tab reads `Cheapest first · next.dj catalog` after the apply just as it would after a navigation. Without the runtime the apply falls back to a redirect to the same canonical URL, so the preset stays a plain link. The form lives in `catalog/forms.py`, outside every page tree, so no page rule covers it and it states its own: `Meta.public = True` declares the preset open to everyone on purpose, which is what `manage.py check` asks of such an action through `next.forms.W019`.
 
 ### 9. `cached_count` and the LocMem hit path
 
@@ -196,7 +192,7 @@ The nested layouts of section 4 add chrome, the metadata chain adds the head. `N
 
 The home page declares nothing and renders the default. [`catalog/pages/catalog/page.py`](catalog/pages/catalog/page.py) declares a dict, `{"title": "All products", "canonical": True}`, and a dict is inherited, so the category listing and the product page below it carry the self canonical too. A self canonical is the request path plus the allowlisted query, and the allowlist is the one key `CANONICAL_QUERY` names: `/catalog/electronics/?brand=Acme&page=2` publishes `/catalog/electronics/?page=2`, the brand filter is a view of the same listing rather than a page of its own, and `page=1` is dropped because it is the listing itself.
 
-The two dynamic pages override the title with a callable. [`[category]/page.py`](catalog/pages/catalog/[category]/page.py) takes `category: Category`, the instance the inherited context of section 5 resolved, and answers `{"title": category.name}`. [`[slug]/page.py`](catalog/pages/catalog/[category]/[slug]/page.py) takes `product` the same way and adds the product description plus the structured data of section 13. Neither runs a query of its own, the callable reads a context key by parameter name exactly as a downstream `@context` would. The preset handler of section 8 is the third place the template applies, through `Patches.meta()`, so a title set by a partial and a title set by a render look the same.
+The two dynamic pages override the title with a callable. [`[category]/page.py`](catalog/pages/catalog/[category]/page.py) takes `current_category: Category`, the instance the inherited context of section 5 resolved, and answers `{"title": current_category.name}`. [`[slug]/page.py`](catalog/pages/catalog/[category]/[slug]/page.py) takes `product` the same way and adds the product description plus the structured data of section 13. Neither runs a query of its own, the callable reads a context key by parameter name exactly as a downstream `@context` would. The preset handler of section 8 is the third place the template applies, through `Patches.meta()`, so a title set by a partial and a title set by a render look the same.
 
 ### 12. Cached sitemap over categories and products
 
@@ -244,7 +240,7 @@ class LaunchCodeForm(Form):
     class Meta:
         requires_runtime = True
 
-    def on_valid(self, request: HttpRequest, category: DUrl[str]) -> HttpResponse:
+    def on_valid(self, request: HttpRequest, category: str) -> HttpResponse:
         lead = create_lead(
             category=get_object_or_404(Category, slug=category),
             email=self.cleaned_data["email"],
@@ -253,24 +249,24 @@ class LaunchCodeForm(Form):
         return patches.response()
 ```
 
-`cache` is a module attribute the page response reads, a `CacheDict` of `Cache-Control` directives, here `public, max-age=300, stale-while-revalidate=60`. A shared cache may keep the page, so the framework keeps everything personal out of its HTML. The CSRF token is not embedded, the runtime fetches it from `/_next/csrf/` before a form posts, and no cookie is set. Consent is not read either, section 14 explains what that means for the tags. A response that sets a cookie anyway is sent with `Cache-Control: private` and a logged warning, so a mistake costs caching rather than leaking one visitor's page to the next.
+`cache` is a module attribute the page response reads, a `CacheDict` of `Cache-Control` directives, here `public, max-age=300, stale-while-revalidate=60`. A shared cache may keep the page, so the framework keeps everything personal out of its HTML. The CSRF token is not embedded, the runtime fetches it from `/_next/csrf/` before a form posts, and no cookie is set. Consent is not read either, section 14 explains what that means for the tags. A response that sets a cookie anyway is sent with `Cache-Control: private` and a logged warning, so a mistake costs caching rather than leaking one visitor's page to the next. The page only offers that cache. `next.middleware.SharedCacheGuardMiddleware`, listed first in `MIDDLEWARE` of [`config/settings.py`](config/settings.py), grants it on the response that leaves the server, after every other middleware has had its say. Without the guard every shared page is sent `private` and `manage.py check` fails with `next.pages.E057`.
 
 The cached HTML carries no CSRF token, so a browser without JavaScript that submits the form gets a 403 from the CSRF middleware, and a `<noscript>` note says so. With the runtime the submit fetches the token first and posts as usual. `Meta.requires_runtime = True` states that contract, and it keeps quiet the system check that warns about a form on a shared page posting without a token. `on_valid` stores a `Lead` row through `create_lead` in [`catalog/services.py`](catalog/services.py) and morphs the `lead-form` zone into a thank-you, and without the partial switch the same envelope falls back to a 303 back to the landing. The category comes from the same `get_object_or_404` lookup the category listing of section 5 runs.
 
-A visitor signs up without an account, so the page declares `page.public()`, the statement that the form is open to everyone on purpose. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+A visitor signs up without an account, so the page declares `page.public()`, the statement that the form is open to everyone on purpose. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 The landing answers its questions in the head too, a plain schema.org dict under `jsonld`:
 
 ```python
 @page.metadata
-def landing_meta(category: Category) -> MetadataDict:
+def landing_meta(current_category: Category) -> MetadataDict:
     meta: MetadataDict = {
-        "title": f"{category.name} deals",
+        "title": f"{current_category.name} deals",
         "canonical": True,
         "jsonld": [faq_node()],
     }
-    if category.tagline:
-        meta["description"] = category.tagline
+    if current_category.tagline:
+        meta["description"] = current_category.tagline
     return meta
 ```
 
@@ -369,7 +365,7 @@ async def picks(product: Product, by: str) -> list[Product]:
 - [`next/urls/markers.py`](../../next/urls/markers.py) ships both the `DUrl` provider for URL path segments and the `DQuery` provider for query-string parameters. The narrative section lives in [`docs/content/topics/dependency-injection.rst`](../../docs/content/topics/dependency-injection.rst).
 - [`next/pages/registry.py`](../../next/pages/registry.py) hosts the `_collect_inherited_context` walk used by `inherit_context=True`.
 - [`next/pages/context.py`](../../next/pages/context.py) hosts the `ContextByDefaultProvider` that injects inherited values into downstream callables by parameter name.
-- [`next/static/collector.py`](../../next/static/collector.py) hosts the static collector that deduplicates co-located component CSS.
+- [`next/assets/collector.py`](../../next/assets/collector.py) hosts the asset collector that deduplicates co-located component CSS.
 - [`next/partial/paging.py`](../../next/partial/paging.py) hosts `NumberPager`, `Paging` and `Window` of section 7, and [`next/partial/more.py`](../../next/partial/more.py) the `{% more %}` tag that reads them.
 - [`next/pages/metadata/`](../../next/pages/metadata/) hosts the metadata chain of section 11, and `Patches.meta()` in [`next/partial/patches.py`](../../next/partial/patches.py) applies the same title template from a handler.
 - [`next/seo/`](../../next/seo/) hosts `@sitemap.items` and `SitemapEntry` of section 12, with the `cache` attribute wrapping its views.

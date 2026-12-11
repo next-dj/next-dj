@@ -6,6 +6,7 @@ from pathlib import Path
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 
+from next.assets.collector import AssetCollector
 from next.defer.ledger import ResponseJobs
 from next.defer.manager import defer_manager
 from next.defer.markers import Delivery
@@ -21,7 +22,6 @@ from next.defer.response import PartialStream, Payloads, strip, wrappers
 from next.defer.state import state_of
 from next.partial.envelope import Envelope
 from next.partial.stream import Streamable, current_streamable
-from next.static.collector import StaticCollector
 
 from .inline import prune
 from .jobs import Holder, StreamSource, boundaries, grant, prepare, reserved
@@ -95,7 +95,7 @@ class PartialRender:
         self.delivered = delivered
         self.sessions: list[ResponseJobs] = []
         self.shell: dict[str, tuple[str | None, str]] = {}
-        self.collector: StaticCollector | None = None
+        self.collector: AssetCollector | None = None
 
     def release(self) -> None:
         """Give back the stream slot no stream response took."""
@@ -104,7 +104,7 @@ class PartialRender:
             slot.release()
 
     def shelve(
-        self, session: ResponseJobs, html: str, collector: StaticCollector | None
+        self, session: ResponseJobs, html: str, collector: AssetCollector | None
     ) -> str:
         """Keep the jobs of `session` for the stream, returning the bare loading UI."""
         self.sessions.append(session)
@@ -195,7 +195,7 @@ def _rendering_of(block: Streamable, request: HttpRequest) -> PartialRender | No
 def streamed(
     request: HttpRequest,
     html: str,
-    collector: StaticCollector | None,
+    collector: AssetCollector | None,
     session: ResponseJobs,
 ) -> str | None:
     """Keep the jobs for the stream of a partial response, returning the loading UI.

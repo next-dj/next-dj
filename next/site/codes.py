@@ -5,7 +5,7 @@ from typing import Final
 from next.checks import CheckCode
 
 
-E_SITE_VALUE_INVALID: Final = CheckCode("next.site.E001")
+E_SITE_VALUE_INVALID: Final = CheckCode("next.site.E002")
 """A `SITE` value is unusable.
 
 It is a `URL` that is no bare http or https origin, one carrying a path, a query, or a

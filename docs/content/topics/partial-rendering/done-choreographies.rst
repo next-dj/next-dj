@@ -5,7 +5,7 @@ Wizard done choreographies
 
 A wizard inside a modal finishes on its last step.
 The request is created, the modal closes, and the list on the page beneath it has to refresh.
-There are two ways to drive that refresh.
+This page compares two ways to drive that refresh.
 
 The opening and the steps are identical for both, see :doc:`scenarios`.
 The two choreographies differ only in what ``done`` returns and how the list gets fresh data.
@@ -37,7 +37,7 @@ The wizard puts the morph of the list's zone into its own response, so one envel
 
 This addresses a zone of a foreign page through ``morph(page=, url_kwargs=)``, the one path the server takes to refresh a host-page zone from a ``done`` step.
 The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the request carries ``X-Next-Origin`` with the path and query string of the page that hosts the layer.
-``resolve_partial_origin`` reads that header back into the ``page_path`` and ``url_kwargs`` the morph needs.
+``resolve_origin(request, OriginSource.HEADER)`` reads that header back into the ``page_path`` and ``url_kwargs`` the morph needs.
 
 .. code-block:: python
    :caption: request/[step]/page.py
@@ -47,8 +47,8 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
    from access.models import AccessRequest
    from django.http import Http404, HttpRequest, HttpResponse
 
-   from next.forms import FormWizard
-   from next.partial import Patches, is_partial_request, resolve_partial_origin
+   from next.forms import FormWizard, OriginSource, resolve_origin
+   from next.partial import Patches, is_partial_request
 
    class AccessRequestWizard(FormWizard):
        def done(
@@ -58,7 +58,7 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
            access_request = AccessRequest.objects.create(**cleaned_data)
            patches = Patches(request).layer_close(result={"id": access_request.pk})
            if is_partial_request(request):
-               origin = resolve_partial_origin(request)
+               origin = resolve_origin(request, OriginSource.HEADER)
                if origin is None or origin.page_path is None:
                    raise Http404
                patches.morph(
@@ -71,7 +71,7 @@ The builder takes ``page=`` and ``url_kwargs=`` alongside ``zone=``, and the req
            )
 
 The ``is_partial_request`` guard keeps the morph out of a plain POST.
-Without ``X-Next-Origin`` the origin falls back to the posted wizard step, which declares no ``request-list`` zone, so an unguarded morph raises ``UnknownZoneError``.
+Without ``X-Next-Origin`` the header source resolves to ``None``, so a plain POST of the step never morphs the list.
 
 The last step answers with all three operations in one envelope.
 
@@ -182,4 +182,4 @@ See also
 .. seealso::
 
    :doc:`scenarios` for the full modal wizard scenario.
-   :doc:`reference` for the ``layer.close`` and ``morph`` verbs and the ``X-Next-Origin`` header.
+   :doc:`/content/ref/partial-protocol` for the ``layer.close`` and ``morph`` verbs and the ``X-Next-Origin`` header.

@@ -13,7 +13,7 @@ A shared UI kit lives in one place, each project pulls components from it, and e
 When to use multi-project layout
 --------------------------------
 
-Use this layout when more than one project needs to share components, layouts, and static assets without duplicating code.
+Use this layout when more than one project needs to share components, layouts, and assets without duplicating code.
 The examples repository uses this shape so that every example project pulls components from ``examples/_shared/``.
 
 For recipes focused on components only, see :doc:`/content/howto/share-components-across-projects`.
@@ -23,7 +23,7 @@ Reach for the single project layout in :doc:`project-layout` when only one Djang
 Directory shape
 ---------------
 
-A typical multi-project repository looks like this.
+``_shared/`` holds the components and static files every project uses, and each project under ``projects/`` keeps its own ``config/`` and ``chrome/`` directory.
 
 .. code-block:: text
    :caption: multi-project tree
@@ -59,11 +59,6 @@ A typical multi-project repository looks like this.
            pages/
              page.py
              template.djx
-
-Two pieces stand out.
-
-- ``_shared/`` holds components and static files that are common to every project.
-- Each project under ``projects/`` has its own ``config/`` and its own ``chrome/`` directory.
 
 DIRS configuration
 ------------------
@@ -117,7 +112,7 @@ The shared directory ships static files alongside components.
    ]
 
 The Django static files finder picks up files from both directories.
-The static collector emits co-located CSS and JS sitting next to any component, page, or layout in either tree.
+The asset collector emits co-located CSS and JS sitting next to any component, page, or layout in either tree.
 
 Shared components convention
 ----------------------------
@@ -184,6 +179,7 @@ Every project then renders inside the same shell.
                "BACKEND": "next.urls.FilePageBackend",
                "DIRS": [str(SHARED_DIR / "chrome")],
                "APP_DIRS": True,
+               "PAGES_DIR": "pages",
            }
        ],
    }

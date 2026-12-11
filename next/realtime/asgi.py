@@ -1,10 +1,13 @@
 """The ASGI WebSocket endpoint that serves the realtime topic protocol."""
 
+import asyncio
 import logging
+import secrets
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Self
 from urllib.parse import urlsplit
 
@@ -22,9 +25,10 @@ from asgiref.typing import (
 )
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
-from django.core.handlers.asgi import ASGIHandler, get_script_prefix
-from django.http import HttpRequest, parse_cookie
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest, get_script_prefix
+from django.http import HttpRequest, HttpResponse, parse_cookie
 from django.http.request import split_domain_port
+from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.http import is_same_domain
 
 from next.caches import SETTINGS, memo
@@ -32,7 +36,7 @@ from next.caches import SETTINGS, memo
 from . import frames
 from .deployment import tunnel_origin_messages, websocket_deployment_messages
 from .frames import Close
-from .limits import SocketLimits
+from .limits import ConnectionLimits, SocketLimits, TokenBucket, heartbeat_seconds
 from .manager import broker_manager
 from .socket import Handshake, SocketPort, TopicSocket
 from .tickets import websocket_path
@@ -48,11 +52,14 @@ class _Origins:
     """Origins in the `CSRF_TRUSTED_ORIGINS` format, exact or with a `*.` subdomain."""
 
     exact: frozenset[str]
-    subdomains: Mapping[str, tuple[str, ...]]
+    subdomains: Mapping[str, Sequence[str]]
 
     @classmethod
     def parse(cls, origins: Iterable[str]) -> Self:
-        """Split entries the way Django's CSRF middleware does."""
+        """Split an explicit allowlist the way Django splits `CSRF_TRUSTED_ORIGINS`.
+
+        Django reads only its setting, so an allowlist of the app needs its own split.
+        """
         exact: set[str] = set()
         subdomains: defaultdict[str, list[str]] = defaultdict(list)
         for origin in origins:
@@ -103,19 +110,12 @@ def _explicit_origins(origins: Sequence[str]) -> _Origins:
 
 @memo(SETTINGS)
 def _trusted_origins() -> _Origins:
-    """Parse `CSRF_TRUSTED_ORIGINS` once per settings state."""
-    return _Origins.parse(settings.CSRF_TRUSTED_ORIGINS)
-
-
-class _SocketRequest(HttpRequest):
-    """A bodiless request whose scheme follows the socket scope, like `ASGIRequest`."""
-
-    def __init__(self, scheme: str) -> None:
-        super().__init__()
-        self._socket_scheme = scheme
-
-    def _get_scheme(self) -> str:
-        return self._socket_scheme
+    """Return `CSRF_TRUSTED_ORIGINS` as Django's CSRF middleware splits it."""
+    middleware = CsrfViewMiddleware(lambda _request: HttpResponse())
+    return _Origins(
+        frozenset(middleware.allowed_origins_exact),
+        middleware.allowed_origin_subdomains,
+    )
 
 
 def _origin(scope: WebSocketScope) -> str | None:
@@ -123,30 +123,26 @@ def _origin(scope: WebSocketScope) -> str | None:
     return ",".join(scope_headers(scope, b"origin")) or None
 
 
-def _request(scope: WebSocketScope) -> HttpRequest:
-    """Build a bodiless request from the scope headers and scheme, like ASGIRequest."""
+def _request(scope: WebSocketScope) -> ASGIRequest:
+    """Return the request of a GET over the handshake scope, as Django builds one.
+
+    The cookie headers arrive joined, which Django 5.2 does not do on its own.
+    """
     secure = scope.get("scheme") in {"wss", "https"}
-    request = _SocketRequest("https" if secure else "http")
-    headers: defaultdict[str, list[str]] = defaultdict(list)
-    for raw_name, raw_value in scope.get("headers", ()):
-        name = raw_name.decode("latin1")
-        if "_" in name:
-            continue
-        key = f"HTTP_{name.upper().replace('-', '_')}"
-        if key != "HTTP_COOKIE":
-            headers[key].append(raw_value.decode("latin1"))
+    headers = [
+        (name, value) for name, value in scope.get("headers", ()) if name != b"cookie"
+    ]
     cookies = cookie_header(scope)
     if cookies:
-        request.META["HTTP_COOKIE"] = cookies
-    request.META.update({key: ",".join(value) for key, value in headers.items()})
-    server = scope.get("server")
-    if server is not None:
-        request.META["SERVER_NAME"] = server[0]
-        request.META["SERVER_PORT"] = str(server[1] or 0)
-    else:
-        request.META["SERVER_NAME"] = "unknown"
-        request.META["SERVER_PORT"] = "0"
-    return request
+        headers.append((b"cookie", cookies.encode("latin1")))
+    request = {
+        **scope,
+        "type": "http",
+        "method": "GET",
+        "scheme": "https" if secure else "http",
+        "headers": headers,
+    }
+    return ASGIRequest(request, BytesIO())
 
 
 def _same_origin(origin: str, request: HttpRequest) -> bool:
@@ -218,7 +214,7 @@ async def _refuse(
 class WebSocketApp:
     """ASGI WebSocket endpoint that serves the realtime topic protocol.
 
-    Creating one marks this process as serving `ws` and reads the limits once.
+    Creating one marks this process as serving `ws`, it serves one event loop.
     """
 
     def __init__(
@@ -234,6 +230,11 @@ class WebSocketApp:
         self._origins = _explicit_origins(origins) if origins is not None else None
         self._http_app = http_app
         self.limits = SocketLimits.configured()
+        self.connections = ConnectionLimits.configured()
+        self._handshakes = TokenBucket(self.connections.rate, self.connections.burst)
+        self._admitted = 0
+        self._live: set[TopicSocket] = set()
+        self._closing = False
         announce_websocket()
         messages = websocket_deployment_messages()
         if origins is not None and self.limits.tunnel is not None:
@@ -282,10 +283,18 @@ class WebSocketApp:
             port, handshake, tunnel=self.tunnel(scope), limits=self.limits
         )
 
+    @property
+    def live(self) -> int:
+        """Return how many sockets this app serves now, the unauthenticated included."""
+        return self._admitted
+
     async def __call__(
         self, scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
     ) -> None:
-        """Check the Origin, accept, authenticate and serve the topic protocol."""
+        """Check the Origin and the admission, accept, authenticate and serve.
+
+        Admission runs before the session is read, so a flood costs no store read.
+        """
         if scope["type"] != "websocket":
             msg = f"WebSocketApp serves WebSocket connections, not {scope['type']}."
             raise ValueError(msg)
@@ -297,6 +306,36 @@ class WebSocketApp:
             return
         await send({"type": "websocket.accept", "subprotocol": None, "headers": []})
         port = _Port(send)
+        refusal = self._refusal()
+        if refusal is not None:
+            frame, code = refusal
+            with suppress(OSError):
+                await port.send(frame)
+            await port.close(code)
+            return
+        self._admitted += 1
+        try:
+            await self._serve(scope, receive, port)
+        finally:
+            self._admitted -= 1
+
+    def _refusal(self) -> tuple[str, Close] | None:
+        """Return the frame and code that turn a handshake away, None to admit it."""
+        if self._closing:
+            return frames.going_away(self._retry()), Close.GOING_AWAY
+        cap = self.connections.cap
+        if (cap is not None and self._admitted >= cap) or not self._handshakes.take():
+            return frames.busy(self._retry()), Close.TRY_AGAIN
+        return None
+
+    def _retry(self) -> int:
+        """Return a random reconnect delay in milliseconds, up to `RECONNECT`."""
+        return 1 + secrets.randbelow(max(1, int(self.connections.reconnect * 1000)))
+
+    async def _serve(
+        self, scope: WebSocketScope, receive: ASGIReceiveCallable, port: "_Port"
+    ) -> None:
+        """Authenticate an admitted socket and serve it, tracked until it ends."""
         try:
             handshake = await self.authenticate(scope)
         except Exception:
@@ -308,7 +347,29 @@ class WebSocketApp:
                 await port.send(frames.error("auth"))
             await port.close(Close.SESSION)
             return
-        await self.topic_socket(port, handshake, scope).serve(_Inbound(receive))
+        socket = self.topic_socket(port, handshake, scope)
+        self._live.add(socket)
+        try:
+            await socket.serve(_Inbound(receive))
+        finally:
+            self._live.discard(socket)
+
+    async def shutdown(self) -> None:
+        """Send every live socket away with 1001 and its own random reconnect delay.
+
+        New handshakes are turned away too, each socket gets two heartbeats to unwind.
+        """
+        self._closing = True
+        leaving = [
+            asyncio.ensure_future(socket.going_away(self._retry()))
+            for socket in tuple(self._live)
+        ]
+        if leaving:
+            _done, pending = await asyncio.wait(
+                leaving, timeout=2 * heartbeat_seconds()
+            )
+            for task in pending:
+                task.cancel()
 
 
 class _Application:
@@ -379,7 +440,7 @@ class _Application:
         An app that fails or sends nothing rejects it, as plain Django is known to.
         """
         if type(self.http_app) is ASGIHandler:
-            await _answer_lifespan(receive, send, None)
+            await _answer_lifespan(receive, send, None, self.websocket)
             return
         pending: ASGIReceiveEvent | None = None
         answered = False
@@ -393,7 +454,7 @@ class _Application:
             nonlocal answered
             answered = True
             if message["type"] == "lifespan.shutdown.complete":
-                message = await _close_broker()
+                message = await _shut_down(self.websocket)
             await send(message)
 
         try:
@@ -403,26 +464,28 @@ class _Application:
                 raise
             logger.debug("The HTTP app rejected lifespan", exc_info=True)
         if not answered:
-            await _answer_lifespan(receive, send, pending)
+            await _answer_lifespan(receive, send, pending, self.websocket)
 
 
 async def _answer_lifespan(
     receive: ASGIReceiveCallable,
     send: ASGISendCallable,
     pending: ASGIReceiveEvent | None,
+    websocket: WebSocketApp,
 ) -> None:
-    """Complete startup at once and close the broker on shutdown."""
+    """Complete startup at once and shut the realtime side down on shutdown."""
     message = pending if pending is not None else await receive()
     while message["type"] != "lifespan.shutdown":
         await send({"type": "lifespan.startup.complete"})
         message = await receive()
-    await send(await _close_broker())
+    await send(await _shut_down(websocket))
 
 
-async def _close_broker() -> (
-    LifespanShutdownCompleteEvent | LifespanShutdownFailedEvent
-):
-    """Drain the tunneled apps, close the broker and report the shutdown."""
+async def _shut_down(
+    websocket: WebSocketApp,
+) -> LifespanShutdownCompleteEvent | LifespanShutdownFailedEvent:
+    """Send the sockets away, drain the tunneled apps, close the broker, report."""
+    await websocket.shutdown()
     await drain()
     try:
         await broker_manager.aclose()

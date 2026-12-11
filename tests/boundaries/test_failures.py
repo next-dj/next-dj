@@ -16,6 +16,8 @@ from django.http.multipartparser import MultiPartParserError
 from django.template import Context, Template
 from django.test import override_settings
 
+from next.assets import AssetCollector, ScriptInjectionPolicy
+from next.assets.assets import CollectedAsset
 from next.boundaries import contain
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import (
@@ -30,8 +32,6 @@ from next.boundaries.failures import (
     shown_source,
     unrun_error,
 )
-from next.static import ScriptInjectionPolicy, StaticCollector
-from next.static.assets import StaticAsset
 from next.testing import override_next_settings
 from tests.support.boundaries import RecordingErrorUI, defer_errors, raising
 
@@ -69,10 +69,10 @@ class TestSettings:
     """`BOUNDARIES` switches raising, reporting and the DEBUG detail."""
 
     def test_raise_reraises_after_the_rollback(self) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
 
         def render() -> str:
-            collector.add(StaticAsset(url="/failed.css", kind="css"))
+            collector.add(CollectedAsset(url="/failed.css", kind="css"))
             raise ValueError(LOUD)
 
         error_ui = RecordingErrorUI()
@@ -281,12 +281,12 @@ class TestCatchRules:
 def script_policy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[[ScriptInjectionPolicy], None]:
-    """Return a setter of the injection policy the static manager reports."""
+    """Return a setter of the injection policy the asset manager reports."""
 
     def use(policy: ScriptInjectionPolicy) -> None:
         builder = SimpleNamespace(policy=policy)
         monkeypatch.setattr(
-            "next.static.ports.get_static_manager",
+            "next.assets.ports.get_asset_manager",
             lambda: SimpleNamespace(script_builder=lambda: builder),
         )
 

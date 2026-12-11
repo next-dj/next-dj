@@ -3,6 +3,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from next.assets.runtime import ROUTER_CHUNK_KEY, ROUTER_PAYLOAD_KEY
 from next.ports import page_scripts
 from next.router.render import (
     PAGE_ASSET_ATTR,
@@ -11,7 +12,6 @@ from next.router.render import (
     router_render,
     speculation_tag,
 )
-from next.static.runtime import ROUTER_CHUNK_KEY, ROUTER_PAYLOAD_KEY
 from next.testing import override_next_settings
 from tests.support.ports import StubRender
 

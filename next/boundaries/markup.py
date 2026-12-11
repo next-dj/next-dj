@@ -11,7 +11,7 @@ from django.utils.html import escape
 from django.utils.translation import gettext
 
 from next.conf.boundaries import boundary_settings
-from next.utils import open_elements, root_ends, root_miss
+from next.html import open_elements, root_ends, root_miss
 from next.wire import (
     BOUNDARY_ATTR,
     DETAIL_ATTR,
@@ -27,7 +27,7 @@ from .reporting import failure_log
 
 
 if TYPE_CHECKING:
-    from next.static.collector import StaticCollector
+    from next.assets.collector import AssetCollector
 
 
 _RETRY_BUNDLE: Final = "boundaries"
@@ -236,7 +236,7 @@ def wrapped(
     return wrap(tag, error_attributes(ident, kind, digest, source), body, _PLAIN)
 
 
-def note_retry(collector: StaticCollector | None, body: str, token: str) -> None:
+def note_retry(collector: AssetCollector | None, body: str, token: str) -> None:
     """Record the `defer` bundle an error UI offering a retry needs.
 
     A retry token on its wrapper or a start tag carrying the retry attribute offers one.

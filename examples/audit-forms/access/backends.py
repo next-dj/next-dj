@@ -1,21 +1,34 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, cast
 
-from django.urls import Resolver404, resolve
+from django.http import HttpRequest
 
 from access.forms import POLICY_FIELD
 from access.models import AuditEntry
-from next.forms import RegistryFormActionBackend
+from next.forms import RegistryFormActionBackend, resolve_origin
 
 
 if TYPE_CHECKING:
-    from django.http import HttpRequest, HttpResponse
+    from django.http import HttpResponse
+
+    from access.models import AccessRequest
 
 
 _RESERVED_FORM_KEYS = frozenset(
     {"csrfmiddlewaretoken", "_next_form_origin", POLICY_FIELD}
 )
+
+
+class FilingRequest(HttpRequest):
+    """A request whose handler filed an access request during this dispatch."""
+
+    filed_request_id: int
+
+
+def note_filing(request: HttpRequest, access_request: AccessRequest) -> None:
+    """Name the request this dispatch filed, for the `dispatched` row that follows."""
+    cast("FilingRequest", request).filed_request_id = access_request.pk
 
 
 def _safe_form_payload(request: HttpRequest) -> dict[str, list[str]]:
@@ -30,56 +43,41 @@ def _safe_form_payload(request: HttpRequest) -> dict[str, list[str]]:
     }
 
 
-def _step_from_origin(request: HttpRequest) -> str:
-    """Recover the active wizard step by resolving the posted origin URL."""
-    origin = request.POST.get("_next_form_origin", "")
-    path = origin.partition("?")[0]
-    if not path.startswith("/"):
+def _origin_step(request: HttpRequest) -> str:
+    """Return the wizard step the posted origin page serves, empty outside a wizard."""
+    origin = resolve_origin(request)
+    if origin is None:
         return ""
-    try:
-        match = resolve(path)
-    except Resolver404:
-        return ""
-    return str(match.kwargs.get("step", ""))
+    return str(origin.url_kwargs.get("step", ""))
 
 
 class AuditedFormActionBackend(RegistryFormActionBackend):
-    """Registry backend that writes backend-sourced `AuditEntry` rows per dispatch."""
+    """Registry backend that writes backend-sourced `AuditEntry` rows per POST."""
 
     def dispatch(self, request: HttpRequest, uid: str) -> HttpResponse:
-        """Wrap the registry dispatch with `request_started` and `dispatched` rows."""
+        """Wrap a POST dispatch with `request_started` and `dispatched` rows.
+
+        Any other method writes nothing, since a read must leave no trace to flood.
+        """
         action_name = self.action_name(uid)
-        if action_name is None:
+        if action_name is None or request.method != "POST":
             return super().dispatch(request, uid)
-        step = _step_from_origin(request) if request.method == "POST" else ""
-        payload: dict[str, Any] = (
-            _safe_form_payload(request) if request.method == "POST" else {}
-        )
+        step = _origin_step(request)
         AuditEntry.objects.create(
             action_name=action_name,
             kind=AuditEntry.KIND_REQUEST_STARTED,
             source=AuditEntry.SOURCE_BACKEND,
             step=step,
-            payload=payload,
+            payload=_safe_form_payload(request),
         )
         response = super().dispatch(request, uid)
-        request_id = _consume_just_created(request)
         AuditEntry.objects.create(
             action_name=action_name,
             kind=AuditEntry.KIND_DISPATCHED,
             source=AuditEntry.SOURCE_BACKEND,
-            request_id=request_id,
+            request_id=getattr(request, "filed_request_id", None),
             step=step,
             response_status=response.status_code,
             payload={"redirect": response.get("Location", "")},
         )
         return response
-
-
-def _consume_just_created(request: HttpRequest) -> int | None:
-    """Pop the per-request correlation id stored by the form handler."""
-    raw = request.session.pop("access_request_just_created", None)
-    if raw is None:
-        return None
-    request.session.modified = True
-    return int(raw)

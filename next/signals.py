@@ -3,6 +3,13 @@
 Import from here when one module subscribes to several subsystems at once.
 """
 
+from next.assets.signals import (
+    asset_backend_loaded,
+    asset_registered,
+    asset_unresolved,
+    collector_finalized,
+    html_injected,
+)
 from next.boundaries.signals import boundary_failed
 from next.components.signals import (
     component_backend_loaded,
@@ -10,12 +17,18 @@ from next.components.signals import (
     component_rendered,
     components_registered,
 )
-from next.compression.signals import compression_backend_loaded
+from next.compression.signals import (
+    coding_negotiated,
+    compression_backend_loaded,
+    response_compressed,
+)
 from next.conf.signals import settings_reloaded
 from next.consent.signals import consent_backend_loaded
 from next.defer.signals import (
     boundary_job_finished,
     boundary_job_started,
+    boundary_jobs_cut,
+    boundary_jobs_hung,
     boundary_settled,
     boundary_state_written,
     boundary_token_rejected,
@@ -24,7 +37,7 @@ from next.defer.signals import (
     page_stream_declined,
     page_stream_opened,
 )
-from next.deps.signals import provider_registered
+from next.deps.signals import batch_finished, batch_started, provider_registered
 from next.forms.signals import (
     action_dispatched,
     action_registered,
@@ -38,6 +51,7 @@ from next.forms.signals import (
 from next.pages.signals import (
     context_registered,
     metadata_registered,
+    page_access_denied,
     page_rendered,
     template_loaded,
 )
@@ -51,9 +65,12 @@ from next.partial.signals import (
     zone_registered,
     zone_rendered,
 )
+from next.permissions.signals import permission_registered
 from next.realtime.signals import (
     broker_backend_loaded,
+    message_dropped,
     message_published,
+    publish_failed,
     stream_subscribed,
     stream_unsubscribed,
     upstream_received,
@@ -61,19 +78,13 @@ from next.realtime.signals import (
 )
 from next.router.signals import (
     navigation_rendered,
-    prefetch_shed,
     router_backend_loaded,
     router_cleared,
+    zone_shed,
 )
 from next.scripts.signals import scripts_registered
-from next.seo.signals import sitemap_backend_loaded
+from next.seo.signals import sitemap_backend_loaded, sitemap_items_registered
 from next.server.signals import watch_specs_ready
-from next.static.signals import (
-    asset_registered,
-    collector_finalized,
-    html_injected,
-    static_backend_loaded,
-)
 from next.urls.signals import (
     intercept_registered,
     page_backend_loaded,
@@ -85,14 +96,21 @@ from next.urls.signals import (
 __all__ = [
     "action_dispatched",
     "action_registered",
+    "asset_backend_loaded",
     "asset_registered",
+    "asset_unresolved",
+    "batch_finished",
+    "batch_started",
     "boundary_failed",
     "boundary_job_finished",
     "boundary_job_started",
+    "boundary_jobs_cut",
+    "boundary_jobs_hung",
     "boundary_settled",
     "boundary_state_written",
     "boundary_token_rejected",
     "broker_backend_loaded",
+    "coding_negotiated",
     "collector_finalized",
     "component_backend_loaded",
     "component_registered",
@@ -109,9 +127,11 @@ __all__ = [
     "html_injected",
     "intercept_access_denied",
     "intercept_registered",
+    "message_dropped",
     "message_published",
     "metadata_registered",
     "navigation_rendered",
+    "page_access_denied",
     "page_backend_loaded",
     "page_rendered",
     "page_stream_closed",
@@ -119,8 +139,10 @@ __all__ = [
     "page_stream_opened",
     "partial_backend_loaded",
     "patch_op_registered",
-    "prefetch_shed",
+    "permission_registered",
     "provider_registered",
+    "publish_failed",
+    "response_compressed",
     "route_registered",
     "router_backend_loaded",
     "router_cleared",
@@ -128,9 +150,9 @@ __all__ = [
     "scripts_registered",
     "settings_reloaded",
     "sitemap_backend_loaded",
+    "sitemap_items_registered",
     "sse_stream_closed",
     "sse_stream_opened",
-    "static_backend_loaded",
     "stream_subscribed",
     "stream_unsubscribed",
     "template_loaded",
@@ -142,4 +164,5 @@ __all__ = [
     "wizard_step_submitted",
     "zone_registered",
     "zone_rendered",
+    "zone_shed",
 ]

@@ -1,6 +1,5 @@
 """The path rule the active-link pass and the breadcrumb trail mark links by."""
 
-import functools
 import re
 from collections.abc import Callable, Collection
 from typing import Final
@@ -50,7 +49,7 @@ def _recode(segment: str) -> str:
     return quote(decoded, safe=_SEGMENT_SAFE, errors="surrogateescape")
 
 
-_recoded: Final = functools.lru_cache(maxsize=_SEGMENT_MEMO)(_recode)
+_recoded: Final = pure_cache(_SEGMENT_MEMO)(_recode)
 
 
 def normal_path(location: str) -> str:

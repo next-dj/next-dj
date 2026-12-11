@@ -10,7 +10,7 @@ Management commands
 Module summary
 --------------
 
-The ``next`` application ships five management commands, and ``manage.py help`` lists them under ``[next]``.
+The ``next`` application ships its own management commands, and ``manage.py help`` lists them under ``[next]``.
 ``routes`` prints the page routes, ``permissions`` prints the access rule of every endpoint, and ``showmetadata`` is a thin shell over the metadata of ``next.pages``.
 ``realtime`` publishes to realtime topics and reads what the broker holds, and ``runserver`` serves the project over ASGI with the realtime WebSocket once the ``DEV_SERVER`` it names is installed, uvicorn by default.
 Every command runs the system checks first like any Django command, so ``--skip-checks`` prints the table of a project whose checks fail.
@@ -18,7 +18,7 @@ Every command runs the system checks first like any Django command, so ``--skip-
 routes
 ------
 
-``manage.py routes`` prints one row per routed page, in resolution order, with four columns, and a fifth when an intercepting page is listed.
+``manage.py routes`` prints one row per routed page, in resolution order, with the columns below, ``Intercept`` only when an intercepting page is listed.
 
 .. list-table::
    :header-rows: 1
@@ -61,7 +61,7 @@ Under :func:`~django.conf.urls.i18n.i18n_patterns` a URL carries the prefix of `
 permissions
 -----------
 
-``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the URLconf, with four columns.
+``manage.py permissions`` prints the access rule of every page, every intercepting page, every action, every component whose ``component.py`` declares access, and every other view of the URLconf, with the columns below.
 
 .. list-table::
    :header-rows: 1
@@ -141,6 +141,7 @@ permissions
    component  admin_toolbar                                               perm notes.moderate                                                      notes/pages/_components/admin_toolbar/component.py
    view       /sw.js                                                      no login                                                                 login_not_required (config.pwa.worker)
    view       /_next/csrf/                                                public                                                                   public (next.csrf.csrf_view)
+   view       /_next/routes/<str:digest>/                                 public                                                                   public (next.urls.scope.scope_view)
    view       /exports/                                                   ?                                                                        config.views.exports
    view       /_next/form/<str:uid>/                                      per action                                                               see the action rows
 
@@ -156,6 +157,7 @@ The ``view`` rows walk the patterns of ``django.urls.get_resolver()`` through ev
 They show without the middleware too, as ``?`` for a view that decides access in its own code, a view behind Django's :func:`~django.contrib.auth.decorators.login_required` among them, so the table lists everything the project answers.
 ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` closes the pages and the actions alone, so ``/exports/`` above reads ``?`` under the key, and a listed ``LoginRequiredMiddleware`` would make it ``login (middleware)``.
 ``/sw.js`` reads ``no login`` rather than ``public``, since ``login_not_required`` tells only that the middleware lets the view through, while ``/_next/csrf/`` is a view of the framework that answers anyone.
+``/_next/routes/<str:digest>/`` reads ``public`` too, since it answers anyone with the route table of the pages that visitor may open.
 The ``/_next/form/<str:uid>/`` endpoint is open to the middleware, yet it reads ``per action``, since the dispatcher applies the rule of each action its ``action`` row shows.
 The dispatch view carries a ``next_access_kind`` attribute naming the kind of rows that decide it, which is how the table tells it from a view that asks no login.
 
@@ -226,7 +228,7 @@ A refused topic, payload, cursor or broker raises ``ConsoleError`` from ``next.r
    poll:2  -
 
 A topic name follows the rules of :doc:`realtime`, so a malformed name or one under ``next:`` is an error before the broker is reached, and a broker that cannot be reached is an error naming the cause.
-``MemoryBroker`` keeps its topics inside one process, so ``publish`` under it is an error that points to a shared broker such as ``RedisBroker``, and the three reads warn on stderr that they read no server's state.
+``MemoryBroker`` keeps its topics inside one process, so ``publish`` under it is an error that points to a shared broker such as ``RedisBroker``, and the read actions warn on stderr that they read no server's state.
 Code that runs inside the server process calls ``next.realtime.publish`` directly.
 
 runserver

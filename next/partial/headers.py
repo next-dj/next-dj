@@ -1,6 +1,7 @@
 """Partial-request headers, intent parsing, and Vary stamping."""
 
 import enum
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -8,11 +9,11 @@ from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 
 from next.caches import pure_cache
-from next.forms.uid import validated_origin_path
-from next.requests import PrefetchDepth, next_of
+from next.forms.uid import ORIGIN_HEADER as ORIGIN, validated_origin_path
+from next.requests import PrefetchDepth, cross_site, next_of
 from next.transactions.policy import SAFE_METHODS
 from next.utils import meta_key
-from next.wire import REQUEST_FLAG
+from next.wire import REQUEST_FLAG, SEC_FETCH_SITE
 
 
 if TYPE_CHECKING:
@@ -25,10 +26,9 @@ MERGE = "X-Next-Merge"
 VERSION = "X-Next-Version"
 PROTOCOL = "X-Next-Protocol"
 REQUEST_ID = "X-Next-Request-Id"
-ORIGIN = "X-Next-Origin"
 
-# The response echoes the version under the same name the request asserts it.
-RESPONSE_VERSION = VERSION
+SLUG: Final = re.compile(r"[A-Za-z0-9_-]+")
+"""The ASCII name a zone or a pager takes, kept whole in a comma-joined header."""
 
 CONTENT_TYPE = "application/vnd.next.patches+json"
 ACCEPT = "application/vnd.next.patches+json, text/html;q=0.9"
@@ -41,8 +41,6 @@ STREAM = "X-Next-Stream"
 
 BOUNDARIES = "X-Next-Boundaries"
 """The response header listing the boundaries a `DEBUG` page streams."""
-
-SEC_FETCH_SITE = "Sec-Fetch-Site"
 
 NAVIGATE = "X-Next-Navigate"
 LAYOUTS = "X-Next-Layouts"
@@ -87,10 +85,12 @@ class MergeMode(enum.StrEnum):
 class PartialIntent:
     """Parsed partial-request headers naming what the client asks for.
 
-    Without the `X-Next-Request` switch every derived field stays empty. `layer` holds
-    the host page path of the layer an unsafe request was submitted from.
+    `safe` and `cross_site` hold the one trust verdict of any request, and the rest stay
+    empty without `X-Next-Request`. `layer` is the host page of a submit from a layer.
     """
 
+    safe: bool = True
+    cross_site: bool = False
     partial: bool = False
     zones: tuple[str, ...] = ()
     validate_fields: tuple[str, ...] = ()
@@ -105,8 +105,11 @@ class PartialIntent:
     layer: str | None = None
 
 
-# Every field is immutable and empty, so non-partial requests share one instance.
-_NOT_PARTIAL = PartialIntent()
+# Every field is immutable, so non-partial requests share one instance per verdict.
+_NOT_PARTIAL: Final = tuple(
+    tuple(PartialIntent(safe=safe, cross_site=foreign) for foreign in (False, True))
+    for safe in (False, True)
+)
 
 
 def _split_names(raw: str | None) -> tuple[str, ...]:
@@ -142,16 +145,20 @@ _LAYOUTS_KEY: Final = meta_key(LAYOUTS)
 def _parse_intent(request: "HttpRequest") -> PartialIntent:
     """Parse the partial-request headers of a request into an intent."""
     meta = request.META
+    safe = request.method in SAFE_METHODS
+    foreign = cross_site(request)
     if meta.get(_FLAG_KEY) != "1":
-        return _NOT_PARTIAL
+        return _NOT_PARTIAL[safe][foreign]
     navigate = meta.get(_NAVIGATE_KEY) == "1"
     zones = _split_names(meta.get(_ZONE_KEY))
     wire = meta.get(_PREFETCH_KEY) if navigate or zones else None
     depth = _WIRE_DEPTHS.get(wire) if wire is not None else None
     origin = meta.get(_ORIGIN_KEY)
     # Only a submission from a layer sends the origin on an unsafe method.
-    layer = None if request.method in SAFE_METHODS else validated_origin_path(origin)
+    layer = None if safe else validated_origin_path(origin)
     return PartialIntent(
+        safe=safe,
+        cross_site=foreign,
         partial=True,
         zones=zones,
         validate_fields=_split_names(meta.get(_VALIDATE_KEY)),
@@ -250,9 +257,12 @@ __all__ = [
     "EVENT_STREAM",
     "LAYOUTS",
     "NAVIGATE",
+    "ORIGIN",
     "PREFETCH",
+    "REQUEST_FLAG",
     "ROUTER",
     "SEC_FETCH_SITE",
+    "SLUG",
     "STREAM_ACCEPT",
     "STREAM_VARY",
     "VARY_HEADERS",

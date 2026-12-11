@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
@@ -13,7 +12,7 @@ from django.core.checks import CheckMessage, Tags
 from next.checks import NEXT, SEO, register
 from next.checks.common import RegistrationSubject, registration_file_errors
 from next.deps.markers import unwrap_annotated
-from next.introspect import callable_name
+from next.introspect import callable_name, signature_of
 from next.pages.checks.contexts import annotation_mismatch, load_routed_pages
 from next.pages.codes import (
     E_METADATA_CALLABLE_RETURN_INVALID,
@@ -175,7 +174,7 @@ def check_metadata_callable_returns_mapping(
 def _parent_parameters(func: Callable[..., Any]) -> list[str]:
     """Return the parameters of `func` annotated `Metadata`, which nothing fills."""
     try:
-        parameters = inspect.signature(func).parameters.values()
+        parameters = signature_of(func).parameters.values()
     except (TypeError, ValueError):
         return []
     return [

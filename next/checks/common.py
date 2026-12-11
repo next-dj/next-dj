@@ -1,35 +1,14 @@
-"""Shared helpers used by per-subpackage system-check modules.
-
-It also re-exports the discovery helpers and the `next.conf` errors and path probes.
-"""
+"""Shared helpers used by per-subpackage system-check modules."""
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
-from django.conf import settings
-
-from next.caches import IdentityMemo
-from next.conf.checks import error_for_wrong_shape, errors_for_unknown_keys
-from next.conf.defaults import USER_SETTING
-from next.conf.imports import callable_problem, class_problem, import_backend_class
-from next.discovery import (
-    PageRootsError,
-    discover_page_registrations,
-    first_visit,
-    get_page_roots,
-    get_pages_directories,
-    get_route_manager,
-    iter_page_tree_component_folders,
-    iter_scanned_page_pairs,
-    iter_scanned_pages,
-    page_tree_skip_names,
-    read_page_roots,
-    reset_route_manager_cache,
-)
+from next.caches import IdentityMemo, Source
+from next.conf.settings import user_settings
 from next.errors import AsyncCallableError
+from next.introspect import signature_of
 
 
 if TYPE_CHECKING:
@@ -50,10 +29,10 @@ WALK_HINT = (
 def raw_scope(name: str) -> Mapping[str, object] | None:
     """Return the `NEXT_FRAMEWORK[name]` mapping as written, `None` when it is no dict.
 
-    A `NEXT_FRAMEWORK` that is no dict is `next.conf.E003`, a scope `next.conf.E002`.
+    A `NEXT_FRAMEWORK` that is no dict is `next.conf.E006`, a scope `next.conf.E005`.
     """
-    raw = getattr(settings, USER_SETTING, None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return None
     scope = raw.get(name)
     return scope if isinstance(scope, dict) else None
@@ -65,7 +44,7 @@ def takes_request(func: Callable[..., Any]) -> bool:
     A callable whose signature cannot be inspected counts as taking the request.
     """
     try:
-        inspect.signature(func).bind(None)
+        signature_of(func).bind(None)
     except TypeError:
         return False
     except ValueError:
@@ -73,24 +52,24 @@ def takes_request(func: Callable[..., Any]) -> bool:
     return True
 
 
+CHECK_RUN: Final = Source("check run")
+"""Moves when a check run starts over, so every run memo builds from disk again."""
+
+
 class RunMemo[T](IdentityMemo[T]):
-    """Hold one value a check run builds once, dropped by `forget_run_memos`."""
+    """Hold one value a check run builds once, dropped when `CHECK_RUN` moves."""
 
     __slots__ = ()
 
     def __init__(self) -> None:
-        """Start empty and register with `forget_run_memos`."""
+        """Start empty and attach to `CHECK_RUN`."""
         super().__init__()
-        _RUN_MEMOS.append(self)
-
-
-_RUN_MEMOS: list[RunMemo[Any]] = []
+        CHECK_RUN.attach(self.forget)
 
 
 def forget_run_memos() -> None:
     """Drop the value of every run memo, so the next run rebuilds from disk."""
-    for memo in _RUN_MEMOS:
-        memo.forget()
+    CHECK_RUN.move()
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,33 +209,17 @@ def _by_paths(record: tuple[Path, Path, str]) -> tuple[str, str, str]:
 
 
 __all__ = [
+    "CHECK_RUN",
     "WALK_HINT",
     "DeclaringCall",
-    "PageRootsError",
     "RegistrationSubject",
     "RunMemo",
     "async_callable_error",
     "async_refusal",
-    "callable_problem",
-    "class_problem",
-    "discover_page_registrations",
-    "error_for_wrong_shape",
-    "errors_for_unknown_keys",
-    "first_visit",
     "forget_run_memos",
-    "get_page_roots",
-    "get_pages_directories",
-    "get_route_manager",
-    "import_backend_class",
-    "iter_page_tree_component_folders",
-    "iter_scanned_page_pairs",
-    "iter_scanned_pages",
     "misplaced_error",
     "misplaced_errors",
-    "page_tree_skip_names",
     "raw_scope",
-    "read_page_roots",
     "registration_file_errors",
-    "reset_route_manager_cache",
     "takes_request",
 ]

@@ -33,7 +33,7 @@ and place, which the message names, the first page reaching a `{% has_perm %}` n
 else its component template, and a name a variable carries is not read. A
 `{% has_perm %}` name and a declared name are judged in every project, while the guard
 of a form or an `@action` is judged only in a project that declares access, as for
-`next.forms.W013`. A permission django-rules registers counts as known while
+`next.forms.W018`. A permission django-rules registers counts as known while
 `rules.permissions.ObjectPermissionBackend` is listed in `AUTHENTICATION_BACKENDS`.
 Silent while `django.contrib.auth` is not installed, which `next.forms.W008` reports for
 a form action. A model permission counts as known when a model class declares it,

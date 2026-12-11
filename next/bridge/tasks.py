@@ -1,10 +1,11 @@
 """Work run once by its first claimant, and calls run in an empty context."""
 
-import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextvars import Context
 from typing import Any
+
+from next.caches import ForkLock, lock
 
 
 def contextless[**P, R](
@@ -28,13 +29,13 @@ class StealableTask[R]:
     def __init__(self, call: Callable[[], R]) -> None:
         """Hold `call` for its claimant."""
         self._call = call
-        self._claim = threading.Lock()
-        self._hook: tuple[Callable[[], object], threading.Lock] | None = None
+        self._claim = lock()
+        self._hook: tuple[Callable[[], object], ForkLock] | None = None
         self.future: Future[R] = Future()
 
     def when_claimed(self, hook: Callable[[], object]) -> None:
         """Call `hook` once, when the work is claimed or its future ends unclaimed."""
-        self._hook = (hook, threading.Lock())
+        self._hook = (hook, lock())
         self.future.add_done_callback(self._ended)
         if self._claim.locked():
             self._fire()

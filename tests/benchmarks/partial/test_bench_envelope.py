@@ -24,6 +24,11 @@ _INVALID_ACTION = "bench_partial_invalid_action"
 
 
 class _RenameForm(Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     title = forms.CharField(max_length=100)
 
 
@@ -93,11 +98,12 @@ class TestBenchShapeInvalid:
                 file_path=str(page_file),
                 scope="page",
                 form_class=_RenameForm,
+                public=True,
             )
         )
         form = _RenameForm(data={"title": ""})
         form.is_valid()
-        uid = str(backend.get_meta(_INVALID_ACTION)["uid"])
+        uid = backend.get_meta(_INVALID_ACTION).uid
         outcome = ActionOutcome(
             kind=ActionOutcomeKind.INVALID,
             action_name=_INVALID_ACTION,

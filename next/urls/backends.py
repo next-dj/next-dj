@@ -5,21 +5,23 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, cast, override
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast, override
 
 from django.apps import apps
 from django.core.exceptions import AppRegistryNotReady, ImproperlyConfigured
 
-from next.caches import DEFAULT_CACHE_SIZE, ROUTES, SETTINGS, memo
+from next.caches import DEFAULT_CACHE_SIZE, ROUTES, SETTINGS, KeyedMemo, memo
 from next.conf import next_framework_settings
 from next.intercept import Intercept, intercepts
 from next.pages import page
+from next.pages.access import static_gate
 from next.pages.loaders import has_body, load_page_module, renders_itself
+from next.permissions.access import holds, signed_in
 from next.ports import page_views_slot
 from next.utils import (
-    InterceptPage,
     PageRoot,
     classify_dirs_entries,
+    is_framework_app,
     is_within,
     resolve_base_dir,
     resolved_tree,
@@ -35,29 +37,22 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Mapping
 
     from django.apps import AppConfig
+    from django.http import HttpRequest
     from django.urls import URLPattern, URLResolver
 
+    from next.grammar import InterceptPage
+
+    from .scope import ScopeRow
     from .urlconf import MountPoint, UrlconfMounts
 
 
 logger = logging.getLogger(__name__)
-
-# Django's own apps and the framework's `next/pages` package hold no project pages.
-_NON_PAGE_APP_ROOTS = ("django", "next")
 
 FILE_ROUTER_CONFIG_KEYS = ("PAGES_DIR", "APP_DIRS", "OPTIONS", "DIRS")
 """The keys a file router entry carries beside BACKEND, OPTIONS and DIRS optional."""
 
 _REQUIRED_CONFIG_KEYS = ("PAGES_DIR", "APP_DIRS")
 """The keys an entry cannot leave out, since a partial entry is a settings mistake."""
-
-
-def _is_framework_app(app_name: str) -> bool:
-    """Whether the dotted app name belongs to Django or to next itself."""
-    return any(
-        app_name == root or app_name.startswith(f"{root}.")
-        for root in _NON_PAGE_APP_ROOTS
-    )
 
 
 def is_plain_subdir(name: str) -> bool:
@@ -106,15 +101,9 @@ class _InstalledApps(dict[str, Path]):
         self.labels = {config.name: config.label for config in configs}
 
 
-class _InstalledAppsMemo:
-    """The snapshot of the app registry the last read built."""
-
-    def __init__(self) -> None:
-        """Start with no snapshot."""
-        self.held: _InstalledApps | None = None
-
-
-_installed_apps = _InstalledAppsMemo()
+_installed_apps: Final[KeyedMemo[tuple[AppConfig, ...], _InstalledApps]] = KeyedMemo(
+    depends=()
+)
 
 
 def _installed_app_directories() -> _InstalledApps:
@@ -132,10 +121,7 @@ def _installed_app_directories() -> _InstalledApps:
             "into or after AppConfig.ready()."
         )
         return _InstalledApps(())
-    held = _installed_apps.held
-    if held is None or held.configs != configs:
-        held = _installed_apps.held = _InstalledApps(configs)
-    return held
+    return _installed_apps.get(configs, _InstalledApps)
 
 
 class _RoutedView(Protocol):
@@ -188,12 +174,10 @@ def _narrow_file_router_options(options: object) -> dict[str, Any]:
     if not isinstance(options, dict):
         return {}
     cp = options.get("context_processors")
-    if not isinstance(cp, list):
-        cp = []
-    cp = [x for x in cp if isinstance(x, str)]
-    if not cp:
+    if not isinstance(cp, list | tuple):
         return {}
-    return {"context_processors": cp}
+    kept = [x for x in cp if isinstance(x, str)]
+    return {"context_processors": kept} if kept else {}
 
 
 class FilePageBackend(PageBackend):
@@ -405,7 +389,7 @@ class FilePageBackend(PageBackend):
         The snapshot comes from the caller, so nothing below opens the registry again.
         """
         for app_name in directories:
-            if not _is_framework_app(app_name):
+            if not is_framework_app(app_name):
                 yield app_name
 
     def _get_app_pages_path(
@@ -542,4 +526,50 @@ class FilePageBackend(PageBackend):
         yield from dispatcher.walk(pages_path, on_intercept=on_intercept)
 
 
-__all__ = ["FilePageBackend", "PageBackend"]
+type RowGate = bool | frozenset[frozenset[str]]
+"""Who gets a row, everyone or no one, else a visitor holding all of any one set."""
+
+
+class RouteVisibility(ABC):
+    """Decide which rows of the route table a visitor gets, named by `ROUTE_VISIBILITY`.
+
+    A table is held per answer of `held`, so `gate` reads no visitor and no request.
+    """
+
+    @abstractmethod
+    def gate(self, row: ScopeRow) -> RowGate:
+        """Return who gets `row`, everyone, no one, or a holder of any one set."""
+
+    @abstractmethod
+    def held(
+        self, request: HttpRequest | None, sets: tuple[frozenset[str], ...]
+    ) -> frozenset[frozenset[str]]:
+        """Return the sets of `sets` the visitor holds, a `None` request signed out."""
+
+
+class PageRuleVisibility(RouteVisibility):
+    """Show a row by the rules of its pages read without a row, the shipped visibility.
+
+    A row standing for several pages shows to a visitor any one of them admits.
+    """
+
+    @override
+    def gate(self, row: ScopeRow) -> RowGate:
+        """Return the gate of each page of `row`, open for a route of no file."""
+        gates = [static_gate(file) for file in row.files]
+        if not gates or any(gate is True for gate in gates):
+            return True
+        return frozenset(gate for gate in gates if not isinstance(gate, bool)) or False
+
+    @override
+    def held(
+        self, request: HttpRequest | None, sets: tuple[frozenset[str], ...]
+    ) -> frozenset[frozenset[str]]:
+        """Return the permission sets a signed-in visitor holds, the empty one too."""
+        user = None if request is None else getattr(request, "user", None)
+        if not signed_in(user):
+            return frozenset()
+        return frozenset(perms for perms in sets if not perms or holds(user, perms))
+
+
+__all__ = ["FilePageBackend", "PageBackend", "PageRuleVisibility", "RouteVisibility"]

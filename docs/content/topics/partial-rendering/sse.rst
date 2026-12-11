@@ -17,6 +17,7 @@ The stream helper
 For broker-backed topic delivery with automatic WSGI/ASGI selection, use :doc:`/content/topics/realtime`.
 There is no dedicated SSE endpoint and no new public URL.
 The page view authorizes the subscriber, the same as any other page.
+The stream ``GET`` carries no ``Origin`` check, so its access rests on the page guard and on SameSite cookies, and with no CORS header from the framework a page on another origin cannot read the stream.
 
 The source is any iterable the application owns.
 The feed below is a process-local example that fans each recorded change out to every open stream of the process, and a real project reads its own queue, table, or message bus in its place.
@@ -104,10 +105,11 @@ The stream carries no HTML.
    event: next-patches
    data: {"version":"9f3c2e1b","ops":[{"op":"refresh","zone":"poll-results"}],"assets":[],"form":null,"request_id":"1c9f…-r1","server_time":1792843200000}
 
-Topic streams add ``topic``, ``epoch``, and ``seq`` beside ``server_time``, see :doc:`reference`.
+Topic streams add ``topic``, ``epoch``, and ``seq`` beside ``server_time``, see :doc:`/content/ref/partial-protocol`.
 
 Authorization stays in the subscriber's view, because the zone GET travels the page's own URL, the same view, the same guards, the same middleware as a full load.
 The stream never broadcasts one user's HTML to another, and the event channel does not have to know who may see what.
+Every tab sends its GET as the event arrives, without a random delay, and :ref:`topics-realtime-cost` explains why the server sheds the burst instead.
 
 The fan-out is built on ``refresh`` rather than a ``context`` patch on purpose.
 A ``context`` patch carries the value of a registered serialize provider, and the builder reads that value from the origin page of the request that creates it.
@@ -198,13 +200,13 @@ The re-fetch brings the current state regardless of how many fan-outs were misse
 Stream telemetry
 ----------------
 
-``PatchEventStream`` and ``TopicStream`` announce their life through two signals, each sent with the concrete stream class as the sender, so ``sender=`` tells a manual stream from a topic stream.
+``PatchEventStream`` and ``TopicStream`` announce their life through the signals below, each sent with the concrete stream class as the sender, so ``sender=`` tells a manual stream from a topic stream.
 ``sse_stream_opened`` carries the ``request`` and fires when iteration starts and the first frame is about to be sent.
 ``sse_stream_closed`` carries the ``request``, the ``duration_ms`` the connection lived, and the ``envelopes_sent`` count yielded to Django's response iterator.
 It fires when the source is exhausted or the response closes its iterator.
 The count does not confirm network delivery after a disconnect.
 A blocked sync source cannot observe a disconnect until another item is yielded or the source returns.
-Both signals go out with ``send_robust``, or ``asend_robust`` from an async source, so a receiver that raises is logged and never ends the stream.
+Each signal goes out with ``send_robust``, or ``asend_robust`` from an async source, so a receiver that raises is logged and never ends the stream.
 Under ASGI a synchronous receiver runs off the event loop, so it may query the database, and an ``async def`` receiver is awaited.
 
 .. code-block:: python
@@ -236,6 +238,6 @@ See also
 .. seealso::
 
    :doc:`scenarios` for the live stream scenario end to end.
-   :doc:`reference` for the SSE settings and the lifecycle events.
+   :doc:`/content/ref/partial-protocol` for the SSE settings and the lifecycle events.
    :doc:`/content/deployment/wsgi-asgi` for choosing a server.
    :doc:`/content/topics/signals` for the ``sse_stream_opened`` and ``sse_stream_closed`` signals.

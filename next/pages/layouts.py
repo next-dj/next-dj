@@ -39,7 +39,7 @@ META: Final = "nx:m"
 """The marker kind around the head tags `{% metadata %}` renders."""
 
 ASSETS: Final = "nx:a"
-"""The marker kind around the tags the static injector writes into a placeholder."""
+"""The marker kind around the tags the asset injector writes into a placeholder."""
 
 _DIGEST_BYTES: Final = 8
 

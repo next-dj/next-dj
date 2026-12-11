@@ -1,3 +1,5 @@
+from operator import attrgetter
+
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
@@ -11,6 +13,7 @@ from next.conf.compression import (
 from next.conf.defaults import DEFAULTS
 from next.conf.shapes import Misfit, Shape, misfits
 from next.testing import override_next_settings
+from tests.support.cases.compression import SHAPE_CASES, ShapeCase
 
 
 class TestReadSettings:
@@ -69,6 +72,18 @@ class TestReadSettings:
         assert current.coalesce == 0.5
         assert current.exclude == "myapp.rules.exclude"
 
+    def test_written_names_the_keys_the_project_wrote(self) -> None:
+        assert read_settings({}).written == frozenset()
+        assert read_settings({"ORDER": ["gzip"], "SSE": True}).written == {
+            "ORDER",
+            "SSE",
+        }
+
+    def test_the_default_scope_counts_as_nothing_written(self) -> None:
+        assert compression_settings().written == frozenset()
+        with override_next_settings(COMPRESSION={"MIN_SIZE": 0}):
+            assert compression_settings().written == {"MIN_SIZE"}
+
     def test_a_misfit_raises_naming_every_value(self) -> None:
         with pytest.raises(ImproperlyConfigured) as raised:
             read_settings({"MIN_SIZE": -1, "ORDER": "gzip"})
@@ -78,47 +93,11 @@ class TestReadSettings:
         assert "got -1." in message
 
 
-@pytest.mark.parametrize(
-    ("key", "value", "usable"),
-    [
-        ("ENABLED", 1, False),
-        ("BACKENDS", ["a.B"], False),
-        ("BACKENDS", [{"BACKEND": ""}], False),
-        ("BACKENDS", ({"BACKEND": "a.B"},), True),
-        ("BACKENDS", [{"BACKEND": "a.B", "OPTIONS": {"LEVEL": 1, "WINDOW": 20}}], True),
-        ("BACKENDS", [{"BACKEND": "a.B", "OPTIONS": {"LEVEL": True}}], False),
-        ("BACKENDS", [{"BACKEND": "a.B", "OPTIONS": {"SIZE": 1}}], False),
-        ("BACKENDS", [{"BACKEND": "a.B", "OPTIONS": ()}], False),
-        ("BACKENDS", [{"BACKEND": "a.B", "NAME": "b"}], False),
-        ("ORDER", "gzip", False),
-        ("MIN_SIZE", 1.5, False),
-        ("MIN_SIZE", True, False),
-        ("CONTENT_TYPES", ["text/html", "text/*"], True),
-        ("CONTENT_TYPES", ["Text/HTML"], False),
-        ("CONTENT_TYPES", ["*/*"], False),
-        ("CONTENT_TYPES", ["application/*+json", "image/*+xml"], True),
-        ("CONTENT_TYPES", ["application/*+"], False),
-        ("CONTENT_TYPES", ["application/x*+json"], False),
-        ("CONTENT_TYPES", "text/html", False),
-        ("STREAMS", "proxy", False),
-        ("STREAMS", 1, False),
-        ("SSE_TOPICS", "shared", True),
-        ("PADDING", 0, True),
-        ("COALESCE", float("inf"), False),
-        ("COALESCE", -1, False),
-        ("COALESCE", True, False),
-        ("COALESCE", "2", False),
-        ("COALESCE", 0.002, True),
-        ("COALESCE", "2ms", True),
-        ("RESPECT_NO_TRANSFORM", None, False),
-        ("EXCLUDE", None, True),
-        ("EXCLUDE", "", False),
-    ],
-)
-def test_shapes(key: str, value: object, usable) -> None:
-    shape = SHAPE.keys[key]
+@pytest.mark.parametrize("case", SHAPE_CASES, ids=attrgetter("id"))
+def test_shapes(case: ShapeCase) -> None:
+    shape = SHAPE.keys[case.key]
     assert isinstance(shape, Shape)
-    assert shape.usable(value) is usable
+    assert shape.usable(case.value) is case.usable
 
 
 def test_misfits_name_the_key_and_the_value() -> None:

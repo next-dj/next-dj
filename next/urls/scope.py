@@ -11,6 +11,7 @@ import itertools
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
@@ -32,13 +33,19 @@ from django.urls.converters import (
     StringConverter,
     UUIDConverter,
 )
-from django.urls.resolvers import RoutePattern
+from django.urls.resolvers import RegexPattern, RoutePattern
+from django.utils import translation
 from django.utils.cache import patch_cache_control
 
-from next.caches import ROUTES, SETTINGS, memo
+from next.backends import resolve_setting_class
+from next.bridge.routes import require_route_contract, route_language, translated_route
+from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, LruCache, Memo, memo
+from next.pages.access import access_stamp
+from next.permissions.access import open_view
 from next.utils import middleware_installed
 
-from .regex import translate
+from .backends import PageRuleVisibility, RouteVisibility
+from .regex import PARAMETER, translate
 from .urlconf import MountedPatterns
 
 
@@ -46,9 +53,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
 
     from django.http import HttpRequest
-    from django.urls.resolvers import RegexPattern
 
-    from .backends import PageBackend
+    from next.pages.access import AccessStamp
+
+    from .backends import PageBackend, RowGate
+
+
+type _Profile = frozenset[frozenset[str]]
+"""The sets of the gates a visitor holds, which decide every row they see."""
 
 
 SCOPE_URL_NAME: Final = "routes"
@@ -63,6 +75,9 @@ OTHER_ROW: Final = "-"
 LONGEST: Final = 512
 """The longest path, script prefix included, the table decides, a longer one is none."""
 
+_WORDED: Final = (RoutePattern, RegexPattern)
+"""The patterns whose text a `gettext_lazy` call may translate per language."""
+
 _ANY: Final = PathConverter.regex
 _STOPS: Final[dict[str, re.Pattern[str] | None]] = {
     StringConverter.regex: re.compile("[^/]"),
@@ -71,7 +86,6 @@ _STOPS: Final[dict[str, re.Pattern[str] | None]] = {
     UUIDConverter.regex: re.compile("[-0-9a-f]"),
     PathConverter.regex: None,
 }
-_PARAMETER: Final = re.compile(r"<(?:(?P<converter>[^>:]+):)?(?P<parameter>[^>]+)>")
 _SPECIAL: Final = re.compile(r"[\\^$.|?*+()[\]{}]")
 _GLOB_SPECIAL: Final = re.compile(r"[\\:*?+(){}#]")
 _APART: Final = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -87,6 +101,7 @@ _DIGEST: Final = 8
 _COMMON: Final = "django.middleware.common.CommonMiddleware"
 _IMMUTABLE: Final = 31536000
 _OURS: Final = "next."
+_VISITORS: Final = 128
 
 
 def _escape(text: str) -> str:
@@ -195,7 +210,7 @@ def _route_part(pattern: RoutePattern) -> _Part:
     literal = bounded = True
     stop: re.Pattern[str] | None = None
     at = spans = 0
-    for match in _PARAMETER.finditer(route):
+    for match in PARAMETER.finditer(route):
         text = route[at : match.start()]
         bounded = bounded and (literal or _stopped(stop, text))
         pieces.append(_escape(text))
@@ -299,7 +314,8 @@ def _part(entry: URLPattern | URLResolver) -> _Part:
 class ScopeRow:
     """One row of the table, its regex past the script prefix and whether it is a page.
 
-    `exact` holds while the regex matches what Django matches.
+    `exact` holds while the regex matches what Django matches, and `files` names the
+    `page.py` of every route the row stands for, empty while one of them has none.
     """
 
     source: str
@@ -313,6 +329,7 @@ class ScopeRow:
     regex: re.Pattern[str] = field(compare=False, repr=False)
     framework: bool = False
     lost: tuple[str, ...] = ()
+    files: tuple[Path, ...] = ()
 
     def matches(self, path: str) -> bool:
         """Return whether the row matches `path`, read past the script prefix."""
@@ -324,7 +341,12 @@ class ScopeRow:
 
 
 def _row(
-    part: _Part, *, page: bool, lost: tuple[str, ...] = (), framework: bool = False
+    part: _Part,
+    *,
+    page: bool,
+    lost: tuple[str, ...] = (),
+    framework: bool = False,
+    files: tuple[Path, ...] = (),
 ) -> ScopeRow:
     """Return the row of a route that ends at `part`, closed when the route is whole."""
     whole = part.exact and part.closed
@@ -343,7 +365,14 @@ def _row(
         regex=re.compile(source),
         framework=framework,
         lost=lost,
+        files=files,
     )
+
+
+def _page_file(entry: URLPattern) -> Path | None:
+    """Return the `page.py` the view of `entry` renders, `None` for another view."""
+    found = getattr(entry.callback, "next_page_path", None)
+    return found if isinstance(found, Path) else None
 
 
 def _serves(entry: URLPattern, backend: PageBackend | None) -> bool:
@@ -351,6 +380,11 @@ def _serves(entry: URLPattern, backend: PageBackend | None) -> bool:
     if backend is not None:
         return backend.serves_page(entry) is not False
     return getattr(entry.callback, "next_page_path", None) is not None
+
+
+def _files(found: Sequence[Path | None]) -> tuple[Path, ...]:
+    """Return the page files of the routes a row stands for, none while one lacks it."""
+    return () if None in found else tuple(file for file in found if file is not None)
 
 
 def _owner(
@@ -367,14 +401,13 @@ def _held(
     route: str,
     source: object,
     backend: PageBackend | None,
-) -> Iterator[str]:
-    """Yield the route of each page under an include the table cannot read into."""
+) -> Iterator[tuple[str, Path | None] | None]:
+    """Yield the route and file of each page under an include, `None` for a view."""
     for entry in entries:
         owner = _owner(source, entry, backend)
         here = route + str(entry.pattern)
         if isinstance(entry, URLPattern):
-            if _serves(entry, owner):
-                yield here
+            yield (here, _page_file(entry)) if _serves(entry, owner) else None
         else:
             yield from _held(entry.url_patterns, here, entry.urlconf_name, owner)
 
@@ -399,19 +432,24 @@ def _walk(
             page = _serves(entry, owner)
             module = getattr(entry.callback, "__module__", None) or ""
             framework = module.startswith(_OURS)
+            files = _files([_page_file(entry) if page else None])
             if part.exact:
-                yield _row(above.then(part), page=page, framework=framework)
+                yield _row(
+                    above.then(part), page=page, framework=framework, files=files
+                )
             else:
                 lost: tuple[str, ...] = (above.route + part.route,) if page else ()
-                yield _row(above.then(part.cut()), page=False, lost=lost)
+                yield _row(above.then(part.cut()), page=False, lost=lost, files=files)
         elif part.exact and part.bounded:
             yield from _walk(
                 entry.url_patterns, above.then(part), entry.urlconf_name, owner
             )
         else:
             route = above.route + part.route
-            lost = tuple(_held(entry.url_patterns, route, entry.urlconf_name, owner))
-            yield _row(above.then(part.cut()), page=False, lost=lost)
+            held = list(_held(entry.url_patterns, route, entry.urlconf_name, owner))
+            lost = tuple(found[0] for found in held if found is not None)
+            files = _files([None if found is None else found[1] for found in held])
+            yield _row(above.then(part.cut()), page=False, lost=lost, files=files)
 
 
 def _related(one: ScopeRow, two: ScopeRow) -> bool:
@@ -535,10 +573,40 @@ def _rows(urlconf: str | None) -> list[ScopeRow]:
     return list(_walk(get_resolver(urlconf).url_patterns, _Part(), None, None))
 
 
+def _translated(entries: Iterable[URLPattern | URLResolver]) -> bool:
+    """Return whether a route or regex among `entries`, at any depth, is translated."""
+    for entry in entries:
+        pattern = entry.pattern
+        if isinstance(pattern, _WORDED) and translated_route(pattern):
+            return True
+        if isinstance(entry, URLResolver) and _translated(entry.url_patterns):
+            return True
+    return False
+
+
 @memo(SETTINGS, ROUTES, maxsize=64)
-def _scope(prefix: str, urlconf: str | None) -> RouteScope:
-    """Build the table of the URLconf `urlconf` names under the script prefix."""
-    every = _rows(urlconf)
+def _translated_urlconf(urlconf: str | None) -> bool:
+    """Return whether a route of the URLconf `urlconf` names reads per language."""
+    require_route_contract()
+    return _translated(get_resolver(urlconf).url_patterns)
+
+
+def _language(urlconf: str | None) -> str | None:
+    """Return the language the routes of `urlconf` read in, the key the trie shares."""
+    return route_language(translated=_translated_urlconf(urlconf))
+
+
+@memo(SETTINGS, ROUTES, maxsize=64)
+def _walked(urlconf: str | None, language: str | None) -> tuple[ScopeRow, ...]:
+    """Return every row of the URLconf in `language`, held until the routes move."""
+    if language is None:
+        return tuple(_rows(urlconf))
+    with translation.override(language):
+        return tuple(_rows(urlconf))
+
+
+def _table(prefix: str, every: Sequence[ScopeRow]) -> RouteScope:
+    """Build the table of `every` row under the script prefix, pruned and encoded."""
     slash = _slashed()
     rows = _pruned(every, slash=slash)
     table = {"base": prefix, "slash": slash, "routes": [row.encoded() for row in rows]}
@@ -554,14 +622,136 @@ def _scope(prefix: str, urlconf: str | None) -> RouteScope:
     )
 
 
+@memo(SETTINGS, ROUTES, maxsize=64)
+def _scope(prefix: str, urlconf: str | None, language: str | None) -> RouteScope:
+    """Build the table of the URLconf in `language` under the script prefix."""
+    return _table(prefix, _walked(urlconf, language))
+
+
+@dataclass(frozen=True, slots=True)
+class _Gates:
+    """The rows of a URLconf with the gate of each, read under one access stamp.
+
+    `public` holds when every row shows to everyone, so no visitor needs reading.
+    """
+
+    rows: tuple[ScopeRow, ...]
+    gates: tuple[RowGate, ...]
+    sets: tuple[frozenset[str], ...]
+    public: bool
+    stamp: AccessStamp | None
+
+
+def _built() -> RouteVisibility:
+    """Build the visibility `ROUTE_VISIBILITY` names."""
+    return resolve_setting_class(
+        "ROUTE_VISIBILITY",
+        base=RouteVisibility,
+        shipped=PageRuleVisibility,
+        base_path="next.urls.RouteVisibility",
+    )()
+
+
+_VISIBILITY: Final = Memo[RouteVisibility](depends=(SETTINGS,))
+
+
+def _read_gates(
+    urlconf: str | None, language: str | None, stamp: AccessStamp | None
+) -> _Gates:
+    """Read the gate of every row of the URLconf in `language`."""
+    rows = _walked(urlconf, language)
+    gates = tuple(map(_VISIBILITY.get(_built).gate, rows))
+    asked = (gate for gate in gates if not isinstance(gate, bool))
+    sets = tuple(dict.fromkeys(itertools.chain.from_iterable(asked)))
+    public = all(gate is True for gate in gates)
+    return _Gates(rows, gates, sets, public=public, stamp=stamp)
+
+
+type _Table = tuple[str | None, str | None]
+"""The URLconf a table is built from and the language its routes read in."""
+
+_GATES: Final = BoundedCache[_Table, _Gates](
+    _VISITORS, depends=(SETTINGS, ROUTES, FRAMEWORK)
+)
+_VISIBLE: Final = LruCache[tuple[str, _Table, _Profile], tuple[_Gates, RouteScope]](
+    _VISITORS, depends=(SETTINGS, ROUTES, FRAMEWORK)
+)
+
+
+def _gates(table: _Table) -> _Gates:
+    """Return the gates of the table, held while no rule of a page can have moved."""
+    urlconf, language = table
+    stamp = access_stamp()
+    if stamp is None:
+        return _read_gates(urlconf, language, stamp)
+    held = _GATES.get(table)
+    if held is None or held.stamp != stamp:
+        held = _read_gates(urlconf, language, stamp)
+        # A first read loads the page modules it judges, which moves the stamp.
+        moved = access_stamp()
+        if moved != stamp:
+            held = _read_gates(urlconf, language, moved)
+        _GATES[table] = held
+    return held
+
+
+def _current() -> _Table:
+    """Return the URLconf of this thread and the language its routes read in."""
+    urlconf = get_urlconf()
+    return urlconf, _language(urlconf)
+
+
+def _admits(gate: RowGate, profile: _Profile) -> bool:
+    """Return whether a visitor of `profile` sees a row behind `gate`."""
+    return gate if isinstance(gate, bool) else not gate.isdisjoint(profile)
+
+
+def _visible(
+    request: HttpRequest | None, prefix: str, table: _Table, gates: _Gates
+) -> RouteScope:
+    """Return the table `gates` leave the visitor of `request`, held per profile."""
+    if gates.public:
+        return _scope(prefix, *table)
+    profile = _VISIBILITY.get(_built).held(request, gates.sets)
+    key = (prefix, table, profile)
+    held = _VISIBLE.get(key)
+    if held is None or held[0] is not gates:
+        shown = [
+            row
+            for row, gate in zip(gates.rows, gates.gates, strict=True)
+            if _admits(gate, profile)
+        ]
+        held = (gates, _table(prefix, shown))
+        if gates.stamp is not None:
+            _VISIBLE[key] = held
+    return held[1]
+
+
 def route_rows() -> list[ScopeRow]:
     """Return every row of the URLconf of this thread, none of them pruned."""
     return _rows(get_urlconf())
 
 
 def route_scope() -> RouteScope:
-    """Return the table of the URLconf and the script prefix of this thread."""
-    return _scope(get_script_prefix(), get_urlconf())
+    """Return the table of the URLconf and the script prefix of this thread, every page.
+
+    A visitor gets it only while every row shows to everyone, see `visitor_scope`.
+    """
+    return _scope(get_script_prefix(), *_current())
+
+
+def public_routes(urlconf: str | None) -> bool:
+    """Return whether every row of the URLconf `urlconf` names shows to everyone."""
+    return _gates((urlconf, _language(urlconf))).public
+
+
+def visitor_scope(request: HttpRequest | None) -> RouteScope:
+    """Return the table the visitor of `request` gets, `None` reading as signed out.
+
+    A row shows when `ROUTE_VISIBILITY` admits the visitor, and the rest are pruned.
+    """
+    table = _current()
+    return _visible(request, get_script_prefix(), table, _gates(table))
 
 
 def stranded_pages() -> list[Stranded]:
@@ -589,12 +779,12 @@ def stranded_pages() -> list[Stranded]:
     return found
 
 
-def scope_url() -> str | None:
-    """Return the URL of the table, `None` while the URLconf does not include it.
+def scope_url(table: RouteScope) -> str | None:
+    """Return the URL of `table`, `None` while the URLconf does not include the view.
 
     Under a root `next.urls` there is no namespace, so `scope_view` is addressed itself.
     """
-    digest = route_scope().digest
+    digest = table.digest
     for name in (f"next:{SCOPE_URL_NAME}", scope_view):
         try:
             return reverse(name, args=(digest,))
@@ -603,17 +793,22 @@ def scope_url() -> str | None:
     return None
 
 
-def scope_view(_request: HttpRequest, digest: str) -> HttpResponse:
-    """Serve the table, cached for good under its own digest and revalidated otherwise.
+@open_view
+def scope_view(request: HttpRequest, digest: str) -> HttpResponse:
+    """Serve the table of the visitor, kept for good under its digest.
 
-    A document an older process rendered asks for its digest and gets the current table.
+    Only a table that shows every row to everyone is public, another digest revalidates.
     """
-    found = route_scope()
+    table = _current()
+    gates = _gates(table)
+    found = _visible(request, get_script_prefix(), table, gates)
     response = HttpResponse(found.body, content_type="application/json")
-    if digest == found.digest:
+    if digest != found.digest:
+        patch_cache_control(response, private=True, no_cache=True)
+    elif gates.public:
         patch_cache_control(response, public=True, max_age=_IMMUTABLE, immutable=True)
     else:
-        patch_cache_control(response, no_cache=True)
+        patch_cache_control(response, private=True, max_age=_IMMUTABLE, immutable=True)
     return response
 
 
@@ -625,10 +820,12 @@ __all__ = [
     "RouteScope",
     "ScopeRow",
     "Stranded",
+    "public_routes",
     "regex_head",
     "route_rows",
     "route_scope",
     "scope_url",
     "scope_view",
     "stranded_pages",
+    "visitor_scope",
 ]

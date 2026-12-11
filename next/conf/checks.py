@@ -14,12 +14,21 @@ from .codes import (
     E_CONF_UNKNOWN_KEYS,
     E_CONF_UNUSABLE_PATH,
     E_CONF_WRONG_SHAPE,
-    W_CONF_NON_BOOL_FLAG,
 )
 from .defaults import USER_SETTING
 from .imports import callable_problem
-from .merge import OPTIONAL_STR_KEYS, UNSET, WARNED_KEYS, accepted_value
-from .settings import NextFrameworkSettings
+from .merge import (
+    BOOL_KEYS,
+    DICT_KEYS,
+    LIST_KEYS,
+    OPTIONAL_STR_KEYS,
+    STR_KEYS,
+    UNSET,
+    WARNED_KEYS,
+    accepted_value,
+    expected_type,
+)
+from .settings import NextFrameworkSettings, user_settings
 from .shapes import misfits, text
 
 
@@ -58,37 +67,22 @@ def check_next_framework_unknown_top_level_keys(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Reject keys under `NEXT_FRAMEWORK` that are not defined in defaults."""
-    raw = getattr(settings, USER_SETTING, None)
-    if raw is None or not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     allowed = frozenset(NextFrameworkSettings.DEFAULTS.keys())
     return errors_for_unknown_keys(raw, allowed=allowed, prefix="NEXT_FRAMEWORK")
 
 
 # next.forms and next.partial carry their own raw per-key checks for these.
-_TYPED_LIST_KEYS: frozenset[str] = NextFrameworkSettings.LIST_KEYS - {
-    "FORM_ACTION_BACKENDS",
-    "FORM_ANCHOR_FILES",
-    "PARTIAL_BACKENDS",
-}
-_TYPED_OPTIONAL_KEYS: frozenset[str] = OPTIONAL_STR_KEYS - WARNED_KEYS
-_KEY_TYPES: dict[str, type] = (
-    dict.fromkeys(sorted(_TYPED_LIST_KEYS), list)
-    | dict.fromkeys(sorted(NextFrameworkSettings.STR_KEYS), str)
-    | dict.fromkeys(sorted(_TYPED_OPTIONAL_KEYS), str)
-    | {
-        "BOUNDARIES": dict,
-        "COMPRESSION": dict,
-        "CONSENT": dict,
-        "DEFER": dict,
-        "LOADER": dict,
-        "METADATA": dict,
-        "NEXT_JS_OPTIONS": dict,
-        "REALTIME": dict,
-        "ROUTER": dict,
-        "SEO": dict,
-        "SITE": dict,
-        "TRANSACTIONS": dict,
+_TYPED_KEYS: Final = (
+    (LIST_KEYS | DICT_KEYS | STR_KEYS | OPTIONAL_STR_KEYS | BOOL_KEYS)
+    - WARNED_KEYS
+    - {
+        "FORM_ACTION_BACKENDS",
+        "FORM_ANCHOR_FILES",
+        "FORM_WIZARD_BACKEND",
+        "PARTIAL_BACKENDS",
     }
 )
 
@@ -113,15 +107,15 @@ def check_next_framework_value_types(
         return [
             E_CONF_NOT_DICT.emit(
                 f"NEXT_FRAMEWORK must be a dict, got {type(raw).__name__!r}. "
-                "The settings layer ignores a non-dict value entirely and "
-                "uses the framework defaults.",
+                "The settings keep the framework defaults and every page and "
+                "action request raises ImproperlyConfigured until it is fixed.",
                 hint=_SILENCE_HINT,
                 obj=settings,
             )
         ]
     if not raw:
         return []
-    return _wrong_type_errors(raw) + _non_bool_warnings(raw)
+    return _wrong_type_errors(raw)
 
 
 def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
@@ -131,34 +125,20 @@ def _wrong_type_errors(raw: dict[str, Any]) -> list[CheckMessage]:
     """
     return [
         E_CONF_WRONG_SHAPE.emit(
-            f"NEXT_FRAMEWORK[{key!r}] must be a {expected.__name__}, "
+            f"NEXT_FRAMEWORK[{key!r}] must be {expected_type(key)}, "
             f"got {type(raw[key]).__name__!r}. The settings keep its default and "
-            "every request raises ImproperlyConfigured until it is fixed.",
+            "every page and action request raises ImproperlyConfigured until it "
+            "is fixed.",
             hint=_SILENCE_HINT,
             obj=settings,
         )
-        for key, expected in _KEY_TYPES.items()
+        for key in sorted(_TYPED_KEYS)
         if key in raw and accepted_value(key, raw[key]) is UNSET
     ]
 
 
-def _non_bool_warnings(raw: dict[str, Any]) -> list[CheckMessage]:
-    """Report every bool flag holding a value `bool()` would coerce."""
-    return [
-        W_CONF_NON_BOOL_FLAG.emit(
-            f"NEXT_FRAMEWORK[{key!r}] should be a bool, got "
-            f"{type(raw[key]).__name__!r}. The bool() coercion turns "
-            "falsy-looking strings such as 'False' into True.",
-            hint=_SILENCE_HINT,
-            obj=settings,
-        )
-        for key in sorted(NextFrameworkSettings.BOOL_KEYS)
-        if key in raw and not isinstance(raw[key], bool)
-    ]
-
-
 def error_for_wrong_shape(prefix: str, expected: str, found: str) -> CheckMessage:
-    """Return `next.conf.E002` for a nested settings value outside its shape."""
+    """Return `next.conf.E005` for a nested settings value outside its shape."""
     return E_CONF_WRONG_SHAPE.emit(
         f"{prefix} must be {expected}, got {found}. The first read of the scope "
         "raises ImproperlyConfigured for it.",
@@ -168,7 +148,7 @@ def error_for_wrong_shape(prefix: str, expected: str, found: str) -> CheckMessag
 
 
 def error_for_misfit(prefix: str, misfit: Misfit) -> CheckMessage:
-    """Return `next.conf.E001` or `next.conf.E002` for one misfit below `prefix`."""
+    """Return `next.conf.E001` or `next.conf.E005` for one misfit below `prefix`."""
     where = prefix + "".join(f"[{key!r}]" for key in misfit.path)
     if misfit.unknown:
         return _unknown_keys_error(where, misfit.unknown, misfit.allowed)
@@ -190,8 +170,8 @@ _BOUNDARIES: Final = f"NEXT_FRAMEWORK[{boundaries.SCOPE!r}]"
 @register(NEXT)
 def check_boundaries_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate the keys, the value shapes and the `REPORTER` path of `BOUNDARIES`."""
-    raw = getattr(settings, USER_SETTING, None)
-    scope = raw.get(boundaries.SCOPE) if isinstance(raw, dict) else None
+    raw = user_settings()
+    scope = None if raw is None else raw.get(boundaries.SCOPE)
     if not isinstance(scope, dict):
         return []
     errors = [

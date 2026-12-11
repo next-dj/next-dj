@@ -7,23 +7,26 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
 from django.urls import path
 
+from next.assets.ports import AssetsImpl
 from next.defer.assembly import inline_sink
 from next.defer.manager import defer_manager
 from next.forms.manager import FormActionManager
 from next.forms.ports import ActionOwnersImpl
 from next.pages.ports import PageScanImpl
-from next.partial.layers import stash_layers
+from next.partial.layers import LayerPass
 from next.ports import (
     PortList,
     PortSlot,
     action_owners_slot,
+    assets_slot,
     deferrals_slot,
     form_routes_slot,
-    layer_loading_slot,
     marked_zones,
+    page_passes,
     page_scan_slot,
     page_scripts,
     page_views_slot,
+    pending_answer,
     render_deferred,
     route_access_slot,
     router_stamp_slot,
@@ -31,13 +34,10 @@ from next.ports import (
     server_backlog,
     server_load_slot,
     stamp_router,
-    stash_layer_loading,
-    static_assets_slot,
     zone_marking_slot,
 )
 from next.router.navigation import action_marking, stamp
 from next.seo.ports import SeoRoutesImpl
-from next.static.ports import StaticAssetsImpl
 from next.urls.manager import _LazyUrlPatterns
 from next.urls.ports import RouteAccessImpl
 from next.views import page_view
@@ -49,7 +49,7 @@ PROCESS_SLOTS = [
     pytest.param(page_scan_slot, PageScanImpl, id="page_scan"),
     pytest.param(route_access_slot, RouteAccessImpl, id="route_access"),
     pytest.param(seo_routes_slot, SeoRoutesImpl, id="seo_routes"),
-    pytest.param(static_assets_slot, StaticAssetsImpl, id="static_assets"),
+    pytest.param(assets_slot, AssetsImpl, id="assets"),
 ]
 
 SLOT_SUBJECTS = [
@@ -61,7 +61,7 @@ SLOT_SUBJECTS = [
     "route access port",
     "seo routes port",
     "server load port",
-    "static assets port",
+    "assets port",
     "zone marking port",
 ]
 
@@ -127,9 +127,6 @@ class TestAppComposition:
     def test_the_zone_marking_slot_holds_the_action_marking(self) -> None:
         assert zone_marking_slot.get() is action_marking
 
-    def test_the_layer_loading_slot_holds_the_layer_stash(self) -> None:
-        assert layer_loading_slot.get() is stash_layers
-
     def test_the_page_views_slot_holds_the_page_view_factory(self) -> None:
         assert page_views_slot.get() is page_view
 
@@ -165,48 +162,26 @@ class TestStampRouter:
 class TestMarkedZones:
     """`marked_zones` opens the block of the bound zone marking, bound or not."""
 
-    def test_a_bound_marking_receives_the_request(self) -> None:
+    def test_a_bound_marking_receives_the_request_and_the_path(self) -> None:
         slot: PortSlot[object] = PortSlot("zone marking port")
         block = nullcontext()
-        seen: list[object] = []
+        seen: list[tuple[object, str | None]] = []
 
-        def bound(request):
-            seen.append(request)
+        def bound(request, path):
+            seen.append((request, path))
             return block
 
         slot.set(bound)
         request = object()
         with patch("next.ports.zone_marking_slot", slot):
             assert marked_zones(request) is block
-        assert seen == [request]
+            assert marked_zones(request, "/docs/?q=1") is block
+        assert seen == [(request, None), (request, "/docs/?q=1")]
 
     def test_an_unbound_marking_opens_a_plain_block(self) -> None:
         slot: PortSlot[object] = PortSlot("zone marking port")
         with patch("next.ports.zone_marking_slot", slot), marked_zones(object()):
             pass
-
-
-class TestStashLayerLoading:
-    """`stash_layer_loading` runs the bound layer loading pass, bound or not."""
-
-    def test_a_bound_pass_receives_the_render(self) -> None:
-        slot: PortSlot[object] = PortSlot("layer loading port")
-        seen: list[object] = []
-
-        def bound(html, collector, request):
-            seen.extend((html, collector, request))
-            return "stashed"
-
-        slot.set(bound)
-        collector, request = object(), object()
-        with patch("next.ports.layer_loading_slot", slot):
-            assert stash_layer_loading("<a>", collector, request) == "stashed"
-        assert seen == ["<a>", collector, request]
-
-    def test_an_unbound_pass_keeps_the_html(self) -> None:
-        slot: PortSlot[object] = PortSlot("layer loading port")
-        with patch("next.ports.layer_loading_slot", slot):
-            assert stash_layer_loading("<a>", object(), None) == "<a>"
 
 
 class TestRenderDeferred:
@@ -315,3 +290,23 @@ class TestPageScripts:
             "router",
             "scripts",
         ]
+
+
+class TestPagePasses:
+    """The app config registers the layer loading pass as the one built-in page pass."""
+
+    def test_the_layer_pass_is_registered(self) -> None:
+        assert [type(item) for item in page_passes] == [LayerPass]
+
+
+class TestPendingAnswer:
+    """`pending_answer` asks the bound protocol, and an unbound one answers empty."""
+
+    def test_the_bound_protocol_answers(self, rf) -> None:
+        response = pending_answer(rf.post("/"))
+        assert response.content.startswith(b"{")
+
+    def test_unbound_is_empty(self, rf) -> None:
+        slot: PortSlot[object] = PortSlot("pending answer port")
+        with patch("next.ports.pending_answer_slot", slot):
+            assert pending_answer(rf.post("/")).content == b""

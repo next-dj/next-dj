@@ -27,6 +27,19 @@ Mark the page as shared
    cache: CacheDict = {"public": True, "max_age": 60, "s_maxage": 3600, "stale_while_revalidate": 86400}
 
 Browsers keep the page for a minute, the CDN for an hour, and the CDN serves a stale copy for a day while it revalidates.
+A page behind a login, a permission, or a guard step is never shared, and ``manage.py check`` reports a shared ``cache`` on it with :checkcode:`next.pages.E059`.
+The page only offers that cache, and ``next.middleware.SharedCacheGuardMiddleware`` grants it on the response that leaves the server, so list the guard first in ``MIDDLEWARE``.
+
+.. code-block:: python
+   :caption: config/settings.py, the MIDDLEWARE setting
+
+   MIDDLEWARE = [
+       "next.middleware.SharedCacheGuardMiddleware",
+       "django.middleware.security.SecurityMiddleware",
+       # ...
+   ]
+
+Without the guard every shared page is sent ``private`` and ``manage.py check`` fails with :checkcode:`next.pages.E057`.
 ``cache`` applies to that one page, so every public page declares its own.
 A CDN-targeted header such as ``CDN-Cache-Control`` or ``Surrogate-Control`` cannot be set through ``headers``, since it would remain on a response the framework makes private, see :doc:`/content/topics/caching`.
 
@@ -38,7 +51,7 @@ Under the default ``CSRF_DELIVERY = "auto"`` a shared page renders its ``{% form
 The runtime fetches a fresh token the first time the visitor focuses or presses inside a form, and before the first unsafe request at the latest, so a page cached for a day never posts a stale token.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {"CSRF_DELIVERY": "auto"}
 
@@ -50,7 +63,8 @@ Keep the render anonymous
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A shared page renders nothing about the visitor.
-A layout that reads ``request.user``, a ``@context`` that reads the session, a template that sets a cookie, a CSP nonce, or consent rendered on the server makes the response personal, and the framework then sends it ``private`` and logs one warning per page.
+A layout that reads ``request.user``, a ``@context`` that reads the session, a template that sets a cookie, a CSP nonce, or consent rendered on the server makes the response personal, and the guard then leaves it ``private`` and logs one warning per page.
+A cookie any middleware sets on the way out does the same, on a 304 as on a 200.
 A request that carries an ``Authorization`` header is answered ``private`` as well.
 Only a ``GET`` or a ``HEAD`` carries the declared cache at all, so a ``POST`` the page answers is never shared.
 Move the account menu into a component that loads on its own request, which the browser sends with its own cookies after the cached page loads.
@@ -119,13 +133,13 @@ A page whose boundaries are all ``stream`` or ``inline`` mints no token and stay
 ``"none"`` binds nobody, so the token and the shell stay shared.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "DEFER": {"TOKENS": {"OPTIONS": {"BINDING": "none"}}},
    }
 
-Every reload still runs the page refusal, the page guards, the access rule of the component, and the recorded permissions for the visitor who sends it, so a replayed token shows its holder only what the holder's own account may see.
+Every reload still asks the access rule of the page, its guard steps, the access rule of the component, and the recorded permissions for the visitor who sends it, so a replayed token shows its holder only what the holder's own account may see.
 Within ``MAX_AGE`` it opens the boundary for whoever holds it, and the props and the URL it carries reach that holder, see :doc:`/content/security/overview`.
 :checkcode:`next.defer.W014` reports ``"none"`` in a project that runs ``AuthenticationMiddleware``, and a project that made this choice lists it in ``SILENCED_SYSTEM_CHECKS``.
 
@@ -151,4 +165,4 @@ See also
 
    :doc:`/content/topics/caching` for ``cache``, ``headers``, and the rules that make a page private.
    :doc:`/content/security/csrf-and-forms` for the token delivery modes and :doc:`/content/ref/csrf` for the endpoint.
-   :doc:`/content/topics/partial-rendering/reference` for the partial request headers.
+   :doc:`/content/ref/partial-protocol` for the partial request headers.

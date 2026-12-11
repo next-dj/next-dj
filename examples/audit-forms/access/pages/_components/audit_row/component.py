@@ -3,6 +3,7 @@ from typing import Any
 from access.models import AuditEntry
 
 from next import component
+from next.urls import page_reverse
 
 
 _KIND_CLASS = {
@@ -15,6 +16,7 @@ _KIND_CLASS = {
 _SOURCE_CLASS = {
     AuditEntry.SOURCE_BACKEND: "bg-indigo-100 text-indigo-800",
     AuditEntry.SOURCE_SIGNAL: "bg-amber-100 text-amber-800",
+    AuditEntry.SOURCE_SERVICE: "bg-sky-100 text-sky-800",
 }
 
 
@@ -72,4 +74,6 @@ def request_link(entry: AuditEntry) -> str:
     """Return the per-request audit URL when the row is correlated."""
     if entry.request_id is None:
         return ""
-    return f"/request/{entry.request_id}/audit/"
+    return page_reverse(
+        "request/[int:access_request]/audit", access_request=entry.request_id
+    )

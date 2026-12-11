@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import threading
 from collections.abc import Callable, Generator, Hashable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -18,7 +17,7 @@ from django.core.signals import got_request_exception
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 
-from next.caches import FRAMEWORK, BoundedCache
+from next.caches import FRAMEWORK, BoundedCache, lock
 from next.conf.settings import fail_loudly
 
 
@@ -51,6 +50,11 @@ def watch_degraded() -> None:
 
     A page view calls it before it renders, so `degraded` reports on that render alone.
     """
+    _DEGRADED.set(_CLEAN)
+
+
+def watch_request(**kwargs: object) -> None:
+    """Start a request clean, so no mark of an earlier one on its thread lasts."""
     _DEGRADED.set(_CLEAN)
 
 
@@ -232,7 +236,7 @@ class FailureLog:
         """Log through `logger` and forget every reported key on `settings_reloaded`."""
         self._logger = logger
         self._reports: BoundedCache[Hashable, _Report] = BoundedCache()
-        self._lock = threading.Lock()
+        self._lock = lock()
         _LOGS.add(self)
 
     def clear(self, **kwargs: object) -> None:
@@ -430,4 +434,5 @@ __all__ = [
     "status_kept",
     "type_name",
     "watch_degraded",
+    "watch_request",
 ]

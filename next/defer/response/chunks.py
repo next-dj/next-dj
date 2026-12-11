@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
 
+from next.assets.collector import AssetCollector, default_placeholders
+from next.assets.runtime import BUNDLE_NOTES
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import DebugBoundaryFailure, ErrorKind
 from next.boundaries.ids import response_id_of
@@ -18,8 +20,6 @@ from next.partial import keys
 from next.partial.envelope import Patch
 from next.partial.patches import Patches
 from next.partial.render import ZoneRenderResult
-from next.static.collector import StaticCollector, default_placeholders
-from next.static.runtime import BUNDLE_NOTES
 
 from .markup import closed, strip, wrappers
 
@@ -27,10 +27,10 @@ from .markup import closed, strip, wrappers
 if TYPE_CHECKING:
     from django.http import HttpRequest
 
+    from next.assets.assets import CollectedAsset
+    from next.assets.runtime import NextScriptBuilder
     from next.defer.markers import Delta, Piece
     from next.partial.envelope import Envelope
-    from next.static.assets import StaticAsset
-    from next.static.runtime import NextScriptBuilder
 
 
 failure_log = FailureLog(logging.getLogger("next.defer"))
@@ -47,7 +47,7 @@ _NOTED: Final = (
 )
 
 
-def _sent_key(asset: StaticAsset) -> tuple[str, str, str | None]:
+def _sent_key(asset: CollectedAsset) -> tuple[str, str, str | None]:
     return asset.kind, asset.url, asset.inline
 
 
@@ -77,7 +77,7 @@ class Payloads:
         request: HttpRequest,
         *,
         shell: dict[str, tuple[str | None, str]],
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
     ) -> None:
         """Hold the wrappers of the shell and the assets it already carries."""
         self._request = request
@@ -142,9 +142,9 @@ class Payloads:
         self._wrappers.pop(ident, None)
         return envelope
 
-    def _fresh(self, delta: Delta) -> StaticCollector:
+    def _fresh(self, delta: Delta) -> AssetCollector:
         """Return a collector of what `delta` adds that no earlier write carried."""
-        collector = StaticCollector()
+        collector = AssetCollector()
         for step in delta.steps:
             if isinstance(step, Added):
                 key = _sent_key(step.asset)
@@ -172,7 +172,7 @@ class Chunks(Payloads):
         request: HttpRequest,
         *,
         shell: dict[str, tuple[str | None, str]],
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
         builder: NextScriptBuilder,
         nonce: str | None,
     ) -> None:

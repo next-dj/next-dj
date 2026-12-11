@@ -11,14 +11,14 @@ import { readCsrf } from "./csrf";
 import type { Kernel, Modules } from "./kernel";
 import type { NavigatedDetail, NavigationState } from "./navigation";
 import { ATTR_STREAMED, LOADING, PROTOCOL, markBusy, scriptNonce } from "./protocol";
-import type { PartialError } from "./protocol";
+import type { PartialError, RequestKind } from "./protocol";
 import type { Router } from "./router";
 import type { Settled } from "./wire";
 
 /** The client context store, shared by _init, the context op, and csrf meta. */
 export type NextContext = Readonly<Record<string, unknown>>;
 
-export type { PartialError, PartialErrorKind } from "./protocol";
+export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
 
 export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
 export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
@@ -45,6 +45,7 @@ export interface NextEventMap {
   "partial:before-request": {
     url: string;
     method: string;
+    kind: RequestKind;
     intent: { zone?: string; uid?: string };
   };
   "partial:before-apply": BeforeApply;
@@ -58,7 +59,7 @@ export interface NextEventMap {
   };
   "partial:error": PartialError;
   "partial:settled": Settled;
-  "partial:layer-opened": { opener: HTMLElement | null };
+  "partial:layer-opened": { opener: HTMLElement | null; root: HTMLElement };
   "partial:layer-accepted": { result: unknown };
   "partial:layer-dismissed": { reason: string };
   "partial:submit-start": { form: HTMLFormElement; submitter: HTMLElement | null };
@@ -124,13 +125,6 @@ const record = ({ target, type }: Event): void => {
 };
 document.addEventListener("load", record, true);
 document.addEventListener("error", record, true);
-addEventListener("load", () => {
-  if (
-    document.querySelector(`[${ATTR_STREAMED}]`) &&
-    (window.$nx ?? []).push === [].push
-  )
-    markBusy([...document.querySelectorAll(LOADING)])("incomplete");
-});
 
 /** The window-exposed runtime facade, a static class since there is one per page. */
 class Next {
@@ -163,6 +157,16 @@ class Next {
       "intent",
     ].map((key) => [key, lazyChunk(Next.#chunk, key)]),
   ) as { [K in keyof Modules]: Lazy<Modules[K]> };
+
+  static {
+    addEventListener("load", () => {
+      if (
+        document.querySelector(`[${ATTR_STREAMED}]`) &&
+        !Next.#modules.boundaries.landed()
+      )
+        markBusy([...document.querySelectorAll(LOADING)])("incomplete");
+    });
+  }
 
   static #runtime = createPartial({
     dispatch: Next.#chunk.dispatch,

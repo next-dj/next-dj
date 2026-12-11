@@ -1,28 +1,27 @@
 import re
 import threading
 import time
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from types import SimpleNamespace
+from collections.abc import Callable, Generator, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from functools import partial
 
 import pytest
 from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured
-from django.db import DatabaseError, connection, connections, transaction
+from django.db import (
+    DatabaseError,
+    IntegrityError,
+    connection,
+    connections,
+    transaction,
+)
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.transaction import TransactionManagementError
 from django.test.utils import CaptureQueriesContext
 
 from next.bridge.tasks import StealableTask
-from next.defer.connections import (
-    DEADLINE_SQL,
-    States,
-    deadline_guard,
-    deadline_statement,
-    guard,
-    job_guard,
-    timeout_ms,
-)
+from next.defer.connections import States, deadline_guard, guard, job_guard, timeout_ms
+from next.defer.connections.carriers import LOCAL_SQL, RESTORE_SQL, SESSION_SQL
 from next.defer.executors import LaneExecutor
 from next.defer.markers import Captured
 from next.transactions import AtomicScope, request_atomic
@@ -32,8 +31,10 @@ from tests.defer.connections.shared import (
     Recorder,
     Refusing,
     Tenant,
+    Timeouts,
     Unresettable,
     defer,
+    postgres_timeouts,
     query,
 )
 from tests.support.statements import close_driver
@@ -41,11 +42,20 @@ from tests.support.waits import WAIT
 
 
 TENANT = "SELECT 'tenant acme'"
+EARLY = 'SAVEPOINT "early"'
 _SAVEPOINT_NAME = re.compile(r'"s\d+_x\d+"')
 
 
 def _statement(sql: str) -> str:
     return _SAVEPOINT_NAME.sub("sp", sql)
+
+
+def _untold(connection: BaseDatabaseWrapper) -> None:
+    return None
+
+
+def _no_begin() -> None:
+    return None
 
 
 @contextmanager
@@ -99,13 +109,6 @@ def _fresh_default() -> Generator[BaseDatabaseWrapper]:
     finally:
         connections["default"] = original
         close_driver(fresh)
-
-
-def _set_config(calls: list[tuple[object, ...]]) -> None:
-    connection.ensure_connection()
-    connection.connection.create_function(
-        "set_config", 3, lambda *args: calls.append(args) or args[1]
-    )
 
 
 class TestThreadReplay:
@@ -280,7 +283,7 @@ class TestLazyConnectionState:
             "SELECT 3",
             "COMMIT",
         ]
-        assert hooks == [1]
+        assert hooks == [0]
 
     def test_a_rolled_back_savepoint_that_took_the_state_drops_it(self) -> None:
         def body() -> None:
@@ -313,10 +316,10 @@ class TestLazyConnectionState:
         _guarded(body)
         assert ran == ["before", "after"]
 
-    def test_unreadable_commit_hooks_replay_before_every_data_statement(
+    def test_a_driver_that_cannot_tell_replays_before_every_data_statement(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(guard, "_HOOK_FIELDS", 4)
+        monkeypatch.setattr(guard, "transaction_open", _untold)
         hooks: list[int] = []
 
         def body() -> None:
@@ -333,11 +336,7 @@ class TestLazyConnectionState:
             "SELECT 2",
             "COMMIT",
         ]
-        assert hooks == [1]
-
-    def test_commit_hooks_held_in_no_list_read_as_unknown(self) -> None:
-        unknown = SimpleNamespace(run_on_commit=None)
-        assert guard._pending(unknown, None) is None
+        assert hooks == [0]
 
     def test_a_session_statement_between_blocks_marks_the_state_stale(self) -> None:
         def body() -> None:
@@ -362,12 +361,8 @@ class TestLazyConnectionState:
     def test_a_commit_is_seen_when_no_begin_passes_the_wrappers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        connection.ensure_connection()
-        raw = connection.connection
         monkeypatch.setattr(
-            connection,
-            "_start_transaction_under_autocommit",
-            lambda: raw.execute("BEGIN"),
+            connection, "_start_transaction_under_autocommit", _no_begin
         )
 
         def body() -> None:
@@ -388,12 +383,8 @@ class TestLazyConnectionState:
     def test_a_rollback_then_a_new_block_reapplies_without_a_begin(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        connection.ensure_connection()
-        raw = connection.connection
         monkeypatch.setattr(
-            connection,
-            "_start_transaction_under_autocommit",
-            lambda: raw.execute("BEGIN"),
+            connection, "_start_transaction_under_autocommit", _no_begin
         )
 
         def body() -> None:
@@ -407,6 +398,63 @@ class TestLazyConnectionState:
             "SELECT 1",
             "ROLLBACK",
             TENANT,
+            "SELECT 2",
+            "COMMIT",
+        ]
+
+    def test_a_rollback_to_a_savepoint_opened_after_the_state_keeps_it(self) -> None:
+        def body() -> None:
+            with transaction.atomic():
+                query("SELECT 1")
+                with pytest.raises(ValueError, match="block failed"):
+                    _failing_block()
+                query("SELECT 2")
+
+        assert _guarded(body) == [
+            "BEGIN",
+            TENANT,
+            "SELECT 1",
+            "SAVEPOINT sp",
+            "SELECT 1",
+            "ROLLBACK TO SAVEPOINT sp",
+            "RELEASE SAVEPOINT sp",
+            "SELECT 2",
+            "COMMIT",
+        ]
+
+    def test_a_rollback_to_a_savepoint_opened_before_the_state_drops_it(self) -> None:
+        def body() -> None:
+            with transaction.atomic():
+                query(EARLY)
+                query("SELECT 1")
+                query(f"ROLLBACK TO {EARLY}")
+                query("SELECT 2")
+
+        assert _guarded(body) == [
+            "BEGIN",
+            EARLY,
+            TENANT,
+            "SELECT 1",
+            f"ROLLBACK TO {EARLY}",
+            TENANT,
+            "SELECT 2",
+            "COMMIT",
+        ]
+
+    def test_a_release_of_a_savepoint_opened_before_the_state_keeps_it(self) -> None:
+        def body() -> None:
+            with transaction.atomic():
+                query(EARLY)
+                query("SELECT 1")
+                query(f"RELEASE {EARLY}")
+                query("SELECT 2")
+
+        assert _guarded(body) == [
+            "BEGIN",
+            EARLY,
+            TENANT,
+            "SELECT 1",
+            f"RELEASE {EARLY}",
             "SELECT 2",
             "COMMIT",
         ]
@@ -497,14 +545,8 @@ class TestLazyConnectionState:
             del connections["replica"]
 
 
-class TestDeadlineStatement:
-    """The remaining budget becomes one parameterised statement, never formatted."""
-
-    def test_the_sql_is_fixed_and_parameterised(self) -> None:
-        assert DEADLINE_SQL == (
-            "SELECT set_config('statement_timeout', %s, true), "
-            "set_config('idle_in_transaction_session_timeout', %s, true)"
-        )
+class TestTimeoutMilliseconds:
+    """The remaining budget becomes whole milliseconds, never below the floor."""
 
     @pytest.mark.parametrize(
         ("remaining", "floor", "ms"),
@@ -521,138 +563,266 @@ class TestDeadlineStatement:
         self, remaining: float, floor: float, ms: int
     ) -> None:
         assert timeout_ms(remaining, floor) == ms
-        assert deadline_statement(remaining, floor) == (
-            DEADLINE_SQL,
-            (str(ms), str(ms)),
-        )
+
+
+def _session(ms: str) -> str:
+    return SESSION_SQL % (f"'{ms}'", f"'{ms}'")
+
+
+def _restore(ms: str = "0", idle: str = "0") -> str:
+    return RESTORE_SQL % (f"'{ms}'", f"'{idle}'")
+
+
+def _local(ms: str) -> str:
+    return LOCAL_SQL % (f"'{ms}'", f"'{ms}'")
+
+
+def _carrier(name: str) -> AbstractContextManager[None]:
+    return defer(DEADLINE_CARRIER={"BACKEND": f"next.defer.{name}"})
 
 
 @pytest.mark.django_db(transaction=True)
-class TestDeadlineIntoTheDatabase:
-    """On PostgreSQL aliases the deadline rides the state transaction or opens one."""
+class TestSessionDeadline:
+    """The default sets the timeouts on the session and the job runs in autocommit."""
 
     @pytest.fixture()
-    def calls(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
-        calls: list[tuple[object, ...]] = []
-        _set_config(calls)
-        monkeypatch.setattr(connection, "vendor", "postgresql")
-        return calls
+    def timeouts(self, monkeypatch: pytest.MonkeyPatch) -> Timeouts:
+        return postgres_timeouts(monkeypatch)
 
-    def _setting(self, ms: str) -> str:
-        return (
-            f"SELECT set_config('statement_timeout', '{ms}', true), "
-            f"set_config('idle_in_transaction_session_timeout', '{ms}', true)"
-        )
+    def _late(
+        self, body: Callable[[], object], states: States | None = None
+    ) -> list[str]:
+        return _guarded(body, states or States(), deadline=time.monotonic() - 1)
 
-    def test_state_mode_folds_the_deadline_into_the_state_transaction(
-        self, calls: list[tuple[object, ...]]
+    def test_the_timeouts_wrap_the_job_and_no_transaction_opens(
+        self, timeouts: Timeouts
+    ) -> None:
+        timeouts.values["statement_timeout"] = "30000"
+        assert self._late(query) == [_session("50"), "SELECT 1", _restore("30000")]
+        assert timeouts.values["statement_timeout"] == "30000"
+        assert not connection.in_atomic_block
+
+    def test_a_query_free_job_sets_nothing(self, timeouts: Timeouts) -> None:
+        assert self._late(lambda: None) == []
+        assert timeouts.calls == []
+
+    def test_an_earlier_write_survives_a_later_raise(self, timeouts: Timeouts) -> None:
+        with pytest.raises(ValueError, match="job failed"):
+            self._late(partial(_create_then_fail, "kept"))
+        assert Group.objects.filter(name="kept").exists()
+
+    def test_a_caught_integrity_error_leaves_the_job_usable(
+        self, timeouts: Timeouts
+    ) -> None:
+        def body() -> None:
+            Group.objects.create(name="twice")
+            with pytest.raises(IntegrityError):
+                Group.objects.create(name="twice")
+            query("SELECT 2")
+
+        log = self._late(body)
+        assert log[-2:] == ["SELECT 2", _restore()]
+        assert "BEGIN" not in log
+
+    def test_a_commit_hook_runs_at_once(self, timeouts: Timeouts) -> None:
+        ran: list[bool] = []
+
+        def body() -> None:
+            query("SELECT 1")
+            transaction.on_commit(lambda: ran.append(connection.in_atomic_block))
+            assert ran == [False]
+
+        self._late(body)
+
+    def test_select_for_update_refuses_autocommit_as_in_django(
+        self, timeouts: Timeouts, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(connection.features, "has_select_for_update", True)
+
+        def body() -> None:
+            query("SELECT 1")
+            with pytest.raises(TransactionManagementError, match="outside"):
+                list(Group.objects.select_for_update())
+
+        self._late(body)
+
+    def test_a_state_still_replays_in_its_transaction(self, timeouts: Timeouts) -> None:
+        assert self._late(query, _tenant()) == [
+            _session("50"),
+            "BEGIN",
+            TENANT,
+            "SELECT 1",
+            "COMMIT",
+            _restore(),
+        ]
+
+    def test_a_job_block_that_lapsed_is_armed_again(self, timeouts: Timeouts) -> None:
+        def body() -> None:
+            with transaction.atomic():
+                query("SELECT 1")
+            query("SELECT 2")
+
+        assert self._late(body) == [
+            "BEGIN",
+            _session("50"),
+            "SELECT 1",
+            "COMMIT",
+            _session("50"),
+            "SELECT 2",
+            _restore(),
+        ]
+
+    def test_a_doomed_block_is_armed_later(self, timeouts: Timeouts) -> None:
+        def body() -> None:
+            with transaction.atomic():
+                transaction.set_rollback(True)
+                with pytest.raises(TransactionManagementError):
+                    query("SELECT 1")
+            query("SELECT 2")
+
+        assert self._late(body) == [
+            "BEGIN",
+            "SELECT 1",
+            "ROLLBACK",
+            _session("50"),
+            "SELECT 2",
+            _restore(),
+        ]
+
+    def test_a_connection_the_job_closed_is_not_restored(
+        self, timeouts: Timeouts
+    ) -> None:
+        held = connection.connection
+
+        def body() -> None:
+            query("SELECT 1")
+            connection.connection = None
+
+        try:
+            assert self._late(body) == [_session("50"), "SELECT 1"]
+        finally:
+            connection.connection = held
+
+    def test_a_connection_refusing_the_restore_is_closed(
+        self, timeouts: Timeouts, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(name: str, value: str, local: int) -> str:
+            msg = "restore refused"
+            raise ValueError(msg)
+
+        closed: list[bool] = []
+        monkeypatch.setattr(connection, "close", lambda: closed.append(True))
+
+        def body() -> None:
+            query("SELECT 1")
+            connection.connection.create_function("set_config", 3, refuse)
+
+        self._late(body)
+        assert closed == [True]
+
+    def test_a_job_that_never_connects_restores_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with _fresh_default() as fresh:
+            monkeypatch.setattr(fresh, "vendor", "postgresql")
+            with job_guard(States(), deadline=0.0):
+                assert len(fresh.execute_wrappers) == 1
+            assert fresh.connection is None
+
+    def test_another_vendor_gets_no_deadline(self) -> None:
+        assert self._late(query) == ["SELECT 1"]
+        assert self._late(query, _tenant()) == ["BEGIN", TENANT, "SELECT 1", "COMMIT"]
+
+
+@pytest.mark.django_db(transaction=True)
+class TestTransactionDeadline:
+    """The transaction-local carrier rides the state transaction alone."""
+
+    @pytest.fixture()
+    def timeouts(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[Timeouts]:
+        held = postgres_timeouts(monkeypatch)
+        with _carrier("TransactionDeadline"):
+            yield held
+
+    def test_the_deadline_folds_into_the_state_transaction(
+        self, timeouts: Timeouts
     ) -> None:
         log = _guarded(query, deadline=time.monotonic() - 1)
-        assert log == ["BEGIN", self._setting("50"), TENANT, "SELECT 1", "COMMIT"]
-        assert calls == [
-            ("statement_timeout", "50", 1),
-            ("idle_in_transaction_session_timeout", "50", 1),
-        ]
+        assert log == ["BEGIN", _local("50"), TENANT, "SELECT 1", "COMMIT"]
+        assert [local for _, _, local in timeouts.calls] == [1, 1]
 
-    def test_state_mode_without_a_state_opens_nothing(
-        self, calls: list[tuple[object, ...]]
+    def test_the_deadline_folds_into_the_job_block_it_replays_in(
+        self, timeouts: Timeouts
     ) -> None:
-        with defer(DEADLINE_TO_DB="state"):
-            assert _guarded(query, States()) == ["SELECT 1"]
-        assert calls == []
+        def body() -> None:
+            with transaction.atomic():
+                query("SELECT 1")
 
-    def test_the_default_opens_the_transaction_for_the_deadline_alone(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        log = _guarded(query, States(), deadline=time.monotonic() - 1)
-        assert log == ["BEGIN", self._setting("50"), "SELECT 1", "COMMIT"]
+        log = _guarded(body, deadline=time.monotonic() - 1)
+        assert log == ["BEGIN", _local("50"), TENANT, "SELECT 1", "COMMIT"]
 
-    def test_always_opens_the_transaction_for_the_deadline_alone(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        with defer(DEADLINE_TO_DB="always"):
-            log = _guarded(query, States(), deadline=time.monotonic() - 1)
-        assert log == ["BEGIN", self._setting("50"), "SELECT 1", "COMMIT"]
+    def test_without_a_state_nothing_opens(self, timeouts: Timeouts) -> None:
+        assert _guarded(query, States()) == ["SELECT 1"]
+        assert timeouts.calls == []
 
-    def test_always_leaves_a_query_free_job_bare(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        with defer(DEADLINE_TO_DB="always"):
-            assert _guarded(lambda: None, States()) == []
-
-    def test_false_sends_no_deadline(self, calls: list[tuple[object, ...]]) -> None:
-        with defer(DEADLINE_TO_DB=False):
-            log = _guarded(query)
-        assert log == ["BEGIN", TENANT, "SELECT 1", "COMMIT"]
-        assert calls == []
-
-    def test_a_misfit_mode_raises(self, calls: list[tuple[object, ...]]) -> None:
-        with (
-            defer(DEADLINE_TO_DB="sometimes"),
-            pytest.raises(ImproperlyConfigured, match="DEADLINE_TO_DB"),
-        ):
-            _guarded(query, deadline=time.monotonic() - 1)
-
-
-@pytest.mark.django_db(transaction=True)
-class TestDeadlineOnTheRequestLane:
-    """A request-lane job hands its deadline to PostgreSQL outside a transaction."""
-
-    @pytest.fixture()
-    def calls(self, monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
-        calls: list[tuple[object, ...]] = []
-        _set_config(calls)
-        monkeypatch.setattr(connection, "vendor", "postgresql")
-        return calls
-
-    def test_the_default_opens_a_transaction_for_the_deadline(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        with _log() as log, deadline_guard(deadline=time.monotonic() - 1):
-            query("SELECT 1")
-        assert log[0] == "BEGIN"
-        assert log[2:] == ["SELECT 1", "COMMIT"]
-        assert calls == [
-            ("statement_timeout", "50", 1),
-            ("idle_in_transaction_session_timeout", "50", 1),
-        ]
-
-    def test_a_transaction_the_request_holds_stays_bare(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        with transaction.atomic(), deadline_guard(deadline=time.monotonic() - 1):
-            query("SELECT 1")
-        assert calls == []
-
-    def test_a_view_waiting_for_its_first_write_stays_bare(
-        self, calls: list[tuple[object, ...]]
-    ) -> None:
-        with (
-            request_atomic(AtomicScope(("default",), atomic=WRITES)),
-            deadline_guard(deadline=time.monotonic() - 1),
-        ):
-            query("SELECT 1")
-        assert calls == []
-
-    @pytest.mark.parametrize("mode", ["state", False])
-    def test_any_other_mode_sends_nothing(
-        self, calls: list[tuple[object, ...]], mode: object
-    ) -> None:
-        with defer(DEADLINE_TO_DB=mode), deadline_guard(deadline=time.monotonic()):
-            query("SELECT 1")
-        assert calls == []
-
-    def test_another_vendor_sends_nothing(self) -> None:
+    def test_the_request_lane_sends_nothing(self, timeouts: Timeouts) -> None:
         with _log() as log, deadline_guard(deadline=time.monotonic()):
             query("SELECT 1")
         assert log == ["SELECT 1"]
 
 
 @pytest.mark.django_db(transaction=True)
-class TestAlwaysOnOtherVendors:
-    """`always` touches PostgreSQL aliases only."""
+class TestNoDeadline:
+    """The none carrier hands the database no deadline at all."""
 
-    def test_a_sqlite_alias_gets_no_deadline(self) -> None:
-        with defer(DEADLINE_TO_DB="always"):
-            assert _guarded(query, States()) == ["SELECT 1"]
+    def test_a_state_replays_without_a_deadline(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        timeouts = postgres_timeouts(monkeypatch)
+        with _carrier("NoDeadline"):
             assert _guarded(query) == ["BEGIN", TENANT, "SELECT 1", "COMMIT"]
+            assert _guarded(query, States()) == ["SELECT 1"]
+            with _log() as log, deadline_guard(deadline=time.monotonic()):
+                query("SELECT 1")
+        assert log == ["SELECT 1"]
+        assert timeouts.calls == []
+
+    def test_an_unknown_carrier_raises(self) -> None:
+        with _carrier("Missing"), pytest.raises(ImproperlyConfigured, match="DEFER"):
+            _guarded(query)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestDeadlineOnTheRequestLane:
+    """A request-lane job sets the session timeouts outside any view transaction."""
+
+    @pytest.fixture()
+    def timeouts(self, monkeypatch: pytest.MonkeyPatch) -> Timeouts:
+        return postgres_timeouts(monkeypatch)
+
+    def test_the_default_wraps_the_job_in_autocommit(self, timeouts: Timeouts) -> None:
+        with _log() as log, deadline_guard(deadline=time.monotonic() - 1):
+            query("SELECT 1")
+        assert log == [_session("50"), "SELECT 1", _restore()]
+
+    def test_a_transaction_the_request_holds_stays_bare(
+        self, timeouts: Timeouts
+    ) -> None:
+        with transaction.atomic(), deadline_guard(deadline=time.monotonic() - 1):
+            query("SELECT 1")
+        assert timeouts.calls == []
+
+    def test_a_view_waiting_for_its_first_write_stays_bare(
+        self, timeouts: Timeouts
+    ) -> None:
+        with (
+            request_atomic(AtomicScope(("default",), atomic=WRITES)),
+            deadline_guard(deadline=time.monotonic() - 1),
+        ):
+            query("SELECT 1")
+        assert timeouts.calls == []
+
+    def test_another_vendor_sends_nothing(self) -> None:
+        with _log() as log, deadline_guard(deadline=time.monotonic()):
+            query("SELECT 1")
+        assert log == ["SELECT 1"]

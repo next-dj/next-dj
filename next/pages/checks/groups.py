@@ -5,14 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from next.checks import NEXT, register
+from next.grammar import is_intercept_name, is_route_group, parse_intercept
 from next.pages.codes import E_PARENTHESISED_NAME_UNREADABLE, W_ROUTE_GROUP_POINTLESS
-from next.utils import (
-    is_intercept_name,
-    is_route_group,
-    list_page_dir,
-    parse_intercept,
-    routes_into,
-)
+from next.utils import list_page_dir, routes_into
 
 from .walk import tree_walk
 

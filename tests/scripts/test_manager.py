@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pytest
 from django.test import Client, RequestFactory, override_settings
 
+from next.assets import AssetCollector, AssetManager
+from next.assets.errors import AssetNotFoundError, AssetTraversalError
 from next.errors import BackendImportError
 from next.pages.responses import cookie_varies
 from next.requests import PrefetchDepth, Purpose, mark_purpose
@@ -12,8 +14,6 @@ from next.scripts.discovery import load_scripts
 from next.scripts.manager import ScriptsManager, scripts_manager
 from next.scripts.markers import Script, Strategy
 from next.scripts.registry import ScriptsRegistry
-from next.static import StaticCollector, StaticManager
-from next.static.errors import StaticAssetNotFoundError, StaticAssetTraversalError
 from next.testing import NextClient, envelope_of
 from next.utils import PageRoot
 from tests.scripts.trees import HEAD, NO_HEAD_TOKEN, get, names, payload, write_tree
@@ -24,7 +24,7 @@ NEW_SCRIPTS = "from next.scripts import Script\nscripts = (Script('new', init='1
 
 
 MARKETING = "2:marketing:1700000000"
-CATEGORIES = {"CATEGORIES": ["marketing"]}
+CATEGORIES = {"CATEGORIES": ["necessary", "marketing"]}
 SHARED = 'template = "<p>x</p>"\ncache = 60\n'
 LAZY_CHUNKS = {
     "scripts": "/static/next/next.scripts.min.js",
@@ -203,7 +203,7 @@ class TestNonce:
                 '{% use_style "https://cdn.example/a.css" %}<p>x</p>\'\n'
             ),
         )
-        with patch("next.static.nonce.request_nonce", return_value="abc123"):
+        with patch("next.assets.nonce.request_nonce", return_value="abc123"):
             response = get(root)
         html = response.content.decode()
         tags = [
@@ -215,7 +215,7 @@ class TestNonce:
         assert all("nonce" not in entry for entry in payload(response)["$scripts"])
 
     def test_a_nonce_switched_off_carries_none(self, tmp_path: Path) -> None:
-        with patch("next.static.nonce.request_nonce", return_value="abc123"):
+        with patch("next.assets.nonce.request_nonce", return_value="abc123"):
             response = get(write_tree(tmp_path / "pages"), CSP_NONCE=False)
         assert "nonce=" not in response.content.decode()
 
@@ -399,11 +399,11 @@ class TestSources:
 
     @pytest.mark.parametrize(
         "error",
-        [StaticAssetNotFoundError("x"), StaticAssetTraversalError("x")],
+        [AssetNotFoundError("x"), AssetTraversalError("x")],
         ids=["missing", "traversal"],
     )
     def test_an_unusable_file_drops_the_src_logged_once(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, error: Exception
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, error: Exception, client
     ) -> None:
         scripts = (
             "from next.scripts import Script\n"
@@ -411,11 +411,10 @@ class TestSources:
             "init='window.b=1'))\n"
         )
         root = write_tree(tmp_path / "pages", scripts=scripts)
-        client = Client()
         with (
             routed(root),
             patch(
-                "next.static.backends.StaticFilesBackend.resolve_url", side_effect=error
+                "next.assets.backends.StaticFilesBackend.resolve_url", side_effect=error
             ),
             caplog.at_level(logging.WARNING, "next.scripts.manager"),
         ):
@@ -435,19 +434,18 @@ class TestSources:
         html = get(write_tree(tmp_path / "pages", scripts=scripts)).content.decode()
         assert '<script src="/static/x/a.js" async data-next-script="a">' in html
 
-    def test_a_src_resolves_once_per_storage(self, tmp_path: Path) -> None:
+    def test_a_src_resolves_once_per_storage(self, tmp_path: Path, client) -> None:
         scripts = (
             "from next.scripts import Script\nscripts = (Script('a', src='x/a.js'),)\n"
         )
         root = write_tree(tmp_path / "pages", scripts=scripts)
-        client = Client()
         with (
             routed(root),
             patch.object(
-                StaticManager,
+                AssetManager,
                 "resolve_url",
                 autospec=True,
-                side_effect=StaticManager.resolve_url,
+                side_effect=AssetManager.resolve_url,
             ) as resolves,
         ):
             first = client.get("/").content.decode()
@@ -465,7 +463,7 @@ class TestSources:
             " Script('own', src='x/a.js'))\n"
         )
         root = write_tree(tmp_path / "pages", scripts=scripts)
-        html = get(root, STATIC_VERSION="7").content.decode()
+        html = get(root, ASSET_VERSION="7").content.decode()
         assert '<script src="https://vendor.example/s.js" async' in html
         assert '<script src="/static/x/a.js?v=7" async' in html
 
@@ -516,7 +514,7 @@ class TestRenderWithoutPage:
 
     def test_nothing_noted_adds_nothing(self) -> None:
         assert scripts_manager.render(
-            StaticCollector(), page_path=None, request=None, nonce=None
+            AssetCollector(), page_path=None, request=None, nonce=None
         ) == ("", {})
 
 
@@ -536,7 +534,7 @@ class TestEnvelopedRender:
         manager = ScriptsManager()
         with patch.object(manager, "tree", return_value=self.SCRIPTS):
             head, data = manager.render(
-                StaticCollector(),
+                AssetCollector(),
                 page_path=Path("page.py"),
                 request=request,
                 nonce=lambda: None,
@@ -635,7 +633,9 @@ class TestHeldScripts:
                 '{% script "tracker" %}{% /consented %}\'\ncache = 60\n'
             ),
         )
-        response = get(root, CONSENT={"CATEGORIES": ["analytics", "marketing"]})
+        response = get(
+            root, CONSENT={"CATEGORIES": ["necessary", "analytics", "marketing"]}
+        )
         entries = {entry["name"]: entry for entry in payload(response)["$scripts"]}
         assert entries["tracker"]["category"] == "analytics marketing"
 
@@ -653,7 +653,9 @@ class TestHeldScripts:
                 "{% /consented %}'\ncache = 60\n"
             ),
         )
-        response = get(root, CONSENT={"CATEGORIES": ["analytics", "marketing"]})
+        response = get(
+            root, CONSENT={"CATEGORIES": ["necessary", "analytics", "marketing"]}
+        )
         entries = {entry["name"]: entry for entry in payload(response)["$scripts"]}
         assert entries["tracker"]["category"] == "analytics marketing"
 
@@ -671,17 +673,19 @@ class TestHeldScripts:
         )
 
 
-BROKEN_BACKEND = {"BACKEND": "no.such.Backend", "CATEGORIES": ["marketing"]}
+BROKEN_BACKEND = {
+    "BACKEND": "no.such.Backend",
+    "CATEGORIES": ["necessary", "marketing"],
+}
 
 
 class TestBrokenConsentBackend:
     """A consent backend that fails costs the gated scripts, never the page."""
 
     def test_the_page_renders_with_every_category_denied(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, client
     ) -> None:
         root = write_tree(tmp_path / "pages")
-        client = Client()
         client.cookies["next_consent"] = MARKETING
         with (
             routed(root, CONSENT=BROKEN_BACKEND),

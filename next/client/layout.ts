@@ -8,14 +8,31 @@ import { ATTR_LAYOUTS, SLOT_MARK } from "./protocol";
 
 export type Layout = [id: string, digest: string, responseId: string];
 
+/** A layout as an answer names it, one whose slot the server kept has no response id. */
+export type Sent = [id: string, digest: string, responseId: string | null];
+
+const isSent = (row: unknown): row is Sent =>
+  Array.isArray(row) &&
+  typeof row[0] === "string" &&
+  typeof row[1] === "string" &&
+  (row[2] === null || typeof row[2] === "string");
+
+/** Read a layout chain off unchecked data, undefined for anything of another shape. */
+export const readChain = (value: unknown): Sent[] | undefined =>
+  Array.isArray(value) && value.every(isSent) ? value : undefined;
+
 // The chain a routed document rendered, read from its layouts block, empty for a page
 // the router did not render or a block the server never filled.
 export function layoutsOf(doc: Document): Layout[] {
   try {
-    const chain: unknown = JSON.parse(
-      doc.querySelector(`script[${ATTR_LAYOUTS}]`)?.textContent ?? "[]",
+    const chain = readChain(
+      JSON.parse(doc.querySelector(`script[${ATTR_LAYOUTS}]`)?.textContent ?? "[]"),
     );
-    return Array.isArray(chain) ? (chain as Layout[]) : [];
+    return (chain ?? []).map(([id, digest, responseId]) => [
+      id,
+      digest,
+      responseId ?? "",
+    ]);
   } catch {
     return [];
   }

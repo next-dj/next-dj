@@ -56,15 +56,12 @@ def _columns(
 
 
 def _row_cell(name: str, obj: Model, model_admin: ModelAdmin) -> str | SafeString:
-    try:
-        field, _attr, value = lookup_field(name, obj, model_admin)
-    except (AttributeError, ValueError):  # pragma: no cover
-        return _EMPTY
+    field, _attr, value = lookup_field(name, obj, model_admin)
     if value is None:
         return _EMPTY
     if isinstance(field, Field):
         return display_for_field(value, field, "—")
-    return display_for_value(value, "—")  # pragma: no cover
+    return display_for_value(value, "—")
 
 
 def _rows(
@@ -179,4 +176,4 @@ def bulk_action(request: HttpRequest, app_label: str, model_name: str) -> HttpRe
         return redirect_to_origin(
             request, fallback=utils.changelist_url(app_label, model_name)
         )
-    return response  # pragma: no cover
+    return response

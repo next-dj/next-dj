@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from .wizard import FormWizard
 
 
-def _form_fallback_html(form: "BaseForm | BaseFormSet | None") -> str:
-    """Render a bare form through its pinned div renderer."""
+def _form_fallback_html(form: "BaseForm | BaseFormSet[BaseForm] | None") -> str:
+    """Render a bare form in its paragraph layout through its own renderer."""
     if form is None:
         return ""
     return str(form.render(form.template_name_p))
@@ -34,7 +34,7 @@ class ErrorRenderParams:
     """Bundle of failed-submission params for the validation-error re-render."""
 
     action_name: str
-    form: "BaseForm | BaseFormSet | None"
+    form: "BaseForm | BaseFormSet[BaseForm] | None"
     url_kwargs: dict[str, object]
     overrides: dict[str, object] | None = None
 
@@ -71,8 +71,8 @@ def render_form_page_with_errors(
                 dep_cache=render_dep_cache(request),
                 chain=chain,
             )
-        _bind_form(built, request, params, meta.get("wizard_class"))
-        rendered, _collector = page.render_with_static_assets(
+        _bind_form(built, request, params, meta.wizard_class)
+        rendered, _collector = page.render_with_assets(
             file_path, template, built, request=request
         )
     return rendered

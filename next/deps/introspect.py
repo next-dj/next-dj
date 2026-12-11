@@ -3,40 +3,40 @@
 from __future__ import annotations
 
 import inspect
-from types import MethodType
-from typing import TYPE_CHECKING, Any, get_type_hints
+from types import MethodType, UnionType
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
-from next.caches import ROUTES, LruCache
+from next.caches import ROUTES, BoundedCache
+from next.introspect import signature_of
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from next.caches import BoundedCache
-
 
 type IntrospectKey = tuple[object, bool]
 
-# Everything an annotation expression may fail with, string hints included.
-HINT_ERRORS: tuple[type[Exception], ...] = (
-    NameError,
-    TypeError,
-    AttributeError,
-    ValueError,
-    SyntaxError,
-    KeyError,
-    ImportError,
-    RecursionError,
-)
-
 _EMPTY = inspect.Parameter.empty
 
-# Bounded as the reloader mints new function objects per save, keyed by `__func__`.
-_signature_cache: LruCache[IntrospectKey, inspect.Signature] = LruCache(
+UNION_ORIGINS: Final[frozenset[object]] = frozenset({UnionType, Union})
+"""What `get_origin` answers for a union, whichever spelling built it."""
+
+# FIFO-bounded, as the reloader mints function objects per save and a hit writes none.
+_signature_cache: BoundedCache[IntrospectKey, inspect.Signature] = BoundedCache(
     depends=(ROUTES,)
 )
-_type_hints_cache: LruCache[IntrospectKey, dict[str, Any]] = LruCache(depends=(ROUTES,))
-_var_keyword_cache: LruCache[IntrospectKey, bool] = LruCache(depends=(ROUTES,))
+_type_hints_cache: BoundedCache[IntrospectKey, dict[str, Any]] = BoundedCache(
+    depends=(ROUTES,)
+)
+_var_keyword_cache: BoundedCache[IntrospectKey, bool] = BoundedCache(depends=(ROUTES,))
 
 
 def introspect_key(func: Callable[..., Any]) -> IntrospectKey:
@@ -70,8 +70,8 @@ def _memoised[V](
 
 
 def cached_signature(func: Callable[..., Any]) -> inspect.Signature:
-    """Return `inspect.signature(func)`, memoised per callable."""
-    return _memoised(_signature_cache, func, inspect.signature)
+    """Return `signature_of(func)`, memoised per callable."""
+    return _memoised(_signature_cache, func, signature_of)
 
 
 def _hints_target(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -96,7 +96,7 @@ def _resolve_hints(func: Callable[..., Any]) -> dict[str, Any]:
 def cached_type_hints(func: Callable[..., Any]) -> dict[str, Any]:
     """Return the type hints of `func` with the `Annotated` extras kept, memoised.
 
-    Read from the same object as `inspect.signature`, so parameters and hints agree.
+    Read from the same object as `signature_of`, so parameters and hints agree.
     """
     return _memoised(_type_hints_cache, func, _resolve_hints)
 
@@ -126,6 +126,16 @@ def prepared_parameter(
     return param, None if param.default is _EMPTY else param.default
 
 
+def union_arms(annotation: object) -> tuple[object, ...] | None:
+    """Return the arms of a union annotation, None for any other annotation.
+
+    `Literal[...] | None` is a `typing.Union` before 3.14, so both spellings count.
+    """
+    if isinstance(annotation, UnionType) or get_origin(annotation) is Union:
+        return get_args(annotation)
+    return None
+
+
 def forget_introspection_caches() -> None:
     """Drop every memo keyed by a callable, so a reloaded module leaves none behind."""
     _signature_cache.clear()
@@ -134,7 +144,7 @@ def forget_introspection_caches() -> None:
 
 
 __all__ = [
-    "HINT_ERRORS",
+    "UNION_ORIGINS",
     "IntrospectKey",
     "cached_accepts_var_keyword",
     "cached_signature",
@@ -142,4 +152,5 @@ __all__ = [
     "forget_introspection_caches",
     "introspect_key",
     "prepared_parameter",
+    "union_arms",
 ]

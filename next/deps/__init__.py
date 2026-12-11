@@ -12,6 +12,7 @@ from .errors import (
     AsyncDependencyError,
     DependencyCycleError,
     MissingKeyError,
+    UnansweredParameterError,
     UnboundObjectError,
     UnknownDependencyError,
 )
@@ -31,7 +32,7 @@ from .providers import (
     RegisteredParameterProvider,
 )
 from .registry import ProviderRegistry, provider_registry
-from .resolver import DependencyResolver, resolver
+from .resolver import DependencyResolver, current_resolver
 
 
 __all__ = [
@@ -57,12 +58,13 @@ __all__ = [
     "ReadingParameterProvider",
     "RegisteredParameterProvider",
     "ResolutionContext",
+    "UnansweredParameterError",
     "UnboundObjectError",
     "UnknownDependencyError",
     "bind_dep_cache",
+    "current_resolver",
     "provider_registry",
     "render_dep_cache",
-    "resolver",
     "rows",
     "signals",
 ]

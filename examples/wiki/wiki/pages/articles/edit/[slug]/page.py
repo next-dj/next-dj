@@ -2,7 +2,7 @@ from typing import ClassVar
 
 from django import forms as django_forms
 from django.http import HttpRequest
-from wiki.deps import DArticle
+from next_dj_examples_shared.slugs import DBySlug
 from wiki.models import RESERVED_SLUGS, Article
 from wiki.services import slug_taken, update_article
 
@@ -26,6 +26,13 @@ class ArticleEditForm(ModelForm):
             "title": ComponentWidget("input"),
             "body_md": ComponentWidget("markdown_textarea", rows=12),
         }
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Disable every field of a locked article, so the editor reads as read-only."""
+        super().__init__(*args, **kwargs)
+        if self.instance.locked:
+            for field in self.fields.values():
+                field.disabled = True
 
     def has_object_permission(self) -> PermissionOutcome:
         """Deny edits to a locked article keyed off the bound ``self.instance``."""
@@ -53,6 +60,6 @@ class ArticleEditForm(ModelForm):
 
 
 @context("article")
-def article(item: DArticle[Article]) -> Article:
+def article(item: DBySlug[Article]) -> Article:
     """Inject the article addressed by the URL slug for the template."""
     return item

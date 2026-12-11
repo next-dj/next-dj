@@ -96,15 +96,18 @@ class Writer(ABC):
     def closing(self) -> bytes:
         """Close the connections the jobs left, then frame the boundaries left unsent.
 
-        It runs on the request thread, so a failed stream still frames each boundary.
+        It runs on the request thread, so a failed or cut stream frames each boundary.
         """
         life = self.life
         with life.guard():
             release_connections()
+        finish = life.batches.finish
+        cut = finish is not None and finish.cut
         owed = b""
-        if life.broken:
+        if life.broken or cut:
+            kind = ErrorKind.ERROR if life.broken else ErrorKind.TIMEOUT
             with life.guard():
-                pieces = life.batches.unsettled()
+                pieces = life.batches.unsettled(kind)
                 life.count(pieces)
                 owed = self.joined([self._part(piece) for piece in pieces])
         return owed

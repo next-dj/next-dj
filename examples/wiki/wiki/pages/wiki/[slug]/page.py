@@ -1,6 +1,6 @@
 from django.utils.safestring import SafeString
 from next_dj_examples_shared.markup import render_markdown
-from wiki.deps import DArticle
+from next_dj_examples_shared.slugs import DBySlug
 from wiki.models import Article
 
 from next import context, page
@@ -8,13 +8,13 @@ from next.pages import MetadataDict
 
 
 @context("article")
-def article(item: DArticle[Article]) -> Article:
+def article(item: DBySlug[Article]) -> Article:
     """Inject the article addressed by the URL slug into the template."""
     return item
 
 
 @context("rendered_html")
-def rendered_html(item: DArticle[Article]) -> SafeString:
+def rendered_html(item: DBySlug[Article]) -> SafeString:
     """Markdown body of the article rendered to safe HTML."""
     return render_markdown(item.body_md)
 

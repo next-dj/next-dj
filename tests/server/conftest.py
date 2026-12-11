@@ -1,32 +1,26 @@
 from __future__ import annotations
 
+import tempfile
 from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from django.test import override_settings
 
-from next.server import NextStatReloader
-from tests.support import MockAutoreloadSender
-
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
+    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
-def _instant_reloader_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Drop the one-second sleep a real tick performs.
-
-    Django's ``StatReloader.tick`` sleeps ``SLEEP_TIME`` before every yield.
-    """
-    monkeypatch.setattr(NextStatReloader, "SLEEP_TIME", 0)
-
-
-@pytest.fixture()
-def mock_autoreload_sender() -> MockAutoreloadSender:
-    """Minimal sender stub for ``autoreload_started`` signal tests."""
-    return MockAutoreloadSender()
+def _private_temporary_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root the sentinel directories in the test's own folder, never the shared one."""
+    folder = tmp_path / "temporary"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
 
 
 @pytest.fixture()

@@ -48,11 +48,21 @@ PAGE_BACKEND_CASES: tuple[PageBackendCase, ...] = (
     PageBackendCase(
         "processors_not_list",
         file_router_config_entry(options={"context_processors": "x"}),
-        ("next.urls.E017",),
+        ("next.urls.E025",),
     ),
     PageBackendCase(
         "processors_not_strings",
         file_router_config_entry(options={"context_processors": [1]}),
+        ("next.urls.E018",),
+    ),
+    PageBackendCase(
+        "processors_tuple",
+        file_router_config_entry(options={"context_processors": ("a.b",)}),
+        (),
+    ),
+    PageBackendCase(
+        "processors_tuple_not_strings",
+        file_router_config_entry(options={"context_processors": (1,)}),
         ("next.urls.E018",),
     ),
     PageBackendCase(

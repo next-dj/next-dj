@@ -6,7 +6,9 @@ from django.test import override_settings
 from next.conf import scopes
 from next.conf.defaults import DEFAULTS
 from next.conf.frozen import FrozenList
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting, scope_value
+from next.conf.shapes import optional_text
+from next.errors import SettingShapeError
 from next.testing import override_next_settings
 
 
@@ -47,3 +49,24 @@ class TestScopeValue:
 
     def test_a_key_no_default_names_reads_none(self) -> None:
         assert scope_value("SITE", "UNKNOWN") is None
+
+
+class TestScopeSetting:
+    """A key reads through the predicate its check asks, a misfit refusing the read."""
+
+    def test_an_omitted_key_reads_its_default(self) -> None:
+        assert scope_setting("SITE", "NAME", optional_text, "a name or None") is None
+
+    def test_a_usable_value_is_returned(self) -> None:
+        with override_next_settings(SITE={"NAME": "Acme"}):
+            assert scope_setting("SITE", "NAME", optional_text, "a name") == "Acme"
+
+    def test_a_misfit_raises_naming_the_key_and_the_shape(self) -> None:
+        with (
+            override_next_settings(SITE={"NAME": 7}),
+            pytest.raises(SettingShapeError) as raised,
+        ):
+            scope_setting("SITE", "NAME", optional_text, "a name or None")
+        assert raised.value.problems == (
+            "NEXT_FRAMEWORK['SITE']['NAME'] must be a name or None, got 7.",
+        )

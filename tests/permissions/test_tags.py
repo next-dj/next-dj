@@ -2,15 +2,10 @@ from pathlib import Path
 
 import pytest
 from django.http import HttpRequest
-from django.template import (
-    Context,
-    Engine,
-    RequestContext,
-    Template,
-    TemplateSyntaxError,
-)
+from django.template import Context, Engine, RequestContext, TemplateSyntaxError
 
 from next.components import render_component
+from next.djx import Template
 from next.pages import page
 from next.permissions.nodes import HasPermNode
 from tests.support import (

@@ -26,11 +26,11 @@ def check_component_widget_components(
     seen: set[str] = set()
     messages: list[CheckMessage] = []
     for meta in iter_registered_actions():
-        form_class = meta.get("form_class")
+        form_class = meta.form_class
         base_fields = getattr(form_class, "base_fields", None)
         if base_fields is None:
             continue
-        anchor = meta.get("file_path") or base
+        anchor = meta.file_path or base
         if anchor is None:
             continue
         for field in base_fields.values():
@@ -58,7 +58,7 @@ def check_component_widget_field_types(
     """Warn when a ComponentWidget mispairs with a file field or a MultiValueField."""
     messages: list[CheckMessage] = []
     for meta in iter_registered_actions():
-        form_class = meta.get("form_class")
+        form_class = meta.form_class
         if not isinstance(form_class, type):
             continue
         base_fields = getattr(form_class, "base_fields", None)

@@ -580,6 +580,25 @@ describe("morph hooks and events", () => {
     expect(input.selectionEnd).toBe(3);
   });
 
+  it.each([
+    ["a button", '<button id="ia">go</button>'],
+    ["a checkbox", '<input id="ia" type="checkbox">'],
+  ])("restores the focus of %s without asking it for a selection", (_name, control) => {
+    const target = mount(`<ul id="l"><li id="a">${control}</li><li id="b">b</li></ul>`);
+    const focused = target.querySelector<HTMLElement>("#ia")!;
+    const select = vi.fn();
+    Object.assign(focused, { setSelectionRange: select });
+    focused.focus();
+    morph(target, `<ul id="l"><li id="b">b</li><li id="a">${control}</li></ul>`, {
+      move: (parent, node, before) => {
+        (document.activeElement as HTMLElement | null)?.blur();
+        parent.insertBefore(node, before);
+      },
+    });
+    expect(document.activeElement).toBe(focused);
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it("re-focuses and restores the caret when a relocate drops focus", () => {
     // jsdom does not blur a relocated node, so the move adapter blurs for the restore.
     const target = mount(
@@ -603,6 +622,29 @@ describe("morph hooks and events", () => {
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(1);
     expect(input.selectionEnd).toBe(3);
+  });
+
+  it("re-focuses a moved field whose new type holds no selection", () => {
+    const target = mount(
+      '<ul id="l"><li id="a"><input id="ia" name="a" value="a@b"></li>' +
+        '<li id="b">b</li></ul>',
+    );
+    const input = target.querySelector<HTMLInputElement>("#ia")!;
+    input.focus();
+    input.setSelectionRange(1, 2);
+    morph(
+      target,
+      '<ul id="l"><li id="b">b</li>' +
+        '<li id="a"><input id="ia" type="email" name="a" value="a@b"></li></ul>',
+      {
+        move: (parent, node, before) => {
+          (document.activeElement as HTMLElement | null)?.blur();
+          parent.insertBefore(node, before);
+        },
+      },
+    );
+    expect(input.type).toBe("email");
+    expect(document.activeElement).toBe(input);
   });
 
   it("re-focuses a checkbox whose caret read is null without a range restore", () => {

@@ -6,20 +6,22 @@
 
   {% component "page_header" title=article.title eyebrow="Edit" %}
 
-  {% form "article_edit_form" %}
-    <div class="space-y-4">
-      {% #component "field" label="Slug" for_id="id_slug" error=form.slug.errors|join:" " %}
-        {% #slot "control" %}{{ form.slug }}{% /slot %}
-      {% /component %}
-      {% #component "field" label="Title" for_id="id_title" %}
-        {% #slot "control" %}{{ form.title }}{% /slot %}
-      {% /component %}
-      {% #component "field" label="Body (Markdown)" for_id="id_body_md" %}
-        {% #slot "control" %}{{ form.body_md }}{% /slot %}
-      {% /component %}
-      <div class="pt-2">
-        {% component "button" type="submit" text="Save changes" variant="default" %}
+  {% zone "article-form" %}
+    {% form "article_edit_form" zone="article-form" validate="blur" %}
+      <div class="space-y-4">
+        {% #component "field" label="Slug" for_id="id_slug" error=form.slug.errors|join:" " %}
+          {% #slot "control" %}{{ form.slug }}{% /slot %}
+        {% /component %}
+        {% #component "field" label="Title" for_id="id_title" %}
+          {% #slot "control" %}{{ form.title }}{% /slot %}
+        {% /component %}
+        {% #component "field" label="Body (Markdown)" for_id="id_body_md" %}
+          {% #slot "control" %}{{ form.body_md }}{% /slot %}
+        {% /component %}
+        <div class="pt-2">
+          {% component "button" type="submit" text="Save changes" variant="default" %}
+        </div>
       </div>
-    </div>
-  {% endform %}
+    {% endform %}
+  {% endzone %}
 </div>

@@ -2,7 +2,7 @@
 // stream, and the `$nx` queue of a streamed document, both drained into boundaries.
 
 import { createDrain, drain } from "./drain";
-import type { DrainHost, Fill, Take } from "./drain";
+import type { DrainHost, Fill, Left, Take } from "./drain";
 import type { BeforeApply } from "./apply";
 import type { Kernel } from "./kernel";
 import {
@@ -61,12 +61,13 @@ export async function* frames(
 export function createReader(
   kernel: ReaderHost,
   listening: AddEventListenerOptions = {},
+  left?: Left,
 ): void {
   let streams = 0;
   let sweep: Take | undefined;
 
   kernel.onReady(() => {
-    sweep ??= drain(kernel, () => streams > 0, listening);
+    sweep ??= drain(kernel, () => streams > 0, listening, left);
   });
 
   kernel.serve("read", async (response, { signal, open, land }) => {
@@ -96,6 +97,7 @@ export function createReader(
         if (status !== "dropped") filled.push(...boundaries);
       },
       idle: () => idle(),
+      left,
     });
     // A failed read once the page landed only ends the stream, its fills already in.
     const read = async (): Promise<ReadableStreamReadResult<Uint8Array>> => {

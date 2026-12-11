@@ -70,7 +70,7 @@ The backend below reads the schema the tenant middleware put on the request and 
                )
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {"CONNECTION_STATE": ["tenants.replay.TenantSchema"]},
@@ -79,6 +79,8 @@ The backend below reads the schema the tenant middleware put on the request and 
 ``capture`` runs in the view once per database alias, and ``None`` replays nothing for that alias.
 ``apply`` runs on the pool thread right before the first statement of the job that reads or writes data, inside a transaction the replay opens and commits when the job ends, so a ``set_config(..., true)`` or ``SET LOCAL`` stays local to it and never leaks to the next job on that connection.
 A job that opens its own ``atomic`` block gets the state replayed inside that block instead.
+Django tells an execute wrapper nothing when a transaction ends, so the replay asks the driver whether its transaction is still open and watches the savepoint and transaction statements of the job, replaying again once the block it replayed in has ended or rolled back.
+A driver that cannot tell whether a transaction is open gets the state replayed before every data statement instead, and the replay registers no commit hook of its own.
 
 Replay a thread-local
 ~~~~~~~~~~~~~~~~~~~~~
@@ -109,7 +111,7 @@ The backend below carries the current user of ``django-crum``.
            token.__exit__(None, None, None)
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {"THREAD_STATE": ["accounts.replay.CurrentUser"]},

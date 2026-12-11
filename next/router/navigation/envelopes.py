@@ -2,29 +2,33 @@
 
 from __future__ import annotations
 
+import re
+from html import unescape
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urljoin
 
 from django.conf import settings
+from django.http import HttpResponse
+from django.template.response import SimpleTemplateResponse
+from django.utils.html import escape
 
+from next.assets.nonce import resolve_nonce
+from next.assets.runtime import (
+    CONSENT_PAYLOAD_KEY,
+    RESERVED_PAYLOAD_KEYS,
+    SCRIPTS_PAYLOAD_KEY,
+    dropped_script,
+)
 from next.csrf import csrf_payload, secret_changed
 from next.pages.loaders import layout_chain, template_source
 from next.pages.metadata.resolve import published_metadata
 from next.pages.paths import page_template_path
 from next.pages.responses import never_store
 from next.partial import keys
-from next.partial.errors import CrossSiteHrefError
 from next.partial.headers import set_partial_vary
 from next.partial.manager import partial_backend_manager
-from next.partial.patches import Patches, PatchResponse
-from next.router.digest import chrome_zones, zone_html
+from next.partial.patches import Patches, PatchResponse, redirected
+from next.router.digest import body_bounds, chrome_zones, zone_html
 from next.router.markers import CutKind
-from next.static.nonce import resolve_nonce
-from next.static.runtime import (
-    CONSENT_PAYLOAD_KEY,
-    RESERVED_PAYLOAD_KEYS,
-    SCRIPTS_PAYLOAD_KEY,
-)
 
 from .clearing import clearing, stamp
 from .intent import origin_path, target_href
@@ -34,25 +38,43 @@ from .shell import layouts_payload, swapped
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from django.http import HttpRequest, HttpResponse
+    from django.http import HttpRequest
     from django.http.response import HttpResponseBase
 
+    from next.assets.collector import AssetCollector
     from next.router.markers import Cut, ScannedLayout, ScannedPage
-    from next.static.collector import StaticCollector
 
     from .state import Routing
 
 
 _REDIRECTS: Final = range(300, 400)
+_ERRORS: Final = 400
+_HTML: Final = "text/html"
+_TITLE: Final = re.compile(
+    r"<title(?:\s[^>]*)?>(.*?)</title\s*>", re.IGNORECASE | re.DOTALL
+)
+_REPRESENTATION: Final = frozenset(
+    {
+        "cache-control",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "etag",
+        "expires",
+        "last-modified",
+        "vary",
+    }
+)
+"""The headers of an error page that describe its HTML, which its envelope replaces."""
 
 
-def _assets(patches: Patches, collector: StaticCollector | None) -> None:
+def _assets(patches: Patches, collector: AssetCollector | None) -> None:
     """Record the assets of the whole page, which the client registry deduplicates."""
     if collector is not None:
         patches.page_assets(collector)
 
 
-def _context(collector: StaticCollector | None) -> dict[str, object]:
+def _context(collector: AssetCollector | None) -> dict[str, object]:
     """Return the client context of the page without the framework payload keys."""
     if collector is None:
         return {}
@@ -112,10 +134,7 @@ def navigation_envelope(
         _chrome_zones(patches, shell, layout)
     else:
         patches.morph({keys.BODY: True}, swapped(shell, cut))
-    if origin_path(request) == href:
-        patches.replace_url(href)
-    else:
-        patches.push_url(href)
+    _history(patches, request)
     resolved = published_metadata(request)
     if resolved is not None:
         patches.head(resolved)
@@ -142,13 +161,59 @@ def visit_envelope(request: HttpRequest) -> Patches:
     return Patches(request).redirect(target_href(request))
 
 
-def answered(patches: Patches) -> HttpResponse:
+def answered(patches: Patches, status: int = 200) -> HttpResponse:
     """Return the envelope response of a navigation, never stored."""
     backend = partial_backend_manager.get()
     body = backend.serialize_envelope(patches.envelope())
     return PatchResponse(
-        body, content_type=backend.content_type, version=patches.version
+        body, content_type=backend.content_type, version=patches.version, status=status
     )
+
+
+def _history(patches: Patches, request: HttpRequest) -> None:
+    """Queue the url op of the target, a replace when the client already shows it."""
+    href = target_href(request)
+    if origin_path(request) == href:
+        patches.replace_url(href)
+    else:
+        patches.push_url(href)
+
+
+def _error_page(response: HttpResponse) -> tuple[str, str]:
+    """Return the body markup and the title of an error page, other text escaped."""
+    if isinstance(response, SimpleTemplateResponse):
+        response.render()
+    text = response.content.decode(response.charset, errors="replace")
+    if not response.get("Content-Type", "").startswith(_HTML):
+        return escape(text), ""
+    bounds = body_bounds(text)
+    body = text if bounds is None else text[bounds[0] : bounds[1]]
+    found = _TITLE.search(text)
+    title = "" if found is None else " ".join(unescape(found[1]).split())
+    return body, title
+
+
+def failed(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
+    """Answer a navigation with the envelope of its error page, its status kept.
+
+    The page replaces the body. A stream, and a page whose inline script no swap would
+    run, go out as they are, the client landing or loading them itself.
+    """
+    if not isinstance(response, HttpResponse):
+        return response
+    body, title = _error_page(response)
+    if dropped_script(body, lambda: resolve_nonce(request)) is not None:
+        return response
+    patches = Patches(request).morph({keys.BODY: True}, body)
+    _history(patches, request)
+    patches.title(title)
+    patches.navigation({keys.LAYOUTS: [], keys.NONCE: resolve_nonce(request)})
+    sent = answered(patches, response.status_code)
+    for name, value in response.items():
+        if name.lower() not in _REPRESENTATION:
+            sent[name] = value
+    sent.cookies.update(response.cookies)
+    return sent
 
 
 def redirects(response: HttpResponseBase) -> bool:
@@ -164,28 +229,42 @@ def _hidden(response: HttpResponseBase, request: HttpRequest) -> bool:
 
 
 def _visit(response: HttpResponseBase, request: HttpRequest) -> HttpResponse:
-    """Return the envelope that loads the target of `response`, with its cookies."""
-    href = urljoin(target_href(request), response["Location"])
-    patches = Patches(request)
-    try:
-        patches.redirect(href)
-    except CrossSiteHrefError:
-        patches.redirect(href, external=True)
+    """Return the envelope that loads the target of `response`, with its cookies.
+
+    A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
+    """
+    patches = redirected(request, response["Location"], base=target_href(request))
     sent = answered(patches)
     sent.cookies.update(response.cookies)
     return sent
 
 
+def errs(response: HttpResponseBase) -> bool:
+    """Whether `response` answers with a client or a server error status."""
+    return response.status_code >= _ERRORS
+
+
 def passed(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
     """Send a response the page answered in place of its render, private and stamped.
 
-    The router's fetch follows a redirect unseen, so one that must clear rides a visit.
+    The router's fetch follows a redirect unseen, so one that must clear rides a visit,
+    and an error page lands as an envelope.
     """
     if _hidden(response, request):
         return stamp(_visit(response, request), request)
+    if errs(response):
+        response = failed(response, request)
     never_store(response)
     set_partial_vary(response)
     return stamp(response, request)
 
 
-__all__ = ["answered", "navigation_envelope", "passed", "redirects", "visit_envelope"]
+__all__ = [
+    "answered",
+    "errs",
+    "failed",
+    "navigation_envelope",
+    "passed",
+    "redirects",
+    "visit_envelope",
+]

@@ -4,12 +4,12 @@ from collections.abc import Iterator
 
 import pytest
 from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
-from django.core.handlers.exception import response_for_exception
-from django.core.signals import got_request_exception
+from django.core.signals import got_request_exception, request_started
 from django.http import Http404
 from django.http.multipartparser import MultiPartParserError
 from django.test import RequestFactory
 
+from next.apps.areas import ROOT
 from next.caches import DEFAULT_CACHE_SIZE
 from next.conf import next_framework_settings
 from next.diagnostics import (
@@ -26,8 +26,10 @@ from next.diagnostics import (
     reset_failure_logs,
     status_kept,
     watch_degraded,
+    watch_request,
 )
 from next.testing import override_next_settings
+from next.utils import exception_response
 
 
 class _Backend:
@@ -277,7 +279,7 @@ class TestFailureLog:
 
         assert caplog.records == []
         assert degraded() is False
-        assert response_for_exception(request, info.value).status_code == 400
+        assert exception_response(request, info.value).status_code == 400
 
     def test_an_empty_pass_through_contains_an_intended_exception(
         self, failures: FailureLog, caplog: pytest.LogCaptureFixture, settings
@@ -564,6 +566,26 @@ class TestDegraded:
             _contained(failures, "items")
         del info.value.__notes__
         assert degraded() is False
+
+
+class TestWatchRequest:
+    """Every request starts clean, whatever entry point it reaches."""
+
+    @pytest.mark.django_db()
+    def test_a_started_request_clears_an_earlier_mark(self) -> None:
+        mark_degraded(503)
+        request_started.send(sender=None, environ={})
+        assert degraded() is False
+        assert degraded_status() is None
+
+    @pytest.mark.parametrize("status", [None, 503])
+    def test_a_mark_connects_nothing(self, status: int | None) -> None:
+        before = list(request_started.receivers)
+        mark_degraded(status)
+        assert request_started.receivers == before
+
+    def test_the_root_manifest_wires_the_reset_once(self) -> None:
+        assert (request_started, watch_request) in ROOT.connects
 
 
 class TestDegradedStatus:

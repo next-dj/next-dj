@@ -1,6 +1,6 @@
 """The render-context keys every area shares and the ambient frame a render inherits.
 
-It sits outside `next.static` because the page render reaches that area through a port.
+It sits outside `next.assets` because the page render reaches that area through a port.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from next.ports import static_assets_slot
+from next.ports import assets_slot
 
 
 if TYPE_CHECKING:
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.static import StaticCollector
+    from next.assets import AssetCollector
 
 
 TEMPLATE_PATH_KEY: Final = "current_template_path"
@@ -37,8 +37,8 @@ ACTION_ANCHOR_KEY: Final = "current_action_anchor"
 REQUEST_KEY: Final = "request"
 """Context key the render binds the live request under."""
 
-COLLECTOR_KEY: Final = "_static_collector"
-"""Context key the render binds its `StaticCollector` under."""
+COLLECTOR_KEY: Final = "_asset_collector"
+"""Context key the render binds its `AssetCollector` under."""
 
 JS_CONTEXT_KEY: Final = "_next_js_context"
 """Context key carrying the `serialize=True` subset a render collected."""
@@ -61,7 +61,7 @@ class RenderFrame:
     page_module_path: Path | str | None = None
     action_anchor: Path | str | None = None
     request: HttpRequest | None = None
-    collector: StaticCollector | None = None
+    collector: AssetCollector | None = None
 
     def seed(self, context_data: dict[str, Any]) -> None:
         """Write the ambient keys into a context the caller is still building.
@@ -101,12 +101,12 @@ def current_ambient_frame() -> RenderFrame:
     return _ambient_frame.get()
 
 
-def seed_collector(page_path: Path, context_data: dict[str, object]) -> StaticCollector:
+def seed_collector(page_path: Path, context_data: dict[str, object]) -> AssetCollector:
     """Return a collector hydrated from `context_data` and bound back into it.
 
     A page render and a standalone zone render each seed one collector the same way.
     """
-    assets = static_assets_slot.get()
+    assets = assets_slot.get()
     collector = assets.create_collector()
     js_context = context_data.pop(JS_CONTEXT_KEY, None)
     js_serializers = context_data.pop(JS_SERIALIZERS_KEY, None)

@@ -1,4 +1,4 @@
-"""The answers a navigation meets before any render, refused, stale or shed."""
+"""The answers a navigation or a zone read meets before any render, refused or shed."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from next.partial.headers import partial_intent, set_partial_vary
 from next.partial.manager import asset_version
 from next.partial.stream import PROTOCOL
 from next.router.manager import client_router
-from next.router.signals import prefetch_shed
+from next.router.signals import zone_shed
 
 from .state import Routing
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 
 _PREFETCH_REFUSED: Final = 204
+_FORBIDDEN: Final = 403
 _SHED: Final = 429
 _CONFLICT: Final = 409
 _PROTOCOL: Final = str(PROTOCOL)
@@ -34,6 +35,11 @@ def _private(response: HttpResponse) -> HttpResponse:
     never_store(response)
     set_partial_vary(response)
     return response
+
+
+def refused_foreign() -> HttpResponse:
+    """Return the empty 403 a router request made from another site meets."""
+    return _private(HttpResponse(b"", status=_FORBIDDEN))
 
 
 def refused_prefetch() -> HttpResponse:
@@ -51,14 +57,14 @@ def stale(request: HttpRequest) -> HttpResponse | None:
 
 
 def shed(request: HttpRequest, page_path: Path) -> HttpResponse | None:
-    """Return the 429 a prefetch answers once `ROUTER["SHED"]` sheds it, else `None`."""
+    """Return the 429 a prefetch or a zone read meets once `ROUTER["SHED"]` sheds it."""
     waited = client_router.shed().waited(request, page_path)
     if waited is None:
         return None
     response = _private(HttpResponse(b"", status=_SHED))
     response["Retry-After"] = str(max(1, math.ceil(waited)))
-    if prefetch_shed.has_listeners(Routing):
-        prefetch_shed.send_robust(
+    if zone_shed.has_listeners(Routing):
+        zone_shed.send_robust(
             sender=Routing,
             page_path=page_path,
             waited_ms=waited * 1000,
@@ -67,4 +73,4 @@ def shed(request: HttpRequest, page_path: Path) -> HttpResponse | None:
     return response
 
 
-__all__ = ["refused_prefetch", "shed", "stale"]
+__all__ = ["refused_foreign", "refused_prefetch", "shed", "stale"]

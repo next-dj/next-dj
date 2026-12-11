@@ -3,40 +3,37 @@
 from typing import TYPE_CHECKING
 
 from django.contrib.messages import get_messages
-from django.core.exceptions import PermissionDenied
-from django.http import Http404, HttpResponse, HttpResponseRedirect
-from django.utils.http import url_has_allowed_host_and_scheme
+from django.http import HttpResponse, HttpResponseRedirect
 
 from next.deps import render_dep_cache
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
-from next.forms.origin import filter_reserved_url_kwargs
 from next.forms.uid import FORM_ORIGIN_OVERRIDE_KEY
 from next.pages import page as page_manager
-from next.pages.access import page_access, refusal
+from next.pages.access import PageRefusal
 from next.partial import keys
 from next.partial.headers import set_partial_vary
-from next.partial.patches import Patches, PatchResponse, finished_zone
+from next.partial.patches import Patches, PatchResponse, finished_zone, redirected
 from next.partial.render import render_zone
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
-from .csrf import _csrf_rotated
-from .responses import _envelope_response
-from .scrub import _form_meta
+from .csrf import csrf_rotated
+from .responses import envelope_response
+from .scrub import form_meta
 from .targets import (
-    _form_zone,
-    _origin_target,
-    _resolve_step_target,
-    _served_target,
-    _should_push_steps,
-    _zone_overrides,
+    form_zone,
+    origin_target,
+    resolve_step_target,
+    served_target,
+    should_push_steps,
+    zone_overrides,
 )
 
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponseBase
 
     from next.forms.backends import FormActionBackend
 
@@ -52,12 +49,12 @@ _MESSAGE_VARIANTS: dict[str, str] = {
 
 def shape_partial(
     backend: "FormActionBackend", request: "HttpRequest", outcome: ActionOutcome
-) -> HttpResponse:
+) -> "HttpResponseBase":
     """Shape one action outcome as a patch envelope for a partial request.
 
     The rotation marker is read before a re-render mints a token.
     """
-    rotated = _csrf_rotated(request)
+    rotated = csrf_rotated(request)
     if outcome.kind == ActionOutcomeKind.INVALID:
         return _shape_invalid(backend, request, outcome, rotated=rotated)
     if outcome.kind == ActionOutcomeKind.WIZARD_ADVANCE:
@@ -90,10 +87,10 @@ def _shape_invalid(
     patches = Patches(request)
     form = outcome.form
     uid = outcome.uid or ""
-    page_path = _served_target(request, outcome.page_path, outcome.url_kwargs or {})
-    zone = _form_zone(request, page_path)
+    page_path = served_target(request, outcome.page_path, outcome.url_kwargs or {})
+    zone = form_zone(request, page_path)
     if zone is not None:
-        overrides = _zone_overrides(form, outcome.wizard, outcome.action_name)
+        overrides = zone_overrides(form, outcome.wizard, outcome.action_name)
         patches.morph(zone=zone, overrides=overrides)
     else:
         html = backend.render_invalid_page(
@@ -106,8 +103,8 @@ def _shape_invalid(
         )
         patches.morph_form(uid, html)
     if form is not None:
-        patches.set_form(_form_meta(uid, form))
-    response = _envelope_response(patches, request=request, rotated=rotated)
+        patches.set_form(form_meta(uid, form))
+    response = envelope_response(patches, request=request, rotated=rotated)
     response[RESPONSE_FORM] = "invalid"
     if outcome.uid:
         response[RESPONSE_ACTION] = outcome.uid
@@ -133,7 +130,7 @@ def _shape_advance(
         return response
     if wizard is None:
         return _step_redirect(redirect_to)
-    target = _resolve_step_target(request, redirect_to)
+    target = resolve_step_target(request, redirect_to)
     if target is None:
         return _step_redirect(redirect_to)
     page_path, url_kwargs = target
@@ -147,10 +144,10 @@ def _shape_advance(
     )
     form = next_wizard.current_form()
     patches = Patches(request)
-    overrides = _zone_overrides(form, next_wizard, outcome.action_name)
+    overrides = zone_overrides(form, next_wizard, outcome.action_name)
     # The hidden _next_form_origin must carry the next step URL, not the current one.
     overrides[FORM_ORIGIN_OVERRIDE_KEY] = redirect_to
-    zone = _form_zone(request, page_path)
+    zone = form_zone(request, page_path)
     if zone is not None:
         _advance_zone(patches, page_path, zone, request, url_kwargs, overrides)
     else:
@@ -164,9 +161,9 @@ def _shape_advance(
             uid=outcome.uid,
         )
         patches.morph_form(outcome.uid or "", html)
-    if _should_push_steps(wizard):
+    if should_push_steps(wizard):
         patches.push_url(redirect_to)
-    return _envelope_response(patches, request=request, rotated=rotated)
+    return envelope_response(patches, request=request, rotated=rotated)
 
 
 def _step_redirect(redirect_to: str) -> HttpResponse:
@@ -182,22 +179,11 @@ def _step_denies(
     url_kwargs: dict[str, object],
     step_url: str,
 ) -> bool:
-    """Return True when the next step's page refuses to serve a visit of `step_url`.
-
-    Its declared rule runs first and its guard sees the DI-safe parameters, as its view.
-    """
-    if page_access(page_path).broken is not None:
-        return True
-    try:
-        login = refusal(page_path, request, dict(url_kwargs), render_dep_cache(request))
-    except (PermissionDenied, Http404):
-        return True
-    if login is not None:
-        return True
-    denial, _dynamic = page_manager.authorization_outcome(
-        page_path, request, step_url, filter_reserved_url_kwargs(url_kwargs)
+    """Return True when the page of the next step refuses a visit of `step_url`."""
+    outcome = page_manager.admits(
+        page_path, request, url_kwargs, render_dep_cache(request), visit_url=step_url
     )
-    return denial is not None
+    return isinstance(outcome, PageRefusal)
 
 
 def _advance_zone(
@@ -225,10 +211,10 @@ def _shape_result(
     outcome: ActionOutcome,
     *,
     rotated: bool,
-) -> HttpResponse:
+) -> "HttpResponseBase":
     """Shape a successful outcome, packing redirects and the success funnel.
 
-    A `None` result runs the success funnel, morphing in place without a re-render.
+    A `None` result runs the success funnel, and any other response passes as is.
     """
     raw = outcome.raw
     if isinstance(raw, PatchResponse):
@@ -245,15 +231,10 @@ def _redirect_as_visit(
 ) -> HttpResponse:
     """Pack a handler redirect into a `visit`, full-navigating external hosts.
 
-    The external marker passes the same-host validator, so never use user input.
+    A `Location` that is no http or https URL raises `UnsafeHrefError`, a 400.
     """
-    href = redirect["Location"]
-    internal = url_has_allowed_host_and_scheme(
-        href, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-    )
-    patches = Patches(request)
-    patches.redirect(href, external=not internal)
-    return _envelope_response(patches, request=request, rotated=rotated)
+    patches = redirected(request, redirect["Location"])
+    return envelope_response(patches, request=request, rotated=rotated)
 
 
 def _success_funnel(
@@ -264,10 +245,10 @@ def _success_funnel(
     rotated: bool,
 ) -> HttpResponse:
     """Morph the form in place on a None result and drain messages to toasts."""
-    page_path, url_kwargs = _origin_target(request)
+    page_path, url_kwargs = origin_target(request)
     patches = Patches(request)
     uid = outcome.uid or ""
-    zone = _form_zone(request, page_path)
+    zone = form_zone(request, page_path)
     if zone is not None:
         patches.morph(zone=zone)
     else:
@@ -276,4 +257,4 @@ def _success_funnel(
         )
         patches.morph_form(uid, html)
     drain_messages(request, patches)
-    return _envelope_response(patches, request=request, rotated=rotated)
+    return envelope_response(patches, request=request, rotated=rotated)

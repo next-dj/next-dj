@@ -25,7 +25,7 @@ Configure allauth
 The standard allauth setup applies in full, even when every form lives in a next.dj page.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS list
 
    INSTALLED_APPS = [
        # ...
@@ -161,6 +161,9 @@ Both metaclasses are ``DeclarativeFieldsMetaclass``, so the bases compose.
    from next.forms import Form
 
    class LoginAction(Form, LoginForm):
+       class Meta:
+           public = True
+
        def __init__(
            self,
            *args,
@@ -174,6 +177,7 @@ Both metaclasses are ``DeclarativeFieldsMetaclass``, so the bases compose.
        def on_valid(self, request: HttpRequest) -> HttpResponse:
            return self.login(request, redirect_url=None)
 
+A login form is open to anonymous visitors and lives outside the page tree, so it states ``Meta.public = True``, without which the dispatcher refuses every POST to it with a 403.
 The request recovery in ``__init__`` is mandatory for request-aware forms such as ``LoginForm``.
 The dispatcher builds a registered form from the POST data without a ``request`` kwarg, so the allauth constructor stores ``self.request = None``.
 ``clean()`` then crashes inside the login rate limiter, which calls ``get_current_site(self.request)``.

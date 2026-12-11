@@ -18,8 +18,13 @@ With the key set, every page carries the consent state in the ``$consent`` entry
 Without it, only a page whose tree declares scripts or whose render meets a ``{% #consented %}`` block carries the state.
 
 That difference matters for markup that arrives later.
-A partial response carries no consent state, so a ``{% #consented %}`` block that reaches a page only through a patch stays hidden on a page that loaded without it, and ``manage.py check`` warns about such a block while ``CONSENT`` is unset.
+The consent state is a reserved key of the init payload the page loaded with, and a patch changes the markup of that page but never its reserved keys, see :doc:`/content/topics/partial-rendering/extending`.
+A ``{% #consented %}`` block that reaches a page only through a patch therefore stays hidden on a page that loaded without the state, and ``manage.py check`` warns about such a block while ``CONSENT`` is unset.
 An empty mapping is enough to turn consent on with every default in place.
+
+.. note::
+
+   The gate holds scripts and markup in the browser and stops no server-side collection, so a view or an action handler that calls a tracking API reads the ``Consent`` parameter and honours it itself.
 
 Categories
 ----------
@@ -40,18 +45,32 @@ The framework knows one category, ``necessary``, which is always granted, since 
 Every other category is the project's own, and it declares the ones its scripts use in ``CATEGORIES``, ``necessary`` among them.
 Every category but ``necessary`` stays denied until the visitor chooses.
 A category name is a cookie-safe token of letters, digits, ``_``, ``-``, and ``.``, since the cookie writes the granted names between colons, separated by ``|``.
-A blank category, an empty or whitespace-only name, is never granted.
 The other values shown are the defaults, and :ref:`ref-system-checks` lists the checks that validate the scope.
+
+.. warning::
+
+   A ``Script`` that names no category is ``necessary`` and loads for every visitor without consent, so every script that tracks a visitor names its category.
+   Requiring a category would catch nothing more, since a tracker labelled ``necessary`` passes as well.
+   No check reads a script to learn what it collects.
 
 The cookie
 ----------
 
 ``CookieConsentBackend`` reads a first-party cookie the runtime writes on every choice, ``next_consent=2:analytics|marketing:<seconds>``, the version, the granted categories past ``necessary``, and the time of the decision.
 The cookie is not ``HttpOnly``, since the runtime writes it, and no server endpoint is involved.
+The browser sets the value, so server code reads it as the visitor's claim and never as an access signal or as a record of consent.
 ``OPTIONS`` names the cookie, its ``max_age``, ``samesite``, ``domain``, ``path``, and ``secure``, which follows the scheme of the page while it is ``None``.
 
-A consent platform that owns its own banner and cookie plugs in as another backend, see :ref:`howto-vendor-adapter-cmp`.
-The runtime keeps the choice in this cookie alone, whatever the backend.
+.. _topics-scripts-consent-backend:
+
+A consent backend of your own
+-----------------------------
+
+A consent platform that owns its own banner and cookie plugs in as another backend.
+The backend subclasses ``next.consent.ConsentBackend``, implements ``read(request)`` to answer a ``Consent``, and reads its settings from ``self.options``, the ``OPTIONS`` of the scope.
+``CONSENT["BACKEND"]`` names it by dotted path, and :ref:`howto-vendor-adapter-cmp` builds one that maps the purposes of a platform onto the categories.
+
+The runtime keeps the choice in its own consent cookie alone, whatever the backend.
 A backend tells it the cookie through ``client_config()``, the entries it adds to ``$consent``, and one that adds none leaves the runtime writing ``next_consent`` with the default age.
 
 A backend that fails to import, to build, or to read, or that answers anything but a ``Consent``, never fails the page.
@@ -64,7 +83,7 @@ Where gated scripts render
 ``SERVER_RENDER`` decides whether the server reads the consent cookie while it renders.
 
 ``"auto"``
-   The server reads the cookie on a page no shared cache holds and writes the allowed head scripts into the HTML, adding ``Vary: Cookie`` when the page has gated content.
+   The server reads the cookie on a page no shared cache holds and writes the allowed head scripts into the HTML, adding ``Vary: Cookie`` when the page has gated content or the visitor has already chosen.
    A page whose ``cache`` lets a CDN keep it renders the same HTML for every visitor, sends every gated script through the manifest, and adds no ``Vary: Cookie``.
 
 ``True``
@@ -95,6 +114,9 @@ A parameter annotated ``Consent`` receives the visitor's choice, in a ``@context
 Where the server reads the cookie, reading it marks the response ``Vary: Cookie``.
 Where it does not, on a shared page under ``"auto"`` and on every page under ``False``, the parameter receives ``UNDECIDED``, a visitor who has not chosen, and adds no ``Vary``, so the cached HTML shows no one in particular.
 Under ``True`` a shared page reads the real choice and is sent with ``Cache-Control: private``.
+
+A plain Django view or a middleware reads the same value through ``next.consent.get_consent(request)``, which marks nothing on the response.
+Such a view adds ``Vary: Cookie`` itself, for instance with :func:`~django.views.decorators.vary.vary_on_cookie`.
 
 Gating markup
 -------------

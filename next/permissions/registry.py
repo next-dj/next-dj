@@ -6,7 +6,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import CodeType
-from typing import Final
+from typing import Final, override
+
+from next.caches import Registry
 
 from .errors import PermissionAlreadyRegisteredError
 from .markers import (
@@ -17,6 +19,7 @@ from .markers import (
     Test,
     predicate as as_predicate,
 )
+from .signals import permission_registered
 
 
 _NAME_PARTS = 2
@@ -47,19 +50,14 @@ def _redefined(held: Test, test: Test) -> bool:
     return origin is not None and origin == _origin(test)
 
 
-class PermissionRegistry:
+class PermissionRegistry(Registry):
     """Hold one predicate per permission name, in the order the names arrived."""
 
     def __init__(self) -> None:
         """Start empty."""
+        super().__init__()
         self._names: list[str] = []
         self._index: dict[str, Predicate] = {}
-        self._version = 0
-
-    @property
-    def version(self) -> int:
-        """Monotonic counter bumped on every change, a token for derived memos."""
-        return self._version
 
     def add(self, name: str, test: Test) -> Predicate:
         """Bind `test` to the permission `name` and return it as a `Predicate`.
@@ -77,7 +75,8 @@ class PermissionRegistry:
         else:
             self._names.append(name)
         self._index[name] = rule
-        self._version += 1
+        self.changed()
+        permission_registered.send(sender=PermissionRegistry, name=name, predicate=rule)
         return rule
 
     def get(self, name: str) -> Predicate | None:
@@ -97,11 +96,11 @@ class PermissionRegistry:
         for name in self._names:
             yield name, self._index[name]
 
-    def reset(self) -> None:
+    @override
+    def clear(self) -> None:
         """Drop every permission."""
         self._names.clear()
         self._index.clear()
-        self._version += 1
 
 
 def _required(
@@ -155,7 +154,7 @@ class _Collecting(threading.local):
         self.rules: dict[Path, _Declared] = {}
 
 
-class DeclarationRegistry:
+class DeclarationRegistry(Registry):
     """Hold the access each file declares, in the order it declared it.
 
     Each change stamps its file, so a memo over a few files outlives a change elsewhere.
@@ -163,21 +162,15 @@ class DeclarationRegistry:
 
     def __init__(self) -> None:
         """Start empty."""
+        super().__init__()
         self._rules: dict[Path, _Declared] = {}
         self._stamps: dict[Path, int] = {}
-        self._version = 0
         self._collecting = _Collecting()
-
-    @property
-    def version(self) -> int:
-        """Monotonic counter bumped on every change, a token for derived memos."""
-        return self._version
 
     def _store(self, file_path: Path, declared: _Declared) -> None:
         """Replace the declarations of `file_path` and stamp the change."""
         self._rules[file_path] = declared
-        self._version += 1
-        self._stamps[file_path] = self._version
+        self._stamps[file_path] = self.changed()
 
     def _change(self, file_path: Path, declared: _Declared) -> None:
         """Hold `declared` for `file_path`, gathered apart while it is executing."""
@@ -233,8 +226,7 @@ class DeclarationRegistry:
     def forget(self, file_path: Path) -> None:
         """Drop what `file_path` declared, for a file gone or no longer loaded."""
         if self._rules.pop(file_path, None) is not None:
-            self._version += 1
-            self._stamps[file_path] = self._version
+            self._stamps[file_path] = self.changed()
 
     def declared(self, file_path: Path) -> AccessRule:
         """Return what `file_path` declared, an open rule when it declared nothing."""
@@ -252,12 +244,19 @@ class DeclarationRegistry:
         """Return the version of the last change to each path, `None` for none."""
         return tuple(map(self._stamps.get, paths))
 
-    def reset(self) -> None:
+    @override
+    def clear(self) -> None:
         """Drop every declaration."""
-        for file_path in self._rules:
-            self._stamps[file_path] = self._version + 1
         self._rules.clear()
-        self._version += 1
+
+    @override
+    def reset(self) -> None:
+        """Drop every declaration and stamp each file that held one with the change."""
+        files = tuple(self._rules)
+        self.clear()
+        version = self.changed()
+        for file_path in files:
+            self._stamps[file_path] = version
 
 
 __all__ = ["DeclarationRegistry", "PermissionRegistry"]

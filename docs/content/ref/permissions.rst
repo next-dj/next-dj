@@ -20,7 +20,7 @@ A predicate is a plain function that takes ``()``, ``(user)``, or ``(user, obj)`
 It refuses no signature, so a module whose function breaks the rule still imports and :checkcode:`next.permissions.E001` reports it.
 
 .. code-block:: python
-   :caption: the three signatures
+   :caption: the signatures
 
    from next.permissions import add_perm
 
@@ -51,7 +51,8 @@ Registration and questions
 ``add_perm(name, predicate) -> None`` registers the function under the permission name.
 A function of the same qualified name defined again in the same file, as a module that runs twice under the development server defines it, replaces the one the name held, so an edited ``page.py`` that registers a permission imports again.
 The name and duplicate rules are in :doc:`/content/topics/permissions`.
-The ``permissions.py`` module of every installed application is imported at startup, so that is where ``add_perm`` calls live.
+A name that gets a predicate, or a redefined one, sends ``permission_registered`` with ``PermissionRegistry`` as the sender and ``name`` and ``predicate`` as keyword arguments, and adding the same predicate again sends nothing, see :doc:`signals`.
+The ``permissions.py`` module of every installed application outside Django and next.dj is imported at startup, so that is where ``add_perm`` calls live.
 
 ``has_perm(user, perm, obj=None)`` answers from the registered predicates alone.
 An inactive user holds nothing, an unregistered name answers ``False``, and the function neither asks another backend nor grants a superuser anything a predicate refuses.
@@ -109,9 +110,9 @@ System checks
 -------------
 
 ``next.permissions.checks`` owns :checkcode:`next.permissions.E001`, :checkcode:`next.permissions.E002`, :checkcode:`next.permissions.W001`, :checkcode:`next.permissions.W002`, and :checkcode:`next.permissions.W003`.
-:checkcode:`next.forms.W012`, :checkcode:`next.forms.W013`, :checkcode:`next.forms.E021`, and :checkcode:`next.forms.E022` live with the forms checks, :checkcode:`next.partial.E011` with the zone checks, :checkcode:`next.deps.E007` with the ``DObject`` checks, and :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041` with the page checks, see :doc:`system-checks`.
+:checkcode:`next.forms.W012`, :checkcode:`next.forms.W018`, :checkcode:`next.forms.E021`, and :checkcode:`next.forms.E022` live with the forms checks, :checkcode:`next.partial.E011` with the zone checks, :checkcode:`next.deps.E007` with the ``DObject`` checks, and :checkcode:`next.pages.E040` and :checkcode:`next.pages.E041` with the page checks, see :doc:`system-checks`.
 :checkcode:`next.permissions.W001` for a form guard runs only in a project that declares access.
-:checkcode:`next.forms.W013` adds the condition that the default login is off.
+:checkcode:`next.forms.W018` adds the condition that the default login is off.
 
 See also
 --------

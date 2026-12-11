@@ -5,6 +5,7 @@ import pytest
 from django.urls import set_script_prefix
 
 from next.forms import ActionGuard, Form
+from next.forms.backends import ActionMeta
 from next.forms.dispatch.permissions import guard_rule
 from next.management.endpoints import (
     Endpoint,
@@ -210,11 +211,52 @@ class TestEndpoints:
         assert (endpoint.closed, endpoint.access) == (False, "public")
 
     def test_an_action_outside_every_tree_answers_to_its_guard(self, project) -> None:
-        meta = {"name": "x", "file_path": "/elsewhere/views.py"}
+        meta = ActionMeta(
+            name="x", uid="u", file_path="/elsewhere/views.py", scope="shared"
+        )
 
         endpoint = action_endpoint(meta)
 
         assert (endpoint.access, endpoint.broken, endpoint.closed) == ("-", None, False)
+
+    @pytest.mark.parametrize("file_path", ["/elsewhere/views.py", "open/forms.py"])
+    def test_a_public_action_lifts_the_default_login(self, project, file_path) -> None:
+        source = project / file_path
+        meta = ActionMeta(
+            name="x", uid="u", file_path=str(source), scope="shared", public=True
+        )
+
+        with login_required_middleware():
+            endpoint = action_endpoint(meta)
+
+        assert (endpoint.access, endpoint.closed) == ("public", False)
+        assert endpoint.sources == (source,)
+
+    @pytest.mark.parametrize(
+        ("file_path", "guard"),
+        [
+            ("notes/forms.py", None),
+            ("/elsewhere/views.py", ActionGuard(login_required=True)),
+        ],
+        ids=["under-a-rule", "guarded"],
+    )
+    def test_a_public_action_keeps_every_requirement(
+        self, project, file_path: str, guard: ActionGuard | None
+    ) -> None:
+        source = project / file_path
+        meta = ActionMeta(
+            name="x",
+            uid="u",
+            file_path=str(source),
+            scope="shared",
+            public=True,
+            guard=guard,
+        )
+
+        with login_required_middleware():
+            endpoint = action_endpoint(meta)
+
+        assert (endpoint.access, endpoint.closed) == ("login", False)
 
     def test_an_action_of_a_component_answers_to_the_component(self, tmp_path) -> None:
         root = tmp_path / "pages"
@@ -390,7 +432,14 @@ class TestGuardRule:
     ) -> None:
         add_perm("auth.edit_group", owns_group)
         guard = ActionGuard(permissions=self.PERMISSIONS)
-        meta = {"name": "x", "file_path": "/app/forms.py", "guard": guard, **branch}
+        meta = ActionMeta(
+            name="x",
+            uid="u",
+            file_path="/app/forms.py",
+            scope="shared",
+            guard=guard,
+            **branch,
+        )
 
         endpoint = action_endpoint(meta)
 
@@ -465,6 +514,7 @@ class TestViewEndpoints:
         by_route = _views_by_route()
         assert by_route["/secret/"].access == "no login"
         assert by_route["/_next/csrf/"].access == "public"
+        assert by_route["/_next/routes/<str:digest>/"].access == "public"
         assert by_route["/_next/form/<str:uid>/"].access == "per action"
         assert not [view for view in found if view.route in {"/", "/open/"}]
 

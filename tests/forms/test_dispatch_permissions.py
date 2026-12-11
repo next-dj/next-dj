@@ -10,12 +10,14 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.forms import ActionGuard, Form, FormWizard, ModelForm, action
-from next.forms.dispatch import FormActionDispatch, _branch
+from next.forms.backends import ActionMeta
+from next.forms.dispatch import FormActionDispatch, action_branch
 from next.forms.dispatch.permissions import (
     FORM_OBJECT,
-    _check_access,
-    _object_permissions,
+    check_login,
+    check_permissions,
     guard_rule,
+    object_permissions,
 )
 from next.forms.manager import form_action_manager
 from next.forms.origin import OriginMatch
@@ -28,11 +30,20 @@ from next.testing import SignalRecorder, capture_signals
 from tests.support import owns_group
 
 
+def _check_access(request, rule):
+    denial = check_login(request, rule)
+    if denial is None:
+        check_permissions(request, rule)
+    return denial
+
+
 User = get_user_model()
 
 pytestmark = [
     pytest.mark.django_db(),
-    pytest.mark.usefixtures("isolated_permissions", "object_permission_backend"),
+    pytest.mark.usefixtures(
+        "isolated_permissions", "object_permission_backend", "open_groups"
+    ),
 ]
 
 _EDIT = "auth.edit_group"
@@ -86,9 +97,15 @@ def _post(client, action_name: str, origin: str = "/", **data: str) -> HttpRespo
     return client.post(url, data={ORIGIN_FIELD_NAME: origin, **data})
 
 
+def _meta(guard: ActionGuard | None, **fields: object) -> ActionMeta:
+    return ActionMeta(
+        name="x", uid="u", file_path=_FORMS, scope="shared", guard=guard, **fields
+    )
+
+
 def _rule(guard: ActionGuard, *, form: bool) -> AccessRule:
     branch = {"form_class": _PermStep} if form else {"handler": _handler}
-    return guard_rule({"guard": guard, "file_path": _FORMS, **branch})
+    return guard_rule(_meta(guard, **branch))
 
 
 def _guarded_request(rf, user: object) -> HttpRequest:
@@ -535,7 +552,7 @@ class TestGuardRuleMemo:
         first = _rule(guard, form=True)
         assert _rule(guard, form=True) is first
         assert first.requirements[1].perms is guard.permissions
-        assert _object_permissions(first) == ()
+        assert object_permissions(first) == ()
 
     def test_rebuilt_after_a_registration(self) -> None:
         guard = ActionGuard(permissions=(_MODEL_PERM, _EDIT))
@@ -551,7 +568,7 @@ class TestGuardRuleMemo:
         assert _rule(guard, form=True) is after
 
     def test_no_guard_asks_nothing(self) -> None:
-        assert guard_rule({"guard": None, "file_path": _FORMS}) is OPEN
+        assert guard_rule(_meta(None)) is OPEN
 
     @pytest.mark.parametrize(
         ("guard", "form"),
@@ -565,14 +582,14 @@ class TestGuardRuleMemo:
     )
     def test_no_object_permissions(self, guard: ActionGuard, form) -> None:
         add_perm(_EDIT, owns_group)
-        assert _object_permissions(_rule(guard, form=form)) == ()
+        assert object_permissions(_rule(guard, form=form)) == ()
 
     def test_object_permissions_keep_the_guard_order(self) -> None:
         add_perm("auth.b_group", owns_group)
         add_perm("auth.a_group", owns_group)
         guard = ActionGuard(permissions=("auth.a_group", _MODEL_PERM, "auth.b_group"))
         rule = _rule(guard, form=True)
-        assert _object_permissions(rule) == ("auth.a_group", "auth.b_group")
+        assert object_permissions(rule) == ("auth.a_group", "auth.b_group")
 
     def test_a_registered_only_guard_leaves_nothing_up_front(self, rf) -> None:
         add_perm(_EDIT, owns_group)
@@ -597,7 +614,7 @@ class _BranchWizard(FormWizard):
 
 
 class TestBranch:
-    """`_branch` names the route an action takes, which the guard reads too."""
+    """`action_branch` names the route an action takes, which the guard reads too."""
 
     @pytest.mark.parametrize(
         ("meta", "expected"),
@@ -619,7 +636,7 @@ class TestBranch:
         ],
     )
     def test_branch(self, meta, expected) -> None:
-        assert _branch(meta) == expected
+        assert action_branch(_meta(None, **meta)) == expected
 
     @pytest.mark.parametrize(
         ("meta", "deferred"),
@@ -639,7 +656,7 @@ class TestBranch:
         add_perm(_EDIT, owns_group)
         request = _guarded_request(rf, _GuardUser(allowed=False))
         guard = ActionGuard(permissions=(_MODEL_PERM, _EDIT))
-        meta = {**meta, "guard": guard, "file_path": _FORMS, "scope": "shared"}
+        meta = _meta(guard, **meta)
         origin = OriginMatch(page_path=None, url_kwargs={}, origin="/")
         with pytest.raises(PermissionDenied):
             FormActionDispatch._refuse_access(
@@ -649,7 +666,7 @@ class TestBranch:
         assert request.user.received == [expected]
 
     def test_an_action_with_no_branch_is_a_400(self, rf) -> None:
-        backend_meta = {"guard": None, "file_path": "/x/forms.py", "scope": "shared"}
+        backend_meta = _meta(None, public=True)
         request = rf.post("/_next/form/x/", {ORIGIN_FIELD_NAME: "/"})
         request.user = _GuardUser()
         response = FormActionDispatch.dispatch(

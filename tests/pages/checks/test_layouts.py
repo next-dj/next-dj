@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from next.checks.common import get_route_manager
+from next.discovery import get_route_manager
 from next.pages.checks import check_layout_templates, check_root_marker_outside_layouts
 from next.pages.checks.layouts import iter_layout_ancestry
 from next.pages.placeholder import ROOT_MARKER

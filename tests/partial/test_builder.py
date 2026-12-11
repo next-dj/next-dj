@@ -6,6 +6,7 @@ from django.contrib import messages
 from django.contrib.messages.storage.cookie import CookieStorage
 from django.test import RequestFactory
 
+from next.assets.runtime import CSRF_PAYLOAD_KEY, DEV_PAYLOAD_KEY
 from next.forms.uid import MAX_ORIGIN_LENGTH
 from next.partial import Patches, PatchResponse, UnknownZoneError
 from next.partial.errors import (
@@ -18,10 +19,11 @@ from next.partial.errors import (
     UnknownContextNameError,
     UnknownDedupeError,
     UnknownPatchOpError,
+    UnsafeHrefError,
 )
 from next.partial.headers import CONTENT_TYPE
-from next.static.runtime import CSRF_PAYLOAD_KEY, DEV_PAYLOAD_KEY
 from tests.support import partial_request, plain_request
+from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
 
 
 _OVERSIZE_GROUP_ORIGIN = "/groups/" + "\u044f" * 3000 + "/"
@@ -380,6 +382,23 @@ class TestStandaloneVerbs:
             "href": "https://oauth.example.com/x",
             "external": True,
         }
+
+    @pytest.mark.parametrize("case", UNSAFE_HREFS, ids=lambda case: case.id)
+    def test_redirect_external_refuses_an_unsafe_href(self, case: HrefCase) -> None:
+        with pytest.raises(UnsafeHrefError) as exc:
+            Patches(partial_request()).redirect(case.href, external=True)
+        assert exc.value.href == case.href
+
+    @pytest.mark.parametrize("case", SAFE_HREFS, ids=lambda case: case.id)
+    def test_redirect_external_admits_http_and_relative(self, case: HrefCase) -> None:
+        envelope = (
+            Patches(partial_request()).redirect(case.href, external=True).envelope()
+        )
+        assert envelope.ops[0].as_dict()["href"] == case.href
+
+    def test_redirect_internal_refuses_a_script_scheme(self) -> None:
+        with pytest.raises(CrossSiteHrefError):
+            Patches(partial_request()).redirect("javascript:alert(1)")
 
 
 class TestReservedEventNames:

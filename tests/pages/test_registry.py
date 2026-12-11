@@ -7,13 +7,13 @@ import pytest
 from django.http import HttpRequest
 
 import next.pages.registry as registry_module
+from next.assets import AssetCollector
 from next.deps import DependencyResolver
 from next.errors import AsyncCallableError
 from next.pages import Context, Page, PageContextShapeError
 from next.pages.context import ContextByDefaultProvider
 from next.pages.graph import blaming
 from next.pages.registry import PageContextEntry, PageContextRegistry, ZoneBinding
-from next.static import StaticCollector
 from tests.support import inspect_parameter, record_path_calls
 
 
@@ -661,11 +661,11 @@ class TestPageContextRegistrySerialize:
     def test_js_context_seeded_into_collector_via_render_context(
         self, registry, tmp_path
     ) -> None:
-        """collect_context returns js_context that can be fed to a StaticCollector."""
+        """collect_context returns js_context that can be fed to an AssetCollector."""
         path = tmp_path / "page.py"
         registry.register_context(path, "page", lambda: "home", serialize=True)
         result = registry.collect_context(path)
-        collector = StaticCollector()
+        collector = AssetCollector()
         for key, value in result.js_context.items():
             collector.add_js_context(key, value)
         assert collector.js_context()["page"] == "home"
@@ -773,21 +773,24 @@ def _build_ancestor_page(tmp_path: Path) -> tuple[Path, Path]:
 
 
 class TestContextRegistryVersion:
-    """The version counter every per-path memo keys off."""
+    """The version every per-path memo keys off."""
 
-    def test_a_fresh_registry_starts_at_zero(self, context_manager) -> None:
-        """Nothing registered means nothing to invalidate."""
-        assert context_manager.version == 0
+    def test_a_fresh_registry_starts_at_a_version_of_its_own(
+        self, context_manager
+    ) -> None:
+        """No other registry shares it, so a memo never matches another one."""
+        assert context_manager.version != PageContextRegistry().version
 
     def test_every_registration_bumps_the_version(
         self, context_manager, test_file_path
     ) -> None:
-        """Each write moves the counter, including a rewrite of the same key."""
+        """Each write moves the version, including a rewrite of the same key."""
+        seen = [context_manager.version]
         context_manager.register_context(test_file_path, "k", lambda: "v")
-        assert context_manager.version == 1
-
+        seen.append(context_manager.version)
         context_manager.register_context(test_file_path, "k", lambda: "w")
-        assert context_manager.version == 2
+        seen.append(context_manager.version)
+        assert seen == sorted(set(seen))
 
     def test_reset_bumps_the_version(self, context_manager, test_file_path) -> None:
         """Clearing the registry invalidates the memos with it."""
@@ -837,6 +840,53 @@ class TestContextRegistryVersion:
             "first": "1",
             "second": "2",
         }
+
+
+class TestOvertakenBuild:
+    """A run order a write overtakes serves its own read and is never kept."""
+
+    def test_a_write_during_the_build_is_seen_by_the_next_read(
+        self, context_manager, test_file_path, monkeypatch
+    ) -> None:
+        context_manager.register_context(test_file_path, "old", lambda: "v")
+        built = context_manager._page_order
+
+        def overtaken(file_path):
+            order = built(file_path)
+            context_manager.register_context(test_file_path, "new", lambda: "w")
+            return order
+
+        monkeypatch.setattr(context_manager, "_page_order", overtaken)
+        stale = context_manager.run_steps(test_file_path)
+        monkeypatch.undo()
+
+        fresh = context_manager.run_steps(test_file_path)
+
+        assert [step.key for step in stale.steps] == ["old"]
+        assert [step.key for step in fresh.steps] == ["new", "old"]
+        assert context_manager.run_steps(test_file_path) is fresh
+
+    def test_a_graph_follows_the_run_order_it_was_compiled_from(
+        self, context_manager, test_file_path
+    ) -> None:
+        context_manager.register_context(test_file_path, "a", lambda: "v")
+        first = context_manager.graph(test_file_path)
+        assert context_manager.graph(test_file_path) is first
+
+        context_manager.register_context(test_file_path, "b", lambda: "w")
+
+        assert context_manager.graph(test_file_path) is not first
+
+    def test_a_guard_flip_swaps_the_bucket_a_reader_holds(
+        self, context_manager, test_file_path
+    ) -> None:
+        context_manager.register_context(test_file_path, "k", lambda: "v")
+        held = context_manager._context_registry[test_file_path]
+
+        context_manager.declare_guard(test_file_path, "k", guard=True)
+
+        assert held["k"].guard is False
+        assert context_manager._context_registry[test_file_path]["k"].guard is True
 
 
 class TestInheritedChainMemo:
@@ -1349,13 +1399,17 @@ class TestDeclaredGuard:
         registry = PageContextRegistry()
         path = Path("/guard/page.py")
         registry.register_context(path, "product", lambda: 1)
+        assert registry.run_steps(path).guarded is False
+        assert registry.graph(path).guarded is False
         before = registry.version
 
         registry.declare_guard(path, "product", guard=True)
 
         assert registry._context_registry[path]["product"].guard is True
         assert registry.graph(path).steps[0].guard is True
-        assert registry.version == before + 1
+        assert registry.run_steps(path).guarded is True
+        assert registry.graph(path).guarded is True
+        assert registry.version > before
 
     def test_the_same_declaration_again_moves_nothing(self) -> None:
         registry = PageContextRegistry()

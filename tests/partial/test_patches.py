@@ -11,6 +11,10 @@ import next.pages
 import next.partial
 import next.partial.errors
 import next.partial.patches
+from next.assets import CollectedAsset, KindRegistry
+from next.assets.collector import AssetCollector
+from next.assets.manager import get_asset_manager
+from next.assets.runtime import html_finish
 from next.diagnostics import degraded, watch_degraded
 from next.pages import ld
 from next.pages.errors import PageMetadataShapeError
@@ -24,10 +28,6 @@ from next.partial.errors import (
 from next.partial.headers import CONTENT_TYPE
 from next.partial.patches import finished_zone
 from next.partial.render import ZoneRenderResult, render_zone
-from next.static import KindRegistry, StaticAsset
-from next.static.collector import StaticCollector
-from next.static.manager import default_manager, get_static_manager
-from next.static.runtime import html_finish
 from next.testing import override_next_settings
 from tests.support import (
     BUILD_MANIFEST,
@@ -53,13 +53,17 @@ def root_meta(board):
     return {"title": {"template": "{title} | " + board}}
 """
 DENYING_LEAF = """
-from django.http import HttpResponseForbidden
+from django.core.exceptions import PermissionDenied
+
+from next.pages import context
 
 metadata = {"title": "Leaf"}
+template = "leaf"
 
 
-def render():
-    return HttpResponseForbidden()
+@context("gate", guard=True)
+def gate():
+    raise PermissionDenied
 """
 ASYNC_ROOT = """
 from next.pages import page
@@ -271,6 +275,24 @@ class TestAddAssetResolvesLoad:
         assert envelope.assets[0].load is None
         assert envelope.assets[0].as_dict()["inline"] == "x()"
 
+    @pytest.mark.parametrize("renderer", ["render_babel_tag", "render_script_tag"])
+    def test_an_unpatchable_kind_stays_out_of_the_envelope(
+        self, monkeypatch, renderer: str
+    ) -> None:
+        registry = KindRegistry()
+        registry.register(
+            "jsx", extension=".jsx", slot="scripts", renderer=renderer, patchable=False
+        )
+        monkeypatch.setattr(next.partial.patches, "default_kinds", registry)
+        envelope = (
+            Patches.versioned("v1")
+            .add_asset("jsx", "/a.jsx")
+            .add_asset("jsx", "", inline="x()")
+            .add_asset("js", "/a.js")
+            .envelope()
+        )
+        assert [asset.kind for asset in envelope.assets] == ["js"]
+
 
 class TestAddAssetFollowsTheBackendRewrite:
     """A hand-written asset reaches the client through the same hook a page does.
@@ -283,7 +305,7 @@ class TestAddAssetFollowsTheBackendRewrite:
             assert request is not None
             return f"/pfx{url}"
 
-        monkeypatch.setattr(get_static_manager(), "asset_url", prefix)
+        monkeypatch.setattr(get_asset_manager(), "asset_url", prefix)
         envelope = (
             Patches(partial_request("/"))
             .add_asset("css", "/static/app/x.css")
@@ -298,7 +320,7 @@ class TestAddAssetFollowsTheBackendRewrite:
             asked.append(url)
             return url
 
-        monkeypatch.setattr(get_static_manager(), "asset_url", record)
+        monkeypatch.setattr(get_asset_manager(), "asset_url", record)
         envelope = (
             Patches(partial_request("/"))
             .add_asset("css", "", inline=".x {}")
@@ -332,7 +354,7 @@ class TestAddAssetResolvesTheReference:
             asked.append(reference)
             return reference
 
-        monkeypatch.setattr(get_static_manager(), "resolve_url", record)
+        monkeypatch.setattr(get_asset_manager(), "resolve_url", record)
         envelope = (
             Patches(partial_request("/"))
             .add_asset("css", "", inline=".x {}")
@@ -350,7 +372,7 @@ class TestManifestBackendAnswersTheSameOnBothPaths:
 
     def test_a_patch_asset_carries_the_build_url_the_page_carries(self) -> None:
         with override_next_settings(**MANIFEST_BACKENDS):
-            page_url = default_manager.resolve_url("css/app.css")
+            page_url = get_asset_manager().resolve_url("css/app.css")
             envelope = (
                 Patches(partial_request("/")).add_asset("css", "css/app.css").envelope()
             )
@@ -360,10 +382,10 @@ class TestManifestBackendAnswersTheSameOnBothPaths:
 
     def test_a_zone_asset_is_recorded_rather_than_resolved_again(self) -> None:
         with override_next_settings(**MANIFEST_BACKENDS):
-            collector = default_manager.create_collector()
-            page_url = default_manager.resolve_url("css/app.css")
-            collector.add(StaticAsset(url=page_url, kind="css"))
-            backend = default_manager.default_backend
+            collector = get_asset_manager().create_collector()
+            page_url = get_asset_manager().resolve_url("css/app.css")
+            collector.add(CollectedAsset(url=page_url, kind="css"))
+            backend = get_asset_manager().default_backend
             asked = list(backend.resolved)
             envelope = (
                 Patches.versioned("v1")
@@ -850,25 +872,7 @@ class TestPatchResponse:
 
 
 class TestBuilderExceptionSurface:
-    """Demoted builder exceptions live only on the submodule, not the facade."""
-
-    demoted_exceptions = (
-        "BuiltinPatchOpError",
-        "CrossSiteHrefError",
-        "DynamicForeignPageError",
-        "ReservedContextKeyError",
-        "ReservedEventNameError",
-        "ReservedPatchKeyError",
-        "UnknownContextNameError",
-        "UnknownDedupeError",
-        "UnknownPatchOpError",
-    )
-
-    @pytest.mark.parametrize("name", demoted_exceptions)
-    def test_demoted_exception_not_on_facade(self, name: str) -> None:
-        assert name not in next.partial.__all__
-        assert not hasattr(next.partial, name)
-        assert isinstance(getattr(next.partial.errors, name), type)
+    """The one builder exception a caller catches is exported on the facade."""
 
     def test_foreign_page_error_stays_on_facade(self) -> None:
         assert "ForeignPageNotAuthorizedError" in next.partial.__all__
@@ -1028,7 +1032,7 @@ class TestZoneDeltaReservedKeys:
     @staticmethod
     def _result(js_context: dict[str, object]) -> ZoneRenderResult:
         """Build a zone result whose collector carries the given js-context."""
-        collector = default_manager.create_collector()
+        collector = get_asset_manager().create_collector()
         for key, value in js_context.items():
             collector.add_js_context(key, value)
         return ZoneRenderResult(html={}, bodies={}, collector=collector)
@@ -1170,9 +1174,9 @@ class TestNavigationBuilder:
         assert op.extras["title"] == "T"
 
     def test_page_assets_take_the_resolved_urls(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="/static/a.css", kind="css"))
-        collector.add(StaticAsset(url="", kind="js", inline="go()"))
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="/static/a.css", kind="css"))
+        collector.add(CollectedAsset(url="", kind="js", inline="go()"))
         assets = Patches(None, version="v").page_assets(collector).envelope().assets
         assert {(asset.kind, asset.url, asset.inline) for asset in assets} == {
             ("css", "/static/a.css", None),
@@ -1180,8 +1184,8 @@ class TestNavigationBuilder:
         }
 
     def test_page_assets_skip_an_asset_a_backend_left_without_a_url(self) -> None:
-        collector = StaticCollector()
-        collector.add(StaticAsset(url="", kind="css"))
-        collector.add(StaticAsset(url="/static/b.js", kind="js"))
+        collector = AssetCollector()
+        collector.add(CollectedAsset(url="", kind="css"))
+        collector.add(CollectedAsset(url="/static/b.js", kind="js"))
         assets = Patches(None, version="v").page_assets(collector).envelope().assets
         assert [(asset.kind, asset.url) for asset in assets] == [("js", "/static/b.js")]

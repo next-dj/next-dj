@@ -16,8 +16,8 @@ from next.forms import (
     RegistryFormActionBackend,
 )
 from next.forms.base import BaseForm, BaseModelForm
+from next.forms.build import form_action_context_callable
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _form_action_context_callable
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.requests import next_of
@@ -36,6 +36,11 @@ def _kwargs_form(result: object, calls: list[str]) -> type[Form]:
     """Build a form whose overridden hook returns `result` and logs every hook."""
 
     class KwargsForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField(max_length=40)
 
         @classmethod
@@ -55,6 +60,11 @@ def _initial_only_form(calls: list[str]) -> type[Form]:
     """Build a form that only overrides get_initial."""
 
     class InitialOnlyForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField(max_length=40)
 
         @classmethod
@@ -74,7 +84,7 @@ def _post(data: dict[str, str] | None = None, *, origin: str):
 
 
 def _dispatch(
-    mock_http_request,
+    http_request,
     form_class: object,
     data: dict[str, str] | None = None,
     *,
@@ -96,9 +106,10 @@ def _dispatch(
             scope="shared",
             handler=handler or capture,
             form_class=form_class,
+            public=True,
         )
     )
-    request = mock_http_request(
+    request = http_request(
         method="POST", POST=_post(data, origin=origin), FILES=QueryDict()
     )
     meta = backend.get_meta(_ACTION)
@@ -107,17 +118,17 @@ def _dispatch(
     return response, captured.get("form")
 
 
-def _posted_form(mock_http_request, form_class: object) -> django_forms.Form:
-    response, form = _dispatch(mock_http_request, form_class, {"name": "posted"})
+def _posted_form(http_request, form_class: object) -> django_forms.Form:
+    response, form = _dispatch(http_request, form_class, {"name": "posted"})
     assert response.status_code == 302
     assert form is not None
     assert form.is_bound
     return form
 
 
-def _rendered_form(mock_http_request, form_class: object) -> django_forms.Form:
-    request = mock_http_request(method="GET")
-    form = _form_action_context_callable(form_class)(request).form
+def _rendered_form(http_request, form_class: object) -> django_forms.Form:
+    request = http_request(method="GET")
+    form = form_action_context_callable(form_class)(request).form
     assert not form.is_bound
     return form
 
@@ -147,6 +158,9 @@ class TestHookPresenceFlag:
     def test_a_model_form_override_turns_the_flag_on(self) -> None:
         class GroupKwargsForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
 
@@ -168,51 +182,60 @@ class TestHookPresenceFlag:
 class TestDefaultGetFormKwargs:
     """The inherited hook maps `get_initial` to `initial` or `instance`."""
 
-    def test_a_form_gets_its_initial(self, mock_http_request) -> None:
+    def test_a_form_gets_its_initial(self, http_request) -> None:
         form_class = _initial_only_form([])
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         assert form_class.get_form_kwargs(request) == {
             "initial": {"name": "from-initial"}
         }
 
-    def test_get_initial_reads_the_url_kwargs_of_the_origin(
-        self, mock_http_request
-    ) -> None:
+    def test_get_initial_reads_the_url_kwargs_of_the_origin(self, http_request) -> None:
         class SlugForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
             def get_initial(cls, name: DUrl[str]) -> dict[str, Any]:
                 return {"name": name}
 
-        request = mock_http_request(
-            method="POST", POST=_post(origin="/groups/editors/")
-        )
+        request = http_request(method="POST", POST=_post(origin="/groups/editors/"))
         assert SlugForm.get_form_kwargs(request) == {"initial": {"name": "editors"}}
 
     def test_get_initial_shares_the_dispatch_dependency_cache(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         class TenantForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
             def get_initial(cls, tenant: str = Depends("tenant")) -> dict[str, Any]:
                 return {"name": tenant}
 
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         next_of(request).dep_cache = {"tenant": "cached"}
         with override_dependency("tenant", "fresh"):
             kwargs = TenantForm.get_form_kwargs(request)
         assert kwargs == {"initial": {"name": "cached"}}
 
-    def test_get_initial_reads_an_async_named_dependency(
-        self, mock_http_request
-    ) -> None:
+    def test_get_initial_reads_an_async_named_dependency(self, http_request) -> None:
         async def tenant() -> str:
             return "bridged"
 
         class AsyncTenantForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -221,30 +244,35 @@ class TestDefaultGetFormKwargs:
             ) -> dict[str, Any]:
                 return {"name": tenant}
 
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         with bound_dependency("async_tenant", tenant):
             kwargs = AsyncTenantForm.get_form_kwargs(request)
         assert kwargs == {"initial": {"name": "bridged"}}
 
     @pytest.mark.django_db()
-    def test_a_model_form_gets_the_url_instance(self, mock_http_request) -> None:
+    @pytest.mark.usefixtures("open_groups")
+    def test_a_model_form_gets_the_url_instance(self, http_request) -> None:
         group = Group.objects.create(name="editors")
 
         class GroupByNameForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
 
-        request = mock_http_request(
-            method="POST", POST=_post(origin="/groups/editors/")
-        )
+        request = http_request(method="POST", POST=_post(origin="/groups/editors/"))
         assert GroupByNameForm.get_form_kwargs(request) == {"instance": group}
 
-    def test_a_model_instance_on_a_plain_form_is_refused(
-        self, mock_http_request
-    ) -> None:
+    def test_a_model_instance_on_a_plain_form_is_refused(self, http_request) -> None:
         class InstanceForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -252,19 +280,20 @@ class TestDefaultGetFormKwargs:
                 return Group(name="editors")
 
         with pytest.raises(TypeError, match=r"InstanceForm is not a ModelForm"):
-            InstanceForm.get_form_kwargs(mock_http_request(method="GET"))
+            InstanceForm.get_form_kwargs(http_request(method="GET"))
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestOverrideOnPost:
     """The dispatcher builds the bound form from the overridden hook alone."""
 
-    def test_the_result_feeds_the_constructor_whole(self, mock_http_request) -> None:
+    def test_the_result_feeds_the_constructor_whole(self, http_request) -> None:
         calls: list[str] = []
         form_class = _kwargs_form(
             {"prefix": "p", "initial": {"name": "seed"}, "label_suffix": "!"}, calls
         )
-        response, form = _dispatch(mock_http_request, form_class, {"p-name": "typed"})
+        response, form = _dispatch(http_request, form_class, {"p-name": "typed"})
         assert response.status_code == 302
         assert form is not None
         assert form.prefix == "p"
@@ -273,10 +302,10 @@ class TestOverrideOnPost:
         assert form.cleaned_data == {"name": "typed"}
         assert calls == ["get_form_kwargs"]
 
-    def test_an_empty_result_is_used_as_is(self, mock_http_request) -> None:
+    def test_an_empty_result_is_used_as_is(self, http_request) -> None:
         calls: list[str] = []
         response, form = _dispatch(
-            mock_http_request, _kwargs_form({}, calls), {"name": "typed"}
+            http_request, _kwargs_form({}, calls), {"name": "typed"}
         )
         assert response.status_code == 302
         assert form is not None
@@ -284,12 +313,15 @@ class TestOverrideOnPost:
         assert form.prefix is None
         assert calls == ["get_form_kwargs"]
 
-    def test_the_hook_parameters_are_dependency_injected(
-        self, mock_http_request
-    ) -> None:
+    def test_the_hook_parameters_are_dependency_injected(self, http_request) -> None:
         seen: dict[str, object] = {}
 
         class InjectedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -304,20 +336,22 @@ class TestOverrideOnPost:
 
         with override_dependency("tenant", "acme"):
             response, form = _dispatch(
-                mock_http_request,
-                InjectedForm,
-                {"name": "typed"},
-                origin="/groups/editors/",
+                http_request, InjectedForm, {"name": "typed"}, origin="/groups/editors/"
             )
         assert response.status_code == 302
         assert form is not None
         assert form.initial == {"name": "acme-editors"}
         assert isinstance(seen["request"], HttpRequest)
 
-    def test_a_view_denial_never_reaches_the_hook(self, mock_http_request) -> None:
+    def test_a_view_denial_never_reaches_the_hook(self, http_request) -> None:
         calls: list[str] = []
 
         class DeniedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -330,17 +364,22 @@ class TestOverrideOnPost:
                 calls.append("get_form_kwargs")
                 return {}
 
-        response, form = _dispatch(mock_http_request, DeniedForm, {"name": "x"})
+        response, form = _dispatch(http_request, DeniedForm, {"name": "x"})
         assert response is _DENIED
         assert form is None
         assert calls == ["check_permissions"]
 
     def test_the_hook_runs_between_the_view_and_object_gates(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         calls: list[str] = []
 
         class GatedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -357,7 +396,7 @@ class TestOverrideOnPost:
                 calls.append(f"has_object_permission:{self.prefix}")
                 return None
 
-        response, _form = _dispatch(mock_http_request, GatedForm, {"g-name": "x"})
+        response, _form = _dispatch(http_request, GatedForm, {"g-name": "x"})
         assert response.status_code == 302
         assert calls == [
             "check_permissions",
@@ -365,13 +404,14 @@ class TestOverrideOnPost:
             "has_object_permission:g",
         ]
 
-    def test_super_on_a_model_form_keeps_the_url_instance(
-        self, mock_http_request
-    ) -> None:
+    def test_super_on_a_model_form_keeps_the_url_instance(self, http_request) -> None:
         group = Group.objects.create(name="editors")
 
         class PrefixedGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -385,7 +425,7 @@ class TestOverrideOnPost:
             return HttpResponseRedirect("/done/")
 
         response, _form = _dispatch(
-            mock_http_request,
+            http_request,
             PrefixedGroupForm,
             {"g-name": "renamed"},
             origin="/groups/editors/",
@@ -414,11 +454,11 @@ class TestOverrideOnPost:
         ],
     )
     def test_a_malformed_result_names_the_action(
-        self, mock_http_request, result: object, expected: str
+        self, http_request, result: object, expected: str
     ) -> None:
         form_class = _kwargs_form(result, [])
         with pytest.raises(TypeError, match=expected):
-            _dispatch(mock_http_request, form_class, {"name": "x"})
+            _dispatch(http_request, form_class, {"name": "x"})
 
 
 @pytest.mark.django_db()
@@ -436,6 +476,11 @@ class TestOverrideOnValidateProbe:
         calls: list[str] = []
 
         class ProbedKwargsForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=3)
 
             @classmethod
@@ -464,16 +509,21 @@ class TestOverrideOnValidateProbe:
 class TestOverrideOnRender:
     """The page render builds the unbound form from the overridden hook alone."""
 
-    def test_the_result_feeds_the_unbound_form(self, mock_http_request) -> None:
+    def test_the_result_feeds_the_unbound_form(self, http_request) -> None:
         calls: list[str] = []
         form_class = _kwargs_form({"prefix": "r", "initial": {"name": "seed"}}, calls)
-        form = _rendered_form(mock_http_request, form_class)
+        form = _rendered_form(http_request, form_class)
         assert form.prefix == "r"
         assert form.initial == {"name": "seed"}
         assert calls == ["get_form_kwargs"]
 
-    def test_super_on_a_form_keeps_the_initial(self, mock_http_request) -> None:
+    def test_super_on_a_form_keeps_the_initial(self, http_request) -> None:
         class SuffixedForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -484,7 +534,7 @@ class TestOverrideOnRender:
             def get_form_kwargs(cls, request: HttpRequest) -> dict[str, Any]:
                 return {**super().get_form_kwargs(request), "label_suffix": "?"}
 
-        form = _rendered_form(mock_http_request, SuffixedForm)
+        form = _rendered_form(http_request, SuffixedForm)
         assert form.initial == {"name": "seed"}
         assert form.label_suffix == "?"
 
@@ -502,46 +552,42 @@ class TestOverrideOnRender:
         ],
     )
     def test_a_malformed_result_raises_without_an_action(
-        self, mock_http_request, result: object, expected: str
+        self, http_request, result: object, expected: str
     ) -> None:
         with pytest.raises(TypeError, match=expected):
-            _rendered_form(mock_http_request, _kwargs_form(result, []))
+            _rendered_form(http_request, _kwargs_form(result, []))
 
 
 class TestFactoryContract:
     """A form factory answers beside the kwargs hook."""
 
     @_BUILDERS
-    def test_a_non_empty_pair_bypasses_both_hooks(
-        self, mock_http_request, build
-    ) -> None:
+    def test_a_non_empty_pair_bypasses_both_hooks(self, http_request, build) -> None:
         calls: list[str] = []
         form_class = _kwargs_form({"prefix": "hook"}, calls)
 
         def factory() -> tuple[type[Form], dict[str, Any]]:
             return form_class, {"label_suffix": "#"}
 
-        form = build(mock_http_request, factory)
+        form = build(http_request, factory)
         assert form.label_suffix == "#"
         assert form.prefix is None
         assert calls == []
 
     @_BUILDERS
-    def test_an_empty_pair_falls_back_to_the_hook(
-        self, mock_http_request, build
-    ) -> None:
+    def test_an_empty_pair_falls_back_to_the_hook(self, http_request, build) -> None:
         calls: list[str] = []
         form_class = _kwargs_form({}, calls)
 
         def factory() -> tuple[type[Form], dict[str, Any]]:
             return form_class, {}
 
-        build(mock_http_request, factory)
+        build(http_request, factory)
         assert calls == ["get_form_kwargs"]
 
     @_BUILDERS
     def test_a_produced_class_with_the_override_runs_it(
-        self, mock_http_request, build
+        self, http_request, build
     ) -> None:
         calls: list[str] = []
         form_class = _kwargs_form({"label_suffix": "%"}, calls)
@@ -549,13 +595,13 @@ class TestFactoryContract:
         def factory() -> type[Form]:
             return form_class
 
-        form = build(mock_http_request, factory)
+        form = build(http_request, factory)
         assert form.label_suffix == "%"
         assert calls == ["get_form_kwargs"]
 
     @_BUILDERS
     def test_a_produced_class_without_the_override_reads_get_initial(
-        self, mock_http_request, build
+        self, http_request, build
     ) -> None:
         calls: list[str] = []
         form_class = _initial_only_form(calls)
@@ -563,7 +609,7 @@ class TestFactoryContract:
         def factory() -> type[Form]:
             return form_class
 
-        form = build(mock_http_request, factory)
+        form = build(http_request, factory)
         assert form.initial == {"name": "from-initial"}
         assert calls == ["get_initial"]
 
@@ -572,9 +618,7 @@ class TestNoOverrideFastPath:
     """Without an override the dispatcher never asks the kwargs hook."""
 
     @_BUILDERS
-    def test_the_hook_is_never_called(
-        self, mock_http_request, monkeypatch, build
-    ) -> None:
+    def test_the_hook_is_never_called(self, http_request, monkeypatch, build) -> None:
         calls: list[str] = []
         form_class = _initial_only_form(calls)
 
@@ -582,13 +626,18 @@ class TestNoOverrideFastPath:
             pytest.fail("get_form_kwargs ran without an override")
 
         monkeypatch.setattr(form_class, "get_form_kwargs", classmethod(refuse))
-        form = build(mock_http_request, form_class)
+        form = build(http_request, form_class)
         assert form.initial == {"name": "from-initial"}
         assert calls == ["get_initial"]
 
 
 class KwargsHookStep(Form):
     """Wizard step whose own kwargs hook must stay out of the wizard flow."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=40)
     hook_calls: ClassVar[list[str]] = []
@@ -604,6 +653,8 @@ class KwargsHookWizard(FormWizard):
 
     class Meta:
         """A single step whose form declares get_form_kwargs."""
+
+        public = True
 
         steps: ClassVar = [("identity", KwargsHookStep)]
 
@@ -634,8 +685,8 @@ class TestWizardStepsIgnoreTheFormHook:
         assert KwargsHookWizard.done_payloads == [{"name": "Ada"}]
         assert KwargsHookStep.hook_calls == []
 
-    def test_the_step_render_skips_the_form_hook(self, mock_http_request) -> None:
-        request = mock_http_request(method="GET", resolver_match=None)
+    def test_the_step_render_skips_the_form_hook(self, http_request) -> None:
+        request = http_request(method="GET", resolver_match=None)
         namespace = build_form_namespace_for_action("kwargs_hook_wizard", request)
         assert namespace is not None
         assert isinstance(namespace.form, KwargsHookStep)
@@ -647,6 +698,11 @@ def _shared_tenant_form() -> type[Form]:
     """Build a form whose override and get_initial both take the tenant dependency."""
 
     class SharedTenantForm(Form):
+        class Meta:
+            """Open to everyone on purpose."""
+
+            public = True
+
         name = django_forms.CharField()
 
         @classmethod
@@ -666,41 +722,37 @@ def _shared_tenant_form() -> type[Form]:
 class TestCallerCacheOnTheRequest:
     """`super().get_form_kwargs` resolves in the dependency cache of its caller."""
 
-    def test_a_render_resolves_the_shared_dependency_once(
-        self, mock_http_request
-    ) -> None:
+    def test_a_render_resolves_the_shared_dependency_once(self, http_request) -> None:
         calls: list[str] = []
 
         def tenant() -> str:
             calls.append("tenant")
             return "acme"
 
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         with bound_dependency("tenant", tenant):
-            form = _form_action_context_callable(_shared_tenant_form())(request).form
+            form = form_action_context_callable(_shared_tenant_form())(request).form
         assert calls == ["tenant"]
         assert form.prefix == "acme"
         assert form.initial == {"name": "acme"}
         assert next_of(request).dep_cache is None
 
     def test_a_render_hands_back_the_cache_the_request_carried(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         def tenant() -> str:
             return "acme"
 
         carried: dict[str, object] = {}
-        request = mock_http_request(method="GET")
+        request = http_request(method="GET")
         next_of(request).dep_cache = carried
-        build = _form_action_context_callable(_shared_tenant_form())
+        build = form_action_context_callable(_shared_tenant_form())
         with bound_dependency("tenant", tenant):
             form = build(request, {}).form
         assert form.prefix == "acme"
         assert next_of(request).dep_cache is carried
 
-    def test_a_post_resolves_the_shared_dependency_once(
-        self, mock_http_request
-    ) -> None:
+    def test_a_post_resolves_the_shared_dependency_once(self, http_request) -> None:
         calls: list[str] = []
         seen: dict[str, object] = {}
 
@@ -716,7 +768,7 @@ class TestCallerCacheOnTheRequest:
 
         with bound_dependency("tenant", tenant):
             response, _form = _dispatch(
-                mock_http_request,
+                http_request,
                 _shared_tenant_form(),
                 {"acme-name": "posted"},
                 handler=keep,

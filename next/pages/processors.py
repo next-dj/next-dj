@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
-from django.template import Context, Engine
+from django.template import Context
 
+from next import djx
 from next.caches import SETTINGS, memo
 from next.conf import next_framework_settings
 from next.conf.imports import import_callable
@@ -37,10 +38,10 @@ def _import_context_processor(
 def _engine_processors() -> list[str]:
     """Return the processor paths of the engine a page compiles on, none without one.
 
-    `Template` compiles on `Engine.get_default()`, the first `DjangoTemplates` entry.
+    A page compiles on the framework backend, the first `TEMPLATES` entry naming it.
     """
     try:
-        engine = Engine.get_default()
+        engine = djx.engine()
     except ImproperlyConfigured:
         return []
     paths: object = engine.context_processors

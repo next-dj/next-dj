@@ -6,15 +6,16 @@ from unittest.mock import patch
 import pytest
 from django.template import Context, Engine, Template, TemplateSyntaxError
 from django.template.base import NodeList
-from django.test import Client, override_settings
+from django.test import override_settings
 
+from next.assets import AssetCollector, ScriptInjectionPolicy
+from next.assets.assets import CollectedAsset
 from next.boundaries.failures import ErrorKind
 from next.boundaries.options import BoundaryOptions, WrapperTag
 from next.components import ComponentInfo, components_manager
 from next.components.access import decide
 from next.components.boundaries import Attempt, current_attempt
 from next.components.facade import render_component_error
-from next.components.modules import ModuleLoader
 from next.components.placement import Placement
 from next.components.renderers import (
     CachedComponentTemplateLoader,
@@ -24,8 +25,6 @@ from next.components.renderers import (
 from next.components.tags import ComponentNode
 from next.diagnostics import degraded
 from next.permissions.markers import Denial, Requirement
-from next.static import ScriptInjectionPolicy, StaticCollector
-from next.static.assets import StaticAsset
 from tests.components.sites import BOOM, ComponentSite, info_in, template_engine
 from tests.support import routed
 from tests.support.access import COMPONENTS
@@ -149,7 +148,7 @@ class TestErrorTemplateContext:
     ) -> None:
         builder = SimpleNamespace(policy=ScriptInjectionPolicy.DISABLED)
         monkeypatch.setattr(
-            "next.static.ports.get_static_manager",
+            "next.assets.ports.get_asset_manager",
             lambda: SimpleNamespace(script_builder=lambda: builder),
         )
         site.add("card", "{{ boom }}", "{{ error.retry }}")
@@ -397,7 +396,7 @@ class TestErrorTemplates:
     def test_the_plain_loader_reads_and_compiles(self, tmp_path: Path) -> None:
         path = tmp_path / "error.djx"
         path.write_text("E{{ x }}")
-        loader = ComponentTemplateLoader(ModuleLoader())
+        loader = ComponentTemplateLoader()
         template = loader.load_file(path)
         assert template is not None
         assert template.render(Context({"x": 1})) == "E1"
@@ -411,15 +410,15 @@ class TestErrorTemplates:
         path = tmp_path / "error.djx"
         if content is not None:
             path.write_bytes(content)
-        assert ComponentTemplateLoader(ModuleLoader()).load_file(path) is None
-        assert CachedComponentTemplateLoader(ModuleLoader()).load_file(path) is None
+        assert ComponentTemplateLoader().load_file(path) is None
+        assert CachedComponentTemplateLoader().load_file(path) is None
 
     def test_the_cached_loader_reuses_the_compiled_template(
         self, tmp_path: Path
     ) -> None:
         path = tmp_path / "error.djx"
         path.write_text("E")
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         assert loader.load_file(path) is loader.load_file(path)
 
     def test_a_stale_entry_is_compiled_again(
@@ -427,7 +426,7 @@ class TestErrorTemplates:
     ) -> None:
         path = tmp_path / "error.djx"
         path.write_text("E")
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         first = loader.load_file(path)
         monkeypatch.setattr(loader, "_is_fresh", lambda *_: False)
         assert loader.load_file(path) is not first
@@ -438,7 +437,7 @@ class TestErrorTemplates:
         path = tmp_path / "error.djx"
         path.write_text("E")
         monkeypatch.setattr("next.components.renderers.snapshot", lambda *_: None)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         first = loader.load_file(path)
         assert first is not None
         assert loader.load_file(path) is not first
@@ -483,8 +482,8 @@ def widget_pages(tmp_path: Path) -> Iterator[Path]:
 class TestPage:
     """A contained failure keeps the page up and every shared cache away."""
 
-    def test_the_page_renders_the_error_ui_and_goes_private(self) -> None:
-        response = Client().get("/home/")
+    def test_the_page_renders_the_error_ui_and_goes_private(self, client) -> None:
+        response = client.get("/home/")
         body = response.content.decode()
         assert response.status_code == 200
         assert '[<div id="b-' in body
@@ -666,7 +665,7 @@ class TestSiteNames:
         path.parent.mkdir()
         path.write_text("{% component 'row' %}")
         info = ComponentInfo("card", tmp_path, "", path, None, is_simple=False)
-        template = ComponentTemplateLoader(ModuleLoader()).load_template(info)
+        template = ComponentTemplateLoader().load_template(info)
         assert template is not None
         node = template.nodelist[0]
         assert isinstance(node, ComponentNode)
@@ -688,7 +687,7 @@ class TestBrokenErrorTemplate:
     ) -> None:
         path = tmp_path / "error.djx"
         path.write_text("{% if %}")
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         compiles: list[str] = []
         real = Template.__init__
 
@@ -715,7 +714,7 @@ class TestBrokenErrorTemplate:
         path = tmp_path / "error.djx"
         path.write_text("{% if %}")
         monkeypatch.setattr("next.components.renderers.snapshot", lambda *_: None)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         with pytest.raises(
             TemplateSyntaxError, match="Unexpected end of expression in if tag"
         ):
@@ -734,11 +733,11 @@ class TestOwnAssets:
     def test_the_failed_component_takes_back_its_own_assets(
         self, site: ComponentSite, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def own(info: ComponentInfo, collector: StaticCollector | None) -> None:
+        def own(info: ComponentInfo, collector: AssetCollector | None) -> None:
             assert collector is not None
-            collector.add(StaticAsset(url=f"/{info.name}.css", kind="css"))
+            collector.add(CollectedAsset(url=f"/{info.name}.css", kind="css"))
 
-        monkeypatch.setattr("next.static.ports.collect_component_assets", own)
+        monkeypatch.setattr("next.assets.ports.collect_component_assets", own)
         site.add("card", "{{ boom }}", "E")
         site.add("plain", "<p></p>")
         site.render("{% component 'plain' %}{% component 'card' %}")

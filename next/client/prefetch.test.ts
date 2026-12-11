@@ -10,6 +10,7 @@ import type { Layout } from "./layout";
 import type { HistoryHost, Prefetched, Prefetcher, Settings } from "./router";
 import { chunkModules, historyHost } from "./test-doubles";
 import type { IntersectionAdapter } from "./triggers";
+import type { FetchAdapter } from "./wire";
 
 interface Asked {
   href: string;
@@ -45,6 +46,10 @@ beforeEach(() => {
   settings = { prefetch: "intent", prefetch_delay: 0.02 };
   cleared = vi.fn<() => void>();
   applied = [];
+  vi.stubGlobal("fetch", (_input: string, init: RequestInit) => {
+    const reply = replies.shift() ?? shell();
+    return reply instanceof Response ? Promise.resolve(reply) : reply(init.signal!);
+  });
   ({ partial: surface, kernel } = createPartial({
     ...chunkModules,
     dispatch: () => undefined,
@@ -56,6 +61,7 @@ afterEach(() => {
   listening.abort();
   surface._reset();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, "connection");
   Reflect.deleteProperty(document, "elementFromPoint");
@@ -75,7 +81,10 @@ function shell(
 function host(): HistoryHost {
   return historyHost({
     partial: surface,
-    headers: (extra) => kernel.headers(extra),
+    exchange: (url, exchange) => kernel.exchange(url, exchange),
+    arm: (controller) => kernel.arm(controller),
+    backoff: (url, attempt) => kernel.backoff(url, attempt),
+    version: () => kernel.version(),
     parse: (type, body) => kernel.parse(type, body),
     serve: (name, handler) => kernel.serve(name, handler),
     hook: (phase, order, run) => {
@@ -86,8 +95,12 @@ function host(): HistoryHost {
     chain: () => chain,
     ask: (href, signal, extra) => {
       asked.push({ href, signal, extra });
-      const reply = replies.shift() ?? shell();
-      return reply instanceof Response ? Promise.resolve(reply) : reply(signal);
+      return kernel.exchange(href, {
+        signal,
+        kind: "prefetch",
+        headers: extra!,
+        speculative: true,
+      });
     },
     owned: (url) => url.origin === location.origin && !url.pathname.startsWith("/x/"),
     plain: (path) => plains.includes(path),
@@ -205,6 +218,19 @@ describe("intent", () => {
     expect(hrefs()).toEqual(["/b/"]);
   });
 
+  it("prefetches nothing for a hovered or pressed link whose href is malformed", async () => {
+    document.body.innerHTML = '<a id="l" href="https://[::1">B</a>';
+    make();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
+    const link = document.getElementById("l")!;
+    fire(link, "pointerover");
+    fire(link, "pointerdown");
+    await wait(40);
+    expect(asked).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   it("aborts the prefetch of a touched link once the browser takes the touch for a scroll", () => {
     document.body.innerHTML = '<p id="p">p</p><a id="l" href="/b/">B</a>';
     held();
@@ -250,7 +276,7 @@ describe("intent", () => {
     expect(asked[0]!.signal.aborted).toBe(false);
     const response = shell();
     answer(response);
-    expect(await joined).toEqual({ raw: SHELL, response });
+    expect(await joined!.pending!.answer).toEqual({ raw: SHELL, response });
   });
 
   it.each([
@@ -393,19 +419,89 @@ describe("the queue", () => {
     expect(hrefs()).toEqual(["/a/"]);
   });
 
-  it("hands a visit the answer of the prefetch still in flight", async () => {
+  it("hands a visit the prefetch still in flight to adopt, never to the cache", async () => {
     let answer: (response: Response) => void = () => undefined;
     replies = [() => new Promise((done) => (answer = done))];
     const prefetch = make();
     const flying = prefetch.prefetch(at("/a/"));
-    const joined = prefetch.take(at("/a/#part"));
-    expect(joined).toBeInstanceOf(Promise);
+    const joined = prefetch.take(at("/a/#part"))!;
+    expect(joined).toMatchObject({ raw: undefined, response: undefined });
     expect(prefetch.take(at("/b/"))).toBeUndefined();
-    const response = shell();
+    const response = shell({ ...SHELL, assets: [{ url: "/a.css", load: "link" }] });
     answer(response);
-    expect(await joined).toEqual({ raw: SHELL, response });
+    expect(await joined.pending!.answer).toEqual({
+      raw: { ...SHELL, assets: [{ url: "/a.css", load: "link" }] },
+      response,
+    });
     await flying;
+    expect(document.head.querySelector("link")!.rel).toBe("preload");
+    expect(prefetch.take(at("/a/"))).toBeUndefined();
     expect(hrefs()).toEqual(["/a/"]);
+  });
+
+  it.each([
+    ["an answer it cannot keep", () => new Response("down", { status: 500 })],
+    ["an answer of another asset version", () => shell({ ...SHELL, version: "v0" })],
+  ])("hands an adopting visit nothing for %s", async (_name, reply) => {
+    let answer: (response: Response) => void = () => undefined;
+    replies = [() => new Promise((done) => (answer = done))];
+    vi.spyOn(kernel, "version").mockReturnValue("v1");
+    const prefetch = make();
+    const flying = prefetch.prefetch(at("/a/"));
+    const joined = prefetch.take(at("/a/"))!;
+    const response = reply();
+    const cancel = vi.spyOn(response.body!, "cancel");
+    answer(response);
+    expect(await joined.pending!.answer).toBeUndefined();
+    await flying;
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops an adopted prefetch and lets go of an answer that still arrives", async () => {
+    replies = [() => Promise.resolve(shell())];
+    const prefetch = make();
+    const flying = prefetch.prefetch(at("/a/"));
+    const joined = prefetch.take(at("/a/"))!;
+    const kept = await joined.pending!.answer;
+    const cancel = vi.spyOn(kept!.response.body!, "cancel");
+    joined.pending!.stop();
+    await flying;
+    await wait(0);
+    expect(asked[0]!.signal.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees the slot of a prefetch that outlives the request deadline", async () => {
+    vi.useFakeTimers();
+    const answers = [held(), held(), held()];
+    const prefetch = make();
+    const done = ["/a/", "/b/", "/c/"].map((path) => prefetch.prefetch(at(path)));
+    const waiting = prefetch.prefetch(at("/d/"));
+    expect(hrefs()).toEqual(["/a/", "/b/", "/c/"]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await Promise.all(done);
+    expect(asked.slice(0, 3).map(({ signal }) => signal.reason)).toEqual([
+      expect.objectContaining({ name: "TimeoutError" }),
+      expect.objectContaining({ name: "TimeoutError" }),
+      expect.objectContaining({ name: "TimeoutError" }),
+    ]);
+    expect(hrefs()).toEqual(["/a/", "/b/", "/c/", "/d/"]);
+    answers.forEach((answer) => answer());
+    await waiting;
+  });
+
+  it("keeps nothing of an answer whose body a drop interrupted", async () => {
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start: (made) => (body = made) });
+    replies = [new Response(stream, { headers: { "content-type": CONTENT_TYPE } })];
+    const prefetch = make();
+    const flying = prefetch.prefetch(at("/a/"));
+    await wait(0);
+    prefetch.drop();
+    body.enqueue(new TextEncoder().encode(JSON.stringify(SHELL)));
+    body.close();
+    await flying;
+    expect(prefetch.take(at("/a/"))).toBeUndefined();
   });
 
   it("aborts the prefetch in flight on a drop and keeps nothing it answers", async () => {
@@ -413,12 +509,12 @@ describe("the queue", () => {
     replies = [() => new Promise((done) => (answer = done))];
     const prefetch = make();
     const flying = prefetch.prefetch(at("/a/"));
-    const joined = prefetch.take(at("/a/"));
+    const joined = prefetch.take(at("/a/"))!;
     prefetch.drop();
     expect(asked[0]!.signal.aborted).toBe(true);
     answer(shell());
     await flying;
-    expect(await joined).toBeUndefined();
+    expect(await joined.pending!.answer).toBeUndefined();
     expect(prefetch.take(at("/a/"))).toBeUndefined();
   });
 
@@ -432,14 +528,14 @@ describe("the queue", () => {
 });
 
 describe("back-off and refusals", () => {
-  it("pauses for Retry-After, then doubles its own pause, until a success resets it", async () => {
+  it("holds back while the overload breaker of the wire is open", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000 });
+    vi.spyOn(Math, "random").mockReturnValue(0);
     replies = [
       new Response(null, { status: 429, headers: { "Retry-After": "5" } }),
       new Response(null, { status: 503 }),
       new Response(null, { status: 500 }),
       shell(),
-      new Response(null, { status: 500 }),
     ];
     const prefetch = make();
     const step = async (path: string, advance = 0): Promise<void> => {
@@ -449,14 +545,11 @@ describe("back-off and refusals", () => {
     await step("/a/");
     await step("/b/", 4_999);
     await step("/b/", 2);
-    await step("/c/", 29_999);
+    await step("/c/", 999);
     await step("/c/", 2);
-    await step("/d/", 59_999);
-    await step("/d/", 2);
+    await step("/d/");
     await step("/e/");
-    await step("/f/", 29_999);
-    await step("/f/", 2);
-    expect(hrefs()).toEqual(["/a/", "/b/", "/c/", "/d/", "/e/", "/f/"]);
+    expect(hrefs()).toEqual(["/a/", "/b/", "/c/", "/d/", "/e/"]);
   });
 
   it("asks no more for a page that refuses prefetches", async () => {
@@ -554,10 +647,10 @@ describe("the cache", () => {
     const prefetch = make();
     await prefetch.prefetch(at("/a/"));
     await prefetch.prefetch(at("/b/"));
-    const headers = vi.spyOn(kernel, "headers");
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v2" }));
+    const version = vi.spyOn(kernel, "version");
+    version.mockReturnValue("v2");
     expect(prefetch.take(at("/a/"))).toBeUndefined();
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v1" }));
+    version.mockReturnValue("v1");
     expect(prefetch.take(at("/b/"))).toBeDefined();
   });
 
@@ -621,7 +714,7 @@ describe("the cache", () => {
     ];
     const prefetch = make();
     await prefetch.prefetch(at("/a/"));
-    expect((await prefetch.take(at("/a/")))!.raw).toEqual(SHELL);
+    expect(prefetch.take(at("/a/"))!.raw).toEqual(SHELL);
   });
 });
 
@@ -657,6 +750,15 @@ describe("viewport", () => {
       '<div data-next-prefetch="intent"><a id="i" href="/i/">i</a></div>' +
       '<div data-next-prefetch="off"><a id="o" href="/o/">o</a></div>' +
       '<a id="n">n</a>';
+    const seen = observer();
+    make(seen);
+    expect(seen.watched).toEqual([byId("a")]);
+  });
+
+  it("watches the links after one whose href is malformed", () => {
+    settings = { prefetch: "viewport" };
+    document.body.innerHTML =
+      '<a id="m" href="https://[::1">m</a><a id="a" href="/a/">a</a>';
     const seen = observer();
     make(seen);
     expect(seen.watched).toEqual([byId("a")]);
@@ -962,6 +1064,23 @@ describe("stylesheets of a prefetched page", () => {
     ]);
   });
 
+  it("preloads no twin of a sheet the page holds under another spelling", async () => {
+    document.head.innerHTML = '<link rel="stylesheet" href="/site.css#v1">';
+    replies = [
+      shell({
+        ...SHELL,
+        assets: [
+          { kind: "css", url: "/site.css", load: "link" },
+          { kind: "css", url: "/b.css#one", load: "link" },
+          { kind: "css", url: "/b.css#two", load: "link" },
+        ],
+      }),
+    ];
+    const prefetch = createPrefetch(host(), { signal: listening.signal });
+    await prefetch.prefetch(at("/b/"));
+    expect(sheets()).toEqual(["stylesheet /site.css#v1 ", "preload /b.css#one "]);
+  });
+
   it("prefetches the stylesheets of a page asked for by the viewport alone", async () => {
     settings = { prefetch: "viewport" };
     document.body.innerHTML = '<a id="v" href="/v/">v</a>';
@@ -1030,7 +1149,7 @@ describe("the press", () => {
   const extras = (): unknown[] => asked.map((call) => call.extra);
   const aborted = (): boolean[] => asked.map((call) => call.signal.aborted);
   const taken = (prefetch: Prefetch, path: string): Prefetched =>
-    prefetch.take(at(path)) as Prefetched;
+    prefetch.take(at(path))!;
 
   it("sends one full request at a mouse press and no shell prefetch for the link", async () => {
     const el = link();
@@ -1181,13 +1300,11 @@ describe("the press", () => {
     const flying = prefetch.prefetch(at("/b/"));
     press(el);
     expect(extras()).toEqual([SHALLOW, FULL]);
-    const joined = prefetch.take(at("/b/"));
-    expect(joined).toBeInstanceOf(Promise);
+    const found = prefetch.take(at("/b/"))!;
     fire(document, "pointercancel");
     const response = shell();
     answer(response);
-    const found = (await joined)!;
-    expect(found).toMatchObject({ raw: SHELL, response });
+    expect(await found.pending!.answer).toEqual({ raw: SHELL, response });
     expect(await found.flight?.answer).toBe(reply);
     expect(aborted()).toEqual([false, false]);
     await flying;
@@ -1349,9 +1466,7 @@ describe("the press", () => {
     const el = link();
     const prefetch = make();
     await prefetch.prefetch(at("/b/"));
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     press(el);
     expect(extras()).toEqual([SHALLOW, FULL]);
   });
@@ -1495,7 +1610,10 @@ describe("layer links", () => {
     answers = [];
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init = {}) => {
       const signal = init.signal!;
-      sent.push({ url: input as string, headers: new Headers(init.headers), signal });
+      const headers = new Headers(init.headers);
+      // A navigation prefetch answers as the suite at large does.
+      if (!headers.has("x-next-zone")) return Promise.resolve(shell());
+      sent.push({ url: input as string, headers, signal });
       const reply = answers.shift() ?? zone();
       return reply instanceof Response ? Promise.resolve(reply) : reply(signal);
     });
@@ -1531,10 +1649,22 @@ describe("layer links", () => {
 
   const send = (href = "/m/", name = "sheet") => kernel.served("take")?.(href, name);
 
-  const request = (): [string, RequestInit] => [
-    at("/m/"),
-    { signal: new AbortController().signal },
-  ];
+  // The fetch seam the wire hands a send, the one a request of the layer's own rides.
+  const own: FetchAdapter = (input, init) => fetch(input, init);
+
+  // The init of the layer's zone GET, the wire's own deadline signal on it.
+  const asks = (signal = new AbortController().signal): RequestInit => ({
+    signal,
+    headers: { "X-Next-Zone": "sheet" },
+  });
+
+  const request = (): [string, RequestInit, FetchAdapter] => [at("/m/"), asks(), own];
+
+  it("hands a layer nothing for a malformed href", () => {
+    make();
+    expect(send("https://[::1")).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
 
   it("prefetches a hovered layer link as a full zone request for the page it opens over", async () => {
     make();
@@ -1550,6 +1680,16 @@ describe("layer links", () => {
       "x-next-prefetch": "full",
     });
     expect(sent[0]!.headers.get("accept")).not.toContain("text/event-stream");
+  });
+
+  it("names a layer prefetch a prefetch request in its before-request event", async () => {
+    const exchange = vi.spyOn(kernel, "exchange");
+    make();
+    await hover(opener());
+    expect(exchange).toHaveBeenCalledWith(
+      at("/m/"),
+      expect.objectContaining({ kind: "prefetch", zone: "sheet", speculative: true }),
+    );
   });
 
   it("hands the kept answer to the layer once, and never to a navigation", async () => {
@@ -1620,9 +1760,7 @@ describe("layer links", () => {
   it("drops a kept layer answer of an asset version the page no longer runs", async () => {
     make();
     await hover(opener());
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     expect(send()).toBeUndefined();
   });
 
@@ -1658,27 +1796,71 @@ describe("layer links", () => {
     expect(await landing).toBe(reply);
   });
 
-  it("waits for a layer prefetch still in flight", async () => {
+  it("adopts a layer prefetch in flight that answers before its own request", async () => {
     let answer: (response: Response) => void = () => undefined;
-    answers = [() => new Promise<Response>((done) => (answer = done))];
+    answers = [() => new Promise<Response>((done) => (answer = done)), stalled];
     make();
     fire(opener(), "pointerover");
     await wait(40);
     const taken = send();
     const reply = zone();
     const landing = taken!(...request());
+    expect(sent).toHaveLength(2);
     answer(reply);
+    expect(await landing).toBe(reply);
+    expect(sent.map(({ signal }) => signal.aborted)).toEqual([false, true]);
+  });
+
+  it("stops a layer prefetch in flight once its own request answers first", async () => {
+    const reply = zone();
+    answers = [stalled, reply];
+    make();
+    fire(opener(), "pointerover");
+    await wait(40);
+    expect(await send()!(...request())).toBe(reply);
+    expect(sent.map(({ signal }) => signal.aborted)).toEqual([true, false]);
+  });
+
+  it("takes its own answer once a layer prefetch in flight comes back unusable", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    let mine: (response: Response) => void = () => undefined;
+    answers = [
+      () => new Promise<Response>((done) => (answer = done)),
+      () => new Promise<Response>((done) => (mine = done)),
+    ];
+    make();
+    fire(opener(), "pointerover");
+    await wait(40);
+    const landing = send()!(...request());
+    answer(zone({ status: 500 }));
+    await wait(0);
+    const reply = zone();
+    mine(reply);
     expect(await landing).toBe(reply);
   });
 
+  it("fails as its own request does once a layer prefetch in flight fails too", async () => {
+    const offline = new TypeError("offline");
+    let fail: (error: Error) => void = () => undefined;
+    answers = [
+      () => new Promise<Response>((_done, reject) => (fail = reject)),
+      () => Promise.reject(offline),
+    ];
+    make();
+    fire(opener(), "pointerover");
+    await wait(40);
+    const landing = send()!(...request());
+    fail(offline);
+    await expect(landing).rejects.toBe(offline);
+  });
+
   it("fetches itself once a pressed layer flight comes back empty", async () => {
-    answers = [new Response(null, { status: 429 }), zone()];
+    answers = [new Response(null, { status: 204 }), zone()];
     make();
     press(opener());
-    const [url, init] = request();
-    const reply = await send()!(url, init);
+    const reply = await send()!(...request());
     expect(sent).toHaveLength(2);
-    expect(sent[1]!.url).toBe(url);
+    expect(sent[1]!.url).toBe(at("/m/"));
     expect(reply.status).toBe(200);
   });
 
@@ -1692,7 +1874,7 @@ describe("layer links", () => {
     make();
     press(opener());
     const controller = new AbortController();
-    void send()!(at("/m/"), { signal: controller.signal }).catch(() => undefined);
+    void send()!(at("/m/"), asks(controller.signal), own).catch(() => undefined);
     return wait(0).then(() => {
       controller.abort();
       expect(sent[0]!.signal.aborted).toBe(true);
@@ -1705,11 +1887,11 @@ describe("layer links", () => {
     make();
     const el = opener();
     await hover(el);
-    const headers = vi.spyOn(kernel, "headers");
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v2" }));
+    const version = vi.spyOn(kernel, "version");
+    version.mockReturnValue("v2");
     press(el);
     expect(sent).toHaveLength(2);
-    headers.mockReturnValue(new Headers({ "X-Next-Version": "v1" }));
+    version.mockReturnValue("v1");
     expect(await send()!(...request())).toBe(reply);
     expect(sent[1]!.signal.aborted).toBe(true);
   });
@@ -1722,11 +1904,12 @@ describe("layer links", () => {
     await hover(el);
     press(el);
     expect(sent).toHaveLength(1);
+    answers.push(stalled);
     const landing = send()!(...request());
     const reply = zone();
     answer(reply);
     expect(await landing).toBe(reply);
-    expect(sent).toHaveLength(1);
+    expect(sent.map(({ signal }) => signal.aborted)).toEqual([false, true]);
   });
 
   it("sends nothing for a layer link content carries under a resting pointer", async () => {
@@ -1769,9 +1952,7 @@ describe("layer links", () => {
     answers = [reply];
     make();
     await hover(opener());
-    vi.spyOn(kernel, "headers").mockReturnValue(
-      new Headers({ "X-Next-Version": "v2" }),
-    );
+    vi.spyOn(kernel, "version").mockReturnValue("v2");
     expect(send()).toBeUndefined();
     await wait(0);
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -1791,15 +1972,27 @@ describe("layer links", () => {
     answers = [() => new Promise<Response>((done) => (answer = done))];
     make();
     await hover(opener());
+    answers.push(stalled);
     const controller = new AbortController();
-    const landing = send()!(at("/m/"), { signal: controller.signal });
+    const landing = send()!(at("/m/"), asks(controller.signal), own);
     controller.abort();
+    answer(zone());
+    await expect(landing).rejects.toBe(controller.signal.reason);
+    expect(sent.map(({ signal }) => signal.aborted)).toEqual([true, true]);
+  });
+
+  it("cancels the layer prefetch a layer dropped its request before it ran", async () => {
     const reply = zone();
     const cancel = vi.spyOn(reply.body!, "cancel");
-    answer(reply);
-    await expect(landing).rejects.toBe(controller.signal.reason);
+    answers = [reply];
+    make();
+    await hover(opener());
+    const controller = new AbortController();
+    controller.abort();
+    await expect(send()!(at("/m/"), asks(controller.signal), own)).rejects.toBe(
+      controller.signal.reason,
+    );
     expect(cancel).toHaveBeenCalledTimes(1);
-    expect(sent).toHaveLength(1);
   });
 
   it("stops a pressed layer flight the layer dropped before it took it", async () => {
@@ -1807,7 +2000,7 @@ describe("layer links", () => {
     make();
     press(opener());
     const controller = new AbortController();
-    const landing = send()!(at("/m/"), { signal: controller.signal });
+    const landing = send()!(at("/m/"), asks(controller.signal), own);
     controller.abort();
     await expect(landing).rejects.toBe(controller.signal.reason);
     expect(sent[0]!.signal.aborted).toBe(true);

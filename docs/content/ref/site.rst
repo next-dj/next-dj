@@ -6,7 +6,7 @@ Site reference
 Module summary
 --------------
 
-``next.site`` reads ``NEXT_FRAMEWORK["SITE"]`` and answers the site origin and its indexability, the two facts every head tag, response header, sitemap, and robots file of :doc:`/content/topics/seo/site` reads.
+``next.site`` reads ``NEXT_FRAMEWORK["SITE"]`` and answers the site origin and its indexability, the facts every head tag, response header, sitemap, and robots file of :doc:`/content/topics/seo/site` reads.
 ``next.pages`` and ``next.seo`` both read it, so it imports neither.
 
 Site

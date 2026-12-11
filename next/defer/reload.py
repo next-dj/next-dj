@@ -6,17 +6,19 @@ Every 403 it answers carries `X-Next-Reload: refused`, so the browser reloads th
 import logging
 import weakref
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from functools import partial
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Final, Protocol
+from urllib.parse import unquote_plus
 
 from django.conf import settings
-from django.core.handlers.exception import response_for_exception
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllowed
 from django.http.response import HttpResponseBase
-from django.template import Context, Engine
+from django.template import Context
 
+from next import djx
+from next.assets.collector import AssetCollector
+from next.assets.manager import get_asset_manager
 from next.boundaries.calls import CallRenderer
 from next.boundaries.failures import BoundaryFailure, kind_of
 from next.boundaries.ids import IDENT
@@ -39,32 +41,22 @@ from next.components.trip import (
     prop_types,
     token_overrides,
 )
-from next.deps.scope import bridged_scope
 from next.diagnostics import Capture
-from next.pages.gating import guard_steps
-from next.pages.graph import ContextGraph, Phase, arun_phase, run_phase
-from next.pages.guards import GUARD_RAISES
 from next.pages.loaders import page_tree_depth
 from next.pages.manager import page
 from next.pages.processors import page_context
 from next.pages.responses import never_store
+from next.pages.visits import visiting
 from next.partial import keys
 from next.partial.envelope import Patch
-from next.partial.headers import (
-    SEC_FETCH_SITE,
-    partial_intent,
-    set_partial_vary,
-    set_stream_vary,
-)
+from next.partial.headers import partial_intent, set_partial_vary, set_stream_vary
 from next.partial.manager import partial_backend_manager
 from next.partial.patches import Patches, PatchResponse
 from next.partial.render import ZoneRenderResult
 from next.partial.stream import Deferred, owned, streamable
 from next.permissions.access import holds
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
-from next.static.collector import StaticCollector
-from next.static.manager import get_static_manager
-from next.utils import request_header, template_edits_watched
+from next.utils import template_edits_watched
 
 from .assembly import assembled
 from .errors import BoundaryMintError, BoundaryTokenError
@@ -79,6 +71,7 @@ from .tokens import (
     decode_props,
     url_pairs,
 )
+from .tokens.carrier import FIELD
 from .tokens.claims import Pairs
 from .tokens.settings import override_profile
 from .trip import mint
@@ -94,7 +87,6 @@ _RELOAD: Final = 409
 _READS: Final = ("GET", "HEAD")
 _HEAD: Final = "HEAD"
 _COMPONENTS: PageCache[Path, tuple[tuple[object, ...], _Found]] = PageCache(depends=())
-_GUARDS: PageCache[Path, tuple[ContextGraph, frozenset[int]]] = PageCache(depends=())
 RELOAD_HEADER: Final = "X-Next-Reload"
 """The response header of a reload signal, on a 409 and on every 403 of a reload."""
 
@@ -160,17 +152,6 @@ def methods() -> tuple[str, ...]:
 def not_allowed(permitted: tuple[str, ...]) -> HttpResponseNotAllowed:
     """Return the 405 of a reload sent with a method it does not answer."""
     return private(HttpResponseNotAllowed(permitted))
-
-
-def failed(request: HttpRequest, exc: Exception) -> HttpResponseBase:
-    """Return what a page request answers a guard's 404, 403 or 400 with, private."""
-    return private(response_for_exception(request, exc))
-
-
-def cross_site(request: HttpRequest) -> bool:
-    """Whether the browser reports the request as made from another site."""
-    site = request_header(request, SEC_FETCH_SITE)
-    return site is not None and site != _SAME_ORIGIN
 
 
 def _addressed(request: HttpRequest) -> str | None:
@@ -306,10 +287,10 @@ def redeem(
     return settled, info
 
 
-def _context(request: HttpRequest, collector: StaticCollector, path: Path) -> Context:
+def _context(request: HttpRequest, collector: AssetCollector, path: Path) -> Context:
     """Return the context of the processors alone, the props joining it later."""
     data: dict[str, object] = {}
-    for processor in processors_of(Engine.get_default()):
+    for processor in processors_of(djx.engine()):
         data.update(processor(request))
     data[REQUEST_KEY] = request
     data[COLLECTOR_KEY] = collector
@@ -328,7 +309,7 @@ def _envelope(
     ident: str,
     rendered: tuple[str, BoundaryFailure | None],
     *,
-    collector: StaticCollector,
+    collector: AssetCollector,
     retry: str | None,
     pending: Deferred | None,
     page_path: Path,
@@ -375,77 +356,22 @@ def _retry(request: HttpRequest, trip: TripInput | None) -> str | None:
         return None
 
 
-def _guards(page_path: Path) -> tuple[ContextGraph, frozenset[int]]:
-    """Return the context graph of the page and its guard steps, read once a graph."""
-    graph = page.contexts.graph(page_path)
-    held = _GUARDS.get(page_path)
-    if held is None or held[0] is not graph:
-        held = _GUARDS[page_path] = (graph, guard_steps(graph))
-    return held
-
-
-def run_guards(
-    page_path: Path,
-    request: HttpRequest,
-    kwargs: Mapping[str, object],
-    dep_cache: dict[str, Any],
-) -> None:
-    """Run the context guards of the page and its layouts, as a deferred shell does.
-
-    A guard raises what it raises in a page render, and a page without one runs nothing.
-    """
-    graph, steps = _guards(page_path)
-    if not steps:
-        return
-    phase = Phase(steps, {})
-    if any(graph.steps[index].is_async for index in steps):
-        bridged_scope(
-            dep_cache,
-            partial(
-                arun_phase,
-                graph,
-                page_path,
-                phase,
-                request=request,
-                url_kwargs=kwargs,
-                dep_cache=dep_cache,
-            ),
-        )
-        return
-    run_phase(
-        graph, page_path, phase, request=request, url_kwargs=kwargs, dep_cache=dep_cache
-    )
-
-
 def _headers() -> HttpResponse:
     """Return the empty answer of a `HEAD` reload that passed every check."""
     content_type = partial_backend_manager.get().content_type
     return private(HttpResponse(b"", content_type=content_type))
 
 
-@dataclass(frozen=True, slots=True)
-class _Reached:
-    """The page a reload reached, its URL kwargs and the cache its guards share."""
-
-    page_path: Path
-    kwargs: Mapping[str, object]
-    dep_cache: dict[str, Any]
-
-
 type _Authorized = tuple[Mapping[str, object], Http404 | None]
 
 
 def _authorize(
-    request: HttpRequest, claims: BoundaryClaims, info: ComponentInfo, reached: _Reached
+    request: HttpRequest, claims: BoundaryClaims, info: ComponentInfo
 ) -> _Authorized | HttpResponseBase:
     """Return the decoded props and a vanished row, or the answer that stops a reload.
 
     Under an object rule a vanished row refuses, so no uncleared caller learns of it.
     """
-    try:
-        run_guards(reached.page_path, request, reached.kwargs, reached.dep_cache)
-    except GUARD_RAISES as exc:
-        return failed(request, exc)
     user = getattr(request, "user", None)
     shell = decide(info, request)
     if (claims.perms and not holds(user, claims.perms)) or shell.denial is not None:
@@ -463,16 +389,26 @@ def _authorize(
     return props, None
 
 
-def answer(
-    request: HttpRequest,
-    page_path: Path,
-    kwargs: Mapping[str, object],
-    token: str,
-    dep_cache: dict[str, Any],
-) -> HttpResponseBase:
-    """Answer a reload of one boundary, the page access already passed.
+def fieldless(raw: str) -> str:
+    """Return a raw query string without the token field, every other pair as sent."""
+    if FIELD not in unquote_plus(raw):
+        return raw
+    return "&".join(
+        pair for pair in raw.split("&") if unquote_plus(pair.partition("=")[0]) != FIELD
+    )
 
-    The page guards run once the token opened, and the rule before any prop decodes.
+
+def visit_url(request: HttpRequest) -> str:
+    """Return the URL a reload visits, the path of `request` less the token field."""
+    return "?" + fieldless(request.META.get("QUERY_STRING", ""))
+
+
+def answer(
+    request: HttpRequest, page_path: Path, kwargs: Mapping[str, object], token: str
+) -> HttpResponseBase:
+    """Answer a reload of one boundary, the page admission already passed.
+
+    The component renders against a GET visit of the URL, which carries no token field.
     """
     ident = _addressed(request)
     if ident is None:
@@ -481,20 +417,19 @@ def answer(
         claims, info = redeem(request, token, page_path, kwargs)
     except BoundaryTokenError as exc:
         return expired(exc) if exc.expired else refused(exc)
-    authorized = _authorize(
-        request, claims, info, _Reached(page_path, kwargs, dep_cache)
-    )
+    authorized = _authorize(request, claims, info)
     if isinstance(authorized, HttpResponseBase):
         return authorized
     if request.method == _HEAD:
         return _headers()
     props, gone = authorized
-    collector = StaticCollector(bundle_url=get_static_manager().chunk_url)
-    context = _context(request, collector, page_path)
+    collector = AssetCollector(bundle_url=get_asset_manager().chunk_url)
     trip = TripInput(info, _mode(info), props, claims.perms)
     renderer = isolated_renderer(info, page_path, trip)
-    with streamable(request) as block, wrapping(ident):
-        rendered = _render(request, context, collector, renderer, gone)
+    with visiting(request, visit_url(request)) as visit:
+        context = _context(visit, collector, page_path)
+        with streamable(request) as block, wrapping(ident):
+            rendered = _render(visit, context, collector, renderer, gone)
     pending = None if block is None else block.deferred
     failure = rendered[1]
     try:
@@ -518,7 +453,7 @@ def answer(
 def _render(
     request: HttpRequest,
     context: Context,
-    collector: StaticCollector,
+    collector: AssetCollector,
     renderer: IsolatedRenderer,
     gone: Exception | None,
 ) -> tuple[str, BoundaryFailure | None]:
@@ -551,14 +486,13 @@ __all__ = [
     "RELOAD_HEADER",
     "RETRY_WITH",
     "answer",
-    "cross_site",
     "expired",
-    "failed",
+    "fieldless",
     "methods",
     "not_allowed",
     "page_components",
     "private",
     "redeem",
     "refused",
-    "run_guards",
+    "visit_url",
 ]

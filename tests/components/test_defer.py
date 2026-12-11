@@ -7,7 +7,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.boundaries.options import BoundaryOptions, DeferMode
 from next.components.defer import DeferDeclarations, defer_declarations
-from next.components.modules import ModuleLoader
+from next.components.modules import forget_component_modules, load_component_module
 from next.introspect import DeclaringSite
 from next.permissions.errors import DeclarationOutsideModuleError
 
@@ -20,11 +20,12 @@ def _fresh_declarations() -> Iterator[None]:
 
 
 def _module(directory: Path, body: str, name: str = "component.py") -> Path:
-    """Write a module that imports `component` and runs `body`, then load it."""
+    """Write a module that imports `component` and runs `body`, then load it afresh."""
     directory.mkdir(parents=True, exist_ok=True)
     module_path = directory / name
     module_path.write_text(f"from next.components import component\n\n{body}\n")
-    ModuleLoader().load(module_path)
+    forget_component_modules()
+    load_component_module(module_path)
     return module_path
 
 
@@ -98,7 +99,8 @@ class TestComponentDefer:
         module_path.write_text(
             "from next.components import component\n\ncomponent.defer('stream')\n"
         )
-        ModuleLoader().load(module_path)
+        forget_component_modules()
+        load_component_module(module_path)
         assert defer_declarations.addressable(module_path) is False
         assert defer_declarations.version > version
         defer_declarations.reset()

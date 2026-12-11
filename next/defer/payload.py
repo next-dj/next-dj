@@ -6,8 +6,8 @@ import itertools
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Final
 
+from next.assets.runtime import BOUNDARIES_CHUNK_KEY, STREAM_PAYLOAD_KEY, payload_entry
 from next.ports import ScriptShare
-from next.static.runtime import BOUNDARIES_CHUNK_KEY, STREAM_PAYLOAD_KEY, payload_entry
 
 
 if TYPE_CHECKING:

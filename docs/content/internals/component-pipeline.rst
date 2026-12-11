@@ -40,14 +40,16 @@ Modules
 ``next.components.scanner``.
    Scans one component directory.
    Emits one ``ComponentInfo`` per ``.djx`` file for simple components, and one per sub-directory holding ``component.djx`` or ``component.py`` for composite components.
+   A composite component whose body is the module-level ``component`` string is registered with ``template_path`` pointing at the ``component.py`` itself, and ``ComponentTemplateLoader.load`` reads that attribute from the module.
 
 ``next.components.registry``.
    ``ComponentRegistry`` stores entries in order.
    ``ComponentVisibilityResolver`` decides which entries are reachable from a given template path.
 
 ``next.components.modules``.
-   ``ModuleLoader`` imports ``component.py``.
-   ``ModuleCache`` keeps the imports between requests.
+   The one loader of ``component.py``, which discovery, the system checks and every render read through, so a file runs once and its registrations happen once.
+   A load is kept per file path until a framework settings reload, and under ``DEBUG`` a read compares the mtime of the file, so an edit runs the file once more on the next read.
+   With ``DEBUG`` off nothing stats the file, and an edit arrives with the autoreloader restart.
 
 ``next.components.context``.
    ``component`` (the decorator namespace), ``ComponentContextManager``, ``ComponentContextRegistry``, and ``ContextFunction``.
@@ -67,7 +69,7 @@ Modules
 ``next.components.backends``.
    ``ComponentsBackend`` contract.
    ``FileComponentsBackend`` default implementation.
-   Two abstract methods answer names, and six optional hooks with declining defaults carry everything else, which :doc:`/content/topics/components` covers one by one.
+   The abstract methods answer names, and the optional hooks with declining defaults carry everything else, which :doc:`/content/howto/write-a-component-backend` covers one by one.
    ``discover`` and ``import_component_modules`` are two hooks rather than one because ``LAZY_COMPONENT_MODULES`` populates the registry without executing a single ``component.py``.
 
 ``next.components.manager``.
@@ -85,6 +87,19 @@ Modules
    The components system checks, including :checkcode:`next.components.E001` and :checkcode:`next.components.E006`.
    They read the per-run manager ``next.components.sources.get_components_manager`` builds, which registers the ``_components`` folders under the page trees itself instead of waiting for the router walk to reach them, so every check sees the same components whatever asked for the manager first.
    The checks enumerate through ``ComponentsBackend.iter_components``, so a custom backend joins the reports by implementing that hook and stays out of them by leaving it alone.
+
+.. _internals-component-folder-discovery:
+
+Folder discovery
+----------------
+
+The URL router reads the folder name from the ``COMPONENTS_DIR`` key of the first ``COMPONENT_BACKENDS`` entry, skips every directory of that name while it walks a page tree, and registers each one as a components root.
+``FileComponentsBackend`` itself never reads the key.
+A first entry without the key raises ``ImproperlyConfigured`` while the router builds its patterns, because that is where the router reads the folder name it skips.
+
+For each folder the walk calls ``register_components_folder_from_router_walk``, which offers the folder to the configured backends in order through ``ComponentsBackend.register_walked_folder`` and stops at the first that claims it.
+The manager deduplicates by resolved path, so a folder the walk reaches twice is registered once.
+``FileComponentsBackend`` claims every folder it is offered and imports each ``component.py`` it registers on the spot, so the first file-sourced backend owns every page-tree folder and a later one reads its ``DIRS`` roots alone.
 
 Resolution order
 ----------------
@@ -133,18 +148,25 @@ The lazy ``csrf_token`` and any ``@component.context`` callables are not run on 
 Ambient render frame
 ~~~~~~~~~~~~~~~~~~~~
 
-The ``{% component %}`` tag builds its child context from ``context.flatten()``, so the ambient keys of the surrounding render come along untouched.
+The ``{% component %}`` tag renders the component in a ``ComponentScope`` whose own layer holds the props, ``children``, and slots above the call-site layers.
+The scope reads those layers in place without a copy, so the ambient keys of the surrounding render come along untouched.
+Only the ``loading.djx`` and ``error.djx`` of a component read a flattened copy of the call-site context.
+
 A caller that builds its context from scratch carries a ``RenderFrame`` instead and seeds it, which is what ``ComponentWidget`` and ``render_component_by_name`` do.
-The seed writes the anchor the lookup ran from, the path of the page module, the anchor the actions of the enclosing form resolve against, and the static collector, and it leaves the request to the render strategies that stamp it themselves.
+The seed writes the anchor the lookup ran from, the path of the page module, the anchor the actions of the enclosing form resolve against, and the asset collector, and it leaves the request to the render strategies that stamp it themselves.
 The frame is plain data, so ``bind_component_widgets`` computes the anchor once and a render reuses the frame it was handed rather than copying it.
 A widget no bind reached asks for the frame the ``{% form %}`` tag publishes around its body, which is what carries the anchors into the widgets of ``formset.empty_form``, and falls back to a synthetic name under ``BASE_DIR``, then under the working directory, so the walk starts at the project root rather than above it.
-The four seeded keys are reserved render keys, so an unkeyed ``@component.context`` that returns one raises ``ValueError`` under either caller.
+The seeded keys are reserved render keys, so an unkeyed ``@component.context`` that returns one raises ``ValueError`` under either caller.
 ``render_component_by_name`` applies its ``context`` and ``props`` mappings over the seed, so a caller naming a seeded key replaces the seeded value.
+
+Each caller publishes the prop names the merge guard checks an unkeyed ``@component.context`` against.
+The ``{% component %}`` tag publishes the props of its own call, ``ComponentWidget`` publishes the names it fills for its field, and ``render_component_by_name`` publishes the keys of its ``props`` mapping while leaving its ``context`` mapping ambient.
+A reload of a deferred component publishes the props its token carries, so it meets the guard exactly as the inline render of the same call does.
 
 Signals
 -------
 
-The pipeline fires four signals.
+The pipeline fires the signals below.
 
 - ``component_registered`` fires only on a one-at-a-time ``ComponentRegistry.register`` call, which folder discovery never takes.
 - ``components_registered`` fires once per bulk ``register_many`` call, carrying that call's batch in ``infos``.
@@ -161,8 +183,8 @@ Extension points
 - Subscribe to ``components_registered`` to keep caches in sync with the registry.
 
 ``ComponentRenderStrategy`` is not an extension point.
-``ComponentsManager._ensure_render_pipeline`` builds the strategy list from the composite and simple renderers itself, and no settings key feeds that list, so a third strategy cannot be reached.
-A render path the two built-in strategies do not cover goes through a ``render`` function in ``component.py``, or through a ``ComponentsBackend`` that hands back records the composite renderer can serve.
+``ComponentsManager._ensure_render_pipeline`` builds the strategy list from the composite and simple renderers itself, and no settings key feeds that list, so no other strategy can be reached.
+A render path the built-in strategies do not cover goes through a ``render`` function in ``component.py``, or through a ``ComponentsBackend`` that hands back records the composite renderer can serve.
 
 See also
 --------

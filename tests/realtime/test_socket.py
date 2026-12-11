@@ -15,7 +15,7 @@ from django.test import override_settings
 from next.partial import JsonPartialProtocolBackend, Patches, StreamMeta
 from next.partial.manager import partial_backend_manager
 from next.realtime import frames, socket as socket_module
-from next.realtime.access import SocketAccessCheck
+from next.realtime.access import Access, SocketAccessCheck
 from next.realtime.backends import MemoryBroker
 from next.realtime.errors import BrokerConnectionError
 from next.realtime.frames import Close, Reply, Request
@@ -40,6 +40,7 @@ from tests.support.realtime import (
     issue_session_ticket,
     signed_in_session,
 )
+from tests.support.waits import until_loop
 
 
 _HERE = "tests.realtime.test_socket"
@@ -47,7 +48,7 @@ _SERVER_SECONDS = 1_700_000_000.25
 _SERVER_TIME = 1_700_000_000_250
 _GRANTS = {"topic": True}
 _AUTHORIZED: list[str] = []
-_BARRIER = threading.Barrier(2, timeout=5)
+_TRANSFORMED: list[int] = []
 _TRANSFORM_ENTERED = threading.Event()
 _TRANSFORM_RELEASE = threading.Event()
 _TRANSFORM_THREADS: list[threading.Thread] = []
@@ -84,8 +85,8 @@ def _failing_transform(_message: Message) -> None:
     raise RuntimeError(msg)
 
 
-def _rendezvous_transform(message: Message) -> Patches:
-    _BARRIER.wait()
+def _counted_transform(message: Message) -> Patches:
+    _TRANSFORMED.append(message.seq)
     return _event_transform(message)
 
 
@@ -99,7 +100,7 @@ def _blocking_transform(message: Message) -> Patches:
 def _reset_module_state():
     _GRANTS["topic"] = True
     _AUTHORIZED.clear()
-    _BARRIER.reset()
+    _TRANSFORMED.clear()
     _TRANSFORM_ENTERED.clear()
     _TRANSFORM_RELEASE.clear()
     yield
@@ -436,6 +437,28 @@ def test_custom_codec_frame_carries_its_stream_text(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_frames_follow_a_partial_backend_swapped_mid_connection(
+    monkeypatch: pytest.MonkeyPatch, session_ticket: SocketTicket
+) -> None:
+    backends = [JsonPartialProtocolBackend()]
+    monkeypatch.setattr(partial_backend_manager, "get", lambda: backends[-1])
+
+    async def scenario() -> None:
+        broker = MemoryBroker()
+        port = MemoryPort()
+        task, _ = await _subscribed(port, session_ticket, broker)
+        await broker.apublish("room:42", _envelope())
+        assert isinstance((await _frame(port))["data"], dict)
+        backends.append(TEXT_FRAME_CASES[0].backend)
+        await broker.apublish("room:42", _envelope())
+        assert isinstance((await _frame(port))["data"], str)
+        port.disconnect()
+        await _finish(task)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.django_db(transaction=True)
 def test_transform_rewrites_the_patches_off_the_event_loop() -> None:
     ticket = issue_session_ticket(transform_ref=f"{_HERE}._event_transform")
 
@@ -522,9 +545,11 @@ def test_failing_transform_skips_the_message_and_keeps_the_socket(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_concurrent_transforms_run_on_separate_threads(streams: LiveStreams) -> None:
+def test_subscribers_sharing_a_transform_run_it_once_per_message(
+    streams: LiveStreams,
+) -> None:
     tickets = [
-        issue_session_ticket(transform_ref=f"{_HERE}._rendezvous_transform")
+        issue_session_ticket(transform_ref=f"{_HERE}._counted_transform")
         for _ in range(2)
     ]
 
@@ -536,14 +561,17 @@ def test_concurrent_transforms_run_on_separate_threads(streams: LiveStreams) -> 
             for port, ticket in zip(ports, tickets, strict=True)
         ]
         await broker.apublish("room:42", _envelope())
+        frames = [await _frame(port) for port in ports]
+        assert frames[0] == frames[1]
+        assert frames[0]["type"] == "patches"
         for port in ports:
-            assert (await _frame(port))["type"] == "patches"
             port.disconnect()
         for task in tasks:
             await _finish(task)
         assert streams.live() == 0
 
     asyncio.run(scenario())
+    assert _TRANSFORMED == [1]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -562,6 +590,42 @@ def test_message_burst_rechecks_access_once_per_heartbeat() -> None:
 
     asyncio.run(scenario())
     assert _AUTHORIZED == ["room:42"]
+
+
+class _DueAccess:
+    """An access check due on every wake, counting the rechecks it is asked for."""
+
+    verdict = Access.GRANTED
+
+    def __init__(self) -> None:
+        self.rechecks = 0
+
+    def due_in(self) -> float:
+        return 0.0
+
+    async def acheck(self) -> Access:
+        self.rechecks += 1
+        return Access.GRANTED
+
+
+def test_the_upkeep_timer_rechecks_access_with_no_frame_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(socket_module, "_MIN_UPKEEP", 0)
+    handshake = Handshake("credential", AnonymousUser(), None)
+
+    async def scenario() -> int:
+        socket = TopicSocket(MemoryPort(), handshake, broker=MemoryBroker())
+        access = _DueAccess()
+        socket._access = access
+        upkeep = asyncio.ensure_future(socket._upkeep(None))
+        await until_loop(lambda: access.rechecks >= 2)
+        upkeep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upkeep
+        return access.rechecks
+
+    assert asyncio.run(scenario()) >= 2
 
 
 @pytest.mark.django_db(transaction=True)

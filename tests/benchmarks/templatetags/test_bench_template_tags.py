@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from django.template import Context, Template, engines
 
-from next.static.collector import StaticCollector
+from next.assets.collector import AssetCollector
 
 
 # Touching the engines registers the next tags, so warm them off the timed body.
@@ -22,8 +22,8 @@ class TestBenchStaticTags:
         )
 
         def run() -> str:
-            collector = StaticCollector()
-            ctx = Context({"_static_collector": collector})
+            collector = AssetCollector()
+            ctx = Context({"_asset_collector": collector})
             return template.render(ctx)
 
         benchmark(run)
@@ -36,8 +36,8 @@ class TestBenchStaticTags:
         )
 
         def run() -> str:
-            collector = StaticCollector()
-            ctx = Context({"_static_collector": collector})
+            collector = AssetCollector()
+            ctx = Context({"_asset_collector": collector})
             return template.render(ctx)
 
         benchmark(run)

@@ -14,7 +14,11 @@ import pytest
 from next.bridge.tasks import StealableTask
 from next.conf.defer import defer_count
 from next.defer import Capacity
-from next.defer.errors import BoundaryShedError, ExecutorStoppedError
+from next.defer.errors import (
+    BoundaryCancelledError,
+    BoundaryShedError,
+    ExecutorStoppedError,
+)
 from next.defer.executors import LaneExecutor, pool, retire_thread
 from next.defer.executors.pool import _forget_pools, _stop_at_exit, _Worker
 from next.testing import override_next_settings
@@ -163,7 +167,7 @@ class TestLaneExecutorSteal:
         assert last.future.result(WAIT) == "c"
         assert ran["c"].name.startswith("next-pool-")
         assert [first.future.result(0), middle.future.result(0)] == ["a", "b"]
-        until(lambda: executor.capacity() == Capacity(1, 0, 0, 0.0))
+        until(lambda: executor.capacity() == Capacity(1, 0, 0, 0.0, executor.max_queue))
 
     def test_a_task_run_directly_leaves_the_queue_at_once(self, pools) -> None:
         executor = pools(max_workers=1, max_queue=1)
@@ -178,6 +182,33 @@ class TestLaneExecutorSteal:
         gate.set()
         assert after.result(WAIT) == "after"
         assert direct.future.result(0) == "direct"
+
+    def test_a_cancel_fails_a_queued_task_and_no_worker_runs_it(self, pools) -> None:
+        executor = pools(max_workers=1)
+        gate = threading.Event()
+        executor.submit(blocked(gate))
+        holding(executor, 1)
+        ran: list[str] = []
+        dropped = StealableTask(lambda: ran.append("dropped"))
+        executor.submit(dropped)
+        assert executor.cancel(dropped) is True
+        assert executor.cancel(dropped) is False
+        assert executor.capacity().queued == 0
+        assert isinstance(dropped.future.exception(0), BoundaryCancelledError)
+        after = executor.submit(StealableTask(lambda: "after"))
+        gate.set()
+        assert after.result(WAIT) == "after"
+        assert ran == []
+
+    def test_a_running_task_is_not_cancelled(self, pools) -> None:
+        executor = pools(max_workers=1)
+        gate = threading.Event()
+        running = blocked(gate)
+        executor.submit(running)
+        holding(executor, 1)
+        assert executor.cancel(running) is False
+        gate.set()
+        assert running.future.result(WAIT) is True
 
     def test_a_task_never_queued_here_is_not_stolen(self, pools) -> None:
         task = StealableTask(lambda: 1)
@@ -224,7 +255,7 @@ class TestLaneExecutorSteal:
         assert len(done) == 400
         assert runs == [1] * 400
         assert [task.future.result(0) for task in tasks] == list(range(400))
-        until(lambda: executor.capacity() == Capacity(4, 0, 0, 0.0))
+        until(lambda: executor.capacity() == Capacity(4, 0, 0, 0.0, executor.max_queue))
 
     def test_capacity_rereads_a_queue_that_changed_under_it(self, pools) -> None:
         class Shifting(dict):
@@ -399,7 +430,7 @@ class TestLaneExecutorStop:
         holding(executor, 1, 1)
         inherited = list(pool_threads() - before)
         _forget_pools()
-        assert executor.capacity() == Capacity(1, 0, 0, 0.0)
+        assert executor.capacity() == Capacity(1, 0, 0, 0.0, executor.max_queue)
         assert executor.submit(StealableTask(lambda: "fresh")).result(WAIT) == "fresh"
         gate.set()
         for thread in inherited:

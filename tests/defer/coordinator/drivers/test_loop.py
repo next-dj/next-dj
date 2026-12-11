@@ -15,8 +15,10 @@ from next.bridge import context, drive
 from next.defer import Admit
 from next.defer.coordinator import Coordinator, Emit, RequestPermits
 from next.defer.coordinator.drivers import base, loop
+from next.defer.coordinator.orphans import orphans
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Lane, LaneChoice, LaneFacts, PoolVerdict, Rendered
+from next.defer.signals import boundary_jobs_cut, boundary_jobs_hung
 from next.deps import Loader
 from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
@@ -41,6 +43,7 @@ from tests.defer.coordinator.drivers.doubles import (
     install,
     items_of,
     left_tasks,
+    listening,
     loading_body,
     loop_turns,
     meeting_body,
@@ -50,6 +53,7 @@ from tests.defer.coordinator.drivers.doubles import (
     ready_body,
     recorded_fetch,
     view_session,
+    waking_body,
 )
 from tests.support.waits import until_loop
 
@@ -192,18 +196,22 @@ class TestAsyncDriver:
         assert item.timing.lane is Lane.POOL
         assert item.timing.placement == LaneChoice(PoolVerdict.REQUEST_FULL)
 
-    @pytest.mark.parametrize("permits", [LingeringPermits(1), ExpiringPermits(1)])
+    @pytest.mark.parametrize("permits_class", [LingeringPermits, ExpiringPermits])
     def test_a_forced_unit_waits_for_a_permit_until_its_deadline(
-        self, pools, permits: RequestPermits
+        self, pools, hold_clock, permits_class: type[RequestPermits]
     ) -> None:
+        moving = threading.Event()
+        hold_clock(moving)
+        permits = permits_class(1)
         assert permits.take()
         coordinator = coordinator_over(pools(), permits=permits)
 
         async def server() -> list[Emit]:
             async with ThreadSensitiveContext():
                 session, _ = await sync_to_async(view_session, thread_sensitive=True)(
-                    ATOMIC_ASGI, ident_body, deadline=0.2
+                    ATOMIC_ASGI, ident_body, deadline=0.2, grace=3600.0
                 )
+                moving.set()
                 batches = [batch async for batch in coordinator.arun(session)]
             assert await left_tasks() == []
             return batches
@@ -287,11 +295,11 @@ class TestAsyncDriver:
                 pending = asyncio.ensure_future(anext(stream))
                 assert await asyncio.to_thread(started.wait, WAIT)
                 pending.cancel()
-                await until_loop(lambda: coordinator.finish is not None)
-                assert not pending.done()
-                release.set()
                 with contextlib.suppress(asyncio.CancelledError):
                     await pending
+                assert orphans.hung == 1
+                release.set()
+                await until_loop(lambda: orphans.hung == 0)
             current = asyncio.current_task()
             return [task for task in asyncio.all_tasks() if task is not current]
 
@@ -340,47 +348,52 @@ class TestAsyncDriver:
         assert item.kind is ErrorKind.TIMEOUT
         assert not returned
 
-    @pytest.mark.parametrize("ending", ["exhausted", "closed", "cancelled"])
-    def test_the_stream_ends_only_once_its_running_request_job_returns(
-        self, pools, hold_clock, ending: str
+    def test_a_cut_hands_a_hung_request_job_to_the_orphans_and_ends(
+        self, pools, hold_clock
     ) -> None:
-        started = threading.Event()
-        release = threading.Event()
-        hold_clock(started)
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        hold_clock(started, jump=3600.0)
+        gated = gated_body(started, release)
         coordinator = coordinator_over(pools())
+        cut: list[dict[str, object]] = []
+        hung: list[dict[str, object]] = []
 
-        async def server() -> tuple[Emit, bool]:
+        def hanging() -> Rendered:
+            rendered = gated()
+            done.set()
+            return rendered
+
+        async def server() -> tuple[list[Emit], str, bool, int]:
             async with ThreadSensitiveContext():
                 session, _ = await sync_to_async(view_session, thread_sensitive=True)(
-                    ATOMIC_ASGI
+                    ASGI
                 )
-                queue_job(
-                    session, gated_body(started, release), timeout=RUNNING_TIMEOUT
-                )
-                stream = coordinator.arun(session)
-                settled = await anext(stream)
-                rest = anext(stream, None) if ending == "exhausted" else stream.aclose()
-                waiting = asyncio.ensure_future(rest)
-                await until_loop(lambda: coordinator.finish is not None)
-                if ending == "cancelled":
-                    waiting.cancel()
-                    await asyncio.sleep(0)
-                held = not waiting.done()
+                job = queue_job(session, hanging, parallel=False)
+                queue_job(session, waking_body(started))
+                batches = [batch async for batch in coordinator.arun(session)]
+                ended_while_hung = not done.is_set()
+                held = orphans.hung
                 release.set()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await waiting
-                cancelled = waiting.cancelled()
-            assert cancelled is (ending == "cancelled")
-            return settled, held
+                await until_loop(lambda: orphans.hung == 0)
+            return batches, job.id, ended_while_hung, held
 
-        settled, held = asyncio.run(server())
-        assert started.is_set()
-        (item,) = settled.items
-        assert item.kind is ErrorKind.TIMEOUT
-        assert held
+        with listening(boundary_jobs_cut, cut), listening(boundary_jobs_hung, hung):
+            batches, job_id, ended_while_hung, held = asyncio.run(server())
+        assert ended_while_hung
+        assert held == 1
+        assert items_of(batches)[job_id].kind is ErrorKind.TIMEOUT
+        finish = coordinator.finish
+        assert finish is not None
+        assert finish.cut
+        ((announced,),) = [[entry["jobs"]] for entry in hung]
+        assert announced == (job_id,)
+        assert hung[0]["hung"] == 1
+        assert cut[0]["hung"] == 1
+        assert cut[0]["totals"] == finish.totals
 
+    @pytest.mark.parametrize("cancelled", [False, True])
     def test_the_stream_ends_only_once_a_sync_batch_call_of_a_job_returns(
-        self, pools, hold_clock
+        self, pools, hold_clock, *, cancelled: bool
     ) -> None:
         started = threading.Event()
         release = threading.Event()
@@ -417,8 +430,15 @@ class TestAsyncDriver:
                 assert await asyncio.to_thread(started.wait, WAIT)
                 await loop_turns()
                 held = not closing.done()
+                if cancelled:
+                    closing.cancel()
+                    await loop_turns()
                 release.set()
-                await asyncio.wait_for(closing, WAIT)
+                if cancelled:
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(closing, WAIT)
+                else:
+                    await asyncio.wait_for(closing, WAIT)
             finally:
                 release.set()
                 await scope.close()
@@ -536,22 +556,26 @@ class TestAsyncDriver:
         assert coordinator.finish is not None
         assert coordinator.finish.totals.abandoned == 1
 
-    def test_a_capacity_reading_sheds_queued_units(self) -> None:
+    def test_a_capacity_reading_sheds_queued_units(self, hold_clock) -> None:
+        moving = threading.Event()
+        hold_clock(moving)
         executor = HeldPool(stealable=False)
         coordinator = coordinator_over(
             executor, admission=ScriptedAdmission(Admit.POOL, Admit.SHED)
         )
 
         async def server() -> list[Emit]:
-            session = new_session(facts=ASGI, deadline=0.2, per_request=1)
+            session = new_session(facts=ASGI, deadline=0.2, grace=3600.0, per_request=1)
             queue_job(session, ready_body("held"))
             queue_job(session, ready_body("shed"))
+            moving.set()
             return [batch async for batch in coordinator.arun(session)]
 
         batches = asyncio.run(server())
         kinds = [item.kind for batch in batches for item in batch.items]
         assert kinds == [ErrorKind.OVERLOADED, ErrorKind.TIMEOUT]
-        assert len(executor.asked) == 1
+        assert len(executor.cancelled) == 1
+        assert executor.asked == []
 
     def test_an_empty_session_finishes_at_once(self, pools) -> None:
         coordinator = coordinator_over(pools())

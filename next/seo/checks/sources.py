@@ -14,6 +14,7 @@ from django.conf import settings
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, SEO, register
+from next.conf.shapes import is_int
 from next.pages.responses import cache_problems
 from next.seo.codes import (
     E_SEO_SOURCE_FUTURE_ANNOTATIONS,
@@ -30,7 +31,7 @@ from next.seo.registry import sitemap_items_registry
 from next.seo.robots import is_sitemap_url
 from next.seo.sitemaps import MAX_LIMIT, SitemapOptions
 from next.site.config import site_config
-from next.utils import WEB_SCHEMES, is_int
+from next.utils import WEB_SCHEMES
 
 from .roots import loaded_seo_roots, published_sources, robots_modules, sitemap_roots
 

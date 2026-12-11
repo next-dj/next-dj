@@ -29,7 +29,9 @@ Decorators
    Pass ``zone="name"`` to run the callable only for a matching zone GET request.
    The callable still runs on a full page render.
    ``zone=`` cannot be combined with ``inherit_context=True``, and the pair raises ``ValueError`` at registration.
-   Pass ``guard=True`` for a callable that answers 404, 403, or 400, so a deferred page boundary runs it before the first byte and a boundary reload runs it before its component, see :ref:`topics-boundaries-loading`.
+   Pass ``guard=True`` for a callable that answers 404, 403, or 400, which makes it a guard step of the page.
+   A guard step may also return a response, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, which answers the request in place of the page, and the guard steps after it do not run.
+   A deferred page boundary runs it before the first byte, and an action POST, a zone morph, a wizard step, and a boundary reload run it before they serve anything, see :ref:`topics-boundaries-loading` and :doc:`/content/topics/pages`.
 
 @page.metadata
 ~~~~~~~~~~~~~~
@@ -52,7 +54,7 @@ Decorators
    The merge is guarded, so a returned key naming one of the reserved render keys, or any key starting with ``slot_``, raises ``ValueError`` at render time.
    Rendering through ``{% component %}`` extends the guard to the props of that one call site, and ``ComponentWidget`` and the ``props`` mapping of ``render_component_by_name`` extend it the same way to the names they pass, while a bare ``render_component`` guards the reserved keys alone.
    See :doc:`/content/topics/components` for the reserved render set.
-   Registration guards a different set, the six dependency-injection names ``request``, ``form``, ``cleaned_data``, ``_cache``, ``_stack``, and ``_context_data``, documented as ``RESERVED_KEYS`` in :doc:`deps`.
+   Registration guards a different set, the dependency-injection names ``request``, ``form``, ``cleaned_data``, ``_cache``, ``_stack``, and ``_context_data``, documented as ``RESERVED_KEYS`` in :doc:`deps`.
    Called as ``@component.context("greeting")`` it binds the function's return value to that key.
    Pass ``serialize=True`` to include the return value in ``window.Next.context``.
    The value must be JSON-encodable by the active serializer, the same contract documented under :ref:`Serialization for the browser <topics-context-serialization>`.
@@ -61,7 +63,7 @@ Decorators
 @action
 ~~~~~~~
 
-.. py:decorator:: action(name=None, *, form_class=None, scope=None, login_required=False, permission_required=None, requires_runtime=False, transport="http")
+.. py:decorator:: action(name=None, *, form_class=None, scope=None, login_required=False, permission_required=None, public=False, requires_runtime=False, transport="http", atomic=None)
 
    Registers a plain callable as a named form action.
    The name is optional.
@@ -76,8 +78,10 @@ Decorators
    Pass ``scope="page"`` or ``scope="shared"`` to override the scope derived from the declaring file.
    Any other value is reported as the :checkcode:`next.forms.E019` system check and the action is not registered, while the same mistake spelled as ``Meta.scope`` on a form class is reported as :checkcode:`next.forms.E005`.
    Pass ``login_required=True`` or ``permission_required=`` to guard the dispatch endpoint, see :ref:`topics-forms-actions-guards` for the semantics.
+   Pass ``public=True`` to state that the action is meant for everyone, which lifts the default login on the dispatch endpoint, see :ref:`topics-forms-actions-guards`.
    Pass ``requires_runtime=True`` for an action that posts only through the client runtime, which silences :checkcode:`next.forms.W011` for it, see :ref:`topics-forms-actions-requires-runtime`.
    Pass ``transport="any"`` to let the client send the action through an open WebSocket, see :ref:`topics-forms-actions-transport`.
+   Pass ``atomic=`` with ``True``, ``False``, ``"writes"``, or an ``AtomicOverride`` from ``next.transactions`` to choose the transaction the action runs in, see :ref:`topics-forms-actions-transactions`.
    Applying ``@action`` to a class registers no action and returns the class unchanged.
    The misuse is recorded and reported as the :checkcode:`next.forms.E011` system check by ``manage.py check``.
 
@@ -121,11 +125,12 @@ DQuery
    :no-index:
 
 Type annotation that injects a query string value.
-Supports ``DQuery[str]``, ``DQuery[int]``, ``DQuery[bool]``, ``DQuery[float]``, ``DQuery[UUID]``, ``DQuery[Decimal]``, ``DQuery[date]``, and ``DQuery[datetime]``.
+Supports ``DQuery[str]``, ``DQuery[int]``, ``DQuery[bool]``, ``DQuery[float]``, ``DQuery[UUID]``, ``DQuery[Decimal]``, ``DQuery[date]``, ``DQuery[datetime]``, an ``Enum`` subclass read by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values.
 ``DQuery[list[T]]`` accepts any of those scalars as the element type.
-The list form reads three wire formats in order.
+Any other type raises ``TypeError`` on the first call, and ``manage.py check`` reports it as :checkcode:`next.deps.E009`.
+The list form reads the wire formats below in order.
 The plain repeated key ``?brand=a&brand=b`` comes first, then the bracket suffix ``?brand[]=a&brand[]=b`` that axios and other front-end clients emit, then the comma-delimited ``?brand=a,b`` that ``qs.stringify`` produces with the comma array format.
-A parameter whose key is absent from all three receives its default.
+A parameter whose key is absent from every one of them receives its default.
 Without a default a ``DQuery[list[T]]`` parameter receives an empty list, and a scalar ``DQuery[T]`` parameter receives ``None``.
 
 DForm
@@ -150,7 +155,7 @@ A row the scope does not see answers 404, as a missing one does.
 The same marker names the row of an access declaration, as ``page.permission_required(perm, obj=DObject[Model])``.
 See :ref:`topics-di-dobject` for the lookup, the cache it shares, and the checks.
 
-The twelve built-in providers are listed with their priorities in :doc:`/content/topics/dependency-injection`.
+The built-in providers are listed with their priorities in :doc:`/content/topics/dependency-injection`.
 
 Provider base classes
 ---------------------
@@ -171,7 +176,7 @@ RegisteredParameterProvider
    :no-index:
 
 Base class for custom parameter providers.
-``can_handle`` and ``resolve`` are the two abstract methods, and together they plug a custom data source into the resolver.
+``can_handle`` and ``resolve`` are the abstract methods, and together they plug a custom data source into the resolver.
 Override ``static_can_handle`` to settle a parameter from its signature alone, and ``compile_resolve`` to fold the work ``resolve`` repeats into one call the plan holds.
 
 See also

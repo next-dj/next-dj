@@ -9,8 +9,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
+from next.conf.durations import parse_duration
 from next.errors import DurationError
-from next.utils import RAW_TEXT_ELEMENTS, VOID_ELEMENTS, parse_duration
+from next.html import RAW_TEXT_ELEMENTS, VOID_ELEMENTS
 
 from .errors import BoundaryOptionError
 

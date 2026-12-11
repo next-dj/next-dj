@@ -16,7 +16,7 @@ from next.deps import (
     DependencyResolver,
     ParameterProvider,
     RegisteredParameterProvider,
-    resolver,
+    current_resolver,
 )
 from next.deps.markers import DependsProvider
 from next.deps.objects import UnservedObjectProvider
@@ -32,7 +32,7 @@ from next.urls import (
     UrlByAnnotationProvider,
     UrlKwargsProvider,
 )
-from next.urls.parser import _coerce_url_value
+from next.urls.parser import text_reader
 from tests.support import (
     COERCE_URL_VALUE_CASES,
     URL_BY_ANNOTATION_RESOLVE_CASES,
@@ -67,16 +67,6 @@ def _no_request() -> None:
     return None
 
 
-class TestProviderResolverAttribute:
-    """``ContextByNameProvider`` reads ``resolver`` from the class attribute."""
-
-    def test_context_provider_resolver_attribute_returns_singleton(self) -> None:
-        """A provider without a ``resolver`` argument sees the global resolver."""
-        provider = ContextByNameProvider()
-        assert provider.resolver is resolver
-        assert ContextByNameProvider.resolver is resolver
-
-
 class TestHttpRequestProvider:
     """Tests for HttpRequestProvider."""
 
@@ -94,11 +84,12 @@ class TestHttpRequestProvider:
             (_mock_wsgi_request_factory, ASGIRequest | None, False),
             (_mock_request_factory, HttpRequest | int, False),
             (_mock_request_factory, int | None, False),
-            (_mock_request_factory, "HttpRequest", False),
+            (_mock_request_factory, "HttpRequest", True),
             (_mock_request_factory, list[HttpRequest], False),
-            (_no_request, HttpRequest, False),
-            (_no_request, HttpRequest | None, False),
-            (_mock_request_factory, inspect.Parameter.empty, False),
+            (_no_request, HttpRequest, True),
+            (_no_request, HttpRequest | None, True),
+            (_no_request, WSGIRequest, False),
+            (_mock_request_factory, inspect.Parameter.empty, True),
         ],
         ids=[
             "request_present",
@@ -116,11 +107,12 @@ class TestHttpRequestProvider:
             "generic_alias",
             "request_none",
             "request_none_optional_annotation",
+            "request_none_subclass_annotation",
             "annotation_empty",
         ],
     )
     def test_can_handle(self, request_obj, annotation, expected) -> None:
-        """can_handle needs the request in context to inhabit the annotated class."""
+        """can_handle owns a base hint, and a subclass one only for a request inhabiting it."""
         provider = HttpRequestProvider()
         param = inspect_parameter("request", annotation)
         req = request_obj()
@@ -149,16 +141,39 @@ class TestHttpRequestProvider:
             "request": request
         }
 
-    def test_unresolvable_string_annotation_falls_back(self) -> None:
-        """A hint the module cannot resolve leaves the raw string, which claims nothing."""
+    def test_an_unresolvable_string_hint_on_request_still_receives_it(self) -> None:
+        """The raw string a failed hint leaves claims nothing, so the name decides."""
 
         def handler(request: "inspect.DoesNotExist | None" = None) -> None:
             return None
 
+        request = HttpRequest()
         instance = DependencyResolver()
-        assert instance.resolve_dependencies(handler, request=HttpRequest()) == {
-            "request": None
+        assert instance.resolve_dependencies(handler, request=request) == {
+            "request": request
         }
+
+    def test_a_bare_request_parameter_receives_the_request(
+        self, mock_http_request, resolver_class
+    ) -> None:
+        def render(request) -> None:
+            return None
+
+        request = mock_http_request()
+        resolved = resolver_class().resolve_dependencies(render, request=request)
+        assert resolved == {"request": request}
+
+    @pytest.mark.parametrize(
+        ("default", "expected"),
+        [(inspect.Parameter.empty, None), ("fallback", "fallback")],
+        ids=["required", "defaulted"],
+    )
+    def test_no_request_gives_the_default_or_none(self, default, expected) -> None:
+        provider = HttpRequestProvider()
+        param = inspect_parameter("request", default=default)
+        ctx = _ctx(request=None)
+        assert provider.resolve(param, ctx) == expected
+        assert provider.compile_resolve(param)(ctx) == expected
 
 
 class TestUrlKwargsProvider:
@@ -185,13 +200,13 @@ class TestUrlKwargsProvider:
         assert provider.resolve(param, ctx) == case.expected
 
 
-class TestCoerceUrlValue:
-    """Table-driven checks for ``_coerce_url_value``."""
+class TestTextReader:
+    """Table-driven checks for the reader ``text_reader`` builds."""
 
     @pytest.mark.parametrize("case", COERCE_URL_VALUE_CASES, ids=lambda case: case.id)
     def test_coerce(self, case: CoerceUrlValueCase) -> None:
-        """Apply registered coercions and retain the input when conversion cannot run."""
-        assert _coerce_url_value(case.raw, case.hint) == case.expected
+        """Apply the coercion of each type, passing on a value already of it."""
+        assert text_reader(case.hint, "value")(case.raw) == case.expected
 
 
 class TestUrlByAnnotationProvider:
@@ -240,7 +255,9 @@ class TestUrlByAnnotationProvider:
         def fetch_note(note_id: DUrl["id", int]) -> object:
             return note_id
 
-        assert resolver.resolve_dependencies(fetch_note, id="42") == {"note_id": 42}
+        assert current_resolver().resolve_dependencies(fetch_note, id="42") == {
+            "note_id": 42
+        }
 
 
 class TestFormProvider:
@@ -372,7 +389,7 @@ class TestReservedContextKeys:
 
     @pytest.mark.parametrize("source", [None, "request"])
     def test_the_default_marker_reads_no_reserved_key(self, source) -> None:
-        provider = ContextByDefaultProvider(resolver)
+        provider = ContextByDefaultProvider(current_resolver())
         marker = Context(source, default="fallback")
         param = inspect_parameter("request", default=marker)
         ctx = _ctx(context_data={"request": "from-context"})
@@ -382,7 +399,7 @@ class TestReservedContextKeys:
         "source", [None, "request"], ids=["from_param_name", "from_named_key"]
     )
     def test_the_compiled_default_marker_reads_no_reserved_key(self, source) -> None:
-        provider = ContextByDefaultProvider(resolver)
+        provider = ContextByDefaultProvider(current_resolver())
         marker = Context(source, default="fallback")
         param = inspect_parameter("request", default=marker)
         fill = provider.compile_resolve(param)

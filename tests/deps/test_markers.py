@@ -9,8 +9,9 @@ from next.deps import (
     DependencyCycleError,
     DependencyResolver,
     Depends,
+    UnansweredParameterError,
     UnknownDependencyError,
-    resolver,
+    current_resolver,
 )
 from next.deps.cache import _CACHE_MISS, DependencyCache
 from next.deps.markers import DependsProvider, call_factory, call_leaf, factory_key
@@ -36,7 +37,7 @@ class TestRegisterDependency:
         cache: dict = {}
         stack: list[str] = []
         with bound_dependency("current_user", get_user):
-            result = resolver.resolve_dependencies(
+            result = current_resolver().resolve_dependencies(
                 view, request=request, _cache=cache, _stack=stack
             )
         assert result["current_user"] == "alice"
@@ -74,7 +75,9 @@ class TestRegisterDependency:
             return value
 
         request = mock_http_request(path="/x/")
-        resolved = resolver.resolve_dependencies(view, request=request, obj_id=7)
+        resolved = current_resolver().resolve_dependencies(
+            view, request=request, obj_id=7
+        )
         assert resolved["value"] == "/x/:7"
         assert view(**resolved) == "/x/:7"
 
@@ -132,7 +135,7 @@ class TestUnknownDependency:
             return str(foo)
 
         with pytest.raises(UnknownDependencyError) as exc_info:
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
         error = exc_info.value
         assert isinstance(error, LookupError)
         assert error.name == "nonexistent"
@@ -140,14 +143,14 @@ class TestUnknownDependency:
         message = str(error)
         assert 'Depends("nonexistent") on parameter "foo"' in message
         assert f'of "{view.__name__}" ({__file__})' in message
-        assert 'resolver.dependency("nonexistent")' in message
+        assert 'current_resolver().dependency("nonexistent")' in message
 
     def test_bare_depends_raises_for_an_unregistered_parameter_name(self) -> None:
         def view(nonexistent: object = Depends()) -> str:
             return str(nonexistent)
 
         with pytest.raises(UnknownDependencyError) as exc_info:
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
         message = str(exc_info.value)
         assert 'Depends("nonexistent") on parameter "nonexistent"' in message
         assert __file__ in message
@@ -159,13 +162,21 @@ class TestUnknownDependency:
         def view(built: str = Depends(factory), const: int = Depends(123)) -> None:
             return None
 
-        assert resolver.resolve_dependencies(view) == {"built": "built", "const": 123}
+        assert current_resolver().resolve_dependencies(view) == {
+            "built": "built",
+            "const": 123,
+        }
 
-    def test_uncovered_parameters_keep_the_default_or_none(self) -> None:
+    def test_an_uncovered_parameter_keeps_its_default_or_raises(self) -> None:
         def view(plain: object, with_default: int = 7) -> None:
             return None
 
-        assert resolver.resolve_dependencies(view) == {"plain": None, "with_default": 7}
+        assert current_resolver().resolve_dependencies(view, plain="p") == {
+            "plain": "p",
+            "with_default": 7,
+        }
+        with pytest.raises(UnansweredParameterError, match='"plain"'):
+            current_resolver().resolve_dependencies(view)
 
     def test_bound_method_is_named_by_its_function(self) -> None:
         class Holder:
@@ -173,7 +184,7 @@ class TestUnknownDependency:
                 return theme
 
         with pytest.raises(UnknownDependencyError) as exc_info:
-            resolver.resolve_dependencies(Holder().method)
+            current_resolver().resolve_dependencies(Holder().method)
         message = str(exc_info.value)
         assert f'of "{Holder.method.__name__}" ({__file__})' in message
 
@@ -183,7 +194,7 @@ class TestUnknownDependency:
 
         partial = functools.partial(view)
         with pytest.raises(UnknownDependencyError) as exc_info:
-            resolver.resolve_dependencies(partial)
+            current_resolver().resolve_dependencies(partial)
         assert f'of "{view.__name__}" names' in str(exc_info.value)
 
     def test_class_callable_is_named_without_a_path(self) -> None:
@@ -192,7 +203,7 @@ class TestUnknownDependency:
                 self.theme = theme
 
         with pytest.raises(UnknownDependencyError) as exc_info:
-            resolver.resolve_dependencies(Service)
+            current_resolver().resolve_dependencies(Service)
         message = str(exc_info.value)
         assert f'of "{Service.__name__}" names' in message
         assert __file__ not in message
@@ -202,11 +213,11 @@ class TestUnknownDependency:
             return theme
 
         with pytest.raises(UnknownDependencyError):
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
         with bound_dependency("theme", lambda: "dark"):
-            assert resolver.resolve_dependencies(view) == {"theme": "dark"}
+            assert current_resolver().resolve_dependencies(view) == {"theme": "dark"}
         with pytest.raises(UnknownDependencyError):
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
 
     def test_close_registered_name_is_suggested(self) -> None:
         def view(theme: str = Depends("tehme")) -> str:
@@ -216,7 +227,7 @@ class TestUnknownDependency:
             bound_dependency("theme", lambda: "dark"),
             pytest.raises(UnknownDependencyError) as exc_info,
         ):
-            resolver.resolve_dependencies(view)
+            current_resolver().resolve_dependencies(view)
         error = exc_info.value
         assert error.suggestion == "theme"
         message = str(error)
@@ -234,7 +245,7 @@ class TestUnknownDependency:
         message = str(error)
         assert "Did you mean" not in message
         assert message.endswith(
-            'Register it with resolver.dependency("tehme") or fix the name.'
+            'Register it with current_resolver().dependency("tehme") or fix the name.'
         )
 
 

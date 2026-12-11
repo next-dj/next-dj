@@ -124,6 +124,16 @@ def holds(user: object, perms: Iterable[str], obj: object = UNNAMED) -> bool:
     return all(has_perm(perm, obj) for perm in perms)
 
 
+def static_perms(rule: AccessRule) -> frozenset[str]:
+    """Return the permissions `rule` asks of the model, the part read without a row."""
+    return frozenset(
+        perm
+        for requirement in rule.requirements
+        if requirement.obj is None
+        for perm in requirement.perms
+    )
+
+
 def check(
     user: object, rule: AccessRule, lookup: Lookup | None = None
 ) -> Denial | None:
@@ -263,4 +273,5 @@ __all__ = [
     "require_login",
     "require_permission",
     "signed_in",
+    "static_perms",
 ]

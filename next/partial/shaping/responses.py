@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 from next.partial.manager import partial_backend_manager
 from next.partial.patches import PatchResponse
 
-from .csrf import _stamp_csrf
+from .csrf import stamp_csrf
 
 
 if TYPE_CHECKING:
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from next.partial.patches import Patches
 
 
-def _envelope_response(
+def envelope_response(
     patches: "Patches", *, request: "HttpRequest | None" = None, rotated: bool = False
 ) -> PatchResponse:
     """Serialise the builder's envelope into a partial response.
@@ -22,7 +22,7 @@ def _envelope_response(
     A rotated CSRF token is stamped here so every outcome carries it, not only validate.
     """
     if request is not None and rotated:
-        _stamp_csrf(request, patches, rotated=rotated)
+        stamp_csrf(request, patches, rotated=rotated)
     backend_obj = partial_backend_manager.get()
     body = backend_obj.serialize_envelope(patches.envelope())
     return PatchResponse(

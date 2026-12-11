@@ -87,12 +87,19 @@ function harness(options: { assets?: AssetBridge } = {}) {
     fire: dispatch,
     fallbacks: new WeakMap(),
   } as DrainHost;
+  const left: string[] = [];
   const boundaries = {
-    drain: () => drain(host, () => open > 0, { signal: listening.signal }),
+    drain: () =>
+      drain(
+        host,
+        () => open > 0,
+        { signal: listening.signal },
+        (el) => void left.push(el.id),
+      ),
   };
   const events = (name: string): Record<string, unknown>[] =>
     dispatched.filter((d) => d.event === name).map((d) => d.detail);
-  return { boundaries, events, host };
+  return { boundaries, events, host, left };
 }
 
 describe("draining $nx", () => {
@@ -594,13 +601,14 @@ describe("the end of the stream", () => {
   it("marks the boundaries left loading at the end marker as incomplete", () => {
     shell("b-1", "b-2", "b-3");
     document.getElementById("b-3")!.setAttribute("data-next-state", "idle");
-    const { boundaries } = harness();
+    const { boundaries, left } = harness();
     boundaries.drain();
     push(fill("b-1", "one"), 0);
     expect(marks("b-2")).toEqual(LOADING);
     frame();
     expect(marks("b-1")).toEqual(READY);
     expect(marks("b-2")).toEqual(["error", "incomplete", null, false]);
+    expect(left).toEqual(["b-2"]);
     expect(marks("b-3")).toEqual(["idle", null, "true", false]);
   });
 
@@ -760,7 +768,6 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();
@@ -797,7 +804,6 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     const { boundaries } = harness({ assets });
     boundaries.drain();
@@ -826,7 +832,6 @@ describe("nested boundaries", () => {
       },
       loadJs: () => undefined,
       versionMismatch: () => false,
-      acceptVersion: () => undefined,
     };
     const { boundaries, events } = harness({ assets });
     boundaries.drain();

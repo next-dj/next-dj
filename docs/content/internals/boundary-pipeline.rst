@@ -14,7 +14,7 @@ Read :doc:`/content/topics/boundaries/index` first for what a boundary is and ho
 Where to start
 --------------
 
-A contributor who fixes a bug here opens three to five files, and the step that misbehaves tells which.
+A contributor who fixes a bug here opens a few files, and the step that misbehaves tells which.
 
 .. list-table::
    :header-rows: 1
@@ -157,7 +157,7 @@ The shell
 
 For a stream, ``assembly/delivery.py`` keeps the ``ResponseJobs`` on the ``PageRender`` and returns the shell with the loading wrappers in place.
 ``prune`` drops the jobs whose wrapper the final HTML no longer holds, so a boundary inside a subtree that failed and discarded its markup never runs.
-The shell asks the static collector for the ``boundaries`` bundle that applies the chunks and is split where ``{% collect_scripts %}`` puts its slot.
+The shell asks the asset collector for the ``boundaries`` bundle that applies the chunks and is split where ``{% collect_scripts %}`` puts its slot.
 For an inline delivery, ``assembly/inline.py`` runs the jobs and splices each result into its wrapper before the response is built.
 
 The coordinator
@@ -177,10 +177,10 @@ It takes events with the driver's monotonic ``now`` and answers with commands.
    The commands it answers with.
    ``Emit`` is the batch to write, ``Wake`` asks for a ``tick`` at an instant, and ``Finish`` ends the response and carries the totals.
 
-Two drivers execute the commands.
+The drivers execute the commands.
 ``ThreadDriver`` runs on the request thread, serves request-lane units in the body generator, steals its own queued pool units while it waits, and reports every lane into one inbox.
 ``AsyncDriver`` runs on the server loop and turns every wait into an await.
-``coordinator/drivers/base.py`` holds what both share, the bookkeeping of runs, the counting of loader jobs from admission, and the log that tells a SQLite project its boundaries ran one after another.
+``coordinator/drivers/base.py`` holds what the drivers share, the bookkeeping of runs, the counting of loader jobs from admission, and the log that tells a SQLite project its boundaries ran one after another.
 ``permits.py`` bounds the request-lane work under ASGI across the whole process.
 
 The task runner
@@ -235,12 +235,12 @@ A job commanded twice, settled twice, or emitted twice raises ``InvariantError``
 Lanes, admission and deadlines
 ------------------------------
 
-A job runs on one of two lanes.
+A job runs on the pool lane or the request lane.
 The pool lane is the ``BoundaryExecutor`` that ``DEFER["EXECUTOR"]`` names, by default the bounded process-wide ``LaneExecutor`` of ``next/defer/executors/pool.py``.
 The request lane is the thread that ran the view, and under ASGI it is one hop onto that thread.
 Sync work of a job always runs on a lane, and the ``async def`` callables it meets run through ``next.bridge`` while the job's thread waits, see :doc:`/content/topics/boundaries/async`.
 
-A ``Placement`` says where one job goes and why.
+A ``LaneChoice`` of ``next/defer/markers.py`` says where one job goes and why, its ``reason`` a ``LaneRule`` that forces the request lane or a ``PoolVerdict``, and its ``lane`` derived from that reason so the two never drift.
 A request-lane rule forces it onto the request thread, in the precedence of ``LaneRule``.
 The rules are a transaction around the view, SQLite, per-connection state no backend replays, thread-local state no backend replays, and an opt-out.
 A job no rule forces goes to the pool unless the process is busy.
@@ -258,13 +258,15 @@ A task that has not started when its deadline passes is skipped by the runner an
 A task that is running when it passes settles as ``timeout`` in the machine at once, and the machine counts it as late.
 Sync code cannot be interrupted, so the task keeps its thread until it returns, and its result is then dropped.
 
-A stream is cut ``WRITE_GRACE`` seconds past the deadline, and the client marks the boundaries it still owes as incomplete and fetches them again.
+A stream is cut ``WRITE_GRACE`` seconds past the deadline.
+Its last batch carries every outcome already settled, so a cut never drops one, and every boundary still loading closes with its timeout UI.
+A buffered or inline response is never cut by ``WRITE_GRACE``.
 The ``Abandon`` command stops the wait for running units and drops the queued pool work no thread claimed yet.
 
 State
 -----
 
-Three kinds of state exist, and a fix often belongs to the wrong one.
+The kinds of state are listed below, and a fix often belongs to the wrong one.
 
 On the request
    ``RequestState`` in ``next/defer/state.py`` sits on ``request.next.defer``, one slot of the namespace of :ref:`ref-request-next`.
@@ -289,13 +291,15 @@ A client-trip boundary is not run during the page response.
 The request is a ``boundary`` kind of the lifecycle, and ``DeferParticipant`` in ``next/defer/lifecycle.py`` claims it.
 The path is short and stops early.
 
-1. The gate admits only the methods the reload answers, refuses a request another site sent, and runs the page access of the URL.
+1. The gate admits only the methods the reload answers, refuses a request another site sent, and asks the page for its admission, its access rule and its guard steps, against a GET visit of the URL without the token field.
 2. ``reload.answer`` reads the boundary ident from the request.
 3. ``redeem`` opens the token, finds the component the page resolves its claims to, and settles the claims against the URL, the user, and the binding.
-4. ``_authorize`` runs the guards of the page, the permissions the token carries, and the access rule of the component, and decodes the props with the limits of the token.
-5. The component renders from its props alone, in an isolated renderer, and the answer is an envelope with the fragment, its assets, and a retry token if the render failed.
+4. ``_authorize`` checks the permissions the token carries and the access rule of the component, and decodes the props with the limits of the token.
+   The ``render()`` of the page never runs for a reload.
+5. The component renders from its props alone, in an isolated renderer and against the same GET visit, and the answer is an envelope with the fragment, its assets, and a retry token if the render failed.
 
-Every refusal is one 403 with ``X-Next-Reload: refused``, so the response reveals nothing about which step refused.
+Every refusal of the token, of its permissions, and of the component rule is one 403 with ``X-Next-Reload: refused``, so the response reveals nothing about which of those steps refused.
+A refusal of the page itself, its access rule or a guard step, answers what a visit of the page would get, a login redirect included, and any 403 among them carries the same header.
 An expired token or a stale ``EPOCH`` answers 409, and the client reloads the page once.
 The reason goes to ``boundary_token_rejected`` and the log, and only a ``DEBUG`` server explains it in the body.
 
@@ -310,7 +314,7 @@ The seams, the storages, and the bindings are in :doc:`/content/ref/defer`, and 
 Database connections on pool threads
 ------------------------------------
 
-A pool thread has its own Django connections, so it needs three kinds of care.
+A pool thread has its own Django connections, so it needs the kinds of care listed below.
 
 Hygiene
    ``executors/hygiene.py`` runs around every task.
@@ -324,8 +328,10 @@ State transfer
    The facts that make a job unsafe for the pool are detected once per process in ``connections/detection.py``, and they become the request-lane rules.
    The replay hooks into the execute wrappers, so ``cursor.callproc`` and the raw driver connection run without it.
 The deadline reaching the database
-   Under ``DEADLINE_TO_DB="always"`` a PostgreSQL job runs with ``statement_timeout`` and ``idle_in_transaction_session_timeout`` set local to a transaction, from the time its deadline leaves.
-   A request-lane job gets the same unless its connection is already inside the transaction of the request, since a local setting would outlive the job.
+   The ``DeadlineCarrier`` of ``DEFER["DEADLINE_CARRIER"]``, in ``connections/carriers.py``, hands a PostgreSQL job ``statement_timeout`` and ``idle_in_transaction_session_timeout`` from the time its deadline leaves.
+   The guard arms a connection before the first statement of the job, joins the transaction a ``ConnectionState`` replay holds, and disarms what it armed as the job ends.
+   ``SessionDeadline`` sets the session values and restores them, closing a connection that refuses the restore, and ``TransactionDeadline`` sets them local to the replay transaction.
+   A request-lane job is armed only on a connection outside the transaction of the request, since that connection outlives the job.
 
 Request state that lazy objects share, the user, the session, the messages, and the CSRF token, settles on the request thread before a stream starts, in ``connections/settle.py``.
 Lazy querysets are copied per job in ``connections/snapshot.py``, so no two jobs evaluate one.
@@ -365,7 +371,8 @@ A token is rejected
 ~~~~~~~~~~~~~~~~~~~
 
 Break in ``redeem`` of ``next/defer/reload.py`` and step into ``open`` and ``settle`` of ``next/defer/tokens/backends.py``.
-The ``TokenRejection`` names the step, ``signature`` before ``expired`` before ``binding``, and the check of the page access and of the guards comes after the token opens, in ``_authorize``.
+The ``TokenRejection`` names the step, ``signature`` before ``expired`` before ``binding``.
+The page rule and its guard steps run in the gate before the token opens, and the token permissions and the component rule after it, in ``_authorize``.
 ``announce`` logs every refusal to ``next.defer``, a refusal that is no stale token also to ``django.security.BoundaryTokenError``, and sends ``boundary_token_rejected``.
 With ``DEBUG`` on, the body of the 403 or 409 carries the reason and the client prints it with its dev diagnostics.
 

@@ -7,11 +7,15 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from django.http.response import HttpResponseBase
+from django.template import Origin
+from django.template.backends.django import Template as BackendTemplate
+from django.template.base import Template
 
+from next import djx
+from next.caches import SETTINGS, PageCache
 from next.deps.context import ResolutionContext
 from next.deps.resolver import current_resolver
 from next.deps.runner import run_segment
-from next.deps.scope import bridged_scope
 from next.introspect import is_coroutine_callable
 from next.pages.graph import blaming
 from next.pages.loaders import (
@@ -20,7 +24,7 @@ from next.pages.loaders import (
     load_page_module,
     page_boundaries,
 )
-from next.pages.visits import visiting
+from next.pages.nodes import BODY_KEY
 
 from .containment import PageContainment
 
@@ -31,8 +35,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from django.http import HttpRequest
+    from django.template import Context
 
     from next.pages.boundaries import Caught
+
+
+type PageBody = str | Template
+"""What fills the body slot, a compiled template or text escaped unless marked safe."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,20 +51,41 @@ class BodyResolution:
     `http_response` may stream, and a `dynamic` body has no source to render a zone.
     """
 
-    body: str | None = None
+    body: PageBody | None = None
     http_response: HttpResponseBase | None = None
     dynamic: bool = False
 
 
+_STATIC: PageCache[Path, tuple[str, Template]] = PageCache(depends=(SETTINGS,))
+
+
+@dataclass(frozen=True, slots=True)
+class Filled:
+    """The compiled layout skeleton of a page with the body of one request in it."""
+
+    skeleton: Template
+    body: PageBody
+
+    def render(self, context: Context) -> str:
+        """Render the skeleton with the body at its slot, in `context`."""
+        with context.push({BODY_KEY: self.body}):
+            return self.skeleton.render(context)
+
+
 def _classified(result: object, file_path: Path) -> BodyResolution:
-    """Classify what a page `render()` returned, refusing anything but a body."""
+    """Classify what a page `render()` returned, refusing anything but a body.
+
+    A string is data, so only a compiled template renders as template code.
+    """
     if isinstance(result, HttpResponseBase):
         return BodyResolution(http_response=result)
-    if isinstance(result, str):
+    if isinstance(result, BackendTemplate):
+        return BodyResolution(body=result.template, dynamic=True)
+    if isinstance(result, str | Template):
         return BodyResolution(body=result, dynamic=True)
     msg = (
-        f"page.py render() at {file_path} must return str or "
-        f"HttpResponseBase, got {type(result).__name__}."
+        f"page.py render() at {file_path} must return a str, a compiled Template or "
+        f"an HttpResponseBase, got {type(result).__name__}."
     )
     raise TypeError(msg)
 
@@ -90,7 +120,7 @@ class PageBodies(PageContainment):
     ) -> BodyResolution:
         """Resolve the page body per-request.
 
-        An `HttpResponseBase` from `render()` bypasses the layout and static pipelines.
+        An `HttpResponseBase` from `render()` bypasses the layout and asset pipelines.
         """
         if module is not None:
             render_func = getattr(module, "render", None)
@@ -98,7 +128,24 @@ class PageBodies(PageContainment):
                 return self._call_render_function(
                     render_func, file_path, request, url_kwargs or {}, dep_cache
                 )
-        return BodyResolution(body=self._load_static_body(file_path, module))
+        return BodyResolution(body=self._static_template(file_path, module))
+
+    def _static_template(
+        self, file_path: Path, module: types.ModuleType | None
+    ) -> Template:
+        """Return the static body of `file_path` compiled, held while its source holds.
+
+        A static body is template code, so it fills a layout skeleton as one.
+        """
+        source = self._load_static_body(file_path, module)
+        held = _STATIC.get(file_path)
+        if held is not None and held[0] == source:
+            return held[1]
+        compiled = djx.Template(
+            source, origin=Origin(str(file_path)), name=str(file_path)
+        )
+        _STATIC[file_path] = (source, compiled)
+        return compiled
 
     async def aresolve_page_body(
         self,
@@ -174,34 +221,13 @@ class PageBodies(PageContainment):
                 ),
             )
 
-    def authorization_outcome(
-        self,
-        file_path: Path,
-        request: HttpRequest,
-        visit_url: str | None,
-        url_kwargs: Mapping[str, object] | None = None,
-    ) -> tuple[HttpResponseBase | None, bool]:
-        """Resolve a page body once, returning its short-circuit response and its kind.
+    def renders(self, file_path: Path) -> bool:
+        """Return whether a `render()` builds the body of `file_path`, read unrun.
 
-        `render()` sees a GET visit of `visit_url`, a page without it authorizes anyone.
+        Such a body has no template source, so no zone of it composes out of band.
         """
-        module, error = load_page_module(file_path)
-        if error is not None:
-            # Not Http404, since it names the caller URL, and continuing skips guards.
-            raise error
-        render_func = getattr(module, "render", None) if module is not None else None
-        if not callable(render_func):
-            return None, False
-        with visiting(request, visit_url) as visit:
-            if is_coroutine_callable(render_func):
-                context = ResolutionContext.for_page(visit, url_kwargs or {}, {})
-                acall = partial(current_resolver().acall, render_func, context)
-                resolution = _classified(bridged_scope({}, acall), file_path)
-            else:
-                resolution = self._call_render_function(
-                    render_func, file_path, visit, url_kwargs or {}, {}
-                )
-        return resolution.http_response, resolution.dynamic
+        module, _error = load_page_module(file_path)
+        return callable(getattr(module, "render", None))
 
 
-__all__ = ["BodyResolution", "PageBodies"]
+__all__ = ["BodyResolution", "Filled", "PageBodies", "PageBody"]

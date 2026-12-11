@@ -2,15 +2,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from django.template import Context, Template
+from django.template import Context
 from django.test import RequestFactory
 
 from next.components import ComponentInfo, components_manager
+from next.djx import Template
 from next.marks import ContainerNode, FixedText, fragment_marks, marked
 from next.router.links import TemplateLinks
 from next.router.navigation import fragment_marking
 from next.seeding import REQUEST_KEY
-from next.views.containers import compile_containers
+from next.testing import override_next_settings
+from next.views.containers import compiled_containers
 
 
 LINKS = TemplateLinks()
@@ -19,8 +21,8 @@ LOADS = "{% load components next_static %}"
 
 
 def _compiled(source: str) -> tuple[Template, bool]:
-    template = Template(source)
-    return template, compile_containers(template, LINKS)
+    template = Template(source, passes=True)
+    return template, compiled_containers(template, LINKS)
 
 
 def _wrapped(template: Template) -> list[str]:
@@ -32,7 +34,7 @@ def _wrapped(template: Template) -> list[str]:
 
 def _render(template: Template, path: str = "/docs/", **values: object) -> str:
     request = RequestFactory().get(path)
-    with fragment_marking(request, compile_containers):
+    with fragment_marking(request, compiled_containers):
         return template.render(Context({REQUEST_KEY: request, **values}))
 
 
@@ -115,6 +117,20 @@ class TestWrapping:
         assert MARK in _render(template, r="navigation")
         assert MARK not in _render(template, r="main")
 
+    def test_plain_markup_before_a_dynamic_start_tag_reads_up_to_it(self) -> None:
+        template, whole = _compiled(
+            '<p title="a>b">x</p><!-- c --><div class="{{ c }}">'
+            '<a href="/docs/">D</a></div>'
+        )
+        assert whole
+        assert len(template.nodelist.get_nodes_by_type(ContainerNode)) == 1
+
+    def test_a_tag_name_reads_folded_as_the_document_pass_reads_it(self) -> None:
+        with override_next_settings(ROUTER={"ACTIVE_LINKS": {"CONTAINERS": ["kbd"]}}):
+            template = Template("<\u212abd>x</\u212abd><kbd>y</kbd>", passes=True)
+        assert compiled_containers(template, TemplateLinks(("kbd",)))
+        assert _wrapped(template) == ["<kbd>y</kbd>"]
+
     def test_raw_text_and_comments_hide_their_markup(self) -> None:
         template, whole = _compiled(
             '<script>let s = "<nav>";</script><!-- <nav> --><style>a{}</style>'
@@ -182,8 +198,12 @@ class TestBlindSpots:
 
     def test_a_zone_whose_wrapper_is_a_container(self) -> None:
         links = TemplateLinks(("[data-next-zone]",))
-        template = Template('{% load partial %}{% zone "list" %}<p>x</p>{% endzone %}')
-        assert not compile_containers(template, links)
+        source = '{% load partial %}{% zone "list" %}<p>x</p>{% endzone %}'
+        with override_next_settings(
+            ROUTER={"ACTIVE_LINKS": {"CONTAINERS": list(links.containers)}}
+        ):
+            template = Template(source, passes=True)
+        assert not compiled_containers(template, links)
 
     def test_a_zone_wrapping_a_container(self) -> None:
         _, whole = _compiled(
@@ -194,8 +214,24 @@ class TestBlindSpots:
     def test_the_result_is_held_for_the_containers_it_was_taken_for(self) -> None:
         template, whole = _compiled("<nav></nav>")
         assert whole
-        assert compile_containers(template, LINKS)
-        assert not compile_containers(template, TemplateLinks(("main",)))
+        assert compiled_containers(template, LINKS)
+        assert not compiled_containers(template, TemplateLinks(("main",)))
+
+    def test_a_template_compiled_without_the_passes_marks_nothing(self) -> None:
+        template = Template("<nav></nav>")
+        assert not compiled_containers(template, LINKS)
+        assert template.nodelist.get_nodes_by_type(ContainerNode) == []
+
+    def test_a_template_compiled_while_links_are_off_marks_nothing(self) -> None:
+        with override_next_settings(ROUTER={"ACTIVE_LINKS": False}):
+            template = Template("<nav></nav>", passes=True)
+        assert not compiled_containers(template, LINKS)
+
+    def test_a_document_pass_compiles_no_container(self) -> None:
+        with override_next_settings(ROUTER={"ACTIVE_LINKS": {"PASS": "document"}}):
+            template = Template("<nav></nav>", passes=True)
+        assert not compiled_containers(template, LINKS)
+        assert template.nodelist.get_nodes_by_type(ContainerNode) == []
 
 
 class TestOpens:
@@ -262,7 +298,7 @@ class _Recorder:
         return html
 
     def compiled(self, template: Template) -> bool:
-        return compile_containers(template, LINKS)
+        return compiled_containers(template, LINKS)
 
     def fixed(self, text: FixedText) -> str:
         self.seen.append(text.html)
@@ -303,6 +339,16 @@ class TestComponentFragments:
             tmp_path, "<p>{{ title }}</p>", '{% component "c" title="T" %}'
         )
         assert (html, seen) == ("<p>T</p>", [])
+
+    def test_a_template_the_plain_loader_compiles_is_marked_whole(
+        self, tmp_path: Path
+    ) -> None:
+        plain = "next.components.ComponentTemplateLoader"
+        with override_next_settings(COMPONENT_TEMPLATE_LOADER=plain):
+            html, seen = _call(
+                tmp_path, "<p>{{ title }}</p>", '{% component "c" title="T" %}'
+            )
+        assert seen == [html] == ["<p>T</p>"]
 
     def test_a_container_of_the_template_marks_alone(self, tmp_path: Path) -> None:
         html, seen = _call(

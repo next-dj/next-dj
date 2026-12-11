@@ -240,14 +240,14 @@ class TestRenderedUnderWatchedEdits:
         layout = embed / "layout.djx"
         layout.write_text(_EMBED)
         page_file = embed / "page.py"
-        page_file.write_text("def render(request):\n    return '<p>dynamic</p>'\n")
+        page_file.write_text("def render(request):\n    return 'dynamic'\n")
 
-        assert _render(page_instance, page_file) == "<embed><p>dynamic</p></embed>"
+        assert _render(page_instance, page_file) == "<embed>dynamic</embed>"
 
         touch_later(layout, _EMBED_PLAIN)
 
         assert _render(page_instance, page_file) == (
-            "<outer><embed><p>dynamic</p></embed></outer>"
+            "<outer><embed>dynamic</embed></outer>"
         )
 
 

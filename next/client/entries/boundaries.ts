@@ -8,8 +8,7 @@ import { createReader } from "../reader";
 window.Next._extend(
   "boundaries",
   (kernel) => {
-    createReader(kernel);
-    createDefer(kernel);
+    createReader(kernel, {}, createDefer(kernel));
     return true;
   },
   __BUILD__,

@@ -9,17 +9,11 @@ import next as next_package
 import next.signals as aggregate
 from next.apps.areas import APPS, CODE_MODULES, MANIFESTS, ROOT
 from next.lifecycle import lifecycle
-from next.manifest import Manifest
 
 
 _ROOT = Path(next_package.__file__).parent
 _AREAS = sorted(info.name for info in pkgutil.iter_modules([str(_ROOT)]) if info.ispkg)
-
-
-def _manifest_of(area: str) -> Manifest | None:
-    if not (_ROOT / area / "manifest.py").exists():
-        return None
-    return import_module(f"next.{area}.manifest").manifest
+_WIRED = [area for area in _AREAS if (_ROOT / area / "manifest.py").exists()]
 
 
 class TestManifests:
@@ -29,11 +23,9 @@ class TestManifests:
         names = [manifest.name for manifest in MANIFESTS]
         assert len(names) == len(set(names))
 
-    @pytest.mark.parametrize("area", _AREAS)
+    @pytest.mark.parametrize("area", _WIRED)
     def test_every_area_manifest_is_walked_under_its_name(self, area: str) -> None:
-        manifest = _manifest_of(area)
-        if manifest is None:
-            pytest.skip(f"next.{area} wires nothing at startup")
+        manifest = import_module(f"next.{area}.manifest").manifest
         assert manifest.name == area
         assert manifest in MANIFESTS
 

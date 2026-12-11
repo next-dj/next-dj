@@ -1125,6 +1125,10 @@ describe("createSse", () => {
         const id = new Headers(init.headers).get(HEADER_REQUEST_ID) ?? "";
         return answer(() =>
           opened[0]!.message(envelope([{ op: "refresh", zone: "poll" }], id)),
+        ).then((reply) =>
+          typeof reply === "string"
+            ? reply
+            : { response: reply, url: "", redirected: false },
         );
       },
     });
@@ -1225,6 +1229,20 @@ describe("createSse", () => {
     expect(opened).toHaveLength(1);
     expect(opened[0]!.url).toBe("/stream/");
     expect(sse.size()).toBe(1);
+  });
+
+  it("drops a container registered while paused once it leaves, opening nothing", async () => {
+    const { adapter, opened } = mockSource();
+    const visibility = manualVisibility();
+    const sse = makeSse(adapter, visibility);
+    visibility.setHidden(true);
+    document.body.innerHTML = '<div data-next-stream="/stream/"></div>';
+    sse.scan(document);
+    expect(sse.size()).toBe(1);
+    document.body.innerHTML = "";
+    await vi.waitFor(() => expect(sse.size()).toBe(0));
+    visibility.setHidden(false);
+    expect(opened).toHaveLength(0);
   });
 
   it("does not reopen a fatally evicted url on resume", () => {

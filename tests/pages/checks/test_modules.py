@@ -5,7 +5,7 @@ import pytest
 
 from next.components import ComponentInfo, FileComponentsBackend
 from next.components.checks import check_component_module_imports
-from next.components.modules import ModuleLoader
+from next.components.modules import load_component_module
 from next.pages.checks import check_page_module_imports
 from tests.support import patch_checks_components_manager, patch_checks_route_manager
 
@@ -118,7 +118,7 @@ class TestAsyncComponentCallables:
     ) -> None:
         module_path = tmp_path / "component.py"
         module_path.write_text(source)
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
         backend = FileComponentsBackend({"DIRS": [], "COMPONENTS_DIR": "_components"})
         backend._registry.register(
             ComponentInfo("card", tmp_path, "", None, module_path, False)

@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import contextvars
 import threading
+import time
 import traceback
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
@@ -18,16 +19,17 @@ from asgiref.sync import (
 from django.contrib.auth.models import Group
 from django.core.exceptions import ImproperlyConfigured, SynchronousOnlyOperation
 from django.http import HttpRequest, HttpResponse
-from django.test import AsyncClient, Client, override_settings
+from django.test import AsyncClient, override_settings
 from django.urls import path
 from django.utils import translation
 from django.utils.asyncio import async_unsafe
 
 from next.bridge import drive, driver, hops
 from next.bridge.context import ContextSnapshot
+from next.bridge.deadline import deadline
 from next.bridge.hops import current_executor, parent_loop
 from next.bridge.loop import background_loop
-from next.bridge.request import serve_until
+from next.bridge.request import wait
 from next.deps import Loader
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.loader import open_loaders
@@ -436,6 +438,40 @@ class TestDriveCancellation:
         assert finished == []
         assert cleanup == [threading.get_ident()]
 
+    def test_a_run_past_the_deadline_is_cancelled_and_raises(self) -> None:
+        cancelled = threading.Event()
+
+        async def slow() -> None:
+            try:
+                await asyncio.sleep(WAIT)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        with deadline(time.monotonic() + QUIET), pytest.raises(TimeoutError):
+            drive(slow)
+        assert cancelled.wait(WAIT)
+
+    def test_a_run_swallowing_the_cancel_leaves_the_wait_at_its_deadline(self) -> None:
+        swallowed = threading.Event()
+        release = threading.Event()
+
+        async def stubborn() -> None:
+            try:
+                await asyncio.sleep(WAIT)
+            except asyncio.CancelledError:
+                swallowed.set()
+                await asyncio.to_thread(release.wait, WAIT)
+
+        started = time.monotonic()
+        try:
+            with deadline(time.monotonic() + QUIET), pytest.raises(TimeoutError):
+                drive(stubborn)
+            assert time.monotonic() - started < WAIT
+            assert swallowed.wait(WAIT)
+        finally:
+            release.set()
+
 
 class TestDriveCarry:
     """Tests for ``drive`` restoring the context of the view on the loop and back."""
@@ -631,7 +667,7 @@ class TestDriveUnderServerLoop:
                 done.set_result(await sync_to_async(threading.get_ident)())
 
             def blocked() -> int:
-                serve_until(done)
+                wait(done, until=None)
                 return done.result()
 
             async def main() -> int:
@@ -697,8 +733,8 @@ class TestDriveUnderDjangoHandlers:
         assert background_loop.current() is None
 
     @pytest.mark.django_db()
-    def test_the_client_serves_the_batch_hop_on_the_view_thread(self) -> None:
+    def test_the_client_serves_the_batch_hop_on_the_view_thread(self, client) -> None:
         group = Group.objects.create(name="authors")
         with override_settings(ROOT_URLCONF=__name__):
-            response = Client().get(f"/groups/{group.pk}/")
+            response = client.get(f"/groups/{group.pk}/")
         assert response.content == b"GET authors True"

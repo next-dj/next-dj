@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import threading
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, override
 
+from next.caches import rlock
 from next.conf import next_framework_settings
 
-from .modules import ModuleLoader
+from .modules import load_component_module
 from .registry import ComponentRegistry, ComponentVisibilityResolver, may_defer
 from .scanner import ComponentScanner, component_extra_roots_from_config
 
@@ -107,12 +107,11 @@ class FileComponentsBackend(ComponentsBackend):
         self._extra_component_roots = component_extra_roots_from_config(config)
 
         self._registry = ComponentRegistry()
-        self._module_loader = ModuleLoader()
-        self._scanner = ComponentScanner(module_loader=self._module_loader)
+        self._scanner = ComponentScanner()
         self._visibility_resolver = ComponentVisibilityResolver(self._registry)
 
         self._loaded = False
-        self._lock = threading.RLock()
+        self._lock = rlock()
 
     @property
     @override
@@ -160,7 +159,7 @@ class FileComponentsBackend(ComponentsBackend):
     def _import_registered_modules(self) -> None:
         """Load each `component.py` so decorators such as `@forms.action` run."""
         for module_path in self._distinct_module_paths():
-            self._module_loader.load(module_path)
+            load_component_module(module_path)
 
     @override
     def import_component_modules(self) -> tuple[Path, ...]:
@@ -182,7 +181,7 @@ class FileComponentsBackend(ComponentsBackend):
         self._registry.register_many(found)
         for info in found:
             if info.module_path:
-                self._module_loader.load(info.module_path)
+                load_component_module(info.module_path)
         return True
 
     @override
@@ -216,7 +215,7 @@ class FileComponentsBackend(ComponentsBackend):
         visible = self.collect_visible_components(template_path)
         info = visible.get(name)
         if info is not None and info.module_path is not None:
-            self._module_loader.load(info.module_path)
+            load_component_module(info.module_path)
         return info
 
     @override

@@ -62,12 +62,12 @@ class TestConsentSettings:
     def test_an_unknown_render_mode_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"SERVER_RENDER": "yes"}}):
             messages = check_consent_settings()
-        assert check_ids(messages) == ["next.consent.E003"]
+        assert check_ids(messages) == ["next.consent.E008"]
         assert "'SERVER_RENDER'" in messages[0].msg
 
 
 class TestConsentCategories:
-    """A list (`next.consent.E001`) of names the cookie carries (next.consent.E004)."""
+    """A list (`next.consent.E007`) of names the cookie carries (next.consent.E004)."""
 
     @pytest.mark.parametrize(
         ("categories", "fragment"),
@@ -75,6 +75,7 @@ class TestConsentCategories:
             (["analytics"], "does not list 'necessary'"),
             ("x", "lists no category"),
             (["necessary", ""], "lists no category"),
+            (None, "lists no category"),
         ],
     )
     def test_an_unusable_list_is_an_error(
@@ -82,7 +83,7 @@ class TestConsentCategories:
     ) -> None:
         with override_settings(NEXT_FRAMEWORK={"CONSENT": {"CATEGORIES": categories}}):
             messages = check_consent_categories()
-        assert check_ids(messages) == ["next.consent.E001"]
+        assert check_ids(messages) == ["next.consent.E007"]
         assert fragment in messages[0].msg
 
     def test_a_name_the_cookie_cannot_carry_is_an_error(self) -> None:

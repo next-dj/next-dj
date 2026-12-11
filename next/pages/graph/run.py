@@ -11,10 +11,14 @@ from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from django.core.exceptions import PermissionDenied
+from django.http.response import HttpResponseBase
+
 from next.deps.cache import request_memo
 from next.deps.context import ResolutionContext
 from next.deps.resolver import current_resolver, sharing
 from next.deps.runner import run_isolated
+from next.pages.grants import guard_seed
 
 from .blame import blame, blame_watch
 from .merge import Merge, Ordered, RunOrder, keyless_shape_error
@@ -40,6 +44,18 @@ if TYPE_CHECKING:
     from next.pages.context import ContextResult
 
     from .compile import ContextGraph
+
+
+class GuardAnswer(PermissionDenied):
+    """The response a step declared `guard=True` returned, carried out of its run.
+
+    An entry that never answers it refuses with a 403, so the response never fails open.
+    """
+
+    def __init__(self, response: HttpResponseBase) -> None:
+        """Hold the response the guard step answered with."""
+        super().__init__(f"a guard step answered {response.status_code}")
+        self.response = response
 
 
 class _Pending(Enum):
@@ -76,6 +92,7 @@ class _Run:
     """One collection of a page context along its steps, sync or async."""
 
     __slots__ = (
+        "asks",
         "base",
         "error",
         "file_path",
@@ -85,6 +102,7 @@ class _Run:
         "order",
         "prior",
         "resolver",
+        "seeded",
         "selected",
         "steps",
         "taken",
@@ -117,12 +135,17 @@ class _Run:
         self.resolver: DependencyResolver = current_resolver()
         self.limit = len(steps)
         self.error: BaseException | None = None
+        seed = guard_seed(base.request, file_path, base.url_kwargs, steps)
+        self.seeded = seed.taken
+        self.asks = seed.visit
 
     def select(self, phase: Phase) -> dict[int, object]:
         """Run only the steps of `phase` and return the mapping its results go to."""
         self.selected = phase.selected
         self.prior = phase.prior
         self.timings = phase.timings
+        if phase.admits:
+            self.seeded = _NO_PRIOR
         self.filtered = True
         taken: dict[int, object] = {}
         self.taken = taken
@@ -144,6 +167,23 @@ class _Run:
         )
 
     def call(self, index: int, context: ResolutionContext) -> object:
+        """Call one sync step, a guard step the admission asked against its visit."""
+        seeded = self.seeded
+        if index in seeded:
+            return seeded[index]
+        asks = self.asks
+        if asks is not None and index in asks.steps:
+            with asks.asking(context) as visited:
+                return self._answered(index, self._called(index, visited))
+        return self._answered(index, self._called(index, context))
+
+    def _answered(self, index: int, value: object) -> object:
+        """Return `value`, raising `GuardAnswer` for a response a guard step returns."""
+        if self.steps[index].guard and isinstance(value, HttpResponseBase):
+            raise GuardAnswer(value)
+        return value
+
+    def _called(self, index: int, context: ResolutionContext) -> object:
         """Call one sync step against `context`, timed when the run keeps timings."""
         func = self.steps[index].func
         timings = self.timings
@@ -156,15 +196,23 @@ class _Run:
 
     async def acall(self, index: int, view: Mapping[str, object]) -> object:
         """Await one async step against `view`, timed when the run keeps timings."""
+        seeded = self.seeded
+        if index in seeded:
+            return seeded[index]
         func = self.steps[index].func
         base = self.base
         cache = base.cache
         context = ResolutionContext(base.request, None, base.url_kwargs, view, cache)
         started = time.perf_counter()
-        value = await self.resolver.acall(func, context)
+        asks = self.asks
+        if asks is not None and index in asks.steps:
+            with asks.asking(context) as visited:
+                value = await self.resolver.acall(func, visited)
+        else:
+            value = await self.resolver.acall(func, context)
         if self.timings is not None:
             self.timings[index] = time.perf_counter() - started
-        return value
+        return self._answered(index, value)
 
     def settle(self, index: int, value: object) -> None:
         """Keep a result for the phase, an inherited one for the blame that watches."""
@@ -187,7 +235,7 @@ class _Run:
         prior = self.prior
         filtered = self.filtered
         resolver = self.resolver
-        timings = self.timings
+        direct = self.timings is None and not self.order.guarded
         keeps = self.taken is not None or self.watch is not None
         for index in indices:
             if index in prior:
@@ -204,7 +252,7 @@ class _Run:
                 )
             func = steps[index].func
             try:
-                if timings is None:
+                if direct:
                     value = func(**resolver.resolve(func, context))
                 else:
                     value = self.call(index, context)
@@ -528,12 +576,13 @@ class _Lane:
 class Phase:
     """The steps one part of a gated render runs, over what earlier parts took.
 
-    `timings` collects how long each step took, when the caller keeps them.
+    `timings` collects step times, `admits` calls each step and stops at a redirect.
     """
 
     selected: frozenset[int]
     prior: Mapping[int, object]
     timings: dict[int, float] | None = None
+    admits: bool = False
 
 
 def _phased(
@@ -642,4 +691,12 @@ async def acollect(
     return await run.serial()
 
 
-__all__ = ["Phase", "acollect", "arun_phase", "collect", "merged", "run_phase"]
+__all__ = [
+    "GuardAnswer",
+    "Phase",
+    "acollect",
+    "arun_phase",
+    "collect",
+    "merged",
+    "run_phase",
+]

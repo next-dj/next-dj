@@ -15,39 +15,64 @@ Use project commands via `make` / `uv run` / `npm run` rather than a bare system
 
 Skim this map before changing code. Each `next/<area>/` module owns one framework concern and typically has a mirror under `tests/<area>/`.
 
+Recurring module names repeat across areas. An area that wires anything at startup declares it in its `manifest.py`, one `next.manifest.Manifest` listed in `next.apps.areas`, and an area that takes part in the page view keeps its participants in its `lifecycle.py`, which its manifest names.
+
 | Path | What lives there |
 | --- | --- |
-| [next/apps/](next/apps/) | Django `AppConfig`s that wire components, templates, static files, and autoreload into Django startup. |
+| [next/apps/](next/apps/) | Django `AppConfig`s that wire components, templates, assets, and autoreload into Django startup. |
+| [next/assets/](next/assets/) | Asset discovery, collector, the co-located assets finder, backends, template-tag scripts. |
+| [next/boundaries/](next/boundaries/) | The boundary unit, its options, error UI and wire ids, and the inline error boundary. |
+| [next/bridge/](next/bridge/) | The async runtime that runs coroutines to their result from sync code, and the context snapshots of deferred work. |
 | [next/checks/](next/checks/) + per-module `checks.py` | Django system checks. Registered via `next/checks/common.py` and per-area files (`next/<area>/checks.py`). |
 | [next/components/](next/components/) | Reusable template components: registry, loader, scanner, backends, watcher. |
+| [next/compression/](next/compression/) | Response compression with zstd, brotli and gzip, negotiated per request. |
 | [next/conf/](next/conf/) | `NEXT_FRAMEWORK` settings object, defaults, signals, and settings checks. |
 | [next/consent/](next/consent/) | The consent a visitor gives per category, read on the server and sent to the runtime. |
+| [next/defer/](next/defer/) | Deferred execution of boundaries, streamed or assembled into one response, and the boundary tokens. |
 | [next/deps/](next/deps/) | Dependency injection: providers, resolver, markers, cache. |
 | [next/forms/](next/forms/) | Forms pipeline: action registry, dispatch, rendering, uid generation. |
 | [next/management/](next/management/) | The management commands the next app adds to `manage.py`. |
 | [next/pages/](next/pages/) | `Page`, template loaders (`DjxTemplateLoader`, `PythonTemplateLoader`), layouts, page registry, and the page metadata chain under `metadata/`. |
 | [next/partial/](next/partial/) | Partial rendering: zones, patch envelope, wire headers, SSE. |
+| [next/permissions/](next/permissions/) | Object permission predicates per `app_label.codename` and the authentication backend that answers them. |
+| [next/realtime/](next/realtime/) | Realtime topics over SSE and WebSocket with brokers, presence, and upstream events. |
+| [next/router/](next/router/) | The server side of the client router, keeping shared layouts across navigations. |
 | [next/scripts/](next/scripts/) | Third-party scripts a page tree declares in `scripts.py`, gated by consent. |
 | [next/seo/](next/seo/) | Sitemap and robots built from the page trees and the sitemap backends. |
-| [next/server/](next/server/) | Dev-server autoreload (`NextStatReloader`) and filesystem watcher. |
+| [next/server/](next/server/) | Dev-server autoreload (`watch_next_filesystem`, `RouteObserver`) and filesystem watcher. |
 | [next/site/](next/site/) | The site identity, its origin, name and indexability, shared by every head and route. |
-| [next/static/](next/static/) | Static asset discovery, collector, finders, backends, template-tag scripts. |
 | [next/client/](next/client/) | TypeScript client runtime sources and their co-located vitest tests, bundled by esbuild to `next/static/next/next.min.js`. |
-| [next/templatetags/](next/templatetags/) | Django template tag libraries for components, forms, static assets, page heads and breadcrumbs, zones, and consent-gated scripts. |
+| [next/templatetags/](next/templatetags/) | Django template tag libraries for components, forms, assets, page heads and breadcrumbs, zones, and consent-gated scripts. |
 | [next/testing/](next/testing/) | Public test toolkit: client, isolation, signal capture, rendering, patching. |
+| [next/transactions/](next/transactions/) | Transaction policy of next.dj views and lazy savepoints around rendered subtrees. |
 | [next/urls/](next/urls/) | File-page backends, URL-pattern parser, dispatcher, markers (`DUrl`). |
+| [next/views/](next/views/) | The composed page view the URL router mounts, above the areas it renders through. |
 | [next/backends.py](next/backends.py) | Shared backend-loading machinery used by every area. |
 | [next/caches.py](next/caches.py) | Bounded caches the layers of the framework key their own way. |
 | [next/csrf.py](next/csrf.py) | How a page hands the CSRF token to its runtime and forms, and the token endpoint. |
 | [next/diagnostics.py](next/diagnostics.py) | Failures of user and third-party code, raised under `DEBUG` and otherwise logged once. |
 | [next/discovery.py](next/discovery.py) | Discovery of the configured routers and of the page trees they route. |
+| [next/djx.py](next/djx.py) | The `.djx` template dialect, whose framework block tags may span lines. |
 | [next/errors.py](next/errors.py) | Exceptions a misconfigured project raises across every area. |
+| [next/grammar.py](next/grammar.py) | The grammar of page-tree directory names and of the URL trails they route under. |
+| [next/html.py](next/html.py) | The lexical scan of HTML elements every area reads markup structure with. |
+| [next/identity.py](next/identity.py) | The subject a request proves, and the one seam over its session and its user. |
+| [next/intercept.py](next/intercept.py) | The table of intercepting routes, which page serves a zone over a routed target. |
+| [next/interpolation.py](next/interpolation.py) | Interpolation of `{{ expr }}` inside the string a template tag argument holds. |
 | [next/introspect.py](next/introspect.py) | Name a callable and the file it was declared in, for decorator registration. |
+| [next/lifecycle.py](next/lifecycle.py) | The participant registry and the points a feature takes part in while a page answers one request. |
+| [next/manifest.py](next/manifest.py) | The `Manifest` an area declares its startup wiring with, walked by the app config. |
+| [next/marks.py](next/marks.py) | The active-link pass one rendered fragment runs, bound per request by the router. |
 | [next/middleware.py](next/middleware.py) | The middleware that keeps a response carrying a cookie out of every shared cache. |
+| [next/paths.py](next/paths.py) | The path rule the active-link pass and the breadcrumb trail mark links by. |
 | [next/ports.py](next/ports.py) | Narrow Protocol ports and their slots, composed in `AppConfig.ready()`. |
+| [next/requests.py](next/requests.py) | The request vocabulary every layer shares, and the `request.next` namespace that carries it. |
 | [next/seeding.py](next/seeding.py) | The render-context keys every area shares and the ambient frame a render inherits. |
 | [next/signals.py](next/signals.py) | Aggregate re-export of every framework signal. |
+| [next/stamps.py](next/stamps.py) | Freshness stamps of files, which never trust an mtime of the current clock tick. |
+| [next/templates.py](next/templates.py) | The template backend a project names in `TEMPLATES` to compile next.dj templates. |
 | [next/utils.py](next/utils.py) | Small shared utilities. |
+| [next/wire.py](next/wire.py) | Wire names the areas below the partial protocol share, declared once for them all. |
 
 Tests mirror this layout:
 
@@ -231,7 +256,7 @@ A benchmark must run under both plugins, so pass the arguments of a `pedantic` c
 
 Always run `make bench` locally when your change touches any `next/<area>/` file that has a mirror under `tests/benchmarks/<area>/`. That currently covers:
 
-- **Hot-path modules** (run locally, results matter): `next/server/autoreload.py`, `next/components/{registry,backends}.py`, `next/static/discovery.py`, `next/pages/{loaders,manager}.py`, `next/urls/{parser,backends,manager}.py`, `next/conf/settings.py`, `next/forms/{dispatch,manager,backends}.py`, `next/deps/resolver.py`, `next/partial/headers.py`, `next/ports.py`.
+- **Hot-path modules** (run locally, results matter): `next/server/autoreload.py`, `next/components/{registry,backends}.py`, `next/assets/discovery.py`, `next/pages/{loaders,manager}.py`, `next/urls/{parser,backends,manager}.py`, `next/conf/settings.py`, `next/forms/{dispatch,manager,backends}.py`, `next/deps/resolver.py`, `next/partial/headers.py`, `next/ports.py`.
 - Any caching or invalidation logic, regardless of area.
 - Any code in a hot render, autoreload, or URL-generation path.
 

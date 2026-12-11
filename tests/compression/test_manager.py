@@ -4,14 +4,18 @@ import io
 import json
 import logging
 import os
+import re
 import zlib
+from unittest import mock
 
 import django
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.http import FileResponse, HttpResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.test import RequestFactory, override_settings
 
+from next.caches import FRAMEWORK
 from next.compression import (
     CompressionBackend,
     CompressionBackendError,
@@ -25,22 +29,25 @@ from next.compression.manager import (
     GZIP_MIDDLEWARE,
     MIDDLEWARE,
     OPT_OUT,
+    CompressionManager,
+    _build as build_state,
     acompress_response,
     compress_response,
     compression_manager,
-    forget_compression,
     offloads,
     prepare_stream,
     response_decoder,
 )
+from next.compression.signals import coding_negotiated, response_compressed
+from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from tests.support.compressors import fake_brotli, fake_stdlib_zstd, inflate, install
-from tests.support.races import LockWonByAnotherThread
 
 
 BODY = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"
 GZIP_ONLY = [{"BACKEND": "next.compression.GzipBackend"}]
 BROTLI = "next.compression.BrotliBackend"
+GZIP = "next.compression.GzipBackend"
 
 
 def _request(accept: str = "gzip, br, zstd", method: str = "GET"):
@@ -97,6 +104,11 @@ class UnreadBody(HttpResponse):
         HttpResponse.content.fset(self, value)
 
 
+def _held() -> object:
+    """Return the backends the manager holds, `None` before a build or after a move."""
+    return compression_manager._states._held
+
+
 class TestManager:
     """`CompressionManager` builds the backends on first use and offers by `ORDER`."""
 
@@ -107,16 +119,46 @@ class TestManager:
 
     def test_nothing_builds_before_a_compressible_response(self) -> None:
         compress_response(_request(), HttpResponse(b"x", content_type="image/png"))
-        assert compression_manager._state is None
+        assert _held() is None
         compress_response(_request(), HttpResponse(BODY))
-        assert compression_manager._state is not None
+        assert _held() is not None
 
-    def test_order_filters_unavailable_and_unknown_codings(self, monkeypatch) -> None:
+    def test_order_leaves_out_an_unavailable_coding(self, monkeypatch) -> None:
         install(monkeypatch, brotli=fake_brotli())
-        with _compression(ORDER=["br", "zstd", "deflate", "gzip", "br"]):
+        with _compression(ORDER=["br", "zstd", "gzip", "br"]):
             assert compression_manager.offered() == ("br", "gzip")
             assert compression_manager.backend("zstd") is not None
             assert compression_manager.backend("deflate") is None
+
+    def test_a_written_order_naming_an_unserved_coding_is_refused(self) -> None:
+        with (
+            _compression(ORDER=["gzip", "deflate", "deflate"]),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            compression_manager.offered()
+        (problem,) = caught.value.problems
+        assert problem.startswith(
+            "NEXT_FRAMEWORK['COMPRESSION']['ORDER'] names the coding"
+        )
+        assert "'deflate', which no BACKENDS entry serves." in problem
+        assert _held() is None
+
+    def test_the_default_order_names_codings_the_backends_may_drop(self) -> None:
+        with _compression(BACKENDS=GZIP_ONLY):
+            assert compression_manager.offered() == ("gzip",)
+
+    def test_a_skipped_entry_leaves_the_written_order_to_its_warning(
+        self, caplog
+    ) -> None:
+        with (
+            caplog.at_level(logging.WARNING, "next.compression.manager"),
+            _compression(
+                BACKENDS=[{"BACKEND": "next.compression.Missing"}, *GZIP_ONLY],
+                ORDER=["br", "gzip"],
+            ),
+        ):
+            assert compression_manager.offered() == ("gzip",)
+        assert "skips it" in caplog.text
 
     def test_without_a_zstd_library_the_client_gets_gzip(self, monkeypatch) -> None:
         install(monkeypatch, compression_zstd=fake_stdlib_zstd())
@@ -141,23 +183,35 @@ class TestManager:
             assert compression_manager.offered() == ()
         assert compression_manager.offered() == ("gzip",)
 
-    def test_a_thread_that_lost_the_race_keeps_the_backends_the_winner_built(
-        self, monkeypatch
-    ) -> None:
-        compression_manager.offered()
-        built = compression_manager._state
-        lock = LockWonByAnotherThread(compression_manager, "_state", value=built)
-        monkeypatch.setattr(compression_manager, "_lock", lock)
-        monkeypatch.setattr(compression_manager, "_state", None)
+    def test_a_receiver_reading_the_manager_back_sees_the_built_state(self) -> None:
+        """The loaded signal goes out after the publish, so a read builds nothing."""
+        seen: list[object] = []
 
-        assert compression_manager.offered() == built.offered
-        assert lock.entered == 1
-        assert compression_manager._state is built
+        def receiver(**kwargs: object) -> None:
+            seen.append(compression_manager.backend("gzip"))
 
-    def test_forget_drops_the_backends(self) -> None:
+        compression_backend_loaded.connect(receiver)
+        try:
+            with _compression(BACKENDS=GZIP_ONLY):
+                backend = compression_manager.backend("gzip")
+        finally:
+            compression_backend_loaded.disconnect(receiver)
+        assert seen == [backend]
+
+    def test_a_build_a_reload_overtook_is_not_kept(self) -> None:
+        def overtaken(settings: object) -> object:
+            built = build_state(settings)
+            FRAMEWORK.move()
+            return built
+
+        with mock.patch("next.compression.manager._build", overtaken):
+            assert compression_manager.offered()
+        assert _held() is None
+
+    def test_a_framework_reload_drops_the_backends(self) -> None:
         compression_manager.offered()
-        forget_compression(sender=None)
-        assert compression_manager._state is None
+        FRAMEWORK.move()
+        assert _held() is None
 
     def test_each_loaded_backend_is_announced_with_its_entry(self) -> None:
         entry = {"BACKEND": "next.compression.GzipBackend", "OPTIONS": {"LEVEL": 6}}
@@ -212,14 +266,9 @@ class TestManager:
             compression_manager.offered()
 
     @pytest.mark.parametrize(
-        ("options", "expected"),
-        [
-            ({"LEVEL": 9, "WINDOW": 20}, (9, 20)),
-            ({"LEVEL": 99, "WINDOW": 99}, (4, 18)),
-            ({}, (4, 18)),
-        ],
+        ("options", "expected"), [({"LEVEL": 9, "WINDOW": 20}, (9, 20)), ({}, (4, 18))]
     )
-    def test_levels_and_windows_fall_back_out_of_range(
+    def test_a_written_level_and_window_reach_the_codec(
         self, monkeypatch, options, expected
     ) -> None:
         install(monkeypatch, brotli=fake_brotli())
@@ -230,6 +279,36 @@ class TestManager:
             encoding = prepare_stream(_request("br"), response)
         stream = encoding._compressor._stream
         assert (stream.quality, stream.lgwin) == expected
+
+    @pytest.mark.parametrize(
+        ("backends", "message"),
+        [
+            (
+                [{"BACKEND": BROTLI, "OPTIONS": {"LEVEL": 99}}],
+                "[0]['OPTIONS']['LEVEL'] must be an integer from 0 to 11 for the 'br'",
+            ),
+            (
+                [{"BACKEND": BROTLI, "OPTIONS": {"WINDOW": 9}}],
+                "[0]['OPTIONS']['WINDOW'] must be an integer from 10 to 24 for the",
+            ),
+            (
+                [*GZIP_ONLY, {"BACKEND": GZIP, "OPTIONS": {"WINDOW": 15}}],
+                "[1]['OPTIONS']['WINDOW'] must be left out for the 'gzip' codec",
+            ),
+        ],
+    )
+    def test_an_option_the_codec_does_not_take_is_refused(
+        self, backends, message
+    ) -> None:
+        with (
+            _compression(BACKENDS=backends),
+            pytest.raises(SettingShapeError) as caught,
+        ):
+            compression_manager.offered()
+        assert isinstance(caught.value, ImproperlyConfigured)
+        (problem,) = caught.value.problems
+        assert problem.startswith("NEXT_FRAMEWORK['COMPRESSION']['BACKENDS']" + message)
+        assert _held() is None
 
     def test_a_codec_without_levels_takes_its_own_default(self) -> None:
         dotted = f"{__name__}.LevelLess"
@@ -302,6 +381,7 @@ class TestEligibility:
         assert "Vary" not in response
         assert b"".join(response) == BODY.encode()
 
+    @_compression(PADDING=0)
     def test_a_file_response_over_an_iterator_compresses_as_a_stream(self) -> None:
         response = FileResponse(iter([BODY.encode()]), content_type="text/html")
         compress_response(_request(), response)
@@ -483,6 +563,7 @@ class TestEligibility:
 class TestStreams:
     """A stream without its own coding is wrapped and flushed per chunk."""
 
+    @_compression(PADDING=0)
     def test_a_sync_stream(self) -> None:
         response = StreamingHttpResponse(
             iter([b"<p>a</p>", b"<p>b</p>"]), headers={"Content-Length": "16"}
@@ -492,6 +573,7 @@ class TestStreams:
         assert "Content-Length" not in response
         assert zlib.decompress(b"".join(response), 31) == b"<p>a</p><p>b</p>"
 
+    @_compression(PADDING=0)
     def test_an_async_stream(self) -> None:
 
         async def source():
@@ -534,7 +616,7 @@ class TestStreams:
         events = [b"data: 1\n\n", b"data: 2\n\n"]
         source = _aiter(events) if is_async else iter(events)
         response = StreamingHttpResponse(source, content_type="text/event-stream")
-        with _compression(COALESCE=60):
+        with _compression(COALESCE=60, PADDING=0):
             compress_response(_request(), response)
         reader = zlib.decompressobj(31)
 
@@ -693,6 +775,7 @@ class TestDecodeResponse:
         response = compress_response(_request(), HttpResponse(BODY))
         assert decode_response(response).startswith(BODY.encode())
 
+    @_compression(PADDING=0)
     def test_a_stream_decodes_write_by_write(self, monkeypatch) -> None:
         install(monkeypatch, brotli=fake_brotli())
         stream = StreamingHttpResponse(iter([b"<p>a</p>", b"<p>b</p>"]))
@@ -733,3 +816,95 @@ class TestNoCompress:
 async def _aiter(items):
     for item in items:
         yield item
+
+
+class TestMiddlewareFiller:
+    """The middleware pads a framework stream at each flush and a foreign one never."""
+
+    @staticmethod
+    def _read(response: StreamingHttpResponse) -> list[bytes]:
+        reader = zlib.decompressobj(31)
+
+        async def read() -> list[bytes]:
+            return [reader.decompress(part) async for part in response]
+
+        return asyncio.run(read())
+
+    @staticmethod
+    def _framework(response: StreamingHttpResponse) -> StreamingHttpResponse:
+        """Hand `response` to the middleware the way a framework page stream reaches it."""
+        assert prepare_stream(_request(), response) is None
+        return response
+
+    def test_each_coalesced_flush_of_a_framework_stream_carries_filler(self) -> None:
+        with _compression(PADDING=32, COALESCE=0, STREAMS="middleware"):
+            response = self._framework(
+                StreamingHttpResponse(
+                    _aiter([b"<p>a</p>", b"<p>b</p>"]), content_type="text/html"
+                )
+            )
+            compress_response(_request(), response)
+        flushed = [part for part in self._read(response) if part]
+        assert all(re.search(rb"<!--[\w.]*-->$", part) for part in flushed)
+        stripped = [re.sub(rb"<!--[\w.]*-->", b"", part) for part in flushed]
+        assert b"".join(stripped) == b"<p>a</p><p>b</p>"
+
+    def test_a_sync_framework_stream_pads_every_write(self) -> None:
+        with _compression(PADDING=32, STREAMS="middleware"):
+            response = self._framework(
+                StreamingHttpResponse(
+                    iter([b"<p>a</p>", b"<p>b</p>"]), content_type="text/html"
+                )
+            )
+            compress_response(_request(), response)
+        decoded = zlib.decompress(b"".join(response), 31)
+        assert decoded.count(b"<!--") == 2
+        assert re.sub(rb"<!--[\w.]*-->", b"", decoded) == b"<p>a</p><p>b</p>"
+
+    def test_a_foreign_stream_is_never_padded(self) -> None:
+        response = StreamingHttpResponse(
+            _aiter([b"<p title=", b'"x">a</p>']), content_type="text/html"
+        )
+        with _compression(PADDING=32, COALESCE=0):
+            compress_response(_request(), response)
+        assert b"".join(self._read(response)) == b'<p title="x">a</p>'
+
+    def test_a_type_without_a_frame_flushes_bare(self) -> None:
+        with _compression(
+            PADDING=32, COALESCE=0, STREAMS="middleware", CONTENT_TYPES=["text/csv"]
+        ):
+            response = self._framework(
+                StreamingHttpResponse(
+                    _aiter([b"a,1\n", b"b,2\n"]), content_type="text/csv"
+                )
+            )
+            compress_response(_request(), response)
+        assert b"".join(self._read(response)) == b"a,1\nb,2\n"
+
+
+class TestCompressionSignals:
+    """The chosen coding and the bytes a buffered body shrank to are announced."""
+
+    def test_the_negotiated_coding_is_announced(self) -> None:
+        request = _request("gzip")
+        with capture_signals(coding_negotiated) as recorder:
+            compress_response(request, HttpResponse(BODY))
+        event = recorder.first_for(coding_negotiated)
+        assert event.sender is CompressionManager
+        assert event.kwargs["coding"] == "gzip"
+        assert event.kwargs["request"] is request
+
+    def test_a_buffered_body_announces_both_sizes(self) -> None:
+        with capture_signals(response_compressed) as recorder:
+            response = compress_response(_request("gzip"), HttpResponse(BODY))
+        event = recorder.first_for(response_compressed)
+        assert event.kwargs["coding"] == "gzip"
+        assert event.kwargs["size"] == len(BODY)
+        assert event.kwargs["compressed_size"] == len(response.content)
+        assert event.kwargs["response"] is response
+
+    def test_no_coding_announces_nothing(self) -> None:
+        with capture_signals(coding_negotiated, response_compressed) as recorder:
+            compress_response(_request("identity"), HttpResponse(BODY))
+        assert recorder.events_for(coding_negotiated) == []
+        assert recorder.events_for(response_compressed) == []

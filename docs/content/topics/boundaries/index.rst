@@ -4,7 +4,10 @@ Deferred boundaries
 ===================
 
 A boundary is a page body or a component call that owns its own loading UI, its own error UI, or its own delivery.
-Only pages and components own boundaries, because only they have a directory for the two files that declare one.
+Only pages and components own boundaries, because only they have a directory for the files that declare one.
+
+The ``loading.djx`` and ``error.djx`` of :ref:`intro-tutorial07` are all a first boundary needs.
+A ``loading.djx`` alone gives the ``stream`` mode, and the other modes below matter only when a part should load on a later request.
 
 ``loading.djx``
    The loading UI the response shows first, in place of content that renders later.
@@ -14,11 +17,13 @@ Only pages and components own boundaries, because only they have a directory for
    The error UI that replaces a subtree whose render failed.
    Its presence turns the page directory or the component into an error boundary, in every render, deferred or not.
 
-A deferred boundary is delivered later than the rest of the response in one of five modes.
+A deferred boundary is delivered later than the rest of the response in one of the modes that follow.
 A ``stream`` boundary arrives in the same response, after the shell.
 An ``inline`` boundary renders in place on the first paint and keeps its wrapper so a zone reload can show its loading UI.
 A ``load``, ``visible``, or ``manual`` boundary is a client-trip boundary, which the browser fetches on a later request once the page is ready, once the wrapper scrolls into view, or once a control asks for it.
+
 The shell is the response as first rendered, every deferred body replaced by its loading UI, and a job is the work that fills one deferred boundary.
+A job runs on a lane, the pool lane of framework threads or the request lane, which is the thread that ran the view, see :doc:`async`.
 
 A zone is a different thing.
 A ``{% zone %}`` is an inline reload region that actions, polls, and reloads target, it is never deferred, and a part of a page that should load later is a component with a ``loading.djx`` instead, see :doc:`/content/topics/partial-rendering/zones`.

@@ -8,7 +8,7 @@ from .policy import (
     request_atomic,
     skip_atomic_requests,
 )
-from .savepoints import AtomicMode
+from .savepoints import AtomicMode, on_commit
 
 
 __all__ = [
@@ -17,6 +17,7 @@ __all__ = [
     "AtomicScope",
     "TransactionRule",
     "atomic_scope",
+    "on_commit",
     "request_atomic",
     "skip_atomic_requests",
 ]

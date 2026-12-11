@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.template import Context, Template
+from django.template import Context
 from django.test import RequestFactory, override_settings
 
 from next.caches import DEFAULT_CACHE_SIZE, FRAMEWORK
@@ -19,7 +19,6 @@ from next.components import (
     ComponentTemplateLoader,
     CompositeComponentRenderer,
     FileComponentsBackend,
-    ModuleLoader,
     SimpleComponentRenderer,
     component_watch_roots,
     components_manager,
@@ -30,6 +29,7 @@ from next.components import (
     render_component,
 )
 from next.components.manager import _configured_template_loader_class
+from next.components.modules import load_component_module
 from next.components.renderers import (
     TemplateSource,
     _CompiledTemplate,
@@ -37,6 +37,7 @@ from next.components.renderers import (
 )
 from next.components.signals import component_backend_loaded
 from next.conf import next_framework_settings
+from next.djx import Template
 from next.testing import capture_signals
 from next.utils import walk_page_tree
 from tests.support import (
@@ -86,11 +87,9 @@ def shipped_template_loader(request) -> Generator[ComponentTemplateLoader, None,
 class CountingCachedLoader(CachedComponentTemplateLoader):
     """Cached loader that records how often it read a source."""
 
-    def __init__(
-        self, module_loader: ModuleLoader, maxsize: int = DEFAULT_CACHE_SIZE
-    ) -> None:
+    def __init__(self, maxsize: int = DEFAULT_CACHE_SIZE) -> None:
         """Start with an empty compiled cache and a zeroed read counter."""
-        super().__init__(module_loader, maxsize)
+        super().__init__(maxsize)
         self.reads = 0
 
     def load_source(self, info: ComponentInfo) -> TemplateSource | None:
@@ -108,9 +107,9 @@ class SyntheticSourceLoader(CachedComponentTemplateLoader):
 class RewritingSourceLoader(CachedComponentTemplateLoader):
     """Cached loader that lets one save land while the first body is being read."""
 
-    def __init__(self, module_loader: ModuleLoader) -> None:
+    def __init__(self) -> None:
         """Start with an empty compiled cache and no save queued."""
-        super().__init__(module_loader)
+        super().__init__()
         self.pending_save: str | None = None
 
     def load_source(self, info: ComponentInfo) -> TemplateSource | None:
@@ -131,7 +130,7 @@ class EvictingFreshnessLoader(CachedComponentTemplateLoader):
 
 _STRING_IF_INVALID_TEMPLATES = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {
@@ -173,8 +172,7 @@ class TestComponentsManager:
             manager.reload()
             assert len(manager._backends) == 0
 
-    def test_template_loader_built_with_default_module_loader(self) -> None:
-        """Render pipeline uses ``ComponentTemplateLoader`` wrapping ``ModuleLoader``."""
+    def test_the_pipeline_builds_the_default_template_loader(self) -> None:
         mgr = ComponentsManager()
         mock_ns = _stand_in(COMPONENT_BACKENDS=[])
         with patch("next.backends.next_framework_settings", mock_ns):
@@ -478,7 +476,7 @@ class TestRegisterComponentsFolderFromRouterWalk:
     def test_import_component_modules_loads_each_module_path(
         self, tmp_path: Path, min_component_config: dict
     ) -> None:
-        """``import_component_modules`` executes ``module_loader.load`` per path."""
+        """``import_component_modules`` loads each registered module path."""
         comp_py = tmp_path / "component.py"
         comp_py.write_text("# registered component module\n")
         djx = tmp_path / "c.djx"
@@ -515,8 +513,9 @@ class TestRegisterComponentsFolderFromRouterWalk:
             }
         ):
             backend = FileComponentsBackend(config)
-            with patch.object(
-                backend._module_loader, "load", wraps=backend._module_loader.load
+            with patch(
+                "next.components.backends.load_component_module",
+                wraps=load_component_module,
             ) as load_spy:
                 backend._ensure_loaded()
                 pre_resolve_calls = load_spy.call_count
@@ -679,9 +678,7 @@ class TestComponentRenderers:
 
     def test_composite_render_module_path_none_guard(self) -> None:
         """CompositeComponentRenderer.render returns '' if module_path is None."""
-        loader = ModuleLoader()
-        tl = ComponentTemplateLoader(loader)
-        r = CompositeComponentRenderer(loader, tl)
+        r = CompositeComponentRenderer(ComponentTemplateLoader())
         info = ComponentInfo("x", Path("/"), "", Path("/t.djx"), None, False)
         assert r.render(info, {}, None) == ""
 
@@ -757,9 +754,8 @@ class TestComponentRenderers:
         info = ComponentInfo(
             "nt", tmp_path, "", d / "component.djx", d / "component.py", False
         )
-        loader = ModuleLoader()
-        tl = ComponentTemplateLoader(loader)
-        r = CompositeComponentRenderer(loader, tl)
+        tl = ComponentTemplateLoader()
+        r = CompositeComponentRenderer(tl)
         with patch.object(tl, "load_template", return_value=None):
             assert r.render(info, {}, None) == ""
 
@@ -769,9 +765,7 @@ class TestComponentRenderers:
         d.mkdir()
         (d / "component.py").write_text("syntax error (\n")
         info = ComponentInfo("nf", tmp_path, "", None, d / "component.py", False)
-        r = CompositeComponentRenderer(
-            ModuleLoader(), ComponentTemplateLoader(ModuleLoader())
-        )
+        r = CompositeComponentRenderer(ComponentTemplateLoader())
         assert r.render(info, {}, None) == ""
 
     def test_simple_renderer_passes_request_and_csrf_for_forms(
@@ -780,7 +774,7 @@ class TestComponentRenderers:
         """SimpleComponentRenderer adds request and csrf_token for {% csrf_token %}."""
         (tmp_path / "s.djx").write_text("<b>{% csrf_token %}</b>")
         info = ComponentInfo("s", tmp_path, "", tmp_path / "s.djx", None, True)
-        tl = ComponentTemplateLoader(ModuleLoader())
+        tl = ComponentTemplateLoader()
         sr = SimpleComponentRenderer(tl)
         req = rf.get("/")
         html = sr.render(info, {}, request=req)
@@ -795,7 +789,7 @@ class TestComponentTemplateLoaderCompilation:
         """Without a cache each call parses the source again."""
         (tmp_path / "card.djx").write_text("<i>{{ x }}</i>")
         info = ComponentInfo("card", tmp_path, "", tmp_path / "card.djx", None, True)
-        loader = ComponentTemplateLoader(ModuleLoader())
+        loader = ComponentTemplateLoader()
         first = loader.load_template(info)
         second = loader.load_template(info)
         assert first is not second
@@ -805,7 +799,7 @@ class TestComponentTemplateLoaderCompilation:
     def test_returns_none_when_the_source_is_unavailable(self) -> None:
         """A component with no readable source compiles nothing."""
         info = ComponentInfo("x", Path("/none"), "", Path("/none/x.djx"), None, True)
-        assert ComponentTemplateLoader(ModuleLoader()).load_template(info) is None
+        assert ComponentTemplateLoader().load_template(info) is None
 
 
 class TestCachedComponentTemplateLoader:
@@ -818,11 +812,9 @@ class TestCachedComponentTemplateLoader:
         path.write_text("<h3>{{ title }}</h3>")
         touch_later(path)
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         renderer = SimpleComponentRenderer(loader)
-        with patch(
-            "next.components.renderers.Template", side_effect=Template
-        ) as compile_calls:
+        with patch("next.djx.Template", side_effect=Template) as compile_calls:
             first = renderer.render(info, {"title": "one"}, None)
             second = renderer.render(info, {"title": "two"}, None)
         assert (first, second) == ("<h3>one</h3>", "<h3>two</h3>")
@@ -835,7 +827,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         rewrite_in_tick(path, "<h3>one</h3>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         renderer = SimpleComponentRenderer(loader)
 
         assert renderer.render(info, {}, None) == "<h3>one</h3>"
@@ -850,7 +842,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<h3>one</h3>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         renderer = SimpleComponentRenderer(loader)
         assert renderer.render(info, {}, None) == "<h3>one</h3>"
         path.write_text("<h3>two</h3>")
@@ -861,23 +853,17 @@ class TestCachedComponentTemplateLoader:
 
     @pytest.mark.usefixtures("watched_template_edits")
     def test_a_module_string_follows_its_module(self, tmp_path: Path) -> None:
-        """An edited component.py expires the entry, so the body follows it.
-
-        The module cache has no mtime, so the new body arrives with the restart.
-        """
+        """An edited component.py expires the entry, and its module runs again."""
         module_dir = tmp_path / "mod"
         module_dir.mkdir()
         module = module_dir / "component.py"
         module.write_text('component = "<i>one</i>"\n')
         info = ComponentInfo("mod", tmp_path, "", None, module, False)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         assert _render_body(loader, info) == "<i>one</i>"
-        module.write_text('component = "<b>two</b>"\n')
-        touch_later(module)
-        assert _render_body(loader, info) == "<i>one</i>"
+        touch_later(module, 'component = "<b>two</b>"\n')
+        assert _render_body(loader, info) == "<b>two</b>"
         assert loader.reads == 2
-        restarted = CachedComponentTemplateLoader(ModuleLoader())
-        assert _render_body(restarted, info) == "<b>two</b>"
 
     @pytest.mark.usefixtures("watched_template_edits")
     def test_an_unreadable_djx_keys_the_cache_on_the_module(
@@ -892,15 +878,12 @@ class TestCachedComponentTemplateLoader:
         module.write_text('component = "<b>one</b>"\n')
         touch_later(module)
         info = ComponentInfo("mod", tmp_path, "", djx, module, False)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         assert _render_body(loader, info) == "<b>one</b>"
         assert loader._compiled[_key(info)].source_path == module
-        module.write_text('component = "<b>two</b>"\n')
-        touch_later(module)
-        assert _render_body(loader, info) == "<b>one</b>"
+        touch_later(module, 'component = "<b>two</b>"\n')
+        assert _render_body(loader, info) == "<b>two</b>"
         assert loader.reads == 2
-        restarted = CachedComponentTemplateLoader(ModuleLoader())
-        assert _render_body(restarted, info) == "<b>two</b>"
 
     @pytest.mark.usefixtures("watched_template_edits")
     def test_a_missing_djx_caches_the_module_string(self, tmp_path: Path) -> None:
@@ -913,7 +896,7 @@ class TestCachedComponentTemplateLoader:
         info = ComponentInfo(
             "mod", tmp_path, "", module_dir / "component.djx", module, False
         )
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         renderer = SimpleComponentRenderer(loader)
         assert renderer.render(info, {}, None) == "<i>from module</i>"
         assert renderer.render(info, {}, None) == "<i>from module</i>"
@@ -929,7 +912,7 @@ class TestCachedComponentTemplateLoader:
         module = module_dir / "component.py"
         module.write_text('component = "<i>x</i>"\n')
         info = ComponentInfo("mod", tmp_path, "", module, module, False)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         assert loader.load_template(info) is not None
         assert loader._compiled[_key(info)].source_path == module
 
@@ -941,7 +924,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<h3>one</h3>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         renderer = SimpleComponentRenderer(loader)
         assert renderer.render(info, {}, None) == "<h3>one</h3>"
         path.unlink()
@@ -954,7 +937,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<h3>one</h3>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         assert loader.load_template(info) is not None
         path.write_bytes(b"\xff\xfe broken")
         touch_later(path)
@@ -964,7 +947,7 @@ class TestCachedComponentTemplateLoader:
     def test_component_without_files_caches_nothing(self, tmp_path: Path) -> None:
         """No source file means no mtime to key on, so nothing is stored."""
         info = ComponentInfo("ghost", tmp_path, "", None, None, True)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         assert loader.load_template(info) is None
         assert not loader._compiled
 
@@ -973,7 +956,7 @@ class TestCachedComponentTemplateLoader:
     ) -> None:
         """A body under a path with no mtime has nothing to revalidate against."""
         info = ComponentInfo("x", tmp_path, "", None, None, True)
-        loader = SyntheticSourceLoader(ModuleLoader())
+        loader = SyntheticSourceLoader()
         assert _render_body(loader, info) == "<i>synthetic</i>"
         assert not loader._compiled
 
@@ -988,7 +971,7 @@ class TestCachedComponentTemplateLoader:
                 ComponentInfo(name, tmp_path, "", tmp_path / f"{name}.djx", None, True)
             )
         first, second, third = infos
-        loader = CachedComponentTemplateLoader(ModuleLoader(), maxsize=2)
+        loader = CachedComponentTemplateLoader(maxsize=2)
         assert _render_body(loader, first) == "<i>a</i>"
         assert _render_body(loader, second) == "<i>b</i>"
         assert _render_body(loader, first) == "<i>a</i>"
@@ -1001,7 +984,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<i>one</i>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         assert _render_body(loader, info) == "<i>one</i>"
         loader.clear()
         assert not loader._compiled
@@ -1016,7 +999,7 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<i>one</i>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = RewritingSourceLoader(ModuleLoader())
+        loader = RewritingSourceLoader()
         loader.pending_save = "<i>two</i>"
         assert _render_body(loader, info) == "<i>one</i>"
         assert _render_body(loader, info) == "<i>two</i>"
@@ -1029,14 +1012,14 @@ class TestCachedComponentTemplateLoader:
         path = tmp_path / "card.djx"
         path.write_text("<i>one</i>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = EvictingFreshnessLoader(ModuleLoader())
+        loader = EvictingFreshnessLoader()
         assert _render_body(loader, info) == "<i>one</i>"
         assert _render_body(loader, info) == "<i>one</i>"
         assert not loader._compiled
 
     def test_a_hit_makes_the_compiled_entry_the_freshest(self, tmp_path: Path) -> None:
         """Use order is what the bound gives up an entry by, so a hit refreshes one."""
-        loader = CachedComponentTemplateLoader(ModuleLoader())
+        loader = CachedComponentTemplateLoader()
         infos = []
         for name in ("one", "two"):
             path = tmp_path / f"{name}.djx"
@@ -1079,7 +1062,7 @@ class TestRevalidationFollowsWatchedEdits:
         path = tmp_path / "card.djx"
         path.write_text("<h3>one</h3>")
         info = ComponentInfo("card", tmp_path, "", path, None, True)
-        loader = CountingCachedLoader(ModuleLoader())
+        loader = CountingCachedLoader()
         with override_settings(DEBUG=False):
             assert _render_body(loader, info) == "<h3>one</h3>"
             path.write_text("<h3>two</h3>")
@@ -1106,9 +1089,7 @@ class TestRenderPipelineCaching:
         with override_settings(DEBUG=debug):
             assert render_component(info, {"title": "one"}) == "<h3>one</h3>"
             with (
-                patch(
-                    "next.components.renderers.Template", side_effect=Template
-                ) as compiles,
+                patch("next.djx.Template", side_effect=Template) as compiles,
                 patch.object(
                     Path, "read_text", autospec=True, side_effect=Path.read_text
                 ) as reads,
@@ -1158,9 +1139,7 @@ class TestConfiguredTemplateLoader:
             NEXT_FRAMEWORK={"COMPONENT_TEMPLATE_LOADER": loader_path}
         ):
             render_component(info, {})
-            with patch(
-                "next.components.renderers.Template", side_effect=Template
-            ) as compiles:
+            with patch("next.djx.Template", side_effect=Template) as compiles:
                 render_component(info, {})
         return compiles.call_count
 
@@ -1205,7 +1184,7 @@ class TestConfiguredTemplateLoader:
                     "COMPONENT_TEMPLATE_LOADER": "next.components.ComponentRenderer"
                 }
             ),
-            pytest.raises(ImproperlyConfigured, match=r"is not a .* subclass"),
+            pytest.raises(ImproperlyConfigured, match=r"is not a subclass of "),
         ):
             _ = components_manager.template_loader
 
@@ -1339,9 +1318,7 @@ class TestBothShippedLoadersAgree:
                 NEXT_FRAMEWORK={"COMPONENT_TEMPLATE_LOADER": loader_path}
             ):
                 render_component(info, {"title": "one"})
-                with patch(
-                    "next.components.renderers.Template", side_effect=Template
-                ) as compiles:
+                with patch("next.djx.Template", side_effect=Template) as compiles:
                     render_component(info, {"title": "two"})
                 counts[loader_path] = compiles.call_count
         cached, plain = SHIPPED_LOADER_PATHS

@@ -3,14 +3,16 @@
 import { defaultWebSocket } from "./adapters";
 import type { StreamMeta, Transport, TransportControl } from "./stream";
 import {
+  HEADER_ACCEPT,
   HEADER_TRANSPORT,
   PROTOCOL,
   REFUSAL_DISABLED,
   REFUSAL_STALE,
   asString,
+  asUrl,
   isRecord,
 } from "./protocol";
-import type { FetchAdapter } from "./wire";
+import type { FetchAdapter, Reply } from "./wire";
 
 const MAX_FAILURES = 3;
 const NEGOTIATION_MS = 5000;
@@ -23,6 +25,7 @@ const MAX_UP = 16384;
 const TUNNEL_S = 30;
 // A margin over the server's own timeout, so its timeout answer arrives first.
 const MARGIN_S = 5;
+const MAX_HINT_MS = 60000;
 
 type Frame = Record<string, unknown>;
 
@@ -76,7 +79,7 @@ export interface SocketTransport extends Transport {
     target: string,
     init: RequestInit,
     csrf?: string,
-  ): Promise<Response | string | undefined> | undefined;
+  ): Promise<Reply | string | undefined> | undefined;
   renew(token: string | undefined): void;
   tag<T extends StreamMeta | undefined>(meta: T): T;
 }
@@ -219,6 +222,8 @@ export function createWebSocketTransport(
       let healthy: ReturnType<typeof setTimeout> | undefined;
       let renewing = false;
       let reauthed = false;
+      // The server's own reconnect delay, sent ahead of a 1001 or 1013 close.
+      let hint: number | undefined;
       const stopped = (): boolean => closed || fallbackMode;
       const quiet = (): void => {
         clearTimeout(watchdog);
@@ -271,7 +276,7 @@ export function createWebSocketTransport(
           const response = await fetcher(url, {
             method: "GET",
             credentials: "same-origin",
-            headers: { [HEADER_TRANSPORT]: "ws", Accept: "application/json" },
+            headers: { [HEADER_TRANSPORT]: "ws", [HEADER_ACCEPT]: "application/json" },
             signal: controller.signal,
           });
           if (stopped()) return;
@@ -308,6 +313,13 @@ export function createWebSocketTransport(
               reauthed = true;
               drop();
               void connect();
+              return;
+            }
+            const wait = hint;
+            hint = undefined;
+            if (wait !== undefined && (code === 1001 || code === 1013)) {
+              drop();
+              retry = setTimeout(() => void connect(), wait);
               return;
             }
             if (code === 4403) denied.add(url);
@@ -408,7 +420,14 @@ export function createWebSocketTransport(
                 link?.send('{"type":"pong"}');
               } else if (frame.type === "ack" || frame.type === "http")
                 link?.replies.get(String(frame.id))?.(frame);
-              else if (frame.type === "error" && frame.code === "auth") {
+              else if (
+                frame.type === "error" &&
+                (frame.code === "going_away" || frame.code === "busy")
+              ) {
+                const wait = frame.retry;
+                if (typeof wait === "number" && wait >= 0)
+                  hint = Math.min(wait, MAX_HINT_MS);
+              } else if (frame.type === "error" && frame.code === "auth") {
                 clearTimeout(watchdog);
                 watchdog = setTimeout(ended, NEGOTIATION_MS, 4401);
               }
@@ -508,7 +527,7 @@ function tunnelBody(
   return new URLSearchParams(fields).toString();
 }
 
-function tunnelResponse(reply: Frame, url: URL): Response {
+function tunnelResponse(reply: Frame, url: URL): Reply {
   if (typeof reply.status !== "number")
     throw new Error(`tunnel refused the request: ${String(reply.error)}`);
   const headers = new Headers(
@@ -523,16 +542,11 @@ function tunnelResponse(reply: Frame, url: URL): Response {
     },
   );
   const location = headers.get("location");
-  if (location !== null && reply.status >= 300 && reply.status < 400) {
-    const next = new URL(location, url);
-    if (next.origin !== url.origin)
-      throw new TypeError("cross-origin redirect refused");
-    Object.defineProperties(response, {
-      redirected: { value: true },
-      url: { value: next.href },
-    });
-  }
-  return response;
+  if (location === null || reply.status < 300 || reply.status >= 400)
+    return { response, url: "", redirected: false };
+  const next = asUrl(location, url.href);
+  if (next?.origin !== url.origin) throw new TypeError("cross-origin redirect refused");
+  return { response, url: next.href, redirected: true };
 }
 
 function socketAdapter(socket: WebSocketAdapter | undefined): WebSocketAdapter {
@@ -553,18 +567,14 @@ function websocketUrl(
     typeof value.url !== "string"
   )
     return undefined;
-  try {
-    const target = new URL(value.url, origin);
-    if (
-      target.origin !== origin ||
-      (target.protocol !== "http:" && target.protocol !== "https:")
-    )
-      return undefined;
-    target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-    return { url: target.href, ticket: value.ticket };
-  } catch {
+  const target = asUrl(value.url, origin);
+  if (
+    target?.origin !== origin ||
+    (target.protocol !== "http:" && target.protocol !== "https:")
+  )
     return undefined;
-  }
+  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+  return { url: target.href, ticket: value.ticket };
 }
 
 export { defaultWebSocket };

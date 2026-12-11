@@ -11,51 +11,16 @@ E_REALTIME_BROKER_NOT_A_MAPPING: Final = CheckCode("next.realtime.E001")
 `None` counts as something other than a mapping. Leaving the key out keeps the default.
 """
 
-E_REALTIME_MEMORY_QUEUE_SIZE_INVALID: Final = CheckCode("next.realtime.E002")
-"""The `QUEUE_SIZE` option of `MemoryBroker` is not a positive integer.
-
-The option is `NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']['QUEUE_SIZE']`.
-"""
-
 E_REALTIME_REDIS_PACKAGE_MISSING: Final = CheckCode("next.realtime.E003")
 """`RedisBroker` is selected without the `redis` package installed.
 
 Installing the `broker` extra clears it.
 """
 
-E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING: Final = CheckCode("next.realtime.E004")
-"""`NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']` is not a mapping."""
-
-E_REALTIME_TRANSPORTS_INVALID: Final = CheckCode("next.realtime.E005")
-"""`REALTIME['TRANSPORTS']` is no unique non-empty list or tuple of transports.
-
-The transports are `'sse'` and `'ws'`.
-"""
-
-E_REALTIME_TICKET_MAX_AGE_INVALID: Final = CheckCode("next.realtime.E006")
-"""`REALTIME['TICKET_MAX_AGE']` is not an integer from 1 to 600 seconds.
-
-The setting is the WebSocket ticket lifetime.
-"""
-
-E_REALTIME_WS_PATH_INVALID: Final = CheckCode("next.realtime.E007")
-"""`REALTIME['WS_PATH']` is not absolute or includes a query or fragment.
-
-The setting is the WebSocket path.
-"""
-
 E_REALTIME_BROKER_BACKEND_INVALID: Final = CheckCode("next.realtime.E008")
 """`REALTIME['BROKER']['BACKEND']` names no usable broker class.
 
 The value is not an importable concrete `BrokerBackend` subclass.
-"""
-
-E_REALTIME_HEARTBEAT_INVALID: Final = CheckCode("next.realtime.E009")
-"""`REALTIME['HEARTBEAT']` is not a positive finite number of seconds.
-
-The setting is the WebSocket ping interval. An SSE stream takes its heartbeat from the
-`HEARTBEAT_SECONDS` option of the partial backend instead. A boolean, a string, zero, a
-negative value, `inf` and `nan` all fail it.
 """
 
 E_REALTIME_REDIS_HEALTH_INTERVAL_INVALID: Final = CheckCode("next.realtime.E010")
@@ -69,14 +34,6 @@ E_REALTIME_REDIS_CLIENT_INVALID: Final = CheckCode("next.realtime.E011")
 
 It is not a mapping with string keys, or it sets `decode_responses` to anything but
 `True`. The broker reads text and forces that flag, so it rejects the option.
-"""
-
-E_REALTIME_INTROSPECTION_TOKEN_MISSING: Final = CheckCode("next.realtime.E012")
-"""The ticket introspection endpoint is routed with no `GATEWAY_TOKEN`.
-
-The endpoint uses its stock caller check, and `REALTIME['GATEWAY_TOKEN']` is missing or
-empty. The endpoint refuses every gateway until a token is set. Setting a long random
-token, or overriding `authorize` in a subclass, clears it.
 """
 
 E_REALTIME_REPLAY_SIZE_INVALID: Final = CheckCode("next.realtime.E013")
@@ -130,13 +87,6 @@ E_REALTIME_PRESENCE_MEMBER_BYTES_INVALID: Final = CheckCode("next.realtime.E020"
 """`REALTIME['PRESENCE']['MEMBER_BYTES']` is not an integer from `1` to `4096`.
 
 It caps the compact JSON of one member, and a join past it raises `InvalidMemberError`.
-"""
-
-E_REALTIME_HANDLERS_INVALID: Final = CheckCode("next.realtime.E021")
-"""`REALTIME['HANDLERS']` is neither `None` nor a list of dotted module names.
-
-`None` imports the `realtime` module of every installed app, a list imports only the
-modules it names, and an empty list imports none.
 """
 
 E_REALTIME_HANDLER_PATTERN_INVALID: Final = CheckCode("next.realtime.E022")
@@ -222,6 +172,81 @@ E_REALTIME_REDIS_SUBSCRIBE_MAX_INVALID: Final = CheckCode("next.realtime.E036")
 The check reports what the broker would raise as `ImproperlyConfigured` when built.
 """
 
+E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING: Final = CheckCode("next.realtime.E037")
+"""`NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']` is not a mapping."""
+
+E_REALTIME_TRANSPORTS_INVALID: Final = CheckCode("next.realtime.E038")
+"""`REALTIME['TRANSPORTS']` is no unique non-empty list or tuple of transports.
+
+The transports are `'sse'` and `'ws'`.
+"""
+
+E_REALTIME_TICKET_MAX_AGE_INVALID: Final = CheckCode("next.realtime.E039")
+"""`REALTIME['TICKET_MAX_AGE']` is not an integer from 1 to 600 seconds.
+
+The setting is the WebSocket ticket lifetime.
+"""
+
+E_REALTIME_WS_PATH_INVALID: Final = CheckCode("next.realtime.E040")
+"""`REALTIME['WS_PATH']` is not absolute or includes a query or fragment.
+
+The setting is the WebSocket path.
+"""
+
+E_REALTIME_HEARTBEAT_INVALID: Final = CheckCode("next.realtime.E041")
+"""`REALTIME['HEARTBEAT']` is not a positive finite number of seconds.
+
+The setting is the WebSocket ping interval. An SSE stream takes its heartbeat from the
+`HEARTBEAT_SECONDS` option of the partial backend instead. A boolean, a string, zero, a
+negative value, `inf` and `nan` all fail it.
+"""
+
+E_REALTIME_INTROSPECTION_TOKEN_MISSING: Final = CheckCode("next.realtime.E042")
+"""The ticket introspection endpoint is routed with no `GATEWAY_TOKEN`.
+
+The endpoint uses its stock caller check, and `REALTIME['GATEWAY_TOKEN']` is no
+non-empty string. `None` refuses every gateway, and any other value raises at the first
+call. Setting a long random token, or overriding `authorize` in a subclass, clears it.
+"""
+
+E_REALTIME_HANDLERS_INVALID: Final = CheckCode("next.realtime.E043")
+"""`REALTIME['HANDLERS']` is neither `None` nor a list of dotted module names.
+
+`None` imports the `realtime` module of every installed app, a list imports only the
+modules it names, and an empty list imports none.
+"""
+
+E_REALTIME_BROKER_QUEUE_SIZE_INVALID: Final = CheckCode("next.realtime.E044")
+"""The `QUEUE_SIZE` option of a built-in broker is not a positive integer.
+
+The option is `NEXT_FRAMEWORK['REALTIME']['BROKER']['OPTIONS']['QUEUE_SIZE']`, which
+`MemoryBroker` and `RedisBroker` both read. It bounds each stream's queue on its event
+loop's hub, and a full queue drops its oldest message and sends `message_dropped`.
+"""
+
+E_REALTIME_HANDLER_POOL_INVALID: Final = CheckCode("next.realtime.E045")
+"""`REALTIME['HANDLER_POOL']` is not a mapping of a valid `SIZE` and `SHARE`.
+
+Each key is `None` for its default or an integer from `1` to `1024`, and no other key
+is allowed. `SIZE` counts the threads sync upstream handlers run on, `SHARE` caps the
+threads one connection holds at once.
+"""
+
+E_REALTIME_WORKER_POOL_INVALID: Final = CheckCode("next.realtime.E046")
+"""`REALTIME['WORKER_POOL']` is not a mapping of a valid `SIZE`.
+
+`SIZE` is `None` for the default or an integer from `1` to `1024`, and no other key is
+allowed. The pool runs WebSocket handshakes, access rechecks, identify and transforms.
+"""
+
+E_REALTIME_CONNECTIONS_INVALID: Final = CheckCode("next.realtime.E047")
+"""`REALTIME['CONNECTIONS']` holds a key or a value out of range.
+
+`MAX` is `None` or an integer from `1` to `10000000`, `RATE` a positive number of
+handshakes a second and `BURST` an integer from `1`, both up to `100000`, `RECONNECT`
+a positive number of seconds up to `3600`. No other key is allowed.
+"""
+
 W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE: Final = CheckCode("next.realtime.W001")
 """The WebSocket transport is on with `SessionBinding` and no `SessionMiddleware`.
 
@@ -294,26 +319,18 @@ several workers or hosts a publish reaches only its own process. The check carri
 clears it, and a single-process deployment lists the code in `SILENCED_SYSTEM_CHECKS`.
 """
 
-W_REALTIME_REDIS_POOL_UNBOUNDED: Final = CheckCode("next.realtime.W008")
-"""The `RedisBroker` sets no subscription pool size.
-
-The configured broker class is `RedisBroker` or a subclass of it, and its `OPTIONS` set
-neither `SUBSCRIBE_MAX_CONNECTIONS` nor `max_connections` in `CLIENT`. Every open stream
-holds one connection of the subscription pool, so the redis-py default of 100 caps the
-open streams of each process and refuses the next one. The check carries `deploy=True`.
-Setting `SUBSCRIBE_MAX_CONNECTIONS` to the open streams one process serves clears it.
-"""
-
 __all__ = [
     "E_REALTIME_BROKER_BACKEND_INVALID",
     "E_REALTIME_BROKER_NOT_A_MAPPING",
     "E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING",
+    "E_REALTIME_BROKER_QUEUE_SIZE_INVALID",
+    "E_REALTIME_CONNECTIONS_INVALID",
     "E_REALTIME_HANDLERS_INVALID",
     "E_REALTIME_HANDLER_DUPLICATE",
     "E_REALTIME_HANDLER_PATTERN_INVALID",
+    "E_REALTIME_HANDLER_POOL_INVALID",
     "E_REALTIME_HEARTBEAT_INVALID",
     "E_REALTIME_INTROSPECTION_TOKEN_MISSING",
-    "E_REALTIME_MEMORY_QUEUE_SIZE_INVALID",
     "E_REALTIME_PRESENCE_MEMBER_BYTES_INVALID",
     "E_REALTIME_PRESENCE_NOT_A_MAPPING",
     "E_REALTIME_PRESENCE_SIZE_INVALID",
@@ -340,10 +357,10 @@ __all__ = [
     "E_REALTIME_UPSTREAM_NOT_A_MAPPING",
     "E_REALTIME_UPSTREAM_RATE_INVALID",
     "E_REALTIME_UPSTREAM_TIMEOUT_INVALID",
+    "E_REALTIME_WORKER_POOL_INVALID",
     "E_REALTIME_WS_PATH_INVALID",
     "W_REALTIME_BROKER_PROCESS_LOCAL",
     "W_REALTIME_PRESENCE_BROKER_UNAWARE",
-    "W_REALTIME_REDIS_POOL_UNBOUNDED",
     "W_REALTIME_REPLAY_BROKER_UNAWARE",
     "W_REALTIME_SESSION_BINDING_NO_MIDDLEWARE",
     "W_REALTIME_SESSION_BINDING_SIGNED_ENGINE",

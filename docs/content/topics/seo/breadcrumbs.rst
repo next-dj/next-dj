@@ -68,7 +68,7 @@ A ``breadcrumb`` declared in the metadata of a group ``page.py`` is dropped, and
 The crumbs of a page below a group link to the group-free URLs.
 
 An intercept page builds no breadcrumbs, since its zone response renders no layout.
-:checkcode:`next.pages.W025` reports a ``breadcrumb`` declared on one.
+:checkcode:`next.pages.W032` reports a ``breadcrumb`` declared on one.
 
 The tag
 -------
@@ -83,7 +83,8 @@ The tag
      {% template %}
    </article>
 
-The markup is ``<nav aria-label="Breadcrumb"><ol>`` with one ``<li>`` per crumb, a link where the crumb has a URL, every label escaped, ``aria-current="page" data-next-current="page"`` on the current crumb and ``data-next-current="ancestor"`` on each ancestor link but a home path such as ``/`` or a language root.
+The markup is ``<nav aria-label="Breadcrumb"><ol>`` with one ``<li>`` per crumb, a link where the crumb has a URL, and every label escaped.
+The current crumb carries ``aria-current="page" data-next-current="page"``, and each ancestor link carries ``data-next-current="ancestor"`` except a home path such as ``/`` or a language root.
 The crumbs compare paths as the active-link pass does, so the trail renders the same with ``ROUTER["ACTIVE_LINKS"]`` on or off.
 A page without crumbs renders nothing.
 

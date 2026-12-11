@@ -12,10 +12,11 @@ from enum import Enum
 from types import MappingProxyType
 from typing import ClassVar, Final
 from uuid import UUID
-from weakref import WeakKeyDictionary
 
 from django.utils.functional import Promise
 from django.utils.timezone import get_current_timezone, is_naive, make_aware
+
+from next.caches import WeakCache
 
 
 type Text = str | Promise
@@ -132,7 +133,7 @@ class Ref:
 type _Plan = tuple[tuple[str, str, bool], ...]
 
 # Weak keys release a node class defined in a reloaded `page.py` with its module.
-_PLANS: WeakKeyDictionary[type, _Plan] = WeakKeyDictionary()
+_PLANS: WeakCache[type, _Plan] = WeakCache(depends=())
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

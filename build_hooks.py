@@ -10,7 +10,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
 _SOURCEMAP_REFERENCE = "//# sourceMappingURL="
-# The outputs of `npm run build:next`. tests/static/test_chunk_sync.py keeps this list
+# The outputs of `npm run build:next`. tests/assets/test_chunk_sync.py keeps this list
 # equal to every other list of the chunks.
 _BUNDLES = (
     "next.min.js",

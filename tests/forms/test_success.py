@@ -10,10 +10,10 @@ from django.utils.functional import lazy
 
 from next.forms import Form, FormWizard, ModelForm
 from next.forms.backends import RegistryFormActionBackend
-from next.forms.base import _declared_success_url, _format_success_message
+from next.forms.base import _declared_success_url, format_success_message
 from next.forms.checks import check_success_message_framework
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.responses import _send_success_message
+from next.forms.dispatch.responses import send_success_message
 from next.forms.manager import form_action_manager
 from next.forms.signals import action_dispatched
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -44,6 +44,8 @@ class MessageForm(Form):
     class Meta:
         """Message template over cleaned_data."""
 
+        public = True
+
         success_message = "Saved %(name)s."
 
 
@@ -54,6 +56,8 @@ class MessageNoneReturnForm(Form):
 
     class Meta:
         """Message shown on the success re-render."""
+
+        public = True
 
         success_message = "Saved %(name)s."
 
@@ -68,6 +72,8 @@ class ErrorStatusMessageForm(Form):
 
     class Meta:
         """Message that must never flash."""
+
+        public = True
 
         success_message = "Never flashed."
 
@@ -84,6 +90,8 @@ class SuccessUrlForm(Form):
     class Meta:
         """Static success_url path."""
 
+        public = True
+
         success_url = "/after/"
 
 
@@ -94,6 +102,8 @@ class CallableSuccessUrlForm(Form):
 
     class Meta:
         """Callable success_url."""
+
+        public = True
 
         success_url = _computed_success_url
 
@@ -106,17 +116,29 @@ class LazySuccessUrlForm(Form):
     class Meta:
         """Lazy success_url evaluated via str()."""
 
+        public = True
+
         success_url = lazy(_lazy_success_url, str)()
 
 
 class DefaultRedirectForm(Form):
     """Form keeping the default redirect-to-origin behaviour."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
 
 
 class InstanceReturnForm(Form):
     """Form whose on_valid returns a model-like instance."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 
@@ -130,6 +152,8 @@ class GroupSuccessForm(ModelForm):
 
     class Meta:
         """Bind to Group with success feedback declared."""
+
+        public = True
 
         model = Group
         fields: ClassVar[list[str]] = ["name"]
@@ -165,6 +189,8 @@ class MessageWizard(FormWizard):
     class Meta:
         """Two steps and a merged-data message."""
 
+        public = True
+
         steps: ClassVar = [
             ("identity", WizardIdentityMsgStep),
             ("scope", WizardScopeMsgStep),
@@ -184,6 +210,8 @@ class NoneDoneMessageWizard(FormWizard):
     class Meta:
         """Two steps and a merged-data message."""
 
+        public = True
+
         steps: ClassVar = [
             ("identity", WizardIdentityMsgStep),
             ("scope", WizardScopeMsgStep),
@@ -199,6 +227,8 @@ class FailingDoneMessageWizard(FormWizard):
 
     class Meta:
         """One step and a message that must never flash."""
+
+        public = True
 
         steps: ClassVar = [("identity", WizardIdentityMsgStep)]
         success_message = "Never flashed."
@@ -234,7 +264,7 @@ def _post_action(
 
 
 class TestFormatSuccessMessage:
-    """_format_success_message interpolation rules."""
+    """format_success_message interpolation rules."""
 
     @pytest.mark.parametrize(
         ("cls", "cleaned_data", "expected"),
@@ -254,7 +284,7 @@ class TestFormatSuccessMessage:
     def test_message_rendering(
         self, cls: type, cleaned_data: dict[str, str], expected: str
     ) -> None:
-        assert _format_success_message(cls, cleaned_data) == expected
+        assert format_success_message(cls, cleaned_data) == expected
 
 
 class TestDeclaredSuccessUrl:
@@ -293,20 +323,20 @@ class TestGetSuccessMessageDefaults:
 
 
 class TestSendSuccessMessage:
-    """_send_success_message duck-typing and failure behaviour."""
+    """send_success_message duck-typing and failure behaviour."""
 
     def test_source_without_hook_is_skipped(self, rf) -> None:
-        _send_success_message(rf.post("/"), object(), {})
+        send_success_message(rf.post("/"), object(), {})
 
     def test_empty_message_is_skipped(self, rf) -> None:
-        _send_success_message(rf.post("/"), _Silent(), {})
+        send_success_message(rf.post("/"), _Silent(), {})
 
     def test_missing_messages_framework_raises(self, rf) -> None:
         with pytest.raises(MessageFailure):
-            _send_success_message(rf.post("/"), _Flashes(), {})
+            send_success_message(rf.post("/"), _Flashes(), {})
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestSuccessMessageViaClient:
     """Meta.success_message flashes through django.contrib.messages."""
 
@@ -381,7 +411,7 @@ class TestSuccessMessageViaClient:
         assert _flashed(resp) == []
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestSuccessMessageRerenderOrdering:
     """The success message reaches the store before an in-place origin re-render."""
 
@@ -428,7 +458,7 @@ class TestSuccessMessageRerenderOrdering:
         assert seen == [["Wizard saved Ada in ops."]]
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestSuccessUrlViaClient:
     """Meta.success_url overrides the redirect-to-origin default."""
 
@@ -463,7 +493,7 @@ class TestSuccessUrlViaClient:
         assert resp.url == "/things/7/"
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestOriginKeepsTheQueryString:
     """A form rendered on a filtered list sends the visitor back to that filter."""
 
@@ -504,16 +534,14 @@ class TestModelInstanceNormalisation:
         assert resp.status_code == 302
         assert resp.url == "/things/7/"
 
-    def test_instance_without_canonical_url_falls_back_to_url_sniff(self) -> None:
-        resp = FormActionDispatch.ensure_http_response(_group_with(url="/done/"))
-        assert resp.status_code == 302
-        assert resp.url == "/done/"
-
-    def test_instance_without_any_url_warns(self) -> None:
-        bare = Group(name="bare")
-        with pytest.warns(RuntimeWarning, match="unsupported"):
-            resp = FormActionDispatch.ensure_http_response(bare)
-        assert resp.status_code == 204
+    @pytest.mark.parametrize(
+        "instance",
+        [_group_with(url="/done/"), Group(name="bare")],
+        ids=["url_attribute", "bare"],
+    )
+    def test_instance_without_canonical_url_raises(self, instance: Group) -> None:
+        with pytest.raises(TypeError, match="returned Group"):
+            FormActionDispatch.ensure_http_response(instance)
 
 
 class TestSuccessMessageFrameworkCheck:

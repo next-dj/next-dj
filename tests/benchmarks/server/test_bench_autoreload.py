@@ -6,13 +6,17 @@ import pytest
 from django.test import override_settings
 
 from next.discovery import get_pages_directories_for_watch
-from next.server.autoreload import NextStatReloader, _tree_dir_signature
+from next.server.autoreload import RouteObserver, _tree_dir_signature
 from tests.benchmarks.factories import build_pages_tree
 from tests.support import file_router_config_entry
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def _collect(observer: RouteObserver, root: Path) -> None:
+    observer._collect_routes([root], {root: _tree_dir_signature(root)})
 
 
 @pytest.mark.walltime()
@@ -38,9 +42,9 @@ class TestBenchCollectRoutes:
         monkeypatch.setattr(
             "next.server.autoreload.get_pages_directories_for_watch", lambda: [tmp_path]
         )
-        reloader = NextStatReloader()
-        reloader._collect_routes()  # warm
-        benchmark(reloader._collect_routes)
+        observer = RouteObserver()
+        _collect(observer, tmp_path)
+        benchmark(_collect, observer, tmp_path)
 
     @pytest.mark.benchmark(group="server.autoreload")
     def test_collect_routes_fresh(self, tmp_path: Path, monkeypatch, benchmark) -> None:
@@ -49,19 +53,15 @@ class TestBenchCollectRoutes:
             "next.server.autoreload.get_pages_directories_for_watch", lambda: [tmp_path]
         )
 
-        def run() -> None:
-            reloader = NextStatReloader()
-            reloader._collect_routes()
-
-        benchmark(run)
+        benchmark(lambda: _collect(RouteObserver(), tmp_path))
 
 
 class TestBenchWatchDirectories:
-    """The reloader asks for the watched page trees once a second."""
+    """The route observer asks for the watched page trees once a second."""
 
     @pytest.mark.benchmark(group="server.autoreload")
     def test_pages_directories_warm(self, tmp_path: Path, benchmark) -> None:
-        """The routers are held, so a tick pays the tree probes and nothing else."""
+        """The routers are held, so a pass pays the tree probes and nothing else."""
         root = tmp_path / "shell"
         root.mkdir()
         with override_settings(

@@ -1,12 +1,11 @@
+from types import ModuleType
+
 import pytest
 
 import next.partial
 import next.partial.envelope
 import next.partial.errors
-import next.partial.headers
-import next.partial.origin
 import next.partial.patches
-import next.partial.registry
 from next.partial import (
     Asset,
     Envelope,
@@ -49,28 +48,11 @@ _CURATED = frozenset(
         "partial_intent",
         "register_patch_op",
         "render_zone",
-        "resolve_partial_origin",
         "shape_partial",
         "signals",
         "zone_requested",
     }
 )
-
-_DEMOTED = {
-    "OriginSource": next.partial.origin,
-    "ZoneInfo": next.partial.registry,
-    "zones_of": next.partial.registry,
-    "REQUEST_ID": next.partial.headers,
-    "BuiltinPatchOpError": next.partial.errors,
-    "CrossSiteHrefError": next.partial.errors,
-    "DynamicForeignPageError": next.partial.errors,
-    "ReservedContextKeyError": next.partial.errors,
-    "ReservedEventNameError": next.partial.errors,
-    "ReservedPatchKeyError": next.partial.errors,
-    "UnknownContextNameError": next.partial.errors,
-    "UnknownDedupeError": next.partial.errors,
-    "UnknownPatchOpError": next.partial.errors,
-}
 
 
 class TestCuratedSurface:
@@ -87,20 +69,18 @@ class TestCuratedSurface:
         assert getattr(next.partial, name) is not None
 
 
-class TestDemotedNames:
-    """Demoted names leave the facade but stay reachable by submodule."""
+class TestFacadeIsAll:
+    """The facade carries exactly the names `__all__` exports, beside its submodules."""
 
-    @pytest.mark.parametrize("name", sorted(_DEMOTED))
-    def test_name_not_in_all(self, name: str) -> None:
-        assert name not in next.partial.__all__
-
-    @pytest.mark.parametrize("name", sorted(_DEMOTED))
-    def test_name_not_a_facade_reexport(self, name: str) -> None:
-        assert not hasattr(next.partial, name)
-
-    @pytest.mark.parametrize("name", sorted(_DEMOTED))
-    def test_name_reachable_on_submodule(self, name: str) -> None:
-        assert getattr(_DEMOTED[name], name) is not None
+    def test_no_public_name_sits_on_the_facade_outside_all(self) -> None:
+        stray = {
+            name
+            for name, value in vars(next.partial).items()
+            if not name.startswith("_")
+            and not isinstance(value, ModuleType)
+            and name not in next.partial.__all__
+        }
+        assert stray == set()
 
 
 class TestFrozenImportPaths:

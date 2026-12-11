@@ -1,11 +1,14 @@
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from django.apps import apps as django_apps
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
+from next import utils
 from next.apps import autodiscover
 from tests.support import AppFactory, throwaway_apps
 
@@ -87,6 +90,34 @@ class TestImportOrder:
         assert (f"{later}.probe",) == sys.modules[f"{earlier}.forms"].SEEN
 
 
+class TestFrameworkApps:
+    """Django's own apps and the framework are never walked, a project app always is."""
+
+    def test_only_project_apps_are_imported(self, make_app) -> None:
+        app = _full_app(make_app)
+        with patch.object(
+            utils, "import_module", wraps=utils.import_module
+        ) as imported:
+            autodiscover.install()
+        walked = {call.args[0].partition(".")[0] for call in imported.call_args_list}
+        assert walked == {app}
+
+
+class TestLazyComponentModules:
+    """`LAZY_COMPONENT_MODULES` leaves the action walk to the first request."""
+
+    @pytest.mark.parametrize(("lazy", "walks"), [(False, 1), (True, 0)])
+    def test_startup_walks_every_action_unless_modules_load_lazily(
+        self, lazy, walks
+    ) -> None:
+        with (
+            override_settings(NEXT_FRAMEWORK={"LAZY_COMPONENT_MODULES": lazy}),
+            patch.object(autodiscover, "declare_every_action") as declared,
+        ):
+            autodiscover.install()
+        assert declared.call_count == walks
+
+
 class TestFormSwitch:
     """`FORM_AUTODISCOVER` silences the forms modules, the other names always load."""
 
@@ -120,9 +151,14 @@ class TestHandlerSwitch:
         assert _loads(listed) == [f"{listed}.live"]
         assert _loads(skipped) == []
 
-    def test_an_invalid_value_imports_no_realtime_module(self, make_app) -> None:
+    def test_an_invalid_value_refuses_discovery_before_any_realtime_module(
+        self, make_app
+    ) -> None:
         app = _full_app(make_app)
-        with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "x.y"}}):
+        with (
+            override_settings(NEXT_FRAMEWORK={"REALTIME": {"HANDLERS": "x.y"}}),
+            pytest.raises(ImproperlyConfigured, match=r"\['HANDLERS'\] must be None"),
+        ):
             autodiscover.install()
         assert f"{app}.realtime" not in _loads(app)
 

@@ -23,7 +23,7 @@ from django.template import Context, Template
 from django.test import RequestFactory, override_settings
 from django.test.utils import isolate_apps
 
-from next.deps import ResolutionContext, resolver
+from next.deps import ResolutionContext, current_resolver
 from next.deps.cache import DependencyCache
 from next.partial import (
     KeysetPager,
@@ -905,7 +905,7 @@ class TestPagingProvider:
             return page.paginate(ROWS)
 
         request = _get(page=3)
-        resolved = resolver.resolve_dependencies(
+        resolved = current_resolver().resolve_dependencies(
             rows, request=request, _context_data={"page": "shadow"}
         )
         assert resolved == {"page": Paging(NUMBERS, request)}

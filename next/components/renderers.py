@@ -5,12 +5,11 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
-import threading
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol, cast, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, cast, override
 
 from django.http import HttpResponse
 from django.middleware.csrf import get_token
@@ -23,7 +22,8 @@ from django.template import (
 )
 from django.utils.functional import SimpleLazyObject
 
-from next.caches import DEFAULT_CACHE_SIZE, LruCache
+from next import djx
+from next.caches import DEFAULT_CACHE_SIZE, LruCache, lock
 from next.conf import fail_loudly
 from next.deps import ResolutionContext, render_dep_cache
 from next.deps.cache import DependencyCache, request_memo
@@ -48,7 +48,7 @@ from .access import GRANTED, OPEN, AccessDecision, decide
 from .boundaries import current_attempt
 from .context import component
 from .errors import ComponentContextConflictError, ComponentModuleImportError
-from .modules import last_load_error
+from .modules import component_load, last_load_error, load_component_module
 
 
 if TYPE_CHECKING:
@@ -57,13 +57,13 @@ if TYPE_CHECKING:
     from django.db.models import Model
     from django.http import HttpRequest
 
+    from next.assets import AssetCollector
+    from next.assets.serializers import JsContextSerializer
     from next.permissions.markers import AccessObject
-    from next.static import StaticCollector
-    from next.static.serializers import JsContextSerializer
 
     from .context import ContextFunction
     from .info import ComponentInfo
-    from .modules import Loaded, ModuleLoader
+    from .modules import Loaded
 
 
 # Prop names published by the call site, so a keyless context cannot take them.
@@ -87,9 +87,9 @@ _RESERVED_CONTEXT_KEYS = frozenset(
 SLOT_KEY_PREFIX = "slot_"
 
 
-def _compiled_template(text: str, path: Path) -> Template:
+def _compiled_template(text: str, path: Path, *, passes: bool) -> Template:
     """Return `text` compiled as the template at `path`, which its nodes name."""
-    return Template(text, origin=Origin(str(path)), name=str(path))
+    return djx.Template(text, origin=Origin(str(path)), name=str(path), passes=passes)
 
 
 class ComponentContext(DjangoTemplateContext):
@@ -197,9 +197,8 @@ class TemplateSource:
 class ComponentTemplateLoader:
     """Read template source from a `.djx` file or a `component` module string."""
 
-    def __init__(self, module_loader: ModuleLoader) -> None:
-        """Bind this loader to a shared `ModuleLoader`."""
-        self._module_loader = module_loader
+    passes: ClassVar[bool] = False
+    """Whether a compile runs the bound template passes, which only reuse repays."""
 
     def load_source(self, info: ComponentInfo) -> TemplateSource | None:
         """Return the template text for `info` with the file it came from.
@@ -212,7 +211,7 @@ class ComponentTemplateLoader:
                 return TemplateSource(text, info.template_path)
 
         if info.module_path is not None:
-            module = self._module_loader.load(info.module_path)
+            module = load_component_module(info.module_path)
             module_text: str | None = getattr(module, "component", None)
             if module_text is not None:
                 return TemplateSource(module_text, info.module_path)
@@ -229,7 +228,7 @@ class ComponentTemplateLoader:
         source = self.load_source(info)
         if source is None:
             return None
-        return _compiled_template(source.text, source.path)
+        return _compiled_template(source.text, source.path, passes=self.passes)
 
     def load_file(self, path: Path) -> Template | None:
         """Return the template compiled from the file at `path`, `None` when unreadable.
@@ -240,7 +239,7 @@ class ComponentTemplateLoader:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return None
-        return _compiled_template(text, path)
+        return _compiled_template(text, path, passes=self.passes)
 
     def clear(self) -> None:
         """Do nothing, because this loader holds no compiled state."""
@@ -281,17 +280,16 @@ def _source_stamps(info: ComponentInfo) -> dict[Path, int]:
 class CachedComponentTemplateLoader(ComponentTemplateLoader):
     """Reuse a compiled template until the file it was read from changes.
 
-    A render costs at most one `stat`, and a `component` string reloads via autoreload.
+    A render costs at most one `stat`, and a `component` string reloads with its module.
     """
 
-    def __init__(
-        self, module_loader: ModuleLoader, maxsize: int = DEFAULT_CACHE_SIZE
-    ) -> None:
-        """Bind this loader to a shared `ModuleLoader` with an empty LRU cache."""
-        super().__init__(module_loader)
+    passes: ClassVar[bool] = True
+
+    def __init__(self, maxsize: int = DEFAULT_CACHE_SIZE) -> None:
+        """Start with an empty LRU cache of at most `maxsize` compiled templates."""
         self._compiled: LruCache[_SourceKey, _CompiledTemplate] = LruCache(maxsize)
         # Taken around the cache mutations alone, never around a read or a parse.
-        self._lock = threading.Lock()
+        self._lock = lock()
 
     @override
     def load_template(self, info: ComponentInfo) -> Template | None:
@@ -346,7 +344,7 @@ class CachedComponentTemplateLoader(ComponentTemplateLoader):
             self._drop(key)
             return None
 
-        template = _compiled_template(source.text, source.path)
+        template = _compiled_template(source.text, source.path, passes=self.passes)
         # A subclass may read a file `ComponentInfo` does not name, so stat it here.
         stamp = stamps.get(source.path)
         if stamp is None:
@@ -475,7 +473,7 @@ class _ContextRun:
         self.request = request
         self.functions = functions
         self.position = 0
-        self.collector: StaticCollector | None = context_data.get(COLLECTOR_KEY)
+        self.collector: AssetCollector | None = context_data.get(COLLECTOR_KEY)
         self.guarded = _guarded_keys(context_data)
         self.cache = DependencyCache(backing_dict=dict(render_dep_cache(request)))
         self.stack: list[str] = []
@@ -733,11 +731,8 @@ class SimpleComponentRenderer:
 class CompositeComponentRenderer:
     """Uses `render()` in `component.py` when present, otherwise the template."""
 
-    def __init__(
-        self, module_loader: ModuleLoader, template_loader: ComponentTemplateLoader
-    ) -> None:
-        """Bind the renderer to shared module and template loaders."""
-        self._module_loader = module_loader
+    def __init__(self, template_loader: ComponentTemplateLoader) -> None:
+        """Bind the renderer to the shared template loader."""
         self._template_loader = template_loader
 
     def can_render(self, info: ComponentInfo) -> bool:
@@ -757,7 +752,7 @@ class CompositeComponentRenderer:
         module_path = info.module_path
         if module_path is None:
             return ""
-        loaded = self._module_loader.loaded(module_path)
+        loaded = component_load(module_path)
         memo = request_memo.get()
         if memo is None or not loaded.resolves:
             return self._render(info, module_path, loaded, context_data, request)
@@ -770,7 +765,7 @@ class CompositeComponentRenderer:
     def templated(self, info: ComponentInfo) -> bool:
         """Whether `info` renders its template, as its module names no `render`."""
         path = info.module_path
-        module = None if path is None else self._module_loader.loaded(path).module
+        module = None if path is None else load_component_module(path)
         return not callable(getattr(module, "render", None))
 
     def _render(

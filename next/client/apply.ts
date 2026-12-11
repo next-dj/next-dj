@@ -15,12 +15,12 @@ import {
   ATTR_ZONE,
   HEADER_ZONE,
   asString,
-  cssEscape,
   currentUrl,
   devReader,
   fire,
   isRecord,
   matching,
+  webUrl,
 } from "./protocol";
 import type { DevFlag, Diagnostics, PartialError } from "./protocol";
 import type { Navigate } from "./wire";
@@ -114,7 +114,6 @@ export interface UrlPatch {
   op: "url";
   href?: string;
   action?: string;
-  quiet?: boolean;
 }
 
 export interface VisitPatch {
@@ -162,35 +161,10 @@ export interface CustomPatch {
 
 export type Patch = BuiltinPatch | CustomPatch;
 
-// The built-in op names, kept in sync with the BuiltinPatch union. A custom op
-// under a built-in name never reaches the registry, the switch claims it.
-const BUILTIN_OPS = new Set<string>([
-  "morph",
-  "replace",
-  "inner",
-  "append",
-  "prepend",
-  "remove",
-  "refresh",
-  "event",
-  "layer.open",
-  "layer.close",
-  "toast",
-  "url",
-  "visit",
-  "context",
-  "meta",
-] satisfies BuiltinPatch["op"][]);
-
 // The opt-in for the per-node morph events, on the target or any of its ancestors.
 const MORPH_EVENTS = `[${ATTR_MORPH_EVENTS}]`;
 
 const INERT = /^(application\/([\w.-]+\+)?json|text\/((x-)?template|html|plain))$/i;
-
-// A predicate, not a boolean check, so #applyBuiltin keeps the per-op narrowing.
-function isBuiltin(patch: Patch): patch is BuiltinPatch {
-  return BUILTIN_OPS.has(patch.op);
-}
 
 // An op-less record is dropped at the boundary like any other malformed op.
 export function isPatch(value: unknown): value is Patch {
@@ -272,7 +246,6 @@ export interface AssetBridge {
   loadCss(manifest: readonly Asset[], done: () => void, zones?: string[]): void;
   loadJs(manifest: readonly Asset[]): void;
   versionMismatch(envelopeVersion: string, url: string, zones?: string[]): boolean;
-  acceptVersion(envelopeVersion: string): void;
 }
 
 /** A mount callback run over every inserted subtree, the DOMContentLoaded stand-in. */
@@ -315,7 +288,7 @@ interface ApplyState {
   touched: Element[];
   // The meta and url ops, held for the commit phase so their order in the envelope
   // cannot decide which history entry receives the title.
-  head: HeadPatch | undefined;
+  head?: HeadPatch;
   intents: Intent[];
 }
 
@@ -343,6 +316,7 @@ export interface ApplyOptions {
 /** The apply hooks of the chunks, each list in the order the runtime runs it. */
 export interface ApplyHooks {
   before: readonly ((detail: BeforeApply) => void)[];
+  ops: readonly ((targets: readonly Element[]) => void)[];
   applied: readonly ((applied: Applied) => void)[];
 }
 
@@ -391,6 +365,8 @@ export interface ApplyDeps {
   // The current URL for the version safeguard. Absent, the document location is used.
   here?: () => string;
   slot?: (target: Target) => Bounds | undefined;
+  // The token store a csrf meta rotates with the form inputs. Absent, only they rotate.
+  rotate?: (csrf: NonNullable<Envelope["csrf"]>) => void;
   // The hooks of the chunks, run before each public event. Absent, none run.
   hooks?: ApplyHooks;
 }
@@ -433,12 +409,12 @@ export function isWellFormedAsset(
 /** Narrow an unknown JSON value into an Envelope, collapsing absent meta. */
 export function parseEnvelope(raw: unknown, diagnostics?: Diagnostics): Envelope {
   if (!isRecord(raw)) {
-    throw new TypeError("partial envelope is not an object");
+    throw new TypeError("envelope is not an object");
   }
   const wire: RawEnvelope = raw;
   const version = asString(wire.version);
   if (version === undefined) {
-    throw new TypeError("partial envelope is missing version");
+    throw new TypeError("envelope has no version");
   }
   // Ops without a verb are dropped, so none throws mid-apply over a half-mutated DOM.
   const ops = Array.isArray(wire.ops) ? wire.ops.filter(isPatch) : [];
@@ -460,7 +436,147 @@ export function parseEnvelope(raw: unknown, diagnostics?: Diagnostics): Envelope
   return envelope;
 }
 
+type Verb = (applier: Applier, patch: Patch, state: ApplyState) => void;
+
+// One handler per member of the BuiltinPatch union, each typed by its own variant.
+type Verbs = {
+  [K in BuiltinPatch["op"]]: (
+    applier: Applier,
+    patch: BuiltinPatch & { op: K },
+    state: ApplyState,
+  ) => void;
+};
+
 export class Applier {
+  // A custom op under a built-in name never reaches the registry, the verb claims it.
+  static readonly #verbs: Verbs = {
+    // The default verb, parsing and neutralising content then morphing the live
+    // target. extract carves the target node out of a full document.
+    morph(applier, patch, state) {
+      const options: MorphOptions = {
+        isDirty: state.isDirty,
+        isTouched: applier.#isTouched,
+        keyed: applier.#diagnostics()?.keyed,
+        styled: state.styled,
+      };
+      const html = patch.html ?? "";
+      const bounds = applier.#bounds(patch.target);
+      if (bounds) {
+        options.events = bounds[0].closest(MORPH_EVENTS) !== null;
+        morphRange(bounds, applier.#fragment(patch), options);
+        state.touched.push(...between(bounds));
+        return;
+      }
+      const node = applier.#resolve(patch.target, state);
+      if (node === null) return;
+      options.events = node.closest(MORPH_EVENTS) !== null;
+      const content =
+        patch.extract === true
+          ? applier.#extract(html, patch.target, state)
+          : applier.#fragment(patch);
+      // A root-tag change recreates the node, so morph returns the live root to
+      // mark, not the detached original the mount pass would skip.
+      const result = morph(node, content, {
+        ...options,
+        mode:
+          patch.target?.boundary === undefined || node.hasAttribute(ATTR_ADOPTED)
+            ? "node"
+            : "children",
+      });
+      state.touched.push(result);
+    },
+    replace(applier, patch, state) {
+      const node = applier.#resolve(patch.target, state);
+      if (node === null) return;
+      const fragment = applier.#fragment(patch);
+      // Every root element captured before the fragment empties into the
+      // document, so the mount pass revives each replacement, not only the first.
+      const inserted = Array.from(fragment.children);
+      fireRemoved(node);
+      node.replaceWith(fragment);
+      state.touched.push(...inserted);
+    },
+    inner(applier, patch, state) {
+      const node = applier.#resolve(patch.target, state);
+      if (node === null) return;
+      const fragment = applier.#fragment(patch);
+      // Each old child detaches when the contents swap, so each child element
+      // gets its own next:removed while it is still connected.
+      for (const child of Array.from(node.children)) fireRemoved(child);
+      node.replaceChildren(fragment);
+      state.touched.push(node);
+    },
+    append: (applier, patch, state) => applier.#merge(patch, state),
+    prepend: (applier, patch, state) => applier.#merge(patch, state),
+    remove(applier, patch, state) {
+      const node = applier.#resolve(patch.target, state);
+      if (node === null) return;
+      fireRemoved(node);
+      node.remove();
+    },
+    // refresh re-GETs the zone with its own cookies, against the page that owns
+    // the zone so a base-page zone refreshes even while a modal holds the address
+    // bar. A zone absent from the DOM falls back to the current URL.
+    refresh(applier, patch, state) {
+      const zone = patch.zone ?? patch.target?.zone;
+      if (zone === undefined) return;
+      const node = applier.#resolve({ zone }, state);
+      const layers = applier.#layers();
+      const url =
+        node !== null && layers !== undefined ? layers.urlFor(node) : applier.#here();
+      applier.#refresh?.({ url, zone, headers: { [HEADER_ZONE]: zone } });
+    },
+    event(applier, patch) {
+      if (patch.name === undefined) return;
+      const detail = isRecord(patch.detail) ? patch.detail : {};
+      applier.#emit(patch.name, detail, false);
+    },
+    // An href without a zone names no container, the same rule the server
+    // builder enforces, so the malformed op stays a no-op.
+    "layer.open"(applier, patch) {
+      if (patch.href !== undefined && patch.zone === undefined) return;
+      applier.#layers()?.open(null, patch.href, patch.zone);
+    },
+    "layer.close"(applier, patch) {
+      // Only an explicit close patch reaches the stack, so a validation error, which
+      // addresses no layer, leaves the modal open.
+      applier.#layers()?.close({
+        result: patch.result,
+        dismiss: patch.dismiss === true,
+        ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
+      });
+    },
+    // The item joins the mount pass like any inserted node, so onMount enhances it.
+    toast(applier, patch, state) {
+      if (patch.text === undefined) return;
+      const item = applier.#layers()?.toast(patch.text, patch.variant ?? "info");
+      if (item !== undefined) state.touched.push(item);
+    },
+    // History from a server-validated href: push or replace, never authored.
+    url(applier, patch, state) {
+      if (patch.href === undefined) return;
+      const action = patch.action === "replace" ? "replace" : "push";
+      state.intents.push({ href: patch.href, action });
+    },
+    // A redirect is a hard navigation, not a history push. The same seam carries
+    // an external redirect, the client does not branch on the external flag. Only an
+    // http or https target navigates, location.assign would run a javascript: URL.
+    visit(applier, patch) {
+      if (patch.href === undefined) return;
+      const target = webUrl(patch.href, applier.#document);
+      if (target !== undefined) applier.#navigate()?.(target);
+    },
+    // Merging into the client context fires context-updated, so islands react.
+    context(applier, patch) {
+      if (isRecord(patch.data)) applier.#mergeContext(patch.data);
+    },
+    // A later meta op overrides an earlier one tag by tag. One with no readable tag is
+    // dropped, so it cannot mark a layer as titled.
+    meta(applier, patch, state) {
+      const head = readPatch(patch);
+      if (Object.keys(head).length > 0) state.head = { ...state.head, ...head };
+    },
+  };
   readonly #ops = new Map<string, OpHandler>();
   readonly #dispatch: (event: string, detail: Record<string, unknown>) => void;
   readonly #mergeContext: (data: Record<string, unknown>) => void;
@@ -475,6 +591,7 @@ export class Applier {
   readonly #refresh: ZoneFetch | undefined;
   readonly #here: () => string;
   readonly #slot: (target: Target) => Bounds | undefined;
+  readonly #rotate: ApplyDeps["rotate"];
   readonly #hooks: ApplyHooks;
   readonly #dev: () => boolean;
   readonly #diagnostics: () => Diagnostics | undefined;
@@ -499,7 +616,8 @@ export class Applier {
     this.#refresh = deps.refresh;
     this.#here = deps.here ?? (() => currentUrl(this.#document));
     this.#slot = deps.slot ?? (() => undefined);
-    this.#hooks = deps.hooks ?? { before: [], applied: [] };
+    this.#rotate = deps.rotate;
+    this.#hooks = deps.hooks ?? { before: [], ops: [], applied: [] };
     TEST: this._reset = () => {
       this.#ops.clear();
       this.#holds.clear();
@@ -533,7 +651,6 @@ export class Applier {
       isCurrent,
       styled: options.styled === true,
       touched: [],
-      head: undefined,
       intents: [],
     };
     const roots = (op: Patch): Element[] => {
@@ -587,6 +704,10 @@ export class Applier {
         return;
       }
       options.before?.();
+      // Resolved once more for the hooks of the ops, right ahead of the first op.
+      let targets: Element[] | undefined;
+      for (const hook of this.#hooks.ops)
+        hook((targets ??= envelope.ops.flatMap(roots)));
       boundaries = undefined;
       this.#runOps(envelope, state, done);
     };
@@ -634,7 +755,6 @@ export class Applier {
       if (envelope.csrf) this.#rotateCsrf(envelope.csrf);
       // JS after the ops, so the target DOM is in place. Each URL runs once.
       this.#assets()?.loadJs(envelope.assets);
-      this.#assets()?.acceptVersion(envelope.version);
       mountNodes(state.touched, this.#mount);
       applied = { envelope, ok, nodes: state.touched };
       for (const hook of this.#hooks.applied) hook(applied);
@@ -662,16 +782,15 @@ export class Applier {
 
   // Returns false for an unknown verb, a thrown op is caught by the caller.
   #applyOp(patch: Patch, state: ApplyState): boolean {
-    // Built-ins first, so the switch narrows each verb and the remaining patch
-    // narrows to CustomPatch for the handler with no cast.
-    if (isBuiltin(patch)) {
-      this.#applyBuiltin(patch, state);
+    // Built-ins first, an own key so a prototype name never reads as a verb.
+    if (Object.hasOwn(Applier.#verbs, patch.op)) {
+      (Applier.#verbs[patch.op as BuiltinPatch["op"]] as Verb)(this, patch, state);
       return true;
     }
     // A custom op shares this apply path and ApplyContext with the built-ins.
     const handler = this.#ops.get(patch.op);
     if (handler !== undefined) {
-      handler(patch, this.#context(), state.touched);
+      handler(patch as CustomPatch, this.#context(), state.touched);
       return true;
     }
     // An unknown verb is a single skipped op, never a poisoned envelope.
@@ -695,55 +814,6 @@ export class Applier {
     );
   }
 
-  // A switch, not the registry, so each built-in verb keeps its static variant.
-  #applyBuiltin(patch: BuiltinPatch, state: ApplyState): void {
-    switch (patch.op) {
-      case "morph":
-        this.#morph(patch, state);
-        return;
-      case "replace":
-        this.#replace(patch, state);
-        return;
-      case "inner":
-        this.#inner(patch, state);
-        return;
-      case "append":
-      case "prepend":
-        this.#merge(patch, state);
-        return;
-      case "remove":
-        this.#remove(patch, state);
-        return;
-      case "refresh":
-        this.#refreshOp(patch, state);
-        return;
-      case "event":
-        this.#event(patch);
-        return;
-      case "layer.open":
-        this.#layerOpen(patch);
-        return;
-      case "layer.close":
-        this.#layerClose(patch);
-        return;
-      case "toast":
-        this.#toast(patch, state);
-        return;
-      case "url":
-        this.#url(patch, state);
-        return;
-      case "visit":
-        this.#visit(patch);
-        return;
-      case "context":
-        this.#contextOp(patch);
-        return;
-      case "meta":
-        this.#meta(patch, state);
-        return;
-    }
-  }
-
   #context(): ApplyContext {
     return {
       dispatch: this.#dispatch,
@@ -753,128 +823,14 @@ export class Applier {
     };
   }
 
-  // An href without a zone names no container, the same rule the server
-  // builder enforces, so the malformed op stays a no-op.
-  #layerOpen(patch: LayerOpenPatch): void {
-    if (patch.href !== undefined && patch.zone === undefined) return;
-    this.#layers()?.open(null, patch.href, patch.zone);
-  }
-
-  #layerClose(patch: LayerClosePatch): void {
-    // Only an explicit close patch reaches the stack, so a validation error, which
-    // addresses no layer, leaves the modal open.
-    this.#layers()?.close({
-      result: patch.result,
-      dismiss: patch.dismiss === true,
-      ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
-    });
-  }
-
-  // The item joins the mount pass like any inserted node, so onMount enhances it.
-  #toast(patch: ToastPatch, state: ApplyState): void {
-    if (patch.text === undefined) return;
-    const item = this.#layers()?.toast(patch.text, patch.variant ?? "info");
-    if (item !== undefined) state.touched.push(item);
-  }
-
-  // History from a server-validated href: push or replace, never authored.
-  #url(patch: UrlPatch, state: ApplyState): void {
-    if (patch.href === undefined) return;
-    const action = patch.action === "replace" ? "replace" : "push";
-    state.intents.push({ href: patch.href, action, quiet: patch.quiet === true });
-  }
-
-  // A redirect is a hard navigation, not a history push. The same seam carries
-  // an external redirect, the client does not branch on the external flag.
-  #visit(patch: VisitPatch): void {
-    if (patch.href !== undefined) this.#navigate()?.(patch.href);
-  }
-
-  // Merging into the client context fires context-updated, so islands react.
-  #contextOp(patch: ContextPatch): void {
-    if (isRecord(patch.data)) this.#mergeContext(patch.data);
-  }
-
-  // A later meta op overrides an earlier one tag by tag. One with no readable tag is
-  // dropped, so it cannot mark a layer as titled.
-  #meta(patch: MetaPatch, state: ApplyState): void {
-    const head = readPatch(patch);
-    if (Object.keys(head).length > 0) state.head = { ...state.head, ...head };
-  }
-
-  // The default verb, parsing and neutralising content then morphing the live
-  // target. extract carves the target node out of a full document.
-  #morph(patch: MorphPatch, state: ApplyState): void {
-    const options: MorphOptions = {
-      isDirty: state.isDirty,
-      isTouched: this.#isTouched,
-      keyed: this.#diagnostics()?.keyed,
-      styled: state.styled,
-    };
-    const html = patch.html ?? "";
-    const bounds = this.#bounds(patch.target);
-    if (bounds) {
-      options.events = bounds[0].closest(MORPH_EVENTS) !== null;
-      morphRange(bounds, this.#fragment(patch), options);
-      state.touched.push(...between(bounds));
-      return;
-    }
-    const node = this.#resolve(patch.target, state);
-    if (node === null) return;
-    options.events = node.closest(MORPH_EVENTS) !== null;
-    const content =
-      patch.extract === true
-        ? this.#extract(html, node, patch.target, state)
-        : this.#fragment(patch);
-    if (content === null) return;
-    // A root-tag change recreates the node, so morph returns the live root to
-    // mark, not the detached original the mount pass would skip.
-    const result = morph(node, content, {
-      ...options,
-      mode:
-        patch.target?.boundary === undefined || node.hasAttribute(ATTR_ADOPTED)
-          ? "node"
-          : "children",
-    });
-    state.touched.push(result);
-  }
-
-  // Carve the target node out of a full-document reply, still script-neutralised.
-  #extract(
-    html: string,
-    target: Element,
-    patchTarget: Target | undefined,
-    state: ApplyState,
-  ): Element | null {
+  // Carve the target node out of a full-document reply, still script-neutralised. A
+  // reply that holds no such node fails the op, as any other node of it is another one.
+  #extract(html: string, target: Target | undefined, state: ApplyState): Element {
     const parsed = new DOMParser().parseFromString(html, "text/html");
-    const found =
-      this.#resolveIn(parsed, patchTarget, state) ?? matchByTag(parsed, target);
-    if (found === null) return null;
-    this.#neutraliseScripts(found, patchTarget);
+    const found = this.#resolveIn(parsed, target, state);
+    if (found === null) throw new Error("no node at the target");
+    this.#neutraliseScripts(found, target);
     return found;
-  }
-
-  #replace(patch: ReplacePatch, state: ApplyState): void {
-    const node = this.#resolve(patch.target, state);
-    if (node === null) return;
-    const fragment = this.#fragment(patch);
-    // Every root element captured before the fragment empties into the
-    // document, so the mount pass revives each replacement, not only the first.
-    const inserted = Array.from(fragment.children);
-    fireRemoved(node);
-    node.replaceWith(fragment);
-    state.touched.push(...inserted);
-  }
-
-  #inner(patch: InnerPatch, state: ApplyState): void {
-    const node = this.#resolve(patch.target, state);
-    if (node === null) return;
-    const fragment = this.#fragment(patch);
-    // Each old child detaches when the contents swap, so each child element
-    // gets its own next:removed while it is still connected.
-    for (const child of Array.from(node.children)) fireRemoved(child);
-    node.replaceChildren(fragment);
-    state.touched.push(node);
   }
 
   // append and prepend dedupe rows under the patch's mode, replacing a matching
@@ -947,32 +903,6 @@ export class Applier {
     }
   }
 
-  #remove(patch: RemovePatch, state: ApplyState): void {
-    const node = this.#resolve(patch.target, state);
-    if (node === null) return;
-    fireRemoved(node);
-    node.remove();
-  }
-
-  // refresh re-GETs the zone with its own cookies, against the page that owns
-  // the zone so a base-page zone refreshes even while a modal holds the address
-  // bar. A zone absent from the DOM falls back to the current URL.
-  #refreshOp(patch: RefreshPatch, state: ApplyState): void {
-    const zone = patch.zone ?? patch.target?.zone;
-    if (zone === undefined) return;
-    const node = this.#resolve({ zone }, state);
-    const layers = this.#layers();
-    const url =
-      node !== null && layers !== undefined ? layers.urlFor(node) : this.#here();
-    this.#refresh?.({ url, zone, headers: { [HEADER_ZONE]: zone } });
-  }
-
-  #event(patch: EventPatch): void {
-    if (patch.name === undefined) return;
-    const detail = isRecord(patch.detail) ? patch.detail : {};
-    this.#emit(patch.name, detail, false);
-  }
-
   // Parse through <template> and neutralise every script before the node reaches
   // the live document, so no server html can run a script through a patch. Content a
   // chunk already parsed is neutralised the same way.
@@ -1024,7 +954,7 @@ export class Applier {
   ): Element | null {
     if (target === undefined) return null;
     if (target.zone !== undefined) {
-      return root.querySelector(`[${ATTR_ZONE}="${cssEscape(target.zone)}"]`);
+      return root.querySelector(`[${ATTR_ZONE}="${CSS.escape(target.zone)}"]`);
     }
     if (target.boundary !== undefined) {
       return root.getElementById(target.boundary);
@@ -1036,7 +966,7 @@ export class Applier {
       const [uid, name] = target.field;
       const form = this.#resolveForm(root, uid, state);
       if (form === null) return null;
-      return form.querySelector(`[name="${cssEscape(name)}"]`);
+      return form.querySelector(`[name="${CSS.escape(name)}"]`);
     }
     if (target.css !== undefined) {
       return root.querySelector(target.css);
@@ -1051,11 +981,11 @@ export class Applier {
     if (key !== undefined) {
       const scoped = this.#formQuery(
         root,
-        `[${ATTR_ACTION}="${cssEscape(uid)}"][${ATTR_KEY}="${cssEscape(key)}"]`,
+        `[${ATTR_ACTION}="${CSS.escape(uid)}"][${ATTR_KEY}="${CSS.escape(key)}"]`,
       );
       if (scoped !== null) return scoped;
     }
-    return this.#formQuery(root, `[${ATTR_ACTION}="${cssEscape(uid)}"]`);
+    return this.#formQuery(root, `[${ATTR_ACTION}="${CSS.escape(uid)}"]`);
   }
 
   // In the live document a modal form wins over a same-uid form under it.
@@ -1069,26 +999,21 @@ export class Applier {
   }
 
   // Rotate the CSRF token in every form of the document so unmorphed forms do
-  // not keep a stale token after a `rotate_token` in a layer login.
-  #rotateCsrf(csrf: { header: string; token: string }): void {
+  // not keep a stale token after a `rotate_token` in a layer login, and in the store
+  // with them, so the header of the next mutation never trails the inputs.
+  #rotateCsrf(csrf: NonNullable<Envelope["csrf"]>): void {
     const inputs = this.#document.querySelectorAll<HTMLInputElement>(
       'input[name="csrfmiddlewaretoken"]',
     );
     for (const input of inputs) {
       input.value = csrf.token;
     }
+    this.#rotate?.(csrf);
   }
 
   #emit(event: string, detail: Record<string, unknown>, cancelable: boolean): boolean {
     return fire(this.#document, this.#dispatch, event, detail, cancelable);
   }
-}
-
-// When the target is absent from the parsed document, fall back to the first
-// body element sharing the live target's tag, seated in its table context.
-function matchByTag(parsed: Document, target: Element): Element | null {
-  const tag = target.tagName.toLowerCase();
-  return parsed.body.querySelector(tag);
 }
 
 // The dedup key of a list row. "key" reads data-next-key then falls back to id, "id"

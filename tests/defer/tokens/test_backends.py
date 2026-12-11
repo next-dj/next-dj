@@ -38,7 +38,8 @@ from next.defer.tokens.carrier import BodyCarrier, HeaderCarrier
 from next.defer.tokens.props import DEFAULT_LIMIT
 from next.defer.tokens.seal import FERNET_INFO, PURPOSE, token_salt
 from next.defer.tokens.storage import STORE_SALT, cache_key
-from next.testing import FrozenClock, capture_signals, reset_failure_logs
+from next.diagnostics import reset_failure_logs
+from next.testing import FrozenClock, capture_signals
 from tests.support.crypto import install_crypto
 from tests.support.tokens import (
     KEY,

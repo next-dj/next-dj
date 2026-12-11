@@ -1,4 +1,5 @@
 from obs import metrics
+from obs.cdn import BABEL, REACT, REACT_DOM
 
 from next import context
 from next.pages import MetadataDict
@@ -6,11 +7,7 @@ from next.pages import MetadataDict
 
 metadata: MetadataDict = {"robots": {"index": False}}
 
-scripts = [
-    "https://unpkg.com/react@18/umd/react.production.min.js",
-    "https://unpkg.com/react-dom@18/umd/react-dom.production.min.js",
-    "https://unpkg.com/@babel/standalone@7/babel.min.js",
-]
+scripts = [REACT, REACT_DOM, BABEL]
 
 
 @context("totals", zone="overview-totals")
@@ -23,6 +20,6 @@ def totals() -> dict[str, int]:
         "pages_rendered": metrics.total_for_kind("pages.rendered"),
         "components_rendered": metrics.total_for_kind("components.rendered"),
         "actions_dispatched": metrics.total_for_kind("forms.action_dispatched"),
-        "html_injections": metrics.read_kind("static").get("html_injected", 0),
+        "html_injections": metrics.read_kind("assets").get("html_injected", 0),
         "boundary_failures": metrics.total_for_kind("boundaries.failed"),
     }

@@ -8,6 +8,8 @@ from django.template.base import NodeList
 from django.template.exceptions import TemplateSyntaxError
 from django.test import RequestFactory
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE
 from next.boundaries.failures import ErrorKind
 from next.components import tags as component_tags
 from next.components.trip import TripInput
@@ -22,8 +24,6 @@ from next.pages.nodes import PageBoundaryNode
 from next.pages.registry import PageContextRegistry
 from next.ports import render_deferred
 from next.seeding import COLLECTOR_KEY, TEMPLATE_PATH_KEY
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE
 from tests.components.sites import info_in, resolving
 from tests.pages.shells import (
     LEAF,
@@ -102,7 +102,7 @@ class TestPageJob:
         assert (html, failure) == ("<p>w</p>", None)
 
     def test_the_gate_runs_the_gated_callables_first(self, loading_file) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         context = Context(
             {GATE_KEY: shell_gate(loading_file, None), COLLECTOR_KEY: collector}
         )
@@ -354,14 +354,14 @@ class TestPageLoadingCalls:
             "{% component 'trip' x=1 %}{% component 'slow' defer='stream' %}"
         )
         forget_layout_texts()
-        collector = StaticCollector(bundle_url=lambda name: f"/s/next.{name}.min.js")
+        collector = AssetCollector(bundle_url=lambda name: f"/s/next.{name}.min.js")
         node = PageBoundaryNode(None, "div", NodeList(), loading)
         request = rf.get("/")
         request.user = AnonymousUser()
 
         with (
             resolving(infos),
-            mock.patch("next.static.ports.collect_component_assets", return_value=None),
+            mock.patch("next.assets.ports.collect_component_assets", return_value=None),
             deferring(request=request) as held,
         ):
             html, failure = PageJob(
@@ -408,7 +408,7 @@ class TestPageJobGuards:
         )
         with (
             resolving(infos),
-            mock.patch("next.static.ports.collect_component_assets", return_value=None),
+            mock.patch("next.assets.ports.collect_component_assets", return_value=None),
         ):
             return render_deferred(
                 lambda: template.render(context), collector=None, request=request

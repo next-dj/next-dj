@@ -12,7 +12,7 @@ from next.forms.checks import check_shared_page_forms
 from next.forms.checks.csrf import _posts_bare
 from next.forms.manager import form_action_manager
 from next.forms.nodes import FormNode
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import check_ids, routed, write_page
 
 
@@ -113,12 +113,12 @@ class TestRequiresRuntime:
     def test_the_declaration_is_recorded_in_the_registry(self, name: str) -> None:
         meta = form_action_manager.get_action_meta(name)
         assert meta is not None
-        assert meta.get("requires_runtime") is True
+        assert meta.requires_runtime is True
 
     def test_an_undeclared_action_carries_no_key(self) -> None:
         meta = form_action_manager.get_action_meta("bare_vote")
         assert meta is not None
-        assert "requires_runtime" not in meta
+        assert meta.requires_runtime is False
 
     @pytest.mark.parametrize(
         "body",
@@ -163,9 +163,9 @@ def _tree(tmp_path: Path, source: str, layout: str = "{% template %}") -> Path:
 
 @pytest.fixture()
 def _fresh_run():
-    reset_check_caches()
+    reset_framework()
     yield
-    reset_check_caches()
+    reset_framework()
 
 
 @pytest.mark.usefixtures("_fresh_run")

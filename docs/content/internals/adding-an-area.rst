@@ -18,7 +18,7 @@ What every area provides
 - A one-line module docstring at the top of every source module.
 - Type hints throughout, checked by mypy in strict mode.
 - A shallow layout of one-word modules.
-  A module grows into a package only when one concern splits across several bodies, as ``next/forms/dispatch/`` does with ``build``, ``permissions``, ``responses``, and ``wizard`` behind its façade.
+  A module grows into a package only when one concern splits across several bodies, as ``next/forms/dispatch/`` does with ``effects``, ``permissions``, ``responses``, and ``wizard`` behind its façade.
 
 Recurring modules
 -----------------
@@ -28,7 +28,7 @@ An area adds a module when it owns the concern, not to complete a template.
 
 ``registry.py``
    An ordered list of registrations plus a dict index over it.
-   A ``_version`` counter joins it wherever a derived cache has to be invalidated.
+   Where a derived cache has to be invalidated, the registry subclasses ``next.caches.Registry``, whose ``version`` is drawn from the process-wide ``SERIALS`` source on every change.
 
 ``manager.py``
    A façade over the area with lazy backend initialisation.
@@ -87,18 +87,17 @@ A new area writes its ``manifest.py`` and joins that tuple, and nothing else in 
 
 .. code-block:: python
 
-   from next.manifest import Bind, Manifest
-   from next.ports import layer_loading_slot
+   from next.manifest import Manifest
 
    from . import checks, codes, signals
-   from .layers import stash_layers
+   from .layers import LayerPass
    from .lifecycle import PartialParticipant
    from .release import ReleaseScripts
 
    manifest = Manifest(
        "partial",
-       ports=(Bind(layer_loading_slot, stash_layers),),
        providers=(ReleaseScripts(),),
+       passes=(LayerPass(),),
        participants=(PartialParticipant(),),
        checks=checks,
        codes=codes,
@@ -120,7 +119,9 @@ The fields, all optional but the name.
 ``participants``
    The area's lifecycle participants.
 ``providers``
-   What the area adds to every rendered page through the static manager.
+   What the area adds to every rendered page through the asset manager.
+``passes``
+   What rewrites the HTML of every page render before its collector is final, ranked like the providers.
 ``checks``, ``codes``, ``signals``
    The area's checks module, which joins ``NextFrameworkConfig.check_modules``, its codes module, which joins ``CODE_MODULES`` of ``next.apps.areas``, and its signals module, whose every signal ``next.signals`` re-exports.
 
@@ -161,8 +162,8 @@ The rules of the module are these.
   The reference page renders it, and a constant without one fails the documentation build.
   Its one paragraph after the summary may run longer than other docstrings, since it is the whole reference entry, while a catalogue of keys or an example belongs in the settings reference.
 - A single backtick span in the docstring renders as code.
-- A number is never issued twice.
-  A code that stops being emitted leaves the module and its id goes into ``RETIRED``, a ``frozenset`` of ids never to be issued again.
+- A new code takes the number past the last one of its level, and so does a code whose condition changes.
+  A code that stops being emitted leaves the module, and its id is never reused, so a level keeps the gaps it leaves.
 - A code is declared in the area whose checks emit it, and exactly one module imports it, so a condition two modules report goes through a shared helper that takes the code as an argument, as the helpers of ``next.checks.common`` do.
 
 A check message is built only through a declared code, as ``E_TRANSACTION_DECLARES_NOTHING.emit(message, hint=hint, obj=obj)``.
@@ -173,17 +174,17 @@ An id quoted inside a message, a hint, or a docstring stays a plain literal stri
 
 - Only ``CheckCode.emit`` builds a check message.
 - Every ``CheckCode`` is built in a module listed in ``CODE_MODULES``, in the area whose manifest names it.
-- Each module passes ``next.testing.code_problems``, so an id sits under the label of its area, appears once, and runs from ``001`` without a gap in each level.
+- Each module passes ``next.testing.code_problems``, so an id sits under the label of its area, appears once, and has a number from ``001``.
 - A constant name carries the prefix of its level, and ``__all__`` lists exactly the constants of the module.
 - Every code is imported by exactly one other module of the framework, which proves a single place of use and not that a check emits it.
-- Every id written anywhere in the sources, tests, examples, and documentation names a live code, and none names a retired one.
+- Every id written anywhere in the sources, tests, examples, and documentation names a declared code.
 
 .. _internals-adding-an-area-participant:
 
 Taking part in the page request
 -------------------------------
 
-A feature that acts on a page request ships a participant in ``lifecycle.py``, an object with a ``name`` and three methods ``next.lifecycle.Participant`` describes.
+A feature that acts on a page request ships a participant in ``lifecycle.py``, an object with a ``name`` and the methods ``next.lifecycle.Participant`` describes.
 
 ``claim()``
    Returns a callable that tells a partial request of a kind the feature serves, or ``None``.
@@ -200,7 +201,7 @@ A share that returns ``None`` for a plain page keeps that page on the bare rende
 Legitimate deviations
 ---------------------
 
-Two existing areas depart from the recurring set on purpose.
+Some existing areas depart from the recurring set on purpose.
 
 - ``next/pages/`` ships no ``backends.py`` at all.
   Page loading offers no settings-driven choice between implementations, so a backend contract would guard nothing.
@@ -224,7 +225,7 @@ Starting point
 --------------
 
 Copy the closest existing area in spirit rather than an abstract template.
-The module map in :doc:`overview` shows what every area currently ships, and the contract above lists the parts a copy keeps.
+The package of that area under ``next/`` shows what it ships, the module map in :doc:`overview` explains the layouts the recurring names do not, and the contract above lists the parts a copy keeps.
 
 See also
 --------
@@ -232,4 +233,4 @@ See also
 .. seealso::
 
    :doc:`contributing-notes` for the conventions the framework code follows.
-   :doc:`overview` for the module map of every existing area.
+   :doc:`overview` for the subsystems and the layouts the recurring names do not explain.

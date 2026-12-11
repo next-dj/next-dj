@@ -23,8 +23,9 @@ from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import MISSING_ORIGIN
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.pages.loaders import _load_python_module
-from next.testing import NextClient
+from next.testing import NextClient, envelope_of
 from tests.support import bound_dependency, routed, write_page
+from tests.support.cases.admission import RAN
 
 
 _FAKE_FILE = "/fake/myapp/forms.py"
@@ -95,6 +96,11 @@ class _KwargsObjectForm(Form):
 class _ObjectStep(Form):
     """Single wizard step."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(required=False)
 
 
@@ -114,7 +120,7 @@ class _ObjectWizard(FormWizard):
 
 def _with_handler(handler: Callable[..., object]) -> ActionRegistration:
     return ActionRegistration(
-        name=_ACTION, file_path=_FAKE_FILE, scope="shared", handler=handler
+        name=_ACTION, file_path=_FAKE_FILE, scope="shared", handler=handler, public=True
     )
 
 
@@ -125,12 +131,17 @@ def _with_form(form_class: type[Form]) -> ActionRegistration:
         scope="shared",
         handler=_form_handler,
         form_class=form_class,
+        public=True,
     )
 
 
 def _with_wizard() -> ActionRegistration:
     return ActionRegistration(
-        name=_ACTION, file_path=_FAKE_FILE, scope="shared", wizard_class=_ObjectWizard
+        name=_ACTION,
+        file_path=_FAKE_FILE,
+        scope="shared",
+        wizard_class=_ObjectWizard,
+        public=True,
     )
 
 
@@ -262,3 +273,158 @@ class TestInvalidModelFormRerender:
         assert response.content == b"t:new"
         group.refresh_from_db()
         assert group.name == "t:new"
+
+
+_GUARDED_ZONE = """
+from django import forms
+from django.contrib.auth.models import Group
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+
+from next.deps import Depends, DObject
+from next.forms import Form, action
+from next.pages import context, page
+from next.partial import Patches
+from tests.support.cases.admission import RAN
+
+page.public()
+
+
+def verb(request: HttpRequest) -> str:
+    return request.method or ""
+
+
+@context("alive", guard=True)
+def alive(group: int, method: str = Depends(verb)) -> bool | HttpResponseRedirect:
+    row = Group.objects.filter(pk=group).first()
+    if row is None:
+        raise Http404
+    if row.name == "t:retired":
+        return HttpResponseRedirect("/retired/")
+    return True
+
+
+@context("label")
+def label(request: HttpRequest) -> str:
+    RAN.append(f"label {request.method}")
+    return request.method or ""
+
+
+@context("name")
+def name(request: HttpRequest, group: DObject[Group]) -> str:
+    RAN.append(f"name {request.method}")
+    return group.name
+
+
+class GroupNoteForm(Form):
+    note = forms.CharField()
+
+    class Meta:
+        abstract = True
+
+
+@action("group_note", form_class=GroupNoteForm)
+def group_note(form: GroupNoteForm) -> HttpResponse:
+    return HttpResponse("noted")
+
+
+@action("group_verb")
+def group_verb(method: str = Depends(verb)) -> HttpResponse:
+    return HttpResponse(method)
+
+
+@action("group_rename")
+def group_rename(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
+    RAN.append("handler")
+    group.name = "t:new"
+    group.save()
+    return Patches(request).morph(zone="shown").morph(zone="shown").response()
+
+
+@action("group_retire")
+def group_retire(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
+    group.name = "t:retired"
+    group.save()
+    return Patches(request).morph(zone="shown").response()
+
+
+@action("group_drop")
+def group_drop(request: HttpRequest, group: DObject[Group]) -> HttpResponse:
+    Group.objects.filter(pk=group.pk).delete()
+    return Patches(request).morph(zone="shown").response()
+"""
+
+_SHOWN = '<h1>group</h1>{% zone "shown" %}<p>{{ name }}</p>{% endzone %}'
+
+
+@pytest.fixture()
+def guarded_zone(tmp_path: Path, scoped_models: None) -> Generator[Group, None, None]:
+    """Route a page whose guard step reads the row its actions write."""
+    root = tmp_path / "pages"
+    _load_python_module(write_page(root, "[int:group]", _GUARDED_ZONE, body=_SHOWN))
+    RAN.clear()
+    with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"), routed(root):
+        yield Group.objects.create(name="t:old")
+
+
+@pytest.mark.django_db()
+class TestGuardStepValuesAcrossAHandler:
+    """A guard step is asked once before a handler and read again once it ran."""
+
+    def test_a_morph_after_the_write_shows_the_new_value(
+        self, guarded_zone: Group
+    ) -> None:
+        response = NextClient().post_action(
+            "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+        )
+        html = envelope_of(response).html_for_zone("shown")
+        assert "t:new" in html
+        assert "t:old" not in html
+
+    def test_the_dispatch_and_the_morph_share_one_ask(
+        self, guarded_zone: Group
+    ) -> None:
+        NextClient().post_action(
+            "group_rename", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+        )
+        assert RAN == [
+            "name GET",
+            "handler",
+            "label POST",
+            "name POST",
+            "label POST",
+            "name POST",
+        ]
+
+    def test_a_re_render_without_a_handler_reuses_only_the_guard_answers(
+        self, guarded_zone: Group
+    ) -> None:
+        response = NextClient().post_action(
+            "group_note", {"note": ""}, origin=f"/{guarded_zone.pk}/"
+        )
+        assert response["X-Next-Form"] == "invalid"
+        assert b"<p>t:old</p>" in response.content
+        assert RAN == ["name GET", "label POST"]
+
+    def test_a_handler_resolves_its_dependencies_on_the_post(
+        self, guarded_zone: Group
+    ) -> None:
+        response = NextClient().post_action(
+            "group_verb", {}, origin=f"/{guarded_zone.pk}/"
+        )
+        assert response.content == b"POST"
+
+    def test_a_guard_redirect_after_the_write_answers_as_a_fresh_get(
+        self, guarded_zone: Group
+    ) -> None:
+        response = NextClient().post_action(
+            "group_retire", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+        )
+        assert (response.status_code, response["Location"]) == (302, "/retired/")
+
+    def test_a_row_the_handler_deleted_answers_as_a_fresh_get(
+        self, guarded_zone: Group
+    ) -> None:
+        response = NextClient().post_action(
+            "group_drop", {}, origin=f"/{guarded_zone.pk}/", partial="shown"
+        )
+        assert response.status_code == 404

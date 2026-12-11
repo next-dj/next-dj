@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from next.utils import classify_dirs_entries, resolve_base_dir
 
 from .info import ComponentInfo, boundary_files
-from .modules import ModuleLoader
+from .modules import load_component_module
 
 
 if TYPE_CHECKING:
@@ -21,12 +21,6 @@ logger = logging.getLogger(__name__)
 
 class ComponentScanner:
     """Scan one folder for `.djx` files and composite component directories."""
-
-    def __init__(self, *, module_loader: ModuleLoader | None = None) -> None:
-        """Wire a module loader for composite `component.py` files."""
-        self._module_loader = (
-            module_loader if module_loader is not None else ModuleLoader()
-        )
 
     def scan_directory(
         self, directory: Path, scope_root: Path, scope_relative: str
@@ -71,7 +65,7 @@ class ComponentScanner:
             return None
         template_path: Path | None = comp_djx if comp_djx.exists() else None
         if comp_py.exists() and template_path is None:
-            mod = self._module_loader.load(comp_py)
+            mod = load_component_module(comp_py)
             if mod is not None and hasattr(mod, "component"):
                 template_path = comp_py
         return ComponentInfo(

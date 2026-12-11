@@ -29,7 +29,7 @@ while `NEXT_JS_OPTIONS["policy"]` keeps the runtime off every page.
 E_SCRIPT_CATEGORY_UNLISTED: Final = CheckCode("next.scripts.E005")
 """A script names a category `CONSENT["CATEGORIES"]` does not list.
 
-No visitor can grant it. Silent while `next.consent.E001` reports the list.
+No visitor can grant it. Silent while `next.consent.E007` reports the list.
 """
 
 E_SCRIPT_SRC_INVALID: Final = CheckCode("next.scripts.E006")
@@ -63,7 +63,7 @@ The block is on a composed page, a component it reaches, or a template it includ
 names the category by a literal. No visitor can grant it and the block always renders
 its `else` branch. A category named by a variable is not read, and under `DEBUG` a
 render logs such a category at most once every ten minutes. Silent while `CONSENT` is
-unset, which `next.scripts.W004` reports, or while `next.consent.E001` reports the list.
+unset, which `next.scripts.W004` reports, or while `next.consent.E007` reports the list.
 """
 
 W_SCRIPT_GATED_BLOCKING: Final = CheckCode("next.scripts.W002")

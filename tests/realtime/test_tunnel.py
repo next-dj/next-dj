@@ -16,6 +16,7 @@ from django.test import override_settings
 from django.urls import path as route
 from django.utils import translation
 
+from next.caches import FORK
 from next.forms.transport import ACTION_KIND, DISPATCHED_SCOPE_KEY, DispatchMark
 from next.realtime import application, tunnel as tunnel_module
 from next.realtime.asgi import WebSocketApp
@@ -1112,56 +1113,72 @@ def test_disabled_tunnel_reports_no_origin(caplog: pytest.LogCaptureFixture) -> 
     ]
 
 
-class TestDrain:
-    """Lifespan shutdown waits for the apps that closed sockets left running."""
+def test_waits_for_a_running_app() -> None:
+    finished: list[bool] = []
 
-    def test_waits_for_a_running_app(self) -> None:
-        finished: list[bool] = []
+    async def app() -> None:
+        await asyncio.sleep(0.01)
+        finished.append(True)
 
-        async def app() -> None:
-            await asyncio.sleep(0.01)
-            finished.append(True)
+    async def scenario() -> None:
+        task = asyncio.ensure_future(app())
+        tunnel_module._LIVE.add(task)
+        try:
+            await drain()
+        finally:
+            tunnel_module._LIVE.discard(task)
 
-        async def scenario() -> None:
-            task = asyncio.ensure_future(app())
-            tunnel_module._LIVE.add(task)
-            try:
+    asyncio.run(scenario())
+    assert finished == [True]
+
+
+def test_gives_up_after_the_tunnel_timeout() -> None:
+    async def scenario() -> bool:
+        task = asyncio.ensure_future(asyncio.sleep(5))
+        tunnel_module._LIVE.add(task)
+        try:
+            with override_settings(
+                NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"TIMEOUT": 0.01}}}
+            ):
                 await drain()
-            finally:
-                tunnel_module._LIVE.discard(task)
+            return task.done()
+        finally:
+            tunnel_module._LIVE.discard(task)
+            task.cancel()
 
-        asyncio.run(scenario())
-        assert finished == [True]
+    assert asyncio.run(scenario()) is False
 
-    def test_gives_up_after_the_tunnel_timeout(self) -> None:
-        async def scenario() -> bool:
-            task = asyncio.ensure_future(asyncio.sleep(5))
-            tunnel_module._LIVE.add(task)
-            try:
-                with override_settings(
-                    NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"TIMEOUT": 0.01}}}
-                ):
-                    await drain()
-                return task.done()
-            finally:
-                tunnel_module._LIVE.discard(task)
-                task.cancel()
 
-        assert asyncio.run(scenario()) is False
+def test_a_disabled_tunnel_waits_for_nothing() -> None:
+    async def scenario() -> bool:
+        task = asyncio.ensure_future(asyncio.sleep(5))
+        tunnel_module._LIVE.add(task)
+        try:
+            with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}}):
+                await drain()
+            return task.done()
+        finally:
+            tunnel_module._LIVE.discard(task)
+            task.cancel()
 
-    def test_a_disabled_tunnel_waits_for_nothing(self) -> None:
-        async def scenario() -> bool:
-            task = asyncio.ensure_future(asyncio.sleep(5))
-            tunnel_module._LIVE.add(task)
-            try:
-                with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}}):
-                    await drain()
-                return task.done()
-            finally:
-                tunnel_module._LIVE.discard(task)
-                task.cancel()
+    assert asyncio.run(scenario()) is False
 
-        assert asyncio.run(scenario()) is False
 
-    def test_no_running_app_returns_at_once(self) -> None:
-        asyncio.run(drain())
+def test_no_running_app_returns_at_once() -> None:
+    asyncio.run(drain())
+
+
+def test_a_forked_child_drains_none_of_the_parent_apps() -> None:
+    async def scenario() -> bool:
+        task = asyncio.ensure_future(asyncio.sleep(5))
+        tunnel_module._LIVE.add(task)
+        try:
+            FORK.move()
+            await drain()
+            return task.done()
+        finally:
+            tunnel_module._LIVE.discard(task)
+            task.cancel()
+
+    assert asyncio.run(scenario()) is False
+    assert not tunnel_module._LIVE

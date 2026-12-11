@@ -18,7 +18,6 @@ from typing import (
     NamedTuple,
     Protocol,
     TypeAliasType,
-    Union,
     cast,
     get_args,
     get_origin,
@@ -29,11 +28,12 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db.models import Model
 from django.http import Http404
 
-from next.caches import ROUTES
+from next.caches import FRAMEWORK, ROUTES, KeyedMemo
 
 from .cache import _CACHE_MISS, DependencyCache, render_dep_cache
 from .context import ResolutionContext
 from .errors import MissingKeyError, UnboundObjectError
+from .introspect import UNION_ORIGINS, cached_signature
 from .loader import Loader
 from .markers import DDependencyBase, unwrap_annotated
 from .providers import READS_NOTHING, ContextReads, RegisteredParameterProvider
@@ -158,7 +158,7 @@ def _names_object_in_form(annotation: object) -> bool:
     if isinstance(annotation, TypeAliasType):
         return names_object(annotation.__value__)
     origin = get_origin(annotation)
-    if isinstance(annotation, types.UnionType) or origin is Union:
+    if origin in UNION_ORIGINS:
         return any(map(names_object, get_args(annotation)))
     return origin is Annotated and names_object(get_args(annotation)[0])
 
@@ -467,15 +467,28 @@ def url_row(
     return _pk_row(_rows(model), meta.pk.to_python, raw, resolver, context, None)
 
 
-def scoped_model(model: type[Model]) -> bool:
-    """Whether rows of `model` load through `visible_to(scope)` in this project.
+_SCOPE_READS: Final[KeyedMemo[int, bool]] = KeyedMemo(depends=(FRAMEWORK,))
 
-    Both halves are needed, a `visible_to` on the default manager and a `scope`.
+
+def _scope_reads(resolver: DependencyResolver) -> bool:
+    """Return whether resolving the `scope` binding of `resolver` may read the request.
+
+    A binding whose every parameter `skips` drops compiles an empty plan, reading none.
     """
-    return (
-        scoped_query(model) is not None
-        and current_resolver().get_dependency(SCOPE_DEPENDENCY) is not None
-    )
+    bound = resolver.get_dependency(SCOPE_DEPENDENCY)
+    if bound is None:
+        return True
+    try:
+        signature = cached_signature(bound)
+    except (ValueError, TypeError):
+        return False
+    return not all(map(resolver.skips, signature.parameters.values()))
+
+
+def row_reads_request() -> bool:
+    """Return whether `url_row` may read more of its request than the user."""
+    resolver = current_resolver()
+    return _SCOPE_READS.get(resolver.version, lambda _version: _scope_reads(resolver))
 
 
 def scoped_row(

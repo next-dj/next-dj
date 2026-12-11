@@ -11,7 +11,9 @@ from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 
 from next.checks import NEXT, SEO, register
+from next.conf.shapes import is_int
 from next.diagnostics import Capture
+from next.grammar import is_dynamic_trail
 from next.seo.backends import PageTreeSitemapBackend, backend_path
 from next.seo.codes import (
     E_SITEMAP_ITEMS_TRAIL_UNROUTED,
@@ -34,7 +36,6 @@ from next.seo.sitemaps import (
     sitemap_languages,
 )
 from next.site.config import indexable_without_request
-from next.utils import is_dynamic_trail, is_int
 
 from .roots import (
     checked_noindex,

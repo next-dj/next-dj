@@ -9,7 +9,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.scopes import scope_value
-from next.utils import int_between, positive_number
+from next.conf.shapes import int_between, positive_number
 
 from .errors import BrokerConnectionError
 from .messages import Message, Position

@@ -15,13 +15,14 @@ from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Model
 from django.http import Http404, HttpRequest
-from django.test import Client, override_settings
+from django.test import override_settings
 
 from next.caches import ROUTES
 from next.deps import (
     DependencyResolver,
     Depends,
     DObject,
+    UnansweredParameterError,
     UnboundObjectError,
     UnknownDependencyError,
     objects,
@@ -50,15 +51,13 @@ from tests.support import (
     routed,
     write_page,
 )
-from tests.support.deps import counted
+from tests.support.deps import DEFERRED_ANNOTATIONS, counted
 
 
 PARENT = "permissions"
 _HELD = 3600.0
 
 UNRESOLVED_MODEL_SOURCE = """
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 from next.deps import DObject
@@ -72,8 +71,6 @@ def view(group: DObject[Group]) -> Group:
 """
 
 UNRESOLVED_REQUEST_SOURCE = """
-from __future__ import annotations
-
 from typing import TYPE_CHECKING
 
 from django.contrib.auth.models import Group
@@ -413,12 +410,23 @@ class TestCompileRefusals:
         [UNRESOLVED_MODEL_SOURCE, UNRESOLVED_REQUEST_SOURCE],
         ids=["model_unresolved", "other_hint_unresolved"],
     )
+    @pytest.mark.parametrize(
+        "header",
+        ["from __future__ import annotations\n", DEFERRED_ANNOTATIONS],
+        ids=["postponed", "deferred"],
+    )
     @pytest.mark.django_db()
     def test_an_unresolved_hint_raises_on_every_resolve(
-        self, resolver_class, scoped_models, outsiders, tmp_path: Path, source: str
+        self,
+        resolver_class,
+        scoped_models,
+        outsiders,
+        tmp_path: Path,
+        source: str,
+        header: str,
     ) -> None:
         module_file = tmp_path / "unresolved.py"
-        module_file.write_text(source)
+        module_file.write_text(header + source)
         module = _load_python_module(module_file)
         assert module is not None
         fresh = resolver_class()
@@ -715,6 +723,7 @@ class TestNestedRoutes:
         editors,
         render_framework,
         django_assert_num_queries,
+        client,
     ) -> None:
         root = _chain_tree(tmp_path / "pages")
         content_type = ContentType.objects.get_for_model(Group)
@@ -725,19 +734,19 @@ class TestNestedRoutes:
             bound_dependency(SCOPE_DEPENDENCY, tenant_scope),
             django_assert_num_queries(3),
         ):
-            response = Client().get(url)
+            response = client.get(url)
         assert response.status_code == 200
         assert response.content.decode() == "group/change_group/auth:editors"
         assert tenant_scope.calls == 1
 
     def test_the_middle_level_renders_its_own_chain(
-        self, tmp_path: Path, scoped_models, editors
+        self, tmp_path: Path, scoped_models, editors, client
     ) -> None:
         root = _chain_tree(tmp_path / "pages")
         content_type = ContentType.objects.get_for_model(Group)
         permission = Permission.objects.get(codename="change_group")
         with routed(root), bound_dependency(SCOPE_DEPENDENCY, lambda: "auth"):
-            response = Client().get(f"/{content_type.pk}/{permission.pk}/")
+            response = client.get(f"/{content_type.pk}/{permission.pk}/")
         assert response.status_code == 200
         assert response.content.decode() == "group/change_group"
 
@@ -765,6 +774,7 @@ class TestNestedRoutes:
         model: type[Model],
         codename: str | None,
         row: str | None,
+        client,
     ) -> None:
         root = _chain_tree(tmp_path / "pages")
         pks = [ContentType.objects.get_for_model(model).pk]
@@ -776,7 +786,7 @@ class TestNestedRoutes:
             routed(root, **render_framework),
             bound_dependency(SCOPE_DEPENDENCY, lambda: "auth"),
         ):
-            response = Client().get("/" + "".join(f"{pk}/" for pk in pks))
+            response = client.get("/" + "".join(f"{pk}/" for pk in pks))
         assert response.status_code == 404
 
 
@@ -790,7 +800,7 @@ class TestScopeOverride:
         ids=["member", "stranger", "own_tenant", "other_tenant"],
     )
     def test_one_pk_is_seen_by_one_scope_only(
-        self, tmp_path: Path, scoped_models, scope: str, status: int
+        self, tmp_path: Path, scoped_models, scope: str, status: int, client
     ) -> None:
         staff = Group.objects.create(name="acme:staff")
         member = User.objects.create(username="member")
@@ -800,7 +810,7 @@ class TestScopeOverride:
         write_page(root, "[int:group]", TWICE_PAGE)
         value = {"member": member, "stranger": stranger}.get(scope, scope)
         with routed(root), bound_dependency(SCOPE_DEPENDENCY, lambda: value):
-            response = Client().get(f"/{staff.pk}/")
+            response = client.get(f"/{staff.pk}/")
         assert response.status_code == status
 
     @pytest.mark.parametrize(
@@ -809,14 +819,13 @@ class TestScopeOverride:
         ids=["member", "stranger"],
     )
     def test_the_scope_may_read_the_request(
-        self, tmp_path: Path, scoped_models, username: str, status: int
+        self, tmp_path: Path, scoped_models, username: str, status: int, client
     ) -> None:
         staff = Group.objects.create(name="acme:staff")
         User.objects.create(username="member").groups.add(staff)
         User.objects.create(username="stranger")
         root = tmp_path / "pages"
         write_page(root, "[int:group]", TWICE_PAGE)
-        client = Client()
         client.force_login(User.objects.get(username=username))
 
         def scope(request: HttpRequest) -> object:
@@ -834,6 +843,7 @@ class TestScopeOverride:
         editors,
         render_framework,
         django_assert_num_queries,
+        client,
     ) -> None:
         root = tmp_path / "pages"
         write_page(root, "[int:group]", TWICE_PAGE)
@@ -842,7 +852,7 @@ class TestScopeOverride:
             bound_dependency(SCOPE_DEPENDENCY, tenant_scope),
             django_assert_num_queries(1),
         ):
-            response = Client().get(f"/{editors.pk}/")
+            response = client.get(f"/{editors.pk}/")
         assert response.content.decode() == "auth:editors|AUTH:EDITORS"
         assert tenant_scope.calls == 1
 
@@ -875,11 +885,12 @@ class TestNameProvidersRefuseObjects:
         assert provider.static_can_handle(param) is (None if claimed else False)
         assert provider.can_handle(param, context) is claimed
 
-    def test_an_explicit_resolver_leaves_the_parameter_unfilled(self, provider) -> None:
-        resolved = DependencyResolver(provider).resolve_dependencies(
-            _group, group=_RAW, _context_data={"group": _RAW}
-        )
-        assert resolved["group"] is None
+    def test_an_explicit_resolver_refuses_the_parameter(self, provider) -> None:
+        with pytest.raises(UnansweredParameterError, match='"group"') as caught:
+            DependencyResolver(provider).resolve_dependencies(
+                _group, group=_RAW, _context_data={"group": _RAW}
+            )
+        assert caught.value.suggestion is None
 
 
 def _without_object_provider(resolver: DependencyResolver) -> DependencyResolver:

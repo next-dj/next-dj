@@ -166,7 +166,7 @@ describe("createPartial surface", () => {
     });
     expect(first).toEqual([]);
     expect(second).toEqual(["/second/"]);
-    expect(visited).toEqual(["/away/"]);
+    expect(visited).toEqual([`${location.origin}/away/`]);
   });
 
   it("defineOp registers a custom verb reachable from apply", () => {
@@ -231,6 +231,53 @@ describe("createPartial surface", () => {
     await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     expect(new Headers(calls[1]!.headers).get("X-CSRFToken")).toBe("rotated");
+  });
+
+  it("a csrf meta applied outside a fetch rotates the inputs and the header as one", async () => {
+    document.body.innerHTML =
+      '<form><input name="csrfmiddlewaretoken" value="old"></form>';
+    const calls: RequestInit[] = [];
+    partial._configure({
+      document,
+      fetch: async (_url, init) => {
+        calls.push(init);
+        return patchesResponse();
+      },
+      navigate: () => {},
+    });
+    partial.setCsrf({ header: "X-CSRFToken", token: "old" });
+    partial.apply({
+      version: "",
+      ops: [],
+      csrf: { header: "X-CSRFToken", token: "rotated" },
+    });
+    await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
+    expect(document.querySelector("input")!.value).toBe("rotated");
+    expect(new Headers(calls[0]!.headers).get("X-CSRFToken")).toBe("rotated");
+  });
+
+  it("a csrf meta of an envelope a listener vetoed rotates no carrier of the token", async () => {
+    document.body.innerHTML =
+      '<form><input name="csrfmiddlewaretoken" value="old"></form>';
+    const calls: RequestInit[] = [];
+    const replies = [
+      '{"version":"v1","ops":[],"csrf":{"header":"X-CSRFToken","token":"rotated"}}',
+    ];
+    partial._configure({
+      document,
+      fetch: async (_url, init) => {
+        calls.push(init);
+        return patchesResponse(replies.shift());
+      },
+      navigate: () => {},
+    });
+    partial.setCsrf({ header: "X-CSRFToken", token: "old" });
+    const veto = (event: Event): void => event.preventDefault();
+    document.addEventListener("partial:before-apply", veto, { once: true });
+    await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
+    await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
+    expect(document.querySelector("input")!.value).toBe("old");
+    expect(new Headers(calls[1]!.headers).get("X-CSRFToken")).toBe("old");
   });
 
   it("parseHook reaches the applier for a foreign content-type", async () => {
@@ -829,6 +876,24 @@ describe("createPartial surface", () => {
     lazy.stream.scan(document);
     expect(ws.tags()).toBe(0);
     expect(source.opened).toHaveLength(1);
+    lazy._reset();
+  });
+
+  it("subscribes nothing for a listener taken off before the stream chunk lands", () => {
+    const stream = unloaded<SseFactory>("stream");
+    const on = vi.fn(() => () => undefined);
+    const lazy = createPartial({
+      ...chunkModules,
+      stream,
+      dispatch: () => undefined,
+      mergeContext: () => undefined,
+    });
+    lazy._configure({ document, source: mockSource().adapter });
+    document.head.innerHTML = "";
+    const off = lazy.stream.on("orders", "created", vi.fn());
+    off();
+    stream.land((deps) => ({ ...createSse(deps), on }));
+    expect(on).not.toHaveBeenCalled();
     lazy._reset();
   });
 
@@ -1791,6 +1856,62 @@ describe("Next.partial.submit", () => {
     expect(s.calls).toEqual([]);
   });
 
+  describe("the forms of one action", () => {
+    const row = (key: string): string =>
+      `<form id="${key || "bare"}" action="/_next/form/done/" data-next-action="done" ` +
+      `${key && `data-next-key="${key}"`}><button>Done</button></form>`;
+    const press = (id: string): boolean =>
+      document
+        .getElementById(id)!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    const events = (s: ReturnType<typeof answering>, name: string): unknown[] =>
+      s.dispatched.filter((d) => d.event === name).map((d) => d.detail);
+
+    it("post side by side when their keys differ", async () => {
+      document.body.innerHTML = row("r1") + row("r2");
+      const s = answering();
+      press("r1");
+      press("r2");
+      await flush();
+      expect(s.calls).toHaveLength(2);
+      expect(events(s, "partial:submit-start")).toHaveLength(2);
+      expect(events(s, "partial:submit-end")).toEqual([]);
+      for (const reply of s.replies.splice(0)) reply(patchesResponse());
+      await vi.waitFor(() =>
+        expect(events(s, "partial:submit-end")).toMatchObject([
+          { status: "ok" },
+          { status: "ok" },
+        ]),
+      );
+    });
+
+    it.each([
+      ["the form itself", "r1", 0],
+      ["its twin under the same key", "r1", 1],
+      ["a twin that carries no key either", "", 1],
+    ])("send one request for a second press on %s", async (_name, key, twin) => {
+      document.body.innerHTML = row(key) + row(key);
+      const s = answering();
+      const forms = [...document.querySelectorAll("form")];
+      const submit = (form: Element | undefined): boolean =>
+        form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      submit(forms[0]);
+      submit(forms[twin]);
+      await flush();
+      expect(s.calls).toHaveLength(1);
+      expect(events(s, "partial:submit-start")).toHaveLength(1);
+      expect(forms.map((form) => form.hasAttribute("data-next-pending"))).toEqual([
+        true,
+        false,
+      ]);
+      s.replies.shift()!(patchesResponse());
+      await vi.waitFor(() => expect(events(s, "partial:submit-end")).toHaveLength(1));
+      submit(forms[twin]);
+      await flush();
+      expect(s.calls).toHaveLength(2);
+    });
+  });
+
   it("locks an action on its key, so other keys never wait or drop", async () => {
     const s = answering();
     const move = (key: string) => s.partial.submit({ action: "/_next/form/m/", key });
@@ -1803,8 +1924,8 @@ describe("Next.partial.submit", () => {
     await expect(queued).resolves.toEqual({ status: "dropped", applied: false });
     const sent = s.dispatched.filter((d) => d.event === "partial:before-request");
     expect(sent.map((d) => d.detail.intent)).toMatchObject([
-      { uid: "card-1" },
-      { uid: "card-2" },
+      { uid: "/_next/form/m/" },
+      { uid: "/_next/form/m/" },
     ]);
     s.replies.shift()!(patchesResponse());
     s.replies.shift()!(patchesResponse());
@@ -2607,10 +2728,12 @@ describe("the router seams of the surface", () => {
     partial._configure({ reload });
     window.history.replaceState(null, "", "/x/");
     window.dispatchEvent(new PopStateEvent("popstate"));
-    const answer = vi.fn(() => "/x/");
+    const then = vi.fn();
+    const answer = vi.fn((): [string, () => void] => ["/x/", then]);
     kernelOf(partial).serve("pop", answer);
     window.dispatchEvent(new PopStateEvent("popstate"));
     expect(answer).toHaveBeenCalledTimes(1);
+    expect(then).toHaveBeenCalledTimes(1);
     expect(reload).not.toHaveBeenCalled();
   });
 
@@ -2628,12 +2751,61 @@ describe("the router seams of the surface", () => {
     expect(document.body.innerHTML).toBe("<!--a--><p>new</p><!--b-->");
   });
 
-  it("stamps the runtime headers on a request the router sends", () => {
+  it("sends a pagination link itself until a pager serves, then through the pager", async () => {
     const { partial } = makeSurface();
-    const headers = kernelOf(partial).headers({ "X-Next-Navigate": "1" });
-    expect(headers.get("X-Next-Request")).toBe("1");
-    expect(headers.get("X-Next-Navigate")).toBe("1");
-    expect(headers.has("Accept")).toBe(true);
+    const fetch = vi.fn(() => Promise.resolve(patchesResponse()));
+    partial._configure({ fetch });
+    document.body.innerHTML =
+      '<a href="/list/?page=2" data-next-merge="append" data-next-target="list">x</a>';
+    const link = document.querySelector("a")!;
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const page = vi.fn(() => Promise.resolve({ status: "ok" as const, applied: true }));
+    kernelOf(partial).serve("page", page);
+    link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(page).toHaveBeenCalledWith(link, {
+      url: "/list/?page=2",
+      zone: "list",
+      headers: { "X-Next-Merge": "append" },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("guards the leave of a chunk and the fallback of the wire as one", async () => {
+    const store = new Map<string, string>();
+    const session = {
+      get: (key: string) => store.get(key) ?? null,
+      set: (key: string, value: string) => void store.set(key, value),
+      remove: (key: string) => void store.delete(key),
+    };
+    window.history.replaceState(null, "", "/x/");
+    const reload = vi.fn();
+    const first = makeSurface().partial;
+    first._configure({ session });
+    expect(kernelOf(first).leave(location.href, reload)).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    const navigate = vi.fn();
+    const reloaded = makeSurface();
+    reloaded.partial._configure({
+      session,
+      navigate,
+      fetch: () => Promise.resolve(new Response("", { status: 409 })),
+    });
+    const outcome = await reloaded.partial.fetch({ url: "/x/", zone: "z" });
+    expect(outcome.status).toBe("error");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(kernelOf(reloaded.partial).leave(location.href, reload)).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("amends the address for a chunk without announcing a page view", () => {
+    const { partial } = makeSurface();
+    const navigated = vi.fn();
+    document.addEventListener("next:navigated", navigated, { once: true });
+    kernelOf(partial).amend("/x/?page=2", "replace");
+    document.removeEventListener("next:navigated", navigated);
+    expect(location.pathname + location.search).toBe("/x/?page=2");
+    expect(navigated).not.toHaveBeenCalled();
   });
 });
 

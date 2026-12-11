@@ -4,10 +4,10 @@ Client router
 =============
 
 The client router turns a click on a same-site link into a fetch of the next page, then swaps in only the part that changed.
-The layouts the old and the new page share stay on screen, with their scroll positions, open menus, typed values, and running media, and the server sends the slot of the deepest shared layout instead of a whole document.
-A page that cannot keep any layout still morphs its body in place, and a navigation the router cannot serve becomes an ordinary page load.
+The layouts the old and the new page share stay on screen, with their scroll positions, open menus, typed values, and running media.
+A navigation the router cannot serve becomes an ordinary page load.
 The router ships on by default, needs no markup, and degrades to plain links when JavaScript is off.
-By default it takes over only the links to pages of the file router, and a link to a plain Django view, the admin site, a file, or another application loads as a document with no request before it.
+A script bound to ``DOMContentLoaded`` runs once per document rather than once per navigation, so page scripts follow the idioms of :doc:`/content/topics/partial-rendering/co-located-js`.
 
 Every navigation renders the target page exactly as a document request would, through the same view, the same access rules, and the same context callables.
 The router changes only what travels back and what the browser does with it.
@@ -16,31 +16,69 @@ The router changes only what travels back and what the browser does with it.
    :local:
    :depth: 1
 
+.. _topics-router-minimum:
+
+Minimum to know
+---------------
+
+A project that keeps the router defaults needs the terms below.
+
+- A :term:`layout` the old and the new page share stays on screen, and the navigation swaps what lies inside it, see :doc:`layouts`.
+- A :term:`prefetch` fetches a page once the pointer rests on its link or the link gains focus, and a page whose context code acts on a visit turns it off, see :doc:`prefetch`.
+- An :term:`active link` carries ``aria-current="page"`` when it points at the current page, see :doc:`active-links`.
+- ``data-next-router="off"`` on an element keeps every link inside it a plain link, see `Opting out`_.
+
+The chrome digest, the route table of a visitor, the press of a link, intercepted links, and the extension seams are advanced, and the sections below cover each one.
+
+.. _topics-router-design:
+
+How the router is built
+-----------------------
+
+The deepest shared layout
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The file router knows the layout chain of every page, so the server can tell what two pages share.
+The browser declares the chain it shows, one layout id and chrome digest per layout, and the server sends the slot of the deepest layout whose id and digest match from the root.
+A layout is kept only when its rendered chrome matches, so the browser never keeps chrome the new page would draw differently.
+A page that keeps no layout morphs its body in place, see :doc:`layouts` for every outcome.
+
+The design has these costs.
+
+- The server still runs the access rules and context callables of the page on every navigation, and it draws the kept slot alone only when every layout of the chain holds fixed chrome, see :doc:`/content/internals/router-pipeline`.
+- A value that changes per page or per render in the chrome, such as the request path or a CSRF token in a ``<meta>`` tag, makes its layout diverge, and the navigation cuts at its parent.
+- Every layout carries slot markers while the router is on, and a layout whose placeholder cannot carry them is reported by :checkcode:`next.router.E002`.
+
+A route table per visitor
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The router decides at the click whether a URL belongs to a page, without a request per link, so the browser holds the URLconf as a route table.
+A table that listed every page would show a stranger the routes behind a login or a permission.
+Each visitor therefore gets the table of the pages their access opens, see `The table of a visitor`_.
+
+The design has these costs.
+
+- The browser fetches a table once and caches it for good under the digest of its content, and visitors who hold the same access share one table and one digest.
+- A table that differs per visitor is sent ``private``, so a shared cache stores only the table every visitor gets, and a document a shared cache may store names the table of a visitor who is not signed in.
+- The table shows the URL shape of every page the visitor may open and of each route in front of one.
+- A page the table hides or cannot carry loads as a document instead of a navigation.
+- After a sign-in through the router the table of the old session stays until the next document, so a page it lacks loads as a document once.
+
 When a link is taken over
 -------------------------
 
-The router listens for clicks and ``GET`` form submits on the document and takes one over when every condition below holds.
+Ordinary links need no configuration.
+A plain click on a same-origin link to a page of the file router becomes a navigation, and so does a ``GET`` form that submits to one.
+Everything else loads as the browser would load it, as in the cases below.
 
-- The click is a plain activation, the primary button with no modifier key on an ``<a href>`` whose ``target`` is empty or ``_self`` and which carries no ``download``, and no handler cancelled it first.
-- The link carries no ``rel="external"``.
-- The URL has the origin of the page, and it is not a fragment jump within the page shown, the same path and query with a ``#`` part.
-- No ancestor of the link, the link included, carries ``data-next-router="off"``, ``data-next-layer``, ``data-next-merge``, ``data-next-fetch``, ``data-next-retry``, or a ``data-next-reload`` outside a zone or a boundary wrapper.
-  The layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index` and :doc:`/content/topics/boundaries/index` keep their own behaviour.
-- The scope admits the URL, see `Which URLs the router owns`_.
-- The path starts with none of the excluded prefixes, which are the paths of ``STATIC_URL`` and ``MEDIA_URL``, the admin site when ``django.contrib.admin`` is installed and mounted, and every prefix ``ROUTER["EXCLUDE"]`` adds.
-- The tab has not already learned that the URL answers no navigation envelope, see `Answers that are no envelope`_.
+- A click with a modifier key, or on a link with ``download``, ``rel="external"``, or a ``target`` other than ``_self``.
+- A link to another origin, or a jump to a fragment of the page shown.
+- A link inside ``data-next-router="off"``, and the layer, pagination, boundary, and reload controls of :doc:`/content/topics/partial-rendering/index`.
+- A path under ``STATIC_URL``, ``MEDIA_URL``, the admin site, or a prefix of ``ROUTER["EXCLUDE"]``.
+- A link to a plain Django view under the default scope.
+- A ``POST`` form, which goes through its action in :doc:`/content/topics/forms/index`.
 
-A ``GET`` form follows the same rules when its ``target`` stays in the page and the form carries no ``data-next-*`` attribute, and its fields become the query of the action URL.
-The ``formmethod``, ``formtarget``, and ``formaction`` of the submit button win over the attributes of the form, and the name and value of the button join the query.
-A ``POST`` form is never a navigation, and an action goes through :doc:`/content/topics/forms/index`.
-Everything the router leaves alone loads as the browser would load it.
-
-The other ``data-next-*`` attributes a link may carry leave it to the router, and the link ends on the same page with the router on or off.
-A link carrying ``data-next-confirm`` is taken over once the prompt is accepted, and a refused prompt cancels the click before the router sees it.
-A ``data-next-target`` without ``data-next-merge``, and a link inside a polled or reloading zone, navigate as any other link.
-
-Until the page is idle the router runs without its ``intent`` bundle, so a navigation before then sends its request at the click with no prefetch, see :doc:`browser`.
-Scroll, focus, and snapshots never miss a navigation, because they ship in the router bundle itself.
+:ref:`ref-router-takeover` lists the exact conditions for links and forms, the ``data-next-*`` attributes included.
 
 .. _topics-router-scope:
 
@@ -50,11 +88,7 @@ Which URLs the router owns
 ``ROUTER["SCOPE"]`` decides which same-origin URLs the router takes over.
 
 ``"pages"``, the default
-   Only a URL a page of the file router answers.
-   The init payload names a route table, which the router bundle fetches once as it boots and the browser caches for good under the digest of its content.
-   The table lists the routes of the URLconf in resolution order, past the script prefix, each page as exactly the paths Django sends to it, and each route that is no page and may take a path from a page.
-   The first row that matches a path decides, as Django resolves it, and a path without its trailing slash is read again with one while ``APPEND_SLASH`` and ``CommonMiddleware`` redirect it.
-   Until the table loads no URL is owned, so a click in that moment loads a document.
+   Only a URL a page of the file router answers, as the route table of the visitor lists it.
    A link inside an element carrying ``data-next-router`` is owned whatever the table says.
 
 ``"all"``
@@ -66,29 +100,74 @@ Which URLs the router owns
 
 A route reload, a new page in development or a deploy, changes the digest, so the next document names the new table.
 A tab that still holds the old table loads a new page as a document, and a removed page answers outside ``2xx`` and loads hard as well.
+A URLconf that does not include ``next.urls`` has no table, so the router owns no URL there.
 
 A page backend that is not the file router tells its routes apart through ``PageBackend.serves_page()``.
 The default answers yes for a view the file router built and ``None`` for any other, and the router owns a ``None`` route the table carries exactly, so its first click sends a request and a URL that answers no envelope loads hard as under ``"all"``.
 A backend that knows a route is no page answers ``False``.
 
 The table carries a route exactly when it can, and otherwise errs toward a document, never toward a plain view.
-
-- The built-in converters ``str``, ``int``, ``slug``, ``uuid`` and ``path`` read as their own patterns, and so do the language prefixes of ``i18n_patterns``.
-- A converter of its own and a ``re_path()`` regex are carried when they use only syntax Python and JavaScript read alike, namely literals, ``.``, classes of ASCII characters and ranges, groups, alternation and quantifiers.
-  ``\d``, ``\w``, ``\s``, and ``\b`` are not carried, and neither are lookarounds, backreferences, inline flags, and characters outside ASCII.
-  Python reads the classes over Unicode and JavaScript over ASCII.
-- A ``re_path()`` regex has to open with ``^``, unless it ends an endpoint with ``$``, because Django otherwise finds it anywhere in the path.
-- The prefix of an include is carried when its match can end in one place only, a literal, a language prefix, or a ``path()`` route whose ``str``, ``int``, ``slug`` or ``uuid`` converters each stand before a literal character their pattern does not match, as in ``<int:id>/``.
-  Django does not go back into a prefix whose include holds no match, while a regex would.
-- A route with more than two repeats that cross a slash, such as three ``path`` converters, or with more than two repeats within one segment, is not carried, so no table row backtracks for long on a long link.
-
-A route the table cannot carry stands as a route that is no page, for every path under its literal start.
-Its page loads as a document, and so does a page after it under the same start, and :ref:`ref-system-checks` names each such page with :checkcode:`next.router.W007` and the reason.
+A route it cannot carry, such as a ``re_path()`` regex with ``\d``, loads its pages as documents, and :checkcode:`next.router.W007` names each such page with the reason.
 A built-in converter, a regex with ASCII classes such as ``[0-9]`` in place of ``\d``, or ``data-next-router`` on the links brings it back.
+:ref:`ref-router-table-carry` lists what the table carries.
 
-A converter of its own whose ``to_python()`` raises ``ValueError`` for a value its pattern matched passes the path on to the next route, which the table cannot see, so the router still takes that link.
-A path longer than 512 characters, script prefix included, and a path holding a control character or a line separator are never owned, and a URLconf that does not include ``next.urls`` has no table, so the router owns no URL there.
-The table is fetched by every visitor, so it shows the shape of each page route and of each route that sits in front of a page.
+.. _topics-router-visitor-table:
+
+The table of a visitor
+~~~~~~~~~~~~~~~~~~~~~~
+
+The table lists only the pages the visitor may open, judged by the part of each page rule that reads no row, so a stranger learns no route of a page behind a login or a permission.
+
+- A visitor who is not signed in gets the pages that ask no login, those under ``page.public()`` and, while no default login is on, those that declare nothing.
+- A signed-in visitor also gets the pages that ask a login and the pages whose model permissions they hold.
+  A permission on the row a URL names reads as the login alone, since the row is unknown until the page loads it.
+- A page whose ``page.py`` chain fails to import shows to no one.
+- A route the table cannot carry stands over its literal start only for a visitor who may open one of its pages, so the start of a hidden page never shows.
+  A cut include that also holds a view that is no page shows to everyone, and one holding several pages shows to a visitor who may open any one of them.
+- A route that is no page stays only while a page the visitor gets may take a path from it, which the router needs to load that path as a document.
+  A view of the project carries no rule the framework can read, so such a route is judged by the pages around it and not by its own access.
+- A route of a page backend that only guesses a page shows to everyone, since its rule is unknown.
+
+A page left out of the table loads as a document, and a page the visitor cannot open answers its login redirect or its ``403`` either way.
+When a later page of the table matches the path of a hidden page too, such as a catch-all, the router claims the path and fetches it, follows the login redirect of the hidden page to the login page, or loads its ``403`` as a document, see `Answers that are no envelope`_.
+The table keeps no row of the hidden page to stop it, since that row would show its route.
+:ref:`ref-router-route-table` records the endpoint and the cache headers of the table.
+
+.. _topics-router-visibility:
+
+Choosing the rows yourself
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``NEXT_FRAMEWORK["ROUTE_VISIBILITY"]`` names the class that decides which rows a visitor gets, ``"next.urls.PageRuleVisibility"`` by default.
+A project whose pages answer to roles, or to rules a permission backend such as ``django-rules`` judges, writes its own subclass of ``next.urls.RouteVisibility`` with the methods below.
+
+``gate(row)``
+   Returns who gets a ``ScopeRow``, ``True`` for everyone, ``False`` for no one, or a set of sets of names.
+   A visitor who holds every name of any one of those sets gets the row, so a row standing for several pages names one set per page.
+   ``row.files`` names the ``page.py`` of every route the row stands for, and is empty for a route of no page file.
+   The gates are read again whenever a page module reloads, so a gate follows the code and never a visitor or the database.
+
+``held(request, sets)``
+   Returns the sets of ``sets`` the visitor of ``request`` holds, and ``request`` is ``None`` for a visitor read as signed out.
+   ``sets`` lists each set a gate of the table names, once.
+   The table is held per answer, so two visitors holding the same sets share one table and one digest.
+
+.. code-block:: python
+
+   from next.urls import RouteVisibility
+
+   class RoleVisibility(RouteVisibility):
+       def gate(self, row):
+           staff = any("staff" in file.parts for file in row.files)
+           return frozenset({frozenset({"staff"})}) if staff else True
+
+       def held(self, request, sets):
+           user = getattr(request, "user", None)
+           roles = {"staff"} if getattr(user, "is_staff", False) else set()
+           return frozenset(names for names in sets if names <= roles)
+
+The gate decides only what the table shows, so a page still answers its own access.
+:checkcode:`next.urls.E023` reports a ``ROUTE_VISIBILITY`` path that names no usable ``RouteVisibility`` subclass.
 
 .. _topics-router-foreign:
 
@@ -165,7 +244,7 @@ A page opts out on the server with ``page.router(...)`` at the top of its ``page
    The page is kept out of the history snapshots described in :doc:`browser`, so Back to it always shows a fresh render.
    A page that shows data which must never reappear from memory uses it.
 
-Each flag defaults to ``True``, and a page with no call keeps all three.
+Each flag defaults to ``True``, and a page with no call keeps them all.
 The last call of a module wins, an edited ``page.py`` that drops the call stops applying it once the module loads again, a value that is no bool or a call inside a function raises when the module runs, and a call outside a ``page.py`` declares nothing and is reported as :checkcode:`next.router.E001`.
 
 Testing
@@ -190,7 +269,7 @@ The pages of this guide
 -----------------------
 
 :doc:`layouts`
-   Layout identity, the slot markers, the verified cut and its three outcomes, what makes a layout diverge, the kept zones of the chrome, streamed navigations, and the two backends behind the cut.
+   Layout identity, the slot markers, the verified cut and its outcomes, what makes a layout diverge, the kept zones of the chrome, streamed navigations, and the backends behind the cut.
 
 :doc:`browser`
    The router bundles and the history, with the scroll, the snapshots, and when they are dropped.
@@ -205,6 +284,34 @@ The pages of this guide
 
 :doc:`active-links`
    The marks the framework writes on navigation links to the current page and its ancestors, with the router on or off.
+
+.. _topics-router-extending:
+
+Extending the router
+--------------------
+
+The router is open where a project decides which URLs it owns and how a page answers, and closed where the browser and the server agree on a navigation.
+The seams below are documented under :doc:`/content/ref/index`, so each one is public API as :doc:`/content/misc/project-status` defines it.
+
+``ROUTER["CUT"]``, ``ROUTER["DIGEST"]``, and ``ROUTER["SHED"]``
+   Name the classes that decide how far a navigation keeps the layouts on screen, how a layout is digested, and when a prefetch yields to the load of the process, see :doc:`/content/ref/router`.
+
+``ROUTE_VISIBILITY`` and ``PageBackend.serves_page()``
+   Decide which routes the table of a visitor lists, see `Choosing the rows yourself`_ and `Which URLs the router owns`_.
+
+``router_clear(request, reason)``
+   Makes a response drop every snapshot and prefetched answer in the browser, the call an authentication flow of the project's own makes, see :doc:`sessions`.
+
+``navigation_rendered``, ``zone_shed``, ``router_cleared``, and ``router_backend_loaded``
+   Observe navigations on the server, see :doc:`/content/ref/signals`.
+
+The ``router:*`` events, ``next:navigated``, and ``Next.router.configure()``
+   Observe, cancel, or delay a navigation in the browser and replace the focus move and the announcement, see :doc:`browser`.
+
+A lifecycle participant
+   Takes part in every page request, navigations included, see :ref:`topics-extending-participants`.
+
+The ``X-Next-Router`` directives and the navigation envelope belong to the closed patch protocol, so a package cannot add a directive of its own and reacts to a navigation through the events above.
 
 Turning the router off
 ----------------------

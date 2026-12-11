@@ -12,7 +12,9 @@ from typing import Final, override
 
 from django.http import HttpRequest
 
-from next.caches import FORK, pure_cache
+from next.assets import ScriptInjectionPolicy, get_asset_manager
+from next.assets.nonce import CSP_MIDDLEWARE
+from next.caches import FORK, lock, pure_cache, rlock
 from next.compression.manager import compression_manager
 from next.conf.defer import backend_option, defer_count, defer_option, entry_options
 from next.conf.router import router_enabled
@@ -20,11 +22,10 @@ from next.pages.responses import shared_render
 from next.partial.headers import accepts_event_stream, partial_intent
 from next.partial.keys import NOSCRIPT_PARAM
 from next.requests import PrefetchDepth
-from next.static import ScriptInjectionPolicy, get_static_manager
-from next.static.nonce import CSP_MIDDLEWARE
 from next.utils import middleware_installed
 
 from .connections.facts import server_of
+from .executors import boundary_executors
 from .markers import Delivery, ServerKind
 from .probe import ServerFacts, server_facts
 from .signals import page_stream_declined
@@ -140,7 +141,7 @@ class StreamSlots:
 
     def __init__(self) -> None:
         """Start with no open stream."""
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._count = 0
         self._generation = 0
 
@@ -166,7 +167,7 @@ class StreamSlots:
 
     def forget(self) -> None:
         """Drop every slot, as a forked child holds none of its parent's streams."""
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._count = 0
         self._generation += 1
 
@@ -187,11 +188,11 @@ class RequestThreads:
 
     def __init__(self) -> None:
         """Start with no thread seen."""
+        self._lock = lock()
         self.forget()
 
     def forget(self) -> None:
         """Forget every thread, as a forked child runs none of its parent's."""
-        self._lock = threading.Lock()
         self._seen: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
     def note(self) -> None:
@@ -215,13 +216,13 @@ FORK.attach(request_threads.forget)
 def stream_limit(server: ServerKind) -> int:
     """Return how many streams may be open at once, `"auto"` derived from the server.
 
-    It is four per pool worker under ASGI, else half the request threads seen or set.
+    It is four per live pool worker under ASGI, else half the request threads seen.
     """
     value = defer_option("MAX_STREAMS")
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     if server is ServerKind.ASGI:
-        return _AUTO_PER_WORKER * defer_count("EXECUTOR", "OPTIONS", "MAX_WORKERS")
+        return _AUTO_PER_WORKER * boundary_executors.get().capacity().workers
     threads = max(defer_count("REQUEST_CONCURRENCY"), request_threads.count())
     return max(1, threads // 2)
 
@@ -277,7 +278,7 @@ def delivery_facts(request: HttpRequest) -> DeliveryFacts:
         partial=intent.partial,
         accepts_stream=accepts_event_stream(request),
         agent=request.META.get("HTTP_USER_AGENT", "")[:_AGENT_CHARS],
-        runtime=get_static_manager().script_builder().policy
+        runtime=get_asset_manager().script_builder().policy
         is not ScriptInjectionPolicy.DISABLED,
         speculative=_PREFETCH in request.META.get("HTTP_SEC_PURPOSE", ""),
         capacity=open_streams.open < stream_limit(server),
@@ -405,11 +406,11 @@ class InlineNotice:
 
     def __init__(self) -> None:
         """Start before the first response."""
+        self._lock = lock()
         self.forget()
 
     def forget(self) -> None:
         """Let the next response of each reason through, as a reload or a fork must."""
-        self._lock = threading.Lock()
         self._spent: set[str] = set()
 
     def take(self, reason: str) -> bool:

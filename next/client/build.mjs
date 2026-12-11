@@ -46,12 +46,12 @@ function buildId() {
 
 const generated = spawnSync(
   process.env.PYTHON ?? "python3",
-  ["next/static/protocol.py"],
+  ["next/assets/protocol.py"],
   {
     stdio: "inherit",
   },
 );
-if (generated.status !== 0) throw new Error("next/static/protocol.py failed");
+if (generated.status !== 0) throw new Error("next/assets/protocol.py failed");
 
 await build({
   entryPoints: ENTRIES,

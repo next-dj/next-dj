@@ -9,7 +9,7 @@ from typing import Any
 
 from django.conf import settings
 
-from next.caches import FORK
+from next.caches import FORK, lock
 
 from .hops import parent_loop, parent_tasks
 from .tasks import contextless
@@ -111,11 +111,11 @@ class BackgroundLoop:
 
     def __init__(self) -> None:
         """Hold no loop and no thread until `get` is called."""
+        self._lock = lock()
         self.forget()
 
     def forget(self) -> None:
-        """Drop the loop, its thread and the lock, as a forked child must."""
-        self._lock = threading.Lock()
+        """Drop the loop and its thread, as a forked child must."""
         self._running: _LoopThread | None = None
 
     def current(self) -> asyncio.AbstractEventLoop | None:

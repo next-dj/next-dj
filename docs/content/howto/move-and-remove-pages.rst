@@ -22,7 +22,7 @@ Install the redirects application
 The application needs ``django.contrib.sites`` and a ``SITE_ID``, and its middleware sits near the end of the stack so it sees the final 404.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS, SITE_ID and MIDDLEWARE settings
 
    INSTALLED_APPS = [
        "django.contrib.sites",
@@ -64,13 +64,13 @@ Renaming ``blog/pages/guides/`` to ``blog/pages/docs/`` moves every URL under it
 ``/guides/setup/`` now answers ``301 Moved Permanently`` with ``Location: /docs/setup/``.
 
 Move a page into or out of a route group
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A route group adds nothing to the URL or the URL name, see :ref:`topics-file-router-route-groups`.
 Moving ``blog/pages/login/`` to ``blog/pages/(auth)/login/`` keeps ``/login/`` and the name ``next:page_login``, so it needs no redirect and no ``Redirect`` row.
 The co-located assets are the exception.
 Their static logical names follow the file-system path and keep the group, so ``page.css`` of the moved page gets a new name and, under a manifest, a new hashed URL.
-A hand-written reference to the old name needs the update, see :ref:`topics-static-name-resolution-colocated`.
+A hand-written reference to the old name needs the update, see :ref:`topics-assets-name-resolution-colocated`.
 
 Follow a renamed slug
 ~~~~~~~~~~~~~~~~~~~~~

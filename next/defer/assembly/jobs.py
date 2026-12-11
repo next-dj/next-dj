@@ -3,15 +3,20 @@
 import asyncio
 import contextvars
 from collections.abc import AsyncGenerator, Generator, Iterator
-from concurrent.futures import Future
-from contextlib import aclosing, asynccontextmanager, closing, contextmanager
+from concurrent.futures import Future, InvalidStateError
+from contextlib import aclosing, asynccontextmanager, closing, contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from django.http import HttpRequest
 
+from next.boundaries.failures import ErrorKind
 from next.bridge.context import ContextSnapshot
+from next.bridge.deadline import due
 from next.bridge.loop import background_loop, running_loop
+from next.bridge.request import wait
+from next.caches import FORK
 from next.conf.compression import compression_settings
 from next.defer.connections import Outlived, capture_states, lane_facts, settle_request
 from next.defer.coordinator import Coordinator, Finish
@@ -31,10 +36,11 @@ from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.pages.responses import shared_render
 
-from .outcomes import Outcomes, warn_cut
+from .outcomes import Outcomes
 
 
 _closing: set[Future[None]] = set()
+FORK.attach(_closing.clear)
 
 
 class Holder(Protocol):
@@ -88,11 +94,47 @@ def _own_scope(
     return scope
 
 
+def _close_on(scope: RequestScope, loop: asyncio.AbstractEventLoop) -> Future[None]:
+    """Close `scope` on `loop` from any thread, its callbacks run even if cancelled.
+
+    The close starts eagerly, so a cancel that lands before it ran stops only its waits.
+    """
+    closed: Future[None] = Future()
+    closing = scope.close()
+
+    def begin() -> None:
+        task = asyncio.Task(closing, loop=loop, eager_start=True)
+        task.add_done_callback(partial(_settle_close, closed))
+        closed.add_done_callback(partial(_cancel_close, loop, task))
+
+    loop.call_soon_threadsafe(begin)
+    return closed
+
+
+def _settle_close(closed: Future[None], task: asyncio.Task[None]) -> None:
+    """Hand the outcome of the close `task` to the future its caller waits on."""
+    with suppress(InvalidStateError):
+        if task.cancelled():
+            closed.cancel()
+        elif (error := task.exception()) is not None:
+            closed.set_exception(error)
+        else:
+            closed.set_result(None)
+
+
+def _cancel_close(
+    loop: asyncio.AbstractEventLoop, task: asyncio.Task[None], closed: Future[None]
+) -> None:
+    """Cancel the close `task` on its loop once its caller gave up waiting."""
+    if closed.cancelled():
+        loop.call_soon_threadsafe(task.cancel)
+
+
 @contextmanager
 def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[None]:
     """Hold a scope for the jobs a thread drives, closed after them.
 
-    An untouched scope closes here, any other on its loop, unawaited on the loop thread.
+    An untouched scope closes here, any other on its loop, awaited until `due` off it.
     """
     if session.scope is not None:
         yield
@@ -103,11 +145,12 @@ def _job_scope(session: ResponseJobs, request: HttpRequest | None) -> Generator[
         yield
     finally:
         if not scope.close_unused():
-            closed = asyncio.run_coroutine_threadsafe(scope.close(), loop)
+            closed = _close_on(scope, loop)
             if running_loop() is loop:
                 _closing.add(closed)
                 closed.add_done_callback(_closing.discard)
             else:
+                wait(closed, until=due(), cancel=closed.cancel)
                 closed.result()
 
 
@@ -134,7 +177,10 @@ def _coordinator() -> Coordinator:
 def batches(
     request: HttpRequest | None, session: ResponseJobs
 ) -> Iterator[tuple[Piece, ...]]:
-    """Run the jobs of `session` in parallel and yield their pieces batch by batch."""
+    """Run the jobs of `session` in parallel and yield their pieces batch by batch.
+
+    A job the run handed no piece for settles last as an `error`, so no wrapper loads.
+    """
     prepare(session, request)
     outcomes = Outcomes(session, request)
     coordinator = _coordinator()
@@ -144,9 +190,9 @@ def batches(
     ):
         for emit in emits:
             yield tuple(outcomes.take(item) for item in emit.items)
-    finish = coordinator.finish
-    if finish is not None and finish.cut:
-        warn_cut(finish, request)
+    rest = outcomes.unsettled(ErrorKind.ERROR)
+    if rest:
+        yield rest
 
 
 def grant(
@@ -206,9 +252,9 @@ class StreamSource:
         """Whether the machinery of the run failed and stopped the jobs it held."""
         return self.coordinator.failed
 
-    def unsettled(self) -> tuple[Piece, ...]:
-        """Return an `error` piece for each boundary the run handed no piece for."""
-        return self.outcomes.unsettled()
+    def unsettled(self, kind: ErrorKind) -> tuple[Piece, ...]:
+        """Return a piece of `kind` for each boundary the run handed no piece for."""
+        return self.outcomes.unsettled(kind)
 
     def pinning_rule(self) -> str | None:
         """Return the request-lane rule pinning a job, read in the state jobs run in."""

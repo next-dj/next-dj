@@ -12,7 +12,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast, override
-from weakref import WeakKeyDictionary
 
 from django import template
 from django.conf import settings
@@ -24,13 +23,13 @@ from next.boundaries.calls import Addressing, BoundarySite, DeferredCall, stable
 from next.boundaries.failures import Boundary, shown_source
 from next.boundaries.options import DEFAULT_TAG, BoundaryOptions, DeferMode
 from next.boundaries.stash import in_loading, stash_loading
+from next.caches import WeakCache
 from next.conf import fail_loudly, next_framework_settings
 from next.diagnostics import Capture
-from next.interpolation import Interpolation
 from next.marks import marked
 from next.permissions.access import declarations
 from next.permissions.nodes import claimed, rendering_guards
-from next.ports import static_assets_slot
+from next.ports import assets_slot
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY, TEMPLATE_PATH_KEY
 
 from .access import PENDING, decide, ruled
@@ -69,7 +68,8 @@ if TYPE_CHECKING:
 
     from django.template.loader_tags import BlockNode
 
-    from next.static import StaticCollector
+    from next.assets import AssetCollector
+    from next.interpolation import Interpolation
 
     from .info import ComponentInfo
 
@@ -84,32 +84,46 @@ _INTERNAL_CONTEXT_KEYS = frozenset({_SLOT_COLLECTOR_KEY})
 
 _ORDINAL: Final = "next.component.ordinal"
 _capturing: ContextVar[bool] = ContextVar("next_component_capturing", default=False)
-_known: WeakKeyDictionary[ComponentNode, Known] = WeakKeyDictionary()
+_known: WeakCache[ComponentNode, Known] = WeakCache(depends=())
 
 
-def _collect(info: ComponentInfo, collector: StaticCollector | None) -> None:
+def _collect(info: ComponentInfo, collector: AssetCollector | None) -> None:
     """Collect the co-located assets of a composite `info` into `collector`."""
     if collector is not None and not info.is_simple:
-        static_assets_slot.get().collect_component_assets(info, collector)
+        assets_slot.get().collect_component_assets(info, collector)
 
 
-def _route(info: ComponentInfo) -> CallRoute:
-    """Return how a call of `info` that names no mode renders, decided once per stamp.
+def _route(known: Known, info: ComponentInfo) -> CallRoute:
+    """Return how a call of `info` that names no mode renders, decided once per change.
 
     A `loading.djx` streams the call when its `component.py` declares no mode.
     """
-    stamp = (defer_declarations, defer_declarations.version, declarations.version)
-    held = info.route
-    if held is not None and held.stamp == stamp:
+    defers = defer_declarations.version
+    declares = declarations.version
+    held = known.route
+    if (
+        held is not None
+        and held.info is info
+        and held.defers == defers
+        and held.declares == declares
+    ):
         return held
     declared_options = defer_declarations.options(info.module_path)
     mode = None if declared_options is None else declared_options.mode
     files = info.files
     if mode is None and files is not None and files.loading is not None:
         mode = DeferMode.STREAM
-    route = CallRoute(stamp, mode, ruled(info))
-    info.hold_route(route)
+    route = known.route = CallRoute(info, defers, declares, mode, ruled(info))
     return route
+
+
+def _demotes(expr: FilterExpression | Interpolation) -> bool:
+    """Whether `expr` is a bare literal, which Django marks safe and a prop escapes."""
+    return (
+        isinstance(expr, FilterExpression)
+        and not isinstance(expr.var, Variable)
+        and not expr.filters
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +193,9 @@ class ComponentNode(ComponentTagNode):
         self.perms = perms
         # Prop names are fixed at compile time, so the guard rebuilds nothing.
         self.prop_names = frozenset(props)
+        self._prop_plan = tuple(
+            (key, expr, _demotes(expr)) for key, expr in props.items()
+        )
         # Slots are fixed once compiled, so walk once, nested ones claim their own.
         claimed = [
             node
@@ -202,14 +219,9 @@ class ComponentNode(ComponentTagNode):
         ``FilterExpression`` marks a string literal safe, so raw HTML needs ``|safe``.
         """
         resolved: dict[str, Any] = {}
-        for key, expr in self.props.items():
-            if isinstance(expr, Interpolation):
-                resolved[key] = expr.resolve(context)
-                continue
+        for key, expr, demotes in self._prop_plan:
             value = expr.resolve(context)
-            is_literal = not isinstance(expr.var, Variable)
-            if is_literal and not expr.filters and isinstance(value, SafeString):
-                # Django marks a bare literal safe, demote it so it autoescapes.
+            if demotes and isinstance(value, SafeString):
                 value = str.__str__(value)
             resolved[key] = value
         return resolved
@@ -321,7 +333,7 @@ class ComponentNode(ComponentTagNode):
             return self._on_not_found(path)
 
         call = self.options
-        route = _route(info)
+        route = _route(self._known(), info)
         mode = route.mode if call is None or call.mode is None else call.mode
         files = info.files
         if (
@@ -332,7 +344,7 @@ class ComponentNode(ComponentTagNode):
             return marked(functools.partial(self._bounded, context, info, path, mode))
         collector = context.get(COLLECTOR_KEY)
         if collector is not None and not info.is_simple:
-            static_assets_slot.get().collect_component_assets(info, collector)
+            assets_slot.get().collect_component_assets(info, collector)
         if not self.nodelist:
             # The renderer marks the links, or leaves them to the template's containers.
             return self._composed(context, info, path)
@@ -508,7 +520,7 @@ class ComponentNode(ComponentTagNode):
         if props is None:
             props = self._resolved_props(context)
         attempt.props = props
-        collector = cast("StaticCollector | None", context.get(COLLECTOR_KEY))
+        collector = cast("AssetCollector | None", context.get(COLLECTOR_KEY))
         if collector is None or not ruled(info):
             _collect(info, collector)
             return self._composed(context, info, path, props)

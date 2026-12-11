@@ -1,9 +1,9 @@
-"""The pluggable cut, chrome digest and prefetch shed of the client router."""
+"""The pluggable cut, chrome digest and zone shed of the client router."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Final, override
+from typing import TYPE_CHECKING, ClassVar, Final, override
 
 from next.ports import server_backlog
 
@@ -28,6 +28,12 @@ class ChromeDigest:
     A subclass strips a per-response token of its own on top of the default.
     """
 
+    source_stable: ClassVar[bool] = True
+    """Whether fixed chrome takes the digest of its source, as its render never moves.
+
+    A subclass digesting what no template source holds sets it False.
+    """
+
     def normalise(self, text: str, response_id: str) -> str:
         """Return `text` without what changes per response, `response_id` among it."""
         return normalise(text, response_id)
@@ -40,6 +46,12 @@ class ChromeDigest:
 class NavigationCut(ABC):
     """Decide where a navigation cuts the target page against the client's chain."""
 
+    foresees: ClassVar[bool] = False
+    """Whether ids and digests alone decide the cut, so fixed chrome settles it early.
+
+    A cut that does renders only the slot it keeps, the chrome around it never drawn.
+    """
+
     @abstractmethod
     def cut(self, declared: ClientLayouts | None, shell: ScannedPage) -> Cut:
         """Return the cut of `shell` for `declared`, `None` naming no declaration."""
@@ -51,6 +63,8 @@ class VerifiedCut(NavigationCut):
     Without a match the body morphs while the root and its head agree, else the page
     loads hard, and a missing or unreadable declaration morphs the body.
     """
+
+    foresees: ClassVar[bool] = True
 
     @override
     def cut(self, declared: ClientLayouts | None, shell: ScannedPage) -> Cut:
@@ -70,10 +84,10 @@ class VerifiedCut(NavigationCut):
         return Cut(CutKind.BODY, diverged_at=at, reason=reason)
 
 
-class PrefetchShed(ABC):
-    """Decide whether a prefetch yields to the work the server already holds.
+class ZoneShed(ABC):
+    """Decide whether a prefetch or a background zone read yields to the server's work.
 
-    A shed prefetch answers 429, and the client backs off before it prefetches again.
+    A shed request answers 429 with `Retry-After`, which opens the client's breaker.
     """
 
     @abstractmethod
@@ -81,8 +95,8 @@ class PrefetchShed(ABC):
         """Return how long work waits now when `request` yields, `None` to serve it."""
 
 
-class LoadShed(PrefetchShed):
-    """Shed a prefetch while the deferred work of the process waits past its timeout.
+class LoadShed(ZoneShed):
+    """Shed a prefetch or a zone read while the deferred work waits past its timeout.
 
     A project without the boundary feature binds no server load, so nothing is shed.
     """
@@ -122,4 +136,4 @@ def _matched(
     return tuple(kept), None
 
 
-__all__ = ["ChromeDigest", "LoadShed", "NavigationCut", "PrefetchShed", "VerifiedCut"]
+__all__ = ["ChromeDigest", "LoadShed", "NavigationCut", "VerifiedCut", "ZoneShed"]

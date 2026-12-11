@@ -34,9 +34,9 @@ The wizard API deliberately reuses the formtools names where the semantics match
    * - ``get_form_kwargs(step)``
      - ``get_form_kwargs(step)``, same name and shape.
    * - ``get_all_cleaned_data()``
-     - ``get_all_cleaned_data()``, same name, returns the merged dict of every stored step.
+     - ``get_all_cleaned_data()``, same name, returns the merged dict of every live step, each validated again from its stored data.
    * - ``get_cleaned_data_for_step(step)``
-     - ``get_cleaned_data_for_step(step)``, same name, returns ``None`` when the step has no stored data.
+     - ``get_cleaned_data_for_step(step)``, same name, returns ``None`` when the step has no stored data or no longer validates.
    * - ``done(form_list, **kwargs)``
      - ``done(request, cleaned_data)``, receives the merged cleaned data instead of form instances.
    * - ``NamedUrlSessionWizardView`` and the named step URLs
@@ -70,9 +70,9 @@ Navigation to an earlier step is a plain link to its URL, built with ``wizard.go
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 formtools revalidates every form at the end and passes the instances into ``done``.
-The ``FormWizard`` persists each step's cleaned data through the backend as it validates, then passes one merged dict.
+The ``FormWizard`` stores the posted data of each step through the backend, validates every step again before ``done``, and passes one merged dict of their cleaned data.
 Per-step access goes through ``get_cleaned_data_for_step``.
-A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W007` system check warns about such collisions.
+A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W017` system check warns about such collisions unless ``Meta.shared_fields`` of the wizard names the field.
 
 Validation re-render is free
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -86,7 +86,7 @@ Files in steps
 
 formtools supports uploads inside steps through ``file_storage``.
 The ``FormWizard`` has no ``file_storage`` equivalent.
-Wizard storage persists cleaned data between requests, and an uploaded file does not survive that round trip, so the :checkcode:`next.forms.W006` system check warns when a static step declares a ``FileField``.
+Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip, so the :checkcode:`next.forms.W006` system check warns when a static step declares a ``FileField``.
 Collect the upload in a standalone form action instead, see :doc:`handle-file-uploads`.
 
 Verification
@@ -100,7 +100,7 @@ Run the system checks after the port.
    uv run python manage.py check
 
 :checkcode:`next.forms.E008` catches an empty step list, and :checkcode:`next.forms.E012` a page-scoped wizard whose page path lacks the ``[step]`` segment.
-:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W006` a file field in a step, and :checkcode:`next.forms.W007` a field declared by two steps.
+:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W006` a file field in a step, and :checkcode:`next.forms.W017` a field declared by two steps.
 Then walk the flow once.
 Fill the first step, use the browser back button to confirm the draft reappears, and finish to confirm ``done`` runs exactly once.
 

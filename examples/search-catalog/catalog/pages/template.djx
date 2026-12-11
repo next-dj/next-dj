@@ -7,7 +7,7 @@
         catalog listing page and persist through pagination.
       </p>
       <div class="mt-4">
-        {% component "button" href="/catalog/" text="Browse the catalog" variant="default" %}
+        {% url 'next:page_catalog' as catalog_url %}{% component "button" href=catalog_url text="Browse the catalog" variant="default" %}
       </div>
     {% /slot %}
   {% /component %}

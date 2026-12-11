@@ -26,7 +26,7 @@ from next.pages.checks import (
 )
 from next.pages.manager import page
 from next.pages.registry import PageContextRegistry
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from next.urls import PageBackend, PageRoot
 from tests.support import (
     PAGE_BODY_SOURCE_CASES,
@@ -56,7 +56,7 @@ class TestRequestInContextCheck:
         """Return a TEMPLATES list whose only engine omits the request processor."""
         return [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "DIRS": [],
                 "APP_DIRS": True,
                 "OPTIONS": {"context_processors": []},
@@ -605,7 +605,7 @@ def get_context_data() -> str:
 def get_context_data():
     return {}
             """)
-            reset_check_caches()
+            reset_framework()
             second = check_context_functions(None)
         assert second == []
 
@@ -785,12 +785,7 @@ class TestContextProcessorSignature:
 
     def test_malformed_template_processors_read_as_no_request(self) -> None:
         options = {"context_processors": 5}
-        templates = [
-            {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
-                "OPTIONS": options,
-            }
-        ]
+        templates = [{"BACKEND": "next.templates.NextTemplates", "OPTIONS": options}]
         with override_settings(TEMPLATES=templates):
             assert [e.id for e in check_request_in_context()] == ["next.pages.E009"]
 
@@ -1056,7 +1051,7 @@ class TestPageModuleImports:
 
 
 class TestContextReadsForeignZone:
-    """next.pages.W004 warns when a @context reads a key bound to a zone it misses."""
+    """next.pages.E052 refuses a @context reading a key bound to a zone it misses."""
 
     def _write_page(
         self,
@@ -1077,7 +1072,7 @@ class TestContextReadsForeignZone:
             f"{reader}"
         )
 
-    def test_zone_less_reader_reports_a_warning(self, tmp_path) -> None:
+    def test_zone_less_reader_reports_an_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1085,13 +1080,14 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.W004"]
+        assert [m.id for m in messages] == ["next.pages.E052"]
         assert "count" in messages[0].msg
         assert "entries" in messages[0].msg
         assert "'table'" in messages[0].msg
+        assert "UnansweredParameterError" in messages[0].msg
         assert messages[0].obj == str(page_file)
 
-    def test_reader_bound_to_another_zone_reports_a_warning(self, tmp_path) -> None:
+    def test_reader_bound_to_another_zone_reports_an_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1101,7 +1097,7 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.W004"]
+        assert [m.id for m in messages] == ["next.pages.E052"]
 
     def test_reader_bound_to_the_same_zone_is_silent(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
@@ -1146,7 +1142,7 @@ class TestContextReadsForeignZone:
         with patch_checks_route_manager(pages_directory=tmp_path):
             assert check_context_reads_foreign_zone(None) == []
 
-    def test_a_registered_provider_silences_the_warning(self, tmp_path) -> None:
+    def test_a_registered_provider_silences_the_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"
         self._write_page(
             page_file,
@@ -1202,7 +1198,7 @@ class TestContextReadsForeignZone:
         )
         with patch_checks_route_manager(pages_directory=tmp_path):
             messages = check_context_reads_foreign_zone(None)
-        assert [m.id for m in messages] == ["next.pages.W004"]
+        assert [m.id for m in messages] == ["next.pages.E052"]
 
 
 class TestSingleKeylessContext:
@@ -1564,7 +1560,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         ):
             assert check_page_functions(None) == []
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1581,7 +1577,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         ):
             assert check_pages_structure(None) == []
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1601,7 +1597,7 @@ class TestSkippedDirectoriesLeaveThePageChecks:
         assert [m.id for m in messages] == ["next.pages.E003"]
         assert 'Parameter directory "items/[id]"' in messages[0].msg
 
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(
             routers=[RootPagesRouter([tmp_path])]
         ):
@@ -1847,7 +1843,7 @@ class TestBracketDirectoryNamesDjangoRefuses:
         directory.mkdir(parents=True)
         (directory / "page.py").write_text('template = "ok"\n')
         router = file_router(app_dirs=False, dirs=[tmp_path])
-        reset_check_caches()
+        reset_framework()
         with patch_checks_route_manager_with_routers(routers=[router]):
             return check_pages_structure(None)
 

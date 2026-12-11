@@ -10,7 +10,15 @@ from .clearing import (
     stamp,
 )
 from .cuts import Foreseen, cleared, foresee
-from .envelopes import answered, navigation_envelope, passed, redirects, visit_envelope
+from .envelopes import (
+    answered,
+    errs,
+    failed,
+    navigation_envelope,
+    passed,
+    redirects,
+    visit_envelope,
+)
 from .intent import DECLARATION_BYTES, declaration, hostlike, parse_declaration
 from .interception import intercepted
 from .marking import (
@@ -23,7 +31,7 @@ from .marking import (
     zone_marking,
 )
 from .reporting import announce, debug_cut, describe
-from .shedding import refused_prefetch, shed, stale
+from .shedding import refused_foreign, refused_prefetch, shed, stale
 from .shell import layouts_payload, read_shell
 from .state import Routing, routing
 
@@ -45,6 +53,8 @@ __all__ = [
     "declaration",
     "describe",
     "directives",
+    "errs",
+    "failed",
     "foresee",
     "fragment_marking",
     "hostlike",
@@ -58,6 +68,7 @@ __all__ = [
     "passed",
     "read_shell",
     "redirects",
+    "refused_foreign",
     "refused_prefetch",
     "router_clear",
     "routing",

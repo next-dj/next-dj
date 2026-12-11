@@ -77,17 +77,17 @@ E_SEO_SOURCE_FUTURE_ANNOTATIONS: Final = CheckCode("next.seo.E010")
 That turns the annotations the dependency resolver reads into strings.
 """
 
-E_SITEMAP_BACKEND_INVALID: Final = CheckCode("next.seo.E011")
-"""`SEO['SITEMAP_BACKENDS']` is no list or holds a bad entry.
-
-An entry is bad when it is no mapping with a `BACKEND` naming a `SitemapBackend`
-subclass, or carries an `OPTIONS` that is no mapping.
-"""
-
 E_SITEMAP_ITEMS_TRAIL_REPEATED: Final = CheckCode("next.seo.E012")
 """A `sitemap.py` runs `@sitemap.items` twice for one trail.
 
 Only the later one lists its URLs. Merging the two, which the message names, clears it.
+"""
+
+E_SITEMAP_BACKEND_INVALID: Final = CheckCode("next.seo.E013")
+"""`SEO['SITEMAP_BACKENDS']` is no list or tuple, or holds a bad entry.
+
+An entry is bad when it is no mapping with a `BACKEND` naming a `SitemapBackend`
+subclass, or carries an `OPTIONS` that is no mapping.
 """
 
 W_SITEMAP_LIMIT_EXCEEDS_ALTERNATES: Final = CheckCode("next.seo.W001")

@@ -28,7 +28,7 @@ from fakeredis.commands_mixins import server_mixin
 from next.identity import session_store_class
 from next.partial import Envelope, Patches
 from next.realtime import TopicStream, WebSocketApp
-from next.realtime.backends import BrokerBackend, MemoryBroker
+from next.realtime.backends import BrokerBackend, MemoryBroker, _SyncSubscriber
 from next.realtime.messages import Message, Position
 from next.realtime.redis import RedisBroker
 from next.realtime.roster import PresenceSchedule, Scheduler
@@ -172,11 +172,11 @@ class PlainBroker(BrokerBackend):
         super().__init__()
         self.inner = MemoryBroker()
 
-    def publish(self, topic, envelope):
-        return self.inner.publish(topic, envelope)
+    def publish(self, topic, envelope, *, gap=0):
+        return self.inner.publish(topic, envelope, gap=gap)
 
-    async def apublish(self, topic, envelope):
-        return self.inner.publish(topic, envelope)
+    async def apublish(self, topic, envelope, *, gap=0):
+        return self.inner.publish(topic, envelope, gap=gap)
 
     def subscribe(self, topics, *, timeout):
         return self.inner.subscribe(topics, timeout=timeout)
@@ -211,15 +211,15 @@ class ScriptedBroker(MemoryBroker):
         self.calls.append("asubscribe")
         self.timeouts.append(timeout)
         selected = tuple(topics)
-        subscriber = object()
+        subscriber = _SyncSubscriber(1)
 
         @asynccontextmanager
         async def subscription() -> AsyncGenerator[AsyncIterator[Message | None]]:
-            self._register(selected, subscriber)
+            self.register(selected, subscriber)
             try:
                 yield self._fed()
             finally:
-                self._unregister(selected, subscriber)
+                self.unregister(selected, subscriber)
 
         return subscription()
 

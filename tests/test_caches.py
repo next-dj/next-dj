@@ -2,7 +2,7 @@ import gc
 import os
 import threading
 from collections import OrderedDict
-from types import SimpleNamespace
+from collections.abc import Callable
 from typing import override
 from unittest.mock import Mock, patch
 
@@ -16,19 +16,32 @@ from next.caches import (
     FRAMEWORK,
     PAGE_HEADROOM,
     ROUTES,
+    SERIALS,
     SETTINGS,
     BoundedCache,
+    ForkLock,
+    ForkRLock,
     IdentityMemo,
+    KeyedLocks,
+    KeyedMemo,
+    Lazy,
     LruCache,
     Memo,
     PageCache,
+    PerThread,
+    Registry,
+    Serials,
     Source,
-    instance_dict,
+    Unkept,
+    WeakCache,
+    lock,
     memo,
     pure_cache,
+    rlock,
     sources,
 )
 from next.conf import next_framework_settings
+from tests.support.waits import QUIET, WAIT, until
 
 
 class _EmptiedEntries(OrderedDict[str, int]):
@@ -352,12 +365,49 @@ class TestSource:
         assert sources()[:4] == (SETTINGS, FRAMEWORK, ROUTES, FORK)
         assert sources()[-1] is source
 
-    def test_a_forked_child_takes_free_locks_and_moves_fork(self) -> None:
-        held = SETTINGS._lock
+    def test_a_forked_child_frees_every_lock_and_moves_fork(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        enrolled = caches._Locks()
+        monkeypatch.setattr(caches, "_LOCKS", enrolled)
+        held = lock()
+        held.acquire()
         version = FORK.version
         caches._forked()
-        assert SETTINGS._lock is not held
+        assert held.acquire(blocking=False)
+        held.release()
         assert FORK.version == version + 1
+
+    def test_a_reset_reads_the_version_the_move_leaves_behind(
+        self, source: Source
+    ) -> None:
+        seen: list[int] = []
+        source.attach(lambda: seen.append(source.version))
+        source.move()
+        assert seen == [0]
+        assert source.version == 1
+
+    def test_every_reset_runs_and_the_failures_leave_as_one_group(
+        self, source: Source, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ran: list[str] = []
+
+        def fail(name: str) -> Callable[[], None]:
+            def reset() -> None:
+                ran.append(name)
+                raise LookupError(name)
+
+            return reset
+
+        source.attach(fail("first"))
+        source.attach(lambda: ran.append("second"))
+        source.attach(fail("third"))
+        with pytest.raises(ExceptionGroup) as info:
+            source.move()
+        assert ran == ["first", "second", "third"]
+        assert [str(error) for error in info.value.exceptions] == ["first", "third"]
+        assert source.version == 1
+        assert caplog.text.count("a reset of the test source failed") == 2
 
     def test_a_platform_that_forks_hears_of_every_child(self) -> None:
         with patch.object(os, "register_at_fork", create=True) as register:
@@ -463,11 +513,366 @@ class TestHeldMemo:
         assert "a" not in cache
 
 
-class TestInstanceDict:
-    """The view is the owner's own dict, so the owner's writes show through."""
+class TestKeyedMemo:
+    """`KeyedMemo` keeps one value while reads ask with an equal key."""
 
-    def test_the_view_follows_the_owner(self) -> None:
-        owner = SimpleNamespace(value=1)
-        view = instance_dict(owner)
-        owner.value = 2
-        assert view["value"] == 2
+    def test_an_equal_key_reads_the_held_value(self) -> None:
+        held: KeyedMemo[tuple[int, ...], list[int]] = KeyedMemo(depends=())
+        first = held.get((1, 2), list)
+        assert held.get((1, 2), lambda _key: [9]) is first
+
+    def test_the_build_reads_the_key_it_answers(self) -> None:
+        held: KeyedMemo[int, int] = KeyedMemo(depends=())
+        assert held.get(3, lambda key: key * 2) == 6
+
+    def test_another_key_builds_again_and_replaces_the_held_one(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        held.get(1, lambda _key: "one")
+        assert held.get(2, lambda _key: "two") == "two"
+        assert held.get(1, lambda _key: "again") == "again"
+
+    def test_an_unkept_build_serves_its_read_alone(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        assert held.get(1, lambda _key: Unkept("partial")) == "partial"
+        assert held.get(1, lambda _key: "whole") == "whole"
+        assert held.get(1, lambda _key: "later") == "whole"
+
+    def test_a_move_drops_the_held_value(self, source: Source) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=(source,))
+        held.get(1, lambda _key: "before")
+        source.move()
+        assert held.get(1, lambda _key: "after") == "after"
+
+    def test_a_build_a_move_overtakes_is_not_kept(self, source: Source) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=(source,))
+
+        def build(_key: int) -> str:
+            source.move()
+            return "stale"
+
+        assert held.get(1, build) == "stale"
+        assert held.get(1, lambda _key: "fresh") == "fresh"
+
+    def test_forget_builds_again(self) -> None:
+        held: KeyedMemo[int, str] = KeyedMemo(depends=())
+        held.get(1, lambda _key: "before")
+        held.forget()
+        assert held.get(1, lambda _key: "after") == "after"
+
+
+class TestLazy:
+    """`Lazy` builds once, takes a put value, and drops both on a move."""
+
+    def test_the_first_read_builds_and_later_reads_keep_it(self) -> None:
+        held: Lazy[object] = Lazy(object, depends=())
+        assert held.peek() is None
+        first = held.get()
+        assert held.get() is first
+        assert held.peek() is first
+
+    def test_a_put_value_stands_until_forgotten(self) -> None:
+        held: Lazy[object] = Lazy(object, depends=())
+        value = object()
+        held.put(value)
+        assert held.get() is value
+        held.forget()
+        assert held.peek() is None
+        assert held.get() is not value
+
+    def test_a_move_drops_the_value(self, source: Source) -> None:
+        held: Lazy[object] = Lazy(object, depends=(source,))
+        first = held.get()
+        source.move()
+        assert held.get() is not first
+
+    def test_a_build_a_put_overtakes_is_not_kept(self) -> None:
+        put = object()
+        built = object()
+
+        def build() -> object:
+            held.put(put)
+            return built
+
+        held: Lazy[object] = Lazy(build, depends=())
+        assert held.get() is built
+        assert held.get() is put
+
+
+class TestPerThread:
+    """A thread keeps the value its first read built, until a move drops them all."""
+
+    def test_a_thread_keeps_the_value_its_first_read_built(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=())
+        first = held.get()
+        assert held.get() is first
+
+    def test_each_thread_builds_its_own_value(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=())
+        here = held.get()
+        seen: list[object] = []
+        thread = threading.Thread(target=lambda: seen.append(held.get()))
+        thread.start()
+        thread.join()
+        assert seen
+        assert seen[0] is not here
+        assert held.get() is here
+
+    def test_a_move_drops_the_value_of_every_thread(self, source: Source) -> None:
+        held: PerThread[object] = PerThread(object, depends=(source,))
+        first = held.get()
+        source.move()
+        assert held.get() is not first
+
+    def test_a_forked_child_builds_afresh(self) -> None:
+        held: PerThread[object] = PerThread(object, depends=(FORK,))
+        first = held.get()
+        FORK.move()
+        assert held.get() is not first
+
+
+class TestSerials:
+    """Every draw is new to the process."""
+
+    def test_draws_never_repeat(self) -> None:
+        serials = Serials()
+        assert [serials.draw() for _ in range(3)] == [1, 2, 3]
+
+    def test_the_shared_draw_moves_forward(self) -> None:
+        first = SERIALS.draw()
+        assert SERIALS.draw() > first
+
+    def test_the_draw_takes_a_lock_a_fork_renews(self) -> None:
+        assert isinstance(Serials()._lock, ForkLock)
+
+
+class TestLocks:
+    """A lock of the framework works as its `threading` kind and a fork frees it."""
+
+    def test_a_plain_lock_holds_out_a_second_take(self) -> None:
+        held = lock()
+        with held:
+            assert held.locked()
+            assert not held.acquire(blocking=False)
+        assert not held.locked()
+        assert held.acquire(timeout=WAIT)
+        held.release()
+
+    def test_a_reentrant_lock_lets_its_holder_in_again(self) -> None:
+        held = rlock()
+        with held, held:
+            assert held.acquire(blocking=False)
+            held.release()
+
+    @pytest.mark.parametrize("make", [lock, rlock])
+    def test_a_renewed_lock_is_free_whoever_held_it(self, make) -> None:
+        held = make()
+        taken = threading.Event()
+
+        def take() -> None:
+            held.acquire()
+            taken.set()
+
+        holder = threading.Thread(target=take)
+        holder.start()
+        assert taken.wait(WAIT)
+        holder.join(WAIT)
+        held.renew()
+        assert held.acquire(blocking=False)
+        held.release()
+
+    def test_a_fork_renews_every_live_lock_and_forgets_the_dead(self) -> None:
+        enrolled = caches._Locks()
+        first, second = ForkLock(), ForkRLock()
+        enrolled.enrol(first)
+        enrolled.enrol(second)
+        first.acquire()
+        enrolled.enrol(lock())
+        gc.collect()
+        assert len(enrolled._held) == 2
+        enrolled.renew()
+        assert not first.locked()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform cannot fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_a_forked_child_takes_a_lock_a_parent_thread_holds() -> None:
+    held = lock()
+    taken, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with held:
+            taken.set()
+            done.wait(WAIT)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert taken.wait(WAIT)
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(reader)
+        os.write(writer, b"1" if held.acquire(timeout=WAIT) else b"0")
+        os._exit(0)
+    os.close(writer)
+    with os.fdopen(reader, "rb") as pipe:
+        answer = pipe.read()
+    os.waitpid(pid, 0)
+    done.set()
+    holder.join(WAIT)
+    assert answer == b"1"
+
+
+class _Names(Registry):
+    def __init__(self, *, depends: tuple[Source, ...] = ()) -> None:
+        super().__init__(depends=depends)
+        self.names: list[str] = []
+
+    def add(self, name: str) -> None:
+        self.names.append(name)
+        self.changed()
+
+    def clear(self) -> None:
+        self.names.clear()
+
+
+class TestRegistry:
+    """Every change of a registry draws a version no other change shares."""
+
+    def test_each_change_draws_a_new_version(self) -> None:
+        registry = _Names()
+        seen = {registry.version}
+        for name in "abc":
+            registry.add(name)
+            seen.add(registry.version)
+        assert len(seen) == 4
+        assert registry.version != _Names().version
+
+    def test_a_reset_clears_and_counts_as_a_change(self) -> None:
+        registry = _Names()
+        registry.add("a")
+        version = registry.version
+        registry.reset()
+        assert registry.names == []
+        assert registry.version != version
+
+    def test_a_named_source_resets_it(self, source: Source) -> None:
+        registry = _Names(depends=(source,))
+        registry.add("a")
+        source.move()
+        assert registry.names == []
+
+    def test_concurrent_changes_never_share_a_version(self) -> None:
+        registry = _Names()
+        drawn: list[int] = []
+
+        def change() -> None:
+            drawn.extend(registry.changed() for _ in range(200))
+
+        workers = [threading.Thread(target=change) for _ in range(4)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(WAIT)
+        assert len(set(drawn)) == len(drawn) == 800
+
+
+class TestWeakCache:
+    """An entry lives as long as its key, and a move of a named source drops it."""
+
+    def test_an_entry_reads_back_until_its_key_dies(self, source: Source) -> None:
+        cache: WeakCache[_Owner, int] = WeakCache(depends=(source,))
+        key = _Owner()
+        assert cache.get(key) is None
+        cache[key] = 1
+        assert key in cache
+        assert cache[key] == 1
+        assert cache.get(key) == 1
+        assert len(cache) == 1
+        del key
+        gc.collect()
+        assert len(cache) == 0
+
+    def test_a_move_drops_every_entry(self, source: Source) -> None:
+        cache: WeakCache[_Owner, int] = WeakCache(depends=(source,))
+        key = _Owner()
+        cache[key] = 1
+        source.move()
+        assert key not in cache
+
+
+class TestKeyedLocks:
+    """A key locks out other threads on it alone, and leaves the table once let go."""
+
+    def test_a_held_key_holds_up_another_thread_until_let_go(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        entered = threading.Event()
+
+        def wait_on_key() -> None:
+            with locks.hold("a"):
+                entered.set()
+
+        with locks.hold("a"):
+            waiter = threading.Thread(target=wait_on_key)
+            waiter.start()
+            assert not entered.wait(QUIET)
+            assert len(locks) == 1
+        assert entered.wait(WAIT)
+        waiter.join(WAIT)
+        assert len(locks) == 0
+
+    def test_another_key_is_free_while_one_is_held(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        entered = threading.Event()
+
+        def hold_other() -> None:
+            with locks.hold("b"):
+                entered.set()
+
+        with locks.hold("a"):
+            other = threading.Thread(target=hold_other)
+            other.start()
+            assert entered.wait(WAIT)
+            other.join(WAIT)
+            assert len(locks) == 1
+
+    def test_a_thread_holds_its_own_key_again(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        with locks.hold("a"), locks.hold("a"):
+            assert len(locks) == 1
+        assert len(locks) == 0
+
+    def test_a_raising_block_lets_its_key_go(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        with pytest.raises(LookupError), locks.hold("a"):
+            raise LookupError
+        assert len(locks) == 0
+
+    def test_every_waiter_gets_its_turn_and_the_table_empties(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        inside: list[int] = []
+        most: list[int] = []
+
+        def take_turn() -> None:
+            with locks.hold("a"):
+                inside.append(1)
+                most.append(len(inside))
+                inside.pop()
+
+        with locks.hold("a"):
+            waiters = [threading.Thread(target=take_turn) for _ in range(8)]
+            for waiter in waiters:
+                waiter.start()
+        for waiter in waiters:
+            waiter.join(WAIT)
+        until(lambda: len(most) == len(waiters))
+        assert set(most) == {1}
+        assert len(locks) == 0
+
+    def test_a_forked_child_drops_every_key(self) -> None:
+        locks: KeyedLocks[str] = KeyedLocks()
+        with locks.hold("a"):
+            FORK.move()
+            assert len(locks) == 0
+            with locks.hold("b"):
+                assert len(locks) == 1
+        assert len(locks) == 0

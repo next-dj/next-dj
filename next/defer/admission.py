@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import override
 
-from next.conf.defer import defer_count, defer_seconds, entry_options
+from next.conf.defer import defer_seconds, entry_options
 
 from .markers import Admit, Capacity
 
@@ -31,18 +31,17 @@ class QueueDelay(Admission):
     """
 
     def __init__(self, config: Mapping[str, object] | None = None) -> None:
-        """Read the delay targets and the queue bound of the `EXECUTOR` settings."""
+        """Read the delay targets of the `EXECUTOR` settings."""
         super().__init__(config)
         self.timeout = defer_seconds("EXECUTOR", "QUEUE_TIMEOUT")
         self.shed = defer_seconds("EXECUTOR", "SHED_DELAY")
-        self.limit = defer_count("EXECUTOR", "OPTIONS", "MAX_QUEUE")
 
     @override
     def admit(self, capacity: Capacity) -> Admit:
         """Return SHED past `SHED_DELAY`, REQUEST on a lag or full queue, else POOL."""
         if capacity.delay >= self.shed:
             return Admit.SHED
-        if capacity.delay > self.timeout or capacity.queued >= self.limit:
+        if capacity.delay > self.timeout or capacity.queued >= capacity.limit:
             return Admit.REQUEST
         return Admit.POOL
 

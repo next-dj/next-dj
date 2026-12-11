@@ -24,7 +24,7 @@ See :doc:`actions` for the anchor-file rule and the ``NEXT_FRAMEWORK["FORM_ANCHO
 
 The access guards also match plain forms.
 ``Meta.login_required`` and ``Meta.permission_required`` on the wizard class guard its endpoint, and the guard is enforced on every step submission, not only the final one.
-The keys are read through plain class-attribute lookup, so a wizard subclassing a guarded base while declaring its own ``Meta`` must extend the base ``Meta`` or re-declare the guard keys.
+A wizard that subclasses a guarded base and declares its own ``Meta`` keeps every access key of the base that its own ``Meta`` does not state, as a form does.
 ``Meta.transport = "any"`` lets the wizard post through an open WebSocket like any other action, see :ref:`topics-forms-actions-transport`.
 See :ref:`topics-forms-actions-guards` for the semantics and the inheritance rule.
 
@@ -44,10 +44,10 @@ The hook resolves its parameters through the injector, so a per-request gate rea
 
 The step pages carry their own authorization alongside both guards.
 A step POST authorizes the page its origin names before the wizard binds anything, and a partial step transition authorizes the next step's page before rendering that step's zone.
-That check covers the declared access rule of the next step's page, meaning login, permission, inherited rules, and a broken rule chain.
+That check covers the declared access rule of the next step's page, meaning login, permission, and inherited rules, and the guard steps of that page.
 A step URL that resolves to another page than the one the step was posted from takes the plain step redirect as well, since the URL follows the posted origin.
 A next step that denies the transition is answered with the plain step redirect a client without the runtime follows anyway, so the browser lands on the step URL and meets that page's own response there.
-Declare a requirement shared by every step on the wizard action, through ``Meta.login_required`` and ``Meta.permission_required`` or through ``check_permissions``, and keep a requirement specific to one step in that step page's ``render()``.
+Declare a requirement shared by every step on the wizard action, through ``Meta.login_required`` and ``Meta.permission_required`` or through ``check_permissions``, and keep a requirement specific to one step in a guard step of that step page, a ``@context(..., guard=True)`` callable that reads the step from the URL.
 
 Declaring steps
 ---------------
@@ -62,8 +62,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
    from django import forms
    from django.http import HttpRequest
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next.forms import FormWizard, redirect_to_origin
 
    class IdentityStep(forms.ModelForm):
        class Meta:
@@ -78,7 +77,7 @@ Each form class is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
    class ApprovalStep(forms.Form):
        """Final step that only confirms the merged request."""
 
-   class AccessRequestWizard(next.forms.FormWizard):
+   class AccessRequestWizard(FormWizard):
        class Meta:
            steps = [
                ("identity", IdentityStep),
@@ -103,14 +102,14 @@ See :ref:`Preventing registration <topics-forms-actions-abstract>` for the ``Met
 An empty or missing list triggers the :checkcode:`next.forms.E008` system check and the wizard is not usable.
 
 Keep ``FileField`` and ``ImageField`` out of step forms.
-Wizard storage persists each step's ``cleaned_data`` between requests, and an uploaded file does not survive that round trip.
+Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip.
 The :checkcode:`next.forms.W006` check flags a file field in a static step.
 Collect the upload in a standalone form action instead.
 
 ``Meta.url_param`` names the URL kwarg that carries the active step.
 It defaults to ``"step"``, so a route segment of ``[step]`` works with no further configuration.
 
-``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/topics/partial-rendering/reference`.
+``Meta.push_steps`` decides whether an advance under partial rendering pushes the next step's URL onto browser history, overriding the project-wide ``PUSH_WIZARD_STEPS`` option for this one wizard, see :doc:`/content/ref/partial-protocol`.
 
 Per-step drafts persist through the configured ``FORM_WIZARD_BACKEND``, which the project sets once for every wizard.
 The draft bucket is keyed by the URL kwargs other than the step ``url_param``, so ``/orders/1/edit/<step>/`` and ``/orders/2/edit/<step>/`` keep separate drafts.
@@ -120,11 +119,12 @@ The ``done`` method
 -------------------
 
 ``done`` runs once after the last step validates.
-It receives ``request`` and the merged ``cleaned_data`` of every stored step, so the keys from each step form are flattened into one mapping.
+It receives ``request`` and the merged ``cleaned_data`` of every step, each validated again from its stored data right before ``done``, so the keys from each step form are flattened into one mapping.
+A step that no longer validates, or whose object check now refuses, sends the visitor back to that step instead of running ``done``.
 For a wizard whose steps are ModelForms over a single model, the merged dict maps straight onto a model constructor.
 A field declared by two steps takes the value of the later step in the ``get_steps()`` order.
 Call ``self.get_cleaned_data_for_step(step)`` when the per-step value matters.
-It returns that step's stored dict, or ``None`` when the step has not been submitted.
+It binds the stored data of the step afresh and returns its cleaned data, or ``None`` when the step has not been submitted or no longer validates.
 
 .. code-block:: python
    :caption: finalising the wizard
@@ -137,26 +137,22 @@ It returns that step's stored dict, or ``None`` when the step has not been submi
 The base implementation raises ``NotImplementedError``, so every wizard subclass must override it.
 Return any ``HttpResponse``, most often a redirect away from the wizard.
 
-A field declared by two steps is statically flagged by the :checkcode:`next.forms.W007` check, since the merge silently keeps the last value.
+A field declared by two steps is statically flagged by the :checkcode:`next.forms.W017` check, since the merge silently keeps the last value.
+A wizard whose steps repeat a field on purpose names it in ``Meta.shared_fields``, a field name or a list of them, and the check passes those fields for that wizard alone.
 ``Meta.success_message`` works on a wizard too.
 The message is flashed once, after ``done`` succeeds, interpolated over the merged step data, with ``get_success_message`` as the dynamic override.
 ``Meta.success_url`` has no effect on a wizard, because ``done`` returns the response itself and no default ``on_valid`` runs to read the key.
 See :ref:`topics-forms-actions-success` for the message contract.
 
-Keep ``done`` idempotent.
-A retried final submission can run it again, so guard against creating a duplicate row.
-Make ``done`` safe to run twice with the same data, for example by using ``get_or_create`` instead of ``create``.
-
-The backend performs an unlocked read-modify-write, so concurrent submissions from two browser tabs overwrite each other's step data.
-Last write wins is the deliberate design for a single linear flow.
-An idempotent ``done`` keeps the final write correct under retries, which is the case that matters.
-A flow that must serialise concurrent tabs needs a custom backend that locks or compares and swaps the stored bucket.
+``done`` runs once per run, because the request that submits the last step claims the completion through the backend, and a second submission of that step goes back to the first step.
+The session backend follows the last write of the session store for concurrent tabs of one visitor, while ``CacheFormWizardBackend`` holds a lock for each write, see :doc:`wizard-backend`.
+Re-check cross-step invariants inside ``done``, since the claim guards against a double run and not against data edited in the store.
 
 ``done`` is dependency-injected
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dispatcher resolves ``done`` through the same injector as an action handler or ``on_valid``.
-The classic signature ``done(self, request: HttpRequest, cleaned_data)`` reads ``request`` through its ``HttpRequest`` annotation, the same way a context function does, so an unannotated ``request`` resolves to ``None``.
+The classic signature ``done(self, request: HttpRequest, cleaned_data)`` reads ``request`` by its name, the same way a context function does, with or without the ``HttpRequest`` annotation.
 Only ``cleaned_data`` is reserved by parameter name.
 ``cleaned_data`` is reserved the way ``form`` is on a handler, so it always carries the merged step data and wins over a provider or a URL kwarg of the same name.
 Beyond the reserved names, ``done`` declares markers and named dependencies like any injected callable, and URL kwargs resolve by parameter name.
@@ -175,16 +171,16 @@ A wizard module falls under the DI annotation rule.
 Do not add ``from __future__ import annotations`` to a module whose ``done`` the resolver inspects, see :doc:`/content/topics/dependency-injection`.
 
 The ``done`` return value
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The return value of ``done`` follows the same coercion as an action handler.
 
-- An ``HttpResponse`` subclass is sent as is.
+- Any ``HttpResponseBase`` is sent as is, a streamed or file response included.
   A redirect is the usual choice.
 - A string becomes an ``HttpResponse`` body with status 200.
 - A model instance with a ``get_absolute_url`` method redirects to that URL, the ``CreateView``-style idiom for a finaliser that saves and shows the result.
-- A value with a truthy ``url`` attribute becomes an ``HttpResponseRedirect`` to that URL.
 - ``None`` coerces to a success response that re-renders the origin page.
+- Any other value raises ``TypeError`` naming ``done`` and its file.
 
 .. warning::
 
@@ -196,7 +192,7 @@ How step forms differ from standalone forms
 -------------------------------------------
 
 The wizard drives a step through a different path than a standalone form action, which is why a plain Django form is the canonical step base.
-Two hooks that fire for a standalone ``next.forms`` action never fire for a step.
+The hooks below fire for a standalone ``next.forms`` action and never for a step.
 
 ``get_initial`` is not called on POST.
    The dispatcher builds the step form as ``form_class(request.POST, files, **get_form_kwargs(step))``.
@@ -229,12 +225,12 @@ Render the wizard with the same ``{% form %}`` block tag a plain form uses.
      </button>
    {% endform %}
 
-Inside the block the tag publishes two variables.
+Inside the block the tag publishes the variables below.
 ``form`` is the current step's form, unbound on a GET and prefilled from the saved draft when the step was visited before.
 ``wizard`` is the ``FormWizard`` instance, which exposes the navigation helpers below.
 
 Wizard template API
-~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~
 
 The ``wizard`` variable carries the methods used to build progress indicators and navigation.
 The zero-argument methods are auto-called by Django templates, so a template writes ``{{ wizard.current_step }}`` without parentheses.
@@ -268,7 +264,7 @@ The zero-argument methods are auto-called by Django templates, so a template wri
      - The merged cleaned data of every saved step.
      - Zero-argument.
    * - ``get_cleaned_data_for_step(step)``
-     - The saved cleaned data for ``step``, or ``None`` when the step has not been submitted.
+     - The cleaned data of ``step`` bound afresh from its stored data, or ``None`` when the step has not been submitted or no longer validates.
      - Takes an argument, so call it from a ``@page.context`` or ``@component.context`` function and publish the result.
    * - ``next_step(step)``
      - The step after ``step``, or after the current step when the argument is omitted, and ``None`` on the last step.
@@ -281,7 +277,7 @@ The zero-argument methods are auto-called by Django templates, so a template wri
 A progress bar reads the step status in Python and iterates the precomputed list in the template.
 
 The ``{% component %}`` call must sit inside the ``{% form %}`` block, because the tag is what publishes ``wizard`` into the template context.
-Called from outside the block, the ``wizard`` parameter of ``@component.context`` resolves to ``None`` and every wizard read raises ``AttributeError``.
+Called from outside the block, the ``wizard`` parameter of ``@component.context`` finds no value and the call raises ``UnansweredParameterError``.
 
 .. code-block:: python
    :caption: access/pages/request/[step]/_components/progress_bar/component.py
@@ -354,7 +350,7 @@ The current step is always resolved from the URL kwarg, which keeps the browser 
 A step value the route captures but ``get_steps`` does not list resolves to the first step rather than to a 404, so a stale bookmark or a step dropped by a conditional list lands the visitor at the start.
 The captured value is compared as a string, so an ``[int:step]`` segment matches a numeric step name.
 
-The ``form`` variable has two sources
+Where the ``form`` variable comes from
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``form`` published inside the ``{% form %}`` block is built differently on a GET than on a validation failure.
@@ -383,7 +379,7 @@ The hook reads the accumulated data through ``self.get_all_cleaned_data()`` and 
 When ``get_steps`` is not overridden it returns ``static_steps()``, a copy of ``Meta.steps``, and an override starts from that classmethod instead of repeating the declaration.
 The navigation helpers, the current-step resolution, and the final-step detection all read from ``get_steps``, so a conditional list flows through routing without extra wiring.
 ``done`` receives the merged data of the steps ``get_steps()`` lists at finish time only, in step order, so a step an edited answer dropped does not leak into ``done``.
-``get_all_cleaned_data()`` itself still returns every stored step.
+``get_all_cleaned_data()`` merges the same steps, while inside ``get_steps`` it merges every stored step, since no step list exists yet.
 
 Cross-step inputs
 -----------------
@@ -420,7 +416,7 @@ Add a ``[step]`` route segment or point ``Meta.url_param`` at the captured kwarg
 :checkcode:`next.forms.W004` warns when wizards are registered and the configured backend needs Django sessions while ``django.contrib.sessions`` is not installed.
 :checkcode:`next.forms.W005` warns when a static ``Meta.steps`` form class is also registered as a standalone action, which the plain-Django-form step pattern avoids.
 :checkcode:`next.forms.W006` warns when a static step declares a ``FileField`` or ``ImageField``, whose uploads do not survive the draft round trip.
-:checkcode:`next.forms.W007` warns when two static steps declare the same field name, where ``get_all_cleaned_data()`` keeps the last value and ``get_cleaned_data_for_step`` gives per-step access.
+:checkcode:`next.forms.W017` warns when two static steps declare the same field name, where ``get_all_cleaned_data()`` keeps the last value and ``get_cleaned_data_for_step`` gives per-step access, unless ``Meta.shared_fields`` of the wizard names the field.
 The static-step checks read ``static_steps()``, so a ``get_steps`` override is not visible to them.
 See :doc:`/content/ref/system-checks` for their conditions, and run ``uv run python manage.py check`` after editing a wizard or its backend.
 

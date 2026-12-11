@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 _PUSH_WIZARD_STEPS_OPTION = "PUSH_WIZARD_STEPS"
 
 
-def _origin_target(request: "HttpRequest") -> "tuple[Path | None, dict[str, object]]":
+def origin_target(request: "HttpRequest") -> "tuple[Path | None, dict[str, object]]":
     """Resolve the request origin to the page serving its zones and its URL kwargs.
 
     Shared by the validate pass and the success funnel, so both share one resolution.
@@ -35,10 +35,10 @@ def _origin_target(request: "HttpRequest") -> "tuple[Path | None, dict[str, obje
     if match is None:
         return None, {}
     url_kwargs = dict(match.url_kwargs)
-    return _served_target(request, match.page_path, url_kwargs), url_kwargs
+    return served_target(request, match.page_path, url_kwargs), url_kwargs
 
 
-def _served_target(
+def served_target(
     request: "HttpRequest", page_path: "Path | None", url_kwargs: dict[str, object]
 ) -> "Path | None":
     """Return the page serving the zones the request names over the origin page.
@@ -54,7 +54,7 @@ def _served_target(
         raise PermissionDenied from exc
 
 
-def _form_zone(request: "HttpRequest", page_path: "Path | None") -> str | None:
+def form_zone(request: "HttpRequest", page_path: "Path | None") -> str | None:
     """Return the zone the failed form lives in, or None for the form-by-uid path.
 
     The zone named by the intent wins when the serving page declares it.
@@ -73,8 +73,10 @@ def _declared_zones(page_path: "Path") -> frozenset[str]:
     return frozenset(standalone_zones(page_path))
 
 
-def _zone_overrides(
-    form: "BaseForm | BaseFormSet | None", wizard: "FormWizard | None", action_name: str
+def zone_overrides(
+    form: "BaseForm | BaseFormSet[BaseForm] | None",
+    wizard: "FormWizard | None",
+    action_name: str,
 ) -> dict[str, object]:
     """Return the overrides binding one form into a zone re-render.
 
@@ -91,7 +93,7 @@ def _zone_overrides(
     return overrides
 
 
-def _resolve_step_target(
+def resolve_step_target(
     request: "HttpRequest", href: str
 ) -> "tuple[Path, dict[str, object]] | None":
     """Resolve the next step URL to its page identity and URL kwargs.
@@ -104,7 +106,7 @@ def _resolve_step_target(
     return match.page_path, dict(match.url_kwargs)
 
 
-def _should_push_steps(wizard: "FormWizard") -> bool:
+def should_push_steps(wizard: "FormWizard") -> bool:
     """Return True when the wizard opts into pushing its steps to history."""
     options = partial_backend_manager.get().options
     default = bool(options.get(_PUSH_WIZARD_STEPS_OPTION, False))

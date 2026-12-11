@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from next.components.defer import defer_declarations
-from next.components.modules import ModuleLoader
+from next.components.modules import load_component_module
 from next.defer.checks.declarations import (
     check_boundary_declarations,
     check_idle_page_defer,
@@ -35,7 +35,7 @@ def _component_module(directory: Path, body: str, name: str = "component.py") ->
     directory.mkdir(parents=True, exist_ok=True)
     file_path = directory / name
     file_path.write_text(f"from next.components import component\n\n{body}\n")
-    ModuleLoader().load(file_path)
+    load_component_module(file_path)
     return file_path
 
 

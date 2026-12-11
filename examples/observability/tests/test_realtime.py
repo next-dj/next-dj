@@ -276,6 +276,19 @@ class TestMetricsEndpoint:
         assert next_client.get(METRICS_URL, headers=headers).status_code == 403
 
     @override_settings(OBS_METRICS_TOKEN=SCRAPE_TOKEN)
+    def test_an_action_naming_the_endpoint_as_its_origin_meets_the_same_guard(
+        self, next_client
+    ) -> None:
+        refused = next_client.post_action("pulse_form", origin=METRICS_URL)
+        assert refused.status_code == 403
+        admitted = next_client.post_action(
+            "pulse_form",
+            origin=METRICS_URL,
+            headers={"Authorization": f"Bearer {SCRAPE_TOKEN}"},
+        )
+        assert admitted.status_code != 403
+
+    @override_settings(OBS_METRICS_TOKEN=SCRAPE_TOKEN)
     @pytest.mark.parametrize("scheme", ["Bearer", "bearer", "BEARER"])
     def test_the_bearer_token_admits_a_scrape(self, next_client, scheme) -> None:
         response = next_client.get(

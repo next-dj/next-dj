@@ -21,7 +21,7 @@ Walkthrough
 -----------
 
 Define the marker and the provider
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The marker is a Python 3.12 generic that subclasses ``DDependencyBase``.
 The provider claims any parameter whose annotation origin is ``DFlag`` and reads the flag name from the URL kwargs or the template context.
@@ -131,7 +131,7 @@ The next ``get_cached_flag`` call refetches from the database.
        """Drop the cached entry when the flag is removed from the database."""
        invalidate_flag(instance.name)
 
-``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app once the app registry is ready, see :doc:`/content/ref/settings`.
+``flags.deps`` registers ``FlagProvider`` with the resolver as a side effect of import, and the ``next`` application imports the ``deps.py`` and ``signals.py`` of every installed app outside Django and next.dj once the app registry is ready, see :doc:`/content/ref/settings`.
 The receivers therefore need no ``AppConfig.ready`` code, and ``flags/apps.py`` stays the ``AppConfig`` ``startapp`` writes.
 
 Consume the marker in a component
@@ -175,7 +175,7 @@ The resolver matches the real annotation ``DFlag[Flag]``.
 PEP 563 would string-ify it, and the marker would then match only as far as the resolver can evaluate the string back into the class.
 
 Pass the flag name as a template prop
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Each ``{% component %}`` tag carries a literal ``flag_name``.
 The string flows into the component context and the provider reads it from ``context.context_data``.
@@ -210,8 +210,8 @@ Set ``enabled`` to ``False`` and save.
 The ``post_save`` receiver drops the cached entry, the next ``get_cached_flag`` call refetches, and the banner collapses to an empty string.
 
 A second context function that also asks for ``DFlag[Flag]`` triggers the provider again on the same request.
-``get_cached_flag`` shares Django's :class:`~django.core.cache.backends.locmem.LocMemCache` entry, so the lookup is served from process memory rather than the database.
-The framework cache holds named ``Depends`` values and ``DObject`` rows, so identity across calls comes from the LocMem cache the helper builds.
+``get_cached_flag`` reads the ``default`` cache, so the lookup is served from the cache rather than the database, as an equal copy of the row rather than the same object.
+The framework cache holds the values of ``Depends("name")`` and ``Depends(factory)`` and the ``DObject`` rows, and a custom provider's result is not among them.
 
 See also
 --------
@@ -220,4 +220,4 @@ See also
 
    :doc:`/content/topics/dependency-injection` for markers, providers, and the request-scoped cache.
    :doc:`/content/topics/components` for composite components and the ``render`` function.
-   ``examples/feature-flags`` for the complete runnable project.
+   :repo:`feature-flags <tree/main/examples/feature-flags>` for the complete runnable project.

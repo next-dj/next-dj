@@ -55,8 +55,8 @@ from next.templatetags.next_static import (
 from next.templatetags.pages import RootLayoutNode, TemplatePlaceholderNode
 from next.utils import template_edits_watched
 
-from .containers import compile_containers
-from .fixed import fixed_digests, slot_view
+from .containers import compiled_containers
+from .fixed import SlotViews, fixed_digests
 
 
 if TYPE_CHECKING:
@@ -288,10 +288,68 @@ def _fresh(held: _Reach | None) -> bool:
     )
 
 
-def _components() -> tuple[int, ...]:
-    """Return the counters a component reach depends on."""
-    versions = (backend.version for backend in components_manager.backends)
-    return (defer_declarations.version, *versions)
+@dataclass(frozen=True, slots=True)
+class _Stamp:
+    """The counters and the shape one plan was decided from, read before its build.
+
+    `stands` compares field by field, so a request keeping its plan allocates nothing.
+    """
+
+    shape: object
+    settings: int
+    version: int
+    generation: int
+    declarations: int
+    epoch: int
+    deferred: bool
+    failing: bool
+    defer: int
+    backends: tuple[int, ...]
+    lifecycle: int
+
+    @classmethod
+    def read(cls, page: Page, shape: object) -> _Stamp:
+        """Return the stamp the counters hold now, for a plan of `shape`."""
+        return cls(
+            shape,
+            SETTINGS.version,
+            _VERSION.value,
+            _GENERATION.value,
+            page_declarations.version,
+            page.epoch,
+            registry.deferred_components.held,
+            registry.error_files.held,
+            defer_declarations.version,
+            tuple(backend.version for backend in components_manager.backends),
+            lifecycle.version,
+        )
+
+    def stands(self, page: Page, shape: object) -> bool:
+        """Whether no counter moved since the stamp and `shape` is the one it holds."""
+        return (
+            self.settings == SETTINGS.version
+            and self.generation == _GENERATION.value
+            and self.epoch == page.epoch
+            and self.lifecycle == lifecycle.version
+            and self.version == _VERSION.value
+            and self.declarations == page_declarations.version
+            and self.deferred is registry.deferred_components.held
+            and self.failing is registry.error_files.held
+            and self.defer == defer_declarations.version
+            and (self.shape is shape or self.shape == shape)
+            and _backends_stand(self.backends)
+        )
+
+
+def _backends_stand(versions: tuple[int, ...]) -> bool:
+    """Whether every component backend holds the version a stamp read off it."""
+    backends = components_manager.backends
+    if len(backends) != len(versions):
+        return False
+    for backend, version in zip(backends, versions, strict=True):
+        if backend.version != version:
+            return False
+    return True
 
 
 def _fixed(page: Page, file_path: Path) -> Mapping[str, tuple[str, str | None]]:
@@ -312,33 +370,18 @@ class PagePlans:
         """Start before the first request of the page."""
         self._page = page
         self._file_path = file_path
-        self._held: tuple[tuple[object, ...], PagePlan, _Reach | None] | None = None
-        self._blind: tuple[tuple[object, ...], PagePlan] | None = None
-
-    def _stamped(self, shape: object) -> tuple[object, ...]:
-        """Return what a plan of the page composed as `shape` was decided from."""
-        return (
-            shape,
-            SETTINGS.version,
-            _VERSION.value,
-            _GENERATION.value,
-            page_declarations.version,
-            self._page.epoch,
-            registry.deferred_components.held,
-            registry.error_files.held,
-            _components(),
-            lifecycle.version,
-        )
+        self._held: tuple[_Stamp, PagePlan, _Reach | None] | None = None
+        self._blind: tuple[_Stamp, PagePlan] | None = None
 
     def of(self, shape: Template | BoundaryChain) -> PagePlan:
         """Return the plan of the page composed as `shape`, built again once it moved.
 
         `shape` is the compiled template, or the boundary chain of a `render()` body.
         """
-        stamp = self._stamped(shape)
         held = self._held
-        if held is not None and stamp == held[0] and _fresh(held[2]):
+        if held is not None and held[0].stands(self._page, shape) and _fresh(held[2]):
             return held[1]
+        stamp = _Stamp.read(self._page, shape)
         plan, reached = self._build(shape)
         self._held = (stamp, plan, reached)
         return plan
@@ -348,10 +391,10 @@ class PagePlans:
 
         A reload, an async `render()` and a module broken at build are planned so.
         """
-        stamp = self._stamped(None)
         held = self._blind
-        if held is not None and stamp == held[0]:
+        if held is not None and held[0].stands(self._page, None):
             return held[1]
+        stamp = _Stamp.read(self._page, None)
         plan = self._build(None)[0]
         self._blind = (stamp, plan)
         return plan
@@ -376,7 +419,7 @@ class PagePlans:
                 marks
                 and links is not None
                 and links.compiled
-                and compile_containers(shape, links)
+                and compiled_containers(shape, links)
             )
             if opened:
                 reached = reach(shape, page_template_path(file_path))
@@ -412,8 +455,8 @@ class PagePlans:
             fragments=fragments,
             layers=layers,
             fixed=partial(_fixed, page, file_path),
-            slot=None if template is None else partial(slot_view, template),
-            compiler=compile_containers,
+            slot=None if template is None else SlotViews(template),
+            compiler=compiled_containers,
         )
         plan = PagePlan(
             links=links is not None,

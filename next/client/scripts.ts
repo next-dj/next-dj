@@ -2,7 +2,7 @@
 // on idle, on the first interaction, or on demand. A tag the server already rendered
 // is not inserted again.
 
-import { ATTR_SCRIPT, asString, cssEscape, fire, isRecord } from "./protocol";
+import { ATTR_SCRIPT, asString, fire, isRecord } from "./protocol";
 
 export type ScriptStatus =
   | "rendered"
@@ -116,13 +116,13 @@ export function createScripts(deps: ScriptsDeps): Scripts {
   let armed = false;
 
   function rendered(name: string): boolean {
-    return doc.querySelector(`script[${ATTR_SCRIPT}="${cssEscape(name)}"]`) !== null;
+    return doc.querySelector(`script[${ATTR_SCRIPT}="${CSS.escape(name)}"]`) !== null;
   }
 
   // A rendered tag without src ran inline. One that settled before anyone listened
   // has settled by the window load, so that event answers for it.
   function renderedLoad(name: string): Promise<void> {
-    const el = doc.querySelector(`script[${ATTR_SCRIPT}="${cssEscape(name)}"][src]`);
+    const el = doc.querySelector(`script[${ATTR_SCRIPT}="${CSS.escape(name)}"][src]`);
     if (el === null) return Promise.resolve();
     const known = deps.settled?.(el);
     const failed = new Error(`script ${name} failed to load`);

@@ -11,7 +11,7 @@ It exposes one global, ``window.Next``, and every name it owns reaches an applic
 The runtime applies the patch envelopes the server authors, drives the ``data-next-*`` triggers, and publishes a lifecycle event stream a page subscribes to.
 It never invents a target or a swap strategy, so this page records what the runtime accepts rather than what it decides.
 
-The core bundle loads on every page, and eight lazy chunks load only for a page that needs them.
+The core bundle loads on every page, and the lazy chunks below load only for a page that needs them.
 
 .. list-table::
    :header-rows: 1
@@ -60,7 +60,7 @@ The server renders a script tag for each one a page needs, right after the runti
    * - ``more``
      - The pruning, the address writes, and the retries of ``{% more %}``, declared by a sentinel that sets ``prune=`` or ``url=``.
    * - ``router``
-     - The client router with its history, which holds the snapshots, the scroll restore, the scroll after a push, the memo of URLs that answered no envelope, the memo of shared pages a navigation fetches as plain documents, the default focus move and announcement, persisted elements, view transitions, the retirement of page stylesheets, the inline scripts a navigation runs, the navigation of a ``GET`` form, the reading of a ``text/html`` answer under ``ROUTER["FOREIGN"] = "extract"``, and the progress bar of ``ROUTER["PROGRESS"]``.
+     - The client router with its history, snapshots, scroll, focus, swap, ``GET`` form navigation, and progress bar, each module listed in `The module graph`_.
        Declared by every routed document while ``ROUTER["ENABLED"]`` holds and loaded as a plain ``async`` script, since the first click needs it.
        Once it evaluates, ``Next.router`` exists, see `The router`_.
    * - ``intent``
@@ -78,7 +78,9 @@ Every bundle of one build carries the same build id, and the runtime installs no
 It reloads the page once, and a page that still mixes builds reports ``partial:error`` of kind ``asset`` and goes on without that chunk.
 The statements the unit suite needs alone, the harness seams, are compiled out of every bundle.
 The TypeScript sources are not part of the installed package, so a project imports no TypeScript and installs no Node toolchain.
-:doc:`/content/contributing/quality-gates` describes how the bundles are built and budgeted, and :doc:`static` describes the finder that serves them.
+:doc:`/content/contributing/quality-gates` describes how the bundles are built and budgeted, and :doc:`assets` describes how Django's app directories finder serves them.
+
+.. _ref-client-tiers:
 
 API tiers
 ---------
@@ -92,9 +94,12 @@ Stable.
    Use these from a co-located asset, an island adapter, or a page script.
 
 Extension.
-   ``Next.partial.defineOp`` and ``Next.partial.parseHook`` are the two seams that widen the protocol itself.
+   ``Next.partial.defineOp`` and ``Next.partial.parseHook`` are the seams that widen the protocol itself.
    ``Next.use`` is the registration point a plugin built on either of them exposes.
    See :doc:`/content/topics/partial-rendering/extending` for the server half of both recipes.
+
+The Stable and Extension tiers are public API as :doc:`/content/misc/project-status` defines it, the same contract as a documented Python name, so a third-party package may build on them.
+The Internal tier carries no such contract, and a third-party package cannot install a chunk through ``Next._extend``, since the runtime installs only the chunks its own build names.
 
 Internal.
    ``Next._init`` is the bootstrap the injected inline payload calls, and ``Next._extend`` is the handshake every chunk calls as it evaluates, with its name, its install function and its build id.
@@ -183,7 +188,9 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        The initial seed counts as one large delta, so it lists every seeded key.
        An island reads ``changed`` to skip a re-render triggered by a foreign key.
    * - ``partial:before-request``
-     - ``{url, method, intent}``, where ``intent`` is ``{zone?, uid?}``.
+     - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?}``.
+       ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
+       A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
        The runtime fires it before the request leaves, and the event is not cancelable, so a listener observes rather than vetoes.
    * - ``partial:before-apply``
      - ``BeforeApply``, ``{envelope, boundaries, hold}``, the parsed envelope with a mutable op list, the boundary wrappers its ops touch, and ``hold()``.
@@ -228,7 +235,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
    * - ``next:script-loaded``, ``next:script-error``
      - ``{name}`` and ``{name, url}``, for a script of the manifest.
 
-:doc:`client-extras` describes the navigation, consent, and script events in the last four rows.
+:doc:`client-extras` describes the navigation, consent, and script events of the table.
 One rule covers the channels.
 Every event of the table fires on the document as a ``CustomEvent`` and on the ``Next.on`` bus with the same payload, except ``ready`` and ``context-updated``, which reach the bus alone because the store is a runtime concern rather than a DOM one.
 The rule holds for every source, so a ``partial:error`` from the wire, the asset loader, a stream, a chunk that failed to load, or a lazy CSRF fetch reaches both channels as the ``op`` kind of the apply pipeline does.
@@ -331,9 +338,9 @@ The partial surface
        A body that is not an object, or one carrying no ``version``, raises a ``TypeError``.
    * - ``fetch(request: WireRequest)``
      - ``Promise<Outcome>``
-     - Send one partial request through the queues and the per-uid lock, and resolve with its `Outcome`_ once the reply is applied.
+     - Send one partial request through the queues and the mutation lock, and resolve with its `Outcome`_ once the reply is applied.
        Network, HTTP, and parse failures surface as ``partial:error`` and as an outcome rather than as a rejection.
-       A mutation sent while its uid is locked is not sent and resolves as ``dropped``.
+       A mutation sent while its lock, held per uid and key, is taken is not sent and resolves as ``dropped``.
        An HTTP request still unanswered after its deadline is aborted, fires ``partial:error`` of kind ``timeout`` with its ``url``, resolves as ``error``, and frees its lock.
        The default deadline is 30 seconds.
        A ``$timeout`` key of the init payload sets it in milliseconds for every HTTP request of the page, and ``0`` turns it off, while the framework writes no such key itself.
@@ -358,9 +365,11 @@ The partial surface
    * - ``defineOp(name: string, handler: OpHandler)``
      - ``void``
      - Register the client handler of a custom verb.
+       Extension tier.
    * - ``parseHook(contentType: string, hook: ParseHook)``
      - ``void``
      - Register a parser for a foreign response content type.
+       Extension tier.
    * - ``setCsrf(csrf: CsrfPayload | undefined)``
      - ``void``
      - Replace the header and the token, or the header and the endpoint URL of a deferred token, that the next mutation submits with, and clear it with ``undefined``.
@@ -370,6 +379,7 @@ The partial surface
      - ``() => void``
      - Register a mount callback and receive the teardown that unregisters it.
        The callback runs over every matching element a patch inserts, and a registration made after the runtime is ready catches up over the present document at once.
+       Stable tier.
    * - ``layers``
      - ``LayerStack``
      - The live stack of open layers, for driving a modal from script, see :doc:`/content/topics/partial-rendering/layers`.
@@ -450,7 +460,7 @@ WireRequest fields
 Outcome
 ~~~~~~~
 
-``fetch`` and ``submit`` resolve with an ``Outcome`` of ``status``, ``applied``, and the optional ``errors``, ``envelope``, ``error``, and ``location``.
+``fetch`` and ``submit`` resolve with an ``Outcome`` of ``status``, ``applied``, and the optional ``errors``, ``envelope``, ``error``, ``location``, and ``boundaries``.
 The promise never rejects, and the usual ``partial:before-request``, ``partial:applied``, and ``partial:error`` events still fire.
 
 .. list-table::
@@ -494,7 +504,7 @@ A declarative submit still drops a second submit of a busy form, so a double cli
    });
    const card = new URL(created.location ?? location.href).searchParams.get("created");
 
-``defineOp`` and ``parseHook`` are the two extension points, and the rest of the surface drives machinery that already exists.
+``defineOp`` and ``parseHook`` are the extension points, and the rest of the surface drives machinery that already exists.
 ``defineOp`` widens the verb vocabulary.
 A handler receives the raw ``CustomPatch`` and an ``ApplyContext`` of ``dispatch``, ``mergeContext``, ``root``, and ``dev``, and a second registration under one name replaces the first.
 A name the server has not registered through ``register_patch_op`` never reaches the client, and a built-in name never reaches the registry because the verb switch claims it first.
@@ -524,7 +534,7 @@ A body no hook claims and no envelope content type covers becomes a full navigat
      return { name: "msgpack-wire" };
    });
 
-.. _ref-client-stream:
+.. _ref-client-router:
 
 The router
 ~~~~~~~~~~
@@ -575,10 +585,11 @@ Every router event fires on the document as a ``CustomEvent`` and on the ``Next.
      - After the new content, the address, and the title are in place.
    * - ``router:end``
      - ``{url, status, initial?}``
-     - Once the navigation settled, ``status`` being ``complete``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
+     - Once the navigation settled, ``status`` being ``complete``, ``error``, ``hard``, or ``superseded``, and once at boot with ``initial: true``.
    * - ``router:error``
-     - ``{url, error}``
-     - When the request throws, outlives the request deadline of ``Next.partial.fetch``, or the envelope fails to apply, before the hard load.
+     - ``{url, status}`` or ``{url, error}``
+     - With ``status`` when the server answers the navigation with a 4xx or 5xx status, which the router lands in place without loading the address again.
+       With ``error`` when the request throws, outlives the request deadline of ``Next.partial.fetch``, or the envelope fails to apply, before the hard load.
 
 Router attributes
 ^^^^^^^^^^^^^^^^^
@@ -595,7 +606,7 @@ Router attributes
      - ``off`` keeps the links and forms inside it out of the router, and under ``ROUTER["SCOPE"]`` of ``"pages"`` or ``"opt_in"`` the attribute with any other value takes the links inside it in, a page the route table cannot carry among them.
    * - ``data-next-scroll="preserve"``
      - Hand-written
-     - A link inside it keeps the scroll position.
+     - A link or a ``GET`` form inside it, or the form that carries it, keeps the scroll position.
    * - ``data-next-scroll-region``
      - Hand-written
      - An element whose own scroll Back and Forward restore beside the scroll of the window.
@@ -636,6 +647,8 @@ Router attributes
      - Marks a navigation container whose links are marked, one of the default containers.
 
 See :doc:`/content/topics/router/browser`, :doc:`/content/topics/router/prefetch`, and :doc:`/content/topics/router/active-links`.
+
+.. _ref-client-stream:
 
 The stream API
 ~~~~~~~~~~~~~~
@@ -741,12 +754,12 @@ An inline validation mutates nothing, so in each of these cases it resends over 
 The attribute contract
 ~~~~~~~~~~~~~~~~~~~~~~
 
-The runtime reads one attribute namespace, ``data-next-*``, and thirty-five names make up the contract of zones, forms, pagination, layers, and streams.
+The runtime reads one attribute namespace, ``data-next-*``, and the names below make up the contract of zones, forms, pagination, layers, and streams.
 The attributes of deferred boundaries follow in `Boundary attributes`_.
 They fall into authorship groups, and a reader needs the split to know which are theirs to write.
-The server writes fifteen of them alone, seven from ``{% zone %}`` and ``{% form %}``, six from ``{% more %}``, one from ``{% #consented %}``, and one on every script tag it renders from ``scripts.py``.
-The runtime writes seven as styling, state, and bookkeeping hooks, and seven are hand-authored on plain markup.
-The remaining six carry both authors, written by a ``{% form %}`` parameter, by ``{% more %}``, or on a boundary wrapper, and by hand on the element that drives the same behaviour without one.
+The server writes some of them alone, from ``{% zone %}`` and ``{% form %}``, from ``{% more %}``, from ``{% #consented %}``, and on every script tag it renders from ``scripts.py``.
+The runtime writes others as styling, state, and bookkeeping hooks, and some are hand-authored on plain markup.
+The remaining names carry both authors, written by a template tag parameter, on a boundary wrapper, or by the runtime, and by hand on the element that drives the same behaviour without one.
 ``{% form %}`` reserves the ``data-next-`` prefix and raises a template syntax error on a hand-written one, so a hand-authored attribute goes on a wrapper, a link, or a submit control rather than on the tag.
 
 .. list-table::
@@ -819,7 +832,7 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
    * - ``data-next-url``
      - ``{% more url= %}``
      - The ``more`` bundle, which writes ``?<param>=<token>&_restore=<param>`` into the address bar after each fetched batch, with ``replace`` or ``push``.
-       The write is a ``url`` operation with ``quiet: true``, so it does not count as a page view.
+       The write fires no ``next:navigated``, so it does not count as a page view.
    * - ``data-next-batch``
      - The runtime
      - The ``more`` bundle stamps each row of a list whose link sets ``prune=`` or ``url=`` with the batch it arrived in and reads it back to drop whole batches.
@@ -832,6 +845,9 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
    * - ``data-next-reserve``
      - Hand-written on an element around a zone or a boundary
      - The reload bundle, which holds the height of a zone or a boundary while it shows loading content, unless an element around it carries ``data-next-reserve="off"``.
+   * - ``data-next-morph-events``
+     - Hand-written on a target or an ancestor
+     - The morph engine, which fires the cancelable ``next:morph-element`` and ``next:morph-attribute`` events only under it.
    * - ``data-next-stream``
      - Hand-written on a container
      - The stream bridge, which opens one stream per distinct URL, over WebSocket when negotiation succeeds and over ``EventSource`` otherwise, and rescans each inserted subtree.
@@ -872,11 +888,8 @@ The remaining six carry both authors, written by a ``{% form %}`` parameter, by 
      - The runtime
      - Nothing in the runtime reads it.
        It marks one toast item and its value is the variant.
-   * - ``data-next-run``
-     - The runtime
-     - The router marks the ``<template>`` that holds the place of each inline script carrying the page nonce in the HTML of a navigation, and replaces it with a fresh script once the swap commits, so the script runs.
 
-:doc:`/content/topics/partial-rendering/reference` records the accepted values, the closed value sets, and the dev warnings each attribute earns.
+:ref:`ref-partial-protocol-attributes` records the accepted values, the closed value sets, and the dev warnings each attribute earns.
 
 Boundary attributes
 ^^^^^^^^^^^^^^^^^^^
@@ -935,12 +948,12 @@ A page reads ``data-next-state`` and ``data-next-error`` from a stylesheet, and 
      - Holds the loading UI a layer of that zone shows until its answer arrives, written before the first link that opens it.
 
 See :doc:`/content/topics/boundaries/streaming` for the states and :doc:`/content/topics/boundaries/errors` for the error UI.
-:doc:`template-tags` records the ``{% zone %}``, ``{% form %}``, and ``{% #consented %}`` parameters that compile to the eleven names a template tag can write, and :doc:`/content/topics/scripts/declaring` covers the script tags that carry ``data-next-script``.
+:doc:`template-tags` records the ``{% zone %}``, ``{% form %}``, and ``{% #consented %}`` parameters that compile to the names a template tag can write, and :doc:`/content/topics/scripts/declaring` covers the script tags that carry ``data-next-script``.
 
 Exported types
 ~~~~~~~~~~~~~~
 
-The entry module exports twenty-one type names.
+The entry module exports the type names below.
 See :doc:`client-extras` and :doc:`/content/topics/realtime` for the navigation, consent, scripts, and stream types.
 A page written in TypeScript reaches them through the bundle's declaration output rather than by importing ``next/client/``.
 
@@ -959,6 +972,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
      "partial:before-request": {
        url: string;
        method: string;
+       kind: RequestKind;
        intent: { zone?: string; uid?: string };
      };
      "partial:before-apply": BeforeApply;
@@ -993,7 +1007,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
      "next:script-error": { name: string; url: string };
    }
 
-   export type { PartialError, PartialErrorKind } from "./protocol";
+   export type { PartialError, PartialErrorKind, RequestKind } from "./protocol";
    export type { NavigatedDetail, NavigationAction, NavigationState } from "./navigation";
    export type { Asset, AssetLoad, BeforeApply, Envelope, FormMeta, Patch } from "./apply";
    export type { ConsentChange } from "./consent";
@@ -1006,6 +1020,7 @@ A page written in TypeScript reaches them through the bundle's declaration outpu
 ``PartialError`` is the discriminated union every ``partial:error`` payload inhabits, over the ``network``, ``timeout``, ``http``, ``parse``, ``op``, ``asset``, ``csrf``, ``undelivered``, and ``incomplete`` kinds, each with an optional ``zones`` list.
 ``BeforeApply`` is the payload of ``partial:before-apply`` and ``Settled`` the payload of ``partial:settled``.
 ``PartialErrorKind`` is its discriminant, aliased for a listener that switches on it.
+``RequestKind`` is the string union of the ``kind`` a ``partial:before-request`` payload carries.
 ``PartialSurface`` is declared in the partial module and not re-exported, so its name reaches a reader through this page rather than through an import.
 
 The plugin shape ``Next.use`` accepts stays module-local and carries no export.
@@ -1031,7 +1046,7 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``apply.ts``
      - Envelope parsing, the built-in patch verbs, the custom-verb registry, and script neutralisation before insertion.
    * - ``wire.ts``
-     - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the per-uid mutation lock.
+     - Request shaping, intent and CSRF headers, response classification, the per-target GET queues, and the mutation lock held per uid and key.
    * - ``morph.ts``
      - The morph engine that reuses live nodes so focus, caret, typed values, and scroll survive a patch.
    * - ``layers.ts``
@@ -1055,13 +1070,13 @@ None of these modules is reachable from application code, so the names serve rea
    * - ``events.ts``
      - The plain-activation test of a click and the in-place test of a browsing-context name, shared by the triggers, the layer openers, the router, and the intent bundle, and the temporary ``tabindex`` that lets an element take the focus a deferred boundary or a navigation moves to it.
    * - ``protocol.gen.ts``
-     - The wire vocabulary of the server, its headers, media types, payload and chunk keys, events, query parameters and shared attributes, generated by ``next/static/protocol.py`` from the Python constants at every build and checked in, so no client module spells a server constant by hand.
+     - The wire vocabulary of the server, its headers, media types, payload and chunk keys, events, query parameters and shared attributes, generated by ``next/assets/protocol.py`` from the Python constants at every build and checked in, so no client module spells a server constant by hand.
    * - ``protocol.ts``
      - The generated vocabulary re-exported beside the constants only the runtime reads, the ``PartialError`` union, and ``pageKey``, the same-origin path and query a layer and a zone are keyed by.
    * - ``navigation.ts``
      - The history writes of a commit and the one ``next:navigated`` it fires, a layer's push written as it opens and announced once its body commits.
    * - ``head.ts``
-     - The four URL-bound head tags a ``meta`` operation syncs and a layer snapshots and restores.
+     - The URL-bound head tags a ``meta`` operation syncs and a layer snapshots and restores.
    * - ``csrf.ts``
      - The token store, the CSRF cookie a mutation reads where scripts may, the single-flight fetch of a deferred token otherwise, and the prefetch on the first focus in a form.
        The fetch itself ships in the csrf chunk.
@@ -1112,12 +1127,12 @@ Configuration
 -------------
 
 Nothing configures the runtime from the browser side.
-``NEXT_JS_OPTIONS`` inside ``NEXT_FRAMEWORK`` decides how the bundle and the inline ``_init`` payload reach the page, over the ``auto``, ``manual``, and ``disabled`` injection policies and the four tag templates.
+``NEXT_JS_OPTIONS`` inside ``NEXT_FRAMEWORK`` decides how the bundle and the inline ``_init`` payload reach the page, over the ``auto``, ``manual``, and ``disabled`` injection policies and the tag templates.
 The ``boundaries``, ``reload``, ``more``, and ``router`` bundles a page needs are declared by script tags right after the runtime, rendered through ``script_tag_template``, at the top of ``{% collect_scripts %}`` under ``manual`` and nowhere under ``disabled``.
 ``JS_CONTEXT_SERIALIZER`` decides how a context value is encoded on its way into ``Next.context``.
-See :doc:`settings` for both keys and :doc:`/content/topics/static-assets/js-context` for the full option table.
+See :doc:`settings` for both keys and :doc:`/content/topics/assets/js-context` for the full option table.
 
-The dev channel follows Django ``DEBUG`` rather than a client switch, see :ref:`topics-partial-rendering-reference`.
+The dev channel follows Django ``DEBUG`` rather than a client switch, see :ref:`ref-partial-protocol-dev`.
 
 See also
 --------
@@ -1125,7 +1140,7 @@ See also
 .. seealso::
 
    :doc:`/content/topics/partial-rendering/index` for the topic subtree the narrative lives in.
-   :doc:`/content/topics/partial-rendering/reference` for the envelope fields, the patch verbs, and the headers.
+   :doc:`partial-protocol` for the envelope fields, the patch verbs, and the headers.
    :doc:`/content/topics/partial-rendering/co-located-js` for the idioms a page script follows to survive a patch.
    :doc:`partial` for the server side that authors every envelope the runtime applies.
    :doc:`/content/contributing/quality-gates` for how the bundle is built and what holds its size.

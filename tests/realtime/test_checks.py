@@ -30,8 +30,8 @@ from next.realtime.checks import (
     check_shared_broker,
     check_ticket_introspection,
 )
-from next.realtime.handlers import HandlerRegistry, Route
-from next.realtime.manager import BrokerManager
+from next.realtime.handlers import EventRoute, HandlerRegistry
+from next.realtime.manager import broker_config
 from next.realtime.replay import MAX_SIZE, MAX_TTL
 from next.realtime.transports import active_transports
 from next.realtime.views import TicketIntrospectionView
@@ -75,7 +75,7 @@ def test_check_builtin_backend_path_bad_options_report_errors() -> None:
     with override_settings(NEXT_FRAMEWORK=config):
         assert {item.id for item in check_realtime_settings()} == {
             "next.conf.E001",
-            "next.realtime.E002",
+            "next.realtime.E044",
         }
 
 
@@ -121,7 +121,7 @@ def test_check_reports_broker_options_and_queue_size_errors() -> None:
         messages = check_realtime_settings()
     assert len(messages) == 1
     assert isinstance(messages[0], Error)
-    assert messages[0].id == "next.realtime.E002"
+    assert messages[0].id == "next.realtime.E044"
 
 
 def test_check_reports_invalid_broker_and_options_shapes() -> None:
@@ -132,7 +132,7 @@ def test_check_reports_invalid_broker_and_options_shapes() -> None:
     config = {"REALTIME": {"BROKER": {"OPTIONS": "invalid"}}}
     with override_settings(NEXT_FRAMEWORK=config):
         assert {message.id for message in check_realtime_settings()} == {
-            "next.realtime.E004"
+            "next.realtime.E037"
         }
 
 
@@ -193,28 +193,28 @@ def _redis(**options: object) -> dict[str, object]:
 @pytest.mark.parametrize("transports", [[], ["sse", "sse"], ["sse", "smoke"], "ws"])
 def test_check_rejects_invalid_transport_lists(transports: object) -> None:
     assert _ids(NEXT_FRAMEWORK={"REALTIME": {"TRANSPORTS": transports}}) == {
-        "next.realtime.E005"
+        "next.realtime.E038"
     }
 
 
 @pytest.mark.parametrize("age", [0, 601, True, "60"])
 def test_check_rejects_ticket_age_outside_bounds(age: object) -> None:
     assert _ids(NEXT_FRAMEWORK={"REALTIME": {"TICKET_MAX_AGE": age}}) == {
-        "next.realtime.E006"
+        "next.realtime.E039"
     }
 
 
 @pytest.mark.parametrize("path", ["ws/", "/ws/?x=1", "/ws/#x", 5])
 def test_check_rejects_unusable_ws_path(path: object) -> None:
     assert _ids(NEXT_FRAMEWORK={"REALTIME": {"WS_PATH": path}}) == {
-        "next.realtime.E007"
+        "next.realtime.E040"
     }
 
 
 @pytest.mark.parametrize("heartbeat", [0, -1, math.inf, math.nan, True, "25", 10**400])
 def test_check_rejects_invalid_heartbeat(heartbeat: object) -> None:
     assert _ids(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": heartbeat}}) == {
-        "next.realtime.E009"
+        "next.realtime.E041"
     }
 
 
@@ -459,7 +459,7 @@ def test_check_accepts_a_transport_tuple_as_the_runtime_does(
     transports: tuple[str, ...],
 ) -> None:
     config = {"REALTIME": {"TRANSPORTS": transports}}
-    assert "next.realtime.E005" not in _ids(NEXT_FRAMEWORK=config)
+    assert "next.realtime.E038" not in _ids(NEXT_FRAMEWORK=config)
     with override_settings(NEXT_FRAMEWORK=config):
         assert active_transports()[0] == transports[0]
 
@@ -494,7 +494,7 @@ def test_check_reports_a_null_broker_the_manager_refuses() -> None:
         override_settings(NEXT_FRAMEWORK={"REALTIME": {"BROKER": None}}),
         pytest.raises(ImproperlyConfigured, match="must be a mapping"),
     ):
-        BrokerManager().get()
+        broker_config()
 
 
 def test_check_skips_options_of_an_unresolvable_backend() -> None:
@@ -569,47 +569,48 @@ def test_redis_limit_check_is_a_deployment_check() -> None:
     assert check_broker_deployment not in check_registry.get_checks()
 
 
-def test_redis_limit_check_warns_a_redis_broker_without_a_connection_limit() -> None:
-    with override_settings(NEXT_FRAMEWORK=_redis(CLIENT={"ssl": True})):
-        [warning] = check_broker_deployment()
-    assert warning.id == "next.realtime.W008"
-    assert warning.msg.startswith("RedisBroker sets no connection limit")
-    assert "SUBSCRIBE_MAX_CONNECTIONS" in str(warning.hint)
-
-
 @pytest.mark.parametrize(
     "broker",
     [
         {"BACKEND": "next.realtime.RedisBroker"},
         {"BACKEND": "next.realtime.RedisBroker", "OPTIONS": None},
-        {"BACKEND": "next.realtime.RedisBroker", "OPTIONS": {"CLIENT": None}},
-        {"BACKEND": "tests.realtime.test_checks.SentinelBroker"},
-    ],
-)
-def test_redis_limit_check_warns_every_unlimited_redis_broker(broker: object) -> None:
-    assert _connection_limit_ids(broker) == {"next.realtime.W008"}
-
-
-@pytest.mark.parametrize(
-    "broker",
-    [
         {
             "BACKEND": "next.realtime.RedisBroker",
             "OPTIONS": {"SUBSCRIBE_MAX_CONNECTIONS": 1000},
         },
-        {
-            "BACKEND": "next.realtime.RedisBroker",
-            "OPTIONS": {"CLIENT": {"max_connections": 200}},
-        },
+        {"BACKEND": "tests.realtime.test_checks.SentinelBroker"},
         {"BACKEND": "next.realtime.MemoryBroker"},
         {"BACKEND": "x.Y"},
         None,
     ],
 )
-def test_redis_limit_check_stays_quiet_with_a_limit_or_another_broker(
-    broker: object,
-) -> None:
+def test_the_built_in_brokers_raise_no_deploy_warning(broker: object) -> None:
     assert _connection_limit_ids(broker) == set()
+
+
+@pytest.mark.parametrize(
+    ("section", "value", "count"),
+    [
+        ("HANDLER_POOL", {"SIZE": 0, "SHARE": 2000}, 2),
+        ("HANDLER_POOL", {"SIZE": None, "SHARE": 4}, 0),
+        ("HANDLER_POOL", {"OTHER": 1}, 1),
+        ("WORKER_POOL", {"SIZE": True}, 1),
+        ("WORKER_POOL", "big", 1),
+        ("CONNECTIONS", {"MAX": 0, "RATE": 0, "BURST": 0, "RECONNECT": 0}, 4),
+        ("CONNECTIONS", {"MAX": None, "RATE": 5, "BURST": 10, "RECONNECT": 1}, 0),
+    ],
+)
+def test_check_reports_each_misfit_pool_and_connection_key(
+    section: str, value: object, count: int
+) -> None:
+    code = {
+        "HANDLER_POOL": "next.realtime.E045",
+        "WORKER_POOL": "next.realtime.E046",
+        "CONNECTIONS": "next.realtime.E047",
+    }[section]
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {section: value}}):
+        found = [m.id for m in check_realtime_settings() if m.id == code]
+    assert len(found) == count
 
 
 def test_the_deploy_check_reports_what_the_broker_hook_returns() -> None:
@@ -645,12 +646,12 @@ def _introspection_ids(urlconf: object, token: object = None) -> set[str]:
 
 @pytest.mark.parametrize("token", [None, "", 42])
 def test_check_refuses_a_routed_endpoint_without_a_token(token: object) -> None:
-    assert _introspection_ids(_INCLUDED, token) == {"next.realtime.E012"}
+    assert _introspection_ids(_INCLUDED, token) == {"next.realtime.E042"}
 
 
 def test_check_finds_a_directly_routed_endpoint() -> None:
     urlconf = _urlconf(path("ticket/", TicketIntrospectionView.as_view()))
-    assert _introspection_ids(urlconf) == {"next.realtime.E012"}
+    assert _introspection_ids(urlconf) == {"next.realtime.E042"}
 
 
 def test_check_accepts_a_routed_endpoint_with_a_token() -> None:
@@ -762,7 +763,7 @@ def test_memory_broker_check_warns_the_default_memory_broker_of_an_upstream_hand
     None
 ):
     with _unused_realtime():
-        checks.handler_registry.add(Route.bind("room:{id}", "typing", _typing))
+        checks.handler_registry.add(EventRoute.bind("room:{id}", "typing", _typing))
         [warning] = check_shared_broker()
     assert warning.id == "next.realtime.W007"
     assert "MemoryBroker keeps topics inside one process" in warning.msg

@@ -5,6 +5,7 @@ import pytest
 from django import forms
 from django.test import RequestFactory
 
+from next.assets.runtime import CSRF_PAYLOAD_KEY
 from next.forms.dispatch.responses import ActionOutcome, ActionOutcomeKind
 from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
@@ -12,7 +13,6 @@ from next.partial import Patches, shape_partial
 from next.partial.errors import ReservedContextKeyError, UnknownContextNameError
 from next.partial.headers import partial_intent
 from next.partial.shaping import ActionRef, shape_validate
-from next.static.runtime import CSRF_PAYLOAD_KEY
 from next.testing import NextClient, envelope_of
 from tests.support import partial_request
 from tests.support.partial_requests import partial_meta

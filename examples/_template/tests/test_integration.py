@@ -11,6 +11,7 @@ from next.urls import page_reverse
 
 
 PAGE = "/myapp/"
+SIGN_IN = "/login/"
 
 pytestmark = pytest.mark.django_db
 
@@ -82,7 +83,43 @@ def test_the_app_tree_answers_under_its_prefix() -> None:
 def test_an_anonymous_visitor_is_sent_to_sign_in(next_client) -> None:
     response = next_client.get(PAGE)
     assert response.status_code == 302
-    assert response["Location"] == f"{reverse('admin:login')}?next={PAGE}"
+    assert response["Location"] == f"{SIGN_IN}?next={PAGE}"
+
+
+def test_a_plain_user_signs_in_and_lands_on_the_page_asked_for(
+    next_client, alice
+) -> None:
+    form = next_client.get(f"{SIGN_IN}?next={PAGE}").content.decode()
+    assert f'<input type="hidden" name="next" value="{PAGE}">' in form
+    response = next_client.post_action(
+        "sign_in",
+        {"username": "alice", "password": "secret", "next": PAGE},
+        origin=SIGN_IN,
+    )
+    assert response.status_code == 302
+    assert response["Location"] == PAGE
+    assert next_client.get(PAGE).status_code == 200
+
+
+def test_a_wrong_password_rerenders_the_form_with_its_error(next_client, alice) -> None:
+    response = next_client.post_action(
+        "sign_in", {"username": "alice", "password": "wrong"}, origin=SIGN_IN
+    )
+    assert response.status_code == 200
+    assert 'role="alert"' in response.content.decode()
+    assert next_client.get(PAGE).status_code == 302
+
+
+@pytest.mark.parametrize("target", ["https://evil.example/", "//evil.example/x", ""])
+def test_sign_in_ignores_a_target_off_this_host(next_client, alice, target) -> None:
+    form = next_client.get(SIGN_IN, {"next": target}).content.decode()
+    assert '<input type="hidden" name="next" value="/">' in form
+    response = next_client.post_action(
+        "sign_in",
+        {"username": "alice", "password": "secret", "next": target},
+        origin=SIGN_IN,
+    )
+    assert response["Location"] == "/"
 
 
 def test_the_page_lists_only_the_visitors_items(

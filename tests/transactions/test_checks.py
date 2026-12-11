@@ -36,7 +36,7 @@ class TestTransactionsSettings:
         with written({"TRANSACTIONS": "on"}):
             assert check_transactions_settings() == []
             assert [m.id for m in check_next_framework_value_types()] == [
-                "next.conf.E002"
+                "next.conf.E005"
             ]
 
     @pytest.mark.parametrize("aliases", ["all", ["default"], ("default",)])
@@ -73,7 +73,7 @@ class TestTransactionsSettings:
     def test_a_mistyped_value_yields_an_error(self, key: str, value: object) -> None:
         with _transactions(**{key: value}):
             (message,) = check_transactions_settings()
-        assert message.id == "next.conf.E002"
+        assert message.id == "next.conf.E005"
         assert message.msg.startswith(
             f"NEXT_FRAMEWORK['TRANSACTIONS'][{key!r}] must be"
         )

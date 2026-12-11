@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from next.checks import NEXT, register
+from next.grammar import is_route_group
 from next.pages.codes import W_METADATA_BREADCRUMB_GROUP
 from next.pages.loaders import in_page_tree
-from next.utils import is_route_group
 
 from .pages import loaded_metadata_pages
 

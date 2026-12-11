@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
@@ -13,7 +12,7 @@ from django.conf import settings
 from django.urls import NoReverseMatch, get_script_prefix, get_urlconf, reverse
 
 from next.backends import BackendRoot, resolve_setting_class
-from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS
+from next.caches import FORK, FRAMEWORK, ROUTES, SETTINGS, LruCache, lock
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.router import (
     SCOPE,
@@ -24,25 +23,32 @@ from next.conf.router import (
 )
 from next.errors import SettingShapeError
 from next.pages.manager import page
+from next.pages.responses import shared_render
 from next.partial.headers import CONTENT_TYPE
 from next.partial.manager import partial_backend_manager
 from next.paths import home_paths
-from next.urls.scope import route_scope, scope_url
+from next.urls.scope import (
+    RouteScope,
+    public_routes,
+    route_scope,
+    scope_url,
+    visitor_scope,
+)
 
-from .backends import ChromeDigest, LoadShed, NavigationCut, PrefetchShed, VerifiedCut
+from .backends import ChromeDigest, LoadShed, NavigationCut, VerifiedCut, ZoneShed
 from .signals import router_backend_loaded
 from .speculation import encoded_rules
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from django.http import HttpRequest
 
 
-type _Places = dict[tuple[str, str | None], tuple[str, str]]
+type _Place = tuple[str, str | None, str | None]
 
 _ADMIN_APP: Final = "django.contrib.admin"
 _ADMIN_INDEX: Final = "admin:index"
-_PLACES: Final = 64
+_PLACES: Final = 128
 _KEYS: Final = ("CUT", "DIGEST", "SHED")
 
 
@@ -86,16 +92,24 @@ def _seconds(value: float) -> float | int:
     return int(value) if value.is_integer() else value
 
 
-def router_entry() -> str:
-    """Return the encoded `$router` entry the init payload carries.
+def _gated(request: HttpRequest, urlconf: str | None) -> RouteScope | None:
+    """Return the table the visitor of `request` alone gets, `None` while all rows show.
+
+    A render a shared cache may store reads it as signed out, so it shows no visitor.
+    """
+    if public_routes(urlconf):
+        return None
+    return visitor_scope(None if shared_render(request) else request)
+
+
+def router_entry(table: RouteScope | None) -> str:
+    """Return the encoded `$router` entry naming `table`, `None` outside `pages`.
 
     `routes` stands in for `scope` under `pages`, `type` names a custom content type.
     """
     current = router_settings()
     owned: dict[str, object] = (
-        {"routes": scope_url()}
-        if current.scope is RouterScope.PAGES
-        else {"scope": current.scope}
+        {"scope": current.scope} if table is None else {"routes": scope_url(table)}
     )
     entry: dict[str, object] = {
         **owned,
@@ -121,39 +135,22 @@ def router_entry() -> str:
     return json.dumps(entry, separators=(",", ":"))
 
 
-def speculation_rules() -> str:
-    """Return the encoded rules `ROUTER["SPECULATION"]` asks for, empty while unset."""
+def speculation_rules(table: RouteScope | None) -> str:
+    """Return the encoded rules `ROUTER["SPECULATION"]` asks for, empty while unset.
+
+    Under `pages` the rules name the routes of `table`, the one the visitor gets.
+    """
     current = router_settings()
     eagerness = speculation_eagerness(current.speculation)
     if eagerness is None:
         return ""
-    if current.scope is not RouterScope.PAGES:
+    if table is None:
         return encoded_rules(eagerness, current.scope, exclude_prefixes())
-    table = route_scope()
     pages = table.patterns(page=True)
     if not pages:
         return ""
     others = table.patterns(page=False)
     return encoded_rules(eagerness, current.scope, exclude_prefixes(), pages, others)
-
-
-def _document() -> tuple[str, str]:
-    """Return the `$router` entry and the speculation rules of a routed document."""
-    return router_entry(), speculation_rules()
-
-
-def _placed(held: _Places, build: Callable[[], tuple[str, str]]) -> tuple[str, str]:
-    """Return what `build` gives under the script prefix and URLconf of this thread.
-
-    The homes and the exclusions follow both, which a request may set for itself.
-    """
-    place = (get_script_prefix(), get_urlconf())
-    found = held.get(place)
-    if found is None:
-        if len(held) >= _PLACES:
-            held.clear()
-        found = held[place] = build()
-    return found
 
 
 def _seam[T](
@@ -181,7 +178,7 @@ class _Seams:
 
     cut: NavigationCut
     digest: ChromeDigest
-    shed: PrefetchShed
+    shed: ZoneShed
     paths: tuple[str, str, str]
 
     def announce(self) -> None:
@@ -215,9 +212,9 @@ def _seams() -> _Seams:
         shed=_seam(
             "SHED",
             current.shed,
-            base=PrefetchShed,
+            base=ZoneShed,
             shipped=LoadShed,
-            base_path="next.router.PrefetchShed",
+            base_path="next.router.ZoneShed",
         ),
     )
 
@@ -231,9 +228,9 @@ class ClientRouterManager:
     def __init__(self) -> None:
         """Hold nothing until the first navigation or routed document."""
         self.composed: bool | None = None
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._seams: _Seams | None = None
-        self._documents: _Places = {}
+        self._documents = LruCache[_Place, tuple[str, str]](_PLACES)
 
     def forget(self) -> None:
         """Drop the backends, the entry and the rules, so a next use reads settings.
@@ -242,12 +239,7 @@ class ClientRouterManager:
         """
         with self._lock:
             self._seams = None
-            self._documents = {}
-
-    def forked(self) -> None:
-        """Start a forked child with a fresh lock and nothing built."""
-        self._lock = threading.Lock()
-        self.forget()
+            self._documents.clear()
 
     def _built(self) -> _Seams:
         """Build the backends under the lock unless a racer did, then announce them."""
@@ -268,28 +260,40 @@ class ClientRouterManager:
         """Return the digest `ROUTER["DIGEST"]` names, built on the first call."""
         return (self._seams or self._built()).digest
 
-    def shed(self) -> PrefetchShed:
+    def shed(self) -> ZoneShed:
         """Return the prefetch shed `ROUTER["SHED"]` names, built on the first call."""
         return (self._seams or self._built()).shed
 
-    def document(self) -> tuple[str, str]:
-        """Return the `$router` entry and the rules, built once per prefix and URLconf.
+    def document(self, request: HttpRequest) -> tuple[str, str]:
+        """Return the `$router` entry and the rules of the table `request` gets.
 
-        A routed document reads both, so one lookup of its prefix and URLconf serves it.
+        A table all visitors share is held per script prefix and URLconf alone.
         """
-        return _placed(self._documents, _document)
+        urlconf = get_urlconf()
+        pages = router_settings().scope is RouterScope.PAGES
+        gated = _gated(request, urlconf) if pages else None
+        digest = None if gated is None else gated.digest
+        place = (get_script_prefix(), urlconf, digest)
+        found = self._documents.get(place)
+        if found is None:
+            table = route_scope() if pages and gated is None else gated
+            found = self._documents[place] = (
+                router_entry(table),
+                speculation_rules(table),
+            )
+        return found
 
-    def entry(self) -> str:
-        """Return the encoded `$router` entry, built once per prefix and URLconf."""
-        return self.document()[0]
+    def entry(self, request: HttpRequest) -> str:
+        """Return the encoded `$router` entry of the table `request` gets."""
+        return self.document(request)[0]
 
-    def speculation(self) -> str:
-        """Return the encoded speculation rules, built once per prefix and URLconf."""
-        return self.document()[1]
+    def speculation(self, request: HttpRequest) -> str:
+        """Return the encoded speculation rules of the table `request` gets."""
+        return self.document(request)[1]
 
 
 client_router = ClientRouterManager()
-FORK.attach(client_router.forked)
+FORK.attach(client_router.forget)
 
 
 def forget_router(**kwargs: object) -> None:

@@ -10,8 +10,8 @@ from django.core.management import call_command
 from django.http import Http404
 from django.test import RequestFactory
 from django.utils import timezone
+from next_dj_examples_shared.vite import ViteBuildError, ViteManifestBackend
 from polls.admin import PollAdmin
-from polls.backends import ViteManifestBackend
 from polls.demo import DEMO_POLLS, seed_demo
 from polls.deps import DPoll, PollProvider
 from polls.forms import VoteForm
@@ -20,7 +20,7 @@ from polls.realtime import can_subscribe_topic
 from polls.signals import VOTE_ACTION_NAME, broadcast_vote
 from polls.snapshots import Snapshot, build_snapshot
 
-from next.static import default_kinds
+from next.assets import default_kinds
 from next.testing import capture_published, make_resolution_context, resolve_call
 
 
@@ -54,7 +54,7 @@ def asset_path(vite_root: Path) -> Path:
 def _backend(options: dict[str, str]) -> ViteManifestBackend:
     """Build a `ViteManifestBackend` from a flat OPTIONS dict."""
     return ViteManifestBackend(
-        {"BACKEND": "polls.backends.ViteManifestBackend", "OPTIONS": options}
+        {"OPTIONS": {"KIND": "vue", "DIST": "polls/dist", **options}}
     )
 
 
@@ -175,7 +175,7 @@ def _no_options(_vite_root: Path, _tmp_path: Path) -> dict[str, str]:
 
 
 class TestRefusalWithoutBuildOrDevServer:
-    """Three failure modes raise `RuntimeError` with actionable messages.
+    """Three failure modes raise `ViteBuildError` with actionable messages.
 
     A raw `.vue` file cannot run in the browser, so a clear error beats a 200.
     """
@@ -189,7 +189,7 @@ class TestRefusalWithoutBuildOrDevServer:
         ],
         ids=["stale_manifest", "missing_manifest_file", "no_options_at_all"],
     )
-    def test_register_file_raises_actionable_runtime_error(
+    def test_register_file_raises_an_actionable_error(
         self,
         options_factory,
         expected_match: str,
@@ -199,7 +199,7 @@ class TestRefusalWithoutBuildOrDevServer:
     ) -> None:
         """Each refusal scenario points the operator at the right next step."""
         backend = _backend(options_factory(vite_root, tmp_path))
-        with pytest.raises(RuntimeError, match=expected_match):
+        with pytest.raises(ViteBuildError, match=expected_match):
             backend.register_file(asset_path, "component", "vue")
 
 
@@ -375,48 +375,25 @@ class TestManifestCachedAfterFirstRead:
         assert "polls/dist/assets/component-cached.js" in second
 
 
-def _form_without_poll() -> VoteForm:
-    """Bind an empty `VoteForm` so `cleaned_data["poll"]` is absent post-validation."""
-    form = VoteForm(data={})
-    form.is_valid()
-    return form
-
-
-def _no_form() -> None:
-    """Stand in for a dispatch that carried no form at all."""
-
-
-class TestBroadcastReceiverGuards:
-    """The receiver bails out cleanly on payloads it cannot act on."""
+class TestBroadcastReceiverContract:
+    """The receiver ignores other actions and fails loudly on a broken payload."""
 
     @pytest.mark.parametrize(
-        ("action_name", "form_factory"),
-        [
-            ("other:action", _no_form),
-            (VOTE_ACTION_NAME, _no_form),
-            (VOTE_ACTION_NAME, _form_without_poll),
-        ],
-        ids=["wrong_action_name", "handler_only_action", "form_missing_poll"],
+        "action_name", ["other:action", VOTE_ACTION_NAME], ids=["other", "no_form"]
     )
-    def test_returns_without_publishing(self, action_name: str, form_factory) -> None:
-        """Each unactionable payload exits before reaching `broker.publish`."""
+    def test_returns_without_publishing(self, action_name: str) -> None:
+        request = RequestFactory().post("/")
         with capture_published() as published:
-            broadcast_vote(action_name=action_name, form=form_factory())
+            broadcast_vote(action_name=action_name, form=None, request=request)
         assert len(published) == 0
 
-    def test_valid_vote_without_request_does_not_publish(
-        self, poll: Poll, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_payload_without_the_request_is_an_error(self, poll: Poll) -> None:
         form = VoteForm(
             data={"poll": poll.pk, "choice": poll.choices.get(text="Tabs").pk}
         )
         assert form.is_valid()
-        published: list[object] = []
-        monkeypatch.setattr(
-            "polls.signals.publish", lambda *args, **kwargs: published.append(args)
-        )
-        broadcast_vote(action_name=VOTE_ACTION_NAME, form=form)
-        assert not published
+        with pytest.raises(TypeError, match="request"):
+            broadcast_vote(action_name=VOTE_ACTION_NAME, form=form)
 
 
 class TestPollSnapshots:

@@ -9,9 +9,10 @@ import type { DialogAdapter } from "./layers";
 import { ACCEPT, CONTENT_TYPE, MAX_LAYOUTS, STREAM_ACCEPT } from "./protocol";
 import { createReader } from "./reader";
 import { PROGRESS, createRouter } from "./router";
+import type { Entry } from "./protocol";
 import type {
-  Entry,
   HistoryHost,
+  Kept,
   Prefetched,
   Prefetcher,
   Router,
@@ -25,6 +26,9 @@ import type { StreamReader } from "./wire";
 import { chunkModules } from "./test-doubles";
 
 interface Host extends RouterHost {
+  // Report a change of the page height to whoever waits for the page to grow.
+  grow(): void;
+  watching: number;
   states: Entry[];
   assigned: string[];
   listens: number;
@@ -150,6 +154,16 @@ function serve(...replies: Reply[]) {
 
 function fakeHost(): Host {
   const host: Host = {
+    grow: () => undefined,
+    watching: 0,
+    grown(on, signal) {
+      host.watching += 1;
+      host.grow = on;
+      signal.addEventListener("abort", () => {
+        host.watching -= 1;
+        host.grow = () => undefined;
+      });
+    },
     states: [],
     assigned: [],
     listens: 0,
@@ -357,14 +371,18 @@ describe("link ownership", () => {
     ["an excluded prefix", '<a id="l" href="/static/app.css">x</a>', {}],
     ["another scheme", '<a id="l" href="mailto:a@b.c">x</a>', {}],
     ["another origin", '<a id="l" href="https://elsewhere.example/b/">x</a>', {}],
+    ["a malformed href", '<a id="l" href="https://[::1">x</a>', {}],
     ["a modified click", '<a id="l" href="/b/">x</a>', { ctrlKey: true }],
     ["a middle click", '<a id="l" href="/b/">x</a>', { button: 1 }],
     ["an svg link", '<svg><a id="l" href="/b/"><text>x</text></a></svg>', {}],
   ])("leaves %s to the browser", (_name, markup, init) => {
     setup({ page: markup });
     const fetch = serve();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
     expect(click(document.getElementById("l")!, init)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it("ignores a click that reaches no element", () => {
@@ -433,8 +451,9 @@ describe("the pages scope", () => {
     '<a id="feed" href="/b/feed/">Feed</a><a id="bare" href="/c">C</a>' +
     '<div data-next-router><a id="in" href="/accounts/x/">X</a></div>';
 
-  const table = (body: unknown = TABLE) =>
+  const table = (body: unknown = TABLE, status = 200) =>
     new Response(JSON.stringify(body), {
+      status,
       headers: { "content-type": "application/json" },
     });
 
@@ -449,7 +468,7 @@ describe("the pages scope", () => {
 
   it("fetches the route table once at boot", async () => {
     await loaded();
-    expect(calls.map((call) => call.url)).toEqual([ROUTES]);
+    expect(calls.map((call) => call.url)).toEqual([at(ROUTES)]);
   });
 
   it("leaves every link to the browser until the table loads", () => {
@@ -499,6 +518,25 @@ describe("the pages scope", () => {
     expect(host.assigned).toEqual([at("/accounts/logout/")]);
   });
 
+  it.each([
+    ["a malformed host", "https://[::1"],
+    ["a script URL", "javascript:alert(1)"],
+  ])("goes nowhere on a visit to %s", async (_label, href) => {
+    const { router, host } = await loaded();
+    const fetch = serve();
+    await expect(router.visit(href)).resolves.toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.assigned).toEqual([]);
+  });
+
+  it("loads a visit to another origin hard", async () => {
+    const { router, host } = await loaded();
+    const fetch = serve();
+    await router.visit("https://other.example/");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(host.assigned).toEqual(["https://other.example/"]);
+  });
+
   it("prefetches no route that is no page", async () => {
     const { seams } = await loaded();
     vi.useFakeTimers();
@@ -514,10 +552,25 @@ describe("the pages scope", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("owns nothing while the table does not load", async () => {
-    serve(new Response("nope", { status: 500 }));
+  it.each([
+    ["answers an error", () => new Response("nope", { status: 500 })],
+    ["answers an error that carries a table", () => table(TABLE, 404)],
+    ["answers markup", () => new Response("<html></html>")],
+    ["answers no table", () => table({ routes: ["+b/$"] })],
+    ["answers a table without rows", () => table({ base: "/" })],
+    ["answers a row that is no pattern", () => table({ base: "/", routes: ["+("] })],
+  ])("owns nothing and reports it while the table %s", async (_name, reply) => {
+    serve(reply());
+    const errors: unknown[] = [];
+    document.addEventListener(
+      "partial:error",
+      (event) => errors.push((event as CustomEvent).detail),
+      { signal: listening.signal },
+    );
     const { seams } = setup({ router: PAGES, page: LINKS });
-    await wait(0);
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(errors[0]).toMatchObject({ kind: "asset", url: ROUTES });
+    expect((errors[0] as { error: unknown }).error).toBeInstanceOf(Error);
     expect(seams.owned(new URL(at("/b/")))).toBe(false);
   });
 
@@ -526,6 +579,19 @@ describe("the pages scope", () => {
     const { seams } = setup({ router: { ...PAGES, routes: null }, page: LINKS });
     expect(seams.owned(new URL(at("/b/")))).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("names the table request routes in its before-request event", async () => {
+    const kinds: string[] = [];
+    document.addEventListener(
+      "partial:before-request",
+      (event) => kinds.push((event as CustomEvent<{ kind: string }>).detail.kind),
+      { signal: listening.signal },
+    );
+    serve(table({ base: "/", slash: false, routes: ["+b/$"] }));
+    const { seams } = setup({ router: PAGES, page: LINKS });
+    await vi.waitFor(() => expect(seams.owned(new URL(at("/b/")))).toBe(true));
+    expect(kinds).toEqual(["routes"]);
   });
 
   it("reads the table its own document names", async () => {
@@ -538,7 +604,7 @@ describe("the pages scope", () => {
       expect(seams.owned(new URL(at("/accounts/logout/")))).toBe(true),
     );
     expect(seams.owned(new URL(at("/b/")))).toBe(false);
-    expect(calls.map((call) => call.url)).toEqual(["/_next/routes/def/"]);
+    expect(calls.map((call) => call.url)).toEqual([at("/_next/routes/def/")]);
   });
 });
 
@@ -660,6 +726,147 @@ describe("links the partial runtime handles", () => {
   });
 });
 
+describe("error answers", () => {
+  function errors(): Detail[] {
+    const seen: Detail[] = [];
+    document.addEventListener(
+      "router:error",
+      (event) => seen.push((event as CustomEvent<Detail>).detail),
+      { signal: listening.signal },
+    );
+    return seen;
+  }
+
+  it("lands an error envelope with its status and keeps no snapshot of it", async () => {
+    const keeper = stubKeeper();
+    const { router, host, ends } = setup({ keeper });
+    const seen = errors();
+    serve(answer(envelope("<main><h1>Missing</h1></main>"), {}, 404));
+    await router.visit("/b/");
+    expect(heading()).toBe("Missing");
+    expect(location.pathname).toBe("/b/");
+    expect(host.assigned).toEqual([]);
+    expect(seen).toEqual([{ url: `${location.origin}/b/`, status: 404 }]);
+    expect(ends.at(-1)!.status).toBe("error");
+    serve(answer(envelope("<main><h1>C</h1></main>", "/c/")));
+    await router.visit("/c/");
+    expect(keeper.leave.mock.calls.at(-1)).toEqual([expect.any(String), undefined]);
+  });
+
+  it("lands an error document through the extract path, whatever the foreign mode", async () => {
+    const { router, host, ends } = setup();
+    serve(
+      new Response("<html><body><main><h1>Broken</h1></main></body></html>", {
+        status: 500,
+        headers: { "content-type": "text/html" },
+      }),
+      new Response("<html><body><main><h1>Broken</h1></main></body></html>", {
+        headers: { "content-type": "text/html" },
+      }),
+    );
+    await router.visit("/b/");
+    expect(heading()).toBe("Broken");
+    expect(host.assigned).toEqual([]);
+    expect(ends.at(-1)!.status).toBe("error");
+    await router.visit("/b/");
+    expect(calls[1]!.headers.get("X-Next-Navigate")).toBe("1");
+  });
+
+  it("stays on the page for an error answer it cannot show, never asking again", async () => {
+    const { router, host, ends } = setup();
+    const seen = errors();
+    const reply = new Response("busy", { status: 503 });
+    const cancel = vi.spyOn(reply.body!, "cancel").mockRejectedValue(new Error("gone"));
+    serve(reply);
+    await router.visit("/b/");
+    expect(heading()).toBe("Home");
+    expect(calls).toHaveLength(1);
+    expect(host.assigned).toEqual([]);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ url: `${location.origin}/b/`, status: 503 }]);
+    expect(ends.at(-1)!.status).toBe("error");
+  });
+
+  it("stays on the page for an empty error answer", async () => {
+    const { router, host } = setup();
+    serve(new Response(null, { status: 502 }));
+    await router.visit("/b/");
+    expect(host.assigned).toEqual([]);
+  });
+
+  it("lands a streamed error answer through the reader with its status", async () => {
+    const { router, ends } = setup();
+    createReader({ ...kernel, onReady: () => undefined });
+    const frame = JSON.stringify({ e: envelope("<main><h1>Gone</h1></main>") });
+    serve(
+      new Response(`event: patch\ndata: ${frame}\n\n`, {
+        status: 410,
+        headers: { "content-type": "text/event-stream" },
+      }),
+    );
+    await router.visit("/b/");
+    expect(heading()).toBe("Gone");
+    expect(ends.at(-1)!.status).toBe("error");
+  });
+});
+
+describe("the exchange of the wire", () => {
+  it("sends the page request through the wire and its before-request event", async () => {
+    const exchange = vi.fn<RouterKernel["exchange"]>((url, sent) =>
+      kernel.exchange(url, sent),
+    );
+    const { router } = setup({ kernel: { exchange } });
+    const before = vi.fn<(event: Event) => void>();
+    document.addEventListener("partial:before-request", before, {
+      signal: listening.signal,
+    });
+    serve();
+    await router.visit("/b/");
+    expect(heading()).toBe("B");
+    expect(exchange).toHaveBeenCalledWith(
+      `${location.origin}/b/`,
+      expect.objectContaining({ speculative: false }),
+    );
+    expect(before).toHaveBeenCalledTimes(1);
+  });
+
+  it("names every request the router sends in its before-request event", async () => {
+    const kinds: string[] = [];
+    const note = (event: Event): void => {
+      const { kind, url } = (event as CustomEvent<{ kind: string; url: string }>)
+        .detail;
+      kinds.push(`${kind} ${new URL(url, location.origin).pathname}`);
+    };
+    document.addEventListener("partial:before-request", note, {
+      signal: listening.signal,
+    });
+    const { router, seams } = setup({
+      keeper: { ...stubKeeper(), plain: (path: string) => path === "/c/" },
+    });
+    serve();
+    await router.visit("/b/");
+    serve(new Response("<p>doc</p>", { headers: { "content-type": "text/html" } }));
+    await router.visit("/c/");
+    serve();
+    await seams.ask("/d/", new AbortController().signal, { "X-Next-Prefetch": "1" });
+    expect(kinds).toEqual(["navigation /b/", "document /c/", "prefetch /d/"]);
+  });
+
+  it("lets a prefetch ask through the wire as a speculative request", async () => {
+    const exchange = vi.fn<RouterKernel["exchange"]>((url, sent) =>
+      kernel.exchange(url, sent),
+    );
+    const { seams } = setup({ kernel: { exchange } });
+    serve();
+    await seams.ask("/b/", new AbortController().signal, { "X-Next-Prefetch": "1" });
+    expect(exchange).toHaveBeenCalledWith(
+      "/b/",
+      expect.objectContaining({ speculative: true }),
+    );
+    expect(calls[0]!.headers.get("X-Next-Prefetch")).toBe("1");
+  });
+});
+
 describe("plain GET forms", () => {
   function formPage(page: string): void {
     setup({ page });
@@ -710,8 +917,29 @@ describe("plain GET forms", () => {
   it.each([
     ["a POST form", '<form id="f" method="post" action="/b/"></form>', null],
     [
-      "a form with a runtime attribute",
-      '<form id="f" data-next-target="z"></form>',
+      "an action form a button submits as a GET",
+      '<form id="f" action="/b/" data-next-action="u">' +
+        '<button id="s" formmethod="get">x</button></form>',
+      "s",
+    ],
+    [
+      "a form that filters a zone",
+      '<form id="f" action="/b/" data-next-target="z"></form>',
+      null,
+    ],
+    [
+      "a form that submits on a trigger",
+      '<form id="f" action="/b/" data-next-trigger="change"></form>',
+      null,
+    ],
+    [
+      "a form that validates inline",
+      '<form id="f" action="/b/" data-next-validate></form>',
+      null,
+    ],
+    [
+      "a form that opts out of the router",
+      '<form id="f" action="/b/" data-next-router="off"></form>',
       null,
     ],
     [
@@ -720,6 +948,11 @@ describe("plain GET forms", () => {
       null,
     ],
     ["a submit outside a form", '<div id="f"></div>', null],
+    [
+      "a form with a malformed action",
+      '<form id="f" action="https://[::1"></form>',
+      null,
+    ],
     [
       "a button that posts",
       '<form id="f" action="/b/"><button id="s" formmethod="post">x</button></form>',
@@ -733,9 +966,43 @@ describe("plain GET forms", () => {
   ])("leaves %s alone", (_name, markup, button) => {
     formPage(markup);
     const fetch = serve();
+    const errors = vi.fn();
+    window.addEventListener("error", errors, { signal: listening.signal });
     const submitter = button === null ? null : document.getElementById(button);
     expect(submit(document.getElementById("f")!, submitter)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a persisted form", 'data-next-persist="search"'],
+    ["a form that keeps the scroll", 'data-next-scroll="preserve"'],
+    ["a form that opts into the router", "data-next-router"],
+    ["a keyed form", 'data-next-key="k"'],
+    ["a form the visit focuses", "data-next-focus"],
+  ])("navigates %s, whose mark names no other owner", async (_name, mark) => {
+    formPage(
+      `<form id="f" action="/search/" ${mark}><input name="q" value="1"></form>`,
+    );
+    serve();
+    const done = settled();
+    expect(submit(document.getElementById("f")!)).toBe(true);
+    await done;
+    expect(calls[0]!.url).toBe(`${location.origin}/search/?q=1`);
+  });
+
+  it("keeps the scroll for a routed form that asks to preserve it", async () => {
+    formPage(
+      '<form id="f" action="/search/" data-next-scroll="preserve">' +
+        '<input name="q" value="1"></form>',
+    );
+    serve();
+    const scrolled = vi.fn();
+    vi.stubGlobal("scrollTo", scrolled);
+    const done = settled();
+    submit(document.getElementById("f")!);
+    await done;
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it("leaves a submit another handler already took", () => {
@@ -942,7 +1209,7 @@ describe("the visit pipeline", () => {
 
   it.each([
     ["a stale asset version", () => answer({}, {}, 409)],
-    ["a server error", () => answer(envelope(), {}, 500)],
+    ["an answer of another release", () => new Response(null, { status: 409 })],
     ["an empty answer", () => new Response(null, { status: 204 })],
     [
       "a document",
@@ -963,6 +1230,10 @@ describe("the visit pipeline", () => {
       () => answer({ version: "", ops: [{ op: "visit" }], layouts: [] }),
     ],
     ["an answer without layouts", () => answer({ version: "", ops: [] })],
+    [
+      "an answer whose layouts hold a row that is no layout",
+      () => answer({ ...envelope(), layouts: [["L1", "D1", null], "L2"] }),
+    ],
     ["a body that is no envelope", () => answer([1])],
     ["an envelope without a version", () => answer({ ops: [], layouts: [] })],
     [
@@ -1305,7 +1576,7 @@ describe("the visit pipeline", () => {
     const csrf = { header: "X-CSRFToken", token: "t2" };
     serve(answer(envelope(undefined, "/b/", { csrf })));
     await router.visit("/b/");
-    expect(setCsrf).toHaveBeenCalledWith(csrf);
+    expect(setCsrf).toHaveBeenCalledExactlyOnceWith(csrf);
     expect(keeper.flush).toHaveBeenCalledTimes(1);
   });
 
@@ -1497,10 +1768,11 @@ describe("the reader on idle", () => {
       }),
     );
     const visit = router.visit("/b/");
-    await Promise.resolve();
+    const boundaries = (): unknown[] =>
+      load.mock.calls.filter(([name]) => name === "boundaries");
+    await vi.waitFor(() => expect(boundaries()).toHaveLength(2));
     land();
     await visit;
-    expect(load.mock.calls.filter(([name]) => name === "boundaries")).toHaveLength(2);
     expect(heading()).toBe("B");
   });
 
@@ -1671,14 +1943,101 @@ describe("history and the pop answer", () => {
     expect(scrolled.mock.calls).toEqual([[0, 0]]);
   });
 
-  it("scrolls to the top and once more at the end when the fragment is missing", async () => {
-    const { router } = setup();
+  it("scrolls to a missing fragment once a later growth of the page brings it", async () => {
+    const { router, host } = setup();
     serve(answer(envelope()));
-    await router.visit("/b/#gone");
-    expect(scrolled.mock.calls).toEqual([
-      [0, 0],
-      [0, 0],
-    ]);
+    await router.visit("/b/#late");
+    expect(scrolled.mock.calls).toEqual([[0, 0]]);
+    expect(host.watching).toBe(1);
+    host.grow();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    const into = vi.fn();
+    document
+      .querySelector("main")!
+      .insertAdjacentHTML("beforeend", '<p id="late">x</p>');
+    document.getElementById("late")!.scrollIntoView = into;
+    host.grow();
+    expect(into).toHaveBeenCalledTimes(1);
+    expect(host.watching).toBe(0);
+  });
+
+  it("drops the wait of the visit it leaves when a pop restores a snapshot", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    const home = history.state as Entry;
+    await router.visit("/b/#late");
+    expect(host.watching).toBe(1);
+    pop(home);
+    await wait(0);
+    expect(heading()).toBe("Home");
+    expect(host.watching).toBe(0);
+    scrolled.mockClear();
+    host.grow();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it("drops the wait of the visit it leaves on a same-path pop", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    const entry = history.state as Entry;
+    await router.visit("/b/#late");
+    expect(host.watching).toBe(1);
+    pop(entry, "/b/");
+    expect(host.watching).toBe(0);
+    scrolled.mockClear();
+    host.grow();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
+  it.each(["wheel", "keydown", "mousedown", "touchstart"])(
+    "stops waiting for the page to grow on %s",
+    async (type) => {
+      const { router, host } = setup();
+      serve(answer(envelope()));
+      await router.visit("/b/#late");
+      expect(host.watching).toBe(1);
+      dispatchEvent(new Event(type));
+      expect(host.watching).toBe(0);
+    },
+  );
+
+  it("stops waiting for the page to grow at its deadline", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const visit = router.visit("/b/#late");
+    await vi.advanceTimersByTimeAsync(0);
+    await visit;
+    expect(host.watching).toBe(1);
+    vi.advanceTimersByTime(4_999);
+    expect(host.watching).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(host.watching).toBe(0);
+  });
+
+  it("stops waiting on a scroll it did not make, not on one it did", async () => {
+    const { router, host } = setup();
+    serve(answer(envelope()));
+    await router.visit("/b/#late");
+    dispatchEvent(new Event("scroll"));
+    expect(host.watching).toBe(1);
+    host.grow();
+    vi.stubGlobal("scrollY", 40);
+    dispatchEvent(new Event("scroll"));
+    expect(host.watching).toBe(0);
+  });
+
+  it("restores a saved scroll that lands as the page grows, then stops", () => {
+    sessionStorage.setItem("nx:scroll", JSON.stringify([["kept", [300]]]));
+    serve();
+    const { host } = setup({ state: { next: 1, kind: "nav", key: "kept" } });
+    expect(scrolled.mock.calls.at(-1)).toEqual([0, 300]);
+    expect(host.watching).toBe(1);
+    host.grow();
+    expect(host.watching).toBe(1);
+    vi.stubGlobal("scrollY", 300);
+    host.grow();
+    expect(host.watching).toBe(0);
   });
 });
 
@@ -1778,16 +2137,20 @@ describe("the navigated event of a pop", () => {
     expect(details).toEqual([{ path: "/c/", title: "Page /c/", action: "push" }]);
   });
 
-  it("drops a pop a visit of the same task overtakes", async () => {
+  it("lands a pop within its popstate, ahead of a visit the same task starts", async () => {
     const { router, events } = setup();
     serve(answer(envelope()), answer(envelope("<main><h1>C</h1></main>", "/c/")));
     const home = await left(router, events);
     const details = recorded(events);
     pop(home);
+    expect(heading()).toBe("Home");
     await router.visit("/c/");
     await wait(0);
     expect(calls).toHaveLength(2);
-    expect(details).toEqual([{ path: "/c/", title: "Page /c/", action: "push" }]);
+    expect(details).toEqual([
+      { path: "/", title: "Home", action: "pop" },
+      { path: "/c/", title: "Page /c/", action: "push" },
+    ]);
   });
 });
 
@@ -1828,14 +2191,27 @@ describe("focus, announcement and progress", () => {
         ],
       });
     serve(answer(empty("/b/")), answer(empty("/c/")));
-    await router.visit("/b/");
-    await wait(60);
     const region = document.querySelector("[aria-live=polite]")!;
+    expect(region.textContent).toBe("");
+    expect(region.parentElement).toBe(document.documentElement);
+    await router.visit("/b/");
     expect(region.textContent).toBe("Page /b/");
+    const said = region.firstChild;
     await router.visit("/c/");
-    await wait(60);
     expect(document.querySelectorAll("[aria-live=polite]")).toHaveLength(1);
     expect(region.textContent).toBe("Page /c/");
+    expect(region.firstChild).not.toBe(said);
+  });
+
+  it("keeps the region that announces a page through a morph of the whole body", async () => {
+    const { router } = setup();
+    const region = document.querySelector("[aria-live=polite]")!;
+    serve(answer(bodied("<!--all new-->", "/b/")));
+    await router.visit("/b/");
+    expect(document.body.innerHTML).toBe("<!--all new-->");
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(document.title);
+    expect(document.title).not.toBe("");
   });
 
   it("keeps the scroll and focus of a link that asks to preserve them", async () => {
@@ -2030,6 +2406,16 @@ describe("the router API", () => {
     await expect(router.prefetch("/c/")).resolves.toBeUndefined();
   });
 
+  it.each([
+    ["a malformed host", "https://[::1"],
+    ["a script URL", "javascript:alert(1)"],
+  ])("prefetches nothing for %s", async (_label, href) => {
+    const keeper = stubKeeper();
+    const { router } = setup({ keeper });
+    await expect(router.prefetch(href)).resolves.toBeUndefined();
+    expect(keeper.prefetch).not.toHaveBeenCalled();
+  });
+
   it("builds the prefetch of the intent chunk once", async () => {
     const factory = vi.fn(() => stubKeeper());
     const { router } = setup({ kernel: { module: () => factory as never } });
@@ -2139,7 +2525,7 @@ describe("prefetched shells", () => {
         ),
     );
     await router.visit("/b/");
-    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(calls).toHaveLength(0);
     expect(host.assigned).toEqual([`${location.origin}/b/`]);
     expect(ends.at(-1)!.status).toBe("hard");
   });
@@ -2202,12 +2588,13 @@ describe("prefetched shells", () => {
     expect(host.assigned).toEqual([]);
   });
 
-  function flying(keeper: ReturnType<typeof stubKeeper>): (hit: Prefetched) => void {
-    let arrive: (hit: Prefetched) => void = () => undefined;
-    keeper.take.mockReturnValue(
-      new Promise<Prefetched | undefined>((done) => (arrive = done)),
-    );
-    return (hit) => arrive(hit);
+  // A prefetch still on its way, which the visit adopts and may stop.
+  function flying(keeper: ReturnType<typeof stubKeeper>) {
+    let arrive: (kept?: Kept) => void = () => undefined;
+    const answer = new Promise<Kept | undefined>((done) => (arrive = done));
+    const stop = vi.fn(() => arrive(undefined));
+    keeper.take.mockReturnValue({ pending: { answer, stop } });
+    return { arrive: (kept?: Kept) => arrive(kept), stop };
   }
 
   it("loads the page hard once when the prefetched shell throws as it lands", async () => {
@@ -2219,7 +2606,7 @@ describe("prefetched shells", () => {
     const [reply] = held();
     serve(reply);
     await expect(router.visit("/b/")).resolves.toBeUndefined();
-    expect(calls[0]!.signal!.aborted).toBe(true);
+    expect(calls).toHaveLength(0);
     expect(host.assigned).toEqual([`${location.origin}/b/`]);
     expect(events.filter((name) => name === "error")).toHaveLength(1);
     expect(ends.at(-1)!.status).toBe("hard");
@@ -2237,63 +2624,95 @@ describe("prefetched shells", () => {
     expect(calls[0]!.headers.has("X-Next-Prefetch")).toBe(false);
   });
 
-  it("waits for a prefetch in flight and asks for the page once its shell lands", async () => {
+  it("asks for the page at once beside a prefetch in flight and lands its shell first", async () => {
     const shell = envelope('<main><h1>B</h1><p id="w">loading</p></main>');
     const keeper = stubKeeper();
-    const arrive = flying(keeper);
+    const prefetch = flying(keeper);
     const { router } = setup({ keeper });
-    serve(answer(envelope('<main><h1>B</h1><p id="w">ready</p></main>')));
+    const [reply, release] = held();
+    serve(reply);
     const shown = commits();
     const visit = router.visit("/b/");
-    await wait(10);
-    expect(calls).toHaveLength(0);
-    arrive({ raw: shell, response: answer({}) });
-    await visit;
+    await wait(0);
     expect(calls).toHaveLength(1);
+    prefetch.arrive({ raw: shell, response: answer({}) });
+    await wait(0);
     expect(shown).toEqual(["loading"]);
+    release(answer(envelope('<main><h1>B</h1><p id="w">ready</p></main>')));
+    await visit;
     expect(document.getElementById("w")!.textContent).toBe("ready");
+    expect(keeper.swap).toHaveBeenCalledTimes(1);
+    expect(prefetch.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a prefetch in flight once the page request answers first", async () => {
+    const keeper = stubKeeper();
+    const prefetch = flying(keeper);
+    const { router } = setup({ keeper });
+    serve(answer(envelope()));
+    await router.visit("/b/");
+    expect(prefetch.stop).toHaveBeenCalledTimes(1);
+    expect(heading()).toBe("B");
     expect(keeper.swap).toHaveBeenCalledTimes(1);
   });
 
-  it("asks for the page once a prefetch in flight brings nothing", async () => {
+  it("lands the page alone once a prefetch in flight brings nothing", async () => {
     const keeper = stubKeeper();
-    let arrive: (hit: undefined) => void = () => undefined;
-    keeper.take.mockReturnValue(new Promise((done) => (arrive = done)));
+    const prefetch = flying(keeper);
     const { router } = setup({ keeper });
-    serve(answer(envelope()));
+    const [reply, release] = held();
+    serve(reply);
     const visit = router.visit("/b/");
-    await wait(10);
-    expect(calls).toHaveLength(0);
-    arrive(undefined);
+    prefetch.arrive();
+    await wait(0);
+    release(answer(envelope()));
     await visit;
     expect(calls).toHaveLength(1);
     expect(heading()).toBe("B");
   });
 
-  it("commits a prefetch in flight that arrives complete without a request", async () => {
+  it("adopts a prefetch in flight that arrives complete and stops the page request", async () => {
     const page = envelope('<main><h1>B</h1><p id="w">whole</p></main>', "/b/", {
       complete: true,
     });
     const keeper = stubKeeper();
-    const arrive = flying(keeper);
+    const prefetch = flying(keeper);
     const { router, ends, host } = setup({ keeper });
-    const fetch = serve();
+    const [reply] = held();
+    serve(reply);
     const visit = router.visit("/b/");
-    arrive({ raw: page, response: answer({}) });
+    await wait(0);
+    prefetch.arrive({ raw: page, response: answer({}) });
     await visit;
-    expect(fetch).not.toHaveBeenCalled();
+    expect(calls[0]!.signal!.aborted).toBe(true);
     expect(document.getElementById("w")!.textContent).toBe("whole");
     expect(host.assigned).toEqual([]);
     expect(ends.at(-1)!.status).toBe("complete");
   });
 
-  it("ignores an empty prefetch in flight and lands the stream", async () => {
+  it("stops the press beside a prefetch in flight that arrives complete", async () => {
+    const page = envelope('<main><h1>B</h1><p id="w">whole</p></main>', "/b/", {
+      complete: true,
+    });
     const keeper = stubKeeper();
-    keeper.take.mockReturnValue(Promise.resolve(undefined));
-    const { router } = setup({ keeper });
-    serve(answer(envelope()));
-    await router.visit("/b/");
-    expect(heading()).toBe("B");
+    let arrive: (kept?: Kept) => void = () => undefined;
+    const answer$ = new Promise<Kept | undefined>((done) => (arrive = done));
+    const stop = vi.fn<() => void>();
+    let finish: (response?: Response) => void = () => undefined;
+    const flight = {
+      answer: new Promise<Response | undefined>((done) => (finish = done)),
+      stop: vi.fn(() => finish(undefined)),
+    };
+    keeper.take.mockReturnValue({ pending: { answer: answer$, stop }, flight });
+    const { router, host } = setup({ keeper });
+    const fetch = serve();
+    const visit = router.visit("/b/");
+    arrive({ raw: page, response: answer({}) });
+    await visit;
+    expect(flight.stop).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(document.getElementById("w")!.textContent).toBe("whole");
+    expect(host.assigned).toEqual([]);
   });
 });
 
@@ -2401,25 +2820,27 @@ describe("pressed flights", () => {
   });
 
   it.each([
-    ["returned at once", (hit: Prefetched) => hit],
-    ["still in flight", (hit: Prefetched) => Promise.resolve(hit)],
-  ])(
-    "stops a flight a router:before listener vetoes when it is %s",
-    async (_n, wrap) => {
-      const press = pressed();
-      const keeper = stubKeeper();
-      keeper.take.mockReturnValue(wrap(press.hit));
-      const { router } = setup({ keeper });
-      const fetch = serve();
-      document.addEventListener("router:before", (event) => event.preventDefault(), {
-        signal: listening.signal,
-      });
-      await router.visit("/b/");
-      await wait(0);
-      expect(press.stop).toHaveBeenCalledTimes(1);
-      expect(fetch).not.toHaveBeenCalled();
-    },
-  );
+    ["a press", (hit: Prefetched): Prefetched => hit],
+    [
+      "a prefetch in flight",
+      (hit: Prefetched): Prefetched => ({
+        pending: { answer: new Promise(() => undefined), stop: hit.flight!.stop },
+      }),
+    ],
+  ])("stops %s a router:before listener vetoes", async (_n, wrap) => {
+    const press = pressed();
+    const keeper = stubKeeper();
+    keeper.take.mockReturnValue(wrap(press.hit));
+    const { router } = setup({ keeper });
+    const fetch = serve();
+    document.addEventListener("router:before", (event) => event.preventDefault(), {
+      signal: listening.signal,
+    });
+    await router.visit("/b/");
+    await wait(0);
+    expect(press.stop).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it("stops the adopted flight once a newer visit aborts the one it serves", async () => {
     const press = pressed();
@@ -2441,21 +2862,21 @@ describe("pressed flights", () => {
     ).toEqual(["complete", "superseded"]);
   });
 
-  it("stops a flight still on its way once a newer visit overtakes the one it serves", async () => {
-    const press = pressed();
+  it("stops a prefetch still on its way once a newer visit overtakes the one it serves", async () => {
     const keeper = stubKeeper();
-    let arrive: (hit: Prefetched) => void = () => undefined;
-    keeper.take.mockReturnValueOnce(new Promise((done) => (arrive = done)));
+    const stop = vi.fn<() => void>();
+    keeper.take.mockReturnValueOnce({
+      pending: { answer: new Promise(() => undefined), stop },
+    });
     const { router, ends } = setup({ keeper });
-    serve(answer(envelope("<main><h1>C</h1></main>", "/c/")));
+    const [reply] = held();
+    serve(reply, answer(envelope("<main><h1>C</h1></main>", "/c/")));
     const first = router.visit("/b/");
     const second = router.visit("/c/");
-    await second;
-    arrive(press.hit);
-    await first;
-    expect(press.stop).toHaveBeenCalledTimes(1);
+    await Promise.all([first, second]);
+    expect(stop).toHaveBeenCalled();
     expect(heading()).toBe("C");
-    expect(ends.at(-1)!.status).toBe("superseded");
+    expect(ends.map((detail) => detail.status)).toContain("superseded");
   });
 
   it("stops the flight of a path it fetches as a plain document", async () => {

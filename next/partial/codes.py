@@ -11,12 +11,6 @@ E_DUPLICATE_ZONE: Final = CheckCode("next.partial.E001")
 The composed template is the layout chain plus the page body.
 """
 
-E_ZONE_NAME_NOT_SLUG: Final = CheckCode("next.partial.E002")
-"""A zone name is not an ASCII slug.
-
-It cannot travel in the latin-1 `X-Next-Zone` header.
-"""
-
 E_ZONE_IN_FOR: Final = CheckCode("next.partial.E003")
 """A `{% zone %}` sits inside a `{% for %}` loop at any depth.
 
@@ -39,14 +33,6 @@ E_ZONE_IN_COMPONENT: Final = CheckCode("next.partial.E005")
 A zone is an inline region of a page or layout. The tag belongs in the page or layout
 template around the component call, and a component that loads later or shows a loading
 UI does so as a boundary of its own, through a `loading.djx` beside it.
-"""
-
-E_BACKENDS_NOT_A_LIST: Final = CheckCode("next.partial.E006")
-"""`NEXT_FRAMEWORK['PARTIAL_BACKENDS']` is not a list.
-
-The default protocol backend stays in place and every request raises
-`ImproperlyConfigured` until it is fixed. The generic shape probe behind
-`next.conf.E002` leaves this key out, so the value is reported once.
 """
 
 E_COMPOSED_TEMPLATE_SYNTAX: Final = CheckCode("next.partial.E007")
@@ -111,22 +97,6 @@ on its own, so no zone request over its target ever selects it. Wrapping the con
 context to the intercept pages below, or owns an action, is a carrier and stays silent.
 """
 
-E_SSE_OPTION_INVALID: Final = CheckCode("next.partial.E014")
-"""A `PARTIAL_BACKENDS` entry sets a bad `OPTIONS["SSE"]` value.
-
-`OPTIONS["SSE"]` is something other than a dict or `None`, `SSE.RETRY_MS` is something
-other than `None` or an integer from `0` that is not a bool, or `SSE.HEARTBEAT_SECONDS`
-is something other than `None` or a finite number above `0`. `None` takes the default. A
-wrong value is replaced by its default at runtime, so this check is its only report.
-"""
-
-E_BACKEND_STALE_CONTRACT: Final = CheckCode("next.partial.E015")
-"""A `PARTIAL_BACKENDS` backend leaves `stream_data` abstract or defines `sse_event`.
-
-Such a class cannot be built, or no stream calls its `sse_event`, so the check names
-`stream_data(envelope, meta)` as the method to implement.
-"""
-
 E_MORE_ZONE_UNKNOWN: Final = CheckCode("next.partial.E016")
 """A `{% more %}` tag names in `zone=` a zone the composed page does not declare.
 
@@ -158,6 +128,29 @@ E_PAGER_PARAM_SHARED: Final = CheckCode("next.partial.E019")
 The pagers are taken by context callables of the page, its own or ones it inherits from
 a page above. Each list would then page by the token of the other, and a restore would
 mix their windows. Giving each pager its own `param=` clears it.
+"""
+
+E_BACKENDS_NOT_A_SEQUENCE: Final = CheckCode("next.partial.E020")
+"""`NEXT_FRAMEWORK['PARTIAL_BACKENDS']` is not a list or a tuple.
+
+The default protocol backend stays in place and page and action requests raise
+`ImproperlyConfigured` until it is fixed. The generic shape probe behind
+`next.conf.E005` leaves this key out, so the value is reported once.
+"""
+
+E_SSE_OPTION_INVALID: Final = CheckCode("next.partial.E021")
+"""A `PARTIAL_BACKENDS` entry sets a bad `OPTIONS` or `OPTIONS["SSE"]` value.
+
+`OPTIONS` or `OPTIONS["SSE"]` is something other than a dict or `None`, `SSE.RETRY_MS`
+is something other than `None` or an integer from `0` that is not a bool, or
+`SSE.HEARTBEAT_SECONDS` is something other than `None` or a finite number above `0`.
+`None` takes the default. A wrong value raises `ImproperlyConfigured` at its first read.
+"""
+
+E_BACKEND_STREAM_DATA_ABSTRACT: Final = CheckCode("next.partial.E022")
+"""A `PARTIAL_BACKENDS` backend leaves `stream_data(envelope, meta)` abstract.
+
+Such a class cannot be built, so the first partial response raises at its build.
 """
 
 W_WITH_OVER_ZONE: Final = CheckCode("next.partial.W001")
@@ -201,7 +194,7 @@ Rendering uses one protocol backend, so the first entry runs and the rest are ig
 W_ASSET_VERSION_FROZEN: Final = CheckCode("next.partial.W006")
 """The asset version of a partial response resolves to a constant.
 
-No `PARTIAL_BACKENDS` entry names a `VERSION`, `STATIC_VERSION` is unset, and the
+No `PARTIAL_BACKENDS` entry names a `VERSION`, `ASSET_VERSION` is unset, and the
 staticfiles storage hashes nothing into a manifest. Every deploy then stamps the same
 version and the guard cannot ask an open client to reload stale assets. The check
 carries `deploy=True` and the code fires under `manage.py check --deploy` alone, because
@@ -218,8 +211,8 @@ of that tag, adding `reload="loading"` to it, or deleting the file clears it.
 """
 
 __all__ = [
-    "E_BACKENDS_NOT_A_LIST",
-    "E_BACKEND_STALE_CONTRACT",
+    "E_BACKENDS_NOT_A_SEQUENCE",
+    "E_BACKEND_STREAM_DATA_ABSTRACT",
     "E_BACKEND_WITHOUT_PATH",
     "E_COMPOSED_TEMPLATE_SYNTAX",
     "E_CONTEXT_ZONE_UNKNOWN",
@@ -236,7 +229,6 @@ __all__ = [
     "E_ZONE_IN_DECIDING_BLOCK",
     "E_ZONE_IN_FOR",
     "E_ZONE_IN_IF",
-    "E_ZONE_NAME_NOT_SLUG",
     "W_ASSET_VERSION_FROZEN",
     "W_FORM_BACKEND_NOT_AWARE",
     "W_FORM_IN_FOR_NO_KEY",

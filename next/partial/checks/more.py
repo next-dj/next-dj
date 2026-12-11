@@ -1,12 +1,12 @@
 """System checks for the `{% more %}` tags and the pagers of a composed page."""
 
-import inspect
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, cast
 
 from django.core.checks import CheckMessage, Tags
 
 from next.checks import NEXT, register
+from next.introspect import signature_of
 from next.pages import page
 from next.pages.checks.composed import iter_composed_pages
 from next.partial.codes import (
@@ -54,7 +54,7 @@ def check_more_zone_exists(*args: object, **kwargs: object) -> list[CheckMessage
 def _pagers(page_path: "Path") -> Iterator[Pager]:
     """Yield the pager of every `Paging` parameter a render of `page_path` fills."""
     for _key, entry in page.contexts.run_order(page_path):
-        for param in inspect.signature(entry.func).parameters.values():
+        for param in signature_of(entry.func).parameters.values():
             pager = pager_of(param.annotation)
             if pager is not None:
                 yield pager

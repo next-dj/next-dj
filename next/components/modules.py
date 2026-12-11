@@ -1,17 +1,18 @@
-"""LRU cache and loader for `component.py` modules.
+"""The one loader of `component.py` modules, shared by discovery, checks and the render.
 
-The cache spares repeated renders the cost of re-executing module top level.
+A file runs once per edit, so its module state and registrations are never doubled.
 """
 
 from __future__ import annotations
 
-import enum
 import logging
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeGuard
 
-from next.caches import BoundedCache, LruCache
+from next.caches import FRAMEWORK, BoundedCache, KeyedLocks
+from next.introspect import loading
 from next.permissions.access import declarations
-from next.utils import exec_module_file
+from next.stamps import fresh, snapshot
+from next.utils import exec_module_file, template_edits_watched
 
 from .context import awaits, component
 from .defer import defer_declarations
@@ -25,15 +26,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class _Miss(enum.Enum):
-    """Type of the cache-miss sentinel, so a hit narrows without a cast."""
+class Loaded(NamedTuple):
+    """One execution of a `component.py`, with what each render reads of it.
 
-    MISS = "miss"
+    `awaiting` marks an async `render`, `resolves` a `render` or a context function.
+    """
+
+    module: ModuleType | None
+    awaiting: bool = False
+    resolves: bool = False
+    stamp: int | None = None
+    error: Exception | None = None
 
 
-_CACHE_MISS: Final = _Miss.MISS
-
-_load_errors: BoundedCache[Path, Exception] = BoundedCache(depends=())
+_LOADS: BoundedCache[Path, Loaded] = BoundedCache(depends=(FRAMEWORK,))
+# One lock per file, so a slow `component.py` holds up only the readers of its own load.
+_FILLS: Final[KeyedLocks[Path]] = KeyedLocks()
 
 
 def _detached(exc: Exception) -> Exception:
@@ -46,118 +54,74 @@ def _detached(exc: Exception) -> Exception:
     return exc.with_traceback(None)
 
 
-def last_load_error(file_path: Path) -> Exception | None:
-    """Return what the last import of `file_path` raised, while one stands.
+def _current(entry: Loaded | None, path: Path) -> TypeGuard[Loaded]:
+    """Whether `entry` stands for `path`, its stamp checked only under watched edits."""
+    return entry is not None and (
+        not template_edits_watched() or fresh(entry.stamp, path)
+    )
+
+
+def component_load(path: Path) -> Loaded:
+    """Return the load of the `component.py` at `path`, executing it on a miss.
+
+    Under `DEBUG` an edit stales the load, so the next read executes the file again.
+    """
+    entry = _LOADS.get(path)
+    if _current(entry, path):
+        return entry
+    with _FILLS.hold(path):
+        entry = _LOADS.get(path)
+        if _current(entry, path):
+            return entry
+        entry = _execute(path)
+        _LOADS[path] = entry
+        return entry
+
+
+def load_component_module(path: Path) -> ModuleType | None:
+    """Return the module the `component.py` at `path` runs as, `None` on a failure."""
+    return component_load(path).module
+
+
+def last_load_error(path: Path) -> Exception | None:
+    """Return what the last import of `path` raised, while its load stands.
 
     A failed import renders the component as nothing, so a check names it.
     """
-    return _load_errors.get(file_path)
+    entry = _LOADS.get(path)
+    return None if entry is None else entry.error
 
 
-class Loaded(NamedTuple):
-    """A loaded module, `None` for a failed import, with what each render reads of it.
+def forget_component_modules() -> None:
+    """Drop every load, so the next read of each `component.py` executes it again."""
+    _LOADS.clear()
 
-    `awaiting` marks an async `render`, `resolves` a `render` or a context function.
+
+def _execute(path: Path) -> Loaded:
+    """Execute `path` as a module, stamped before it runs so a racing edit stales it.
+
+    A failure is recorded for the render to refuse, and declarations swap in after.
     """
-
-    module: ModuleType | None
-    awaiting: bool = False
-    resolves: bool = False
-
-
-class ModuleCache:
-    """Remembers loaded Python modules by file path and drops the oldest when full.
-
-    A module and its async flag are one entry, so no reader sees one without the other.
-    """
-
-    def __init__(self, maxsize: int = 128) -> None:
-        """Create an LRU cache with the given capacity."""
-        self._order: LruCache[Path, Loaded] = LruCache(maxsize)
-
-    def entry(self, path: Path) -> Loaded | Literal[_Miss.MISS]:
-        """Return the cached module with its async flag, or the miss sentinel."""
-        return self._order.get(path, _CACHE_MISS)
-
-    def get(self, path: Path) -> ModuleType | Literal[_Miss.MISS] | None:
-        """Return the cached module, a cached `None`, or the miss sentinel."""
-        entry = self._order.get(path, _CACHE_MISS)
-        return entry if entry is _CACHE_MISS else entry.module
-
-    def set(
-        self,
-        path: Path,
-        module: ModuleType | None,
-        *,
-        awaiting: bool = False,
-        resolves: bool = False,
-    ) -> None:
-        """Store the module (or `None` on failure) under `path`, evicting when full.
-
-        `awaiting` and `resolves` are read on every render, so they are kept with it.
-        """
-        self._order[path] = Loaded(module, awaiting, resolves)
-
-    def clear(self) -> None:
-        """Drop every entry from the cache."""
-        self._order.clear()
-
-    def __len__(self) -> int:
-        """Return the number of cached entries, so an empty cache is falsy."""
-        return len(self._order)
-
-    def __contains__(self, path: Path) -> bool:
-        """Return True when `path` currently has a cached entry."""
-        return path in self._order
+    stamp = snapshot(path)
+    name = f"component_module_{path.stem}"
+    try:
+        with declarations.collecting(path), defer_declarations.collecting(path):
+            with loading(path, name):
+                module = exec_module_file(path, name)
+            render = getattr(module, "render", None)
+            awaiting = callable(render) and awaits(render)
+    except Exception as exc:
+        logger.exception("Could not import component module %s", path)
+        return Loaded(None, stamp=stamp, error=_detached(exc))
+    if callable(render):
+        return Loaded(module, awaiting=awaiting, resolves=True, stamp=stamp)
+    return Loaded(module, resolves=bool(component.lookup(path)[0]), stamp=stamp)
 
 
-class ModuleLoader:
-    """Loads a `.py` file as a module and reuses the last load for the same path."""
-
-    def __init__(self, cache: ModuleCache | None = None) -> None:
-        """Bind the loader to a shared or new `ModuleCache`."""
-        self._cache = cache if cache is not None else ModuleCache()
-
-    def load(self, path: Path) -> ModuleType | None:
-        """Return the module for `path`, loading it on cache miss."""
-        entry = self._cache.entry(path)
-        if entry is _CACHE_MISS:
-            entry = self._fill(path)
-        return entry.module
-
-    def loaded(self, path: Path) -> Loaded:
-        """Return the module for `path` with its async-render flag, in one read."""
-        entry = self._cache.entry(path)
-        if entry is _CACHE_MISS:
-            entry = self._fill(path)
-        return entry
-
-    def _fill(self, path: Path) -> Loaded:
-        """Load `path` from disk and cache the module with its async-render flag."""
-        entry = self._load_from_disk(path)
-        self._cache.set(
-            path, entry.module, awaiting=entry.awaiting, resolves=entry.resolves
-        )
-        return entry
-
-    def _load_from_disk(self, path: Path) -> Loaded:
-        """Execute `path` as a module, answering it with what each render reads of it.
-
-        A failure is recorded for the render to refuse, and declarations swap in after.
-        """
-        try:
-            with declarations.collecting(path), defer_declarations.collecting(path):
-                module = exec_module_file(path, f"component_module_{path.stem}")
-                render = getattr(module, "render", None)
-                awaiting = callable(render) and awaits(render)
-        except Exception as exc:
-            logger.exception("Could not import component module %s", path)
-            _load_errors[path] = _detached(exc)
-            return Loaded(None)
-        _load_errors.pop(path)
-        if callable(render):
-            return Loaded(module, awaiting=awaiting, resolves=True)
-        return Loaded(module, resolves=bool(component.lookup(path)[0]))
-
-
-__all__ = ["ModuleCache", "ModuleLoader", "last_load_error"]
+__all__ = [
+    "Loaded",
+    "component_load",
+    "forget_component_modules",
+    "last_load_error",
+    "load_component_module",
+]

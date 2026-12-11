@@ -14,7 +14,7 @@ from next.intercept import Intercept, intercepts
 from next.pages import page
 from next.testing import SignalRecorder, capture_signals, override_next_settings
 from next.urls import FilePageBackend, PageBackend, PageRoot, route_manager
-from next.urls.backends import _installed_app_directories, _is_framework_app
+from next.urls.backends import _installed_app_directories
 from next.urls.ports import RouteAccessImpl
 from next.urls.signals import intercept_registered, route_registered, routes_reloaded
 from next.views import page_view
@@ -120,6 +120,13 @@ class TestFilePageBackend:
         ):
             response = Client().get("/about/")
         assert response.content == b"ok"
+
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_context_processors_keep_their_strings(self, sequence) -> None:
+        """A list or a tuple of processors narrows to the list of its strings."""
+        processors = sequence(["a.b", 1])
+        entry = file_router_config_entry(options={"context_processors": processors})
+        assert FilePageBackend(entry).options == {"context_processors": ["a.b"]}
 
     def test_non_dict_options_are_read_as_empty(self) -> None:
         """OPTIONS naming no mapping narrows to nothing rather than refusing."""
@@ -709,33 +716,6 @@ class TestInstalledAppSpellings:
 
         assert installed == []
         assert router.page_roots() == []
-
-    @pytest.mark.parametrize(
-        ("app_name", "skipped"),
-        [
-            ("django", True),
-            ("django.contrib.auth", True),
-            ("next", True),
-            ("next.realtime", True),
-            ("django_htmx", False),
-            ("django_extensions", False),
-            ("nextcloud", False),
-            ("shop", False),
-        ],
-        ids=[
-            "django",
-            "django_contrib",
-            "next",
-            "next_subpackage",
-            "django_htmx",
-            "django_extensions",
-            "nextcloud",
-            "project_app",
-        ],
-    )
-    def test_only_django_and_next_packages_are_skipped(self, app_name, skipped) -> None:
-        """A third-party name merely starting with the same letters still counts."""
-        assert _is_framework_app(app_name) is skipped
 
 
 class TestAppDirectoryResolution:

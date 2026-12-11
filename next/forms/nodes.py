@@ -13,7 +13,7 @@ from django.utils.html import format_html
 from next.csrf import token_deferred
 from next.forms.errors import FormActionNotFoundError
 from next.forms.manager import (
-    _build_form_namespace_from_meta,
+    build_form_namespace_from_meta,
     form_action_manager,
     resolve_component_anchor,
 )
@@ -135,20 +135,17 @@ class FormNode(template.Node):
         inputs: list[str] = []
         if not token_deferred(request):
             inputs.append(format_html(_CSRF_INPUT, get_token(request)))
-        origin = self._origin_path(context, request)
-        if origin:
-            inputs.append(
-                format_html(
-                    '<input type="hidden" name="{}" value="{}">',
-                    ORIGIN_FIELD_NAME,
-                    origin,
-                )
+        inputs.append(
+            format_html(
+                '<input type="hidden" name="{}" value="{}">',
+                ORIGIN_FIELD_NAME,
+                self._origin_path(context, request),
             )
-
+        )
         return "\n".join(inputs)
 
     @staticmethod
-    def _origin_path(context: template.Context, request: "HttpRequest") -> str | None:
+    def _origin_path(context: template.Context, request: "HttpRequest") -> str:
         """Return the page URL the form belongs to, query string included.
 
         `FORM_ORIGIN_OVERRIDE_KEY` wins over both the posted origin and the current URL.
@@ -167,11 +164,11 @@ class FormNode(template.Node):
     ) -> str:
         """Build the opening form element with framework and extra attributes."""
         bits: list[str] = [format_html('<form action="{}" method="post"', action_url)]
-        uid = meta.get("uid") if meta is not None else None
+        uid = meta.uid if meta is not None else None
         if uid:
             bits.append(format_html('{}="{}"', ACTION_ATTR, uid))
-        transport = meta.get("transport") if meta is not None else None
-        if transport is not None:
+        transport = "http" if meta is None else meta.transport
+        if transport != "http":
             bits.append(format_html('{}="{}"', TRANSPORT_ATTR, transport))
         bits.extend(
             format_html('{}="{}"', name, str(expr.resolve(context)))
@@ -221,7 +218,7 @@ class FormNode(template.Node):
             wizard_instance = getattr(form_obj, "wizard", None)
         else:
             built = (
-                _build_form_namespace_from_meta(
+                build_form_namespace_from_meta(
                     meta, request, _dep_cache(context.get(DEP_CACHE_KEY))
                 )
                 if meta is not None

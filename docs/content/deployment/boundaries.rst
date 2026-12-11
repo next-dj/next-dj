@@ -4,12 +4,44 @@ Deferred boundaries in production
 =================================
 
 A page with deferred boundaries runs jobs on threads the framework starts, streams its body, and carries tokens that outlive a request.
-Each of the three depends on the server, the database, the proxy, and the rolling release around the process.
+Each depends on the server, the database, the proxy, and the rolling release around the process.
 This page gathers the facts an operator needs in one place, and each section links to the page that owns the detail.
 
 .. contents::
    :local:
    :depth: 2
+
+.. _deployment-boundaries-first-deploy:
+
+First deploy
+------------
+
+A first deploy sets the keys below and leaves every other ``DEFER`` key at its default.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 36 34
+
+   * - Where
+     - Key
+     - Value
+   * - ``gunicorn`` sync workers
+     - None
+     - Pages arrive whole, which needs no setting.
+   * - ``gunicorn`` with ``gthread`` and ``--threads``
+     - ``DEFER["REQUEST_CONCURRENCY"]``
+     - The thread count of one worker.
+   * - An ASGI server
+     - ``DEFER["REQUEST_CONCURRENCY"]``
+     - The most requests one process serves at once, such as its ``--limit-concurrency``.
+   * - A PostgreSQL alias without a pooler
+     - ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]``
+     - A value whose total of `Database connections`_ fits ``max_connections``.
+   * - A proxy in front
+     - ``proxy_read_timeout`` of nginx or its equivalent
+     - Above ``DEADLINE`` plus ``WRITE_GRACE``, see `Proxy and CDN`_.
+
+The sections below explain each value and the keys a busier deployment tunes.
 
 .. _deployment-topologies:
 
@@ -53,13 +85,15 @@ It reads whether the interpreter runs the request under an event loop, and ``wsg
 A server that reports the fact wrongly is corrected with ``DEFER["SERVER"]["OPTIONS"]``, see :doc:`platforms`.
 Workers of ``gevent`` and ``eventlet`` patch the threading module, and the framework has not been verified under them.
 
-Three limits bound the concurrency of one process.
+The limits below bound the concurrency of one process.
 
 - ``MAX_STREAMS`` is the most open streams.
   ``"auto"`` is four per pool worker under ASGI, and under WSGI half of the larger of ``REQUEST_CONCURRENCY`` and the live request threads seen, at least one.
   A stream past the limit is assembled whole with the reason ``capacity``.
 - ``REQUEST_CONCURRENCY`` is the requests the process serves at once, the threads of a WSGI worker or the concurrency limit of an ASGI one.
-  It defaults to ``1``, so set it to the thread count of the worker, since the stream limit and the connection budget below both start from it.
+  It defaults to ``1`` because WSGI reports through ``wsgi.multithread`` whether a worker runs threads, never how many.
+  The process counts its request threads only as they serve deferred pages, while the connection budget below is checked before any request runs.
+  Set it to the thread count of the worker, since the stream limit and that budget both start from it.
 - ``MAX_WORKERS`` is the most pool threads of the default ``LaneExecutor``, set with ``CONN_IDLE`` and ``MAX_QUEUE`` in ``DEFER["EXECUTOR"]["OPTIONS"]``.
   A pool thread idle for ``CONN_IDLE`` closes its connections and exits later.
   ``MAX_QUEUE`` bounds the waiting jobs, and a job that waits past ``QUEUE_TIMEOUT`` runs on its request thread.
@@ -94,15 +128,16 @@ At ``0`` the thread closes it after each job, so each boundary pays a new connec
 Above ``0`` the connection lives until the thread has been idle for ``CONN_IDLE``, which saves the reconnect and makes the ceiling above real.
 Put the connections behind a pooler when the total does not fit, or set ``OPTIONS["pool"]`` on the alias, which :checkcode:`next.defer.W006` and :checkcode:`next.defer.W009` check against the same budget.
 
-PgBouncer in transaction pooling mode suits the framework when two rules hold.
+PgBouncer in transaction pooling mode suits the framework when the rules that follow hold.
 Set ``DISABLE_SERVER_SIDE_CURSORS`` to ``True`` on the alias, see :doc:`django:ref/databases`.
 Keep state that a job needs in transaction-local form.
 
-The statement timeout that ``DEADLINE_TO_DB`` sets and the replay of a ``ConnectionState`` both use ``set_config(..., true)``, which ends with the transaction and stays on the server connection that runs it.
+Name ``next.defer.TransactionDeadline`` in ``DEFER["DEADLINE_CARRIER"]``, so the timeouts of a job ride the transaction a ``ConnectionState`` replay opens.
+That carrier and the replay both use ``set_config(..., true)``, which ends with the transaction and stays on the server connection that runs it, while the default ``SessionDeadline`` sets session-level values a transaction pooler could hand to another client.
 A ``SET`` without ``LOCAL`` in project code, or an advisory lock held across transactions, leaks to the next client of the server connection.
 See :ref:`deployment-pooler` for the serverless case and :doc:`/content/howto/replay-request-state-on-a-pool-thread` for the replay.
 
-``DEADLINE_TO_DB`` defaults to ``"always"``, so a job on PostgreSQL runs under a statement timeout equal to the time left of ``DEADLINE``, and a hung query stops holding its thread.
+The default ``SessionDeadline`` carrier runs a job on PostgreSQL under a ``statement_timeout`` and an ``idle_in_transaction_session_timeout`` equal to the time the job has left before its own deadline, the earlier of its ``timeout`` and ``DEADLINE``, at least 50 milliseconds, so a hung query stops holding its thread.
 Other database vendors get no timeout, and the job that outran its deadline keeps its thread until the driver returns.
 A SQLite project keeps its jobs on the request thread unless ``SQLITE`` is ``"parallel"``, and a ``DEBUG`` run logs a warning when that default serialised two boundaries.
 
@@ -177,19 +212,20 @@ Old and new processes serve the same page for a while, so a token or a runtime m
 
 A boundary token is sealed with ``SECRET_KEY``, so every process of both releases must share it.
 It carries a claims version, the ``EPOCH``, a profile of the token options its component declares, its component, props, URL, and permissions.
-A token that the other release cannot open is refused in one of two ways.
+A token that the other release cannot open is refused in one of the ways below.
 
 - A stale one, an expired or version-mismatched token or one whose storage entry is gone, answers ``409`` with ``X-Next-Reload: token_expired``, and the page reloads once.
 - A refused one, a token with another signature, profile, or component, answers ``403``.
   A ``load`` or ``visible`` boundary then reloads the page once, and a ``manual`` boundary or one refused again settles as ``forbidden``.
 
-The reload is bounded by a flag in ``sessionStorage``, so a client does not loop between two releases.
+The reload is bounded by the leave guard, which records the cause of each reload in ``sessionStorage`` for the page it produces, so a client does not loop between two releases.
 A release that keeps the claims format, the key, and ``EPOCH`` opens tokens of the other in both directions, so an ordinary release shows no refusal.
 Both kinds go to ``boundary_token_rejected`` and to ``next.defer``, stale ones at ``INFO``, so a rolling release shows as a short burst of ``409``.
 
 The runtime and the assets carry versions as well.
 Every partial request sends ``X-Next-Version`` and ``X-Next-Protocol``, and a process that serves another asset version or runtime protocol answers ``409``.
-The client reloads the page once, and a second mismatch ends in a ``partial:error`` event instead of a loop, so a stale CDN cannot loop a page.
+The client reloads the page once, and the same mismatch on the page that reload produced ends in a ``partial:error`` event instead of a loop, so a stale CDN cannot loop a page.
+A mismatch with another version, or one on a later page the first mismatch spared, reloads again.
 Run ``collectstatic`` before the first process of the new release accepts traffic, and keep the files of the previous release available until the old pages are gone, see :doc:`checklist`.
 
 Rotate ``SECRET_KEY`` in two releases.
@@ -240,14 +276,14 @@ A response with a streamed body has sent its ``200`` before a boundary fails, so
      - The error UI of kind ``overloaded``
      - ``next.defer`` at ``WARNING``
      - ``boundary_settled``, ``page_stream_closed`` with ``shed``
-   * - A router prefetch while the queue is behind
-     - Nothing, the click loads the page
+   * - A router prefetch or a safe zone read while the queue is behind
+     - Nothing for a prefetch, the click loads the page, and a retry after ``Retry-After`` for a zone read
      - None
-     - ``prefetch_shed``
+     - ``zone_shed``
    * - A stream that outran ``DEADLINE`` plus ``WRITE_GRACE``
-     - The boundaries not yet written wait, and the client fetches each once more after a short random delay, only where a token or a zone lets it, so a streaming boundary outside a zone shows its error UI until the page reloads
+     - The last write carries every settled boundary, and every boundary still loading shows its timeout UI
      - ``next.defer`` at ``WARNING``
-     - ``page_stream_closed`` with ``cut``, ``abandoned``, and ``dropped``
+     - ``boundary_jobs_cut``, ``page_stream_closed`` with ``cut``, ``flushed``, and ``abandoned``
    * - A token storage that is down
      - A boundary minted without a token streams instead, and a reload answers ``409`` and reloads the page once
      - ``next.defer`` at ``ERROR`` with the traceback
@@ -290,6 +326,6 @@ See also
 .. seealso::
 
    :doc:`wsgi-asgi` for the server choice and capacity.
-   :doc:`platforms` for the two transport facts and serverless hosts.
+   :doc:`platforms` for the transport facts and serverless hosts.
    :doc:`checklist` for the checklist before a release.
    :doc:`settings` for the production values of the keys named here.

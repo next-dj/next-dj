@@ -5,7 +5,8 @@ from unittest import mock
 import pytest
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.test import override_settings
+from django.http import HttpRequest
+from django.test import RequestFactory, override_settings
 from django.test.utils import override_script_prefix
 from django.urls import NoReverseMatch
 
@@ -18,9 +19,9 @@ from next.router import (
     Cut,
     LoadShed,
     NavigationCut,
-    PrefetchShed,
     ScannedPage,
     VerifiedCut,
+    ZoneShed,
     manager as router_module,
     router_backend_loaded,
 )
@@ -34,8 +35,8 @@ from next.router.manager import (
 )
 from next.testing import capture_signals, override_next_settings
 from next.urls import route_manager
-from next.urls.scope import scope_url
-from tests.support import I18N_ROUTED
+from next.urls.scope import RouteScope, route_scope, scope_url
+from tests.support import I18N_ROUTED, PermissionHolder
 from tests.support.races import LockWonByAnotherThread
 
 
@@ -44,7 +45,7 @@ class _Cut(NavigationCut):
         return VerifiedCut().cut(declared, shell)
 
 
-class _Shed(PrefetchShed):
+class _Shed(ZoneShed):
     def waited(self, request: object, page_path: object) -> float | None:
         return None
 
@@ -134,21 +135,31 @@ class TestBackends:
             forgetter.join(5)
         assert manager._seams is None
 
-    def test_a_forked_child_starts_with_a_fresh_lock(self) -> None:
+    def test_a_forked_child_frees_the_lock_and_builds_anew(self) -> None:
         manager = ClientRouterManager()
         manager.cut()
-        held = manager._lock
-        manager.forked()
-        assert manager._lock is not held
+        manager._lock.acquire()
+        manager._lock.renew()
+        manager.forget()
         assert manager._seams is None
+
+
+def _entry(request: HttpRequest) -> dict[str, object]:
+    return json.loads(ClientRouterManager().entry(request))
+
+
+def _table(digest: str, pages: list[str], others: list[str]) -> mock.Mock:
+    table = mock.Mock(spec=RouteScope, body=digest.encode(), digest=digest)
+    table.patterns.side_effect = lambda *, page: pages if page else others
+    return table
 
 
 class TestEntry:
     """`$router` carries the settings the client reads and the excluded prefixes."""
 
-    def test_the_entry(self) -> None:
-        entry = json.loads(router_entry())
-        assert entry["routes"] == scope_url()
+    def test_the_entry(self, rf: RequestFactory) -> None:
+        entry = _entry(rf.get("/"))
+        assert entry["routes"] == scope_url(route_scope())
         assert "scope" not in entry
         assert entry["links"] == ["nav", "[role=navigation]", "[data-next-nav]"]
         assert entry["homes"] == ["/"]
@@ -156,31 +167,36 @@ class TestEntry:
         assert entry["progress"] is True
 
     def test_whole_seconds_are_sent_as_integers(self) -> None:
-        encoded = router_entry()
+        encoded = router_entry(route_scope())
         assert '"prefetch_ttl":30,' in encoded
         assert '"prefetch_delay":0.065,' in encoded
 
     @pytest.mark.parametrize("scope", ["all", "opt_in"])
-    def test_another_scope_is_sent_in_place_of_the_routes(self, scope: str) -> None:
+    def test_another_scope_is_sent_in_place_of_the_routes(
+        self, scope: str, rf: RequestFactory
+    ) -> None:
         with override_next_settings(ROUTER={"SCOPE": scope}):
-            entry = json.loads(router_entry())
+            entry = _entry(rf.get("/"))
         assert entry["scope"] == scope
         assert "routes" not in entry
 
-    def test_the_routes_are_none_without_the_framework_urls(self) -> None:
+    def test_the_routes_are_none_without_the_framework_urls(
+        self, rf: RequestFactory
+    ) -> None:
         with override_settings(ROOT_URLCONF="tests.router.urls_exclude"):
-            assert json.loads(router_entry())["routes"] is None
+            assert _entry(rf.get("/"))["routes"] is None
 
-    def test_a_routes_reload_moves_the_routes_url(self) -> None:
-        held = client_router.entry()
+    def test_a_routes_reload_moves_the_routes_url(self, rf: RequestFactory) -> None:
+        request = rf.get("/")
+        held = client_router.entry(request)
         with mock.patch("next.router.manager.scope_url", return_value="/moved/"):
-            assert client_router.entry() == held
+            assert client_router.entry(request) == held
             route_manager.reload()
-            assert json.loads(client_router.entry())["routes"] == "/moved/"
+            assert json.loads(client_router.entry(request))["routes"] == "/moved/"
 
     def test_the_progress_bar_switch_is_sent(self) -> None:
         with override_next_settings(ROUTER={"PROGRESS": False}):
-            assert json.loads(router_entry())["progress"] is False
+            assert json.loads(router_entry(None))["progress"] is False
 
     @pytest.mark.parametrize(
         ("written", "sent"), [(None, "mouse"), ("all", "all"), ("off", "off")]
@@ -188,17 +204,17 @@ class TestEntry:
     def test_the_press_mode_is_sent(self, written, sent) -> None:
         router = {} if written is None else {"PRESS": written}
         with override_next_settings(ROUTER=router):
-            entry = json.loads(router_entry())
+            entry = json.loads(router_entry(None))
         assert entry["press"] == sent
 
     def test_the_stock_content_type_stays_out(self) -> None:
         assert partial_backend_manager.get().content_type == CONTENT_TYPE
-        assert "type" not in json.loads(router_entry())
+        assert "type" not in json.loads(router_entry(None))
 
     def test_another_partial_backend_names_its_content_type(self) -> None:
         with mock.patch.object(partial_backend_manager, "get") as get_backend:
             get_backend.return_value.content_type = "text/vnd.turbo-stream.html"
-            entry = json.loads(router_entry())
+            entry = json.loads(router_entry(None))
         assert entry["type"] == "text/vnd.turbo-stream.html"
 
     @pytest.mark.parametrize("containers", [[".menu"], ["nav", "#top"], ["nav a"]])
@@ -207,17 +223,17 @@ class TestEntry:
             pytest.raises(ImproperlyConfigured, match=r"\['CONTAINERS'\] must be"),
             override_next_settings(ROUTER={"ACTIVE_LINKS": {"CONTAINERS": containers}}),
         ):
-            router_entry()
+            router_entry(None)
 
     def test_no_containers_while_the_pass_is_off(self) -> None:
         with override_next_settings(ROUTER={"ACTIVE_LINKS": {"ENABLED": False}}):
-            entry = json.loads(router_entry())
+            entry = json.loads(router_entry(None))
         assert entry["links"] is None
         assert entry["homes"] is None
 
     @override_settings(**I18N_ROUTED)
     def test_the_homes_name_each_language_root(self) -> None:
-        assert json.loads(router_entry())["homes"] == ["/", "/de"]
+        assert json.loads(router_entry(None))["homes"] == ["/", "/de"]
 
     def test_exclusions(self) -> None:
         with (
@@ -250,34 +266,122 @@ class TestEntry:
         with mock.patch.object(router_module.apps, "is_installed", return_value=False):
             assert router_module._admin_prefix() is None
 
-    def test_the_entry_is_held(self) -> None:
+    def test_the_entry_is_held(self, rf: RequestFactory) -> None:
         manager = ClientRouterManager()
-        assert manager.entry() is manager.entry()
+        request = rf.get("/")
+        assert manager.entry(request) is manager.entry(request)
 
     @override_settings(**I18N_ROUTED)
-    def test_each_script_prefix_holds_its_own_entry(self) -> None:
+    def test_each_script_prefix_holds_its_own_entry(self, rf: RequestFactory) -> None:
         manager = ClientRouterManager()
-        root = manager.entry()
+        request = rf.get("/")
+        root = manager.entry(request)
         with override_script_prefix("/app/"):
-            mounted = manager.entry()
-            assert manager.entry() is mounted
+            mounted = manager.entry(request)
+            assert manager.entry(request) is mounted
         assert json.loads(mounted)["homes"] == ["/", "/app", "/app/de"]
-        assert manager.entry() is root
+        assert manager.entry(request) is root
 
-    def test_a_crowd_of_places_starts_over(self) -> None:
+    def test_a_crowd_of_places_drops_the_least_recent(self, rf: RequestFactory) -> None:
         manager = ClientRouterManager()
-        first = manager.entry()
-        for index in range(64):
+        request = rf.get("/")
+        first = manager.entry(request)
+        with override_script_prefix("/kept/"):
+            kept = manager.entry(request)
+        for index in range(router_module._PLACES - 1):
             with override_script_prefix(f"/p{index}/"):
-                manager.entry()
-        assert manager.entry() is not first
+                manager.entry(request)
+            if index == 0:
+                with override_script_prefix("/kept/"):
+                    assert manager.entry(request) is kept
+        with override_script_prefix("/kept/"):
+            assert manager.entry(request) is kept
+        assert manager.entry(request) is not first
+
+
+class TestRoutedScope:
+    """A document names the table of its visitor, signed out where a cache shares it."""
+
+    def test_another_scope_reads_no_table(self, rf: RequestFactory) -> None:
+        unread = AssertionError("another scope reads no table")
+        with (
+            override_next_settings(ROUTER={"SCOPE": "all"}),
+            mock.patch.object(router_module, "public_routes", side_effect=unread),
+        ):
+            assert _entry(rf.get("/"))["scope"] == "all"
+
+    @pytest.mark.parametrize(("shared", "read"), [(False, True), (True, False)])
+    def test_a_shared_render_reads_the_visitor_as_signed_out(
+        self, shared, read, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        request.user = PermissionHolder()
+        with (
+            mock.patch.object(router_module, "public_routes", return_value=False),
+            mock.patch.object(router_module, "shared_render", return_value=shared),
+            mock.patch.object(
+                router_module, "visitor_scope", return_value=_table("one", [], [])
+            ) as scope,
+            mock.patch.object(
+                router_module, "scope_url", side_effect=lambda found: found.digest
+            ),
+        ):
+            assert _entry(request)["routes"] == "one"
+        scope.assert_called_once_with(request if read else None)
+
+    def test_a_public_table_reads_no_visitor(self, rf: RequestFactory) -> None:
+        manager = ClientRouterManager()
+        request = rf.get("/")
+        unread = AssertionError("a public table reads no visitor")
+        with (
+            mock.patch.object(router_module, "public_routes", return_value=True),
+            mock.patch.object(router_module, "shared_render", side_effect=unread),
+            mock.patch.object(router_module, "visitor_scope", side_effect=unread),
+        ):
+            entry = manager.entry(request)
+            assert manager.entry(request) is entry
+        assert json.loads(entry)["routes"] == scope_url(route_scope())
+
+    def test_each_table_holds_its_own_entry(self, rf: RequestFactory) -> None:
+        manager = ClientRouterManager()
+        request = rf.get("/")
+        entries = {}
+        for digest in ("one", "two", "one"):
+            with (
+                mock.patch.object(router_module, "public_routes", return_value=False),
+                mock.patch.object(
+                    router_module, "visitor_scope", return_value=_table(digest, [], [])
+                ),
+                mock.patch.object(
+                    router_module, "scope_url", side_effect=lambda found: found.digest
+                ),
+            ):
+                entry = manager.entry(request)
+            assert entries.setdefault(digest, entry) is entry
+        assert json.loads(entries["one"])["routes"] == "one"
+        assert json.loads(entries["two"])["routes"] == "two"
+
+    def test_a_document_reads_the_table_once(self, rf: RequestFactory) -> None:
+        manager = ClientRouterManager()
+        table = _table("one", ["/blog/{:p0}/"], [])
+        with (
+            override_next_settings(ROUTER={"SPECULATION": "moderate"}),
+            mock.patch.object(router_module, "public_routes", return_value=False),
+            mock.patch.object(
+                router_module, "visitor_scope", return_value=table
+            ) as read,
+        ):
+            entry, rules = manager.document(rf.get("/"))
+        assert read.call_count == 1
+        assert json.loads(entry)["routes"] == scope_url(table)
+        assert "/blog/{:p0}/" in rules
 
 
 class TestSpeculation:
     """The rules follow `SPECULATION` and the exclusions, and are built once."""
 
     def test_unset_is_empty(self) -> None:
-        assert speculation_rules() == ""
+        assert speculation_rules(route_scope()) == ""
 
     def test_the_rules(self) -> None:
         with (
@@ -290,7 +394,7 @@ class TestSpeculation:
             ),
             mock.patch.object(router_module.apps, "is_installed", return_value=False),
         ):
-            found = json.loads(speculation_rules())
+            found = json.loads(speculation_rules(None))
         (entry,) = found["prefetch"]
         assert entry["eagerness"] == "conservative"
         _, unowned, _ = entry["where"]["and"]
@@ -298,45 +402,38 @@ class TestSpeculation:
         assert "not" in unowned["or"][-1]
 
     def test_the_pages_scope_names_the_page_routes(self) -> None:
-        table = mock.Mock()
-        table.patterns.side_effect = lambda *, page: (
-            ["/blog/{:p0}/"] if page else ["/blog/feed/"]
-        )
-        with (
-            override_next_settings(ROUTER={"SPECULATION": "moderate"}),
-            mock.patch.object(router_module, "route_scope", return_value=table),
-        ):
-            found = json.loads(speculation_rules())
+        table = _table("one", ["/blog/{:p0}/"], ["/blog/feed/"])
+        with override_next_settings(ROUTER={"SPECULATION": "moderate"}):
+            found = json.loads(speculation_rules(table))
         (entry,) = found["prefetch"]
         pages, others, _, _ = entry["where"]["and"]
         assert pages == {"href_matches": ["/blog/{:p0}/"]}
         assert others == {"not": {"href_matches": ["/blog/feed/"]}}
 
     def test_the_pages_scope_without_a_page_emits_nothing(self) -> None:
-        table = mock.Mock()
-        table.patterns.return_value = []
-        with (
-            override_next_settings(ROUTER={"SPECULATION": "moderate"}),
-            mock.patch.object(router_module, "route_scope", return_value=table),
-        ):
-            assert speculation_rules() == ""
+        with override_next_settings(ROUTER={"SPECULATION": "moderate"}):
+            assert speculation_rules(_table("one", [], [])) == ""
 
-    def test_the_rules_are_held(self) -> None:
+    def test_the_rules_are_held(self, rf: RequestFactory) -> None:
         manager = ClientRouterManager()
+        request = rf.get("/")
         with mock.patch.object(
             router_module, "speculation_rules", return_value="{}"
         ) as built:
-            assert manager.speculation() == manager.speculation() == "{}"
+            assert manager.speculation(request) == manager.speculation(request) == "{}"
         assert built.call_count == 1
 
-    def test_a_document_reads_the_entry_and_the_rules_together(self) -> None:
+    def test_a_document_reads_the_entry_and_the_rules_together(
+        self, rf: RequestFactory
+    ) -> None:
         manager = ClientRouterManager()
+        request = rf.get("/")
         with mock.patch.object(
             router_module, "speculation_rules", return_value="{}"
         ) as built:
-            entry, rules = manager.document()
-            assert manager.entry() is entry
-            assert manager.speculation() is rules
+            entry, rules = manager.document(request)
+            assert manager.entry(request) is entry
+            assert manager.speculation(request) is rules
         assert rules == "{}"
         assert built.call_count == 1
 
@@ -354,8 +451,11 @@ class TestForget:
     @pytest.mark.parametrize(
         "setting", ["STATIC_URL", "LANGUAGES", "FORCE_SCRIPT_NAME"]
     )
-    def test_a_setting_change_drops_the_entry(self, setting) -> None:
-        first = client_router.entry()
-        assert client_router.entry() is first
+    def test_a_setting_change_drops_the_entry(
+        self, setting, rf: RequestFactory
+    ) -> None:
+        request = rf.get("/")
+        first = client_router.entry(request)
+        assert client_router.entry(request) is first
         with override_settings(**{setting: getattr(settings, setting)}):
-            assert client_router.entry() is not first
+            assert client_router.entry(request) is not first

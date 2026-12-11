@@ -12,10 +12,9 @@ from django.core import signing
 from django.urls import get_script_prefix
 from django.utils.module_loading import import_string
 
-from next.conf.merge import FROZEN_DEFAULTS
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting
+from next.conf.shapes import int_between
 from next.identity import bound_salt
-from next.utils import int_between
 
 from .binding import ticket_binding
 from .errors import InvalidTicketError
@@ -37,8 +36,6 @@ if TYPE_CHECKING:
 
 
 _SALT = "next.realtime.websocket.ticket.v1"
-_DEFAULT_AGE: int = FROZEN_DEFAULTS["REALTIME"]["TICKET_MAX_AGE"]
-_DEFAULT_PATH: str = FROZEN_DEFAULTS["REALTIME"]["WS_PATH"]
 _MAX_TOPIC_LENGTH = 200
 MAX_REFERENCE_LENGTH = 512
 MAX_TICKET_AGE = 600
@@ -274,15 +271,23 @@ def valid_ws_path(value: object) -> TypeGuard[str]:
 
 
 def ticket_max_age() -> int:
-    """Return the configured ticket lifetime, the default for a bad value."""
-    value = scope_value("REALTIME", "TICKET_MAX_AGE")
-    return value if valid_ticket_age(value) else _DEFAULT_AGE
+    """Return the configured ticket lifetime, refusing a value out of range."""
+    return scope_setting(
+        "REALTIME",
+        "TICKET_MAX_AGE",
+        valid_ticket_age,
+        f"an integer from 1 to {MAX_TICKET_AGE}",
+    )
 
 
 def websocket_path() -> str:
-    """Return the WebSocket route below the script prefix, the default for a bad one."""
-    path = scope_value("REALTIME", "WS_PATH")
-    return path if valid_ws_path(path) else _DEFAULT_PATH
+    """Return the WebSocket route below the script prefix, refusing a misfit path."""
+    return scope_setting(
+        "REALTIME",
+        "WS_PATH",
+        valid_ws_path,
+        "an absolute path without a query or a fragment",
+    )
 
 
 __all__ = [

@@ -5,7 +5,7 @@ import pytest
 from django.contrib.auth.models import Permission
 
 from next.deps import Depends, DObject
-from next.deps.resolver import current_resolver
+from next.deps.resolver import DependencyResolver, current_resolver
 from next.pages import Context
 from next.pages.graph import compile_graph
 from next.testing import override_provider
@@ -270,6 +270,15 @@ class TestCompile:
 
         assert graph.layers == ()
         assert graph.parallel is False
+
+    def test_a_graph_is_current_for_the_resolver_it_read_alone(self) -> None:
+        held = DependencyResolver()
+        graph = compile_graph((), frozenset(), held)
+
+        assert graph.current(held) is True
+        assert graph.current(DependencyResolver()) is False
+        held.register_dependency("graph_moved", lambda: 1)
+        assert graph.current(held) is False
 
     def test_the_graph_is_built_once_per_registry_version(self, registry) -> None:
         registry.register_context(LEAF, "a", lambda: 1)

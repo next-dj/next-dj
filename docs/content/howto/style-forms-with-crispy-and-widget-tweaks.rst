@@ -25,7 +25,7 @@ Install the packages
 Add the apps and pick a template pack.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the INSTALLED_APPS list
 
    INSTALLED_APPS = [
        # ...
@@ -49,9 +49,9 @@ It renders the fields with the template pack's markup and never emits a ``<form>
    from django import forms
    from django.http import HttpRequest, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import Form
 
-   class ContactForm(next.forms.Form):
+   class ContactForm(Form):
        name = forms.CharField(max_length=100)
        email = forms.EmailField()
 
@@ -81,9 +81,9 @@ Inside ``{% form %}`` both must be switched off.
    from crispy_forms.helper import FormHelper
    from django import forms
 
-   import next.forms
+   from next.forms import Form
 
-   class ContactForm(next.forms.Form):
+   class ContactForm(Form):
        name = forms.CharField(max_length=100)
        email = forms.EmailField()
 

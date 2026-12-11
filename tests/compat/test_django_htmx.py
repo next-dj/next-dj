@@ -15,6 +15,11 @@ pytest.importorskip("django_htmx")
 class CompatHtmxForm(Form):
     """Form whose on_valid branches on the django-htmx request annotation."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
     email = django_forms.EmailField()
 
@@ -54,8 +59,8 @@ class TestHtmxAttributePassthrough:
         assert 'hx-select="#contact"' in html
         assert 'hx-target="#contact"' in html
         assert 'hx-swap="outerHTML"' in html
-        assert f'action="/_next/form/{meta["uid"]}/"' in html
-        assert f'data-next-action="{meta["uid"]}"' in html
+        assert f'action="/_next/form/{meta.uid}/"' in html
+        assert f'data-next-action="{meta.uid}"' in html
 
     def test_explicit_hx_post_keeps_framework_action(self, form_engine, csrf_request):
         source = (

@@ -16,7 +16,7 @@ from next.forms.codes import (
     W_FORMS_WIZARD_STEP_FILE_FIELD,
     W_FORMS_WIZARD_STEP_IS_ACTION,
 )
-from next.forms.wizard import CacheFormWizardBackend, SessionFormWizardBackend
+from next.forms.drafts import CacheFormWizardBackend, SessionFormWizardBackend
 
 from .sources import diagnostics, iter_registered_actions
 
@@ -41,7 +41,7 @@ def check_form_wizard_sessions(*args: object, **kwargs: object) -> list[CheckMes
     """Warn when wizard storage needs sessions without django.contrib.sessions."""
     if "django.contrib.sessions" in settings.INSTALLED_APPS:
         return []
-    if not any(meta.get("wizard_class") for meta in iter_registered_actions()):
+    if not any(meta.wizard_class for meta in iter_registered_actions()):
         return []
     config = next_framework_settings.FORM_WIZARD_BACKEND
     backend_path = config.get("BACKEND") if isinstance(config, dict) else None
@@ -76,13 +76,13 @@ def check_wizard_step_actions(*args: object, **kwargs: object) -> list[CheckMess
     metas = list(iter_registered_actions())
     action_names: dict[type, str] = {}
     for meta in metas:
-        form_class = meta.get("form_class")
-        name = meta.get("name")
+        form_class = meta.form_class
+        name = meta.name
         if isinstance(form_class, type) and name is not None:
             action_names.setdefault(form_class, name)
     messages: list[CheckMessage] = []
     for meta in metas:
-        wizard_class = meta.get("wizard_class")
+        wizard_class = meta.wizard_class
         if wizard_class is None:
             continue
         for step_name, step_class in wizard_class.static_steps():
@@ -108,10 +108,10 @@ def check_wizard_url_param_route(*args: object, **kwargs: object) -> list[CheckM
     """
     messages: list[CheckMessage] = []
     for meta in iter_registered_actions():
-        wizard_class = meta.get("wizard_class")
-        if wizard_class is None or meta.get("scope") != "page":
+        wizard_class = meta.wizard_class
+        if wizard_class is None or meta.scope != "page":
             continue
-        file_path = meta.get("file_path")
+        file_path = meta.file_path
         if not file_path:
             continue
         path = Path(file_path)
@@ -142,7 +142,7 @@ def check_wizard_step_file_fields(
     """
     messages: list[CheckMessage] = []
     for meta in iter_registered_actions():
-        wizard_class = meta.get("wizard_class")
+        wizard_class = meta.wizard_class
         if wizard_class is None:
             continue
         for step_name, step_class in wizard_class.static_steps():
@@ -161,25 +161,39 @@ def check_wizard_step_file_fields(
     return messages
 
 
+def _shared_fields(wizard_class: type) -> frozenset[str]:
+    """Return the field names `Meta.shared_fields` says the steps share on purpose.
+
+    One name or a collection of names counts, and anything else acknowledges nothing.
+    """
+    declared = getattr(getattr(wizard_class, "Meta", None), "shared_fields", ())
+    if isinstance(declared, str):
+        return frozenset({declared})
+    if isinstance(declared, list | tuple | set | frozenset):
+        return frozenset(declared)
+    return frozenset()
+
+
 @register(NEXT)
 def check_wizard_step_field_collisions(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Warn when two static wizard steps declare the same field name.
 
-    Only static Meta.steps are inspected, `get_steps` dynamics are not visible.
+    Only static Meta.steps are inspected, and `Meta.shared_fields` clears its names.
     """
     messages: list[CheckMessage] = []
     for meta in iter_registered_actions():
-        wizard_class = meta.get("wizard_class")
+        wizard_class = meta.wizard_class
         if wizard_class is None:
             continue
         owners: dict[str, list[str]] = {}
         for step_name, step_class in wizard_class.static_steps():
             for field_name in getattr(step_class, "base_fields", {}):
                 owners.setdefault(field_name, []).append(step_name)
+        shared = _shared_fields(wizard_class)
         for field_name, step_names in owners.items():
-            if len(step_names) == 1:
+            if len(step_names) == 1 or field_name in shared:
                 continue
             rendered = ", ".join(repr(step_name) for step_name in step_names)
             messages.append(
@@ -187,7 +201,11 @@ def check_wizard_step_field_collisions(
                     f"Wizard {wizard_class.__name__!r}: field {field_name!r} "
                     f"is declared by steps {rendered}. get_all_cleaned_data() "
                     "keeps the last value, use get_cleaned_data_for_step() "
-                    "for per-step access."
+                    "for per-step access.",
+                    hint=(
+                        "Name the field in Meta.shared_fields of the wizard if its "
+                        "steps share it on purpose."
+                    ),
                 )
             )
     return messages

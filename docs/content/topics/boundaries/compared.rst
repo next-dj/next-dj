@@ -4,7 +4,7 @@ Boundaries compared with htmx, Next.js, Turbo, and LiveView
 ===========================================================
 
 A widget that is slow to load, shows a skeleton while it loads, and shows its own message when it fails is a task every full-stack framework answers.
-This page writes that one task in next.dj and in four other stacks, and lists what the developer writes in each.
+This page writes that one task in next.dj and in the other stacks, and lists what the developer writes in each.
 Claims about the other stacks stay inside the model each project describes as its own, with no version-specific detail, and the code of the other stacks shows the shape of the answer rather than a complete project.
 
 .. contents::
@@ -20,7 +20,7 @@ The list should not hold the page back, a placeholder stands in for it while it 
 next.dj
 -------
 
-The widget is a component in a directory, and the two fallbacks are files beside it.
+The widget is a component in a directory, and the fallbacks are files beside it.
 
 .. code-block:: text
 
@@ -217,7 +217,7 @@ Side by side
 Where next.dj asks for more
 ---------------------------
 
-The same task costs more in next.dj in three places.
+The same task costs more in next.dj in the places below.
 
 Four files per widget.
    The loading UI and the error UI are files of their own, and a widget with both holds four.

@@ -27,7 +27,7 @@ from django.template.loader_tags import BlockNode, ExtendsNode, IncludeNode
 from next.caches import BoundedCache
 from next.components.nodes import ComponentTagNode, SetSlotTagNode, SlotTagNode
 from next.components.renderers import SLOT_KEY_PREFIX
-from next.components.sources import Position, TemplateWalk
+from next.components.sources import TemplateWalk, WalkPosition
 from next.interpolation import Interpolation
 from next.pages.paths import page_template_path
 from next.permissions.nodes import HasPermNode
@@ -223,11 +223,11 @@ class _Closure(TemplateWalk):
         return isinstance(node, HasPermNode) or _opaque(node)
 
     @override
-    def place(self, node: Node, at: Position) -> None:
+    def place(self, node: Node, at: WalkPosition) -> None:
         self.placed.append((node, at.under))
 
     @override
-    def inner(self, node: Node, at: Position) -> Position:
+    def inner(self, node: Node, at: WalkPosition) -> WalkPosition:
         if at.under or isinstance(node, _TRANSPARENT):
             return at
         return replace(at, under=True)
@@ -287,7 +287,7 @@ class Components:
             template_edits_watched() and not all_fresh(verdict.stamps)
         ):
             closure = _Closure(self._manager, self._anchor)
-            guarding = closure.component(source, Position())
+            guarding = closure.component(source, WalkPosition())
             if not guarding:
                 body = _Body(closure.placed, part)
                 guarding = any(

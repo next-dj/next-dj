@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
@@ -12,6 +11,7 @@ from django.utils.module_loading import import_string
 
 from next.checks import NEXT, register
 from next.conf import next_framework_settings
+from next.introspect import signature_of
 from next.pages.codes import (
     E_PAGE_PROCESSOR_REQUEST_PARAMETER,
     E_PAGE_REQUEST_PROCESSOR_MISSING,
@@ -107,7 +107,7 @@ def _check_processor_request_parameter(
     if not callable(callable_obj):
         return None
     try:
-        sig = inspect.signature(callable_obj)
+        sig = signature_of(callable_obj)
     except (TypeError, ValueError):
         return None
     try:

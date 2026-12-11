@@ -2,16 +2,15 @@
 
 import inspect
 import logging
-import threading
-import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any, Final, cast
+from typing import Any, Protocol, cast, runtime_checkable
 
+from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 from django.dispatch import Signal
 
-from next.caches import FORK
+from next.caches import lock, rlock
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.defaults import DEFAULTS
 from next.conf.scopes import scope_value
@@ -144,23 +143,41 @@ class BackendListManager[T](ABC):
         """Take an explicit list, or leave the settings read to the first access."""
         self._backends: list[T] = list(backends) if backends is not None else []
         self._loaded: bool = bool(self._backends)
-        self._lock = threading.RLock()
+        self._lock = rlock()
 
     @abstractmethod
     def reload(self) -> None:
         """Rebuild the backend list from the current `NEXT_FRAMEWORK` settings."""
 
     def _ensure_backends(self) -> None:
-        """Load the backends once, double-checked under a lock."""
-        if self._loaded:
+        """Load the backends once, double-checked under a lock.
+
+        A load that reads its own manager is served the list it holds, never a reload.
+        """
+        if self._loaded or self._reentered():
             return
         with self._lock:
             if not self._loaded:
                 self.reload()
 
+    def _reentered(self) -> bool:
+        """Whether this thread is inside a load of this manager, never by default."""
+        return False
+
     def _mark_loaded(self, *, retry_when_empty: bool = False) -> None:
         """Record the load, unless an empty list counts as none."""
         self._loaded = bool(self._backends) or not retry_when_empty
+
+
+@runtime_checkable
+class Closing(Protocol):
+    """A backend holding resources that a dropped instance must release."""
+
+    def close(self) -> None:
+        """Release the resources from synchronous code."""
+
+    async def aclose(self) -> None:
+        """Release the resources from an event loop."""
 
 
 class SingleBackendManager[T]:
@@ -184,17 +201,12 @@ class SingleBackendManager[T]:
         self._default = default
         self._signal = signal
         self._config = config
-        self.forget()
-        _forking.add(self)
-
-    def forget(self) -> None:
-        """Drop the backend and the lock without closing it, as a forked child must."""
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._backend: T | None = None
 
-    def forked(self) -> None:
-        """Replace the lock in a forked child, where a parent thread may hold it."""
-        self._lock = threading.Lock()
+    def forget(self) -> None:
+        """Drop the backend without closing it, as a forked child must."""
+        self._backend = None
 
     def _select_config(self) -> Mapping[str, Any]:
         if self._config is None:
@@ -203,60 +215,75 @@ class SingleBackendManager[T]:
             raw = self._config()
         if isinstance(raw, Mapping):
             return raw
-        if isinstance(raw, list):
+        if isinstance(raw, list | tuple):
             return next((entry for entry in raw if isinstance(entry, Mapping)), {})
         return {}
 
-    def build(self) -> T:
-        """Return a new backend from the settings, which `get()` builds once."""
-        config = self._select_config()
+    def _resolve(self, config: Mapping[str, Any]) -> type[T]:
         try:
-            klass = resolve_backend_class(
-                config, base=self._base, default=self._default
-            )
+            return resolve_backend_class(config, base=self._base, default=self._default)
         except ImportError as exc:
             raise BackendImportError(self._setting, exc) from exc
-        instance = instantiate_backend(klass, config)
-        if self._signal is not None:
-            self._signal.send(sender=klass, config=dict(config), instance=instance)
-        return instance
+
+    def backend_class(self) -> type[T]:
+        """Return the class of the configured backend without building one."""
+        held = self._backend
+        if held is not None:
+            return type(held)
+        return self._resolve(self._select_config())
 
     def get(self) -> T:
-        """Return the configured backend, built once under a double-checked lock."""
+        """Return the configured backend, built once under a double-checked lock.
+
+        Its signal goes out once the lock drops, so a receiver may read the backend.
+        """
         held = self._backend
-        if held is None:
-            with self._lock:
-                held = self._backend
-                if held is None:
-                    held = self._backend = self.build()
+        if held is not None:
+            return held
+        with self._lock:
+            held = self._backend
+            if held is not None:
+                return held
+            config = self._select_config()
+            held = self._backend = instantiate_backend(self._resolve(config), config)
+        if self._signal is not None:
+            self._signal.send(sender=type(held), config=dict(config), instance=held)
         return held
+
+    async def aget(self) -> T:
+        """Return the backend, built on the shared pool so no loop waits on settings."""
+        held = self._backend
+        if held is not None:
+            return held
+        return await sync_to_async(self.get, thread_sensitive=False)()
 
     def peek(self) -> T | None:
         """Return the backend without building it, `None` before the first `get()`."""
         return self._backend
 
     def reset(self) -> T | None:
-        """Drop the backend so the next `get()` rereads settings, returning it."""
+        """Drop the backend so the next `get()` rereads settings, returning it open."""
         with self._lock:
             held, self._backend = self._backend, None
         return held
 
+    def close(self) -> None:
+        """Drop the backend and release it, when it holds resources."""
+        held = self.reset()
+        if isinstance(held, Closing):
+            held.close()
 
-_forking: Final[weakref.WeakSet[SingleBackendManager[Any]]] = weakref.WeakSet()
-
-
-def _forked() -> None:
-    """Give every live manager a free lock in a forked child, its backend kept."""
-    for manager in tuple(_forking):
-        manager.forked()
-
-
-FORK.attach(_forked)
+    async def aclose(self) -> None:
+        """Drop the backend and release it from the loop, when it holds resources."""
+        held = self.reset()
+        if isinstance(held, Closing):
+            await held.aclose()
 
 
 __all__ = [
     "BackendListManager",
     "BackendRoot",
+    "Closing",
     "SingleBackendManager",
     "backend_entries",
     "instantiate_backend",

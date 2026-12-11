@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
+from django.dispatch import Signal
 from django.test import override_settings
 
 from next.boundaries.failures import ErrorKind
@@ -18,7 +19,11 @@ from next.bridge.loop import background_loop
 from next.bridge.tasks import StealableTask
 from next.defer import Admission, Admit, Capacity, Job, ServerKind
 from next.defer.coordinator import Coordinator, Emit, RequestPermits
-from next.defer.errors import BoundaryShedError, ExecutorStoppedError
+from next.defer.errors import (
+    BoundaryCancelledError,
+    BoundaryShedError,
+    ExecutorStoppedError,
+)
 from next.defer.executors import BoundaryExecutor, LaneExecutor
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import (
@@ -46,13 +51,15 @@ RUNNING_TIMEOUT = 1.0
 class HeldClock:
     """The `time` of the coordinator modules, standing still until `moving` is set.
 
-    A deadline then passes only after the body that sets `moving` started, however late.
+    A deadline then passes only after the body that sets `moving` started, however late,
+    and a `jump` moves the clock that far at once, so no test waits for it.
     """
 
-    def __init__(self, moving: threading.Event) -> None:
+    def __init__(self, moving: threading.Event, jump: float = 0.0) -> None:
         """Stop at the current instant until `moving` is set."""
         self._moving = moving
         self._at = time.monotonic()
+        self._jump = jump
         self._since: float | None = None
         self._lock = threading.Lock()
 
@@ -62,7 +69,7 @@ class HeldClock:
         with self._lock:
             if self._since is None:
                 self._since = time.monotonic()
-        return self._at + time.monotonic() - self._since
+        return self._at + self._jump + time.monotonic() - self._since
 
     def perf_counter_ns(self) -> int:
         return time.perf_counter_ns()
@@ -147,6 +154,16 @@ def meeting_body(barrier: threading.Barrier) -> Body:
     def body() -> Rendered:
         barrier.wait()
         return Rendered(str(threading.get_ident()), "")
+
+    return body
+
+
+def waking_body(started: threading.Event) -> Body:
+    """Return a body that returns once `started` is set, its report waking the driver."""
+
+    def body() -> Rendered:
+        started.wait(WAIT)
+        return Rendered("woken", "")
 
     return body
 
@@ -248,6 +265,7 @@ class HeldPool(BoundaryExecutor):
         self.stealable = stealable
         self.queued: list[StealableTask[Any]] = []
         self.asked: list[StealableTask[Any]] = []
+        self.cancelled: list[StealableTask[Any]] = []
 
     def submit[R](self, task: StealableTask[R]) -> Future[R]:
         self.queued.append(task)
@@ -259,6 +277,13 @@ class HeldPool(BoundaryExecutor):
             return False
         self.queued.remove(task)
         return task.run()
+
+    def cancel(self, task: StealableTask[Any]) -> bool:
+        self.cancelled.append(task)
+        if task not in self.queued:
+            return False
+        self.queued.remove(task)
+        return task.reject(BoundaryCancelledError())
 
     def capacity(self) -> Capacity:
         return Capacity(4, 4, len(self.queued), 0.0)
@@ -373,6 +398,20 @@ class StoppingIdlePool(IdlePool):
             self.stopped = True
             raise ExecutorStoppedError
         return super().submit(task)
+
+
+@contextlib.contextmanager
+def listening(signal: Signal, heard: list[dict[str, object]]) -> Generator[None]:
+    """Collect what `signal` sends into `heard` while the block runs."""
+
+    def receiver(sender: object, signal: Signal, **kwargs: object) -> None:
+        heard.append(kwargs)
+
+    signal.connect(receiver)
+    try:
+        yield
+    finally:
+        signal.disconnect(receiver)
 
 
 @contextlib.contextmanager
@@ -498,9 +537,9 @@ def loop_tasks() -> list[asyncio.Task[Any]]:
 
 
 def view_session(
-    facts: LaneFacts, *bodies: Body, deadline: float = 5.0
+    facts: LaneFacts, *bodies: Body, deadline: float = 5.0, grace: float = 1.0
 ) -> tuple[ResponseJobs, int]:
-    session = new_session(facts=facts, deadline=deadline)
+    session = new_session(facts=facts, deadline=deadline, grace=grace)
     for body in bodies:
         queue_job(session, body)
     return session, threading.get_ident()

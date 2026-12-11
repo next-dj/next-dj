@@ -375,7 +375,7 @@ class HtmlMetadataRenderer(MetadataRenderer):
 def configured_renderer_class() -> type[MetadataRenderer]:
     """Return the class named by `NEXT_FRAMEWORK["METADATA"]["RENDERER"]`.
 
-    A bad path or non-renderer raises `ImproperlyConfigured` (`next.pages.E028`).
+    A bad path or non-renderer raises `ImproperlyConfigured` (`next.pages.E056`).
     """
     return resolve_setting_class(
         "RENDERER",
@@ -389,7 +389,7 @@ def configured_renderer_class() -> type[MetadataRenderer]:
 def metadata_renderer() -> MetadataRenderer:
     """Return the renderer `METADATA["RENDERER"]` names, built once per reload.
 
-    A failing renderer falls back to `HtmlMetadataRenderer`, raising under `DEBUG`.
+    A misfit path raises per `next.pages.E056`, a failing build yields the HTML one.
     """
     renderer, failed = _built_renderer()
     if failed:
@@ -405,18 +405,18 @@ def metadata_renderer() -> MetadataRenderer:
 @memo(FRAMEWORK)
 def _built_renderer() -> tuple[MetadataRenderer, bool]:
     """Build the configured renderer once, with whether it was replaced."""
-    return isolated_build(_build_renderer)
+    renderer_class = configured_renderer_class()
+    return isolated_build(lambda: _build_renderer(renderer_class))
 
 
-def _build_renderer() -> MetadataRenderer:
-    """Build the configured renderer, `HtmlMetadataRenderer` when it fails."""
+def _build_renderer(renderer_class: type[MetadataRenderer]) -> MetadataRenderer:
+    """Build `renderer_class`, `HtmlMetadataRenderer` when its constructor raises."""
     with _failures.guard(
         _RENDERER_KEY,
         "NEXT_FRAMEWORK['METADATA']['RENDERER'] could not be built, so the head "
-        "renders through HtmlMetadataRenderer. Name a concrete "
-        "next.pages.MetadataRenderer subclass.",
+        "renders through HtmlMetadataRenderer. Fix the constructor of the class.",
     ):
-        return configured_renderer_class()()
+        return renderer_class()
     return HtmlMetadataRenderer()
 
 

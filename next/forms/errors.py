@@ -4,8 +4,6 @@ import difflib
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, override
 
-from django.core.exceptions import ImproperlyConfigured
-
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -128,19 +126,6 @@ class SessionRotationError(RuntimeError):
     """
 
 
-class UnstorableWizardValueError(ImproperlyConfigured):
-    """Raised when a cleaned value does not fit the session wizard backend."""
-
-    def __init__(self, value: object) -> None:
-        """Store the value the JSON codec refuses."""
-        self.value = value
-        super().__init__(
-            f"SessionFormWizardBackend cannot store {type(value).__name__} values. "
-            "Configure CacheFormWizardBackend or a custom FormWizardBackend in "
-            "FORM_WIZARD_BACKEND for cleaned_data that does not fit JSON."
-        )
-
-
 class UnregisteredComponentError(LookupError):
     """Raised when a `ComponentWidget` names a component nothing registered.
 
@@ -180,5 +165,4 @@ __all__ = [
     "FormActionNotFoundError",
     "SessionRotationError",
     "UnregisteredComponentError",
-    "UnstorableWizardValueError",
 ]

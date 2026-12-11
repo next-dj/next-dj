@@ -10,9 +10,10 @@ from functools import partial
 from typing import Any
 
 from .context import ContextSnapshot
+from .deadline import due
 from .hops import check_asgiref, current_executor, route_to
 from .loop import launch, listed, running_loop
-from .request import RequestThreadExecutor, arrive_on, request_executor
+from .request import RequestThreadExecutor, arrive_on, request_executor, wait
 
 
 type Work[T] = Awaitable[T] | Callable[[], Awaitable[T]]
@@ -116,7 +117,8 @@ def _handed(
 def drive[T](work: Work[T]) -> T:
     """Run `work`, a coroutine or a factory of one, to its result from sync code.
 
-    Thread-sensitive hops run on the calling thread, also while it waits in a hop.
+    Thread-sensitive hops run on the calling thread, also while it waits in a hop, and a
+    run past the deadline of `due` is cancelled and raises `TimeoutError`.
     """
     if running_loop() is not None:
         if inspect.iscoroutine(work):
@@ -124,15 +126,17 @@ def drive[T](work: Work[T]) -> T:
         raise RuntimeError(_ON_LOOP)
     check_asgiref()
     previous = current_executor()
+    until = due()
     with request_executor() as executor:
         run = _Run(work, executor)
-        run.outcome.add_done_callback(lambda _: executor.wake())
         loop = launch(run.start)
         try:
-            executor.serve(run.outcome)
+            wait(run.outcome, until=until)
         except BaseException:
             loop.call_soon_threadsafe(run.cancel)
-            executor.serve(run.outcome)
+            # A coroutine that swallows the cancel is left to run, unawaited.
+            with suppress(TimeoutError):
+                wait(run.outcome, until=until)
             raise
         finally:
             if run.returned is not None:

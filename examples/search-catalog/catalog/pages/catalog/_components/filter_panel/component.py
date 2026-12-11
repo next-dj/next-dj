@@ -6,14 +6,13 @@ from next import component
 
 
 @component.context("submit_url")
-def submit_url(category: object = None) -> str:
-    """Return the URL the filter form submits to.
-
-    The parameter is typed `object` because DI may inject a slug or a `Category`.
-    """
-    if isinstance(category, Category):
-        return reverse("next:page_catalog_category", kwargs={"category": category.slug})
-    return reverse("next:page_catalog")
+def submit_url(current_category: Category | None = None) -> str:
+    """Return the URL the filter form submits to, the category listing inside one."""
+    if current_category is None:
+        return reverse("next:page_catalog")
+    return reverse(
+        "next:page_catalog_category", kwargs={"category": current_category.slug}
+    )
 
 
 @component.context("current_filters")

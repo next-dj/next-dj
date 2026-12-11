@@ -5,6 +5,8 @@ Signals
 
 next.dj emits :doc:`Django signals <django:topics/signals>` from every subsystem.
 A signal is the right integration point when external code needs to react to a framework event without subclassing or monkey patching.
+Typical receivers keep an audit trail of form submissions, export metrics, or drop a cache after an action changes the data behind it.
+The :repo:`audit-forms <tree/main/examples/audit-forms>` and :repo:`observability <tree/main/examples/observability>` projects show the first two, the second exporting Prometheus metrics, and :doc:`/content/misc/examples` describes both.
 This page lists every signal and the moment it fires, and shows the patterns for receiver functions, with the payload of each in :doc:`/content/ref/signals`.
 
 .. contents::
@@ -55,7 +57,10 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After a ``@page.metadata`` callable is attached to a page module.
    * - ``page_rendered``
      - Pages
-     - After the page renders to HTML and the static assets are injected.
+     - After the page renders to HTML and the assets are injected.
+   * - ``page_access_denied``
+     - Pages
+     - Once per request a page refuses, on any entry, with the status and the reason of the refusal.
    * - ``component_registered``
      - Components
      - After a single component is registered.
@@ -108,17 +113,20 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - Forms
      - After the wizard storage backend is created from its configuration entry.
    * - ``asset_registered``
-     - Static
+     - Assets
      - After a file is registered with a backend and added to the collector.
    * - ``collector_finalized``
-     - Static
-     - When the static manager begins injection, after rendering completes.
+     - Assets
+     - When the asset manager begins injection, after rendering completes.
    * - ``html_injected``
-     - Static
+     - Assets
      - After placeholder replacement completes.
-   * - ``static_backend_loaded``
-     - Static
-     - After the static factory instantiates a backend.
+   * - ``asset_backend_loaded``
+     - Assets
+     - After the asset factory instantiates a backend.
+   * - ``asset_unresolved``
+     - Assets
+     - When a reference or a ``next/`` static path resolves to no co-located source.
    * - ``zone_registered``
      - Partial
      - When a compiled page template's named zones are first read.
@@ -167,24 +175,54 @@ Every signal the framework emits is listed below with the subsystem that emits i
    * - ``page_stream_closed``
      - Boundaries
      - When the body of a streamed page or streamed partial response ends, or its reader left.
+   * - ``page_stream_declined``
+     - Boundaries
+     - Once per page or partial response whose deferred jobs are assembled inline.
+   * - ``boundary_jobs_cut``
+     - Boundaries
+     - Once per stream cut ``WRITE_GRACE`` past its deadline.
+   * - ``boundary_jobs_hung``
+     - Boundaries
+     - When a response ends while loop-lane jobs still run, which the process keeps as orphans.
+   * - ``defer_backend_loaded``
+     - Boundaries
+     - After a deferred-work backend is created from its configuration entry.
+   * - ``batch_started``
+     - Dependencies
+     - As a ``Loader`` batch call begins.
+   * - ``batch_finished``
+     - Dependencies
+     - As a ``Loader`` batch call ends, with its duration and error.
    * - ``navigation_rendered``
      - Router
      - Once per client router navigation or prefetch the page view rendered, with the cut it chose.
-   * - ``prefetch_shed``
+   * - ``zone_shed``
      - Router
-     - Once per prefetch refused with ``429`` while the pool queue lags.
+     - Once per prefetch or safe zone read refused with ``429`` while the pool queue lags.
    * - ``router_cleared``
      - Router
      - Once per request whose response tells the client router to drop what it holds, after a login, a logout, a changed session key, or a ``router_clear`` call.
    * - ``compression_backend_loaded``
      - Compression
      - Once per compression codec backend the manager builds.
+   * - ``coding_negotiated``
+     - Compression
+     - Once a response or stream negotiates its content coding.
+   * - ``response_compressed``
+     - Compression
+     - Once a buffered body is compressed, with both sizes.
    * - ``broker_backend_loaded``
      - Realtime
      - After the configured realtime broker is created on first use.
    * - ``message_published``
      - Realtime
      - After the broker accepts a publication.
+   * - ``publish_failed``
+     - Realtime
+     - When the broker refuses a publication, which the topic then owes as a gap.
+   * - ``message_dropped``
+     - Realtime
+     - When a full stream queue drops its oldest message.
    * - ``upstream_received``
      - Realtime
      - Before the handler of an upstream event runs, once the topic grant and the access recheck pass.
@@ -200,6 +238,12 @@ Every signal the framework emits is listed below with the subsystem that emits i
    * - ``sitemap_backend_loaded``
      - SEO
      - After a sitemap backend is created from its configuration entry.
+   * - ``sitemap_items_registered``
+     - SEO
+     - After an ``@sitemap.items`` callable is registered.
+   * - ``permission_registered``
+     - Permissions
+     - After a permission name is bound or rebound to a predicate.
    * - ``scripts_registered``
      - Scripts
      - When the ``scripts.py`` of a page tree is registered, a tree without one sending nothing.
@@ -215,13 +259,13 @@ Every signal the framework emits is listed below with the subsystem that emits i
 
 Every settings-driven backend family announces its load through a ``*_backend_loaded`` signal carrying the configuration entry and the instance built from it, so a receiver sees what each entry produced.
 
-The forms and static signals have dedicated topic pages with worked receiver examples, see :doc:`/content/topics/forms/signals` and :doc:`/content/topics/static-assets/signals`.
+The forms and asset signals have dedicated topic pages with worked receiver examples, see :doc:`/content/topics/forms/signals` and :doc:`/content/topics/assets/signals`.
 The partial-rendering stream signals appear in context in :doc:`/content/topics/partial-rendering/sse`.
 The realtime stream signals and their payloads are covered in :ref:`ref-signals-stream-lifecycle`.
 
-The three request signals of the router share the sender ``next.router.navigation.Routing``, and each carries the ``request``.
+The request signals of the router share the sender ``next.router.navigation.Routing``, and each carries the ``request``.
 ``navigation_rendered`` adds ``page_path``, ``purpose``, ``depth``, ``cut``, ``kept``, ``diverged_at``, ``reason``, and ``streamed``.
-``prefetch_shed`` adds ``page_path`` and ``waited_ms``, and ``router_cleared`` adds ``reason``.
+``zone_shed`` adds ``page_path`` and ``waited_ms``, and ``router_cleared`` adds ``reason``.
 ``router_backend_loaded`` is a backend signal like the others above, sent with the backend class.
 A receiver of ``navigation_rendered`` that counts body morphs and hard loads finds the layouts that never persist, see :doc:`router/layouts`.
 
@@ -245,7 +289,7 @@ Receiver patterns
 -----------------
 
 Receivers live in the ``signals.py`` of an application.
-At startup the ``next`` application imports that module from every installed application, after every ``deps.py`` and ``forms.py``, so the receivers connect once with no ``AppConfig.ready`` code.
+At startup the ``next`` application imports that module from every installed application outside Django and next.dj, after every ``deps.py`` and ``forms.py``, so the receivers connect once with no ``AppConfig.ready`` code.
 :doc:`application-layout` covers when an application declares a signal of its own.
 
 The sweep covers third-party applications as well, the way Django's admin imports every ``admin.py``, so a package whose ``signals.py`` should load only behind a switch of its own keeps its receivers in a module of another name and connects them from its ``AppConfig.ready``.
@@ -273,6 +317,7 @@ Waiting for the commit
 ~~~~~~~~~~~~~~~~~~~~~~
 
 A receiver runs inside whatever transaction the sender has open.
+``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed`` are the exception, since the framework already sends them once every transaction around the action commits.
 A receiver that sends mail, queues a task, or calls another service schedules that work with :func:`~django.db.transaction.on_commit`, so it never outlives a rolled-back change.
 
 .. code-block:: python
@@ -303,10 +348,20 @@ A reaction that may not be lost belongs in an outbox row written inside the same
 Failure contract
 ~~~~~~~~~~~~~~~~
 
-A receiver that raises takes the sender down with it.
-Every signal in the catalog above is sent with ``Signal.send`` except ``settings_reloaded``, the two SSE stream signals, the three router signals, and the realtime signals ``message_published``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed``.
-``Signal.send`` offers a raising receiver no isolation, so the exception leaves the send and reaches whatever the framework was doing.
-An exception from a ``page_rendered`` receiver therefore surfaces as a failed page render, one from an ``action_dispatched`` receiver as a failed form dispatch, and one from a ``component_rendered`` receiver as a failed component.
+A receiver that raises takes the sender down with it, unless the signal is sent robustly.
+The signals that announce something already done, or that observe a response on its way, go out through ``Signal.send_robust`` or ``Signal.asend_robust``.
+They are, by area:
+
+- Configuration and pages: ``settings_reloaded`` and ``page_access_denied``.
+- Forms: ``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed``.
+- Deferred work: ``boundary_failed``, ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
+- Dependency loader: ``batch_started`` and ``batch_finished``.
+- Server-sent events: ``sse_stream_opened`` and ``sse_stream_closed``.
+- Client router: ``zone_shed``, ``router_cleared``, and ``navigation_rendered``.
+- Realtime: ``message_published``, ``message_dropped``, ``publish_failed``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed``.
+
+Every other signal is sent with ``Signal.send``, which offers a raising receiver no isolation, so the exception leaves the send and reaches whatever the framework was doing.
+An exception from a ``page_rendered`` receiver therefore surfaces as a failed page render, and one from a ``component_rendered`` receiver as a failed component.
 Django runs receivers in connection order and stops at the first failure, so a receiver that raises also keeps every receiver behind it from running.
 
 Guard the receiver body against this.
@@ -331,13 +386,11 @@ A receiver is an observation point, and its failure should cost an observation r
        except (KeyError, OSError):
            logger.exception("page_rendered receiver failed")
 
-``settings_reloaded``, ``sse_stream_opened``, ``sse_stream_closed``, the three router signals, and the five realtime signals named above are the exceptions.
-``settings_reloaded`` is sent with ``Signal.send_robust``, so every receiver runs even after one raises, and the framework re-raises the first error once the chain is done.
-A settings reload has to reach every manager that cached something from ``NEXT_FRAMEWORK``, and leaving the managers behind a failed receiver holding stale state would be worse than the error itself.
-The two stream signals go through ``Signal.send_robust``, or ``Signal.asend_robust`` on an asynchronous stream, and Django logs a raising receiver and drops its error, so an observer never ends the stream it watches.
-The three router signals go through ``Signal.send_robust`` the same way, and only while a receiver is connected, so an observer never fails the navigation or the response it watches.
-The five realtime signals go out with ``Signal.send_robust``, or ``Signal.asend_robust`` from an event loop, and a raising receiver is logged on the ``next.realtime.signals`` logger while the publication, the upstream event, or the stream goes on.
-From an event loop, and from ``apublish`` for ``message_published``, their synchronous receivers run on the shared thread pool wrapped in ``close_old_connections``, so a receiver that queries the database never holds a connection past its call.
+A robust send runs every receiver even after one raises.
+``settings_reloaded`` re-raises the first error once the chain is done, since a settings reload has to reach every manager that cached something from ``NEXT_FRAMEWORK``, and leaving the managers behind a failed receiver holding stale state would be worse than the error itself.
+Every other robust signal logs a raising receiver and drops its error, so an observer never fails the refusal, the committed action, the stream, the navigation, or the publication it watches.
+The form signals and ``page_access_denied`` announce a decision already taken, the form signals a write that has committed, so a receiver can no longer undo it.
+The realtime signals sent from an event loop, and ``message_published`` from ``apublish``, run their synchronous receivers on the shared thread pool wrapped in ``close_old_connections``, so a receiver that queries the database never holds a connection past its call.
 
 Disconnecting
 ~~~~~~~~~~~~~
@@ -379,7 +432,7 @@ See also
 .. seealso::
 
    :doc:`/content/topics/forms/signals` for the forms-specific signals.
-   :doc:`/content/topics/static-assets/signals` for the static-specific signals.
+   :doc:`/content/topics/assets/signals` for the asset-specific signals.
    :doc:`/content/topics/testing` for ``SignalRecorder`` and other helpers.
    :doc:`/content/howto/observe-framework-signals` for metrics, backend inventory, vendor-origin audit, and cache invalidation on a settings reload, with production sized receiver code.
    :doc:`/content/ref/signals` for the public API.

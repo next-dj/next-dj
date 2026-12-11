@@ -1,7 +1,7 @@
 import pytest
 from django.http import HttpRequest
 
-from next.deps import DependencyResolver, Depends, resolver
+from next.deps import DependencyResolver, Depends, current_resolver
 from next.deps.cache import (
     _CACHE_MISS,
     _IN_PROGRESS,
@@ -103,10 +103,10 @@ class TestCallableDependencyCache:
         cache: dict = {}
         stack: list[str] = []
         with bound_dependency("current_user", get_user):
-            result1 = resolver.resolve_dependencies(
+            result1 = current_resolver().resolve_dependencies(
                 view1, request=request, _cache=cache, _stack=stack
             )
-            result2 = resolver.resolve_dependencies(
+            result2 = current_resolver().resolve_dependencies(
                 view2, request=request, _cache=cache, _stack=stack
             )
         assert result1["current_user"] == "alice"
@@ -156,8 +156,8 @@ class TestCallableDependencyCache:
 
         request = mock_http_request()
         with bound_dependency("current_user", get_user):
-            resolver.resolve_dependencies(view, request=request)
-            resolver.resolve_dependencies(view, request=request)
+            current_resolver().resolve_dependencies(view, request=request)
+            current_resolver().resolve_dependencies(view, request=request)
         assert call_count == 2
 
 

@@ -107,6 +107,28 @@ class TestReadWindowPruning:
             remaining = cache.get(metrics.INDEX_KEY) or set()
             assert full not in remaining
 
+    def test_a_prune_keeps_a_counter_bumped_while_it_ran(
+        self, frozen_now, monkeypatch
+    ) -> None:
+        read = metrics.STORE.read
+
+        def read_then_bump(names=None):
+            found = read(names)
+            metrics.incr("k", "late")
+            return found
+
+        with frozen_now(BASE):
+            metrics.incr("k", "x")
+            evicted = f"{BUCKET_PREFIX}k:x:202605081200"
+            cache.delete(evicted)
+            monkeypatch.setattr(metrics.STORE, "read", read_then_bump)
+            metrics.read_window("k", minutes=5)
+            monkeypatch.undo()
+            remaining = cache.get(metrics.INDEX_KEY)
+            assert evicted not in remaining
+            assert f"{BUCKET_PREFIX}k:late:202605081200" in remaining
+            assert metrics.read_window("k", minutes=5) == {"late": 1}
+
 
 class TestTopByWindow:
     """`top_by_window` returns descending pairs over the bucketed counters."""

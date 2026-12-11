@@ -6,12 +6,11 @@ A feature describes its call once, and the registry keeps, resets and reads it.
 from __future__ import annotations
 
 import enum
-import threading
 from typing import TYPE_CHECKING, Any, Final, cast, override
 
 from django.core.exceptions import ImproperlyConfigured
 
-from next.caches import PageCache
+from next.caches import PageCache, lock
 from next.introspect import refused_declaration, registering_site
 from next.permissions.access import declaring
 from next.utils import template_edits_watched
@@ -220,7 +219,7 @@ class PageDeclarationRegistry:
     def __init__(self) -> None:
         """Start with no declaration."""
         self._by_name: dict[str, PageDeclaration[..., Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = lock()
         self.version = 0
         """Monotonic counter bumped on every change, a token for derived memos."""
 

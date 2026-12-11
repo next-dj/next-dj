@@ -16,11 +16,12 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.backends.file import SessionStore as FileStore
 from django.contrib.sessions.models import Session
 from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 from django.utils import timezone
 
-from next.identity import read_only_store, session_user, stored_session
-from next.realtime.access import Access, AccessCheck
+from next.identity import session_user, stored_session
+from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
 from next.realtime.pool import run_detached
 from tests.support.realtime import ServerClock, signed_in_session
@@ -33,15 +34,21 @@ _SIGNED = "django.contrib.sessions.backends.signed_cookies"
 _ENGINES = ("django.contrib.sessions.backends.db", _CACHE, _CACHED_DB, _FILE, _SIGNED)
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(5, 5.0), (0.5, 0.5), (0, 25.0), (-1, 25.0), (math.inf, 25.0), (True, 25.0)],
-)
-def test_heartbeat_seconds_invalid_value_falls_back_to_default(
+@pytest.mark.parametrize(("value", "expected"), [(5, 5.0), (0.5, 0.5)])
+def test_heartbeat_seconds_read_a_positive_value(
     value: object, expected: float
 ) -> None:
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": value}}):
         assert heartbeat_seconds() == expected
+
+
+@pytest.mark.parametrize("value", [0, -1, math.inf, True, "5"])
+def test_heartbeat_seconds_refuse_a_value_that_is_no_interval(value: object) -> None:
+    with (
+        override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": value}}),
+        pytest.raises(ImproperlyConfigured, match=r"\['HEARTBEAT'\] must be"),
+    ):
+        heartbeat_seconds()
 
 
 def test_heartbeat_seconds_read_the_default_of_a_non_mapping_setting() -> None:
@@ -538,7 +545,7 @@ def test_stored_session_of_a_file_session_has_no_deadline(file_sessions: Path) -
 
 
 @pytest.mark.django_db(transaction=True)
-def test_stored_session_of_an_expired_file_session_writes_no_new_file(
+def test_stored_session_of_an_expired_file_session_is_gone_as_the_engine_drops_it(
     file_sessions: Path,
 ) -> None:
     session = FileStore()
@@ -546,9 +553,8 @@ def test_stored_session_of_an_expired_file_session_writes_no_new_file(
     (path,) = file_sessions.iterdir()
     old = path.stat().st_mtime - session.get_session_cookie_age() - 10
     os.utime(path, (old, old))
-    files = _files(file_sessions)
     assert stored_session(session.session_key) is None
-    assert _files(file_sessions) == files
+    assert path.name not in _files(file_sessions)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -567,32 +573,6 @@ def test_stored_session_of_a_corrupt_file_session_is_anonymous_and_untouched(
 @pytest.mark.usefixtures("file_sessions")
 def test_stored_session_of_a_key_outside_the_file_alphabet_is_gone() -> None:
     assert stored_session("../../outside-the-store") is None
-
-
-@pytest.mark.django_db(transaction=True)
-def test_read_only_store_drops_every_write() -> None:
-    session = SessionStore()
-    session["note"] = "kept"
-    session.create()
-    key = session.session_key
-    stored = _stored_rows()
-    store = read_only_store(SessionStore)(key)
-    store["note"] = "changed"
-    store.save()
-    store.delete()
-    store.create()
-    assert store.session_key is None
-    assert _stored_rows() == stored
-
-
-class _Engines:
-    class SessionStore(SessionStore):
-        pass
-
-
-def test_read_only_store_keeps_the_signing_salt_of_a_nested_engine() -> None:
-    engine = _Engines.SessionStore
-    assert read_only_store(engine)().key_salt == engine().key_salt
 
 
 @pytest.fixture(params=_ENGINES)
@@ -676,3 +656,98 @@ def test_stored_session_of_an_expired_signed_cookie_is_gone() -> None:
     _user, session = signed_in_session()
     key = session.session_key
     assert stored_session(key) is None
+
+
+def _gone(key: str) -> None:
+    del key
+
+
+def _read(key: str, reload, clock: ServerClock, *, force: bool = False) -> _Request:
+    return _Request((AccessCheck, key), reload, 10, clock, force)
+
+
+def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
+    clock: ServerClock,
+) -> None:
+    reads: list[str] = []
+
+    def reload(key: str) -> tuple[object, float]:
+        reads.append(key)
+        return "user", 30.0
+
+    cache = Liveness()
+    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
+    assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
+    assert cache.load(_read("k", reload, clock, force=True))[0] == "user"
+    clock.advance(10)
+    assert asyncio.run(cache.aload(_read("k", reload, clock)))[0] == "user"
+    assert reads == ["k", "k", "k"]
+    cache.clear()
+    assert cache.load(_read("k", _gone, clock)) is None
+
+
+def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def reload(key: str) -> None:
+        entered.set()
+        release.wait(5)
+
+    cache = Liveness()
+
+    async def scenario() -> list[object]:
+        first = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+        assert await asyncio.to_thread(entered.wait, 5)
+        second = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+        release.set()
+        return [await first, await second]
+
+    assert asyncio.run(scenario()) == [None, None]
+
+
+def test_a_failed_liveness_read_is_retried_by_the_next_caller(
+    clock: ServerClock,
+) -> None:
+    calls: list[str] = []
+
+    def reload(key: str) -> None:
+        calls.append(key)
+        if len(calls) == 1:
+            raise ConnectionError(key)
+
+    cache = Liveness()
+    with pytest.raises(ConnectionError):
+        cache.load(_read("k", reload, clock))
+    assert cache.load(_read("k", reload, clock)) is None
+    assert calls == ["k", "k"]
+
+
+def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
+    check = AccessCheck(
+        ("a",),
+        authorizer=None,
+        session_key=None,
+        user=AnonymousUser(),
+        interval=10,
+        expires_at=clock() + 4,
+        clock=clock,
+    )
+    assert check.due
+    assert check.due_in() == 0
+    assert check.check() is Access.GRANTED
+    assert check.verdict is Access.GRANTED
+    assert check.due_in() == 4
+
+
+def test_a_failed_read_the_cache_already_dropped_is_left_alone(
+    clock: ServerClock,
+) -> None:
+    cache = Liveness()
+
+    def reload(key: str) -> None:
+        cache.clear()
+        raise ConnectionError(key)
+
+    with pytest.raises(ConnectionError):
+        cache.load(_read("k", reload, clock))

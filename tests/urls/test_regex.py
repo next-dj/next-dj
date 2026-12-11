@@ -1,8 +1,15 @@
 import re
 
 import pytest
+from django.urls.converters import (
+    IntConverter,
+    PathConverter,
+    SlugConverter,
+    StringConverter,
+    UUIDConverter,
+)
 
-from next.urls.regex import Portable, translate
+from next.urls.regex import PARAMETER, Portable, slashless, translate
 
 
 _SAMPLES = (
@@ -146,3 +153,45 @@ def test_a_translation_matches_what_python_matches(regex: str) -> None:
         assert (portable.fullmatch(sample) is None) is (
             original.fullmatch(sample) is None
         ), sample
+
+
+@pytest.mark.parametrize(
+    ("regex", "kept"),
+    [
+        pytest.param(StringConverter.regex, True, id="str"),
+        pytest.param(IntConverter.regex, True, id="int"),
+        pytest.param(SlugConverter.regex, True, id="slug"),
+        pytest.param(UUIDConverter.regex, True, id="uuid"),
+        pytest.param(PathConverter.regex, False, id="path"),
+        pytest.param("", True, id="empty"),
+        pytest.param("[0-9]{4}", True, id="class"),
+        pytest.param("(?:en|de)-[a-z]+", True, id="groups"),
+        pytest.param(r"a\.b", True, id="escape"),
+        pytest.param("a/b", False, id="literal-slash"),
+        pytest.param(r"a\/b", False, id="escaped-slash"),
+        pytest.param("[a/]", False, id="class-slash"),
+        pytest.param("[!-9]+", False, id="range-over-slash"),
+        pytest.param("[^a]+", False, id="negated-class"),
+        pytest.param("(?:a|.)", False, id="grouped-dot"),
+        pytest.param(r"\d+", False, id="unread-escape"),
+        pytest.param("a(?=b)", False, id="unread-lookahead"),
+        pytest.param("a)", False, id="stray-close"),
+    ],
+)
+def test_a_regex_is_slashless_only_when_no_atom_matches_a_slash(regex, kept) -> None:
+    assert slashless(regex) is kept
+
+
+@pytest.mark.parametrize(
+    ("route", "found"),
+    [
+        ("items/<int:pk>/", [("int", "pk")]),
+        ("<slug>/<path:rest>", [("", "slug"), ("path", "rest")]),
+        ("plain/", []),
+        ("a<b/", []),
+    ],
+)
+def test_the_parameters_of_a_route_are_read_as_django_reads_them(
+    route: str, found: list[tuple[str, str]]
+) -> None:
+    assert PARAMETER.findall(route) == found

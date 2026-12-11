@@ -8,6 +8,7 @@ import pytest
 from django.core.cache import cache
 from django.core.checks import run_checks
 from django.core.management import call_command
+from django.db import transaction
 from flags.cache import FLAG_PREFIX, get_cached_flag
 from flags.deps import WRITE_GATE_FLAG
 from flags.metrics import render_counts
@@ -24,7 +25,7 @@ from next.testing import (
 )
 
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 class TestSeededDatabase:
@@ -344,8 +345,15 @@ class TestActiveNav:
         assert CURRENT_PAGE not in flags
 
 
-class TestPostDeleteReceiver:
-    """Deleting a flag invalidates its cache entry too."""
+def _switch_off_then_fail(flag: Flag) -> None:
+    with transaction.atomic():
+        flag.enabled = False
+        flag.save()
+        raise RuntimeError
+
+
+class TestInvalidationWaitsForTheCommit:
+    """A cache entry is dropped when the write commits, never inside its transaction."""
 
     def test_delete_drops_cached_entry(self, make_flag) -> None:
         flag = make_flag("beta", label="Beta", enabled=True)
@@ -355,6 +363,23 @@ class TestPostDeleteReceiver:
         flag.delete()
 
         assert cache.get(f"{FLAG_PREFIX}beta") is None
+
+    def test_the_entry_outlives_the_open_transaction(self, make_flag) -> None:
+        flag = make_flag("beta", label="Beta", enabled=True)
+        get_cached_flag("beta")
+        with transaction.atomic():
+            flag.enabled = False
+            flag.save()
+            assert cache.get(f"{FLAG_PREFIX}beta") is not None
+        assert cache.get(f"{FLAG_PREFIX}beta") is None
+        assert get_cached_flag("beta").enabled is False
+
+    def test_a_rolled_back_save_keeps_the_entry(self, make_flag) -> None:
+        flag = make_flag("beta", label="Beta", enabled=True)
+        get_cached_flag("beta")
+        with pytest.raises(RuntimeError):
+            _switch_off_then_fail(flag)
+        assert get_cached_flag("beta").enabled is True
 
 
 class TestPageMetadata:

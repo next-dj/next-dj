@@ -31,6 +31,8 @@ export interface History {
   place(key: string): boolean;
   /** Scroll to a fragment or the top, false while the fragment is not on the page. */
   top(hash: string): boolean;
+  /** Scroll to a fragment once it is on the page, answering whether it is. */
+  reveal(hash: string): boolean;
   flush(): void;
   swap(
     record: Record<string, unknown>,
@@ -79,6 +81,33 @@ const REVIVED = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}][${ATTR_SNAPSHOT}=off][${ATTR_
 
 type Styled = Element & Partial<ElementCSSInlineStyle>;
 
+const isPath = (item: unknown): item is string => typeof item === "string";
+
+const isRow = (item: unknown): item is Row =>
+  Array.isArray(item) &&
+  isPath(item[0]) &&
+  Array.isArray(item[1]) &&
+  item[1].every((offset) => typeof offset === "number");
+
+// The list a session key holds, without the entries of another shape, and empty
+// while the store cannot be read.
+function stored<T>(key: string, is: (item: unknown) => item is T): T[] {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    return Array.isArray(saved) ? saved.filter(is) : [];
+  } catch {
+    return [];
+  }
+}
+
+function keep(key: string, list: unknown[]): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    // A full or blocked storage only costs the next page this list.
+  }
+}
+
 // Each element of the copy matching the selector, paired with its live original.
 function pairs<T extends Element>(
   bounds: Bounds,
@@ -122,6 +151,8 @@ function freeze(bounds: Bounds): HTMLTemplateElement {
       );
     else if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
     else if (TOGGLES.test(live.type)) copy.toggleAttribute("checked", live.checked);
+    // A clone carries the live value of its field, and a typed password stays out.
+    else if (live.type === "password") copy.value = "";
     else copy.setAttribute("value", live.value);
   }
   return content;
@@ -136,40 +167,38 @@ export function createHistory(
   const snapshots = new Map<string, Snapshot>();
   const plain = new Set<string>();
   const bound = (): number => host.settings().snapshots ?? 10;
-  const foreign = ((): Set<string> => {
-    try {
-      return new Set(JSON.parse(sessionStorage.getItem(FOREIGN) ?? "[]") as string[]);
-    } catch {
-      return new Set();
-    }
-  })();
-  const write = (): void => {
-    try {
-      sessionStorage.setItem(FOREIGN, JSON.stringify([...foreign]));
-    } catch {
-      // A full or blocked storage only costs the next page this list.
-    }
-  };
+  const foreign = new Set(stored(FOREIGN, isPath));
+  const write = (): void => keep(FOREIGN, [...foreign]);
 
   const regions = (): Element[] => [...doc.querySelectorAll(`[${ATTR_SCROLL_REGION}]`)];
-  const scroll = (key: string, value?: number[]): number[] | undefined => {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(SCROLL) ?? "[]") as Row[];
-      const rows = saved.filter((row) => row[0] !== key || !value);
-      if (value) {
-        const kept = [...rows, [key, value]];
-        kept.splice(0, kept.length - bound());
-        sessionStorage.setItem(SCROLL, JSON.stringify(kept));
-      }
-      return rows.find((row) => row[0] === key)?.[1];
-    } catch {
-      return undefined;
-    }
+  // Read once, as only this page writes the scroll rows of its tab while it lives.
+  let rows = stored(SCROLL, isRow);
+  const save = (key: string): void => {
+    rows = [
+      ...rows.filter((row) => row[0] !== key),
+      [key, [scrollY, ...regions().map((el) => el.scrollTop)]],
+    ];
+    rows.splice(0, rows.length - bound());
+    keep(SCROLL, rows);
   };
-  const save = (key: string): unknown =>
-    scroll(key, [scrollY, ...regions().map((el) => el.scrollTop)]);
+  // The element a fragment names, written or percent-decoded, as a browser finds it.
+  const named = (hash: string): HTMLElement | null => {
+    const id = hash.slice(1);
+    let decoded = id;
+    try {
+      decoded = decodeURIComponent(id);
+    } catch {
+      // A malformed escape names the element as written.
+    }
+    return id ? (doc.getElementById(id) ?? doc.getElementById(decoded)) : null;
+  };
+  const reveal = (hash: string): boolean => {
+    const target = named(hash);
+    target?.scrollIntoView();
+    return target !== null;
+  };
   const place = (key: string): boolean => {
-    const saved = scroll(key);
+    const saved = rows.find((row) => row[0] === key)?.[1];
     if (!saved) return true;
     const [y = 0, ...offsets] = saved;
     regions().forEach((el, index) => (el.scrollTop = offsets[index] ?? el.scrollTop));
@@ -205,13 +234,16 @@ export function createHistory(
   addEventListener(
     "pageshow",
     (event) => {
-      if (event.persisted) snapshots.clear();
+      if (!event.persisted) return;
+      snapshots.clear();
+      // The pages shown while this one sat in the back-forward cache wrote rows too.
+      rows = stored(SCROLL, isRow);
     },
     listening,
   );
 
   return {
-    ...createSwap(host),
+    ...createSwap(host, listening),
     flush() {
       snapshots.clear();
       foreign.clear();
@@ -242,7 +274,7 @@ export function createHistory(
       const current = host.chain();
       const depth = (list: Layout[]): number =>
         list.findIndex((layout) => layout[0] === target.slot) + 1;
-      const [before, placePersisted] = persist(bounds);
+      const [before, placePersisted] = persist(bounds, host.move);
       // A stale copy stays busy, so it fetches nothing the fresh render replaces.
       const nodes = content.content.cloneNode(true) as DocumentFragment;
       if (fresh)
@@ -281,11 +313,11 @@ export function createHistory(
       return fresh;
     },
     place,
+    reveal,
     top(hash) {
-      const target = hash ? doc.getElementById(hash.slice(1)) : null;
-      if (target) target.scrollIntoView();
-      else scrollTo(0, 0);
-      return !hash || target !== null;
+      if (reveal(hash)) return true;
+      scrollTo(0, 0);
+      return !hash;
     },
   };
 }

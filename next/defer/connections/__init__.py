@@ -5,6 +5,13 @@ state a pool thread replays before each job, so a job sees the connections it wo
 """
 
 from .backends import ConnectionState, Seams, ThreadState, seams
+from .carriers import (
+    DeadlineCarrier,
+    NoDeadline,
+    SessionDeadline,
+    TransactionDeadline,
+    deadline_carriers,
+)
 from .detection import (
     TENANT_MIDDLEWARE,
     THREAD_LOCAL_LIBRARIES,
@@ -12,33 +19,30 @@ from .detection import (
     thread_sources,
 )
 from .facts import Outlived, States, capture_states, forcing_pool, lane_facts, server_of
-from .guard import (
-    DEADLINE_SQL,
-    Replayable,
-    deadline_guard,
-    deadline_statement,
-    job_guard,
-    timeout_ms,
-)
+from .guard import TIMEOUT_FLOOR, Replayable, deadline_guard, job_guard, timeout_ms
 from .settle import Settled, effects, request_state, settle_request
 from .snapshot import fresh_querysets
 
 
 __all__ = [
-    "DEADLINE_SQL",
     "TENANT_MIDDLEWARE",
     "THREAD_LOCAL_LIBRARIES",
+    "TIMEOUT_FLOOR",
     "ConnectionState",
+    "DeadlineCarrier",
+    "NoDeadline",
     "Outlived",
     "Replayable",
     "Seams",
+    "SessionDeadline",
     "Settled",
     "States",
     "ThreadState",
+    "TransactionDeadline",
     "capture_states",
     "connection_sources",
+    "deadline_carriers",
     "deadline_guard",
-    "deadline_statement",
     "effects",
     "forcing_pool",
     "fresh_querysets",

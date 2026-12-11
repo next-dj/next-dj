@@ -29,8 +29,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from next.grammar import InterceptPage
     from next.urls import PageBackend, RouteManager
-    from next.utils import InterceptPage
 
 
 logger = logging.getLogger(__name__)

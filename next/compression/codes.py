@@ -13,25 +13,27 @@ too. Each skips a response that already carries `Content-Encoding`, so the lower
 encodes every response and the other never runs. Removing `GZipMiddleware` clears it.
 """
 
-E_COMPRESSION_CODEC_INVALID: Final = CheckCode("next.compression.E002")
-"""`NEXT_FRAMEWORK['COMPRESSION']` names a coding, option or codec that cannot work.
-
-`ORDER` names a coding that no `BACKENDS` entry serves, a `BACKENDS` entry sets a
-`LEVEL` or a `WINDOW` in its `OPTIONS` outside the range of its codec or a `WINDOW` for
-gzip, whose window is fixed, or `ORDER` names a codec whose library does not import
-while compression is on. A codec of an extra, zstd below Python 3.14 and brotli, is
-reported only when the project names it in `ORDER` or `BACKENDS`, and the hint names the
-extra to install, such as `pip install 'next.dj[zstd]'`, while the defaults leave a
-missing one out quietly. It also covers `SSE_TOPICS` set to `"reset"` while no available
-codec of `ORDER` can drop its window, brotli being unable to, so topic streams stay
-uncompressed. A level or a window out of range is read as the default of the codec.
-"""
-
 E_COMPRESS_OUTSIDE_PAGE: Final = CheckCode("next.compression.E003")
 """A `page.compress()` call sits outside a `page.py`, so it names no page.
 
 A value other than `True` or `False` raises `ImproperlyConfigured` and a call inside a
 function raises `DeclarationOutsideModuleError` when the module runs.
+"""
+
+E_COMPRESSION_CODEC_INVALID: Final = CheckCode("next.compression.E004")
+"""`NEXT_FRAMEWORK['COMPRESSION']` names a coding, option or codec that cannot work.
+
+A written `ORDER` names a coding that no loaded `BACKENDS` entry serves while no entry
+was skipped, a `BACKENDS` entry sets a `LEVEL` or a `WINDOW` in its `OPTIONS` outside
+the range of its codec or a `WINDOW` for gzip, whose window is fixed, or `ORDER` names a
+codec whose library does not import while compression is on. A codec of an extra, zstd
+below Python 3.14 and brotli, is reported only when the project names it in `ORDER` or
+`BACKENDS`, and the hint names the extra to install, such as
+`pip install 'next.dj[zstd]'`, while the defaults leave a missing one out quietly. It
+also covers `SSE_TOPICS` set to `"reset"` while no available codec of `ORDER` can drop
+its window, brotli being unable to, so topic streams stay uncompressed. An unserved
+coding and a level or a window out of range also raise `ImproperlyConfigured` at the
+first response that negotiates a coding, as a server runs no system checks.
 """
 
 W_COMPRESSION_MIDDLEWARE_ORDER: Final = CheckCode("next.compression.W001")

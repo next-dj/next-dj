@@ -24,19 +24,18 @@ import {
   ATTR_POLL,
   ATTR_TARGET,
   ATTR_TRANSPORT,
+  HEADER_IDEMPOTENCY,
   HEADER_MERGE,
   HEADER_ORIGIN,
   currentUrl,
   fire,
   isBusy,
   matching,
+  newId,
 } from "./protocol";
 import type { Diagnostics, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock } from "./wire";
-
-const CONFIRM_ATTR = ATTR_CONFIRM;
-export const POLL_ATTR = ATTR_POLL;
 
 const ARMED = 0;
 const IDLE = 1;
@@ -69,10 +68,18 @@ export interface TriggerRequest {
   background?: boolean;
 }
 
+/** The request of a pagination link, the batch it fetches and the zones it fills. */
+export type PageRequest = TriggerRequest & { zone: string };
+
 /** The seams the triggers draw on. */
 export interface TriggerDeps {
   // The partial fetch, named by zone and merge intent, never selectors.
   fetch: (request: TriggerRequest) => void | Promise<{ status: string }>;
+  // The send of a pagination link, which a pager may own. Absent, fetch sends it.
+  page?: (link: Element, request: PageRequest) => Sent;
+  // Whether the lock of a mutation is taken, so a press on a form still in flight is
+  // dropped before it marks anything. Absent, every press is sent.
+  locked?: (request: TriggerRequest) => boolean;
   // Abort the in-flight request on a queue, so a submit cancels its own validation.
   abort: (key: string) => void;
   document?: Document;
@@ -116,7 +123,7 @@ export interface Triggers {
     submitter: HTMLElement | null,
     send: () => Promise<T> | T,
   ): Promise<T>;
-  sender(el: Element): Pick<TriggerRequest, "owner" | "headers">;
+  sender(el?: Element): Pick<TriggerRequest, "owner" | "headers">;
   /** Send once per entry of an element into view, the sentinels' watch. */
   watch: Watch;
   sweep(): void;
@@ -147,7 +154,7 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   const visibility = deps.visibility ?? defaultVisibility();
   const diagnostics = deps.diagnostics ?? ((): undefined => undefined);
   const dispatch = deps.dispatch ?? ((): undefined => undefined);
-  // The sends in flight per form, a second press on one dropped at the trigger.
+  // The sends in flight per form, whose pending marks stay until the last one settles.
   const submitting = new WeakMap<HTMLFormElement, { count: number }>();
   // Sentinels already armed, so a re-inserted element fires no second GET.
   const activated = new WeakSet<Element>();
@@ -179,10 +186,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   function paginate(el: Element, zone: string): Sent {
     const href = el.getAttribute("href");
     if (href === null || href === "") return;
-    // Every caller reaches paginate via a [data-next-merge] match, so this never runs.
-    /* v8 ignore next */
-    const merge = el.getAttribute(ATTR_MERGE) ?? "append";
-    return deps.fetch({ url: href, zone, headers: { [HEADER_MERGE]: merge } });
+    const merge = String(el.getAttribute(ATTR_MERGE));
+    const request = { url: href, zone, headers: { [HEADER_MERGE]: merge } };
+    return deps.page ? deps.page(el, request) : deps.fetch(request);
   }
 
   // Bound in the bubble phase, so a submit the form's own handlers cancelled stays so.
@@ -196,12 +202,13 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     if (method !== "" && method !== "post") return;
     if (!inPlace(submitter?.getAttribute("formtarget") ?? form.getAttribute("target")))
       return;
-    // Intercept as a partial mutation under the uid lock. Without the runtime the
-    // form posts natively, so this is the enhancement, never the only path.
+    // Intercept as a partial mutation under the lock of the form instance. Without the
+    // runtime the form posts natively, so this is the enhancement, never the only path.
     event.preventDefault();
-    if (!submitting.has(form))
+    const request = submission(form, submitter);
+    if (!deps.locked?.(request))
       void pending<{ status: string } | void>(form, submitter ?? null, () =>
-        deps.fetch(submission(form, submitter)),
+        deps.fetch(request),
       );
   }
 
@@ -267,12 +274,16 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   }
 
   // A mutation fired from inside a layer names the host page, so the server resolves
-  // a foreign zone against the host and not the step page in the modal.
-  function sender(el: Element): Pick<TriggerRequest, "owner" | "headers"> {
-    const origin = layerHost(el);
+  // a foreign zone against the host and not the step page in the modal. Its key is its
+  // own, so the server runs the action once however often the transport resends it.
+  function sender(el?: Element): Pick<TriggerRequest, "owner" | "headers"> {
+    const origin = el && layerHost(el);
     return {
-      owner: pageUrl(el),
-      ...(origin !== undefined ? { headers: { [HEADER_ORIGIN]: origin } } : {}),
+      ...(el && { owner: pageUrl(el) }),
+      headers: {
+        [HEADER_IDEMPOTENCY]: newId(),
+        ...(origin !== undefined && { [HEADER_ORIGIN]: origin }),
+      },
     };
   }
 
@@ -280,11 +291,9 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   function onConfirm(event: Event): void {
     const el = event.target;
     if (!(el instanceof Element)) return;
-    const confirmer = el.closest(`[${CONFIRM_ATTR}]`);
+    const confirmer = el.closest(`[${ATTR_CONFIRM}]`);
     if (confirmer === null) return;
-    /* v8 ignore next */
-    const text = confirmer.getAttribute(CONFIRM_ATTR) ?? "";
-    if (!confirm(text)) {
+    if (!confirm(String(confirmer.getAttribute(ATTR_CONFIRM)))) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -371,15 +380,17 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     if (!forms && deps.forms && matching(root, FORMS).length > 0) {
       const started = epoch;
       deps.forms.whenLoaded((factory) => {
-        if (started === epoch) adopt(factory);
+        TEST: if (started !== epoch) return;
+        adopt(factory);
       });
     }
     // A page with no poll zone never fetches the poller.
-    const polled = matching(root, `[${POLL_ATTR}]`);
+    const polled = matching(root, `[${ATTR_POLL}]`);
     if (polled.length === 0) return;
     const started = epoch;
     deps.poll.whenLoaded((factory) => {
-      if (started === epoch) startPolls(factory, polled);
+      TEST: if (started !== epoch) return;
+      startPolls(factory, polled);
     });
   }
 

@@ -216,7 +216,7 @@ function discard(ctx: Ctx, node: Node): void {
 // pass, the live property is set only when the field is neither active nor dirty.
 function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
   const tag = oldEl.tagName;
-  if (tag === "INPUT") {
+  if (tag === "INPUT" || tag === "TEXTAREA") {
     const o = oldEl as HTMLInputElement;
     const n = newEl as HTMLInputElement;
     const type = o.type;
@@ -226,13 +226,6 @@ function syncLive(ctx: Ctx, oldEl: Element, newEl: Element): void {
       if (!isActiveOrDirty(ctx, o)) o.checked = n.checked;
       return;
     }
-    o.defaultValue = n.defaultValue;
-    if (!isActiveOrDirty(ctx, o)) o.value = n.value;
-    return;
-  }
-  if (tag === "TEXTAREA") {
-    const o = oldEl as HTMLTextAreaElement;
-    const n = newEl as HTMLTextAreaElement;
     o.defaultValue = n.defaultValue;
     if (!isActiveOrDirty(ctx, o)) o.value = n.value;
     return;
@@ -404,51 +397,38 @@ function applyMatch(
   }
 }
 
+type TextField = HTMLInputElement | HTMLTextAreaElement;
+
 interface FocusSnapshot {
   el: Element | null;
-  start: number | null;
-  end: number | null;
-  direction: string | null;
+  range?: [
+    field: TextField,
+    start: number,
+    end: number,
+    direction: NonNullable<TextField["selectionDirection"]>,
+  ];
 }
 
 function snapshotFocus(doc: Document): FocusSnapshot {
   const el = doc.activeElement;
-  let start: number | null = null;
-  let end: number | null = null;
-  let direction: string | null = null;
-  // jsdom keeps activeElement at <body> at minimum, so the null branch is
-  // unreachable under the runner and guards a real null in older agents.
-  /* v8 ignore next */
-  if (el !== null) {
-    try {
-      const field = el as HTMLInputElement;
-      start = field.selectionStart;
-      end = field.selectionEnd;
-      direction = field.selectionDirection;
-    } catch {
-      // Some browsers throw reading selectionStart on email/number inputs.
-    }
-  }
-  return { el, start, end, direction };
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement))
+    return { el };
+  const { selectionStart: start, selectionEnd: end, selectionDirection: way } = el;
+  return start === null || end === null || way === null
+    ? { el }
+    : { el, range: [el, start, end, way] };
 }
 
 // Restore focus only on a real loss, a stray focus() is itself visible. A reused
 // active node keeps focus natively since it never left the document.
-function restoreFocus(doc: Document, snap: FocusSnapshot): void {
-  const el = snap.el;
+function restoreFocus(doc: Document, { el, range }: FocusSnapshot): void {
   if (el === null || el === doc.body) return;
   if (doc.activeElement === el || !el.isConnected) return;
   (el as HTMLElement).focus();
-  if (snap.start !== null && snap.end !== null) {
-    try {
-      (el as HTMLInputElement).setSelectionRange(
-        snap.start,
-        snap.end,
-        (snap.direction ?? undefined) as "forward" | "backward" | "none" | undefined,
-      );
-    } catch {
-      // Not a text field with a settable selection range.
-    }
+  // The morph may have turned the field into a type without a selection.
+  if (range && range[0].selectionStart !== null) {
+    const [field, ...selection] = range;
+    field.setSelectionRange(...selection);
   }
 }
 

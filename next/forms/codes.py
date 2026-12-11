@@ -11,12 +11,6 @@ E_FORMS_ACTION_NAME_COLLISION: Final = CheckCode("next.forms.E001")
 Handlers differ by file and qualname, so one file under two module names counts once.
 """
 
-E_FORMS_BACKENDS_NOT_LIST: Final = CheckCode("next.forms.E002")
-"""`FORM_ACTION_BACKENDS` is not a list, so no entry can be read.
-
-The entry shapes carry `next.forms.E013` to `next.forms.E015` and `next.forms.E003`.
-"""
-
 E_FORMS_BACKEND_WRONG_BASE: Final = CheckCode("next.forms.E003")
 """A form action backend class does not subclass `FormActionBackend`."""
 
@@ -45,13 +39,6 @@ E_FORMS_WIZARD_BACKEND_NOT_DICT: Final = CheckCode("next.forms.E009")
 """`FORM_WIZARD_BACKEND` is not a dict, so the key names no backend at all.
 
 The shape of the entry itself carries `next.forms.E016` to `next.forms.E018`.
-"""
-
-E_FORMS_ANCHOR_FILES_NOT_LIST: Final = CheckCode("next.forms.E010")
-"""`FORM_ANCHOR_FILES` is neither `None` nor a list.
-
-A tuple or a set is refused here rather than dropped silently by the settings merge, and
-a list holding a non-string is `next.forms.E020`.
 """
 
 E_FORMS_ACTION_ON_CLASS: Final = CheckCode("next.forms.E011")
@@ -136,6 +123,32 @@ The dispatch passes `uid` by keyword on every re-render, so an override that dec
 neither a `uid` parameter nor `**kwargs` raises `TypeError` on each invalid submission.
 """
 
+E_FORMS_INSTANCE_FROM_URL_UNSCOPED: Final = CheckCode("next.forms.E026")
+"""A `Meta.instance_from_url` lookup lacks a `visible_to` or a registered `scope`.
+
+The row loads through `visible_to(scope)` as a `DObject` does and refuses without either
+half. A lookup open on purpose defines a `visible_to(scope)` that returns every row.
+"""
+
+E_FORMS_ACTION_UNKNOWN: Final = CheckCode("next.forms.E027")
+"""A `{% form %}` names by a literal an action that no registered action answers.
+
+A page template outside a component body resolves the name from its page, any other
+template passes once some scope registers it. A name read from a variable is not judged.
+"""
+
+E_FORMS_BACKENDS_NOT_A_SEQUENCE: Final = CheckCode("next.forms.E028")
+"""`FORM_ACTION_BACKENDS` is not a list or a tuple, so no entry can be read.
+
+The entry shapes carry `next.forms.E013` to `next.forms.E015` and `next.forms.E003`.
+"""
+
+E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE: Final = CheckCode("next.forms.E029")
+"""`FORM_ANCHOR_FILES` is neither `None`, a list nor a tuple.
+
+A set is refused, not dropped by the merge. A non-string entry is `next.forms.E020`.
+"""
+
 W_FORMS_OUTSIDE_BASE_DIR: Final = CheckCode("next.forms.W001")
 """A form class is declared in a file outside `BASE_DIR`.
 
@@ -165,12 +178,6 @@ W_FORMS_WIZARD_STEP_FILE_FIELD: Final = CheckCode("next.forms.W006")
 """A static `Meta.steps` form declares a `FileField` or `ImageField`.
 
 Its uploads do not survive the wizard draft storage between requests.
-"""
-
-W_FORMS_WIZARD_FIELD_COLLISION: Final = CheckCode("next.forms.W007")
-"""Two static wizard steps declare the same field name.
-
-`get_all_cleaned_data()` keeps only the last value.
 """
 
 W_FORMS_PERMISSION_WITHOUT_AUTH: Final = CheckCode("next.forms.W008")
@@ -213,21 +220,6 @@ wraps the pages of every tree. A branch holding a file or a directory that
 reports is left to that error and draws no warning here.
 """
 
-W_FORMS_ACTION_ACCESS_UNDECLARED: Final = CheckCode("next.forms.W013")
-"""A page tree file declares actions that no access declaration covers.
-
-The file is a `page.py` or another file of a page tree. No declaration of its page, no
-`inherit=True` declaration of a `page.py` above it, no `Meta` guard, and no default
-login guard covers them, so anyone may post to them. An action declared outside a page
-tree answers to the rule of its origin page alone and is not judged. Silent while the
-default login is on, through `NEXT_FRAMEWORK["LOGIN_REQUIRED"]` or a listed
-`LoginRequiredMiddleware`, and silent until the project declares access. A project
-declares access once it holds a `login_required()`, `permission_required()`, or
-`public()` in a `page.py` or a `component.py`, or a permission registered through
-`add_perm`. A `public()` is such a declaration and states that the actions under it are
-open on purpose, so they draw no warning here.
-"""
-
 W_FORMS_TUNNELED_COOKIE_MESSAGES: Final = CheckCode("next.forms.W014")
 """A form action admits `transport="any"` while messages are kept in a cookie.
 
@@ -238,35 +230,80 @@ deliver, so the reply turns into `http_only` after the action ran. It runs only 
 `django.contrib.messages.storage.session.SessionStorage` clears it.
 """
 
-W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY: Final = CheckCode("next.forms.W015")
-"""Page tree actions are guarded only by the `render()` of the page beside them.
+W_FORMS_WIZARD_FIELD_COLLISION: Final = CheckCode("next.forms.W017")
+"""Two static wizard steps declare the same field name.
 
-The file declares actions beside a `page.py` with a `render()`, and no declaration of
-that page, no `inherit=True` declaration above it, and no `Meta` guard covers them, so
-only that `render()` guards them and each POST needs an origin inside the directory of
-the page. The dispatcher runs that `render()` for an origin inside the directory of the
-page and answers HTTP 403 for an origin outside it or for a route with no page, after
-the HTTP 400 every action POST gets without a resolvable origin. Silent while the
-default login is on, through `LOGIN_REQUIRED` or a listed `LoginRequiredMiddleware`.
-Declaring `page.login_required()`, `permission_required()`, or `page.public()` for the
-page, or setting `login_required` on the action `Meta`, clears it.
+`get_all_cleaned_data()` keeps only the last value. A field the wizard names in
+`Meta.shared_fields` is shared on purpose and draws no warning.
+"""
+
+W_FORMS_ACTION_ACCESS_UNDECLARED: Final = CheckCode("next.forms.W018")
+"""A page tree file declares actions that no access declaration covers.
+
+The file is a `page.py` or another file of a page tree. No declaration of its page, no
+`inherit=True` declaration of a `page.py` above it, no `Meta` guard, and no default
+login guard covers them, so anyone may post to them. An action declared outside every
+page tree is `next.forms.W019`. Silent while the default login is on, through
+`NEXT_FRAMEWORK["LOGIN_REQUIRED"]` or a listed `LoginRequiredMiddleware`, and silent
+until the project declares access. A project declares access once it holds a
+`login_required()`, `permission_required()`, or `public()` in a `page.py` or a
+`component.py`, or a permission registered through `add_perm`. A `public()` is such a
+declaration and states that the actions under it are open on purpose, as `public` on one
+action states for that action, so they draw no warning here.
+"""
+
+W_FORMS_OUTSIDE_ACTION_UNDECLARED: Final = CheckCode("next.forms.W019")
+"""A file outside every page tree declares actions that state no access.
+
+No page rule covers such a file, and neither a guard, `login_required` or
+`permission_required` on the form `Meta` or the `@action`, nor `public` there, nor a
+`component.login_required()` or `component.permission_required()` states who may post,
+so dispatch refuses every POST with a 403 and announces it through `form_access_denied`.
+It fires whatever the project declares, the default login included. The heir of an
+abstract base that registers itself is such an action as well, and a form used only in
+a view of its own sets `Meta.abstract = True`.
+"""
+
+E_FORMS_ACTION_ROUTE_CSRF_EXEMPT: Final = CheckCode("next.forms.E030")
+"""A form action backend serves a route that no CSRF check guards.
+
+The view of a route `generate_urls()` returns carries `csrf_exempt`, or it neither
+enforces CSRF itself, as the view `csrf_enforced` wraps does, nor sits behind
+`django.middleware.csrf.CsrfViewMiddleware` in `MIDDLEWARE`. A cross-site page could
+then post to the action on behalf of a signed-in visitor.
+"""
+
+E_FORMS_IDEMPOTENCY_CACHE_MISSING: Final = CheckCode("next.forms.E031")
+"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names an alias `CACHES` does not configure.
+
+Every keyed form submission raises `InvalidCacheBackendError` until it is fixed.
+"""
+
+W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
+"""`FORM_IDEMPOTENCY["CACHE_ALIAS"]` names a `DummyCache`, which keeps no key.
+
+Every resend of a submission then runs the action again.
 """
 
 __all__ = [
     "E_FORMS_ACTION_NAME_COLLISION",
     "E_FORMS_ACTION_ON_CLASS",
+    "E_FORMS_ACTION_ROUTE_CSRF_EXEMPT",
     "E_FORMS_ACTION_SCOPE_INVALID",
-    "E_FORMS_ANCHOR_FILES_NOT_LIST",
+    "E_FORMS_ACTION_UNKNOWN",
+    "E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE",
     "E_FORMS_ANCHOR_FILES_NOT_STRINGS",
-    "E_FORMS_BACKENDS_NOT_LIST",
+    "E_FORMS_BACKENDS_NOT_A_SEQUENCE",
     "E_FORMS_BACKEND_ENTRY_NOT_DICT",
     "E_FORMS_BACKEND_NOT_IMPORTABLE",
     "E_FORMS_BACKEND_NOT_STRING",
     "E_FORMS_BACKEND_WRONG_BASE",
     "E_FORMS_COMPONENT_ACTION_OBJECT_PERMISSION",
     "E_FORMS_DECLARATION_WITHOUT_PAGE",
+    "E_FORMS_IDEMPOTENCY_CACHE_MISSING",
     "E_FORMS_INSTANCE_FROM_URL_NOT_MODEL_FORM",
     "E_FORMS_INSTANCE_FROM_URL_UNKNOWN_FIELD",
+    "E_FORMS_INSTANCE_FROM_URL_UNSCOPED",
     "E_FORMS_META_SCOPE_INVALID",
     "E_FORMS_RENDER_INVALID_PAGE_NO_UID",
     "E_FORMS_SHAPER_INVALID",
@@ -279,10 +316,11 @@ __all__ = [
     "E_FORMS_WIZARD_NO_STEPS",
     "E_FORMS_WIZARD_URL_PARAM_MISSING",
     "W_FORMS_ACTION_ACCESS_UNDECLARED",
-    "W_FORMS_ACTION_GUARDED_BY_RENDER_ONLY",
     "W_FORMS_CSRF_EAGER_SHARED_PAGE",
     "W_FORMS_CSRF_FIELD_DEFERRED",
     "W_FORMS_EMPTY_BRANCH",
+    "W_FORMS_IDEMPOTENCY_CACHE_DUMMY",
+    "W_FORMS_OUTSIDE_ACTION_UNDECLARED",
     "W_FORMS_OUTSIDE_BASE_DIR",
     "W_FORMS_PERMISSION_WITHOUT_AUTH",
     "W_FORMS_SUCCESS_MESSAGE_WITHOUT_MESSAGES",

@@ -5,7 +5,7 @@ Where logic lives
 
 Inside one application every piece of domain logic has one place, chosen by what the logic touches.
 The rule is Django's own, and next.dj adds no layer, container, or base class on top of it.
-Two parts of it are a next.dj recommendation rather than a Django convention, ``services.py`` as the home of the writes and the ``f(scope, *, ...)`` shape of its functions.
+``services.py`` as the home of the writes and the ``f(scope, *, ...)`` shape of its functions are a next.dj recommendation rather than a Django convention.
 A project that keeps its writes elsewhere loses nothing the framework does.
 :doc:`project-layout` names the files, and this page decides which of them a function belongs in.
 
@@ -76,9 +76,9 @@ The scope is whatever owns the rows, a user here and a tenant in a multi-tenant 
 
    from django.http import HttpRequest
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("scope")
+   @current_resolver().dependency("scope")
    def scope(request: HttpRequest):
        return request.user
 
@@ -127,7 +127,7 @@ See :meth:`~django.db.models.query.QuerySet.select_for_update` and :func:`~djang
 Delivery calls the domain
 -------------------------
 
-A page, a form, and the admin are three ways to deliver one operation, and all three call the same service.
+A page, a form, and the admin are ways to deliver one operation, and each of them calls the same service.
 A form reaches it from ``on_valid``, where the dispatcher has already applied the ``Meta`` guards and validated the input, and asks for the scope through ``Depends("scope")``.
 
 .. code-block:: python
@@ -197,7 +197,7 @@ A rule about who may act on one row goes into ``permissions.py`` as a predicate 
 
    add_perm("notes.edit_note", is_owner)
 
-The ``next`` application imports the ``permissions.py`` of every installed application at startup, after the ``deps.py`` modules and before the ``forms.py`` ones.
+The ``next`` application imports the ``permissions.py`` of every installed application outside Django and next.dj at startup, after the ``deps.py`` modules and before the ``forms.py`` ones.
 ``ObjectPermissionBackend`` in ``AUTHENTICATION_BACKENDS`` answers ``user.has_perm("notes.edit_note", note)`` from the predicate, so the ``Meta.permission_required`` of a form and the ``{% has_perm %}`` tag of a template ask the same rule.
 A predicate reads the user and the row and nothing else, and one declared as ``(user)`` reads the user alone, so a check that needs the request stays in the ``has_object_permission`` hook of the form.
 See :doc:`permissions` for the backend, the tag, and the forms integration.
@@ -231,7 +231,7 @@ The work then runs only once the archive is committed, and a rolled-back archive
    def record_archive(sender, note, scope, **kwargs) -> None:
        transaction.on_commit(lambda: record_event(scope, verb="archived", target=note))
 
-The ``next`` application imports the ``signals.py`` of every installed application at startup, so the receiver connects with no ``AppConfig.ready`` code.
+The ``next`` application imports the ``signals.py`` of every installed application outside Django and next.dj at startup, so the receiver connects with no ``AppConfig.ready`` code.
 An event that must survive a crash between the commit and the receiver is no job for a signal or for ``on_commit``, and it belongs to an outbox, see :ref:`topics-signals`.
 See :doc:`django:topics/signals` for the Django side and :doc:`signals` for the signals the framework itself sends.
 

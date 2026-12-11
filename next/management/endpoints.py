@@ -25,7 +25,7 @@ from next.components.sources import (
     import_component_modules,
     reached_components,
 )
-from next.discovery import discover_page_registrations
+from next.forms.autodiscover import declare_every_action
 from next.forms.dispatch.permissions import guard_rule, owner_rule
 from next.forms.manager import form_action_manager
 from next.pages.access import default_login, page_access
@@ -217,15 +217,19 @@ def action_endpoint(meta: "ActionMeta") -> Endpoint:
 
     The rule of the posted origin page joins it per request and stays out.
     """
-    source = Path(meta["file_path"])
+    source = Path(meta.file_path)
     owner = owner_rule(source)
+    opened = meta.public
     if owner is None:
-        rule = guard_rule(meta)
+        rule = joined([guard_rule(meta)], public=opened)
         broken = None
     else:
-        rule = joined([owner.rule, guard_rule(meta)], public=owner.rule.public)
+        public = opened or owner.rule.public
+        rule = joined([owner.rule, guard_rule(meta)], public=public)
         broken = owner.broken
-    return Endpoint("action", meta["name"], source, rule, default_login(rule), broken)
+    if opened and not rule.requirements:
+        rule = replace(rule, sources=(source,))
+    return Endpoint("action", meta.name, source, rule, default_login(rule), broken)
 
 
 def _component_endpoint(info: "ComponentInfo") -> Endpoint | None:
@@ -240,8 +244,8 @@ def _component_endpoint(info: "ComponentInfo") -> Endpoint | None:
 
 
 def _actions() -> tuple["ActionMeta", ...]:
-    """Return every registered action once the page modules declaring them ran."""
-    discover_page_registrations()
+    """Return every registered action once the modules declaring them ran."""
+    declare_every_action()
     return tuple(
         meta
         for backend in form_action_manager.backends
@@ -270,7 +274,7 @@ def _page_components(page_path: Path) -> tuple["ComponentInfo", ...] | None:
 
 def _owned(meta: "ActionMeta", page_path: Path) -> bool:
     """Return whether an action is declared in the directory of `page_path`."""
-    return Path(meta["file_path"]).parent == page_path.parent
+    return Path(meta.file_path).parent == page_path.parent
 
 
 def _match(url: str) -> ResolverMatch | None:

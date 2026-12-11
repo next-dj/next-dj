@@ -6,7 +6,7 @@ Client consent, scripts, and navigation reference
 Module summary
 --------------
 
-Three members of ``window.Next`` serve third-party scripts, consent, and navigation, beside the partial surface :doc:`client` records.
+Further members of ``window.Next`` serve third-party scripts, consent, and navigation, beside the partial surface :doc:`client` records.
 ``Next.navigation`` lives in the core bundle, ``next.min.js``.
 ``Next.consent`` and ``Next.scripts`` live in the scripts chunk, ``next.scripts.min.js``, which the runtime fetches only when the init payload carries ``$scripts`` or ``$consent``, or when page code calls ``Next.ready("scripts")``.
 Both stay ``undefined`` until the chunk loads, and nothing answers for them before it does.
@@ -129,7 +129,7 @@ A vendor adapter counts page views from ``Next.navigation.current()`` and ``next
 The init payload
 ----------------
 
-The init payload carries four keys this surface reads, beside ``$csrf`` and ``$dev``, and :doc:`/content/topics/static-assets/js-context` lists every reserved key.
+The init payload carries the keys of the table below that this surface reads, beside ``$csrf`` and ``$dev``, and :doc:`/content/topics/assets/js-context` lists every reserved key.
 
 .. list-table::
    :header-rows: 1
@@ -138,7 +138,7 @@ The init payload carries four keys this surface reads, beside ``$csrf`` and ``$d
    * - Key
      - Value
    * - ``$chunks``
-     - The URLs of the lazy chunks through the staticfiles storage, see :doc:`/content/topics/static-assets/js-context`.
+     - The URLs of the lazy chunks through the staticfiles storage, see :doc:`/content/topics/assets/js-context`.
    * - ``$realtime``
      - ``{protocol, transports, content_type}``, the stream protocol advertised by the server and the selected partial response content type used by registered stream parse hooks.
        The key is left out while ``sse`` is the only transport and the partial content type is the stock one, and the runtime then assumes those defaults, see :doc:`/content/topics/realtime`.

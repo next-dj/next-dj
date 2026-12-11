@@ -11,6 +11,20 @@ The boundaries below follow from that shape, and each one names where the model 
    :local:
    :depth: 1
 
+.. _topics-partial-rendering-limitations-no-script:
+
+What the runtime alone drives
+-----------------------------
+
+Every form and link of this section degrades to a full page cycle when JavaScript is off, and the mechanisms below have no such fallback, because the runtime is what drives them.
+
+- A component deferred with ``load``, ``visible`` or ``manual`` stops at its loading content.
+- A ``poll=`` zone renders once and never ticks.
+- The stream bridge never opens.
+- The ``layer.open``, ``layer.close``, and ``event`` verbs never reach the page, and a ``toast`` reaches it only as a Django message, see `Some operations exist only in an envelope`_.
+
+The sections below give the detail of each one.
+
 Zones render synchronously
 --------------------------
 
@@ -51,19 +65,19 @@ One active backend
 ------------------
 
 The wire format is a single project-wide choice rather than a per-request negotiation, so two protocol backends cannot serve one site.
-:doc:`reference` states the rule and the warning that reports a longer list, and :doc:`extending` shows the subclass that replaces the format.
+:doc:`/content/ref/partial-protocol` states the rule and the warning that reports a longer list, and :doc:`extending` shows the subclass that replaces the format.
 
 Scripts in patch HTML never run
 -------------------------------
 
 A zone's co-located assets ship on a standalone render, inline bodies and URLs alike, through the envelope's asset manifest.
-A URL loads when its kind registers one of the three bundled renderers, and an inline body loads when the kind also wraps it in the element that renderer's verb builds.
+A URL loads when its kind registers one of the bundled renderers, and an inline body loads when the kind also wraps it in the element that renderer's verb builds.
 A kind registered with a custom renderer reaches the browser only on a full render.
-A kind whose ``inline_tag`` names another element keeps its URL form on a patch and leaves its inline bodies to the full render, and :doc:`reference` names the checks that report both.
+A kind whose ``inline_tag`` names another element keeps its URL form on a patch and leaves its inline bodies to the full render, and :doc:`/content/ref/partial-protocol` names the checks that report both.
 The full render and the patch therefore agree on which element holds a body, because an inline entry that carries no verb is dropped rather than wrapped in an element the full render would not build.
 What never runs is a ``<script>`` inside the patch HTML itself, which the applier strips before the markup reaches the document.
 Every asset executes once per page lifetime, so behaviour binds through the mount idioms rather than a load-time scan.
-See :doc:`co-located-js` and :doc:`/content/topics/static-assets/asset-kinds`.
+See :doc:`co-located-js` and :doc:`/content/topics/assets/asset-kinds`.
 
 Patch-inserted assets carry a fixed attribute set
 -------------------------------------------------
@@ -75,7 +89,7 @@ A script gets the page nonce, a module additionally ``type="module"``, and both 
 An attribute a project adds to its tag templates, such as ``media``, ``integrity``, ``crossorigin``, or ``defer``, therefore reaches the browser on a full render and not on a patch.
 Subresource Integrity in particular does not apply to a patch-inserted asset, so a deployment that relies on it treats the assets a patch brings as outside that guarantee.
 An asset the full render already emitted stays in the runtime's loaded registry and is never re-inserted, so the gap covers only assets that arrive for the first time through an envelope.
-See :doc:`/content/security/static-assets` for the backend-side SRI recipe and :doc:`/content/topics/static-assets/backends` for the tag templates.
+See :doc:`/content/security/assets` for the backend-side SRI recipe and :doc:`/content/topics/assets/backends` for the tag templates.
 
 Zone placement has a boundary
 -----------------------------
@@ -97,6 +111,9 @@ A zone request for such a page answers 400 when no intercept serves it, so a zon
 
 Back and Forward reload instead of restoring zones
 --------------------------------------------------
+
+A client router navigation keeps a snapshot of each entry it leaves and restores it on Back and Forward, see :doc:`/content/topics/router/browser`.
+The rest of this section covers the entries a ``url`` patch writes.
 
 A ``url`` patch writes a history entry, but the runtime keeps no copy of the zones each entry showed.
 Back or Forward onto an entry whose content is not on screen therefore reloads that page from the server, and ``next:navigated`` does not fire for it.

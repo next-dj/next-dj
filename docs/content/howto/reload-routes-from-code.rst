@@ -14,6 +14,12 @@ Solution
 Call ``route_manager.reload()`` from a :doc:`signal receiver <django:topics/signals>` on the relevant Django model.
 The framework rebuilds every backend from the current configuration, clears the Django URL resolver cache, and emits a ``routes_reloaded`` signal.
 
+.. warning::
+
+   A pattern the backend points at a view of its own carries no page admission, so that view authorizes the request itself.
+   A pattern that reuses the callback of a file route, as :doc:`write-a-page-backend` shows, keeps the admission of that page.
+   See :ref:`security-overview-custom-backend`.
+
 Walkthrough
 -----------
 
@@ -37,7 +43,7 @@ Each receiver is decorated with ``@receiver`` at module top level in ``notes/sig
    def reload_router_on_delete(**kwargs: object) -> None:
        route_manager.reload()
 
-The ``next`` application imports the ``signals.py`` of every installed app at startup, so the receivers need no ``AppConfig.ready`` code, see :ref:`topics-signals`.
+The ``next`` application imports the ``signals.py`` of every installed app outside Django and next.dj at startup, so the receivers need no ``AppConfig.ready`` code, see :ref:`topics-signals`.
 
 Each call rebuilds the backend list from the current ``NEXT_FRAMEWORK`` configuration, clears Django's URL caches, and emits ``routes_reloaded``.
 The framework listens to that signal itself, so the routers the development watcher and the staticfiles finder read are rebuilt with the ones the URL resolver serves.

@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 from django.core.checks import CheckMessage, Tags
-from django.template import Template, TemplateSyntaxError
 
 from next.checks import NEXT, register
 from next.components.defer import defer_declarations
@@ -29,7 +28,7 @@ from next.pages.loaders import (
 )
 from next.pages.manager import page
 
-from .composed import iter_composed_pages
+from .composed import component_templates, iter_composed_pages
 from .contexts import load_routed_pages
 from .reads import template_names
 
@@ -38,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
+    from django.template import Template
     from django.template.base import Node
 
     from next.boundaries.options import DeferMode
@@ -177,14 +177,6 @@ def _nodes(template: Template) -> Iterator[Node]:
     return iter(template.nodelist.get_nodes_by_type(ComponentTagNode))
 
 
-def _compiled(path: Path) -> Template | None:
-    """Return the compiled template at `path`, `None` for one that fails."""
-    try:
-        return Template(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, TemplateSyntaxError):
-        return None
-
-
 def _trips(template: Template, anchor: Path, seen: set[Path]) -> bool:
     """Return whether `template` or a component it renders makes a client-trip call."""
     for node in _nodes(template):
@@ -198,7 +190,7 @@ def _trips(template: Template, anchor: Path, seen: set[Path]) -> bool:
         if source is None or source in seen:
             continue
         seen.add(source)
-        inner = _compiled(source)
+        inner = component_templates().get(source)
         if inner is not None and _trips(inner, source, seen):
             return True
     return False

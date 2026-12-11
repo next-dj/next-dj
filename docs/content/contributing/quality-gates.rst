@@ -27,7 +27,7 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
      - Continuous integration
    * - Python test suite and coverage
      - ``make test``
-     - ``test`` job over the support matrix
+     - ``test`` job over the support matrix, and ``test-source`` on a full checkout
    * - Example projects
      - ``make test-examples``
      - ``test-examples`` job
@@ -54,7 +54,7 @@ GitHub Actions runs the same work split across jobs, and adds the documentation 
      - ``docs`` job, "Check documentation code snippets" step
    * - Benchmarks
      - ``make test-benchmarks``, ``make bench``, ``make bench-codspeed``
-     - CodSpeed workflow on every pull request
+     - ``test-benchmarks`` job, and the CodSpeed workflow on every pull request
    * - Supply chain
      - ``make pre-commit-run``
      - ``security`` and ``dependency-review`` jobs
@@ -123,7 +123,7 @@ The ``-W`` flag turns every Sphinx warning into an error, so an unresolved cross
 ``make docs`` adds ``-a`` and ``-E`` to force a full rebuild, which is what picks up a change under ``docs/_templates/``.
 ``uv run doc8 docs/content`` covers the reStructuredText style rules the pre-commit hooks also run.
 
-Neither of those two sees semantic newlines, so ``docs/prose_lint.py`` covers that rule on its own.
+Neither the Sphinx build nor ``doc8`` sees semantic newlines, so ``docs/prose_lint.py`` covers that rule on its own.
 It reports a line that holds the end of one sentence and the start of the next, and a sentence wrapped onto a second physical line, and it skips literal blocks, inline literals, roles, abbreviations, file names, and version numbers so the signal stays usable.
 The ``docs`` job runs it before the build, ``make docs-lint`` runs it locally, ``make docs`` runs it before ``sphinx-build``, and the ``prose-lint`` pre-commit hook runs it over the changed files under ``docs/content/``.
 The rule it enforces is stated in :doc:`style-guide`.

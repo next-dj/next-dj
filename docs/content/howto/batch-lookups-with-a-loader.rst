@@ -147,7 +147,7 @@ Know when a batch closes
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 A batch closes once every deferred job of the response that runs or is about to run waits on a loader or has ended, at ``LOADER["MAX_BATCH"]`` keys, five hundred by default, or ``LOADER["WINDOW"]`` after its first key, one millisecond by default.
-A loader built with ``max_batch=`` or ``window=`` keeps its own limits, and one built without them reads ``DEFER`` each time.
+A loader built with ``max_batch=`` or ``window=`` keeps its own limits, and one built without them reads ``LOADER`` each time it opens or fills a batch.
 
 Where the jobs run decides how well they share a batch.
 On the pool the batch function is called once with the keys of both rails, unless one rail asks for its first key more than one window after the other, as a slow query or a busy machine may make it.

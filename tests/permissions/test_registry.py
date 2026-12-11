@@ -7,6 +7,8 @@ import pytest
 from next.permissions import PermissionAlreadyRegisteredError
 from next.permissions.markers import OPEN, AccessRule, Predicate, Requirement, predicate
 from next.permissions.registry import DeclarationRegistry, PermissionRegistry
+from next.permissions.signals import permission_registered
+from next.testing import capture_signals
 from next.utils import exec_module_file
 from tests.support import is_owner, is_staff
 
@@ -52,7 +54,20 @@ class TestAdd:
     def test_a_new_name_bumps_the_version(self, registry) -> None:
         before = registry.version
         registry.add("blog.change_post", is_owner)
-        assert registry.version == before + 1
+        assert registry.version > before
+
+    def test_a_new_name_announces_itself(self, registry) -> None:
+        with capture_signals(permission_registered) as recorder:
+            rule = registry.add("blog.change_post", is_owner)
+        event = recorder.first_for(permission_registered)
+        assert event.sender is PermissionRegistry
+        assert event.kwargs == {"name": "blog.change_post", "predicate": rule}
+
+    def test_the_same_predicate_again_announces_nothing(self, registry) -> None:
+        rule = registry.add("blog.change_post", is_owner)
+        with capture_signals(permission_registered) as recorder:
+            registry.add("blog.change_post", rule)
+        assert len(recorder) == 0
 
 
 class TestMalformedNames:
@@ -69,10 +84,11 @@ class TestMalformedNames:
         ],
     )
     def test_raises_value_error(self, registry, name: str) -> None:
+        version = registry.version
         with pytest.raises(ValueError, match=r"app_label\.codename"):
             registry.add(name, is_owner)
         assert len(registry) == 0
-        assert registry.version == 0
+        assert registry.version == version
 
 
 class TestRepeatedAdd:
@@ -130,7 +146,7 @@ class TestRedefinedPredicate:
         assert registry.get("blog.change_post") is rule
         assert rule.test is later
         assert list(registry.items()) == [("blog.change_post", rule)]
-        assert registry.version == version + 1
+        assert registry.version > version
 
     def test_another_file_defining_the_same_name_raises(
         self, registry, tmp_path: Path
@@ -159,7 +175,7 @@ class TestReset:
         assert len(registry) == 0
         assert list(registry.items()) == []
         assert registry.get("blog.change_post") is None
-        assert registry.version == version + 1
+        assert registry.version > version
 
     def test_a_name_registers_again_after_reset(self, registry) -> None:
         registry.add("blog.change_post", is_owner)
@@ -189,21 +205,25 @@ class TestDeclarationRegistry:
         assert declarations.files() == ()
 
     def test_a_declaration_stamps_its_file_alone(self, declarations) -> None:
+        start = declarations.version
         declarations.declare(_PAGE, _LOGIN)
 
         assert declarations.declared(_PAGE) == AccessRule((_LOGIN,), sources=(_PAGE,))
-        assert declarations.stamps([_PAGE, _BELOW]) == (1, None)
-        assert declarations.version == 1
+        assert declarations.stamps([_PAGE, _BELOW]) == (declarations.version, None)
+        assert declarations.version != start
         assert declarations.files() == (_PAGE,)
 
     def test_a_repeated_declaration_changes_nothing(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
+        version = declarations.version
         declarations.declare(_PAGE, _LOGIN)
         declarations.declare_public(_PAGE)
+        stamped = declarations.version
         declarations.declare_public(_PAGE)
 
         assert declarations.declared(_PAGE) == AccessRule((_LOGIN,), True, (_PAGE,))
-        assert declarations.version == 2
+        assert stamped != version
+        assert declarations.version == stamped
 
     @pytest.mark.parametrize("public_first", [True, False])
     def test_a_requirement_keeps_an_inherited_public_from_the_pages_below(
@@ -230,22 +250,26 @@ class TestDeclarationRegistry:
 
     def test_forget_drops_the_file_and_restamps_it(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
+        declared = declarations.version
         declarations.forget(_PAGE)
+        forgotten = declarations.version
         declarations.forget(_BELOW)
 
         assert declarations.declared(_PAGE) is OPEN
-        assert declarations.stamps([_PAGE, _BELOW]) == (2, None)
-        assert declarations.version == 2
+        assert declarations.stamps([_PAGE, _BELOW]) == (forgotten, None)
+        assert forgotten != declared
+        assert declarations.version == forgotten
 
     def test_reset_restamps_every_file_past_the_last_change(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
         declarations.declare_public(_BELOW)
 
+        declared = declarations.version
         declarations.reset()
 
         assert declarations.files() == ()
-        assert declarations.stamps([_PAGE, _BELOW]) == (3, 3)
-        assert declarations.version == 3
+        assert declarations.stamps([_PAGE, _BELOW]) == (declarations.version,) * 2
+        assert declarations.version != declared
 
 
 _PERM = Requirement("permission", _PAGE, ("auth.view_user",))
@@ -263,36 +287,40 @@ class TestCollecting:
     def test_a_reader_sees_the_earlier_rule_until_the_end(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
         earlier = declarations.declared(_PAGE)
+        version = declarations.version
 
         with declarations.collecting(_PAGE):
             declarations.declare(_PAGE, _PERM)
             declarations.declare(_PAGE, _PERM)
             declarations.declare_public(_PAGE)
             assert declarations.declared(_PAGE) is earlier
-            assert declarations.version == 1
+            assert declarations.version == version
 
         assert declarations.declared(_PAGE) == AccessRule((_PERM,), True, (_PAGE,))
-        assert declarations.stamps([_PAGE]) == (2,)
+        assert declarations.stamps([_PAGE]) == (declarations.version,)
+        assert declarations.version != version
 
     def test_an_execution_declaring_nothing_drops_the_rule(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
+        version = declarations.version
 
         with declarations.collecting(_PAGE):
             pass
 
         assert declarations.declared(_PAGE) is OPEN
         assert declarations.files() == ()
-        assert declarations.version == 2
+        assert declarations.version != version
 
     def test_the_same_declarations_change_nothing(self, declarations) -> None:
         declarations.declare(_PAGE, _LOGIN)
+        version = declarations.version
 
         with declarations.collecting(_PAGE):
             declarations.declare(_PAGE, _LOGIN)
         with declarations.collecting(_BELOW):
             pass
 
-        assert declarations.version == 1
+        assert declarations.version == version
 
     def test_a_failed_execution_keeps_what_it_declared(self, declarations) -> None:
         with pytest.raises(RuntimeError):

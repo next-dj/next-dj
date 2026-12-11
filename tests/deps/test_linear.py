@@ -10,6 +10,7 @@ from next.deps import (
     DependencyCycleError,
     DependencyResolver,
     Depends,
+    UnansweredParameterError,
     UnknownDependencyError,
 )
 from next.deps.introspect import forget_introspection_caches, introspect_key
@@ -138,7 +139,8 @@ class TestLinearResolve:
         built = _linear()
         stub = DeferringProvider(None)
         built.prepend_provider(stub)
-        assert built.resolve_dependencies(_plain) == {"value": None}
+        with pytest.raises(UnansweredParameterError, match='"value"'):
+            built.resolve_dependencies(_plain)
         assert stub.seen == ["value"]
 
     def test_a_marker_parameter_still_walks_can_handle(self) -> None:
@@ -243,7 +245,7 @@ def _markers(
 
 
 def _forms(
-    form,
+    form=None,
     other: AForm | None = None,
     wrong: DForm[OtherForm] | None = None,
     cleaned_data=None,

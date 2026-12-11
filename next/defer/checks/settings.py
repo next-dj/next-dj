@@ -59,7 +59,7 @@ def _token_error(prefix: str, misfit: Misfit) -> CheckMessage:
 def _message(misfit: Misfit) -> CheckMessage:
     """Build the error for a `DEFER` misfit.
 
-    It is `next.conf.E001`, `next.conf.E002` or `next.defer.E009` by the misfit.
+    It is `next.conf.E001`, `next.conf.E005` or `next.defer.E009` by the misfit.
     """
     if misfit.path == _TOKEN_LIFETIME:
         where = "".join(f"[{key!r}]" for key in misfit.path)

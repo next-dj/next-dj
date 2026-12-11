@@ -1,18 +1,14 @@
 """Backend abstractions and in-memory registry for form actions."""
 
-import hashlib
-import os
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from pathlib import Path, PurePath
 from typing import (
     TYPE_CHECKING,
     Any,
     Final,
     Protocol,
-    TypedDict,
     cast,
     override,
     runtime_checkable,
@@ -23,14 +19,13 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import Http404
 from django.urls import get_script_prefix, path
 from django.utils.module_loading import import_string
+from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from next.caches import SETTINGS, BoundedCache
 from next.conf.merge import FROZEN_DEFAULTS
 from next.transactions import AtomicOverride, skip_atomic_requests
-from next.utils import app_holding, resolve_base_dir
 
-from .autodiscover import declare_every_action
 from .dispatch import FormActionDispatch
 from .dispatch.responses import ActionOutcome
 from .errors import FormActionNotFoundError
@@ -38,11 +33,18 @@ from .registration import registration_diagnostics
 from .rendering import ErrorRenderParams, render_form_page_with_errors
 from .signals import action_registered
 from .transport import ACTION_KIND
-from .uid import URL_NAME_FORM_ACTION, reverse_form_action
+from .uid import (
+    URL_NAME_FORM_ACTION,
+    action_keys,
+    make_action_uid,
+    resolved_path,
+    reverse_form_action,
+)
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from pathlib import Path
 
     from django import forms as django_forms
     from django.forms import BaseForm, BaseFormSet
@@ -53,74 +55,6 @@ if TYPE_CHECKING:
     from .wizard import FormWizard
 
 
-# Memoised by raw path because both hit a syscall per registration and scoped lookup.
-_resolved_path_cache: BoundedCache[str, str] = BoundedCache(depends=())
-_dotted_module_cache: BoundedCache[str, str] = BoundedCache(depends=())
-
-
-def _resolved_path_str(file_path: str) -> str:
-    """Return the resolved absolute path string, memoised by raw path."""
-    resolved = _resolved_path_cache.get(file_path)
-    if resolved is None:
-        resolved = str(Path(file_path).resolve())
-        _resolved_path_cache[file_path] = resolved
-    return resolved
-
-
-def file_to_dotted_module(file_path: str) -> str:
-    """Return a dotted module name by walking up while __init__.py exists."""
-    cached = _dotted_module_cache.get(file_path)
-    if cached is not None:
-        return cached
-    p = Path(_resolved_path_str(file_path))
-    parts: list[str] = [p.stem]
-    directory = p.parent
-    while (directory / "__init__.py").exists():
-        parts.append(directory.name)
-        directory = directory.parent
-    parts.reverse()
-    dotted = ".".join(parts)
-    _dotted_module_cache[file_path] = dotted
-    return dotted
-
-
-def _tree_relative_key(resolved: str) -> str | None:
-    """Return `<app label>:<path>` or `:<path>` under BASE_DIR, None outside both.
-
-    The deepest installed app wins, as its label survives a move of the whole checkout.
-    """
-    held = app_holding(resolved, resolved=True)
-    if held is not None:
-        return f"{held[0]}:{held[1]}"
-    base_dir = resolve_base_dir()
-    if base_dir is None:
-        return None
-    root = _resolved_path_str(str(base_dir)).rstrip(os.sep) + os.sep
-    if not resolved.startswith(root):
-        return None
-    return f":{PurePath(resolved[len(root) :]).as_posix()}"
-
-
-def _action_keys(file_path: str, scope: str) -> tuple[str, str]:
-    """Return the registry key a page lookup carries and the scope key, from one path.
-
-    A page keys the registry by its absolute path, a shared action by its module.
-    """
-    if scope != "page":
-        dotted = file_to_dotted_module(file_path)
-        return dotted, dotted
-    resolved = _resolved_path_str(file_path)
-    return resolved, _tree_relative_key(resolved) or resolved
-
-
-def scope_key_for(file_path: str, scope: str) -> str:
-    """Return the scope key the action uid and wizard storage hash, stable across hosts.
-
-    A page file outside every app and BASE_DIR keeps its absolute path.
-    """
-    return _action_keys(file_path, scope)[1]
-
-
 def _handler_fingerprint(
     handler: "Callable[..., Any]", file_path: str
 ) -> tuple[str, str]:
@@ -129,7 +63,7 @@ def _handler_fingerprint(
     The module name stays out, since one file may run under two, as a page does.
     """
     qualname = getattr(handler, "__qualname__", "") or getattr(handler, "__name__", "")
-    return (_resolved_path_str(file_path), str(qualname))
+    return (resolved_path(file_path), str(qualname))
 
 
 def record_possible_collision(
@@ -177,25 +111,27 @@ def build_action_guard(
     return ActionGuard(login_required=bool(login_required), permissions=permissions)
 
 
-class _ActionIdentity(TypedDict):
-    """The keys every registration stores, whatever the action dispatches to."""
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ActionMeta:
+    """The stored registration of one action, read-only once the registry holds it."""
 
     name: str
     uid: str
     file_path: str
     scope: str
+    handler: "Callable[..., Any] | None" = None
+    form_class: "type[django_forms.Form] | Callable[..., Any] | None" = None
+    wizard_class: "type[FormWizard] | None" = None
+    guard: ActionGuard | None = None
+    public: bool = False
+    requires_runtime: bool = False
+    transport: "Transport" = "http"
+    atomic: AtomicOverride | None = None
 
-
-class ActionMeta(_ActionIdentity, total=False):
-    """Per-action data stored in the registry backend."""
-
-    handler: "Callable[..., Any] | None"
-    form_class: "type[django_forms.Form] | Callable[..., Any] | None"
-    wizard_class: "type[FormWizard] | None"
-    guard: ActionGuard | None
-    requires_runtime: bool
-    transport: "Transport"
-    atomic: AtomicOverride
+    @property
+    def declares_access(self) -> bool:
+        """Whether the action states who may post, through a guard or as public."""
+        return self.guard is not None or self.public
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +143,7 @@ class RegistryBackendSnapshot:
     name_index: "dict[str, tuple[str, str]]"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ActionRegistration:
     """A form action to register with its name, declaration site, and target.
 
@@ -221,6 +157,8 @@ class ActionRegistration:
     form_class: "type[django_forms.Form] | Callable[..., Any] | None" = None
     wizard_class: "type[FormWizard] | None" = None
     guard: ActionGuard | None = None
+    public: bool = False
+    """Whether the action is declared open to everyone its origin page admits."""
     requires_runtime: bool = False
     """Whether every form posting here submits through the client runtime."""
     transport: "Transport" = "http"
@@ -252,14 +190,14 @@ class ResponseShaper(Protocol):
         backend: "FormActionBackend",
         request: "HttpRequest",
         outcome: ActionOutcome,
-    ) -> "HttpResponse | None":
+    ) -> "HttpResponseBase | None":
         """Return the response for one outcome, `None` to leave it to the default."""
 
     def validate(
         self,
         backend: "FormActionBackend",
         request: "HttpRequest",
-        form: "BaseForm | BaseFormSet",
+        form: "BaseForm | BaseFormSet[BaseForm]",
         *,
         action_name: str,
         uid: str,
@@ -385,7 +323,7 @@ class FormActionBackend(ABC):
         self,
         request: "HttpRequest",
         action_name: str,
-        form: "BaseForm | BaseFormSet | None",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,
@@ -401,7 +339,7 @@ class FormActionBackend(ABC):
 
     def shape_response(
         self, request: "HttpRequest", outcome: ActionOutcome
-    ) -> "HttpResponse":
+    ) -> "HttpResponseBase":
         """Turn one pipeline outcome into the HTTP response.
 
         The response shaper answers first, the default envelope takes what it declines.
@@ -412,39 +350,22 @@ class FormActionBackend(ABC):
         return FormActionDispatch.shape_response(self, request, outcome)
 
 
-def _make_uid_for_action(scope_key: str, name: str) -> str:
-    """Return a stable short id derived from scope_key and action name."""
-    reverse_name = f"next:form:{scope_key}:{name}"
-    raw = reverse_name.encode()
-    return hashlib.sha256(raw).hexdigest()[:16]
-
-
 def _action_meta(registration: ActionRegistration, uid: str) -> ActionMeta:
-    """Return the registry entry of one registration, its unset keys omitted.
-
-    Every reader goes through `.get()`, and a slim meta keeps teardown proportional.
-    """
-    meta: ActionMeta = {
-        "name": registration.name,
-        "uid": uid,
-        "file_path": registration.file_path,
-        "scope": registration.scope,
-    }
-    if registration.handler is not None:
-        meta["handler"] = registration.handler
-    if registration.form_class is not None:
-        meta["form_class"] = registration.form_class
-    if registration.wizard_class is not None:
-        meta["wizard_class"] = registration.wizard_class
-    if registration.guard is not None:
-        meta["guard"] = registration.guard
-    if registration.requires_runtime:
-        meta["requires_runtime"] = True
-    if registration.transport != "http":
-        meta["transport"] = registration.transport
-    if registration.atomic is not None:
-        meta["atomic"] = registration.atomic
-    return meta
+    """Return the registry entry of one registration."""
+    return ActionMeta(
+        name=registration.name,
+        uid=uid,
+        file_path=registration.file_path,
+        scope=registration.scope,
+        handler=registration.handler,
+        form_class=registration.form_class,
+        wizard_class=registration.wizard_class,
+        guard=registration.guard,
+        public=registration.public,
+        requires_runtime=registration.requires_runtime,
+        transport=registration.transport,
+        atomic=registration.atomic,
+    )
 
 
 def declaring_files(
@@ -452,11 +373,25 @@ def declaring_files(
 ) -> list[str]:
     """Return the files whose registered action carries `action_name`."""
     return [
-        meta["file_path"]
+        meta.file_path
         for backend in backends
         for meta in backend.iter_actions()
-        if meta.get("name") == action_name
+        if meta.name == action_name
     ]
+
+
+CSRF_ENFORCED_ATTR: Final = "next_csrf_enforced"
+"""The mark of a view that enforces CSRF itself, whatever `MIDDLEWARE` lists."""
+
+
+def csrf_enforced[V: Callable[..., HttpResponseBase]](view: V) -> V:
+    """Wrap `view` in `csrf_protect` and mark it, so a check sees it enforced.
+
+    Behind `CsrfViewMiddleware` the token is checked once, as the middleware marks it.
+    """
+    protected = csrf_protect(view)
+    setattr(protected, CSRF_ENFORCED_ATTR, True)
+    return protected
 
 
 class _DispatchView(Protocol):
@@ -532,8 +467,8 @@ class RegistryFormActionBackend(FormActionBackend):
         handler = registration.handler
         form_class = registration.form_class
         wizard_class = registration.wizard_class
-        scope_key, stable_key = _action_keys(file_path, scope)
-        uid = _make_uid_for_action(stable_key, name)
+        scope_key, stable_key = action_keys(file_path, scope)
+        uid = make_action_uid(stable_key, name)
         existing_key = self._uid_to_name.get(uid)
         if existing_key is not None and existing_key != (scope_key, name):
             msg = (
@@ -547,18 +482,14 @@ class RegistryFormActionBackend(FormActionBackend):
         key = (scope_key, name)
         previous = self._registry.get(key)
         if previous is not None:
-            old_obj = (
-                previous.get("handler")
-                or previous.get("form_class")
-                or previous.get("wizard_class")
-            )
+            old_obj = previous.handler or previous.form_class or previous.wizard_class
             new_obj = handler or form_class or wizard_class
             if old_obj is not None and new_obj is not None:
                 record_possible_collision(
                     f"{scope_key}:{name}",
                     old_obj,
                     new_obj,
-                    old_file=previous["file_path"],
+                    old_file=previous.file_path,
                     new_file=file_path,
                 )
 
@@ -573,7 +504,7 @@ class RegistryFormActionBackend(FormActionBackend):
             scope == "shared"
             and bound_key != key
             and bound_meta is not None
-            and bound_meta["scope"] == "shared"
+            and bound_meta.scope == "shared"
         ):
             registration_diagnostics.shared_name_collisions.setdefault(
                 name, {bound_key[0]}
@@ -597,7 +528,7 @@ class RegistryFormActionBackend(FormActionBackend):
         meta = self._registry.get(fallback_key)
         if meta is None:
             return None
-        if scoped and meta.get("scope") != "shared":
+        if scoped and meta.scope != "shared":
             return None
         return meta
 
@@ -606,15 +537,15 @@ class RegistryFormActionBackend(FormActionBackend):
         """Return the reverse URL for a registered action name."""
         meta: ActionMeta | None = None
         if page_path is not None:
-            meta = self._registry.get((_resolved_path_str(page_path), action_name))
+            meta = self._registry.get((resolved_path(page_path), action_name))
         if meta is None:
             meta = self._fallback_meta(action_name, scoped=page_path is not None)
         if meta is not None:
             # The script prefix is request-scoped and reverse() bakes it into the URL.
-            cache_key = (get_script_prefix(), meta["uid"])
+            cache_key = (get_script_prefix(), meta.uid)
             url = self._url_cache.get(cache_key)
             if url is None:
-                url = reverse_form_action(meta["uid"])
+                url = reverse_form_action(meta.uid)
                 self._url_cache[cache_key] = url
             return url
 
@@ -628,10 +559,7 @@ class RegistryFormActionBackend(FormActionBackend):
 
     @override
     def generate_urls(self) -> "list[URLPattern]":
-        """Return the one catch-all route, mounted before any action registers.
-
-        A miss in dispatch may still run the module that declares the posted action.
-        """
+        """Return the one catch-all route, mounted before any action registers."""
         return [
             path("_next/form/<str:uid>/", self._action_view, name=URL_NAME_FORM_ACTION)
         ]
@@ -642,7 +570,8 @@ class RegistryFormActionBackend(FormActionBackend):
 
         `LoginRequiredMiddleware` passes it, because dispatch applies the page rule.
         """
-        view = login_not_required(require_http_methods(["GET", "POST"])(self.dispatch))
+        guarded = require_http_methods(["GET", "POST"])(csrf_enforced(self.dispatch))
+        view = login_not_required(guarded)
         cast("_DispatchView", view).next_access_kind = ACTION_KIND
         return skip_atomic_requests(view)
 
@@ -660,12 +589,9 @@ class RegistryFormActionBackend(FormActionBackend):
     def dispatch(self, request: "HttpRequest", uid: str) -> "HttpResponseBase":
         """Forward a POST request to `FormActionDispatch.dispatch`.
 
-        A miss runs every module that may declare an action, then looks again.
+        Every action is declared before the request, so a miss is a 404 at once.
         """
         key = self._registered_key(uid)
-        if key is None:
-            declare_every_action()
-            key = self._registered_key(uid)
         if key is None:
             msg = (
                 f"No form action is registered for uid {uid!r}, and no page or "
@@ -683,7 +609,7 @@ class RegistryFormActionBackend(FormActionBackend):
     ) -> "ActionMeta | None":
         """Return stored `ActionMeta` for the name, if any."""
         if page_path is not None:
-            key = (_resolved_path_str(page_path), action_name)
+            key = (resolved_path(page_path), action_name)
             meta = self._registry.get(key)
             if meta is not None:
                 return meta
@@ -700,7 +626,7 @@ class RegistryFormActionBackend(FormActionBackend):
         self,
         request: "HttpRequest",
         action_name: str,
-        form: "BaseForm | BaseFormSet | None",
+        form: "BaseForm | BaseFormSet[BaseForm] | None",
         page_file_path: "Path | None" = None,
         url_kwargs: dict[str, object] | None = None,
         overrides: dict[str, object] | None = None,
@@ -729,6 +655,7 @@ class RegistryFormActionBackend(FormActionBackend):
 
 
 __all__ = [
+    "CSRF_ENFORCED_ATTR",
     "ActionGuard",
     "ActionMeta",
     "ActionRegistration",
@@ -737,8 +664,7 @@ __all__ = [
     "RegistryFormActionBackend",
     "ResponseShaper",
     "build_action_guard",
+    "csrf_enforced",
     "declaring_files",
-    "file_to_dotted_module",
     "record_possible_collision",
-    "scope_key_for",
 ]

@@ -24,17 +24,20 @@ Implement the broker contract
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``BrokerBackend`` is the abstract root of every broker.
-A subclass implements ``publish``, ``apublish``, ``subscribe``, ``asubscribe``, ``positions``, and ``apositions``, and may override ``close`` and ``aclose``.
+A subclass implements ``publish``, ``apublish``, ``subscribe``, ``positions``, and ``apositions``, and may override ``close`` and ``aclose``.
+For the async side it either implements ``open_feed(probe)`` or overrides ``asubscribe``.
+``open_feed`` returns a ``BrokerFeed`` of ``next.realtime.hub``, one multiplexed subscription that the hub of each event loop reads for every stream on that loop, listening to a topic only while a stream reads it.
+The hub decodes each message once and hands it to a bounded queue per stream, ``QUEUE_SIZE`` long, where a full queue drops its oldest message and sends ``message_dropped``.
 The constructor receives the whole ``BROKER`` entry and exposes its ``OPTIONS`` as ``self.options``, and ``manage.py check`` hands them to the ``check_options`` classmethod of the backend.
 ``check_options(options)`` receives the ``OPTIONS`` mapping and returns a list of Django system check messages, empty by default.
 A third-party broker overrides it to report a bad or missing option as an error before the first request.
 ``check_deployment(options)`` takes the same mapping under ``manage.py check --deploy`` alone and returns the warnings for a setting that works in development but not in production, empty by default.
-``RedisBroker`` overrides it to report :checkcode:`next.realtime.W008` for a stream pool left at the redis-py default.
 One instance serves the process, so every method runs from many threads and event loops at once.
 
 The rules that matter most are these.
 
 - ``publish`` calls ``validate_publication`` first, then assigns the next ``seq`` of the topic and fans the message out.
+  Its ``gap`` keyword numbers the message that many past the next ``seq``, which the framework passes for publications the broker refused before, so subscribers see the hole and resynchronise.
 - The counter and its epoch live together, and the broker draws a new random epoch whenever the counter starts again.
 - A subscription is live once its context is entered, and a wait longer than ``timeout`` yields ``None``.
 - Every transport failure surfaces as ``BrokerConnectionError``.
@@ -96,9 +99,10 @@ Without these methods and with a nonzero ``REPLAY['SIZE']``, ``manage.py check``
 Add presence
 ~~~~~~~~~~~~
 
-``PresenceBroker`` is a runtime-checkable ``Protocol`` too, so a broker reports attendance by defining ``join``, ``leave``, ``touch``, ``presence``, and their ``ajoin``, ``aleave``, ``atouch``, and ``apresence`` twins.
+``PresenceBroker`` is a runtime-checkable ``Protocol`` too, so a broker reports attendance by defining ``join``, ``leave``, ``touch``, ``touch_all``, ``presence``, and their ``ajoin``, ``aleave``, ``atouch``, ``atouch_all``, and ``apresence`` twins.
 ``join(topic, connection, member, ttl)`` records a connection until ``ttl`` seconds pass without a touch.
 ``touch`` pushes the deadline out and returns ``False`` when the record is gone, and the stream then joins again.
+``touch_all(topics, connection, ttl)`` touches every topic of one connection at once and returns the topics whose record is gone, so a store with a batched call refreshes a connection in one round trip.
 ``leave`` forgets the connection, and ``presence`` returns a ``Presence`` of the live connections without any expired one.
 
 The helpers live in ``next.realtime.roster``.
@@ -106,7 +110,7 @@ The helpers live in ``next.realtime.roster``.
 Store that string as the identity of the member, because connections with an equal string are one member.
 ``decode_member`` reads it back and skips a malformed row.
 
-``PresenceWindow`` is the mixin both shipped brokers share.
+``PresenceWindow`` is the mixin the shipped brokers share.
 ``keep_presence(limits, schedule, clock)`` reads ``REALTIME['PRESENCE']`` into ``self.presence_limits`` when ``limits`` is ``None`` and builds ``self.presence_schedule``, the ``PresenceSchedule`` that calls ``announce_presence(topic)`` on a daemon thread once a window closes.
 ``schedule`` is ``None`` for that default, or a callable that receives the hook and returns a schedule, which is how a test runs windows by hand.
 ``announce_presence`` is the abstract hook that every presence broker implements, and ``announce(broker, topic)`` is its usual body, reading the current snapshot and sending it through ``broker.broadcast``.
@@ -123,7 +127,7 @@ Keep a version per topic in the store, raise it on every change, and record the 
 A join, a touch, or a leave that finds the version unannounced claims a free window without a change of its own, so the next refresh of any connection heals a lost window.
 A leave that empties its topic sees no later refresh, so when another process holds the window the store answers how long it stays held and the broker schedules the snapshot for then.
 
-``announce(broker, topic)`` reads the snapshot and broadcasts it in two steps, which orders the snapshots of one process only.
+``announce(broker, topic)`` reads the snapshot and broadcasts it in separate steps, which orders the snapshots of one process only.
 Two processes that announce one topic can interleave, and an older snapshot read first may leave last and stay on every page.
 When more than one process announces, read the snapshot, record its version, and fan it out in one atomic step of the store, as the announce script of ``RedisBroker`` does.
 
@@ -184,8 +188,14 @@ When more than one process announces, read the snapshot, record its version, and
        async def ajoin(self, topic, connection, member, ttl) -> None:
            self.join(topic, connection, member, ttl)
 
+       def touch_all(self, topics, connection, ttl) -> tuple[str, ...]:
+           return tuple(t for t in topics if not self.touch(t, connection, ttl))
+
        async def atouch(self, topic, connection, ttl) -> bool:
            return self.touch(topic, connection, ttl)
+
+       async def atouch_all(self, topics, connection, ttl) -> tuple[str, ...]:
+           return self.touch_all(topics, connection, ttl)
 
        async def aleave(self, topic, connection) -> None:
            self.leave(topic, connection)
@@ -207,7 +217,7 @@ When more than one process announces, read the snapshot, record its version, and
            super().close()
 
 The async twins call the synchronous methods, which suits a store that only touches memory, and a networked store awaits its own asynchronous client there instead.
-``isinstance(broker, PresenceBroker)`` holds only once all eight methods exist, and a stream refuses presence on a broker without them.
+``isinstance(broker, PresenceBroker)`` holds only once every method of the protocol exists, and a stream refuses presence on a broker without them.
 The store methods above are the part a project writes, and each has to prune expired records and count each member once.
 ``Presence.count`` is the number of distinct members plus every connection without a member, and the list holds at most ``presence_limits.size`` of them.
 
@@ -257,14 +267,14 @@ The subclass below reaches the primary through Sentinel and names its keys witho
            return f"{prefix}:{kind}:{topic}"
 
 The default ``topic_key`` returns ``<PREFIX>:seq:{<topic>}`` and ``<PREFIX>:log:{<topic>}``.
-The braces are a Redis Cluster hash tag that keeps both keys of a topic in one slot, since the publish script and the replay transaction touch them together.
+The braces are a Redis Cluster hash tag that keeps the keys of a topic in one slot, since the publish script and the replay transaction touch them together.
 The override drops the tag.
 That suits a single primary behind Sentinel and breaks the script on Cluster.
-An override for Cluster keeps ``{<topic>}`` in both keys and returns a distinct key per ``kind``.
+An override for Cluster keeps ``{<topic>}`` in every key and returns a distinct key per ``kind``.
 The broker refuses a ``PREFIX`` with ``{`` or ``}`` when it is created, since a brace would move the tag off the topic name.
 
 The broker calls ``create_client`` twice per process and per event loop, once for commands and once for streams, and the stream call carries ``SUBSCRIBE_MAX_CONNECTIONS`` as ``max_connections`` when it is set.
-Every stream holds one connection of the stream pool, so size ``SUBSCRIBE_MAX_CONNECTIONS`` for the open streams.
+The streams of one event loop share one connection of the stream pool through the hub feed, and each blocking stream outside a loop holds one of its own, so size ``SUBSCRIBE_MAX_CONNECTIONS`` for the event loops and blocking streams of a process.
 The ``200`` in the registration below is an example value to size from measurement, see :ref:`deployment-capacity`.
 An exhausted pool ends the stream with ``BrokerConnectionError``, see :ref:`ref-realtime` for the warning it logs.
 
@@ -272,7 +282,7 @@ Register the backend
 ~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -296,6 +306,144 @@ Register the backend
 ``RedisBroker.check_options`` validates the keys ``RedisBroker`` reads and reports no unknown key for a subclass.
 A missing ``SENTINELS`` or ``SERVICE`` therefore raises ``KeyError`` when the broker is created, unless the subclass overrides ``check_options`` to report it.
 A publisher outside Django passes ``replay={"SIZE": 100, "TTL": 300}`` to the constructor, which then reads no replay setting.
+
+.. _howto-write-a-broker-backend-tests:
+
+Test the broker against the contract
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``next.testing`` ships no contract suite for a third-party broker, so the project keeps the module below beside its class.
+It holds one test per rule of the contract and runs under ``pytest-django``, since the broker reads the ``REALTIME`` settings.
+The ``broker`` fixture is parametrized over the entries of ``HARNESSES``, so a second broker class joins the suite with one more factory.
+
+A harness pairs the broker with the ``restart`` and ``cut`` hooks the project writes for its store.
+``restart`` forgets the counter of a topic, as a broker restart or an evicted key does, and ``cut`` drops the transport.
+The ``forget_counter`` and ``disconnect`` store methods below stand for whatever does that in the project's store.
+
+.. code-block:: python
+   :caption: realtime/tests/test_brokers.py
+
+   import itertools
+   import re
+   import time
+   from collections.abc import Callable, Iterator
+   from dataclasses import dataclass
+
+   import pytest
+   from realtime.brokers import PresenceQueueBroker
+
+   from next.partial import Envelope, Patches
+   from next.realtime import BrokerConnectionError, Message, Position
+   from next.realtime.replay import INCOMPLETE, replay_window
+
+   EPOCH = re.compile(r"[0-9a-f]{16}")
+
+   @dataclass(frozen=True)
+   class Harness:
+       broker: PresenceQueueBroker
+       restart: Callable[[str], None]
+       cut: Callable[[], None]
+
+   def queue_harness() -> Harness:
+       broker = PresenceQueueBroker({"OPTIONS": {}})
+       return Harness(broker, broker.store.forget_counter, broker.store.disconnect)
+
+   HARNESSES = [queue_harness]
+
+   @pytest.fixture(params=HARNESSES, ids=lambda factory: factory.__name__)
+   def harness(request: pytest.FixtureRequest) -> Iterator[Harness]:
+       built = request.param()
+       yield built
+       built.broker.close()
+
+   @pytest.fixture
+   def broker(harness: Harness) -> PresenceQueueBroker:
+       return harness.broker
+
+   def refresh() -> Envelope:
+       return Patches(None).refresh(zone="score").envelope()
+
+   def received(messages: Iterator[Message | None], count: int) -> list[int]:
+       seqs: list[int] = []
+       for message in itertools.islice(messages, 100):
+           if message is not None:
+               seqs.append(message.seq)
+           if len(seqs) == count:
+               break
+       return seqs
+
+   def test_each_topic_counts_from_one(broker: PresenceQueueBroker) -> None:
+       first = broker.publish("room:1", refresh())
+       other = broker.publish("room:2", refresh())
+       second = broker.publish("room:1", refresh())
+       assert (first.seq, other.seq, second.seq) == (1, 1, 2)
+       assert broker.positions(["room:1", "room:2"]) == {
+           "room:1": Position(first.epoch, 2),
+           "room:2": Position(other.epoch, 1),
+       }
+
+   def test_an_unpublished_topic_reports_the_empty_position(broker: PresenceQueueBroker) -> None:
+       assert broker.positions(["room:9"]) == {"room:9": Position("", 0)}
+
+   def test_a_gap_skips_ahead_within_an_epoch(broker: PresenceQueueBroker) -> None:
+       first = broker.publish("room:1", refresh(), gap=3)
+       later = broker.publish("room:1", refresh(), gap=2)
+       assert (first.seq, later.seq) == (1, 4)
+
+   def test_a_restarted_counter_draws_a_new_epoch(harness: Harness) -> None:
+       first = harness.broker.publish("room:1", refresh())
+       harness.restart("room:1")
+       again = harness.broker.publish("room:1", refresh())
+       assert again.seq == 1
+       assert again.epoch != first.epoch
+
+   def test_an_epoch_is_sixteen_hex_digits(broker: PresenceQueueBroker) -> None:
+       assert EPOCH.fullmatch(broker.publish("room:1", refresh()).epoch)
+
+   def test_a_subscription_receives_in_order(broker: PresenceQueueBroker) -> None:
+       with broker.subscribe(["room:1"], timeout=0.05) as messages:
+           assert next(messages) is None
+           broker.publish("room:1", refresh())
+           broker.publish("room:1", refresh())
+           assert received(messages, 2) == [1, 2]
+
+   def test_replay_returns_the_logged_tail(broker: PresenceQueueBroker) -> None:
+       first = broker.publish("room:1", refresh())
+       broker.publish("room:1", refresh())
+       broker.publish("room:1", refresh())
+       replay = broker.replay("room:1", Position(first.epoch, 1))
+       assert replay.complete
+       assert [message.seq for message in replay.messages] == [2, 3]
+
+   def test_replay_reports_a_gap_it_cannot_close(broker: PresenceQueueBroker) -> None:
+       first = broker.publish("room:1", refresh())
+       broker.publish("room:1", refresh(), gap=1)
+       assert broker.replay("room:1", Position(first.epoch, 1)) == INCOMPLETE
+       assert broker.replay("room:1", Position("0" * 16, 1)) == INCOMPLETE
+       assert broker.replay("room:1", Position(first.epoch, 9)) == INCOMPLETE
+       size, _ = replay_window()
+       for _ in range(size + 1):
+           broker.publish("room:1", refresh())
+       assert broker.replay("room:1", Position(first.epoch, 3)) == INCOMPLETE
+
+   def test_a_lost_transport_raises_broker_connection_error(harness: Harness) -> None:
+       harness.cut()
+       with pytest.raises(BrokerConnectionError):
+           harness.broker.publish("room:1", refresh())
+       with pytest.raises(BrokerConnectionError), harness.broker.subscribe(["room:1"], timeout=0.05) as messages:
+           next(messages)
+       with pytest.raises(BrokerConnectionError):
+           harness.broker.replay("room:1", Position("", 0))
+
+   def test_presence_counts_a_member_once_and_expires_a_silent_connection(broker: PresenceQueueBroker) -> None:
+       broker.join("room:1", "tab-a", {"id": "7"}, 30)
+       broker.join("room:1", "tab-b", {"id": "7"}, 30)
+       broker.join("room:1", "tab-c", None, 0.05)
+       assert broker.presence("room:1").count == 2
+       time.sleep(0.1)
+       assert broker.presence("room:1").count == 1
+
+``memory_broker`` and ``capture_published`` of :doc:`/content/ref/testing` cover the page side, where a test asserts what a view published rather than how a broker numbered it.
 
 Verification
 ------------

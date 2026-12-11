@@ -11,7 +11,6 @@ from next.forms import Form
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
 from next.forms.manager import form_action_manager
 from next.pages import page
-from next.testing.isolation import reset_page_cache
 from tests.support.helpers import build_mock_http_request
 
 
@@ -20,6 +19,11 @@ if TYPE_CHECKING:
 
 
 class _ErrorForm(Form):
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     title = forms.CharField()
     body = forms.CharField(widget=forms.Textarea)
 
@@ -59,6 +63,7 @@ def error_render_setup(tmp_path: Path) -> tuple[RegistryFormActionBackend, Path]
             file_path=str(page_file),
             scope="page",
             form_class=_ErrorForm,
+            public=True,
         )
     )
     return backend, page_file
@@ -101,6 +106,7 @@ class TestBenchErrorRerenderWithLayouts:
                 file_path=str(page_file),
                 scope="page",
                 form_class=_ErrorForm,
+                public=True,
             )
         )
         return backend, page_file
@@ -140,6 +146,7 @@ class TestBenchPageGetRender:
                 file_path=str(page_file),
                 scope="page",
                 form_class=_ErrorForm,
+                public=True,
             )
         )
         clear_url_caches()
@@ -147,14 +154,14 @@ class TestBenchPageGetRender:
 
     @pytest.mark.benchmark(group="forms.rendering")
     def test_page_render_warm_cache(self, form_page, csrf_request, benchmark) -> None:
-        reset_page_cache()
+        page.clear_template_caches()
         page.render(form_page, csrf_request)
         benchmark(page.render, form_page, csrf_request)
 
     @pytest.mark.benchmark(group="forms.rendering")
     def test_page_render_cold_cache(self, form_page, csrf_request, benchmark) -> None:
         def run() -> str:
-            reset_page_cache()
+            page.clear_template_caches()
             return page.render(form_page, csrf_request)
 
         benchmark(run)
@@ -173,6 +180,7 @@ class TestBenchFormTag:
                 file_path=__file__,
                 scope="page",
                 form_class=_ErrorForm,
+                public=True,
             )
         )
         clear_url_caches()

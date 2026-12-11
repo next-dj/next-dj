@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from next.lifecycle import Participant
     from next.pages.declarations import PageDeclaration
-    from next.ports import PageScripts, PortSlot
+    from next.ports import PagePass, PageScripts, PortSlot
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +49,7 @@ class Manifest:
     declarations: tuple[PageDeclaration[..., Any], ...] = ()
     participants: tuple[Participant, ...] = ()
     providers: tuple[PageScripts, ...] = ()
+    passes: tuple[PagePass, ...] = ()
     checks: ModuleType | None = None
     codes: ModuleType | None = None
     signals: ModuleType | None = None

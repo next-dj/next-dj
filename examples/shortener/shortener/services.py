@@ -36,11 +36,6 @@ def delete_link(*, slug: str) -> bool:
     return bool(deleted)
 
 
-def find_link(slug: str) -> Link | None:
-    """Return the link `slug` names, or `None`."""
-    return Link.objects.filter(slug=slug).first()
-
-
 def latest_links(limit: int) -> list[Link]:
     """Return the `limit` newest links."""
     return list(Link.objects.all()[:limit])

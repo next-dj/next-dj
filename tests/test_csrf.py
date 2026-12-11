@@ -8,7 +8,8 @@ from django.conf import settings
 from django.contrib.auth import login
 from django.contrib.auth.models import User
 from django.contrib.sessions.backends.db import SessionStore
-from django.http import HttpResponse
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest, HttpResponse
 from django.middleware.csrf import (
     CSRF_SESSION_KEY,
     CsrfViewMiddleware,
@@ -28,6 +29,7 @@ from next.conf import next_framework_settings
 from next.conf.sentinels import UNSET
 from next.csrf import (
     CsrfDelivery,
+    carry_token,
     csrf_delivery,
     csrf_header_name,
     csrf_payload,
@@ -37,8 +39,13 @@ from next.csrf import (
     memoise_nonce,
     memoised_nonce,
     nonce_minted,
+    require_token_contract,
     secret_changed,
+    seed_secret,
+    token_contract,
     token_deferred,
+    token_minted,
+    token_secret,
 )
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.requests import NEXT_ATTR, next_of
@@ -96,14 +103,13 @@ pytestmark = pytest.mark.usefixtures("form_registries")
 
 
 class TestDelivery:
-    """`CSRF_DELIVERY` names the mode, an unknown value reading as `auto`."""
+    """`CSRF_DELIVERY` names the mode, an unknown value refusing the read."""
 
     def test_the_default_is_auto(self) -> None:
         assert csrf_delivery() is CsrfDelivery.AUTO
 
     @pytest.mark.parametrize(
-        ("value", "mode"),
-        [("eager", CsrfDelivery.EAGER), ("lazy", CsrfDelivery.LAZY), ("x", "auto")],
+        ("value", "mode"), [("eager", CsrfDelivery.EAGER), ("lazy", CsrfDelivery.LAZY)]
     )
     def test_the_setting_is_read_once_per_reload(self, value, mode) -> None:
         with override_settings(NEXT_FRAMEWORK={"CSRF_DELIVERY": value}):
@@ -111,6 +117,17 @@ class TestDelivery:
             assert csrf_delivery() is csrf_delivery()
         assert csrf_delivery() is CsrfDelivery.AUTO
         assert next_framework_settings.CSRF_DELIVERY == "auto"
+
+    @pytest.mark.parametrize("value", ["x", "Lazy", ""])
+    def test_a_value_naming_no_mode_refuses_the_read(self, value: str) -> None:
+        with (
+            override_settings(NEXT_FRAMEWORK={"CSRF_DELIVERY": value}),
+            pytest.raises(
+                ImproperlyConfigured,
+                match=r"CSRF_DELIVERY'\] must be 'auto', 'eager' or 'lazy'",
+            ),
+        ):
+            csrf_delivery()
 
     def test_a_request_is_deferred_only_once_marked(self) -> None:
         request = RequestFactory().get("/")
@@ -150,17 +167,36 @@ class TestHeldNonce:
 class TestPayload:
     """The `$csrf` payload carries a token, or the endpoint for a deferred render."""
 
-    def test_header_name_is_http_wire_form(self) -> None:
-        with override_settings(CSRF_HEADER_NAME="HTTP_X_CSRFTOKEN"):
-            assert csrf_header_name() == "X-Csrftoken"
+    @pytest.mark.parametrize(
+        ("setting", "header"),
+        [
+            ("HTTP_X_CSRFTOKEN", "X-Csrftoken"),
+            ("HTTP_X_MY_TOKEN", "X-My-Token"),
+            ("X_MY_TOKEN", None),
+            ("CSRF_TOKEN_META", None),
+            ("CONTENT_TYPE", None),
+            ("HTTP_", None),
+        ],
+    )
+    def test_the_header_is_the_one_django_reads_the_key_from(
+        self, setting: str, header: str | None
+    ) -> None:
+        with override_settings(CSRF_HEADER_NAME=setting):
+            assert csrf_header_name() == header
 
-    def test_header_name_honours_custom_setting(self) -> None:
-        with override_settings(CSRF_HEADER_NAME="HTTP_X_MY_TOKEN"):
-            assert csrf_header_name() == "X-My-Token"
-
-    def test_header_name_unmangles_unprefixed_setting(self) -> None:
-        with override_settings(CSRF_HEADER_NAME="X_MY_TOKEN"):
-            assert csrf_header_name() == "X-My-Token"
+    @override_settings(CSRF_HEADER_NAME="X_MY_TOKEN")
+    def test_a_key_no_header_sets_leaves_the_payload_without_a_header(
+        self, tmp_path
+    ) -> None:
+        request = RequestFactory().get("/")
+        assert set(csrf_token_payload(request)) == {"token"}
+        deferred = RequestFactory().get("/")
+        defer_token(deferred)
+        with routed(_action_tree(tmp_path)):
+            assert csrf_payload(deferred) == {
+                "url": "/_next/csrf/",
+                "cookie": "csrftoken",
+            }
 
     def test_an_eager_payload_carries_a_token(self) -> None:
         request = RequestFactory().get("/")
@@ -168,7 +204,7 @@ class TestPayload:
         assert set(payload) == {"header", "token"}
         assert payload["header"] == csrf_header_name()
         assert payload["token"]
-        assert request.META["CSRF_COOKIE_NEEDS_UPDATE"] is True
+        assert token_minted(request) is True
 
     def test_one_request_masks_one_token(self) -> None:
         request = RequestFactory().get("/")
@@ -225,7 +261,7 @@ class TestPayload:
             "url": "/_next/csrf/",
             "cookie": "csrftoken",
         }
-        assert "CSRF_COOKIE_NEEDS_UPDATE" not in request.META
+        assert token_minted(request) is False
 
     @pytest.mark.parametrize(
         "setting", ["CSRF_COOKIE_HTTPONLY", "CSRF_USE_SESSIONS"], ids=str.lower
@@ -309,6 +345,98 @@ class TestPayload:
 SECRET = "s" * 32
 
 
+class TestTokenState:
+    """Only `next.csrf` reads and writes the token state Django keeps in `META`."""
+
+    def test_a_request_that_read_no_token_holds_none(self) -> None:
+        request = RequestFactory().get("/")
+        assert (token_secret(request), token_minted(request)) == (None, False)
+
+    def test_a_read_token_leaves_its_secret_and_the_mark(self) -> None:
+        request = RequestFactory().get("/")
+        get_token(request)
+        assert token_secret(request) == request.META["CSRF_COOKIE"]
+        assert token_minted(request) is True
+
+    def test_the_mark_outlives_the_middleware_that_sent_the_cookie(self) -> None:
+        request = RequestFactory().get("/")
+        get_token(request)
+        response = CsrfViewMiddleware(lambda _request: HttpResponse()).process_response(
+            request, HttpResponse()
+        )
+        assert settings.CSRF_COOKIE_NAME in response.cookies
+        assert token_minted(request) is True
+
+    def test_a_seeded_secret_asks_for_no_cookie(self) -> None:
+        request = RequestFactory().get("/")
+        seed_secret(request)
+        response = CsrfViewMiddleware(lambda _request: HttpResponse()).process_response(
+            request, HttpResponse()
+        )
+        assert token_secret(request)
+        assert token_minted(request) is False
+        assert not response.cookies
+
+    def test_a_seed_keeps_the_secret_and_the_mark_already_there(self) -> None:
+        request = RequestFactory().get("/")
+        get_token(request)
+        secret = token_secret(request)
+        seed_secret(request)
+        assert (token_secret(request), token_minted(request)) == (secret, True)
+
+    def test_a_token_read_after_the_seed_asks_for_the_cookie(self) -> None:
+        request = RequestFactory().get("/")
+        seed_secret(request)
+        secret = token_secret(request)
+        get_token(request)
+        assert (token_secret(request), token_minted(request)) == (secret, True)
+
+    def test_the_state_of_a_visit_is_carried_onto_the_live_request(self) -> None:
+        visit, live = RequestFactory().get("/a/"), RequestFactory().get("/b/")
+        get_token(visit)
+        carry_token(visit, live)
+        assert token_secret(live) == token_secret(visit)
+        assert token_minted(live) is True
+
+    def test_a_visit_that_read_no_token_carries_nothing(self) -> None:
+        visit, live = RequestFactory().get("/a/"), RequestFactory().get("/b/")
+        carry_token(visit, live)
+        assert (token_secret(live), token_minted(live)) == (None, False)
+
+
+def _renamed(request: HttpRequest) -> str:
+    request.META["CSRF_SECRET"] = SECRET
+    return SECRET
+
+
+class TestTokenContract:
+    """`get_token` must set the two `META` keys, or nothing tells a tokened page."""
+
+    @pytest.fixture(autouse=True)
+    def _probe_again(self):
+        token_contract.cache_clear()
+        yield
+        token_contract.cache_clear()
+
+    def test_the_installed_django_keeps_it(self) -> None:
+        assert token_contract() is None
+        require_token_contract()
+
+    def test_a_django_that_renamed_a_key_is_refused(self) -> None:
+        with patch("next.csrf.get_token", _renamed):
+            problem = token_contract()
+            assert problem is not None
+            assert "CSRF_COOKIE_NEEDS_UPDATE" in problem
+            with pytest.raises(ImproperlyConfigured, match="shared cache"):
+                require_token_contract()
+
+    def test_the_probe_runs_once(self) -> None:
+        with patch("next.csrf.get_token", wraps=get_token) as probed:
+            token_contract()
+            token_contract()
+        assert probed.call_count == 1
+
+
 def _returning() -> RequestFactory:
     factory = RequestFactory()
     factory.cookies[settings.CSRF_COOKIE_NAME] = SECRET
@@ -329,7 +457,7 @@ class TestSecretChanged:
     def test_reading_the_token_of_the_cookie_changes_nothing(self) -> None:
         request = self._visit(_returning())
         get_token(request)
-        assert request.META["CSRF_COOKIE_NEEDS_UPDATE"] is True
+        assert token_minted(request) is True
         assert secret_changed(request) is False
 
     def test_a_rotation_is_a_change(self) -> None:
@@ -357,9 +485,9 @@ class TestSecretChanged:
 class TestEndpoint:
     """`/_next/csrf/` hands a fresh masked token to the runtime of the same site."""
 
-    def test_a_token_answers_with_every_guarding_header(self, tmp_path) -> None:
+    def test_a_token_answers_with_every_guarding_header(self, tmp_path, client) -> None:
         with routed(_action_tree(tmp_path)):
-            response = Client().get("/_next/csrf/", **FLAG)
+            response = client.get("/_next/csrf/", **FLAG)
         assert response.status_code == 200
         assert response["Content-Type"] == "application/json"
         assert set(json.loads(response.content)) == {"header", "token"}
@@ -370,8 +498,7 @@ class TestEndpoint:
         assert response["X-Robots-Tag"] == "noindex"
         assert response.cookies["csrftoken"].value
 
-    def test_the_mask_changes_on_every_request(self, tmp_path) -> None:
-        client = Client()
+    def test_the_mask_changes_on_every_request(self, tmp_path, client) -> None:
         with routed(_action_tree(tmp_path)):
             first = json.loads(client.get("/_next/csrf/", **FLAG).content)
             second = json.loads(client.get("/_next/csrf/", **FLAG).content)
@@ -396,10 +523,10 @@ class TestEndpoint:
         ],
     )
     def test_only_a_flagged_same_origin_read_gets_a_token(
-        self, tmp_path, method, headers, status
+        self, tmp_path, method, headers, status, client
     ) -> None:
         with routed(_action_tree(tmp_path)):
-            response = getattr(Client(), method)("/_next/csrf/", **headers)
+            response = getattr(client, method)("/_next/csrf/", **headers)
         assert response.status_code == status
         assert response["Cache-Control"] == NEVER_CACHED
         assert response["Vary"] == "Cookie"
@@ -459,10 +586,10 @@ class TestLazyRoundTrip:
         assert page["Cache-Control"] == "private"
         assert accepted.status_code == 200
 
-    def test_lazy_delivery_defers_a_private_page_too(self, tmp_path) -> None:
+    def test_lazy_delivery_defers_a_private_page_too(self, tmp_path, client) -> None:
         source = ACTION_PAGE.replace('cache = {"public": True, "s_maxage": 300}\n', "")
         with routed(_action_tree(tmp_path, source), CSRF_DELIVERY="lazy"):
-            page = Client().get("/")
+            page = client.get("/")
         html = page.content.decode()
         assert not page.cookies
         assert "Cache-Control" not in page

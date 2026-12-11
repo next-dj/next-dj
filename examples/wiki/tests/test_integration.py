@@ -1,36 +1,27 @@
 from __future__ import annotations
 
-import inspect
 import re
 from io import StringIO
 from typing import TYPE_CHECKING
-from unittest.mock import patch
 
 import pytest
-from django.conf import settings
 from django.core.checks import run_checks
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import connection
-from django.http import Http404
 from django.test.utils import CaptureQueriesContext
-from django.urls import path, reverse
+from django.urls import reverse
 from django.utils.text import Truncator
-from wiki.backends import HybridPageBackend
-from wiki.deps import ArticleProvider, DArticle
 from wiki.models import Article
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
 from next.testing import (
     NextClient,
-    SignalRecorder,
     assert_metadata,
     envelope_of,
     find_anchor,
-    make_resolution_context,
     parse_sitemap,
 )
-from next.urls.signals import routes_reloaded
 
 
 if TYPE_CHECKING:
@@ -40,13 +31,6 @@ if TYPE_CHECKING:
 
 
 pytestmark = pytest.mark.django_db
-
-
-def _article_param(annotation: object) -> inspect.Parameter:
-    """Build the parameter a page would declare with the given annotation."""
-    return inspect.Parameter(
-        "item", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation
-    )
 
 
 def _origin_field(html: str) -> str:
@@ -237,7 +221,7 @@ class TestArticleEdit:
         assert response.status_code == 200
         body = response.content.decode()
         assert routing_doc.title in body
-        assert 'data-markdown-source="true"' in body
+        assert "data-markdown-preview" in body
 
     @pytest.mark.parametrize(
         ("clash_slug", "bad_slug", "expected_error"),
@@ -287,6 +271,24 @@ class TestArticleEdit:
         assert "<strong>posted preview</strong>" in body
 
 
+class TestArticleEditOrigin:
+    """The edit form binds the article its origin URL names and never creates one."""
+
+    @pytest.mark.parametrize("origin", ["/articles/edit/ghost/", "/articles/new/", "/"])
+    def test_an_origin_that_names_no_article_is_not_found(
+        self, next_client: NextClient, routing_doc: Article, origin: str
+    ) -> None:
+        response = next_client.post_action(
+            "article_edit_form",
+            {"slug": "fresh", "title": "Fresh", "body_md": "x"},
+            origin=origin,
+        )
+        assert response.status_code == 404
+        assert list(Article.objects.values_list("slug", flat=True)) == [
+            routing_doc.slug
+        ]
+
+
 class TestArticleObjectPermission:
     """The edit form denies a locked article through has_object_permission."""
 
@@ -310,6 +312,15 @@ class TestArticleObjectPermission:
         assert response.status_code == 403
         locked.refresh_from_db()
         assert locked.body_md == "Original body."
+
+    def test_locked_article_opens_as_a_read_only_editor(
+        self, next_client: NextClient, make_article: Callable[..., Article]
+    ) -> None:
+        locked = make_article("locked-page", title="Locked page", locked=True)
+        page = reverse("next:page_articles_edit_slug", kwargs={"slug": locked.slug})
+        body = next_client.get(page).content.decode()
+        assert re.search(r"<textarea[^>]*name=\"body_md\"[^>]*\sdisabled", body)
+        assert len(re.findall(r"<input[^>]*\sdisabled(?=[\s/>])", body)) == 2
 
 
 class TestArticleDeletion:
@@ -465,16 +476,107 @@ class TestSearchReloadSkeleton:
         assert body.index('data-next-zone="search-results"') < body.index(stash)
 
 
-class TestMarkdownPreviewMount:
-    """The preview pane is rebindable through the mount registry."""
+class TestMarkdownPreviewZone:
+    """The preview pane is server HTML that the form zone refreshes on a blur probe."""
 
-    def test_new_article_form_carries_the_preview_root_and_script(
+    def test_the_form_sits_in_a_zone_and_validates_on_blur(
         self, next_client: NextClient
     ) -> None:
         body = next_client.get(reverse("next:page_articles_new")).content.decode()
+        assert 'data-next-zone="article-form"' in body
+        assert 'data-next-target="article-form"' in body
+        assert "data-next-validate" in body
         assert "data-markdown-preview" in body
-        assert "components/markdown_preview.mjs" in body
-        assert "marked.min.js" in body
+
+    def test_no_client_markdown_parser_is_shipped(
+        self, next_client: NextClient
+    ) -> None:
+        body = next_client.get(reverse("next:page_articles_new")).content.decode()
+        assert "markdown_preview.mjs" not in body
+        assert "marked" not in body
+
+    def test_a_blur_probe_morphs_the_zone_with_the_server_preview(
+        self, next_client: NextClient
+    ) -> None:
+        response = next_client.post_action(
+            "article_create_form",
+            {"slug": "", "title": "", "body_md": "# Draft\n\nSome **bold** words."},
+            origin=reverse("next:page_articles_new"),
+            partial=("article-form",),
+            headers={"X-Next-Validate": "body_md"},
+        )
+        pane = _preview_pane(envelope_of(response).html_for_zone("article-form"))
+        assert "<h1>Draft</h1>" in pane
+        assert "<strong>bold</strong>" in pane
+        assert Article.objects.count() == 0
+
+    def test_a_blur_probe_on_the_edit_form_previews_the_typed_body(
+        self, next_client: NextClient, routing_doc: Article
+    ) -> None:
+        origin = reverse(
+            "next:page_articles_edit_slug", kwargs={"slug": routing_doc.slug}
+        )
+        response = next_client.post_action(
+            "article_edit_form",
+            {"slug": routing_doc.slug, "title": "", "body_md": "_typed_"},
+            origin=origin,
+            partial=("article-form",),
+            headers={"X-Next-Validate": "body_md"},
+        )
+        pane = _preview_pane(envelope_of(response).html_for_zone("article-form"))
+        assert "<em>typed</em>" in pane
+        routing_doc.refresh_from_db()
+        assert "typed" not in routing_doc.body_md
+
+
+UNSAFE_BODIES = {
+    "plain": "[click](javascript:alert(1))",
+    "newline": "[click](java\nscript:alert(document.domain))",
+    "carriage-return": "[click](java\rscript:alert(1))",
+    "control-prefix": "[click](\x01javascript:alert(1))",
+    "image": "![click](javascript:alert(1))",
+    "data-image": "![click](data:image/svg+xml,<svg onload=alert(1)>)",
+    "raw-script": "<script>alert(1)</script>",
+    "raw-handler": "<img src=x onerror=alert(1)>",
+    "raw-frame": "<iframe src='https://evil.example'></iframe>",
+}
+
+
+class TestStoredMarkdownIsSanitised:
+    """An article body reaches the page through the allowlist, whatever was stored."""
+
+    @pytest.mark.parametrize("body_md", UNSAFE_BODIES.values(), ids=UNSAFE_BODIES)
+    def test_a_stored_body_renders_no_script_vector(
+        self, next_client: NextClient, body_md: str
+    ) -> None:
+        created = next_client.post_action(
+            "article_create_form",
+            {"slug": "stored", "title": "Stored", "body_md": body_md},
+            origin=reverse("next:page_articles_new"),
+        )
+        assert created.status_code == 302
+        body = next_client.get(created["Location"]).content.decode()
+        article = body.split("<article", 1)[1].split("</article>", 1)[0]
+        assert "script:" not in article
+        assert "<script" not in article
+        assert "data:" not in article
+        assert "onerror" not in article
+        assert "<iframe" not in article
+        assert "\x01" not in article
+
+    def test_safe_links_keep_their_target(self, next_client: NextClient) -> None:
+        created = next_client.post_action(
+            "article_create_form",
+            {
+                "slug": "links",
+                "title": "Links",
+                "body_md": "[docs](https://example.com/a) and [next](/wiki/other/)",
+            },
+            origin=reverse("next:page_articles_new"),
+        )
+        body = next_client.get(created["Location"]).content.decode()
+        assert 'href="https://example.com/a"' in body
+        assert 'href="/wiki/other/"' in body
 
 
 class TestNestedFieldComponent:
@@ -502,25 +604,8 @@ class TestNestedFieldComponent:
         assert "<h1>Routing internals</h1>" in _preview_pane(body)
 
 
-class TestRouterReloadSignal:
-    """`routes_reloaded` fires once per article save and once per delete."""
-
-    @pytest.mark.parametrize(
-        "trigger", ["save", "delete"], ids=["on-save", "on-delete"]
-    )
-    def test_router_reload_signal_fires(
-        self, make_article: Callable[..., Article], routing_doc: Article, trigger: str
-    ) -> None:
-        with SignalRecorder(routes_reloaded) as recorder:
-            if trigger == "save":
-                make_article("signal-trigger", title="Signal")
-            else:
-                routing_doc.delete()
-        assert len(recorder.events_for(routes_reloaded)) >= 1
-
-
 class TestUnits:
-    """Unit tests covering defensive branches in models, deps, and backends."""
+    """Unit tests covering the model rules."""
 
     def test_article_str_returns_title(self, routing_doc: Article) -> None:
         assert str(routing_doc) == routing_doc.title
@@ -529,63 +614,6 @@ class TestUnits:
         article = Article(slug="docs", title="Docs")
         with pytest.raises(ValidationError):
             article.clean()
-
-    @pytest.mark.parametrize(
-        ("annotation", "expected"),
-        [(DArticle[Article], True), (Article, False)],
-        ids=["marker", "plain_model"],
-    )
-    def test_provider_static_verdict_agrees_with_can_handle(
-        self, annotation, expected
-    ) -> None:
-        """The annotation settles the match, so both verdicts read the same."""
-        provider = ArticleProvider()
-        param = _article_param(annotation)
-        ctx = make_resolution_context(url_kwargs={"slug": "routing"})
-        assert provider.static_can_handle(param) is expected
-        assert provider.can_handle(param, ctx) is expected
-
-    def test_provider_returns_none_for_missing_slug(self) -> None:
-        provider = ArticleProvider()
-        param = _article_param(DArticle[Article])
-        ctx = make_resolution_context(url_kwargs={})
-        assert provider.compile_resolve(param)(ctx) is None
-        assert provider.resolve(param, ctx) is None
-
-    def test_provider_compiled_filler_matches_resolve(
-        self, routing_doc: Article
-    ) -> None:
-        provider = ArticleProvider()
-        param = _article_param(DArticle[Article])
-        ctx = make_resolution_context(url_kwargs={"slug": routing_doc.slug})
-        assert provider.compile_resolve(param)(ctx) == routing_doc
-        assert provider.resolve(param, ctx) == routing_doc
-
-    def test_provider_paths_raise_404_for_unknown_slug(self) -> None:
-        provider = ArticleProvider()
-        param = _article_param(DArticle[Article])
-        ctx = make_resolution_context(url_kwargs={"slug": "nothing-here"})
-        fill = provider.compile_resolve(param)
-        with pytest.raises(Http404):
-            fill(ctx)
-        with pytest.raises(Http404):
-            provider.resolve(param, ctx)
-
-    def test_hybrid_backend_skips_aliases_when_catchall_absent(
-        self, routing_doc: Article
-    ) -> None:
-        unrelated = path("elsewhere/", lambda _request: None, name="elsewhere")
-        backend = HybridPageBackend(settings.NEXT_FRAMEWORK["PAGE_BACKENDS"][0])
-        with patch(
-            "wiki.backends.FilePageBackend.generate_urls", return_value=[unrelated]
-        ):
-            result = backend.generate_urls()
-        assert result == [unrelated]
-        assert not [
-            url
-            for url in result
-            if getattr(url, "name", "") == f"wiki_article_{routing_doc.slug}"
-        ]
 
 
 class TestValidationPreservesPreview:
@@ -653,7 +681,7 @@ class TestPageMetadata:
     def test_article_metadata_reads_the_context_row_without_a_query(
         self, next_client: NextClient, routing_doc: Article
     ) -> None:
-        """Only the two `DArticle` contexts hit the table, the callable adds none."""
+        """Only the two `DBySlug` contexts hit the table, the callable adds none."""
         next_client.get(routing_doc.get_absolute_url())
         with CaptureQueriesContext(connection) as captured:
             next_client.get(routing_doc.get_absolute_url())

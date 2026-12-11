@@ -1,5 +1,5 @@
 <header class="flex items-baseline justify-between">
-  <h2 class="text-lg font-semibold">{{ category.name }} products</h2>
+  <h2 class="text-lg font-semibold">{{ current_category.name }} products</h2>
   {% zone "catalog-count" %}
     <p class="text-sm text-muted-foreground">{{ total }} products</p>
   {% endzone %}

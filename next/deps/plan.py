@@ -10,9 +10,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from .context import ResolutionContext
+from .errors import UnansweredParameterError
 from .introspect import prepared_parameter
 from .providers import ParameterProvider
 from .runner import run_isolated
@@ -25,18 +26,17 @@ if TYPE_CHECKING:
 type ParameterFiller = Callable[[ResolutionContext], object]
 """The call the replay makes to fill one claimed parameter."""
 
+type Candidate = tuple[ParameterProvider, ParameterFiller]
+"""A provider deferring on a parameter and the filler it compiled for when it claims."""
+
 type ParameterPlan = tuple[
-    str,
-    tuple[ParameterProvider, ...],
-    object,
-    inspect.Parameter,
-    ParameterFiller | None,
+    str, tuple[Candidate, ...], object, inspect.Parameter, ParameterFiller | None
 ]
 """Name, candidates, fallback, parameter, and filler, replayed per call.
 
-A filler stands for the terminal provider that compiled it, so a parameter no signature
-settled is exactly one whose filler is None. A plain tuple rather than a named one,
-because `UNPACK_SEQUENCE` takes its fast path only for an exact tuple.
+A filler stands for the terminal provider that compiled it, or is an `Unanswered` for a
+parameter with no default that no signature settled, and None for one with a default.
+A plain tuple rather than a named one, as `UNPACK_SEQUENCE` is fast only on a tuple.
 """
 
 type InjectionPlan = tuple[ParameterPlan, ...]
@@ -135,20 +135,41 @@ def _filler(provider: ParameterProvider, param: inspect.Parameter) -> ParameterF
     return partial(provider.resolve, param)
 
 
+@dataclass(frozen=True, slots=True)
+class Unanswered:
+    """The filler of a parameter with no default that no provider claims for good.
+
+    The replay calls it only once every deferring provider declined, so it raises.
+    """
+
+    name: str
+
+    def __call__(self, context: ResolutionContext) -> NoReturn:
+        """Raise for the parameter, naming the closest key the call received."""
+        offered = (*context.context_data, *context.url_kwargs)
+        raise UnansweredParameterError(self.name, offered=offered)
+
+
+def _unclaimed(param: inspect.Parameter) -> ParameterFiller | None:
+    """Return the filler of an unclaimed parameter, None for one with a default."""
+    return Unanswered(param.name) if param.default is inspect.Parameter.empty else None
+
+
 def _claim(
     name: str, param: inspect.Parameter, providers: Sequence[ParameterProvider]
-) -> tuple[tuple[ParameterProvider, ...], ParameterProvider | None]:
+) -> tuple[tuple[Candidate, ...], ParameterProvider | None]:
     """Return the providers deferring on `param` and the one claiming it for good.
 
-    A third-party verdict outside the three-valued contract raises instead of guessing.
+    Each deferring provider compiles its filler here, once per parameter, and a
+    third-party verdict outside the three-valued contract raises instead of guessing.
     """
-    candidates: list[ParameterProvider] = []
+    candidates: list[Candidate] = []
     for provider in providers:
         verdict: object = provider.static_can_handle(param)
         if verdict is False:
             continue
         if verdict is None:
-            candidates.append(provider)
+            candidates.append((provider, _filler(provider, param)))
             continue
         if verdict is not True:
             msg = (
@@ -174,7 +195,7 @@ def compile_plan(
             continue
         param, fallback = prepared_parameter(name, raw, hints)
         candidates, terminal = _claim(name, param, providers)
-        filler = None if terminal is None else _filler(terminal, param)
+        filler = _unclaimed(param) if terminal is None else _filler(terminal, param)
         entries.append((name, candidates, fallback, param, filler))
     return tuple(entries)
 
@@ -212,28 +233,31 @@ def _blocks(provider: ParameterProvider, param: inspect.Parameter) -> bool:
 def replay(entry: ParameterPlan, context: ResolutionContext) -> object:
     """Fill one plan entry the way the sync replay does, outside its inlined loop."""
     _name, candidates, fallback, param, filler = entry
-    for provider in candidates:
+    for provider, claimed in candidates:
         if provider.can_handle(param, context):
-            return provider.resolve(param, context)
+            return claimed(context)
     return fallback if filler is None else filler(context)
 
 
 def _awaiting(
     param: inspect.Parameter,
-    candidates: tuple[ParameterProvider, ...],
+    candidates: tuple[Candidate, ...],
     afiller: AsyncParameterFiller,
 ) -> AsyncParameterFiller:
     """Return the async filler of `param`, asking its deferring providers first."""
     if not candidates:
         return afiller
-    claimants = tuple((provider, _blocks(provider, param)) for provider in candidates)
+    claimants = tuple(
+        (provider, claimed, _blocks(provider, param))
+        for provider, claimed in candidates
+    )
 
     async def fill(context: ResolutionContext) -> object:
-        for provider, blocks in claimants:
+        for provider, claimed, blocks in claimants:
             if provider.can_handle(param, context):
                 if blocks:
-                    return await run_isolated(partial(provider.resolve, param), context)
-                return provider.resolve(param, context)
+                    return await run_isolated(claimed, context)
+                return claimed(context)
         return await afiller(context)
 
     return fill
@@ -308,7 +332,7 @@ class _Reached:
         self,
         terminal: ParameterProvider | None,
         param: inspect.Parameter,
-        candidates: tuple[ParameterProvider, ...],
+        candidates: tuple[Candidate, ...],
     ) -> tuple[AsyncParameterFiller | None, tuple[Source, ...]]:
         """Ask `terminal` for an async filler and the keys filling `param` reaches.
 
@@ -396,9 +420,9 @@ def compile_async_plan(
         if afiller is not None:
             _awaited_after(steps, (name, _awaiting(param, candidates, afiller)))
             continue
-        filler = None if terminal is None else _filler(terminal, param)
+        filler = _unclaimed(param) if terminal is None else _filler(terminal, param)
         entry: ParameterPlan = (name, candidates, fallback, param, filler)
-        blocking = any(_blocks(provider, param) for provider in candidates) or (
+        blocking = any(_blocks(provider, param) for provider, _fill in candidates) or (
             terminal is not None and _blocks(terminal, param)
         )
         if blocking:
@@ -418,6 +442,7 @@ __all__ = [
     "Awaited",
     "AwaitedEntry",
     "Blocking",
+    "Candidate",
     "Colour",
     "InjectionPlan",
     "ParameterFiller",
@@ -425,6 +450,7 @@ __all__ = [
     "Planner",
     "Reach",
     "Source",
+    "Unanswered",
     "compile_async_plan",
     "compile_plan",
     "edge_deferred",

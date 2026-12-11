@@ -1,12 +1,11 @@
 """The process-wide permits that bound request-lane work under ASGI."""
 
 import asyncio
-import threading
 import time
 from collections import deque
 from contextlib import suppress
 
-from next.caches import FORK
+from next.caches import FORK, lock
 from next.conf.defer import defer_count
 
 
@@ -22,7 +21,7 @@ class RequestPermits:
     def __init__(self, limit: int) -> None:
         """Hold `limit` free permits and no waiter."""
         self.limit = limit
-        self._lock = threading.Lock()
+        self._lock = lock()
         self._free = limit
         self._waiters: deque[_Waiter] = deque()
 
@@ -86,7 +85,7 @@ class RequestPermits:
 
 
 _permits: dict[int, RequestPermits] = {}
-_permits_lock = threading.Lock()
+_permits_lock = lock()
 FORK.attach(_permits.clear)
 
 

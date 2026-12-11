@@ -42,9 +42,6 @@ E_COMPONENT_BACKEND_NOT_SUBCLASS: Final = CheckCode("next.components.E007")
 E_COMPONENT_BACKEND_NOT_STRING: Final = CheckCode("next.components.E008")
 """A component backend `BACKEND` value is not a string."""
 
-E_COMPONENT_DIRS_NOT_LIST: Final = CheckCode("next.components.E009")
-"""A component backend `DIRS` value is not a list."""
-
 E_COMPONENT_CONTEXT_UNCOLLECTED: Final = CheckCode("next.components.E010")
 """A `@component.context` registration binds to a file no component render collects.
 
@@ -94,6 +91,16 @@ the message names the callable and its file. `next.components.E013` stays silent
 that module, so the failure surfaces once.
 """
 
+E_COMPONENT_NAME_UNKNOWN: Final = CheckCode("next.components.E016")
+"""A `{% component %}` in a page, layout or component template names no component.
+
+The tag fails at render time, or renders nothing where errors stay quiet. The name is
+looked up from the page or the component template that holds the tag, as a render does.
+"""
+
+E_COMPONENT_DIRS_NOT_A_SEQUENCE: Final = CheckCode("next.components.E017")
+"""A component backend `DIRS` value is not a list or a tuple."""
+
 W_COMPONENT_DEFERRED_NO_LOADING: Final = CheckCode("next.components.W001")
 """A deferred component has no `loading.djx` and no default loading template.
 
@@ -138,12 +145,13 @@ __all__ = [
     "E_COMPONENT_BACKEND_NOT_STRING",
     "E_COMPONENT_BACKEND_NOT_SUBCLASS",
     "E_COMPONENT_CONTEXT_UNCOLLECTED",
-    "E_COMPONENT_DIRS_NOT_LIST",
+    "E_COMPONENT_DIRS_NOT_A_SEQUENCE",
     "E_COMPONENT_DIR_NOT_STRING",
     "E_COMPONENT_ERROR_SELF_REFERENCE",
     "E_COMPONENT_MODULE_IMPORT_FAILED",
     "E_COMPONENT_NAME_DUPLICATE",
     "E_COMPONENT_NAME_ROOT_CONFLICT",
+    "E_COMPONENT_NAME_UNKNOWN",
     "E_COMPONENT_USES_PAGES_CONTEXT",
     "W_COMPONENT_CONTEXT_RESERVED_PARAM",
     "W_COMPONENT_DEFERRED_NO_LOADING",

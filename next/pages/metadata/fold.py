@@ -8,6 +8,8 @@ from dataclasses import dataclass, fields, is_dataclass
 from operator import attrgetter
 from typing import Any, Final, cast
 
+from next.caches import pure_cache
+
 from .dicts import Text
 from .ld import Node, raw_id
 from .markers import MERGE_KEY, Crumb, Merge, Metadata, Segment
@@ -21,25 +23,17 @@ type Objects = tuple[Node | Mapping[str, object], ...]
 _OWN_FOLDS: Final = frozenset({"title", "breadcrumbs"})
 
 
-_STRATEGIES: dict[type, Strategies] = {}
-
-
+@pure_cache()
 def strategies(cls: type) -> Strategies:
     """Return each field of a metadata dataclass with the strategy that folds it.
 
     Computed once per class, and empty for a class that is not a dataclass.
     """
-    held = _STRATEGIES.get(cls)
-    if held is None:
-        held = _STRATEGIES[cls] = (
-            tuple(
-                (item.name, item.metadata.get(MERGE_KEY, Merge.REPLACE))
-                for item in fields(cls)
-            )
-            if is_dataclass(cls)
-            else ()
-        )
-    return held
+    if not is_dataclass(cls):
+        return ()
+    return tuple(
+        (item.name, item.metadata.get(MERGE_KEY, Merge.REPLACE)) for item in fields(cls)
+    )
 
 
 _FIELDS: Final[Strategies] = tuple(
@@ -140,8 +134,8 @@ def _merge_values(
 
 def _deep(older: object, newer: object, path: str, replaced: frozenset[str]) -> object:
     """Merge two blocks of one class field by field, else let the nearer one win."""
-    cls = type(newer)
-    held = strategies(cls) if type(older) is cls else ()
+    cls: type = type(newer)
+    held = strategies(cls) if type(older) is type(newer) else ()
     if not held:
         return newer
     names = [name for name, _strategy in held]
@@ -287,7 +281,8 @@ def _trace(
     """Record `source` as the origin of every key `value` sets under `path`."""
     if _unset(value):
         return
-    inner_strategies = strategies(type(value)) if strategy is Merge.DEEP else ()
+    kind: type = type(value)
+    inner_strategies = strategies(kind) if strategy is Merge.DEEP else ()
     if inner_strategies:
         origins.pop(path, None)
         for name, inner in inner_strategies:

@@ -173,9 +173,12 @@ def serve_development(
     serve(server, app, host=host, port=port, options=options)
 
 
-def display_host(host: str, *, ipv6: bool) -> str:
-    """Return the host as the banner shows it, a numeric one as the socket reads it."""
-    if ipv6:
+def display_host(host: str) -> str:
+    """Return the host as the banner shows it, a numeric one as the socket reads it.
+
+    An IPv6 address is the one host with a colon, and a URL brackets it.
+    """
+    if ":" in host:
         return f"[{host}]"
     try:
         return socket.inet_ntoa(socket.inet_aton(host))

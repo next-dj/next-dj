@@ -9,8 +9,8 @@ from types import MappingProxyType
 from typing import Final, Literal, TypeGuard
 
 from next.caches import IdentityMemo
+from next.conf.durations import MAX_DURATION, parse_duration
 from next.errors import DurationError
-from next.utils import MAX_DURATION, parse_duration
 
 from .merge import FROZEN_DEFAULTS
 from .settings import next_framework_settings
@@ -30,8 +30,6 @@ from .shapes import (
 
 
 SCOPE: Final = "DEFER"
-
-type DeadlineMode = Literal["state", "always", False]
 
 
 def _seconds(*, positive: bool = False) -> Usable:
@@ -88,14 +86,6 @@ def _age(value: object) -> bool:
 
 def _streams(value: object) -> bool:
     return value == "auto" or _ONE_UP(value)
-
-
-_DEADLINE_MODES: Final = choice(("state", "always", False))
-
-
-def deadline_choice(value: object) -> TypeGuard[DeadlineMode]:
-    """Whether `value` is a `DEADLINE_TO_DB` mode."""
-    return _DEADLINE_MODES.usable(value)
 
 
 def _pattern(value: object) -> bool:
@@ -192,7 +182,7 @@ SHAPE: Final = Section(
         "DEADLINE": Shape(
             _seconds(positive=True), "a duration above 0, in seconds or as '2s'"
         ),
-        "DEADLINE_TO_DB": _DEADLINE_MODES,
+        "DEADLINE_CARRIER": _backend("next.defer.SessionDeadline", {}),
         "WRITE_GRACE": _WAIT,
         "WRITE_TIMEOUT": Shape(
             _seconds(positive=True), "a duration above 0, in seconds or as '2s'"
@@ -350,11 +340,6 @@ def backend_paths(key: Literal["THREAD_STATE", "CONNECTION_STATE"]) -> tuple[str
     return tuple(defer_read(texts, key))
 
 
-def deadline_mode() -> DeadlineMode:
-    """Return `DEADLINE_TO_DB`, how the job deadline reaches the database."""
-    return defer_read(deadline_choice, "DEADLINE_TO_DB")
-
-
 def parallel() -> bool:
     """Return `EXECUTOR["PARALLEL"]`, False keeping jobs on the request."""
     return defer_read(flag, "EXECUTOR", "PARALLEL")
@@ -373,13 +358,10 @@ def thread_local_middleware() -> tuple[str, ...]:
 __all__ = [
     "SCOPE",
     "SHAPE",
-    "DeadlineMode",
     "backend_count",
     "backend_option",
     "backend_paths",
     "backend_seconds",
-    "deadline_choice",
-    "deadline_mode",
     "defer_count",
     "defer_option",
     "defer_read",

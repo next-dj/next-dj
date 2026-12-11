@@ -12,7 +12,7 @@ The project needs them to behave like plain Django pages at once, and ideally wi
 Solution
 --------
 
-Two settings take the boundaries back to a plain page and take effect when the processes restart.
+The settings below take the boundaries back to a plain page and take effect when the processes restart.
 A ``DeliveryPolicy`` of the project that reads a flag the processes share switches streaming off without a restart.
 Boundaries that the browser fetches on its own need the proxy or ``EPOCH``, since no server-side policy decides them.
 
@@ -28,7 +28,7 @@ The jobs still run on the pool, the response waits for the last of them or for `
 A partial request is answered whole too, as the page tells the client runtime that no stream comes.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {"DELIVERY": {"OPTIONS": {"STREAM": False}}},
@@ -42,7 +42,7 @@ No pool thread starts and no database connection beyond that of the request open
 A page then takes the sum of its boundaries, streamed or inline as the policy decides.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {"EXECUTOR": {"PARALLEL": False}},
@@ -50,8 +50,8 @@ A page then takes the sum of its boundaries, streamed or inline as the policy de
 
 A project that keeps the pool but needs fewer connections lowers ``DEFER["EXECUTOR"]["OPTIONS"]["MAX_WORKERS"]`` instead.
 
-Both settings together render a page the way a view without boundaries does.
-``ROUTER["ENABLED"]`` and ``COMPRESSION["ENABLED"]`` are the switches of the other two features, and each is read from the settings like the two above.
+Together the settings above render a page the way a view without boundaries does.
+``ROUTER["ENABLED"]`` and ``COMPRESSION["ENABLED"]`` are the switches of the router and of compression, and each is read from the settings like the ones above.
 
 Shed client-trip boundaries
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -102,7 +102,7 @@ The subclass keeps every row of the shipped policy and adds one.
            return not cache.get(SWITCH) and super().streams_partials(request)
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "DEFER": {"DELIVERY": {"BACKEND": "config.policy.SwitchedDeliveryPolicy"}},

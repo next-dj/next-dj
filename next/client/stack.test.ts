@@ -220,6 +220,7 @@ describe("the stack before its chunk loads", () => {
       head: vi.fn(),
       size: vi.fn(() => 2),
       popstate: vi.fn(),
+      applied: vi.fn(),
       _reset: vi.fn(),
     } satisfies Layers;
     const opened = stack.open(null);
@@ -244,5 +245,7 @@ describe("the stack before its chunk loads", () => {
     expect(layers.head).toHaveBeenCalledWith({ title: "T" }, undefined);
     expect(layers.popstate).toHaveBeenCalledTimes(1);
     expect(layers.open).toHaveBeenCalledWith(null, undefined, undefined);
+    stack.applied();
+    expect(layers.applied).toHaveBeenCalledTimes(1);
   });
 });

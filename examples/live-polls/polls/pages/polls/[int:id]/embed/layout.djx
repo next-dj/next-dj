@@ -7,7 +7,7 @@
     <h1 class="text-lg font-semibold tracking-tight text-foreground">{{ poll.question }}</h1>
     {% template %}
     <p class="text-xs text-muted-foreground">
-      <a href="/polls/{{ poll.pk }}/" target="_top" class="hover:text-foreground">Open the full poll</a>
+      <a href="{% url 'next:page_polls_int_id' id=poll.pk %}" target="_top" class="hover:text-foreground">Open the full poll</a>
     </p>
   </main>
   {% collect_scripts %}

@@ -1,11 +1,13 @@
 from datetime import UTC, datetime, timedelta
 
-from django.core.cache import cache
+from next_dj_examples_shared.counters import CacheCounters
 
 
 PREFIX = "obs:metric:"
-INDEX_KEY = f"{PREFIX}__index__"
-BUCKET_PREFIX = f"{PREFIX}bucket:"
+BUCKET = "bucket:"
+STORE = CacheCounters(PREFIX)
+INDEX_KEY = STORE.index_key
+BUCKET_PREFIX = STORE.key(BUCKET)
 
 BUCKET_TTL_SECONDS = 3700
 
@@ -42,63 +44,25 @@ def _floor_minute(moment: datetime) -> str:
     return moment.replace(second=0, microsecond=0).strftime(_MINUTE_FORMAT)
 
 
-def _full_key(kind: str, key: str) -> str:
-    return f"{PREFIX}{kind}:{key}"
-
-
-def _bucket_key(kind: str, key: str, minute_iso: str) -> str:
-    return f"{BUCKET_PREFIX}{kind}:{key}:{minute_iso}"
-
-
-def _track(full_key: str) -> None:
-    """Record `full_key` in the index used by `read_all` and `flush`.
-
-    The index never expires, or idle time would drop it while its entries live on.
-    """
-    index = cache.get(INDEX_KEY) or set()
-    if full_key not in index:
-        index = set(index)
-        index.add(full_key)
-        cache.set(INDEX_KEY, index, timeout=None)
-
-
-def _atomic_bump(full: str, by: int, *, ttl: int | None = None) -> int:
-    """Add `by` to the counter at `full`, seeding atomically when missing.
-
-    A `ttl` of `None` never expires, the right behaviour for a cumulative counter.
-    """
-    if cache.add(full, by, timeout=ttl):
-        _track(full)
-        return int(by)
-    new_value = cache.incr(full, by)
-    _track(full)
-    return int(new_value)
-
-
 def incr(kind: str, key: str, by: int = 1) -> int:
     """Add `by` to the cumulative counter and to the current minute bucket.
 
     Returns the new cumulative value.
     """
-    cumulative = _atomic_bump(_full_key(kind, key), by)
-    _atomic_bump(
-        _bucket_key(kind, key, _floor_minute(_now())), by, ttl=BUCKET_TTL_SECONDS
-    )
+    cumulative = STORE.bump(f"{kind}:{key}", by)
+    minute = _floor_minute(_now())
+    STORE.bump(f"{BUCKET}{kind}:{key}:{minute}", by, ttl=BUCKET_TTL_SECONDS)
     return cumulative
 
 
 def read_all() -> dict[tuple[str, str], int]:
     """Return every cumulative counter as a `(kind, key) -> value` mapping."""
     out: dict[tuple[str, str], int] = {}
-    for full in cache.get(INDEX_KEY) or set():
-        if full.startswith(BUCKET_PREFIX):
+    for name, value in STORE.read().items():
+        if name.startswith(BUCKET):
             continue
-        without_prefix = full[len(PREFIX) :]
-        kind, _, key = without_prefix.partition(":")
-        value = cache.get(full)
-        if value is None:
-            continue
-        out[(kind, key)] = int(value)
+        kind, _, key = name.partition(":")
+        out[(kind, key)] = value
     return out
 
 
@@ -113,27 +77,15 @@ def read_window(kind: str, minutes: int) -> dict[str, int]:
     Only expired bucket entries leave the index, so a narrow window evicts nothing live.
     """
     cutoff = _now() - timedelta(minutes=minutes)
-    index = cache.get(INDEX_KEY) or set()
-    pruned = set(index)
+    buckets = [name for name in STORE.names() if name.startswith(f"{BUCKET}{kind}:")]
+    live = STORE.read(buckets)
+    STORE.forget(name for name in buckets if name not in live)
     out: dict[str, int] = {}
-    for full in index:
-        if not full.startswith(BUCKET_PREFIX):
-            continue
-        tail = full[len(BUCKET_PREFIX) :]
-        full_kind, _, rest = tail.partition(":")
-        if full_kind != kind:
-            continue
-        key, _, minute_iso = rest.rpartition(":")
+    for name, value in live.items():
+        key, _, minute_iso = name[len(BUCKET) + len(kind) + 1 :].rpartition(":")
         ts = datetime.strptime(minute_iso, _MINUTE_FORMAT).replace(tzinfo=UTC)
-        value = cache.get(full)
-        if value is None:
-            pruned.discard(full)
-            continue
-        if ts < cutoff:
-            continue
-        out[key] = out.get(key, 0) + int(value)
-    if pruned != index:
-        cache.set(INDEX_KEY, pruned, timeout=None)
+        if ts >= cutoff:
+            out[key] = out.get(key, 0) + value
     return out
 
 
@@ -183,18 +135,11 @@ def flush() -> list[tuple[str, str, int]]:
 
     Bucket entries drain too, but only cumulative triples come back, sorted by kind.
     """
-    index = cache.get(INDEX_KEY) or set()
     rows: list[tuple[str, str, int]] = []
-    for full in index:
-        value = cache.get(full)
-        cache.delete(full)
-        if value is None:
+    for name, value in STORE.drain().items():
+        if name.startswith(BUCKET):
             continue
-        if full.startswith(BUCKET_PREFIX):
-            continue
-        without_prefix = full[len(PREFIX) :]
-        kind, _, key = without_prefix.partition(":")
-        rows.append((kind, key, int(value)))
-    cache.delete(INDEX_KEY)
+        kind, _, key = name.partition(":")
+        rows.append((kind, key, value))
     rows.sort(key=lambda row: (row[0], row[1]))
     return rows

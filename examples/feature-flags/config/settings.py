@@ -8,7 +8,7 @@ SECRET_KEY = "django-insecure-feature-flags-replace-me"
 
 DEBUG = True
 
-ALLOWED_HOSTS: list[str] = ["*"]
+ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "testserver"]
 
 INSTALLED_APPS = [
     "django.contrib.auth",
@@ -35,7 +35,7 @@ ROOT_URLCONF = "config.urls"
 
 TEMPLATES = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {
@@ -71,6 +71,11 @@ STATIC_URL = "static/"
 SHARED_DIR = BASE_DIR.parent / "_shared"
 sys.path.insert(0, str(SHARED_DIR))
 STATICFILES_DIRS = [SHARED_DIR / "static"]
+STATICFILES_FINDERS = [
+    "django.contrib.staticfiles.finders.FileSystemFinder",
+    "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+    "next.assets.NextStaticFilesFinder",
+]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -91,7 +96,7 @@ NEXT_FRAMEWORK = {
             "COMPONENTS_DIR": "_components",
         }
     ],
-    "STATIC_VERSION": "v1",
+    "ASSET_VERSION": "v1",
     "SITE": {"URL": "https://flags.example", "NAME": "next.dj flags"},
     "METADATA": {
         "DEFAULTS": {

@@ -3,7 +3,6 @@ from unittest import mock
 
 import pytest
 from django.core.exceptions import PermissionDenied
-from django.test import Client
 
 from next.pages.loaders import load_python_module_memo
 from next.partial import lifecycle as partial_lifecycle
@@ -86,9 +85,30 @@ class TestUnifiedViewBodyResolution:
                 'template = "<h1>attr body</h1>"', "<h1>attr body</h1>", id="attr"
             ),
             pytest.param(
-                "def render(request, **kwargs):\n    return '<p>rendered</p>'\n",
-                "<p>rendered</p>",
+                "def render(request, **kwargs):\n    return '<p>{{ x }}</p>'\n",
+                "&lt;p&gt;{{ x }}&lt;/p&gt;",
                 id="render-str",
+            ),
+            pytest.param(
+                "from django.utils.safestring import mark_safe\n"
+                "def render(request, **kwargs):\n"
+                "    return mark_safe('<p>{{ x }}</p>')\n",
+                "<p>{{ x }}</p>",
+                id="render-safe",
+            ),
+            pytest.param(
+                "from next.djx import Template\n"
+                "BODY = Template('<p>{{ 2|add:2 }}</p>')\n"
+                "def render(request, **kwargs):\n    return BODY\n",
+                "<p>4</p>",
+                id="render-template",
+            ),
+            pytest.param(
+                "from django.template import engines\n"
+                "def render(request, **kwargs):\n"
+                "    return engines.all()[0].from_string('<p>{{ 1|add:1 }}</p>')\n",
+                "<p>2</p>",
+                id="render-backend-template",
             ),
             pytest.param("", "", id="empty"),
         ],
@@ -162,7 +182,7 @@ class TestUnifiedViewBodyResolution:
         )
 
         view = unified_view(page_instance, page_file)
-        with pytest.raises(TypeError, match="must return str or HttpResponse"):
+        with pytest.raises(TypeError, match="must return a str, a compiled Template"):
             view(build_page_request())
 
     def test_render_raising_propagates(self, page_instance, tmp_path) -> None:
@@ -184,7 +204,7 @@ class TestUnifiedViewBodyResolution:
         page_file.write_text(
             'template = "<p>from-attr</p>"\n'
             "def render(request, **kwargs):\n"
-            "    return '<p>from-render</p>'\n"
+            "    return 'from-render'\n"
         )
 
         view = unified_view(page_instance, page_file)
@@ -273,9 +293,7 @@ class TestZoneTickOnTheResolvingBranch:
         self, page_instance, tmp_path
     ) -> None:
         """A body built per request has no compiled source to render a zone from."""
-        page_file = write_dynamic_page(
-            tmp_path, returns="'{% zone \"z\" %}x{% endzone %}'"
-        )
+        page_file = write_dynamic_page(tmp_path, body='{% zone "z" %}x{% endzone %}')
 
         response = unified_view(page_instance, page_file)(build_zone_request("z"))
 
@@ -357,8 +375,8 @@ class TestPlainPageRequest:
         ):
             yield reads
 
-    def test_page_renders_in_full(self, intent_reads) -> None:
-        response = Client().get("/zoned/")
+    def test_page_renders_in_full(self, intent_reads, client) -> None:
+        response = client.get("/zoned/")
         assert response.status_code == 200
         assert b"<h1>zoned page</h1>" in response.content
 
@@ -386,8 +404,10 @@ class TestFullPageResponseDeclaresItsNegotiation:
         varied = {value.strip() for value in response.headers["Vary"].split(",")}
         assert set(VARY_HEADERS) <= varied
 
-    def test_a_page_short_circuiting_with_a_redirect_is_left_alone(self) -> None:
-        response = Client().get("/redirecting/")
+    def test_a_page_short_circuiting_with_a_redirect_is_left_alone(
+        self, client
+    ) -> None:
+        response = client.get("/redirecting/")
         varied = {name.strip().lower() for name in response.get("Vary", "").split(",")}
         assert response.status_code == 302
         assert varied.isdisjoint(name.lower() for name in VARY_HEADERS)
@@ -422,13 +442,13 @@ class TestRenderArgumentNamesAsUrlKwargs:
     ) -> None:
         page_file = tmp_path / "page.py"
         page_file.write_text(
-            f"def render({name}: str) -> str:\n    return '<p>' + {name}\n"
+            f"def render({name}: str) -> str:\n    return '<' + {name}\n"
         )
         view = unified_view(page_instance, page_file)
 
         response = view(build_page_request(), **{name: "v"})
 
-        assert response.content.decode() == "<p>v"
+        assert response.content.decode() == "&lt;v"
 
     @pytest.mark.parametrize("name", _RENDER_ARGUMENT_NAMES)
     def test_a_zone_tick_renders_the_value(self, page_instance, tmp_path, name) -> None:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 from django.template import Context as DjangoTemplateContext
 
+from next.assets.collector import default_placeholders
 from next.caches import PageCache
 from next.diagnostics import degraded_status
 from next.pages.boundaries import Caught, boundary_scope
@@ -14,7 +15,6 @@ from next.pages.manager import defers, page
 from next.pages.nodes import PageBoundaryNode, contained_by, enclosing, failed_by
 from next.ports import render_deferred
 from next.seeding import seed_collector
-from next.static.collector import default_placeholders
 
 from .errors import UnknownZoneError
 from .layers import stash_layers
@@ -30,8 +30,8 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.template import Template
 
+    from next.assets import AssetCollector
     from next.pages.loaders import BoundaryChain
-    from next.static import StaticCollector
 
     from .registry import ZoneInfo
 
@@ -49,23 +49,23 @@ class ZoneRenderResult:
 
     html: dict[str, str]
     bodies: dict[str, str]
-    collector: "StaticCollector"
+    collector: "AssetCollector"
     context: dict[str, object] = field(default_factory=dict)
     failed: bool = False
 
     def url_assets(self) -> "Iterator[tuple[str, str]]":
         """Yield the (kind, url) pair of each collected asset that has a URL."""
         for slot in default_placeholders:
-            for static_asset in self.collector.assets_in_slot(slot.name):
-                if static_asset.url:
-                    yield static_asset.kind, static_asset.url
+            for asset in self.collector.assets_in_slot(slot.name):
+                if asset.url:
+                    yield asset.kind, asset.url
 
     def inline_assets(self) -> "Iterator[tuple[str, str]]":
         """Yield the (kind, inline body) of each collected inline asset."""
         for slot in default_placeholders:
-            for static_asset in self.collector.assets_in_slot(slot.name):
-                if static_asset.inline is not None:
-                    yield static_asset.kind, static_asset.inline
+            for asset in self.collector.assets_in_slot(slot.name):
+                if asset.inline is not None:
+                    yield asset.kind, asset.inline
 
     def js_context_delta(self) -> dict[str, object]:
         """Return the zone js-context as wire-ready values for a context patch."""
@@ -210,7 +210,7 @@ def _rendered_zones(
 
 def _assembled(
     around: "Callable[[Callable[[], str]], str] | None",
-    collector: "StaticCollector",
+    collector: "AssetCollector",
     request: "HttpRequest",
     render: "Callable[[], str]",
 ) -> str:

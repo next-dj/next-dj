@@ -14,7 +14,7 @@ _BACKEND_LIST_KEYS = frozenset(
     {
         "PAGE_BACKENDS",
         "COMPONENT_BACKENDS",
-        "STATIC_BACKENDS",
+        "ASSET_BACKENDS",
         "FORM_ACTION_BACKENDS",
         "PARTIAL_BACKENDS",
     }

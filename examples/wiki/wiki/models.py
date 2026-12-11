@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
@@ -10,10 +10,20 @@ from django.utils.text import Truncator
 from next.urls import page_reverse
 
 
+if TYPE_CHECKING:
+    from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
+
+
 SLUG_RE = r"^[a-z0-9][a-z0-9-]*$"
 RESERVED_SLUGS = frozenset({"docs", "articles", "search", "wiki"})
 SUMMARY_CHARS = 160
 INLINE_MARKUP = str.maketrans("", "", "*_`")
+
+
+class ArticleQuerySet(models.QuerySet):
+    def visible_to(self, user: AbstractBaseUser | AnonymousUser) -> Self:
+        """Return every article, since nobody signs in and the lock is the edit rule."""
+        return self.all()
 
 
 class Article(models.Model):
@@ -28,6 +38,8 @@ class Article(models.Model):
     locked = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ArticleQuerySet.as_manager()
 
     class Meta:
         ordering: ClassVar = ["-updated_at"]

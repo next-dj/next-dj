@@ -1,22 +1,23 @@
-import importlib.util
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
 
 import pytest
-from access.backends import _safe_form_payload, _step_from_origin
+from access import services
+from access.backends import _origin_step, _safe_form_payload
 from access.forms import POLICY_FIELD, AcknowledgedStep
 from access.models import AccessRequest, AuditEntry
 from access.signals import _on_form_access_denied
 from django.contrib.sessions.backends.db import SessionStore
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from django.http import HttpRequest, QueryDict
 
+from next.forms.manager import form_action_manager
 from next.forms.signals import (
     action_dispatched,
     form_access_denied,
     form_validation_failed,
 )
+from next.testing import loaded_module
 
 
 pytestmark = pytest.mark.django_db
@@ -26,40 +27,42 @@ EXAMPLE_ROOT = Path(__file__).resolve().parent.parent
 PAGES_ROOT = EXAMPLE_ROOT / "access" / "pages"
 
 
-def _load(path: Path, name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+_COMPONENTS = PAGES_ROOT / "_components"
+_STEP_COMPONENTS = PAGES_ROOT / "request" / "[step]" / "_components"
+
+_progress = loaded_module(_STEP_COMPONENTS / "progress_bar" / "component.py")
+_audit_row = loaded_module(_COMPONENTS / "audit_row" / "component.py")
+_step_section = loaded_module(_STEP_COMPONENTS / "step_section" / "component.py")
+_audit_totals = loaded_module(_COMPONENTS / "audit_totals" / "component.py")
+
+WIZARD_ACTION = "access_request_wizard"
+STEP_NAMES = ("identity", "scope", "approval")
+FILING = {
+    "full_name": "Ada Lovelace",
+    "email": "ada@example.com",
+    "team": "Computing",
+    "project_slug": "engine",
+    "reason": "reads",
+    "expires_in_days": 7,
+}
 
 
-_step_page = _load(PAGES_ROOT / "request" / "[step]" / "page.py", "audit_step_page")
-_progress = _load(
-    PAGES_ROOT / "request" / "[step]" / "_components" / "progress_bar" / "component.py",
-    "audit_progress_bar",
-)
-_audit_row = _load(
-    PAGES_ROOT / "_components" / "audit_row" / "component.py", "audit_audit_row"
-)
-_step_section = _load(
-    PAGES_ROOT / "request" / "[step]" / "_components" / "step_section" / "component.py",
-    "audit_step_section",
-)
-_audit_totals = _load(
-    PAGES_ROOT / "_components" / "audit_totals" / "component.py", "audit_audit_totals"
-)
+def _wizard_class():
+    return form_action_manager.require_action_meta(WIZARD_ACTION).wizard_class
+
+
+def _step_form(name: str):
+    return dict(_wizard_class().Meta.steps)[name]
 
 
 def _wizard(step: str, stored: dict[str, dict[str, object]] | None = None):
     request = HttpRequest()
     request.session = SessionStore()
-    wizard = _step_page.AccessRequestWizard(
+    wizard = _wizard_class()(
         request=request, url_kwargs={"step": step}, base_path=f"/request/{step}/"
     )
     for name, data in (stored or {}).items():
-        wizard.save_step(name, data)
+        wizard.save_step(name, {key: (str(value),) for key, value in data.items()})
     return wizard
 
 
@@ -124,7 +127,7 @@ class TestSafeFormPayload:
 
 
 class TestStepFromOrigin:
-    """`_step_from_origin` recovers the wizard step from the origin URL."""
+    """`_origin_step` reads the wizard step off the resolved origin page."""
 
     @staticmethod
     def _request(origin: str | None) -> HttpRequest:
@@ -154,7 +157,7 @@ class TestStepFromOrigin:
         ],
     )
     def test_step_from_origin(self, origin, expected) -> None:
-        assert _step_from_origin(self._request(origin)) == expected
+        assert _origin_step(self._request(origin)) == expected
 
 
 class TestModelStr:
@@ -191,25 +194,22 @@ class TestWizardSteps:
     @pytest.mark.parametrize(
         ("step", "expected_fields"),
         [
-            (_step_page.IdentityStep, ["full_name", "email", "team"]),
-            (_step_page.ScopeStep, ["project_slug", "reason", "expires_in_days"]),
-            (_step_page.ApprovalStep, []),
+            ("identity", ["full_name", "email", "team"]),
+            ("scope", ["project_slug", "reason", "expires_in_days"]),
+            ("approval", []),
         ],
-        ids=["identity", "scope", "approval"],
     )
     def test_step_owns_its_own_fields(self, step, expected_fields) -> None:
-        data_fields = [name for name in step.base_fields if name != POLICY_FIELD]
+        base_fields = _step_form(step).base_fields
+        data_fields = [name for name in base_fields if name != POLICY_FIELD]
         assert data_fields == expected_fields
 
-    @pytest.mark.parametrize(
-        "step",
-        [_step_page.IdentityStep, _step_page.ScopeStep, _step_page.ApprovalStep],
-        ids=["identity", "scope", "approval"],
-    )
+    @pytest.mark.parametrize("step", STEP_NAMES)
     def test_every_step_carries_the_acknowledgement_field(self, step) -> None:
-        assert POLICY_FIELD in step.base_fields
-        assert step.base_fields[POLICY_FIELD].required is False
-        assert step.base_fields[POLICY_FIELD].initial is True
+        base_fields = _step_form(step).base_fields
+        assert POLICY_FIELD in base_fields
+        assert base_fields[POLICY_FIELD].required is False
+        assert base_fields[POLICY_FIELD].initial is True
 
     @pytest.mark.parametrize(
         ("posted", "expected"),
@@ -219,11 +219,11 @@ class TestWizardSteps:
     def test_the_acknowledgement_renders_from_the_posted_data(
         self, posted, expected
     ) -> None:
-        form = _step_page.IdentityStep(data=posted)
+        form = _step_form("identity")(data=posted)
         assert ("checked" in str(form[POLICY_FIELD])) is expected
 
     def test_an_unbound_step_renders_the_acknowledgement_ticked(self) -> None:
-        assert "checked" in str(_step_page.IdentityStep()[POLICY_FIELD])
+        assert "checked" in str(_step_form("identity")()[POLICY_FIELD])
 
     def test_the_acknowledgement_is_not_owned_by_any_section(self) -> None:
         wizard = _wizard("identity")
@@ -232,8 +232,8 @@ class TestWizardSteps:
         assert owned["approval"] == []
 
     def test_wizard_declares_three_ordered_steps(self) -> None:
-        names = [name for name, _ in _step_page.AccessRequestWizard.Meta.steps]
-        assert names == ["identity", "scope", "approval"]
+        names = [name for name, _ in _wizard_class().Meta.steps]
+        assert names == list(STEP_NAMES)
 
 
 class TestWizardPermissionHook:
@@ -259,7 +259,7 @@ class TestWizardPermissionHook:
         request = self._request(
             acknowledged=acknowledged, validation_probe=validation_probe
         )
-        assert _step_page.AccessRequestWizard.check_permissions(request) is expected
+        assert _wizard_class().check_permissions(request) is expected
 
     @pytest.mark.parametrize(
         ("posted", "expected"),
@@ -442,21 +442,21 @@ class TestStepFormValidation:
     """The model-backed steps validate only their own fields."""
 
     def test_identity_step_requires_email(self) -> None:
-        form = _step_page.IdentityStep(
+        form = _step_form("identity")(
             data={"full_name": "Ada", "email": "", "team": "Computing"}
         )
         assert not form.is_valid()
         assert "email" in form.errors
 
     def test_scope_step_accepts_valid_payload(self) -> None:
-        form = _step_page.ScopeStep(
+        form = _step_form("scope")(
             data={"project_slug": "engine", "reason": "reads", "expires_in_days": "7"}
         )
         assert form.is_valid()
         assert form.cleaned_data["project_slug"] == "engine"
 
     def test_approval_step_is_always_valid(self) -> None:
-        form = _step_page.ApprovalStep(data={})
+        form = _step_form("approval")(data={})
         assert form.is_valid()
         assert form.cleaned_data == {POLICY_FIELD: False}
 
@@ -494,7 +494,7 @@ class TestStepSectionStates:
 
     def test_invalid_active_step_reports_errors_state(self) -> None:
         wizard = _wizard("identity")
-        form = _step_page.IdentityStep(data={"full_name": "", "email": "", "team": ""})
+        form = _step_form("identity")(data={"full_name": "", "email": "", "team": ""})
         form.is_valid()
         built = self._by_key(_step_section.sections(form, wizard))
         identity = built["identity"]
@@ -612,25 +612,50 @@ class TestAuditTotals:
 
 
 class TestReceipt:
-    """The receipt reads one set of lines in both formats, gated on the filing row."""
+    """The receipt reads one set of lines in both formats, gated on the receipt row."""
 
-    def test_filings_keep_only_linked_backend_dispatches(
+    def test_receipts_keep_only_the_receipt_rows(
         self, create_access_request, create_audit_entry
     ) -> None:
         linked = create_access_request()
-        filing = create_audit_entry(request=linked)
-        create_audit_entry()
-        create_audit_entry(request=linked, source=AuditEntry.SOURCE_SIGNAL)
+        receipt = create_audit_entry(
+            request=linked,
+            kind=AuditEntry.KIND_RECEIPT_ISSUED,
+            source=AuditEntry.SOURCE_SERVICE,
+        )
+        create_audit_entry(request=linked)
         create_audit_entry(request=linked, kind=AuditEntry.KIND_REQUEST_STARTED)
-        assert list(AuditEntry.objects.filings()) == [filing]
+        assert list(AuditEntry.objects.receipts()) == [receipt]
 
-    def test_a_request_is_filed_once_its_dispatch_is_linked(
+    def test_a_request_is_filed_once_its_receipt_exists(
         self, create_access_request, create_audit_entry
     ) -> None:
         access_request = create_access_request()
         assert access_request.is_filed() is False
         create_audit_entry(request=access_request)
+        assert access_request.is_filed() is False
+        create_audit_entry(
+            request=access_request,
+            kind=AuditEntry.KIND_RECEIPT_ISSUED,
+            source=AuditEntry.SOURCE_SERVICE,
+        )
         assert access_request.is_filed() is True
+
+    def test_the_service_files_the_request_and_its_receipt_together(self) -> None:
+        filed = services.create_access_request(**FILING)
+        receipt = AuditEntry.objects.get(request=filed)
+        assert receipt.kind == AuditEntry.KIND_RECEIPT_ISSUED
+        assert receipt.source == AuditEntry.SOURCE_SERVICE
+        assert filed.is_filed() is True
+
+    def test_a_failed_receipt_leaves_no_request_behind(self, monkeypatch) -> None:
+        def refuse(**fields):
+            raise IntegrityError
+
+        monkeypatch.setattr(AuditEntry.objects, "create", refuse)
+        with pytest.raises(IntegrityError):
+            services.create_access_request(**FILING)
+        assert not AccessRequest.objects.exists()
 
     def test_the_text_receipt_aligns_every_value(self, create_access_request) -> None:
         access_request = create_access_request(expires_in_days=1)

@@ -14,7 +14,7 @@ from tests.support import partial_request
 
 _SITE_PAGES = Path(__file__).resolve().parent.parent / "site_pages"
 _ZONED_PAGE = _SITE_PAGES / "zoned" / "page.py"
-_REDIRECTING_PAGE = _SITE_PAGES / "redirecting" / "page.py"
+_GUARDED_PAGE = _SITE_PAGES / "guarded" / "page.py"
 _GUARD_WIZARD_PAGE = _SITE_PAGES / "guardwizard" / "[step]" / "page.py"
 
 
@@ -22,16 +22,16 @@ class TestOriginZoneAuthorization:
     """A posted origin whose page denies the request never morphs its zone."""
 
     def test_denying_origin_raises_not_authorized(self) -> None:
-        patches = Patches(partial_request(origin="/redirecting/"))
+        patches = Patches(partial_request(origin="/guarded/"))
         with pytest.raises(ForeignPageNotAuthorizedError) as exc:
-            patches.morph(zone="alpha")
-        assert exc.value.page_path == _REDIRECTING_PAGE
-        assert exc.value.status_code == 302
+            patches.morph(zone="guarded-zone")
+        assert exc.value.page_path == _GUARDED_PAGE
+        assert exc.value.status_code == 403
 
     def test_no_op_is_recorded_on_the_denial(self) -> None:
-        patches = Patches(partial_request(origin="/redirecting/"))
+        patches = Patches(partial_request(origin="/guarded/"))
         with pytest.raises(ForeignPageNotAuthorizedError):
-            patches.morph(zone="alpha")
+            patches.morph(zone="guarded-zone")
         assert patches.envelope().ops == ()
 
     def test_unresolvable_origin_still_raises_runtime_error(self) -> None:
@@ -49,19 +49,21 @@ class TestAuthorizingOriginStillMorphs:
         assert op["target"] == {"zone": "alpha"}
         assert op["html"] == '<div data-next-zone="alpha"><p>alpha hi</p></div>'
 
-    def test_origin_authorization_runs_once_per_builder(
+    def test_origin_admission_is_asked_once_per_builder(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls: list[Path] = []
-        original = patches_module.page_manager.authorization_outcome
+        calls: list[tuple[Path, str | None]] = []
+        original = patches_module.page_manager.admits
 
-        def _spy(page_path, request, visit_url, url_kwargs=None):
-            calls.append(page_path)
-            return original(page_path, request, visit_url, url_kwargs)
+        def _spy(page_path, request, url_kwargs, dep_cache, *, visit_url):
+            calls.append((page_path, visit_url))
+            return original(
+                page_path, request, url_kwargs, dep_cache, visit_url=visit_url
+            )
 
-        monkeypatch.setattr(patches_module.page_manager, "authorization_outcome", _spy)
+        monkeypatch.setattr(patches_module.page_manager, "admits", _spy)
         Patches(partial_request()).morph(zone="alpha").morph(zone="beta")
-        assert calls == [_ZONED_PAGE]
+        assert calls == [(_ZONED_PAGE, "/zoned/")]
 
 
 @pytest.fixture()
@@ -79,7 +81,7 @@ def _advance_open_step(client: NextClient, *, partial: bool | str = True) -> obj
 
 @pytest.mark.django_db()
 class TestWizardStepAuthorization:
-    """A step page that refuses to serve itself is never morphed into the reply."""
+    """A step page whose guard step refuses is never morphed into the reply."""
 
     def test_advance_into_a_denying_step_falls_back_to_the_redirect(
         self, guard_wizard_client: NextClient

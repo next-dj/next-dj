@@ -39,18 +39,15 @@ The test below covers a draft whose callable answers ``"robots": {"index": False
 .. code-block:: python
    :caption: notes/tests/test_seo.py
 
-   from django.test import override_settings
-
    from next.testing import NextClient, assert_metadata, parse_sitemap
 
-   @override_settings(DEBUG=False)
    def test_draft_stays_out(draft):
        response = NextClient().get(f"/notes/{draft.pk}/")
        assert_metadata(response, robots="noindex")
        urls = parse_sitemap(NextClient().get("/sitemap.xml"))
        assert f"https://notes.example/notes/{draft.pk}/" not in {url.loc for url in urls}
 
-``DEBUG=False`` opens the site to search, so the robots meta shows what the pages declare rather than the ``noindex, nofollow`` of development.
+Tests run with ``DEBUG`` off, so the robots meta shows what the pages declare rather than the ``noindex, nofollow`` of development.
 
 Gate the pipeline
 ~~~~~~~~~~~~~~~~~

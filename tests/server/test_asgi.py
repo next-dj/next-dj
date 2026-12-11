@@ -224,15 +224,16 @@ class TestBanner:
     """The banner follows Django's, naming ASGI and the socket only when served."""
 
     @pytest.mark.parametrize(
-        ("host", "ipv6", "shown"),
+        ("host", "shown"),
         [
-            ("127.1", False, "127.0.0.1"),
-            ("localhost", False, "localhost"),
-            ("::1", True, "[::1]"),
+            ("127.1", "127.0.0.1"),
+            ("localhost", "localhost"),
+            ("::1", "[::1]"),
+            ("2001:db8::1", "[2001:db8::1]"),
         ],
     )
-    def test_shows_the_host_the_socket_binds(self, host, ipv6, shown) -> None:
-        assert display_host(host, ipv6=ipv6) == shown
+    def test_shows_the_host_the_socket_binds(self, host, shown) -> None:
+        assert display_host(host) == shown
 
     def test_names_the_socket(self) -> None:
         text = banner("http://127.0.0.1:8000/", websocket=True)

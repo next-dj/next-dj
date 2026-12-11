@@ -3,29 +3,18 @@
 Dependency injection
 ====================
 
-The dependency resolver inspects the signature of every callable that the framework invokes and fills each parameter from a registered provider.
-A page context function asks for a query string value, a layout asks for the current request, an action handler asks for the form and a URL parameter.
-The resolver answers all of those calls through the same pipeline.
+A callable the framework invokes declares the values it needs as parameters, and the dependency resolver fills each one from a registered provider.
+A Django view receives ``request`` and reads everything else off it, while a page, a component, or a form handler here names the URL segment, the query value, or the model row it uses.
+The lookups stay out of the function bodies, so a test calls the function with plain values or swaps one dependency through ``override_dependency``.
+FastAPI passes a callable to ``Depends``, while here a dependency is usually registered under a name and a bare parameter name also reads a published context key, see :ref:`misc-design-philosophy-di`.
+The resolver works inside a request only, as :ref:`intro-limitations` records under *Web-coupled dependency injection*, and :doc:`/content/howto/call-an-injected-function-outside-a-request` builds that request for a management command or a worker.
 
 .. contents::
    :local:
    :depth: 2
 
-Overview
---------
-
-The resolver runs at several call sites.
-Page context functions, the page render function, component context functions, and the form dispatch all pass through it.
-The form dispatch resolves the form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, ``@action`` handlers, ``on_valid``, and ``wizard.done``.
-Every call site shares one provider list and one set of markers.
-The form dispatch callables are plain ``def`` functions, and the resolver refuses an ``async def`` one with ``AsyncCallableError``.
-A page ``render``, a page or component context callable, a named dependency, and a ``Depends`` factory may be ``async def``, and the resolver awaits them, see :ref:`topics-pages-sync-callables` and :doc:`/content/topics/boundaries/async`.
-Custom providers and tests can import ``resolver`` from ``next.deps`` and call ``resolver.resolve_dependencies``.
-
-A Django view receives ``request`` as its first positional argument and reads everything else off it, while here a callable declares what it wants and the resolver supplies it.
-
-Two examples first
-------------------
+Examples first
+--------------
 
 A parameter annotated :class:`~django.http.HttpRequest` receives the request being served.
 
@@ -40,23 +29,105 @@ A parameter annotated :class:`~django.http.HttpRequest` receives the request bei
    def greeting(request: HttpRequest) -> str:
        return f"Hello from {request.path}."
 
-The annotation is what claims the parameter, so a bare ``request`` with no annotation is filled with ``None`` instead.
+The name ``request`` claims the parameter too, so a bare ``def greeting(request)`` receives the same request.
 
 A parameter annotated ``DUrl[int]`` receives the URL segment of the same name, coerced to :class:`int`.
 
 .. code-block:: python
-   :caption: notes/pages/notes/[int:note_id]/page.py
-
-   from notes.models import Note
+   :caption: notes/pages/notes/archive/[year]/page.py
 
    from next import context
    from next.urls import DUrl
 
-   @context("note")
-   def note(note_id: DUrl[int]) -> Note:
-       return Note.objects.get(pk=note_id)
+   @context("heading")
+   def heading(year: DUrl[int]) -> str:
+       return f"Notes from {year}"
 
-Both callables run through the same pipeline, and the list below is how it decides which one fills which parameter.
+A model row the URL addresses is read through ``DObject`` instead, which scopes the lookup, see `Model rows with DObject`_.
+
+A value the request does not carry under a segment or a query key comes from a named dependency, which the next section registers.
+Every example runs through the same pipeline, and the list under `Built-in providers`_ is how it decides which provider fills which parameter.
+
+.. _topics-di-named-dependencies:
+
+Registering named dependencies
+------------------------------
+
+A named dependency is a function registered under a name in the ``deps.py`` of an application.
+Register one for a value several callables share, such as the scope every row lookup filters by.
+
+.. code-block:: python
+   :caption: notes/deps.py
+
+   from django.http import HttpRequest
+
+   from next.deps import current_resolver
+
+   @current_resolver().dependency("scope")
+   def scope(request: HttpRequest):
+       return request.user
+
+This is the form :ref:`the tutorial <intro-tutorial04>` writes, and it is all a project needs for the ``scope`` every row lookup reads.
+At startup the ``next`` application imports the ``deps.py`` of every installed application outside Django and next.dj, ahead of any ``forms.py`` or ``component.py``, so the decorator runs before the first request with no ``AppConfig.ready`` code.
+The registered function is resolved like any other callable, so its own parameters take the markers this page describes.
+Custom providers live in the same module, see :doc:`project-layout`.
+
+A callable asks for the value with a ``Depends("scope")`` default.
+
+.. code-block:: python
+   :caption: notes/pages/page.py
+
+   from notes.models import Note
+
+   from next import Depends, context
+
+   @context("note_count")
+   def note_count(scope=Depends("scope")) -> int:
+       return Note.objects.visible_to(scope).count()
+
+The marker goes where its source lives.
+An annotation marker such as ``DUrl[int]`` or ``DQuery[str]`` reads a value the request carries, and a default marker such as ``Depends("scope")`` or ``Context("key")`` names a registered dependency or a context value.
+A named dependency runs once per render however many callables ask for it, see `Resolution cache`_.
+``DObject`` reads the same ``scope`` to filter model rows, see `Model rows with DObject`_.
+
+.. _topics-di-call-sites:
+
+Where the resolver runs
+-----------------------
+
+Every call site below shares one provider list and one set of markers.
+The last column names what a site offers beyond the request and the providers every site shares.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 20 40
+
+   * - Call site
+     - ``async def``
+     - What the site adds
+   * - Page ``render``, ``@context``, and ``@page.metadata`` callables
+     - Awaited
+     - The URL kwargs and the page context.
+   * - ``@component.context`` callables and a component ``render``
+     - Awaited
+     - The page context, and no URL kwargs.
+   * - A named dependency and a ``Depends`` factory
+     - Awaited
+     - The parameters of the callable that asks for it.
+   * - The form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, and ``on_valid``
+     - Refused with ``AsyncCallableError``
+     - The URL kwargs of the page the submission came from.
+   * - An ``@action`` handler
+     - Refused with ``AsyncCallableError``
+     - The bound form, as ``form`` or ``DForm[FormClass]``.
+   * - A wizard ``done()``
+     - Refused with ``AsyncCallableError``
+     - The merged ``cleaned_data`` of every step.
+
+:ref:`topics-pages-sync-callables` and :doc:`/content/topics/boundaries/async` cover how an awaited callable runs.
+Custom providers and tests call ``current_resolver().resolve_dependencies`` from ``next.deps`` to resolve a callable the same way.
+
+.. _topics-di-built-in-providers:
 
 Built-in providers
 ------------------
@@ -80,17 +151,18 @@ Each one carries an explicit ``priority`` value, the resolver consults them from
 7. Cleaned data provider (priority 40).
    A parameter named ``cleaned_data`` receives the merged wizard cleaned data on a wizard ``done()`` handler.
 8. HttpRequest provider (priority 50).
-   A parameter annotated ``HttpRequest`` or ``HttpRequest | None`` receives the current request, and one annotated with a concrete subclass receives it only when the request is an instance of that subclass.
+   A parameter named ``request`` with no annotation or one any request fits, such as ``object``, and one annotated ``HttpRequest`` or ``HttpRequest | None``, receives the current request, and one annotated with a concrete subclass receives it only when the request is an instance of that subclass.
+   A call made without a request gives such a parameter its default, or ``None`` without one.
 9. Consent provider (priority 50).
    A parameter annotated ``Consent`` receives the visitor's consent, and an undecided visitor on a page a shared cache holds, see :doc:`/content/topics/scripts/consent`.
 10. URL annotation provider (priority 60).
     A parameter annotated ``DUrl[T]`` reads the captured URL segment and coerces it to ``T``.
 11. URL kwargs provider (priority 70).
-    A parameter whose name matches a captured URL segment resolves to that value.
-    The value is coerced to the parameter annotation when one is present and is left as the captured string otherwise.
-    A plain ``note_id: int`` on a ``[note_id]`` route therefore arrives already parsed, so ``DUrl`` is only needed to read a segment under a different name.
+    A parameter whose name matches a captured URL segment receives that value, read as its annotation under the rules of `DUrl`_.
 12. Query string provider (priority 80).
     A parameter annotated ``DQuery[T]`` reads ``request.GET`` by parameter name and coerces to ``T``.
+    ``DUrl`` and ``DQuery`` read ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` by member value, and a ``Literal`` of ``str``, ``int`` or ``bool`` values, and a value outside a ``Literal`` or an ``Enum`` answers 400.
+    Any other type raises ``TypeError`` on the first call, and ``manage.py check`` reports it as :checkcode:`next.deps.E009`.
 13. Unserved object provider (priority 1000).
     A ``DObject`` parameter that no earlier provider loaded raises :exc:`~django.core.exceptions.ImproperlyConfigured`.
 
@@ -107,28 +179,34 @@ The request provider tests a concrete subclass annotation against the request in
 The bare ``HttpRequest`` annotation names no subclass and takes whatever the context carries.
 
 The URL-kwargs provider is the by-name fallback after the ``Depends``, ``Context``, form, request, and ``DUrl`` providers.
-It runs before the ``DQuery`` provider, so a ``DQuery`` parameter that shares a captured segment name receives the URL value, not the query value.
+The URL-kwargs provider runs before the ``DQuery`` provider, so a ``DQuery`` parameter that shares a captured segment name receives the URL value, not the query value, read as the type of the marker.
+A parameter with no default that no provider fills raises ``UnansweredParameterError`` on the call, which names the parameter, the callable, and the closest context key or URL kwarg the call received.
+A default marks a value that may be absent, so such a parameter takes its default instead.
+``manage.py check`` reports a parameter nothing can fill as :checkcode:`next.deps.E008`, judging a page callable against the context keys of the page and the kwargs of its route.
 
-.. note::
+This ordering is a publish-once, read-by-name escape hatch.
+An ancestor that publishes a key under ``inherit_context=True`` lets a descendant page read it by bare parameter name in preference to a same-named URL kwarg.
 
-   This ordering is a publish-once, read-by-name escape hatch.
-   An ancestor that publishes a key under ``inherit_context=True`` lets a descendant page read it by bare parameter name in preference to a same-named URL kwarg.
+.. code-block:: python
+   :caption: shop/pages/shop/[category]/page.py
 
-   .. code-block:: python
-      :caption: shadowing a same-named URL kwarg
+   from next import context
 
-      # pages/shop/[category]/page.py
-      @context("category", inherit_context=True)
-      def category() -> str:
-          return "books"
+   @context("category", inherit_context=True)
+   def category() -> str:
+       return "books"
 
-      # pages/shop/[category]/products/page.py
-      @context("listing")
-      def products(category: str) -> str:
-          return f"Listing for {category}."
+.. code-block:: python
+   :caption: shop/pages/shop/[category]/products/page.py
 
-   The ``products`` callable receives the published ``category`` value, not the raw ``[category]`` segment.
-   See :doc:`/content/howto/share-context-across-pages` for the full pattern.
+   from next import context
+
+   @context("listing")
+   def products(category: str) -> str:
+       return f"Listing for {category}."
+
+The ``products`` callable receives the published ``category`` value, not the raw ``[category]`` segment.
+See :doc:`/content/howto/share-context-across-pages` for the full pattern.
 
 DUrl
 ~~~~
@@ -136,41 +214,43 @@ DUrl
 The URL path provider coerces the captured segment to the requested type.
 
 .. code-block:: python
-   :caption: notes/pages/notes/[int:note_id]/page.py
-
-   from notes.models import Note
+   :caption: notes/pages/notes/archive/[year]/page.py
 
    from next import context
    from next.urls import DUrl
 
-   @context("note")
-   def note(note_id: DUrl[int]) -> Note:
-       return Note.objects.get(pk=note_id)
+   @context("heading")
+   def heading(year: DUrl[int]) -> str:
+       return f"Notes from {year}"
 
 In the simplest form ``DUrl[T]`` matches the captured segment whose name equals the parameter name, then coerces the captured value to ``T``.
-``T`` may be ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, or ``datetime``.
-A value that already satisfies ``T`` passes through untouched.
-A Django converter that pre-coerced the segment, such as ``[uuid:id]`` producing a :class:`~uuid.UUID`, reaches the handler in that shape.
-A failed parse falls back to the raw captured value rather than raising.
-The annotation is a hint and not a gate, because the value reached the callable through whatever the route already accepted.
-A typed directory such as ``[int:id]`` is what refuses a malformed segment, with a 404 before any callable runs, see :ref:`Converter segments <topics-di-converter-segments>`.
+``T`` may be ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum`` read by member value, or a ``Literal`` of ``str``, ``int`` or ``bool`` values, and a value outside the ``Enum`` or the ``Literal`` answers ``400``.
+Any other ``T`` raises ``TypeError`` on the first segment it reads, and ``manage.py check`` reports it as :checkcode:`next.deps.E009` unless some route builds that segment with a converter other than Django's ``str``, ``int``, ``slug``, ``uuid`` and ``path``.
+A value a path converter already built passes untouched when it is of type ``T``, ``T | None`` included, such as the :class:`~uuid.UUID` of ``[uuid:id]`` or the model instance a converter of the project returns for ``item: DUrl[Product]``.
+A value of another type from one of Django's own converters is read from its text like any segment, so ``[int:x]`` gives ``"7"`` to ``x: str`` and ``Decimal("7")`` to ``x: Decimal``, while one from a converter of the project raises ``TypeError`` naming the parameter, the route and the converter.
+A value ``T`` cannot read answers ``400`` before the callable runs, through ``next.urls.ParameterValueError``, a :exc:`~django.core.exceptions.BadRequest` that names the parameter.
+A typed directory such as ``[int:id]`` refuses a malformed segment earlier, with a 404 before any callable runs, see :ref:`Converter segments <topics-di-converter-segments>`.
+
+A parameter named after a segment reads it without the marker, through the URL kwargs provider and under the same rules.
+A plain ``note_id: int`` on a ``[note_id]`` route therefore arrives parsed, so ``DUrl`` is needed only to read a segment under a different name.
+A parameter with no annotation, or one annotated ``object`` or ``Any``, takes the value as the converter built it, an ``int`` under ``[int:id]`` as in a Django view.
 
 A segment the route never captured resolves to ``None``, not to the parameter default, because the marker claims the parameter on its annotation alone.
 This differs from ``DQuery``, which falls back to the default when the key is absent.
-``bool`` treats ``"1"``, ``"true"``, and ``"yes"`` as ``True`` and everything else as ``False``.
+``bool`` reads ``"1"``, ``"true"``, ``"yes"`` and ``"on"`` as ``True`` and ``"0"``, ``"false"``, ``"no"`` and ``"off"`` as ``False``, in any case, so a checked HTML checkbox reads as ``True``, and any other value answers ``400``.
 ``date`` and ``datetime`` parse the ISO 8601 forms accepted by :meth:`date.fromisoformat <datetime.date.fromisoformat>` and :meth:`datetime.fromisoformat <datetime.datetime.fromisoformat>`.
 
 For wildcard ``[[name]]`` segments the captured value is the matched path string.
 Annotate as ``DUrl[str]`` or leave it unannotated.
 
-The marker has three forms.
+The marker takes the forms below.
 
 ``DUrl[T]``.
    Reads the captured segment that shares the parameter name and coerces it to ``T``.
    Use it when the parameter name already matches the directory segment.
 
 ``DUrl["segment"]``.
-   Reads the named captured segment and returns it in string form.
+   Reads the named captured segment and returns it as the converter built it, the text of a plain segment.
    Use it when the parameter name differs from the segment name and no type coercion is needed.
 
 ``DUrl["segment", T]``.
@@ -194,6 +274,7 @@ Converter segments
 See :doc:`file-router` for the routing detail.
 They are not Python type annotations.
 Django converts the captured value before the URL kwargs provider sees it.
+A converter the project registers works the same way, and the value its ``to_python`` returns reaches a parameter annotated with its type untouched, never read from its text.
 
 .. list-table::
    :header-rows: 1
@@ -219,14 +300,14 @@ The query provider reads from ``request.GET``.
 
    from notes.models import Note
 
-   from next import context
+   from next import Depends, context
    from next.urls import DQuery
 
    @context("results")
-   def results(query: DQuery[str] = "") -> list[Note]:
+   def results(query: DQuery[str] = "", scope=Depends("scope")) -> list[Note]:
        if not query:
            return []
-       return list(Note.objects.filter(title__icontains=query))
+       return list(Note.objects.visible_to(scope).filter(title__icontains=query))
 
 The provider supports scalar types and lists.
 
@@ -239,7 +320,7 @@ The provider supports scalar types and lists.
      - Example URL
    * - ``DQuery[str]``
      - single key
-     - ``?q=django``
+     - ``?query=django``
    * - ``DQuery[int]``
      - single key with coercion
      - ``?page=2``
@@ -256,29 +337,30 @@ The provider supports scalar types and lists.
      - comma format
      - ``?tag=a,b,c``
 
+``DQuery`` has no named form, so the parameter name is the query key, and ``query: DQuery[str]`` reads ``?query=``.
 The provider returns the parameter default when the key is absent.
 
-``DQuery`` accepts the same scalar set as ``DUrl``, namely ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, and ``datetime``, plus ``list[T]`` for any of those scalars.
-A value that fails to parse falls back to the raw query string rather than raising.
-A query string passes no converter, so nothing upstream can reject a bad value and the check belongs in the callable, see :doc:`/content/security/di-and-untrusted-input`.
+``DQuery`` accepts the same types as ``DUrl``, ``str``, ``int``, ``bool``, ``float``, ``UUID``, ``Decimal``, ``date``, ``datetime``, an ``Enum``, and a ``Literal``, plus ``list[T]`` of any of them.
+A value that fails to parse answers ``400`` the same way, and the default stands in for an absent key or an empty value of a type other than ``str``, never for a malformed value.
+The type says nothing of the range of a value, so a bound belongs in the callable, see :doc:`/content/security/di-and-untrusted-input`.
 
 Context markers
 ---------------
 
-Two markers fill parameters from distinct data sources.
+The context markers fill parameters from distinct data sources.
 ``Context`` reads from the per-render context dictionary.
 ``Depends`` invokes a callable registered in the resolver's process-wide dependency map.
 
 ``Context("key")``.
    Returns the value of the named context key produced by an ancestor layout or by a context function earlier in the chain.
    See :doc:`context` for the full set of ``Context`` shapes and how it relates to plain name matching.
-   ``Context`` takes four forms, namely no argument that reads the parameter name, a string key, a callable, and a constant, with a ``default=`` fallback when the key is absent.
+   ``Context`` reads the parameter name when it takes no argument, and otherwise takes a string key, a callable, or a constant, with a ``default=`` fallback when the key is absent.
 
-``Depends`` takes one of four forms, selected by its argument.
+``Depends`` takes one of the forms below, selected by its argument.
 
 ``Depends("name")``.
    The argument is a string.
-   The resolver looks up the callable registered under that name through ``resolver.dependency`` and invokes it with its own parameters resolved.
+   The resolver looks up the callable registered under that name through ``current_resolver().dependency`` and invokes it with its own parameters resolved.
    A name nothing has registered raises ``UnknownDependencyError`` at resolve time rather than injecting ``None``, and the message carries the dependency name, the parameter name, and the name and source path of the callable that asked for it.
    When a registered name is close to the missing one, the message ends with a ``Did you mean`` hint naming it.
 
@@ -299,39 +381,23 @@ Two markers fill parameters from distinct data sources.
 Import the exception from ``next.deps`` as ``from next.deps import UnknownDependencyError``.
 See :doc:`/content/internals/di-resolver` for the cycle and cache mechanics.
 
+The example below reads the ``scope`` dependency that `Registering named dependencies`_ registers and a ``user_name`` key a layout publishes.
+
 .. code-block:: python
-   :caption: consuming context and depends
+   :caption: notes/pages/page.py
 
    from next import Depends, context
    from next.pages import Context
 
    @context("ready_message")
    def ready_message(
-       theme: dict | None = Depends("layout_theme"),
+       scope=Depends("scope"),
        user_name: str = Context("user_name"),
    ) -> str:
-       return f"Hello {user_name}, theme is {theme}."
-
-Registering named dependencies
-------------------------------
-
-Use ``resolver.dependency`` to register a callable that any handler can ask for through ``Depends("name")``.
-
-.. code-block:: python
-   :caption: notes/deps.py
-
-   from next.deps import resolver
-
-   @resolver.dependency("layout_theme")
-   def layout_theme() -> dict:
-       return {"name": "Notes", "version": "1.0"}
-
-Named dependencies and custom providers live in the ``deps.py`` of the application, see :doc:`project-layout`.
-At startup the ``next`` application imports the ``deps.py`` of every installed application, ahead of any ``forms.py`` or ``component.py``, so the decorator runs before the first request with no ``AppConfig.ready`` code, see :doc:`/content/ref/settings`.
-The registered callable can take any provider-resolved parameters because it is itself dispatched through the resolver.
+       return f"Hello {user_name}, signed in as {scope}."
 
 Diagnosing a dependency cycle
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-----------------------------
 
 A named dependency may itself ask for other named dependencies through ``Depends``.
 When two of them ask for each other, directly or through a longer chain, resolution cannot terminate.
@@ -340,13 +406,13 @@ When two of them ask for each other, directly or through a longer chain, resolut
    :caption: notes/deps.py
 
    from next import Depends
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("profile")
+   @current_resolver().dependency("profile")
    def profile(settings: dict = Depends("settings")) -> dict:
        return {"theme": settings["theme"]}
 
-   @resolver.dependency("settings")
+   @current_resolver().dependency("settings")
    def settings(profile: dict = Depends("profile")) -> dict:
        return {"theme": profile.get("theme", "light")}
 
@@ -361,8 +427,7 @@ The callable form ``Depends(some_factory)`` runs under the same guard, with the 
 
 The chain in the message is the resolution path that closed the loop, read left to right.
 The traceback lists the fully qualified path ``next.deps.errors.DependencyCycleError`` because that is where the exception class is defined.
-Import the exception from the public ``next.deps`` namespace with ``from next.deps import DependencyCycleError``.
-The deeper ``next.deps.errors`` path is an implementation detail and is not part of the supported import surface.
+Examples import it from ``next.deps`` with ``from next.deps import DependencyCycleError``, the shorter of the two documented paths.
 Break the cycle by removing one ``Depends`` edge.
 Here ``settings`` does not need ``profile`` at all, so the fix is to drop that parameter.
 
@@ -370,13 +435,13 @@ Here ``settings`` does not need ``profile`` at all, so the fix is to drop that p
    :caption: notes/deps.py
 
    from next import Depends
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("settings")
+   @current_resolver().dependency("settings")
    def settings() -> dict:
        return {"theme": "light"}
 
-   @resolver.dependency("profile")
+   @current_resolver().dependency("profile")
    def profile(settings: dict = Depends("settings")) -> dict:
        return {"theme": settings["theme"]}
 
@@ -457,19 +522,7 @@ The scope dependency
 
 The framework does not decide what a scope is and ships no default for it.
 The project registers the named dependency ``scope`` once, in the ``deps.py`` of one of its applications, and ``visible_to`` receives exactly the value it returns.
-A site whose rows belong to users returns the user.
-
-.. code-block:: python
-   :caption: notes/deps.py
-
-   from django.http import HttpRequest
-
-   from next.deps import resolver
-
-   @resolver.dependency("scope")
-   def scope(request: HttpRequest):
-       return request.user
-
+A site whose rows belong to users returns the user, as the ``deps.py`` example under `Examples first`_ shows.
 A site whose rows belong to tenants returns the tenant the request acts under, and ``visible_to`` filters on it.
 
 .. code-block:: python
@@ -478,9 +531,9 @@ A site whose rows belong to tenants returns the tenant the request acts under, a
    from django.http import HttpRequest
    from notes.models import Tenant
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("scope")
+   @current_resolver().dependency("scope")
    def scope(request: HttpRequest) -> Tenant | None:
        return getattr(request, "tenant", None)
 
@@ -578,7 +631,8 @@ The base classes are ``RegisteredParameterProvider`` and ``DDependencyBase``.
 
 The parameter name names the header, so ``x_request_id: DHeader[str]`` reads ``X-Request-Id`` and ``DHeader[int]`` coerces the value, answering ``None`` for an absent or malformed header.
 A header reaches a page render and a form action handler alike, so the same parameter works at either call site.
-A header is client input, so the callable treats the value as untrusted, see :doc:`/content/security/di-and-untrusted-input`.
+A header is client-supplied unless a trusted proxy in front of the project overwrites it, and ``X-Forwarded-For``, ``X-Forwarded-Host`` and ``X-Request-Id`` are no exception.
+The callable therefore treats the value as untrusted, see :doc:`/content/security/di-and-untrusted-input`.
 
 Use the new marker.
 
@@ -593,22 +647,22 @@ Use the new marker.
    def request_id(x_request_id: DHeader[str]) -> str | None:
        return x_request_id
 
-Two rules apply to the marker class.
+The rules below apply to the marker class.
 
 Python 3.12 generic syntax.
    ``class DHeader[T](DDependencyBase[T])`` makes ``DHeader[str]`` a parameterised generic whose ``get_origin`` is ``DHeader``.
    A non generic ``class DHeader(DDependencyBase[str])`` does not behave like a parameter marker.
 
 Declare the provider in ``deps.py``.
-   A provider class registers itself when its module is imported, and the ``deps.py`` of every installed application is imported at startup.
+   A provider class registers itself when its module is imported, and the ``deps.py`` of every installed application outside Django and next.dj is imported at startup.
    A provider declared in another module needs an import from ``deps.py`` or from ``AppConfig.ready``.
    A class that registers later still joins the provider list by priority, and the plans compiled without it are recompiled.
 
 A custom provider that does not declare ``priority`` inherits the ``RegisteredParameterProvider`` default of ``100``.
-The thirteen built-in providers occupy the range ``0`` (object) through ``80`` (query string) and ``1000`` for the refusal of an unloaded ``DObject``, so the default keeps a custom provider after every one that fills a parameter.
+The built-in providers occupy the range ``0`` (object) through ``80`` (query string) and ``1000`` for the refusal of an unloaded ``DObject``, so the default keeps a custom provider after every one that fills a parameter.
 ``FormProvider`` and ``CleanedDataProvider`` share priority ``40``.
 Set ``priority`` on the subclass when the new provider has to claim a parameter the built-ins would otherwise match, for example a value below ``60`` for an annotation that should outrank ``DUrl``.
-A provider that needs a named dependency, the way ``DObject`` reads ``scope``, calls ``self.resolver.resolve_callable_dependency("scope", context, param=param)``, which shares the pass cache and the cycle guard of ``Depends("scope")``.
+A provider that needs a named dependency, the way ``DObject`` reads ``scope``, calls ``current_resolver().resolve_callable_dependency("scope", context, param=param)``, which shares the pass cache and the cycle guard of ``Depends("scope")``.
 Such a provider also answers ``static_reach(param)`` with ``(("scope", bound),)``, the key and the bound callable, so an async render that reaches the key from two callables runs it once, as described in :doc:`/content/ref/deps`.
 
 Static verdicts
@@ -625,9 +679,11 @@ The method is not optional.
 A provider handed to ``add_provider``, ``prepend_provider``, ``register``, or the resolver constructor without a callable ``static_can_handle`` is refused with a ``TypeError`` naming the class, rather than failing later from inside the plan compiler.
 
 A provider that answers ``True`` may go one step further and implement ``compile_resolve(param)``, which returns the call the plan makes with the resolution context alone.
-That hook is spelled by ``CompilingParameterProvider``, a second protocol extending ``ParameterProvider``, so a provider that stops at the mandatory three methods still satisfies the first one.
+That hook is spelled by ``CompilingParameterProvider``, a second protocol extending ``ParameterProvider``, so a provider that stops at the mandatory methods still satisfies the first one.
 ``HeaderProvider`` above would read ``get_args(param.annotation)`` and the header name there, once per plan, and return a closure that is left with the header read.
 Returning ``None`` from the hook keeps the parameter on the plain ``resolve`` path, and so does leaving the hook undefined.
+
+.. _topics-di-resolution-cache:
 
 Resolution cache
 ----------------
@@ -637,32 +693,14 @@ The wrapper is new per call, but one backing store spans the whole page render, 
 A ``Depends("name")`` provider therefore runs once per render, for the first of these callables that asks for it, and every later one reads the value it returned.
 The cache memoises ``Depends("name")`` callables, keyed by the registered name, ``Depends(factory)`` callables, keyed by the factory, and the rows ``DObject`` parameters load.
 
-A second context function in the same page render that asks for the same ``Depends("name")`` dependency receives the memoised value, not a fresh call.
-To share one value across several context functions in the same render, register it with ``resolver.dependency("active_tenant")`` and ask for it through ``Depends("active_tenant")`` in each callable that needs it.
+To share one value across several context functions in the same render, register it with ``current_resolver().dependency("active_tenant")`` and ask for it through ``Depends("active_tenant")`` in each callable that needs it.
 The first callable to ask pays the resolution, and every later callable in the same pass reads the value the cache already holds.
-The rule does not depend on the colour of the dependency or of its consumers.
-On an async render a key that two context callables or two parameters of one call name is shared through the request scope, so consumers that overlap wait on one run of it, a sync dependency running in a blocking segment of its own before the segments that read it.
-A shared dependency that raises is called once as well, and every consumer receives that one error, which the scope keeps in place of a value.
+A ``Depends(factory)`` follows the same rule, and its own parameters resolve once, from the context of its first consumer.
+The rule holds on a sync and an async render alike, and :ref:`internals-di-async-cache` describes how overlapping async consumers and deferred jobs share a value.
 
-A ``Depends(factory)`` follows the same rule, keyed by the factory itself rather than by a name.
-Within one cache the factory runs once, for the first parameter that names it, and every later parameter reads the value it returned, on a sync and an async render alike.
-The factory's own parameters resolve once, from the context of that first consumer, exactly as the parameters of a named dependency do.
-The key pairs the dotted ``module.qualname`` with the address of the factory, or of the object a bound method is bound to, so two lambdas or two closures that share one path keep their own values.
-On an async render, consumers running at the same time share one run through the request scope whenever the scope shares the key, as it does for a named dependency, and two context callables of a page that name one factory share it even while they overlap.
-A factory that raises leaves nothing in the cache, so the next consumer calls it again, while a key the request scope shares keeps the error and raises it to every reader, both as for a named dependency.
-
-The rule holds within one render unit.
-The context phase of a page is one unit, with one cache and one request scope.
-Each async deferred job is a unit of its own that resolves in a layer of the response scope, reading the values the shell left and keeping what it computes.
-Two jobs therefore compute a value they both ask for once each, because the scope keys a value by its name or factory alone while the props and template context of two jobs differ.
-A component instance rendered under a request scope is a unit of the same kind, resolving in a layer of its own, so two instances never read each other's values and both read what the page computed through the request scope.
-Only a value the page computed through the scope is shared page-wide, as the page's providers read the request, the URL kwargs and the page context but never the props or template context of a component, so a dependency only components ask for runs once per instance.
-A sync deferred job, on the request thread or a pool thread, resolves against a cache of its own and never waits on a value another job computes, so a value bound to the database connection of one thread never reaches another.
-
-That store covers the callables of the ``page.py``, and a component render is a pass of its own.
-On an ordinary GET every ``@component.context`` callable of one component resolves against a cache built for that component, so a ``Depends("name")`` two components both ask for is resolved once per component rather than once per page.
-That cache starts empty and never holds a value of the page cache, so a dependency the page and a component instance both ask for runs once for the page and once more for the instance.
-A ``render`` function in a ``component.py`` is further apart still and always gets a fresh cache, on a GET and inside a form dispatch alike, so a value it shares with the page around it is computed again for the call.
+A component render is a pass of its own, with a cache that starts empty and never holds a value of the page cache.
+On an ordinary GET every ``@component.context`` callable of one component shares that cache, so a dependency the page and two components ask for runs once for the page and once per component.
+A ``render`` function in a ``component.py`` always gets a fresh cache, on a GET and inside a form dispatch alike.
 Keep a dependency cheap when several components ask for it, or have it read a store of its own scoped to the request.
 
 The cache lives for one form dispatch.
@@ -694,29 +732,28 @@ The cost of a resolve therefore follows the number of parameters the callable de
 Values behind ``Depends("name")`` are reused for the rest of the pass, as `Resolution cache`_ above describes.
 
 ``DEPENDENCY_RESOLVER`` in ``NEXT_FRAMEWORK`` names the class that performs every injection.
-The key selects between the two shipped resolvers, ``next.deps.DependencyResolver`` and ``next.deps.linear.LinearDependencyResolver``, and it equally accepts a ``DependencyResolver`` subclass of your own.
+The key selects between the shipped resolvers, ``next.deps.DependencyResolver`` and ``next.deps.linear.LinearDependencyResolver``, and it equally accepts a ``DependencyResolver`` subclass of your own.
 The framework reads it at startup and on every settings reload, never per request.
 See :doc:`/content/internals/di-resolver` for how a plan is compiled, cached, and invalidated, :doc:`/content/ref/settings` for the setting, and :doc:`extending` for where it sits among the extension mechanisms.
+
+.. _topics-di-future-annotations:
 
 Future annotations and DI
 -------------------------
 
-A module the resolver inspects never carries ``from __future__ import annotations``.
-The resolver resolves the annotations of each callable once through :func:`typing.get_type_hints`, so a string annotation carries only as far as its names are importable at runtime.
-A hint that fails to evaluate leaves the raw string in the injection plan, and a marker such as ``DUrl[int]`` stops matching, because ``typing.get_origin`` returns ``None`` for a string.
-Real annotations remove that failure mode outright, which is why a ``page.py`` or a ``component.py`` never carries the future import.
+The project rule is that a module the resolver inspects carries no ``from __future__ import annotations``.
+The rule covers ``page.py``, ``component.py``, action handlers, any ``get_initial`` or ``get_form_kwargs``, and a ``deps.py`` that registers named dependencies.
+A module that only defines provider classes, or only imports the framework, sits outside it, because the resolver never reads its annotations.
 
-Two rules.
+The resolver reads the type hints of a callable once, through :func:`typing.get_type_hints`, and one name that fails to evaluate fails the read for every parameter of that callable.
+Under the future import, or with a quoted annotation, the failing name is typically a type imported under ``if TYPE_CHECKING`` or defined inside a function body.
+The resolver then falls back to the raw strings, so a marker such as ``DUrl[int]`` matches no provider, and the call fails on a parameter that looks correct, with ``UnansweredParameterError`` or a ``TypeError`` from a name-based provider.
+Without the future import, Python 3.12 and 3.13 raise ``NameError`` for a ``TYPE_CHECKING`` name when the module loads, so the mistake surfaces at its own line.
 
-Do not use future annotations in modules with DI parameters.
-   ``page.py``, ``component.py``, action handlers, and any ``get_initial`` or ``get_form_kwargs`` need real annotations.
-   Plain Python files that only import the framework can use future annotations freely.
-   A provider class is never introspected by :func:`typing.get_type_hints`, but a callable registered through ``resolver.dependency`` is, so a ``deps.py`` that holds named dependencies keeps real annotations as well.
-
-Keep DI types runtime importable.
-   A hint the resolver cannot evaluate never becomes the type a provider matches on.
-   Types hidden behind ``if TYPE_CHECKING``, and types defined inside a function body, are invisible to that evaluation.
-   Keep DI-touching annotations on classes that import at module top level.
+Python 3.14 evaluates annotations lazily, as PEP 649 and PEP 749 define, so a module without the future import loads even when an annotation names a type imported under ``TYPE_CHECKING``.
+The resolver then reads every annotation of that callable as its source text, the same strings the future import leaves on earlier versions, and resolves on those raw strings as described above.
+On every supported Python, ``manage.py check`` reports such a parameter before a request arrives, as :checkcode:`next.deps.E008` when no provider fills it and as :checkcode:`next.deps.E006` when its string names ``DObject``.
+The fix is the same on every supported Python, an import at module top level for every type a DI parameter names.
 
 See also
 --------
@@ -731,3 +768,6 @@ See also
    :doc:`/content/security/di-and-untrusted-input` for treating an injected URL or query value as untrusted.
    :doc:`/content/internals/di-resolver` for the resolver internals.
    :doc:`/content/ref/deps` for the public API and cache contract.
+   :doc:`/content/howto/scope-requests-per-tenant` for a tenant scope behind every ``DObject``.
+   :doc:`/content/howto/resolve-feature-flags-with-di` for a feature flag resolved per request.
+   :doc:`/content/howto/call-an-injected-function-outside-a-request` for a management command or a worker that resolves a callable.

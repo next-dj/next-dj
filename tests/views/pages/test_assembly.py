@@ -120,12 +120,12 @@ class TestDeferredPage:
         assert request.path == "/three/"
         assert rendering is not None
 
-    def test_a_head_request_runs_no_job(self, pages: Path) -> None:
+    def test_a_head_request_runs_no_job(self, pages: Path, client) -> None:
         with (
             capture_signals(boundary_settled) as recorder,
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
         ):
-            response = Client().head("/three/")
+            response = client.head("/three/")
         assert response.status_code == 200
         assert len(recorder) == 0
 
@@ -139,12 +139,14 @@ class TestDeferredPage:
         assert html.count('aria-busy="true"') == 3
         assert "<!--b-" not in html
 
-    def test_a_post_runs_its_jobs_on_the_request_thread(self, pages: Path) -> None:
+    def test_a_post_runs_its_jobs_on_the_request_thread(
+        self, pages: Path, client
+    ) -> None:
         with (
             capture_signals(boundary_settled) as recorder,
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
         ):
-            response = Client().post("/three/")
+            response = client.post("/three/")
         assert response.status_code == 200
         assert _ready(response) == ["1", "2", "3"]
         placed = {(str(e.kwargs["lane"]), str(e.kwargs["reason"])) for e in recorder}
@@ -313,6 +315,7 @@ async def later() -> str:
 """
 
 _RENDERED = """
+from next.djx import Template
 from next.pages import context
 from tests.support import hosts as host
 
@@ -323,8 +326,8 @@ async def later() -> str:
     return "L"
 
 
-async def render() -> str:
-    return "<b>{{ later }}</b>"
+async def render() -> Template:
+    return Template("<b>{{ later }}</b>")
 """
 
 _TITLED = """
@@ -485,18 +488,18 @@ class TestGatedPage:
         assert "c_detail" in _calls("shell")
         assert _calls("job") == []
 
-    def test_a_head_request_answers_the_shell_alone(self, shop: Path) -> None:
+    def test_a_head_request_answers_the_shell_alone(self, shop: Path, client) -> None:
         with routed(shop.parent, COMPONENT_BACKENDS=COMPONENTS):
-            response = Client().head("/shop/item/")
+            response = client.head("/shop/item/")
 
         assert response.status_code == 200
         assert _calls("job") == []
 
     def test_a_post_renders_the_body_in_place_of_its_loading_ui(
-        self, shop: Path
+        self, shop: Path, client
     ) -> None:
         with routed(shop.parent, COMPONENT_BACKENDS=COMPONENTS):
-            response = Client().post("/shop/item/")
+            response = client.post("/shop/item/")
 
         html = response.content.decode()
         assert response.status_code == 200
@@ -556,7 +559,7 @@ class TestGatedVariants:
         assert 'data-next-state="ready"><b>L</b>' in response.content.decode()
         assert _calls("job") == ["later"]
 
-    def test_a_guard_sees_what_every_callable_before_it_set(self, pages: Path) -> None:
+    def test_a_guard_sees_what_the_callables_it_reads_set(self, pages: Path) -> None:
         write_page(pages, "blocked", _BLOCKED, body="<b>{{ zz_guard }}</b>")
         (pages / "blocked" / "loading.djx").write_text("<p>wait</p>")
 
@@ -620,7 +623,7 @@ def flagged(request: HttpRequest) -> str:
 
 
 @context("zz_guard", guard=True)
-def zz_guard(request: HttpRequest) -> str:
+def zz_guard(request: HttpRequest, flagged: str) -> str:
     host.note("zz_guard")
     if getattr(request, "blocked", False):
         raise Http404
@@ -677,10 +680,13 @@ class TestFirstResponse:
 
     @pytest.mark.parametrize("method", ["get", "head"])
     def test_the_first_and_the_second_response_are_equal(
-        self, bare: Path, fresh_deferred_components: DeferredComponents, method: str
+        self,
+        bare: Path,
+        fresh_deferred_components: DeferredComponents,
+        method: str,
+        client,
     ) -> None:
         with routed(bare):
-            client = Client()
             first = getattr(client, method)("/titled/")
             jobs = _calls("job")
             second = getattr(client, method)("/titled/")

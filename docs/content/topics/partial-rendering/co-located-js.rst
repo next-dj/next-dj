@@ -14,7 +14,7 @@ The registry behind that promise is built from the document while it parses.
 An asset a third party inserts after parsing ends stays outside it, so a later manifest naming the same URL or the same inline body inserts it a second time.
 A module loaded for the first zone that needs it is not re-run when a later patch brings more of the same markup.
 A module that wires itself up at load time finds the markup that exists at load time and nothing later.
-Use one of the three idioms below.
+Use one of the idioms below.
 
 .. contents::
    :local:
@@ -74,14 +74,14 @@ It is the one-for-one replacement of a ``DOMContentLoaded`` scan.
 .. code-block:: javascript
    :caption: a mount registry callback
 
-   Next.partial.onMount("[data-markdown-preview]", (el) => {
-     attachPreview(el);
+   Next.partial.onMount("[data-chart]", (el) => {
+     renderChart(el);
    });
 
 The callback fires for the matching elements present at load and for every matching element that a later patch brings.
 The callback also re-runs for a matching element the morph reconciled in place, so it must be idempotent per element.
 Guard the setup with a data flag or a ``WeakSet`` so a second run over the same element does nothing.
-Reach for this when a module wired itself on ``DOMContentLoaded`` before and needs the same per-element setup to keep working under partial updates.
+Reach for this when a module wires itself on ``DOMContentLoaded`` and needs the same per-element setup to keep working under partial updates.
 
 The anti-pattern
 ----------------
@@ -102,8 +102,8 @@ Mounting on ``DOMContentLoaded`` is the same trap, because the event has already
 The second open of a modal is worse.
 The asset URL is already in the runtime's loaded registry from the first open, so the module is not re-executed at all, and a scan inside it never runs a second time.
 
-Write a module-load scan as one of the three idioms above.
-The search catalogue's minimum-length hint and the wiki's markdown preview both register through ``onMount`` for exactly this reason.
+Write a module-load scan as one of the idioms above.
+The search catalogue's minimum-length hint and the observability render chart both register through ``onMount`` for exactly this reason.
 With the runtime's dev mode on, that is with Django ``DEBUG``, the runtime prints a ``console.warn`` for every ``<script>`` it neutralises out of a patch.
 The warning names the widget whose initialiser was stripped, so a dead widget is visible during development.
 
@@ -111,11 +111,13 @@ Scripts in patches never run
 ----------------------------
 
 A ``<script>`` inside patch HTML is never executed by any insertion path.
-The applier removes every script element from parsed patch HTML before it reaches the document.
+The applier removes every executable script element from parsed patch HTML before it reaches the document.
 The sweep reaches into the content of every ``<template>`` in the patch as well, nested ones included, because a ``{% #consented %}`` block keeps its body in a template and revealing it would otherwise run a script the patch carried.
-Behaviour arrives through the co-located asset manifest and the ``event`` verb.
-The applier strips ``<script>`` elements from patch markup, it does not strip event-handler attributes, so an ``onclick`` the server renders into patch HTML still runs unless a Content Security Policy blocks it.
-This is structural, not a parser side effect, and it is why an inline widget initialiser has to move to one of the idioms above.
+Behaviour arrives through the co-located asset manifest and the ``event`` verb, so an inline widget initialiser moves to one of the idioms above.
+
+A data block of a type such as ``application/json``, ``text/template``, or ``text/html`` runs nothing and arrives as written.
+Project code that later inserts its content into the DOM inserts server markup, so the server escapes user content in it.
+Event-handler attributes stay as well, so an ``onclick`` the server renders into patch HTML still runs unless a Content Security Policy blocks it.
 See :doc:`/content/security/csp-and-nonce` for how this interacts with a Content Security Policy.
 
 What the applier neutralises is the script inside the patch markup itself.
@@ -124,9 +126,9 @@ A stylesheet, a classic script, or a module URL the page has not seen is inserte
 An inline body it has not seen is inserted the same way when its kind wraps it in the element the verb builds.
 The runtime inserts an asset by the verb the server derived from the kind's renderer.
 A custom kind registered with ``render_link_tag``, ``render_script_tag``, or ``render_module_tag`` therefore arrives the same way the built-in kinds do.
-A kind registered with a custom renderer carries no verb and is skipped, see :doc:`reference` for the check that reports it.
+A kind registered with a custom renderer carries no verb and is skipped, see :doc:`/content/ref/partial-protocol` for the check that reports it.
 Behaviour co-located with a zone therefore arrives on a standalone zone render.
-It must still use the three idioms above because of the once-per-page execution, not because a delivery channel is missing.
+It must still use the idioms above because of the once-per-page execution, not because a delivery channel is missing.
 
 See also
 --------
@@ -134,6 +136,6 @@ See also
 .. seealso::
 
    :doc:`/content/security/csp-and-nonce` for serving the runtime under a CSP.
-   :doc:`/content/topics/static-assets/index` for how co-located assets are discovered and bundled.
-   :doc:`/content/topics/static-assets/asset-kinds` for which kinds load through a patch envelope.
-   :doc:`reference` for the lifecycle events the runtime fires.
+   :doc:`/content/topics/assets/index` for how co-located assets are discovered and bundled.
+   :doc:`/content/topics/assets/asset-kinds` for which kinds load through a patch envelope.
+   :doc:`/content/ref/partial-protocol` for the lifecycle events the runtime fires.

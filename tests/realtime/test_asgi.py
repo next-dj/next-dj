@@ -7,7 +7,7 @@ import pytest
 from asgiref.typing import ASGIReceiveCallable, ASGISendCallable, Scope
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler
-from django.core.handlers.asgi import ASGIHandler
+from django.core.handlers.asgi import ASGIHandler, ASGIRequest
 from django.core.handlers.wsgi import get_script_name
 from django.test import RequestFactory, override_settings
 from django.urls import clear_script_prefix, set_script_prefix
@@ -235,15 +235,23 @@ def test_request_meta_mirrors_django_header_naming() -> None:
             (b"x_spoof", b"1"),
             (b"accept", b"x"),
             (b"accept", b"y"),
-        ]
+        ],
+        client=("203.0.113.5", 4321),
     )
     request = asgi._request(scope)
     meta = request.META
-    assert request.scheme == "http"
+    assert isinstance(request, ASGIRequest)
+    assert (request.method, request.scheme) == ("GET", "http")
     assert meta["HTTP_COOKIE"] == "a=1; b=2"
     assert meta["HTTP_ACCEPT"] == "x,y"
     assert "HTTP_X_SPOOF" not in meta
     assert meta["SERVER_PORT"] == "80"
+    assert meta["REMOTE_ADDR"] == "203.0.113.5"
+
+
+def test_request_of_a_secure_socket_reads_as_https() -> None:
+    request = asgi._request(websocket_scope([_HOST], scheme="wss"))
+    assert (request.scheme, request.is_secure()) == ("https", True)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -884,3 +892,86 @@ def test_application_reports_a_broker_that_fails_to_close(
     assert (
         caplog.records[0].getMessage() == "Realtime broker failed to close on shutdown"
     )
+
+
+def test_app_past_its_connection_cap_turns_a_handshake_away_before_auth() -> None:
+    limits = {"REALTIME": {"CONNECTIONS": {"MAX": 1, "RECONNECT": 2}}}
+
+    async def scenario() -> None:
+        app = WebSocketApp()
+        app._admitted = 1
+        communicator = _communicator(app, [_ORIGIN])
+        connected, _ = await communicator.connect()
+        assert connected
+        frame = await communicator.receive_json_from()
+        assert (frame["type"], frame["code"]) == ("error", "busy")
+        assert 1 <= frame["retry"] <= 2000
+        assert await communicator.receive_close() == Close.TRY_AGAIN
+        await communicator.wait()
+        assert app.live == 1
+
+    with override_settings(NEXT_FRAMEWORK=limits):
+        asyncio.run(scenario())
+
+
+def test_app_paces_handshakes_with_its_bucket() -> None:
+    limits = {"REALTIME": {"CONNECTIONS": {"RATE": 0.001, "BURST": 1}}}
+
+    async def scenario() -> list[int | None]:
+        app = WebSocketApp()
+        codes: list[int | None] = []
+        for _ in range(2):
+            communicator = _communicator(app, [_ORIGIN])
+            await communicator.connect()
+            await communicator.receive_json_from()
+            codes.append(await communicator.receive_close())
+            await communicator.wait()
+        assert app.live == 0
+        return codes
+
+    with override_settings(NEXT_FRAMEWORK=limits):
+        assert asyncio.run(scenario()) == [Close.SESSION, Close.TRY_AGAIN]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_shutdown_sends_every_live_socket_away_and_refuses_new_ones(
+    ticket: SocketTicket,
+) -> None:
+    async def scenario() -> None:
+        app = WebSocketApp()
+        await app.shutdown()
+        app._closing = False
+        communicator = _communicator(app, [_ORIGIN, ticket.cookie])
+        await communicator.connect()
+        await communicator.send_json_to(ticket.subscribe_frame())
+        assert (await communicator.receive_json_from())["type"] == "hello"
+        assert app.live == 1
+        await app.shutdown()
+        frame = await communicator.receive_json_from()
+        assert (frame["type"], frame["code"]) == ("error", "going_away")
+        assert await communicator.receive_close() == Close.GOING_AWAY
+        await communicator.wait()
+        late = _communicator(app, [_ORIGIN, ticket.cookie])
+        await late.connect()
+        assert (await late.receive_json_from())["code"] == "going_away"
+        assert await late.receive_close() == Close.GOING_AWAY
+        await late.wait()
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_stops_waiting_for_a_socket_that_never_unwinds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Stuck:
+        async def going_away(self, retry: int) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(asgi, "heartbeat_seconds", lambda: 0.01)
+
+    async def scenario() -> None:
+        app = WebSocketApp()
+        app._live.add(_Stuck())
+        await app.shutdown()
+
+    asyncio.run(scenario())

@@ -4,8 +4,8 @@ Frozen form specs
 =================
 
 The forms subsystem ships frozen dataclass specs that describe a form, a formset, or a single field as plain immutable data.
-This module (``next.forms.serializers``) is unrelated to JSON serializers for :doc:`the browser context object </content/topics/static-assets/js-context>`.
-Those live under ``next.static``.
+This module (``next.forms.serializers``) is unrelated to JSON serializers for :doc:`the browser context object </content/topics/assets/js-context>`.
+Those live under ``next.assets``.
 
 Each descriptor is a frozen dataclass, so it is immutable once built.
 Its ``__eq__`` compares the Django-bound members ``FieldSpec.bound`` and ``FormsetSpec.management_form`` by identity, so compare specs on their plain-data attributes as `Snapshot diffing`_ shows.
@@ -17,7 +17,7 @@ Its ``__eq__`` compares the Django-bound members ``FieldSpec.bound`` and ``Forms
 Overview
 --------
 
-The module ``next.forms.serializers`` exposes the frozen specs below, the ``FieldKind`` literal that classifies a widget, and the three builders under `Building a spec`_.
+The module ``next.forms.serializers`` exposes the frozen specs below, the ``FieldKind`` literal that classifies a widget, and the builders under `Building a spec`_.
 
 FieldSpec.
    Render-time descriptor for one ``BoundField``.
@@ -45,9 +45,9 @@ Use these specs to inspect a form structure from Python or to render in a custom
 A spec describes a form rather than replacing it, so the handler keeps working with the bound Django form and only the rendering layer reads the spec.
 
 Building a spec
-----------------
+---------------
 
-The module provides three constructor helpers.
+The module provides constructor helpers.
 
 .. code-block:: python
    :caption: building specs
@@ -102,7 +102,7 @@ Use them when the standard ``{% form %}`` tag does not match the layout a page n
 Non-Django engine notes
 -----------------------
 
-Two spec members are Django objects, not plain data.
+The spec members below are Django objects, not plain data.
 A renderer running outside Django templates handles them explicitly.
 
 ``FieldSpec.bound`` is a Django ``BoundField``.
@@ -115,7 +115,7 @@ A renderer running outside Django templates handles them explicitly.
    Its hidden inputs (``TOTAL_FORMS``, ``INITIAL_FORMS``, and the rest) must be rendered into the POSTed markup, or Django raises a ``ManagementForm`` error and the whole formset fails validation.
    Render ``str(spec.management_form)`` inside the form, the same role ``{{ form.management_form }}`` plays in the bundled tag.
 
-Treat both members as opaque HTML producers in a non-Django engine.
+Treat these members as opaque HTML producers in a non-Django engine.
 The rest of every spec is plain immutable data safe to project to JSON or pass to any template language.
 
 Field kinds
@@ -154,7 +154,7 @@ Render a form in a different engine
 
 Use the spec to ship form structure to a Jinja2 macro or a JSON consumer.
 Each spec is a frozen dataclass, so a custom renderer can read its fields directly or build its own plain-dict projection.
-A bare Django ``Form`` is not JSON-encodable, so a form destined for ``@context(..., serialize=True)`` (see :doc:`/content/topics/static-assets/js-context`) must travel as a ``FormSpec`` (or a custom projection) rather than as the form instance itself.
+A bare Django ``Form`` is not JSON-encodable, so a form destined for ``@context(..., serialize=True)`` (see :doc:`/content/topics/assets/js-context`) must travel as a ``FormSpec`` (or a custom projection) rather than as the form instance itself.
 
 Snapshot diffing
 ~~~~~~~~~~~~~~~~

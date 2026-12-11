@@ -4,7 +4,6 @@ Strategy, category and consent split a render into head tags and manifest entrie
 """
 
 import logging
-import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,7 +12,16 @@ from urllib.parse import urlsplit
 
 from django.http import HttpRequest
 
-from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache
+from next.assets import (
+    AssetCollector,
+    AssetManager,
+    CollectedAsset,
+    default_kinds,
+    get_asset_manager,
+)
+from next.assets.errors import AssetNotFoundError, AssetTraversalError
+from next.assets.runtime import CONSENT_PAYLOAD_KEY, SCRIPTS_PAYLOAD_KEY
+from next.caches import FRAMEWORK, ROUTES, SETTINGS, BoundedCache, rlock
 from next.conf.sentinels import UNSET
 from next.consent import NECESSARY, UNDECIDED, Consent, get_consent
 from next.consent.manager import consent_configured, consent_payload, server_mode
@@ -22,15 +30,6 @@ from next.diagnostics import FailureLog
 from next.discovery import routed_page_trees
 from next.pages.responses import vary_on_cookie
 from next.requests import Purpose, purpose_of
-from next.static import (
-    StaticAsset,
-    StaticCollector,
-    StaticManager,
-    default_kinds,
-    get_static_manager,
-)
-from next.static.errors import StaticAssetNotFoundError, StaticAssetTraversalError
-from next.static.runtime import CONSENT_PAYLOAD_KEY, SCRIPTS_PAYLOAD_KEY
 from next.urls.manager import route_manager
 from next.utils import template_edits_watched
 
@@ -55,7 +54,7 @@ _NOTHING: Final[tuple[str, Mapping[str, object]]] = ("", {})
 
 _NO_SCRIPTS: Final[tuple[Script, ...]] = ()
 
-_ASSET_ERRORS: Final = (StaticAssetNotFoundError, StaticAssetTraversalError)
+_ASSET_ERRORS: Final = (AssetNotFoundError, AssetTraversalError)
 
 _ENVELOPED: Final = frozenset({Purpose.NAVIGATE, Purpose.PREFETCH})
 
@@ -68,7 +67,7 @@ class GatedNote:
     """
 
     category: str
-    target: str | StaticAsset
+    target: str | CollectedAsset
 
 
 class ScriptsManager:
@@ -81,7 +80,7 @@ class ScriptsManager:
         """Start with nothing discovered, in a registry of its own unless given one."""
         self._registry = registry if registry is not None else ScriptsRegistry()
         self._loaded = False
-        self._lock = threading.RLock()
+        self._lock = rlock()
         self._trees: dict[Path, tuple[Script, ...]] = {}
         self._roots_of: BoundedCache[Path, Path | None] = BoundedCache()
         self._kept: dict[Path, ScriptsSource | None] = {}
@@ -190,7 +189,7 @@ class ScriptsManager:
     def _selected(
         self,
         tree: tuple[Script, ...],
-        collector: StaticCollector,
+        collector: AssetCollector,
         page_path: Path | None,
     ) -> list[Script]:
         """Return the scripts this render runs, a held-back one waiting for its blocks.
@@ -224,7 +223,7 @@ class ScriptsManager:
 
     def render(
         self,
-        collector: StaticCollector,
+        collector: AssetCollector,
         *,
         page_path: Path | None,
         request: HttpRequest | None,
@@ -268,7 +267,7 @@ class ScriptsManager:
 
         A staticfiles name the storage cannot resolve drops its script, not the page.
         """
-        manager = get_static_manager()
+        manager = get_asset_manager()
         paired: list[tuple[Script, str | None]] = []
         for script in scripts:
             src: str | None = None
@@ -287,13 +286,13 @@ class ScriptsManager:
                 elif own:
                     src = manager.asset_url(url, request=request)
                 else:
-                    # A third-party URL is used as written, without the static version.
+                    # A third-party URL is used as written, without the asset version.
                     src = url
             paired.append((script, src))
         return paired
 
-    def _resolved(self, src: str, manager: StaticManager) -> tuple[str | None, bool]:
-        """Return the URL `src` names and whether the static pipeline owns it.
+    def _resolved(self, src: str, manager: AssetManager) -> tuple[str | None, bool]:
+        """Return the URL `src` names and whether the asset pipeline owns it.
 
         The answer is memoised per storage, and `None` marks a file it cannot resolve.
         """
@@ -331,23 +330,23 @@ def _split(
     return head, manifest
 
 
-def _gated(collector: StaticCollector) -> list[GatedNote]:
+def _gated(collector: AssetCollector) -> list[GatedNote]:
     """Return what the gated blocks of a render held back, in the order they did."""
     return [note for note in collector.notes(GATED_NOTE) if isinstance(note, GatedNote)]
 
 
 def _held_assets(
-    collector: StaticCollector, request: HttpRequest | None
+    collector: AssetCollector, request: HttpRequest | None
 ) -> list[dict[str, object]]:
     """Return the manifest entries of the assets the gated blocks held back.
 
     An asset the page also registers outside the block loads with it, so it is skipped.
     """
-    manager = get_static_manager()
+    manager = get_asset_manager()
     entries: dict[str, dict[str, object]] = {}
     for note in _gated(collector):
         asset = note.target
-        if not isinstance(asset, StaticAsset):
+        if not isinstance(asset, CollectedAsset):
             continue
         if asset in collector.assets_in_slot(default_kinds.slot(asset.kind)):
             continue

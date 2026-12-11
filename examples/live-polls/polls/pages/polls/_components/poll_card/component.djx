@@ -1,4 +1,4 @@
-<a href="/polls/{{ poll.pk }}/"
+<a href="{% url 'next:page_polls_int_id' id=poll.pk %}"
    class="poll-card block rounded-md border border-border bg-card p-4 shadow-sm hover:border-ring hover:shadow transition-all">
   <div class="text-xs uppercase tracking-wide text-muted-foreground">
     {{ poll.choice_count }} choices · {{ poll.total_votes }} total votes

@@ -1,23 +1,23 @@
-import itertools
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.middleware.http import ConditionalGetMiddleware
-from django.middleware.security import SecurityMiddleware
+from django.conf import settings
+from django.core.checks import ERROR
 from django.test import override_settings
 
-from next.compression.checks import check_compression_middleware
+from next.middleware import SharedCacheGuardMiddleware
 from next.pages.checks import (
-    check_conditional_get_order,
     check_csrf_delivery,
     check_csrf_endpoint_reversible,
     check_csrf_in_session,
     check_page_response_declarations,
+    check_personal_shared_cache,
+    check_shared_cache_guard,
     check_shared_page_responses,
     responses,
 )
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import (
     FEED_URLCONF,
     I18N,
@@ -50,19 +50,20 @@ def _tree(tmp_path: Path, source: str, layout: str = "{% template %}") -> Path:
 
 @pytest.fixture(autouse=True)
 def _fresh_run():
-    reset_check_caches()
+    reset_framework()
     yield
-    reset_check_caches()
+    reset_framework()
 
 
 class TestDeclarations:
-    """`next.pages.E037` names a `cache` or `headers` the response cannot carry."""
+    """`next.pages.E053` names a response declaration the response cannot carry."""
 
     def test_valid_declarations_are_silent(self, tmp_path) -> None:
         source = (
             "template = 'x'\n"
             "cache = {'public': True, 'max_age': 60}\n"
             "headers = {'X-Team': 'web', 'X-Old': None}\n"
+            "frame_ancestors = [\"'self'\", 'https://blog.example']\n"
         )
         with routed(_tree(tmp_path, source)):
             assert check_page_response_declarations() == []
@@ -76,21 +77,39 @@ class TestDeclarations:
             ("headers = {'Surrogate-Control': 'max-age=9'}\n", "declare the caching"),
             ("headers = {'Set-Cookie': 'a=b'}\n", "Set-Cookie is set by the"),
             ("headers = {'X-A': 'a\\nb'}\n", "must be ASCII text on one line"),
+            ("headers = {'X-Frame-Options': 'DENY'}\n", "lifted by frame_ancestors"),
+            (
+                "headers = {'Content-Security-Policy': 'x'}\n",
+                "or the framing through frame_ancestors",
+            ),
+            ("frame_ancestors = 'https://a.example'\n", "expected a list"),
+            ("frame_ancestors = ['a b']\n", "'a b' is not a frame-ancestors"),
         ],
-        ids=["negative", "contradiction", "vary", "cdn", "forbidden", "break"],
+        ids=[
+            "negative",
+            "contradiction",
+            "vary",
+            "cdn",
+            "forbidden",
+            "break",
+            "framing",
+            "csp",
+            "frame-shape",
+            "frame-source",
+        ],
     )
     def test_an_unusable_declaration_is_an_error(
         self, tmp_path, source, fragment
     ) -> None:
         with routed(_tree(tmp_path, "template = 'x'\n" + source)):
             [error] = check_page_response_declarations()
-        assert error.id == "next.pages.E037"
+        assert error.id == "next.pages.E053"
         assert fragment in error.msg
         assert ";" not in error.msg
 
 
 class TestCsrfDelivery:
-    """`next.pages.E038` names a `CSRF_DELIVERY` that is no delivery mode."""
+    """`next.pages.E054` names a `CSRF_DELIVERY` that is no delivery mode."""
 
     @pytest.mark.parametrize("value", ["auto", "eager", "lazy", 3])
     def test_a_known_mode_or_another_type_is_silent(self, value) -> None:
@@ -100,7 +119,7 @@ class TestCsrfDelivery:
     def test_an_unknown_mode_is_an_error(self) -> None:
         with override_settings(NEXT_FRAMEWORK={"CSRF_DELIVERY": "never"}):
             [error] = check_csrf_delivery()
-        assert error.id == "next.pages.E038"
+        assert error.id == "next.pages.E054"
         assert "'auto', 'eager', 'lazy'" in error.msg
 
 
@@ -160,7 +179,7 @@ class TestSharedPages:
         manager = MagicMock()
         manager.backends = (RootPagesRouter([root]), RootPagesRouter([root]))
         with patch.object(responses, "get_route_manager", return_value=(manager, [])):
-            assert check_ids(check_page_response_declarations()) == ["next.pages.E037"]
+            assert check_ids(check_page_response_declarations()) == ["next.pages.E053"]
 
 
 def _pages(tmp_path: Path, *sources: str) -> Path:
@@ -213,123 +232,6 @@ class TestCsrfInSession:
         assert "and 2 more" in warning.msg
 
 
-CONDITIONAL = "django.middleware.http.ConditionalGetMiddleware"
-SESSIONS = "django.contrib.sessions.middleware.SessionMiddleware"
-SECURITY = "django.middleware.security.SecurityMiddleware"
-GUARD = "next.middleware.SharedCacheGuardMiddleware"
-UPDATE_CACHE = "django.middleware.cache.UpdateCacheMiddleware"
-COMPRESSION = "next.middleware.CompressionMiddleware"
-COMMON = "django.middleware.common.CommonMiddleware"
-
-
-class QuietSecurity(SecurityMiddleware):
-    """A project subclass of a middleware that sets no cookie."""
-
-
-class Conditional(ConditionalGetMiddleware):
-    """A project subclass of `ConditionalGetMiddleware`."""
-
-
-class TestConditionalGetOrder:
-    """`next.pages.W020` names a cookie-setting middleware wrapping `ConditionalGet`."""
-
-    @pytest.mark.parametrize(
-        "middleware",
-        [[SESSIONS], [CONDITIONAL, SESSIONS], [SECURITY, CONDITIONAL, SESSIONS]],
-        ids=["absent", "outermost", "below_security"],
-    )
-    def test_a_safe_order_is_silent(self, tmp_path, middleware) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_conditional_get_order() == []
-
-    def test_a_cookie_middleware_above_it_is_a_warning(self, tmp_path) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=[SECURITY, SESSIONS, CONDITIONAL]),
-        ):
-            [warning] = check_conditional_get_order()
-        assert warning.id == "next.pages.W020"
-        assert warning.msg.startswith(f"settings.MIDDLEWARE lists {SESSIONS} above")
-        assert "after the page made its response private" in warning.msg
-        assert "p0" in warning.msg
-        assert GUARD in warning.hint
-
-    def test_a_subclass_is_read_as_its_base(self, tmp_path) -> None:
-        middleware = [f"{__name__}.QuietSecurity", SESSIONS, f"{__name__}.Conditional"]
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            [warning] = check_conditional_get_order()
-        assert f"lists {SESSIONS} above" in warning.msg
-
-    def test_an_entry_that_does_not_import_counts_as_cookie_setting(
-        self, tmp_path
-    ) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=["missing.Middleware", CONDITIONAL]),
-        ):
-            [warning] = check_conditional_get_order()
-        assert "missing.Middleware" in warning.msg
-
-    @pytest.mark.parametrize(
-        "middleware",
-        [[GUARD, SESSIONS, CONDITIONAL], [UPDATE_CACHE, GUARD, SESSIONS, CONDITIONAL]],
-        ids=["first", "below_update_cache"],
-    )
-    def test_the_guard_in_front_silences_it(self, tmp_path, middleware) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_conditional_get_order() == []
-
-    @pytest.mark.parametrize(
-        "middleware",
-        [[SESSIONS, GUARD, CONDITIONAL], [GUARD, UPDATE_CACHE, SESSIONS, CONDITIONAL]],
-        ids=["below_a_cookie", "above_update_cache"],
-    )
-    def test_the_guard_further_down_does_not(self, tmp_path, middleware) -> None:
-        # Above `UpdateCacheMiddleware` the guard runs late, so the cache replays it.
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_ids(check_conditional_get_order()) == ["next.pages.W020"]
-
-    def test_no_shared_page_is_silent(self, tmp_path) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = False\n")),
-            override_settings(MIDDLEWARE=[SESSIONS, CONDITIONAL]),
-        ):
-            assert check_conditional_get_order() == []
-
-    @pytest.mark.parametrize(
-        "middleware",
-        [list(order) for order in itertools.permutations([COMPRESSION, CONDITIONAL])],
-        ids=["compression_first", "conditional_first"],
-    )
-    def test_compression_sets_no_cookie(self, tmp_path, middleware) -> None:
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=[SECURITY, *middleware, COMMON]),
-        ):
-            assert check_conditional_get_order() == []
-
-    def test_the_compression_order_satisfies_both_checks(self, tmp_path) -> None:
-        middleware = [SECURITY, COMPRESSION, COMMON, CONDITIONAL, SESSIONS]
-        with (
-            routed(_pages(tmp_path, "cache = 60\n")),
-            override_settings(MIDDLEWARE=middleware),
-        ):
-            assert check_conditional_get_order() == []
-            assert check_compression_middleware() == []
-
-
 class TestCsrfEndpoint:
     """`next.pages.E039` names a deferred token whose endpoint ROOT_URLCONF lacks."""
 
@@ -360,6 +262,14 @@ class TestCsrfEndpoint:
         with routed(_pages(tmp_path, "cache = 60\n"), CSRF_DELIVERY="lazy"):
             assert check_csrf_endpoint_reversible() == []
 
+    def test_an_unknown_mode_is_left_to_its_own_code(self, tmp_path) -> None:
+        with routed(
+            _pages(tmp_path, "cache = 60\n"),
+            urlconf=FEED_URLCONF,
+            CSRF_DELIVERY="never",
+        ):
+            assert check_csrf_endpoint_reversible() == []
+
 
 class TestSharedPagePaths:
     """The shared pages are read once per check run."""
@@ -373,6 +283,155 @@ class TestSharedPagePaths:
         ):
             first = responses.shared_page_paths()
             assert responses.shared_page_paths() is first
-            reset_check_caches()
+            reset_framework()
             assert responses.shared_page_paths() == first
         assert read.call_count == 2
+
+
+class TestNoRouteManager:
+    """The checks read no page while the routers fail to build."""
+
+    def test_no_page_is_read_and_none_is_shared(self) -> None:
+        with patch.object(responses, "get_route_manager", return_value=(None, ["x"])):
+            assert list(responses._page_modules()) == []
+            assert responses.shared_page_paths() == ()
+            assert check_personal_shared_cache() == []
+            assert check_page_response_declarations() == []
+
+
+GUARD = "next.middleware.SharedCacheGuardMiddleware"
+UPDATE_CACHE = "django.middleware.cache.UpdateCacheMiddleware"
+COMBINED_CACHE = "django.middleware.cache.CacheMiddleware"
+SECURITY = "django.middleware.security.SecurityMiddleware"
+SESSIONS = "django.contrib.sessions.middleware.SessionMiddleware"
+
+
+class ProjectGuard(SharedCacheGuardMiddleware):
+    """A project subclass of the shared cache guard."""
+
+
+def _pages(tmp_path: Path, *sources: str) -> Path:
+    root = tmp_path / "pages"
+    root.mkdir()
+    for index, source in enumerate(sources):
+        write_page(root, f"p{index}", "template = 'x'\n" + source)
+    return root
+
+
+class TestSharedCacheGuard:
+    """A page that declares a shared cache needs the guard on the last seam."""
+
+    @pytest.mark.parametrize(
+        "middleware",
+        [
+            [GUARD, SECURITY, SESSIONS],
+            [UPDATE_CACHE, GUARD, SESSIONS],
+            [COMBINED_CACHE, GUARD, SESSIONS],
+            [f"{__name__}.ProjectGuard", SESSIONS],
+        ],
+        ids=["first", "below_update_cache", "below_the_combined_cache", "subclass"],
+    )
+    def test_the_guard_on_the_last_seam_is_silent(self, tmp_path, middleware) -> None:
+        with (
+            routed(_pages(tmp_path, "cache = 60\n")),
+            override_settings(MIDDLEWARE=middleware),
+        ):
+            assert check_shared_cache_guard(app_configs=None) == []
+
+    @pytest.mark.parametrize(
+        "middleware", [[SESSIONS], [SESSIONS, GUARD], [GUARD, UPDATE_CACHE]]
+    )
+    def test_a_site_that_shares_no_page_needs_none(self, tmp_path, middleware) -> None:
+        with (
+            routed(_pages(tmp_path, "cache = {'max_age': 60}\n", "")),
+            override_settings(MIDDLEWARE=middleware),
+        ):
+            assert check_shared_cache_guard(app_configs=None) == []
+
+    @pytest.mark.parametrize(
+        "source",
+        ["cache = 60\n", "def cache():\n    return None\n"],
+        ids=["static", "callable"],
+    )
+    def test_a_missing_guard_is_an_error(self, tmp_path, source) -> None:
+        root = _pages(tmp_path, source, source)
+        with routed(root), override_settings(MIDDLEWARE=[SECURITY, SESSIONS]):
+            [error] = check_shared_cache_guard(app_configs=None)
+        assert (error.id, error.level) == ("next.pages.E057", ERROR)
+        assert error.msg.startswith("2 routed pages declare a cache a CDN may hold")
+        assert str(root / "p0" / "page.py") in error.msg
+        assert f"does not list {GUARD}" in error.msg
+        assert error.hint.startswith(f"List {GUARD} first")
+        assert error.obj is settings
+
+    def test_a_middleware_above_the_guard_is_an_error(self, tmp_path) -> None:
+        with (
+            routed(_pages(tmp_path, "cache = 60\n")),
+            override_settings(MIDDLEWARE=[UPDATE_CACHE, SECURITY, SESSIONS, GUARD]),
+        ):
+            [error] = check_shared_cache_guard(app_configs=None)
+        assert (error.id, error.level) == ("next.pages.E058", ERROR)
+        assert f"lists {SECURITY}, {SESSIONS} above it" in error.msg
+        assert UPDATE_CACHE not in error.msg
+        assert error.hint.startswith(f"List {GUARD} first")
+
+    def test_the_django_cache_below_the_guard_is_an_error(self, tmp_path) -> None:
+        with (
+            routed(_pages(tmp_path, "cache = 60\n")),
+            override_settings(MIDDLEWARE=[GUARD, SESSIONS, UPDATE_CACHE]),
+        ):
+            [error] = check_shared_cache_guard(app_configs=None)
+        assert error.id == "next.pages.E058"
+        assert f"lists {UPDATE_CACHE} below it" in error.msg
+        assert "above it" not in error.msg
+
+    def test_both_misplacements_are_named_in_one_error(self, tmp_path) -> None:
+        with (
+            routed(_pages(tmp_path, "cache = 60\n")),
+            override_settings(MIDDLEWARE=[SESSIONS, GUARD, UPDATE_CACHE]),
+        ):
+            [error] = check_shared_cache_guard(app_configs=None)
+        assert f"lists {SESSIONS} above it" in error.msg
+        assert f" and {UPDATE_CACHE} below it" in error.msg
+
+
+_GATED_SHARED = (
+    "from next.pages import page\n\n"
+    "page.login_required()\n"
+    "cache = {'public': True, 's_maxage': 600}\n"
+)
+_GUARDED_SHARED = (
+    "from next.pages import context\n\n"
+    "cache = 60\n\n\n"
+    "@context('gate', guard=True)\n"
+    "def gate():\n"
+    "    return 'open'\n"
+)
+
+
+class TestPersonalSharedCache:
+    """`next.pages.E059` names a gated page that declares a shared cache."""
+
+    @pytest.mark.parametrize(
+        "source", [_GATED_SHARED, _GUARDED_SHARED], ids=["rule", "guard"]
+    )
+    def test_a_gated_shared_page_is_an_error(self, tmp_path, source) -> None:
+        with routed(_pages(tmp_path, source)):
+            errors = check_personal_shared_cache()
+            shared = responses.shared_page_paths()
+        assert check_ids(errors) == ["next.pages.E059"]
+        assert errors[0].level == ERROR
+        assert shared == ()
+
+    def test_an_open_shared_page_is_silent(self, tmp_path) -> None:
+        with routed(_pages(tmp_path, "cache = 60\n")):
+            assert check_personal_shared_cache() == []
+
+    def test_a_gated_private_page_is_silent(self, tmp_path) -> None:
+        source = "from next.pages import page\n\npage.login_required()\ncache = False\n"
+        with routed(_pages(tmp_path, source)):
+            assert check_personal_shared_cache() == []
+
+    def test_the_default_login_gates_an_undeclared_page(self, tmp_path) -> None:
+        with routed(_pages(tmp_path, "cache = 60\n"), LOGIN_REQUIRED=True):
+            assert check_ids(check_personal_shared_cache()) == ["next.pages.E059"]

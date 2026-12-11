@@ -1,6 +1,6 @@
 # `examples/_shared`: UI kit for next.dj examples
 
-A shadcn-inspired component palette that every next.dj example pulls in through the regular component subsystem. **Not** part of the `next-dj` package. It is a worked example of how to set up a shared component root with the [components](../../docs/content/topics/components.rst) and [static-assets](../../docs/content/topics/static-assets/) systems. Copy it into your own project the same way the examples here do, or use it as a reference for building your own kit.
+A shadcn-inspired component palette that every next.dj example pulls in through the regular component subsystem. **Not** part of the `next-dj` package. It is a worked example of how to set up a shared component root with the [components](../../docs/content/topics/components.rst) and [assets](../../docs/content/topics/assets/) systems. Copy it into your own project the same way the examples here do, or use it as a reference for building your own kit.
 
 ## Why a shared kit
 
@@ -24,16 +24,26 @@ examples/_shared/
 │   ├── empty_state/    skeleton/    avatar/    stat_card/
 │   ├── dropdown/{component.djx,component.mjs}
 │   ├── dialog/{component.djx,component.mjs}
-│   ├── markdown_preview/{component.djx,component.py,component.css,component.mjs}
+│   ├── markdown_preview/{component.djx,component.py,component.css}
 │   └── markdown_textarea/{component.djx}                # textarea + preview pane, one widget target
 ├── next_dj_examples_shared/
 │   ├── __init__.py
 │   ├── fragments.py   # render one component by name into a patch payload
-│   └── markup.py      # Markdown to safe HTML, used by Markdown-enabled examples
+│   ├── markup.py      # Markdown to sanitised HTML, used by Markdown-enabled examples
+│   ├── slugs.py       # DBySlug[Model], the row the URL slug names, as a DI provider
+│   ├── counters.py    # CacheCounters, counters in the cache with the index of their keys
+│   └── vite.py        # ViteManifestBackend and the dev client helper for Vite-built assets
+├── e2e_support/
+│   ├── browser.py     # the page probe failing a browser test on console errors and failed requests
+│   ├── server.py      # a live ASGI server for the realtime browser suites
+│   ├── settings.py    # browser context arguments, free of playwright imports
+│   └── suite.py       # the shared browser suite fixtures and its skip without the e2e group
 └── static/shared/
-    └── css/
-        ├── tokens.css     # CSS custom properties (--background, --primary, --radius, …)
-        └── base.css       # body backdrop, focus rings, font stack
+    ├── css/
+    │   ├── tokens.css     # CSS custom properties (--background, --primary, --radius, …)
+    │   └── base.css       # body backdrop, focus rings, font stack
+    └── js/
+        └── base.mjs       # the "/" shortcut focusing the first search input
 ```
 
 ## Wiring it into a project
@@ -66,11 +76,11 @@ The `DIRS` entry registers `_shared/_components` as a **global** root. Component
 
 `STATICFILES_DIRS` adds the shared static tree, so `page_head` asks for `shared/css/tokens.css`, `shared/css/base.css` and `shared/js/base.mjs` by staticfiles name instead of by URL. A name follows `STATIC_URL` and picks up the digest under `ManifestStaticFilesStorage`, which a hardcoded `/static/shared/...` path never does.
 
-The kit ships namespaced Python helpers in `next_dj_examples_shared`, so imports do not shadow common top-level modules such as `markup` or `fragments`. Every example adds `sys.path.insert(0, str(SHARED_DIR))` next to `SHARED_DIR` in `config/settings.py`, `_template` included, which mirrors the `pythonpath = . ../_shared` line their `pytest.ini` carries. The preview component imports `markdown` with its module, so a project that registers the shared kit installs the `markdown` package. A project that forgets the import path does not fail silently: the import failure of a `component.py` is reported as `next.components.E013`. Importing every user module costs a full tree walk, so that one is a deployment check and runs under `manage.py check --deploy` rather than on every command. `next_dj_examples_shared.markup` holds `render_markdown`, the escape-then-render-then-strip pipeline used by the wiki and Markdown form examples. `next_dj_examples_shared.fragments` holds `render_fragment(name, template_path, request, **props)`, which resolves one component through `next.components.get_component` and renders it through `render_component`, the pair a patch builder needs when it wants a component's markup without a wrapper template.
+The kit ships namespaced Python helpers in `next_dj_examples_shared`, so imports do not shadow common top-level modules such as `markup` or `fragments`. Every example adds `sys.path.insert(0, str(SHARED_DIR))` next to `SHARED_DIR` in `config/settings.py`, `_template` included, which mirrors the `pythonpath = . ../_shared` line their `pytest.ini` carries. The preview component imports `markdown` and `nh3` with its module, so a project that registers the shared kit installs both packages. A project that forgets the import path does not fail silently: the import failure of a `component.py` is reported as `next.components.E013`. Importing every user module costs a full tree walk, so that one is a deployment check and runs under `manage.py check --deploy` rather than on every command. `next_dj_examples_shared.markup` holds `render_markdown`, the one place Markdown becomes HTML: it renders the body and passes the result through the `nh3` allowlist sanitiser, which keeps a fixed set of tags and attributes and the `http`, `https` and `mailto` schemes and drops everything else. `next_dj_examples_shared.slugs` holds the marker `DBySlug[Model]` and `SlugRowProvider`, which injects the row named by the URL `slug` or raises `Http404`, used by the shortener and the wiki. `next_dj_examples_shared.counters` holds `CacheCounters(prefix)`, counters in the default cache with the index of their keys: `bump` seeds or increments one, `read` returns the indexed ones still cached, `forget` drops expired names and `drain` empties the store. Every index update re-reads the index under one lock, so no update writes back a stale copy. The lock is per process, which is also the reach of `LocMemCache`, and a deployment on a shared cache keeps the index in a structure the cache updates atomically, such as a Redis set. `next_dj_examples_shared.vite` holds `ViteManifestBackend`, the asset backend the kanban board and the live polls serve their one bundled kind through. Its options name the kind (`KIND`), the staticfiles directory of the build (`DIST`), the dev server (`DEV_ORIGIN`), the Vite root and the manifest path. With a dev origin the kind loads from the dev server, without one from the manifest, and a missing manifest or a manifest without the file raises `ViteBuildError`, since a source file served unbuilt is a page that loads and does nothing. `dev_origin()` reads the origin back from the configured backend and `prepend_dev_client(collector, origin, kind, *before)` puts the `@vite/client` module ahead of the scripts of a page that carries the kind, which is what the `collector_finalized` receivers of both examples call. `next_dj_examples_shared.fragments` holds `render_fragment(name, template_path, request, **props)`, which resolves one component through `next.components.get_component` and renders it through `render_component`, the pair a patch builder needs when it wants a component's markup without a wrapper template.
 
 ## Shared client behaviour
 
-The `markdown_preview` component is the one place the live Markdown preview behaviour lives. Its `component.djx` draws a labelled pane, its `component.py` turns the `source` prop into safe HTML through the shared [`next_dj_examples_shared.markup`](next_dj_examples_shared/markup.py) helper and declares the `marked` CDN under `scripts`, and its co-located `component.mjs` keeps the pane in sync with its control. No page template calls it directly. The `markdown_textarea` composite does: it renders the plain `textarea` primitive with `markdown_source=True` and the pane right under it, so `ComponentWidget("markdown_textarea", rows=12)` is a whole Markdown editor while `textarea` stays a control that knows nothing about Markdown. The framework auto-discovers the co-located `component.mjs` (emitted as `<script type="module">`) and `component.css` from inside that widget render and dedupes them into the page slots, so no manual static path is needed. The script registers through `Next.partial.onMount("[data-markdown-preview]", ...)` and binds to the `data-markdown-source` control before the pane, falling back to the nearest one in the pane's parent and then in the form, so two Markdown fields in one form each drive their own pane without hardcoding a field name. It remembers the pairing in a `WeakMap` rather than in a data attribute, because a morph drops an attribute the server markup does not carry and the mount pass would then wire a second listener onto the same control.
+The `markdown_preview` component draws the Markdown preview pane. Its `component.djx` draws a labelled pane and its `component.py` turns the `source` prop into sanitised HTML through the shared [`next_dj_examples_shared.markup`](next_dj_examples_shared/markup.py) helper. No page template calls it directly. The `markdown_textarea` composite does: it renders the plain `textarea` primitive and the pane right under it, so `ComponentWidget("markdown_textarea", rows=12)` is a whole Markdown editor while `textarea` stays a control that knows nothing about Markdown. The framework auto-discovers the co-located `component.css` from inside that widget render and dedupes it into the page slots, so no manual static path is needed. The component ships no client script and no second Markdown parser. A page that wants the pane to follow the typing wraps its form in a zone and declares `validate="blur"` on the `{% form %}` tag, and the validate round trip re-renders the zone with the pane the server produced, which is what the wiki and multi-tenant forms do.
 
 Each example houses the shared HTML envelope in a project-level page root listed under `PAGE_BACKENDS["DIRS"]`: `chrome/`, `host/`, `site/`, `frame/`, `shell/`, `portal/`, `instrument/`, `marketplace/`, `cockpit/`, `studio/`, or `root_pages/` depending on the project. The dir contains a single `layout.djx` (and optionally a `_components/` folder for project-shared components) that wraps every page rendered by the per-app `pages/` trees:
 
@@ -164,7 +174,7 @@ Every entry below is a void call (`{% component "name" prop=value %}`) or a bloc
 | `button` | `variant` (default/secondary/outline/ghost/destructive/link), `size` (sm/md/lg/icon), `type`, `href`, `target`, `name`/`value`, `disabled`, `text`, `extra` | `content` (falls back to `{{ text }}`) |
 | `card` | `title`, `description`, `extra` | `content`, `footer` |
 | `badge` | `variant` (default/secondary/outline/destructive/success/warning/info/muted), `text`, `extra` | `content` (falls back to `{{ text }}`) |
-| `input` / `textarea` | `type`, `name`, `id`, `value`, `placeholder`, `autocomplete`, `required`, `disabled`, `autofocus`, `rows` (textarea), `markdown_source` (textarea, stamps `data-markdown-source="true"`), `errors` (truthy list flips the border to destructive), `aria_invalid`, `aria_describedby`, `extra` | None |
+| `input` / `textarea` | `type`, `name`, `id`, `value`, `placeholder`, `autocomplete`, `required`, `disabled`, `autofocus`, `rows` (textarea), `errors` (truthy list flips the border to destructive), `aria_invalid`, `aria_describedby`, `extra` | None |
 | `label` | `for_id`, `text`, `extra` | `content` (falls back to `{{ text }}`) |
 | `field` | `label`, `for_id`, `required`, `help`, `error`, `extra` | `control` |
 | `alert` | `variant` (default/info/success/warning/destructive), `title`, `text`, `extra` | `content` (falls back to `{{ text }}`) |
@@ -178,7 +188,7 @@ Every entry below is a void call (`{% component "name" prop=value %}`) or a bloc
 | `app_shell` | `brand`, `brand_href`, `brand_icon`, `main_extra` | `brand` (falls back to brand text + icon + href chrome), `nav` (rendered inside `<nav aria-label="Main">` when filled), `actions`, `content`, `page_footer` |
 | `dropdown` | `label`, `extra` | `trigger`, `items` |
 | `dialog` | `id`, `title`, `description`, `extra` | `content`, `footer` |
-| `markdown_preview` | `source` (raw Markdown rendered server-side for first paint), `label` (defaults to `Live preview`) | None |
+| `markdown_preview` | `source` (raw Markdown rendered and sanitised server-side), `label` (defaults to `Preview`) | None |
 | `markdown_textarea` | every `textarea` prop, passed through to the control it renders above the preview pane | None |
 
 The `input` and `textarea` primitives double as `ComponentWidget` targets: `next.forms.ComponentWidget("input")` renders the bound field through the component, filling `name`, `id`, `value`, `errors`, `aria_invalid`, and `aria_describedby` from the field's state on every render and re-render. The forms examples (shortener, wiki, multi-tenant, kanban, audit-forms) all bind their fields this way. A widget render is a full render frame of its own, so a widget target may compose: `markdown_textarea` calls both `{% component "textarea" %}` and `{% component "markdown_preview" %}` from inside the widget render, and the nested components' co-located CSS and JS land in the same document as the page's own assets. The contract is documented in [`docs/content/topics/forms/field-components.rst`](../../docs/content/topics/forms/field-components.rst).

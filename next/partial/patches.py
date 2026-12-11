@@ -10,27 +10,30 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
 from urllib.parse import urljoin, urlsplit
 
 from django.contrib import messages
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.utils.functional import Promise
-from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import SafeData
 
+from next.assets.assets import default_kinds
+from next.assets.collector import default_placeholders
+from next.assets.manager import get_asset_manager
+from next.assets.runtime import RESERVED_PAYLOAD_KEYS, html_finish
+from next.assets.serializers import resolve_serializer
 from next.conf.router import router_enabled
-from next.diagnostics import INTENDED_EXCEPTIONS, FailureLog, type_name
-from next.forms.origin import resolve_origin, resolve_url_to_page
-from next.forms.uid import validated_origin_path
+from next.conf.sentinels import UNSET
+from next.deps import bind_dep_cache, render_dep_cache
+from next.diagnostics import FailureLog, type_name
+from next.forms.origin import resolve_origin, resolve_url_to_match, resolve_url_to_page
 from next.pages import page as page_manager
+from next.pages.access import PageRefusal
 from next.pages.metadata import resolve_metadata
 from next.pages.metadata.fold import fold_metadata
 from next.pages.metadata.normalize import normalize_metadata
 from next.pages.metadata.scope import contain_site_refusal, site_segment
 from next.pages.visits import visiting
+from next.ports import marked_zones
 from next.seeding import JS_CONTEXT_KEY
-from next.static.assets import default_kinds
-from next.static.collector import default_placeholders
-from next.static.manager import default_manager
-from next.static.runtime import RESERVED_PAYLOAD_KEYS, html_finish
-from next.static.serializers import resolve_serializer
 from next.utils import redirect_or_fallback
 
 from . import keys
@@ -47,16 +50,18 @@ from .errors import (
     UnknownContextNameError,
     UnknownDedupeError,
     UnknownPatchOpError,
+    UnsafeHrefError,
 )
 from .headers import (
     CONTENT_TYPE,
-    RESPONSE_VERSION,
     VARY_HEADERS,
+    VERSION,
     is_partial_request,
     partial_intent,
     vary_on,
 )
-from .intercept import pick_intercept, refuse_access, refuse_intercept
+from .hrefs import same_site, web
+from .intercept import pick_intercept, refuse_intercept
 from .manager import asset_version, partial_backend_manager
 from .registry import BUILTIN_OPS, patch_op_registry, zones_served
 from .render import render_zone
@@ -65,23 +70,17 @@ from .render import render_zone
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from django.http import HttpResponseBase
-
+    from next.assets.collector import AssetCollector
+    from next.conf.sentinels import Unset
     from next.forms.origin import OriginMatch
     from next.pages.metadata import Metadata, MetadataDict, ResolvedMetadata, Text
     from next.pages.metadata.dicts import Url
     from next.pages.metadata.markers import Segment
-    from next.static.collector import StaticCollector
 
     from .render import ZoneRenderResult
 
 
 _failures = FailureLog(logging.getLogger(__name__))
-# A guard denial or an intended HTTP error of an inherited callable propagates unlogged.
-_META_PASSES: tuple[type[BaseException], ...] = (
-    *INTENDED_EXCEPTIONS,
-    ForeignPageNotAuthorizedError,
-)
 
 _SEE_OTHER = 303
 _NO_STORE = "private, no-store"
@@ -100,6 +99,9 @@ _RESERVED_EVENT_PREFIXES: tuple[str, ...] = ("partial:", "next:")
 
 DedupeMode = Literal["key", "id"]
 _DEDUPE_MODES: frozenset[str] = frozenset({"key", "id"})
+
+HistoryMode = Literal["push", "replace"]
+_HISTORY_MODES: frozenset[str] = frozenset({"push", "replace"})
 
 _FOREIGN_ZONE_ROUTE: frozenset[str] = frozenset({"zone", "page", "url_kwargs"})
 _ZONE_ROUTE: frozenset[str] = frozenset({"zone", "overrides", "context"})
@@ -165,6 +167,26 @@ def _head_extras(resolved: "ResolvedMetadata") -> dict[str, object]:
         "canonical": resolved.canonical,
         "robots": resolved.robots,
     }
+
+
+def _admit(
+    page_path: Path,
+    request: HttpRequest,
+    url_kwargs: dict[str, object],
+    visit_url: "str | Unset | None" = UNSET,
+) -> None:
+    """Raise `ForeignPageNotAuthorizedError` unless a page admits a visit of a URL.
+
+    Without `visit_url` the request is the visit. A 404 or a 400 is raised as is.
+    """
+    outcome = page_manager.admits(
+        page_path, request, url_kwargs, render_dep_cache(request), visit_url=visit_url
+    )
+    if isinstance(outcome, PageRefusal):
+        error = outcome.error
+        if error is not None and not isinstance(error, PermissionDenied):
+            raise error
+        raise ForeignPageNotAuthorizedError(page_path, outcome.status)
 
 
 def finished_zone(html: str) -> str:
@@ -364,21 +386,15 @@ class Patches:
         *,
         url_kwargs: "Mapping[str, Any] | None" = None,
     ) -> "Patches":
-        """Render a zone of a foreign page out of band, re-running its guards.
+        """Render a zone of a foreign page out of band, once that page admits a visit.
 
-        A redirect or denial raises instead of morphing an empty body.
+        A page named by path has no URL, so its visit keeps the path of the request.
         """
         request = self._require_request()
         foreign_path = self._foreign_page_path(page)
         kwargs = dict(url_kwargs or {})
-        visit_url = page if isinstance(page, str) else None
-        refuse_access(foreign_path, request, kwargs)
-        denial, dynamic = self._foreign_authorization(
-            foreign_path, request, kwargs, visit_url
-        )
-        if denial is not None:
-            raise ForeignPageNotAuthorizedError(foreign_path, denial.status_code)
-        if dynamic:
+        _admit(foreign_path, request, kwargs, page if isinstance(page, str) else None)
+        if page_manager.renders(foreign_path):
             raise DynamicForeignPageError(foreign_path)
         result = self._render_foreign_zone(foreign_path, zone, request, kwargs)
         self._collect_zone_assets(result)
@@ -400,21 +416,6 @@ class Patches:
         """Resolve a URL of a foreign page to its page path through the URLconf."""
         return resolve_url_to_page(url, self._require_request())
 
-    def _foreign_authorization(
-        self,
-        foreign_path: "Path",
-        request: HttpRequest,
-        url_kwargs: dict[str, Any],
-        visit_url: str | None,
-    ) -> "tuple[HttpResponseBase | None, bool]":
-        """Re-run the foreign page's body resolution once for guard and kind.
-
-        A page named by URL is authorized against a visit, one named by path has no URL.
-        """
-        return page_manager.authorization_outcome(
-            foreign_path, request, visit_url, url_kwargs
-        )
-
     def _render_foreign_zone(
         self,
         foreign_path: "Path",
@@ -424,6 +425,39 @@ class Patches:
     ) -> "ZoneRenderResult":
         """Render the named zone of an already authorized foreign page."""
         return render_zone(foreign_path, (zone,), request, url_kwargs=url_kwargs)
+
+    def morph_url(
+        self, href: str, *zones: str, history: HistoryMode = "push"
+    ) -> "Patches":
+        """Morph zones of the page at a same-site URL, rendered for a GET visit of it.
+
+        The address bar moves to `href` in the same envelope, so the page and URL agree.
+        """
+        if not zones:
+            msg = "morph_url() needs at least one zone."
+            raise TypeError(msg)
+        if history not in _HISTORY_MODES:
+            msg = f"morph_url() got history={history!r}, expected 'push' or 'replace'."
+            raise ValueError(msg)
+        request = self._require_request()
+        address = _local_url(self._origin_path(), self._require_same_site(href))
+        match = resolve_url_to_match(address, request)
+        page_path = None if match is None else match.page_path
+        if match is None or page_path is None:
+            msg = f'No page resolves the URL "{href}" for a zone morph.'
+            raise LookupError(msg)
+        if page_manager.renders(page_path):
+            raise DynamicForeignPageError(page_path)
+        url_kwargs = dict(match.url_kwargs)
+        with visiting(request, address) as visit, marked_zones(request, address):
+            bind_dep_cache(visit, {})
+            _admit(page_path, visit, url_kwargs)
+            result = render_zone(page_path, zones, visit, url_kwargs=url_kwargs)
+            bodies = [finished_zone(result.html[zone]) for zone in zones]
+        self._history(history, href)
+        for zone, body in zip(zones, bodies, strict=True):
+            self._append_morph({keys.ZONE: zone}, body, extract=False)
+        return self.absorb_zone_result(result)
 
     def morph_form(self, uid: str, html: str) -> "Patches":
         """Extract-morph the form addressed by its uid into the given HTML."""
@@ -523,6 +557,11 @@ class Patches:
         self._ops.append(Patch(op="meta", extras=_head_extras(resolved)))
         return self
 
+    def title(self, text: str) -> "Patches":
+        """Queue a meta op that sets the document title alone."""
+        self._ops.append(Patch(op="meta", extras={"title": text}))
+        return self
+
     def navigation(self, fields: "Mapping[str, Any]") -> "Patches":
         """Attach the top-level fields of a navigation envelope, `keys.NAVIGATION_KEYS`.
 
@@ -592,23 +631,21 @@ class Patches:
 
         A cross-site href raises `CrossSiteHrefError`, never falling back to the origin.
         """
-        self._ops.append(
-            Patch(
-                op="url",
-                extras={"action": "push", "href": self._require_same_site(href)},
-            )
-        )
-        return self
+        return self._history("push", href)
 
     def replace_url(self, href: str) -> "Patches":
         """Replace the current browser history entry with the validated href.
 
         The href must be same-site, as for `push_url`. No history entry is added.
         """
+        return self._history("replace", href)
+
+    def _history(self, action: HistoryMode, href: str) -> "Patches":
+        """Record the URL op that moves the address bar to the validated href."""
         self._ops.append(
             Patch(
                 op="url",
-                extras={"action": "replace", "href": self._require_same_site(href)},
+                extras={"action": action, "href": self._require_same_site(href)},
             )
         )
         return self
@@ -669,7 +706,6 @@ class Patches:
             "unchanged and the rest of the patch applies. Fix the @page.metadata "
             "callable or the metadata it returns.",
             page_path,
-            pass_through=_META_PASSES,
             detail=type_name,
         ):
             return page_manager.fold_metadata(
@@ -718,9 +754,11 @@ class Patches:
     def redirect(self, href: str, *, external: bool = False) -> "Patches":
         """Drive a full client navigation to a server-authored href.
 
-        An internal href must be same-site, and `external=True` never takes user input.
+        An internal href stays same-site, an external one is http(s), never user input.
         """
         if external:
+            if not web(href):
+                raise UnsafeHrefError(href)
             self._ops.append(Patch(op="visit", extras={"href": href, "external": True}))
         else:
             self._ops.append(
@@ -746,7 +784,7 @@ class Patches:
         It passes the resolution a full render gives it, so both paths answer the same.
         """
         return self._record_asset(
-            kind, default_manager.resolve_url(url) if url else url, inline=inline
+            kind, get_asset_manager().resolve_url(url) if url else url, inline=inline
         )
 
     def _record_asset(
@@ -756,11 +794,13 @@ class Patches:
 
         An inline body carries no URL, so it never reaches the per-render hook.
         """
+        if not default_kinds.patchable(kind):
+            return self
         load = default_kinds.load(kind, inline=inline is not None)
         self._assets.append(
             Asset(
                 kind=kind,
-                url=default_manager.asset_url(url, request=self._request)
+                url=get_asset_manager().asset_url(url, request=self._request)
                 if url
                 else url,
                 inline=inline,
@@ -875,24 +915,19 @@ class Patches:
         return page_path
 
     def _authorize_origin(self) -> None:
-        """Re-run the origin page's authorization once per builder.
+        """Ask the origin page for its admission of a visit, once per builder.
 
-        Memoised, so several origin-zone morphs in one envelope re-run no page render.
+        Memoised, so several origin-zone morphs in one envelope run its guards once.
         """
         if self._origin_authorized:
             return
         page_path = self._resolve_page_path()
-        request = self._require_request()
-        refuse_access(page_path, request, self._origin_url_kwargs())
-        match = self._origin_match()
-        denial, _dynamic = page_manager.authorization_outcome(
+        _admit(
             page_path,
-            request,
-            match.origin if match is not None else None,
+            self._require_request(),
             self._origin_url_kwargs(),
+            self._origin_path(),
         )
-        if denial is not None:
-            raise ForeignPageNotAuthorizedError(page_path, denial.status_code)
         self._origin_authorized = True
 
     def _served_page(self, zone: str) -> "Path | None":
@@ -975,7 +1010,7 @@ class Patches:
             self._record_asset(kind, url)
         return self
 
-    def page_assets(self, collector: "StaticCollector") -> "Patches":
+    def page_assets(self, collector: "AssetCollector") -> "Patches":
         """Record every asset a page render collected, its URLs already resolved.
 
         A navigation sends the whole page manifest, the client loading only the new.
@@ -1009,17 +1044,8 @@ class Patches:
         }
 
     def _is_same_site(self, href: str) -> bool:
-        """Return True when `href` targets the bound request's host and scheme.
-
-        A path the origin rule admits is same-site past Django's 2048-character URL cap.
-        """
-        request = self._require_request()
-        if validated_origin_path(href) is not None:
-            return True
-        allowed = {request.get_host()}
-        return url_has_allowed_host_and_scheme(
-            href, allowed_hosts=allowed, require_https=request.is_secure()
-        )
+        """Return True when `href` targets the bound request's host and scheme."""
+        return same_site(href, self._require_request())
 
     def _safe_url(self, href: str) -> str:
         """Return `href` if it is same-site, else fall back to the origin path."""
@@ -1035,6 +1061,22 @@ class Patches:
         if self._is_same_site(href):
             return href
         raise CrossSiteHrefError(href)
+
+
+def redirected(request: HttpRequest, location: str, *, base: str = "") -> Patches:
+    """Return the visit a redirect to `location` asks for, external off the site.
+
+    The handler authored the `Location`, so an external visit is no open redirect.
+    """
+    try:
+        href = urljoin(base, location)
+    except ValueError:
+        raise UnsafeHrefError(location) from None
+    patches = Patches(request)
+    try:
+        return patches.redirect(href)
+    except CrossSiteHrefError:
+        return patches.redirect(href, external=True)
 
 
 class PatchResponse(HttpResponse):
@@ -1055,9 +1097,20 @@ class PatchResponse(HttpResponse):
         """Build the response from serialized envelope bytes, varied on `vary`."""
         super().__init__(content=body, content_type=content_type, status=status)
         if version is not None:
-            self[RESPONSE_VERSION] = version
+            self[VERSION] = version
         self["Cache-Control"] = _NO_STORE
         vary_on(self, vary)
 
 
-__all__ = ["DedupeMode", "PatchResponse", "Patches"]
+def unchanged(request: HttpRequest) -> PatchResponse:
+    """Return the envelope of no op, the answer of a submission still under way."""
+    patches = Patches(request)
+    backend = partial_backend_manager.get()
+    return PatchResponse(
+        backend.serialize_envelope(patches.envelope()),
+        content_type=backend.content_type,
+        version=patches.version,
+    )
+
+
+__all__ = ["DedupeMode", "HistoryMode", "PatchResponse", "Patches", "unchanged"]

@@ -16,17 +16,13 @@ Resolver
 
 .. automodule:: next.deps.resolver
    :members:
-   :exclude-members: resolver
 
-.. data:: next.deps.resolver.resolver
-
-   The shared resolver holder used by pages, form actions, and component renderers throughout the framework.
-   It forwards every attribute to the resolver in force, so a reference taken before a swap reads the object that replaced it.
-   ``DEPENDENCY_RESOLVER`` builds that object at startup and again on every settings reload, and ``next.deps.resolver.current_resolver`` returns it for a caller that would otherwise pay the forwarding per attribute.
-   Import it as ``from next.deps import resolver`` when you need to call ``resolver.resolve_dependencies`` from a custom provider or a test helper.
+``current_resolver()`` returns the resolver in force, the one pages, form actions, and component renderers resolve through.
+``DEPENDENCY_RESOLVER`` builds that object at startup and again on every settings reload, so a caller reads it at each use and keeps no reference across a swap.
+Import it as ``from next.deps import current_resolver`` when you need to call ``current_resolver().resolve_dependencies`` from a custom provider or a test helper.
 
 ``DEPENDENCY_RESOLVER`` selects the class the singleton takes on, and it accepts any ``DependencyResolver`` subclass.
-Two classes ship with the framework, the default ``next.deps.DependencyResolver`` that compiles an injection plan per callable and ``next.deps.linear.LinearDependencyResolver``, the plan-free reference implementation the compiled path is checked against.
+The framework ships the default ``next.deps.DependencyResolver`` that compiles an injection plan per callable and ``next.deps.linear.LinearDependencyResolver``, the plan-free reference implementation the compiled path is checked against.
 See :doc:`settings` for the key and its default.
 
 Providers
@@ -36,7 +32,7 @@ Providers
 ``RegisteredParameterProvider`` is the auto-registered base used by the built-in providers, and it answers ``static_can_handle`` with ``None`` unless a subclass overrides it.
 Subclasses join ``provider_registry`` through ``__init_subclass__``, so the resolver instantiates them on first use without an explicit import.
 ``static_can_handle`` is the context-free verdict the resolver compiles into a callable's plan, and ``None`` leaves every decision to ``can_handle``.
-A subclass reaches the active resolver through the ``resolver`` class attribute, which is bound to the shared singleton.
+A subclass reaches the active resolver through ``current_resolver()``.
 
 ``static_can_handle`` is required, and a provider that defines no callable one is refused with a ``TypeError`` naming the class as it joins a resolver.
 The parameter a provider receives arrives with its type hint already resolved, so a provider never re-derives the hint of a ``request: "HttpRequest"`` parameter written under a deferred annotation.
@@ -74,13 +70,15 @@ Introspection
 
 .. automodule:: next.deps.introspect
    :members:
-   :exclude-members: HINT_ERRORS, IntrospectKey
+   :exclude-members: IntrospectKey
 
 ``cached_signature``, ``cached_type_hints`` and ``cached_accepts_var_keyword`` read one fact off a callable and memoise it under that callable, so a plan compile and a provider asking the same question pay for the read once.
+``cached_signature`` memoises ``next.introspect.signature_of``, which returns the signature with every annotation as its source text when one of them fails to evaluate, so a callable whose annotation names a type never defined at runtime still has parameters to resolve on any supported Python.
 The memos are bounded, because a dev reload mints a fresh function object per save and each one would otherwise stay pinned with its globals.
 ``prepared_parameter`` is the parameter preparation both the plan compiler and the plan-free resolver fill from, so the second opinion they hold each other to is the choice of provider rather than the shape of the parameter.
-``IntrospectKey`` is the key all three memos and the plan cache share, a callable paired with a bound flag, and ``HINT_ERRORS`` is the tuple of everything an annotation expression is allowed to fail with.
-Both are type aliases or plain constants rather than classes, so they carry no members of their own.
+``IntrospectKey`` is the key those memos and the plan cache share, a callable paired with a bound flag.
+It is a type alias rather than a class, so it carries no members of its own.
+``next.introspect.HINT_ERRORS`` is the tuple of everything an annotation expression is allowed to fail with, and both resolvers and the checks catch it when the hints of a callable do not resolve.
 
 Plan
 ~~~~
@@ -91,7 +89,7 @@ Plan
 
 ``ParameterFiller`` is a callable taking the ``ResolutionContext`` and returning one parameter value.
 ``ParameterPlan`` pairs a parameter name with the providers the signature could not rule out, its marker, and the ``inspect.Parameter`` itself, and ``InjectionPlan`` is the tuple of those the resolver replays.
-The three are type aliases rather than classes, so they carry no members of their own.
+They are type aliases rather than classes, so they carry no members of their own.
 
 Registry
 ~~~~~~~~
@@ -99,10 +97,10 @@ Registry
 .. automodule:: next.deps.registry
    :members:
 
-``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only counter that moves on every registration.
+``provider_registry`` is the ordered list of provider classes that register themselves, and ``version`` is a read-only number drawn from the process-wide ``SERIALS`` source on every registration.
 A class registering under an address another class already holds replaces it in place, so a dev reload of the module declaring a provider adds no duplicate.
 The address pairs the class name with the file its body was compiled from, because every ``page.py`` is loaded under one module name and two page files declaring the same provider name are two providers, not one.
-A resolver compares that counter before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
+A resolver compares that version before it replays a plan, so a provider class imported after the first resolve joins the auto-registered instances on the next one and the plans compiled without it recompile.
 Registering a provider also sends ``provider_registered``.
 
 Markers
@@ -123,7 +121,7 @@ Objects
 
 ``DObject`` is re-exported from ``next.deps``.
 ``DObject[Model]`` loads the row whose primary key the URL kwarg of the parameter name holds, and ``DObject[Model, "parent"]`` also filters by the field ``parent`` against the context value of the same name, which may be spelled ``Literal["parent"]``.
-Every lookup reads ``Model._default_manager.visible_to(scope)``, where ``scope`` is the value of the named dependency ``"scope"``, which the project registers through ``resolver.dependency`` and the framework never defaults.
+Every lookup reads ``Model._default_manager.visible_to(scope)``, where ``scope`` is the value of the named dependency ``"scope"``, which the project registers through ``current_resolver().dependency`` and the framework never defaults.
 A hidden, missing, or unparsable row raises :exc:`~django.http.Http404`, and a parent value of ``None`` does the same.
 ``ObjectProvider`` fills the parameter at priority ``0``, ahead of every other shipped provider, and keeps each row in the per-render dependency cache.
 See :ref:`topics-di-dobject` for the topic guide.
@@ -145,6 +143,7 @@ Errors
 
 ``AsyncDependencyError`` is raised for an async callable a resolve cannot await, an async generator or an ``async def`` handed to the sync ``resolve_dependencies``, and it subclasses ``AsyncCallableError``, so a module load reports it as :checkcode:`next.pages.E049`, or as :checkcode:`next.components.E015` for a ``component.py``.
 ``MissingKeyError`` is raised by a ``Loader`` for a key its batch function returned no value for, and it is a ``LookupError`` rather than a ``KeyError``, so a template lookup cannot hide it.
+``UnansweredParameterError`` is a ``LookupError`` raised for a parameter with no default that no provider fills, and carries the ``param_name``, the ``suggestion`` a close context key or URL kwarg produced, and the ``func`` the failed resolve attributed it to, see :checkcode:`next.deps.E008`.
 ``DependencyCycleError`` carries the chain that closed the loop on ``cycle``, and ``UnknownDependencyError`` carries the missing ``name``, the ``param_name`` it was asked for, the ``suggestion`` a close registered name produced, and the ``func`` the failed resolve attributed it to.
 ``UnboundObjectError`` subclasses :exc:`~django.core.exceptions.ImproperlyConfigured` and carries the ``param_name`` of the ``DObject`` parameter, the ``key`` it found nothing under, and ``parent``, which is ``True`` when that key is a missing parent context value rather than a missing URL kwarg.
 For an ``obj=DObject[Model]`` of an access declaration, ``param_name`` holds the label of the model and ``key`` its ``model_name``, and the dispatcher answers that variant with 400 as well.
@@ -182,12 +181,12 @@ See :doc:`/content/topics/boundaries/async` for the guide.
 Signals
 -------
 
-See :doc:`signals` for the ``provider_registered`` signal.
+See :doc:`signals` for the ``provider_registered`` signal and the ``batch_started`` and ``batch_finished`` signals a ``Loader`` sends around each batch call.
 
 Checks
 ------
 
-``next.deps.checks`` registers the ``DObject`` checks, which read annotations, routes, and registries without running a query.
+``next.deps.checks`` registers the ``DObject`` checks and the injection checks, which read annotations, routes, and registries without running a query.
 
 - :checkcode:`next.deps.E001` reports a model whose default manager has no ``visible_to``, named by a ``DObject`` parameter or by an ``obj=DObject[Model]`` of an access declaration.
 - :checkcode:`next.deps.E002` reports a page ``DObject`` whose parent no earlier context callable provides.
@@ -197,6 +196,8 @@ Checks
 - :checkcode:`next.deps.E006` reports a ``DObject`` on a callable whose type hints do not resolve, which raises ``TypeError`` on every resolve.
 - :checkcode:`next.deps.W001` reports a page ``DObject`` whose full route, with every prefix and include around the tree, hands it no kwarg of its name.
 - :checkcode:`next.deps.E007` reports an ``obj=DObject[Model]`` of a ``page.py`` when the route of a page the declaration binds captures no kwarg named after the ``model_name`` of the model.
+- :checkcode:`next.deps.E008` reports a parameter with no default that no provider fills where its callable runs, which raises ``UnansweredParameterError`` at runtime.
+- :checkcode:`next.deps.E009` reports a ``DUrl``, ``DQuery``, or by-name URL kwarg parameter annotated with a type no text reads as, which raises ``TypeError`` at runtime.
 
 A ``Depends`` name nothing registered raises ``UnknownDependencyError`` at resolve time, with a ``Did you mean`` hint naming the closest registered dependency.
 See :doc:`system-checks` for the exact conditions.

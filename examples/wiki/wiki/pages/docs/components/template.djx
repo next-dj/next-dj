@@ -6,7 +6,7 @@
     Components live in directories named <code>_components/</code>. Each component
     folder collects a <code>component.py</code>, a <code>component.djx</code>,
     and any co-located <code>component.css</code> or <code>component.js</code>.
-    The static collector deduplicates assets even when the component is rendered
+    The asset collector deduplicates assets even when the component is rendered
     twice on the same page.
   </p>
 
@@ -15,9 +15,9 @@
     The article forms reuse the shared <code>markdown_preview</code> shell. No
     page template names it: the <code>markdown_textarea</code> composite calls
     it from inside the field widget and hands it the bound value, which it
-    renders to safe HTML for first paint. The co-located module then wires the
-    textarea to the preview pane for keystroke updates without leaving the
-    page.
+    renders to sanitised HTML on the server. The form sits in a zone and
+    validates on blur, so leaving a field re-renders the zone and the pane
+    shows the same HTML the published article will.
   </p>
 
   <h2>Block children</h2>

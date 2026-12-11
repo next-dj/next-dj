@@ -12,11 +12,14 @@ from shadcn_admin.services import admin_nav
 def app_list(request: HttpRequest) -> list[dict[str, Any]]:
     """Return the app/model tree visible to `request` for sidebar and dashboard."""
     grouped: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-    for model, model_admin in admin.site._registry.items():
+    for model in apps.get_models():
+        if not admin.site.is_registered(model):
+            continue
+        model_admin = admin.site.get_model_admin(model)
         if not model_admin.has_module_permission(request):
             continue
         perms = model_admin.get_model_perms(request)
-        if True not in perms.values():  # pragma: no cover
+        if True not in perms.values():
             continue
         app_label = model._meta.app_label
         model_name = model._meta.model_name

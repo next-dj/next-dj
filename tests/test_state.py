@@ -7,30 +7,14 @@ from tests.support.state import Rule, Unit, framework_state, scan
 
 # Process state on an older idiom, each with why it may stay. The list only shrinks.
 KNOWN: dict[tuple[str, str], str] = {
-    ("next/apps/autoreload.py", "_state"): "the install state of the reloader swap",
     ("next/caches.py", "_SOURCES"): "the registry of sources itself",
     ("next/caches.py", "PageCache._instances"): "the caches a page count rebounds",
-    ("next/checks/common.py", "_RUN_MEMOS"): "the memos one check run drops",
-    ("next/deps/loader.py", "_row_loaders"): "one loader per model class",
     ("next/pages/graph/variables.py", "_registry"): "accessors registered at import",
     ("next/pages/loaders.py", "_FAILED_PATHS"): "page loads, stamped by mtime",
     ("next/pages/loaders.py", "_stamps"): "page loads, stamped by mtime",
     ("next/pages/loaders.py", "_generation"): "the counter page memos compare",
-    ("next/pages/metadata/fold.py", "_STRATEGIES"): "one entry per metadata class",
-    ("next/realtime/tunnel.py", "_LIVE"): "the tunnels running now",
-    ("next/seo/discovery.py", "_roots_memo"): "held with the route version it read",
-    ("next/seo/views.py", "_cached_sitemap"): "a cached view, held per cache setting",
-    ("next/seo/views.py", "_cached_robots"): "a cached view, held per cache setting",
     ("next/server/watcher.py", "_registered_extra_watch_specs"): "watch registry",
-    ("next/static/inject.py", "_NO_PARTS"): "a shared empty value nothing writes",
-    ("next/static/inject.py", "_TOKENS"): "held with the asset version it read",
-    ("next/defer/assembly/jobs.py", "_closing"): "the generators closing now",
-    ("next/testing/loaders.py", "_loaded_dirs"): "test helper, reset by its caller",
-    ("next/transactions/savepoints.py", "_local"): "per-thread savepoint sessions",
-    ("next/urls/backends.py", "_installed_apps"): "held with the app list it read",
-    ("next/urls/manager.py", "routed_pages"): "the page count each router reports",
-    ("next/urls/manager.py", "urlpatterns"): "the lazy URL list, reset on reload",
-    ("next/urls/urlconf.py", "_memo"): "held with the resolver it walked",
+    ("next/assets/inject.py", "_NO_PARTS"): "a shared empty value nothing writes",
 }
 
 _ADVICE = (
@@ -82,6 +66,46 @@ class TestScan:
         source = "a = BoundedCache()\nb = PageCache(depends=())\nc = LruCache(8)\n"
         assert _rules(source) == [("a", Rule.UNDECLARED), ("c", Rule.UNDECLARED)]
 
+    @pytest.mark.parametrize(
+        "call", ["Memo()", "KeyedMemo()", "Lazy(build)", "PerThread(build)"]
+    )
+    def test_a_memo_names_its_sources(self, call) -> None:
+        assert _rules(f"held = {call}\n") == [("held", Rule.UNDECLARED)]
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "Memo(depends=(SETTINGS,))",
+            "KeyedMemo(depends=())",
+            "Lazy(b, depends=())",
+            "PerThread(b, depends=(FORK,))",
+        ],
+    )
+    def test_a_memo_that_names_its_sources_passes(self, call) -> None:
+        assert _rules(f"held = {call}\n") == []
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import itertools\n_draws = itertools.count(1)\n",
+            "from itertools import count\n_draws = count(-1, -1)\n",
+            "from itertools import count as tick\n_draws = tick()\n",
+        ],
+    )
+    def test_a_module_level_counter_is_named(self, source) -> None:
+        assert _rules(source) == [("_draws", Rule.COUNTER)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "from itertools import count\ndef serial():\n    draws = count()\n",
+            "from next.conf.validators import count\n_SIZE = count(0)\n",
+            "_SIZE = rules.count(0)\n",
+        ],
+    )
+    def test_a_count_that_holds_no_process_state_passes(self, source) -> None:
+        assert _rules(source) == []
+
     def test_a_container_counts_once_the_module_writes_it(self) -> None:
         source = (
             "TABLE = {'a': 1}\nseen = set()\nheld: dict[str, int] = {}\n"
@@ -95,9 +119,61 @@ class TestScan:
             ("Owner.items", Rule.CONTAINER),
         ]
 
-    def test_a_weak_keyed_memo_lives_with_its_key(self) -> None:
+    def test_a_weak_keyed_container_the_module_writes_is_named(self) -> None:
         source = "held = WeakKeyDictionary()\ndef note(key):\n    held[key] = 1\n"
+        assert _rules(source) == [("held", Rule.CONTAINER)]
+
+    def test_a_weak_cache_names_its_sources(self) -> None:
+        assert _rules("a = WeakCache()\nb = WeakCache(depends=())\n") == [
+            ("a", Rule.UNDECLARED)
+        ]
+
+    @pytest.mark.parametrize(
+        ("source", "name"),
+        [
+            ("_held = functools.lru_cache(maxsize=8)(build)\n", "build"),
+            ("from functools import cache\n_held = cache()(build)\n", "build"),
+            ("_held = lru_cache(8)()\n", "lru_cache(8)()"),
+        ],
+    )
+    def test_a_functools_cache_wrapped_by_a_call_is_named(self, source, name) -> None:
+        assert _rules(source) == [(name, Rule.FUNCTOOLS)]
+
+    def test_a_primitive_wrapped_by_a_call_passes(self) -> None:
+        assert _rules("_held = pure_cache(8)(build)\n") == []
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import threading\n_lock = threading.Lock()\n",
+            (
+                "import threading\nclass Held:\n    def __init__(self):\n"
+                "        self._lock = threading.RLock()\n"
+            ),
+            "from threading import Lock\n_lock = Lock()\n",
+            "from threading import RLock as Reentrant\n_lock = Reentrant()\n",
+        ],
+    )
+    def test_a_raw_lock_is_named(self, source) -> None:
+        assert [rule for _name, rule in _rules(source)] == [Rule.LOCK]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "_lock = lock()\n_reentrant = rlock()\n",
+            "_lock = rules.Lock()\n",
+            "from next.x import Lock\n_lock = Lock()\n",
+        ],
+    )
+    def test_a_lock_a_fork_renews_passes(self, source) -> None:
         assert _rules(source) == []
+
+    def test_the_primitives_build_on_raw_parts(self) -> None:
+        source = (
+            "import threading\n_lock = threading.Lock()\n"
+            "_held = functools.lru_cache(maxsize=8)(build)\n"
+        )
+        assert scan("next/caches.py", source) == []
 
     def test_a_reset_attached_to_a_source_declares_what_it_reaches(self) -> None:
         source = (
@@ -134,11 +210,36 @@ class TestScan:
         )
         assert _rules(source) == [("_held", Rule.HOLDER)]
 
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import threading\n_local = threading.local()\n",
+            "from threading import local\n_local = local()\n",
+            "from threading import local as per_thread\n_local = per_thread()\n",
+            (
+                "import threading\nclass _Base(threading.local):\n    pass\n"
+                "class _Held(_Base):\n    pass\n_local = _Held()\n"
+            ),
+            "from threading import local\nclass Own(local):\n    pass\n_local = Own()\n",
+        ],
+    )
+    def test_a_module_level_thread_local_is_named(self, source) -> None:
+        assert _rules(source) == [("_local", Rule.LOCAL)]
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "import threading\ndef held():\n    return threading.local()\n",
+            "_local = rules.local()\n",
+            "from next.x import local\n_local = local()\n",
+            "class _Held(Base):\n    pass\n_local = _Held()\n",
+        ],
+    )
+    def test_a_local_that_holds_no_thread_state_passes(self, source) -> None:
+        assert _rules(source) == []
+
     def test_a_bare_vars_view_and_a_global_are_named(self) -> None:
-        source = (
-            "_view = vars(owner)\n_kept = instance_dict(owner)\n"
-            "def bump():\n    global count\n    count = 1\n"
-        )
+        source = "_view = vars(owner)\ndef bump():\n    global count\n    count = 1\n"
         assert _rules(source) == [("_view", Rule.VARS), ("count", Rule.GLOBAL)]
 
     def test_state_inside_if_and_try_counts(self) -> None:

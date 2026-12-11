@@ -39,7 +39,7 @@ Serve the project through a WSGI or ASGI server and collect static files the sam
 See :doc:`/content/deployment/index` for the framework-specific checklist.
 
 Can I run Django REST Framework alongside next.dj
---------------------------------------------------
+-------------------------------------------------
 
 Yes, and the two do not interact.
 A DRF view is an ordinary Django view reached through an ordinary URLconf entry, so it coexists with file-routed pages the same way the admin does.
@@ -55,7 +55,7 @@ Mount the API above ``include("next.urls")`` in ``config/urls.py`` and the API p
        path("", include("next.urls")),
    ]
 
-next.dj adds no middleware to the request cycle unless the project lists one of its two optional classes, no authentication layer, and no renderer, so the DRF request cycle is untouched.
+next.dj adds no middleware to the request cycle unless the project lists one of its optional middleware classes, no authentication layer, and no renderer, so the DRF request cycle is untouched.
 The framework registers its template tags as Django builtins, which changes nothing for the browsable API because those templates never call them.
 
 JSON APIs for mobile clients and third-party consumers are out of scope for next.dj.
@@ -68,7 +68,7 @@ How do I add context processors to pages
 ----------------------------------------
 
 Add a ``context_processors`` list to the ``OPTIONS`` dict of the relevant page backend entry.
-The list merges with the processors from the first ``DjangoTemplates`` entry of ``TEMPLATES`` in Django settings.
+The list merges with the processors from the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates`` in Django settings.
 Duplicates are dropped.
 See :doc:`/content/topics/context` for the merge order and a full settings example.
 
@@ -104,9 +104,8 @@ The ``DQuery`` marker then reads every filter from the query string on the GET r
 Can a form action return a custom HTTP status code
 --------------------------------------------------
 
-Return an ``HttpResponse`` or a subclass of it.
+Return any :class:`~django.http.HttpResponseBase`, an ``HttpResponse`` with its own status or a :class:`~django.http.StreamingHttpResponse` or :class:`~django.http.FileResponse` for an export.
 A string becomes the body, a model instance with ``get_absolute_url`` becomes a redirect, and ``None`` re-renders the origin page.
-A streaming or file response is not accepted.
 
 .. code-block:: python
    :caption: notes/forms.py
@@ -120,10 +119,13 @@ A streaming or file response is not accepted.
        class Meta:
            model = Note
            fields = ("title", "body")
+           login_required = True
 
        def on_valid(self, request: HttpRequest) -> HttpResponse:
            self.save()
            return HttpResponse(status=204)
+
+An action declared outside every page tree states its access on its ``Meta``, or the dispatcher refuses every POST to it with HTTP 403.
 
 Common choices are ``HttpResponse(status=204)`` for no-content responses, ``HttpResponse(status=201)`` for created resources, and ``HttpResponseRedirect(url, status=303)`` for POST-redirect-GET flows.
 
@@ -131,10 +133,11 @@ How do I translate URLs or templates
 ------------------------------------
 
 Internationalisation stays on Django's stack.
-Configure ``LocaleMiddleware``, translation files, and ``i18n_patterns`` (or your preferred URL prefix strategy) the same way as in a stock Django project.
+Configure ``LocaleMiddleware``, translation files, and ``i18n_patterns`` (or another URL prefix strategy) the same way as in a stock Django project.
 File routes resolve under whatever locale-aware prefix Django exposes.
 next.dj does not ship a separate translation mechanism for ``page.py`` files beyond ordinary Django template translation tags.
 
+:doc:`/content/howto/internationalize-routes` serves the page tree under per-language URL prefixes.
 See Django's :doc:`translation overview <django:topics/i18n/index>`.
 
 See also

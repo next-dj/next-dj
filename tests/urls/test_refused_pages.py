@@ -4,15 +4,15 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import SystemCheckError
 
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import installed_apps, write_app, write_urlconf
 
 
 @pytest.fixture(autouse=True)
 def _fresh_checks() -> Iterator[None]:
-    reset_check_caches()
+    reset_framework()
     yield
-    reset_check_caches()
+    reset_framework()
 
 
 @pytest.mark.parametrize("tags", [None, ["next"]], ids=["all", "next"])

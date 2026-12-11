@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import pickle
 import threading
@@ -35,6 +34,7 @@ from django.urls import path
 from next.forms import Form, SessionRotationError, action
 from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
+from next.identity import SessionView
 from next.realtime import WebSocketApp, application
 from next.realtime.tunnel import DjangoTunnel, Tunnel
 from next.testing.realtime import (
@@ -54,7 +54,7 @@ _ORIGIN = "http://testserver"
 _PAGE = "/"
 
 
-@action("tunnel_echo", transport="any")
+@action("tunnel_echo", transport="any", public=True)
 def tunnel_echo(request: HttpRequest) -> HttpResponse:
     return HttpResponse(f"echo {request.POST.get('n')}")
 
@@ -67,19 +67,19 @@ def tunnel_guarded() -> HttpResponse:
 _RUNS: dict[str, int] = {}
 
 
-@action("tunnel_plain")
+@action("tunnel_plain", public=True)
 def tunnel_plain() -> HttpResponse:
     _RUNS["tunnel_plain"] = _RUNS.get("tunnel_plain", 0) + 1
     return HttpResponse("plain")
 
 
-@action("tunnel_denied", transport="any")
+@action("tunnel_denied", transport="any", public=True)
 def tunnel_denied() -> HttpResponse:
     _RUNS["tunnel_denied"] = _RUNS.get("tunnel_denied", 0) + 1
     raise PermissionDenied
 
 
-@action("tunnel_missing", transport="any")
+@action("tunnel_missing", transport="any", public=True)
 def tunnel_missing() -> HttpResponse:
     _RUNS["tunnel_missing"] = _RUNS.get("tunnel_missing", 0) + 1
     raise Http404
@@ -90,56 +90,56 @@ def tunnel_perm() -> HttpResponse:
     return HttpResponse("permitted")
 
 
-@action("tunnel_whoami", transport="any")
+@action("tunnel_whoami", transport="any", public=True)
 def tunnel_whoami(request: HttpRequest) -> HttpResponse:
     return HttpResponse(
         f"{request.user.is_authenticated} {request.session.get('seen')}"
     )
 
 
-@action("tunnel_write", transport="any")
+@action("tunnel_write", transport="any", public=True)
 def tunnel_write(request: HttpRequest) -> HttpResponse:
     request.session["seen"] = "tunnel"
     return HttpResponse("wrote")
 
 
-@action("tunnel_pickle", transport="any")
+@action("tunnel_pickle", transport="any", public=True)
 def tunnel_pickle(request: HttpRequest) -> HttpResponse:
     return HttpResponse(str(bool(pickle.dumps(request.session))))
 
 
-@action("tunnel_inbox", transport="any")
+@action("tunnel_inbox", transport="any", public=True)
 def tunnel_inbox(request: HttpRequest) -> HttpResponse:
     return HttpResponse(",".join(str(note) for note in messages.get_messages(request)))
 
 
-@action("tunnel_token", transport="any")
+@action("tunnel_token", transport="any", public=True)
 def tunnel_token(request: HttpRequest) -> HttpResponse:
     get_token(request)
     return HttpResponse("token")
 
 
-@action("tunnel_cookie", transport="any")
+@action("tunnel_cookie", transport="any", public=True)
 def tunnel_cookie() -> HttpResponse:
     response = HttpResponse("cookie")
     response.set_cookie("theme", "dark")
     return response
 
 
-@action("tunnel_login", transport="any")
+@action("tunnel_login", transport="any", public=True)
 def tunnel_login(request: HttpRequest) -> HttpResponse:
     user = get_user_model().objects.create_user("tunnel-user")
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
     return HttpResponse("in")
 
 
-@action("tunnel_logout", transport="any")
+@action("tunnel_logout", transport="any", public=True)
 def tunnel_logout(request: HttpRequest) -> HttpResponse:
     logout(request)
     return HttpResponse("out")
 
 
-@action("tunnel_cart_login", transport="any")
+@action("tunnel_cart_login", transport="any", public=True)
 def tunnel_cart_login(request: HttpRequest) -> HttpResponse:
     request.session["cart"] = ["sku-1"]
     user = get_user_model().objects.create_user("tunnel-cart-user")
@@ -147,7 +147,7 @@ def tunnel_cart_login(request: HttpRequest) -> HttpResponse:
     return HttpResponse("in")
 
 
-@action("tunnel_swallow", transport="any")
+@action("tunnel_swallow", transport="any", public=True)
 def tunnel_swallow(request: HttpRequest) -> HttpResponse:
     try:
         request.session.cycle_key()
@@ -157,7 +157,25 @@ def tunnel_swallow(request: HttpRequest) -> HttpResponse:
     return HttpResponse("rotated")
 
 
-@action("tunnel_flash", transport="any")
+@action("tunnel_rotate", transport="any", public=True)
+def tunnel_rotate(request: HttpRequest) -> HttpResponse:
+    how = request.POST.get("how", "")
+    request.session["cart"] = ["sku-1"]
+    if how == "key":
+        request.session._session_key = "k" * 32
+    elif how == "replace":
+        request.session = import_module(settings.SESSION_ENGINE).SessionStore()
+    else:
+        getattr(request.session, how)()
+    return HttpResponse("rotated")
+
+
+@action("tunnel_session_type", transport="any", public=True)
+def tunnel_session_type(request: HttpRequest) -> HttpResponse:
+    return HttpResponse(type(request.session).__name__)
+
+
+@action("tunnel_flash", transport="any", public=True)
 def tunnel_flash(request: HttpRequest) -> HttpResponse:
     messages.success(request, "saved")
     return HttpResponse("flashed")
@@ -170,6 +188,8 @@ class TunnelSignupForm(Form):
 
     class Meta:
         """Admits the tunnel and redirects after a valid post."""
+
+        public = True
 
         transport = "any"
         success_url = "/done/"
@@ -492,7 +512,7 @@ def test_rotated_csrf_token_is_stale(
 _SLOW: dict[str, threading.Event] = {}
 
 
-@action("tunnel_slow", transport="any")
+@action("tunnel_slow", transport="any", public=True)
 def tunnel_slow() -> HttpResponse:
     _SLOW["started"].set()
     _SLOW["released"] = _SLOW["release"].wait(5)
@@ -523,11 +543,11 @@ async def _connect(
         (b"host", b"testserver"),
         (b"cookie", _cookie(ticket, secret).encode()),
     ]
-    communicator = WebSocketCommunicator(app, "/_next/ws/", headers=headers)
+    communicator = WebSocketCommunicator(app, "/_next/ws/", headers=headers, timeout=5)
     connected, _ = await communicator.connect()
     assert connected
     await communicator.send_json_to(ticket.subscribe_frame())
-    hello = json.loads((await communicator.receive_output(5))["text"])
+    hello = await communicator.receive_json_from()
     assert hello["type"] == "hello"
     return communicator, hello
 
@@ -545,9 +565,9 @@ def test_sync_view_past_the_timeout_never_blocks_the_loop(
         communicator, _ = await _connect(_QuickSocket(), ticket, secret)
         await communicator.send_json_to({"type": "http", "id": "1", **frame})
         assert await asyncio.to_thread(_SLOW["started"].wait, 5)
-        first = json.loads((await communicator.receive_output(5))["text"])
+        first = await communicator.receive_json_from()
         await communicator.send_json_to({"type": "http", "id": "2", **frame})
-        second = json.loads((await communicator.receive_output(5))["text"])
+        second = await communicator.receive_json_from()
         await communicator.disconnect()
         _SLOW["release"].set()
         assert await asyncio.to_thread(_SLOW["finished"].wait, 5)
@@ -704,6 +724,14 @@ def test_caught_rotation_still_refuses_the_reply(
     assert answer == _ROTATED
     assert SessionStore().exists(ticket.session.session_key)
     assert "swallowed" not in SessionStore(ticket.session.session_key).load()
+
+
+def test_tunneled_action_reads_the_session_through_the_delegate(
+    app: ASGI3Application, ticket: SocketTicket, csrf: tuple[str, str]
+) -> None:
+    tunneled, plain = _both(app, ticket, csrf, "tunnel_session_type")
+    assert tunneled["body"] == SessionView.__name__
+    assert plain.content == SessionStore.__name__.encode()
 
 
 @pytest.mark.parametrize("save_every_request", [False, True])
@@ -906,4 +934,36 @@ def test_engine_rotation_keeps_the_session_whole(
     stored = import_module(engine).SessionStore(ticket.session.session_key).load()
     assert answer == _ROTATED
     assert stored[SESSION_KEY] == user_id
+    assert seen.content == b"True None"
+
+
+@pytest.mark.parametrize(
+    "engine",
+    ["django.contrib.sessions.backends.db", _SIGNED],
+    ids=["db", "signed_cookies"],
+    indirect=True,
+)
+@pytest.mark.parametrize(
+    "how", ["cycle_key", "flush", "create", "delete", "key", "replace"]
+)
+def test_engine_action_that_changes_the_session_key_is_refused(
+    engine_app: ASGI3Application,
+    member: tuple[SocketTicket, str],
+    csrf: tuple[str, str],
+    engine: str,
+    how: str,
+) -> None:
+    ticket, user_id = member
+    secret, token = csrf
+    answer = async_to_sync(_tunnel)(
+        engine_app,
+        ticket,
+        _frame(_url("tunnel_rotate"), {"csrfmiddlewaretoken": token, "how": how}),
+        secret=secret,
+    )
+    _, seen = _both(engine_app, ticket, csrf, "tunnel_whoami")
+    stored = import_module(engine).SessionStore(ticket.session.session_key).load()
+    assert answer == _ROTATED
+    assert stored[SESSION_KEY] == user_id
+    assert "cart" not in stored
     assert seen.content == b"True None"

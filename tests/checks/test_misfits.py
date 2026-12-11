@@ -22,11 +22,11 @@ from next.conf.shapes import Section, Shape
 SHAPE_CODES = frozenset(
     {
         "next.conf.E001",
-        "next.forms.E002",
+        "next.forms.E028",
         "next.forms.E009",
-        "next.forms.E010",
-        "next.partial.E006",
-        "next.conf.E002",
+        "next.forms.E029",
+        "next.partial.E020",
+        "next.conf.E005",
     }
 )
 TOKEN_LIFETIME_CODE = "next.defer.E009"
@@ -167,6 +167,7 @@ class TestOneMistakeOneReport:
     def test_every_scope_with_a_shape_is_probed(self) -> None:
         assert {module.SCOPE for module in _scopes()} == {
             "BOUNDARIES",
+            "BRIDGE",
             "COMPRESSION",
             "DEFER",
             "LOADER",

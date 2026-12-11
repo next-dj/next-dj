@@ -9,11 +9,11 @@
 | Latest  | :white_check_mark: |
 | Older   | :x: Best effort only |
 
-If you need a fix backported to an older line, open an issue so we can discuss feasibility.
+If you need the fix of an undisclosed vulnerability backported to an older line, ask for it inside the private security advisory, so the request reveals nothing before the fix is public. After disclosure, request a backport through a repository issue.
 
 ## Reporting a Vulnerability
 
-**Please do not** report security issues through public GitHub issues, discussions, or pull request comments. That can put users at risk before a fix exists.
+**Please do not** report security issues through public GitHub issues or pull request comments. That can put users at risk before a fix exists.
 
 ### GitHub Security Advisories
 

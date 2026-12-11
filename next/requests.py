@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal, final, overload, override
 from django.core.exceptions import ImproperlyConfigured
 
 from next.conf.sentinels import UNSET
+from next.utils import meta_key
+from next.wire import SEC_FETCH_SITE
 
 
 if TYPE_CHECKING:
@@ -23,9 +25,11 @@ if TYPE_CHECKING:
     from next.consent.markers import Consent
     from next.defer.state import RequestState
     from next.forms.origin import OriginMatch
-    from next.pages.metadata.resolve import ResolvedMetadata
+    from next.pages.access import PageRefusal
+    from next.pages.grants import Grant
+    from next.pages.metadata.markers import ResolvedMetadata
+    from next.pages.responses import SharedOffer
     from next.partial.headers import PartialIntent
-    from next.partial.intercept import Grant
     from next.site.config import DeclaredOrigin
 
 
@@ -116,9 +120,12 @@ class RequestNext:
         "nonce",
         "origin_match",
         "personal_render",
+        "realtime_visitor",
+        "refusal",
         "response_id",
         "root",
         "router_clear",
+        "shared_offer",
         "shared_render",
         "site_declared",
         "site_indexable",
@@ -137,22 +144,25 @@ class RequestNext:
         self.csrf_deferred = False
         self.csrf_payload: tuple[str | None, dict[str, str]] | None = None
         self.nonce: str | Unset | None = UNSET
-        self.component_csrf: SimpleLazyObject | None = None
+        self.component_csrf: SimpleLazyObject[str] | None = None
         self.component_lookups: dict[tuple[str, str], ComponentInfo] | None = None
         self.origin_match: OriginMatch | Unset | None = UNSET
-        self.wizard_loads: dict[str, dict[str, Any]] | None = None
+        self.wizard_loads: dict[str, object] | None = None
         self.dep_cache: dict[str, Any] | None = None
         self.consent: Consent | None = None
         self.site_origin: tuple[str, str] | None = None
         self.site_declared: DeclaredOrigin | Unset = UNSET
         self.site_indexable: bool | Unset = UNSET
         self.shared_render = False
+        self.shared_offer: SharedOffer | None = None
         self.personal_render = False
         self.bound_render = False
         self.cookie_vary = False
         self.response_id: str | None = None
         self.metadata: ResolvedMetadata | None = None
         self.router_clear: str | None = None
+        self.realtime_visitor: str | None = None
+        self.refusal: PageRefusal | None = None
 
     @property
     def purpose(self) -> Purpose:
@@ -172,7 +182,7 @@ class RequestNext:
     def fork(self) -> RequestNext:
         """Return the namespace of a visit, every slot by value and its root this one's.
 
-        The dependency cache, the boundary token and the origin match start afresh.
+        The dependency cache, the token, the origin match and the grants start afresh.
         """
         made = RequestNext.__new__(RequestNext)
         for name in RequestNext.__slots__:
@@ -180,6 +190,7 @@ class RequestNext:
         made.dep_cache = None
         made.boundary_token = None
         made.origin_match = UNSET
+        made.grants = None
         made.root = self.root or self
         return made
 
@@ -215,6 +226,11 @@ def next_of(request: object) -> RequestNext:
     if type(made) is not RequestNext:
         raise _foreign(made)
     return made
+
+
+def fork_next(request: object, visit: object) -> None:
+    """Give `visit` a fork of `request.next`, the namespace of a visit of its own."""
+    vars(visit)[NEXT_ATTR] = next_of(request).fork()
 
 
 def held_next(request: object) -> RequestNext | None:
@@ -258,6 +274,16 @@ def purpose_of(request: object) -> Purpose:
     return Purpose.DOCUMENT if held is None else held.info.purpose
 
 
+_SITE_KEY: Final = meta_key(SEC_FETCH_SITE)
+_SAME_ORIGIN: Final = "same-origin"
+
+
+def cross_site(request: HttpRequest) -> bool:
+    """Whether the browser reports the request as made from another origin."""
+    site = request.META.get(_SITE_KEY)
+    return site is not None and site != _SAME_ORIGIN
+
+
 def depth_of(request: object) -> PrefetchDepth | None:
     """Return the prefetch depth `request.next` names, `None` for any other request."""
     held = held_next(request)
@@ -271,7 +297,9 @@ __all__ = [
     "RequestInfo",
     "RequestKind",
     "RequestNext",
+    "cross_site",
     "depth_of",
+    "fork_next",
     "held_next",
     "mark_purpose",
     "next_of",

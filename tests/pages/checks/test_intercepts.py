@@ -336,7 +336,7 @@ class TestInterceptUrlKwargs:
 
 
 class TestInterceptInertDeclarations:
-    """next.pages.W025 warns of what an intercept declares that its zone drops."""
+    """next.pages.W032 warns of what an intercept declares that its zone drops."""
 
     @pytest.mark.parametrize(
         ("source", "named"),
@@ -367,7 +367,7 @@ class TestInterceptInertDeclarations:
 
         messages = run_check(check_intercept_inert_declarations, root)
 
-        assert located(messages, root) == [("next.pages.W025", "feed/(.)photo/page.py")]
+        assert located(messages, root) == [("next.pages.W032", "feed/(.)photo/page.py")]
         assert f"declares {named}, which never take effect" in messages[0].msg
 
     @pytest.mark.parametrize(

@@ -7,13 +7,10 @@ of a render, and streams the page their render left jobs for.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
-from urllib.parse import unquote_plus
 
-from django.http import HttpRequest, QueryDict
+from django.http import HttpRequest, HttpResponseRedirect
 
 from next.lifecycle import Gate, ResponseSource, Share
-from next.pages.access import refusal
-from next.pages.guards import GUARD_RAISES
 from next.partial.headers import partial_intent
 from next.requests import RequestKind, held_next, next_of
 
@@ -23,7 +20,6 @@ from .manager import defer_manager
 from .markers import JOBLESS
 from .payload import partial_streams
 from .response import StreamingPageResponse
-from .tokens.carrier import FIELD
 from .trip import note_route, tripped
 
 
@@ -31,53 +27,12 @@ if TYPE_CHECKING:
     from contextvars import Token
     from types import TracebackType
 
-    from django.http.request import _ImmutableQueryDict
     from django.http.response import HttpResponseBase
 
     from next.lifecycle import Claiming, PageCall, PageFacts
 
 
 NAME: Final = "defer"
-
-
-def _kept(fields: QueryDict, field: str = FIELD) -> _ImmutableQueryDict:
-    """Return `fields` without the token `field`, as an immutable copy."""
-    kept = QueryDict(mutable=True, encoding=fields.encoding)
-    for name in fields:
-        if name != field:
-            kept.setlist(name, fields.getlist(name))
-    return QueryDict(kept.urlencode(), encoding=fields.encoding)
-
-
-def _raw_kept(raw: str) -> str:
-    """Return a raw query string without the token field, every other pair as sent."""
-    pairs = raw.split("&")
-    return "&".join(
-        pair for pair in pairs if unquote_plus(pair.partition("=")[0]) != FIELD
-    )
-
-
-def _without_field(request: HttpRequest) -> None:
-    """Drop the token field from the query string and a body form, so nothing echoes it.
-
-    The raw ASGI `scope` alone keeps the field, and a query-less GET stays unparsed.
-    """
-    if not (
-        request.META.get("QUERY_STRING")
-        or request.method == "POST"
-        or "GET" in request.__dict__
-    ):
-        return
-    query = request.GET
-    if FIELD in query:
-        request.GET = _kept(query)
-        meta = request.META
-        meta["QUERY_STRING"] = _raw_kept(str(meta.get("QUERY_STRING", "")))
-    if request.method != "POST":
-        return
-    carrier = defer_manager.tokens().carrier
-    if "POST" in carrier.methods and carrier.name in request.POST:
-        request.POST = _kept(request.POST, carrier.name)
 
 
 def _carried(request: HttpRequest) -> str | None:
@@ -89,7 +44,7 @@ def _carried(request: HttpRequest) -> str | None:
 def boundary_token(request: HttpRequest) -> str | None:
     """Return the token a partial request carries in the configured carrier.
 
-    A carried token is kept before the query loses its field, an absent one is not.
+    A carried token is kept on the request, so the carrier is read once.
     """
     held = _carried(request)
     if held is not None:
@@ -99,46 +54,56 @@ def boundary_token(request: HttpRequest) -> str | None:
         token = defer_manager.tokens().carrier.extract(request)
     if token is not None:
         next_of(request).boundary_token = token
-    _without_field(request)
     return token
 
 
 def _claimed(request: HttpRequest) -> RequestKind | None:
-    """Return `BOUNDARY` for a partial request with a token, dropping the token field.
+    """Return `BOUNDARY` for a partial request that carries a token.
 
     The partial switch forces a CORS preflight, so no cross-site page reaches a reload.
     """
     return None if boundary_token(request) is None else RequestKind.BOUNDARY
 
 
-def _scrubbed(call: PageCall) -> None:
-    """Drop the token field a page request carries, so its render never echoes it."""
-    _without_field(call.request)
+def _fieldless(call: PageCall) -> HttpResponseBase | None:
+    """Send a page request whose URL carries the token field to the URL without it.
+
+    A query-only `Location` keeps the path, the method and the body, never the host.
+    """
+    request = call.request
+    raw = request.META.get("QUERY_STRING", "")
+    if not raw or reload.fieldless(raw) == raw:
+        return None
+    target = reload.visit_url(request)
+    return reload.private(HttpResponseRedirect(target, preserve_request=True))
 
 
 def _admitted(call: PageCall) -> HttpResponseBase | None:
-    """Return the refusal of a boundary reload, the page access asked before its token.
-
-    A method it does not answer and a request another site sent stop before the rest.
-    """
+    """Refuse a reload sent with a method it does not answer, or from another site."""
     request = call.request
     permitted = reload.methods()
     if request.method not in permitted:
         return reload.not_allowed(permitted)
-    if reload.cross_site(request):
+    if partial_intent(request).cross_site:
         return reload.refused()
-    try:
-        denial = refusal(call.file_path, request, call.kwargs, call.dep_cache)
-    except GUARD_RAISES as exc:
-        return reload.failed(request, exc)
-    return None if denial is None else reload.private(denial)
+    return None
+
+
+def _visited(call: PageCall) -> str:
+    """Return the URL the page access of a reload asks, the page less the token."""
+    return reload.visit_url(call.request)
+
+
+def _refused(_call: PageCall, denial: HttpResponseBase) -> HttpResponseBase:
+    """Return the refusal of a reload by its page, private like every reload answer."""
+    return reload.private(denial)
 
 
 def _reloaded(call: PageCall) -> HttpResponseBase:
     """Answer the reload of one boundary the token of the request names."""
     request = call.request
     token = _carried(request) or ""
-    return reload.answer(request, call.file_path, call.kwargs, token, call.dep_cache)
+    return reload.answer(request, call.file_path, call.kwargs, token)
 
 
 class _Noted:
@@ -253,9 +218,14 @@ def _settled(call: PageCall, response: HttpResponseBase) -> HttpResponseBase:
     return response
 
 
+_REDIRECT: Final = Gate(admit=_fieldless)
 _GATES: Final = {
-    RequestKind.BOUNDARY: Gate(admit=_admitted, answers=True),
-    RequestKind.PAGE: Gate(admit=_scrubbed),
+    RequestKind.BOUNDARY: Gate(
+        admit=_admitted, visit=_visited, refuse=_refused, serves=True
+    ),
+    RequestKind.PAGE: _REDIRECT,
+    RequestKind.ZONE: _REDIRECT,
+    RequestKind.NAVIGATE: _REDIRECT,
 }
 _RELOAD: Final = Share(around=_Noted, serve=_reloaded)
 
@@ -270,7 +240,7 @@ class DeferParticipant:
         return _claimed
 
     def gate(self, kind: RequestKind) -> Gate | None:
-        """Return the reload gate, which answers its access, and the page scrub."""
+        """Return the reload gate, which serves the kind, or the field redirect."""
         return _GATES.get(kind)
 
     def share(self, facts: PageFacts) -> Share | None:

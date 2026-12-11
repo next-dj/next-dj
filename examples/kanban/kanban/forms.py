@@ -3,7 +3,6 @@ from typing import ClassVar
 from django import forms as django_forms
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
-from django.db import transaction
 from django.db.models import QuerySet
 from django.http import (
     HttpRequest,
@@ -14,7 +13,14 @@ from django.http import (
 
 from kanban.deps import CARD_PARAM, DCard
 from kanban.models import Board, Card, Column
-from kanban.services import move_card
+from kanban.services import (
+    ColumnFullError,
+    add_column,
+    create_card,
+    move_card,
+    rename_board,
+    set_archived,
+)
 from kanban.snapshots import board_snapshot
 from next.deps import Depends, DObject
 from next.forms import ComponentWidget, Form, ModelForm
@@ -25,11 +31,6 @@ from next.urls import page_reverse, with_query
 BOARD_PAGE = "board/[int:board]"
 BOARD_SETTINGS_PAGE = "board/[int:board]/settings"
 WIP_LIMIT_REACHED = "Column has reached its WIP limit."
-
-
-def _is_full(column: Column) -> bool:
-    """Return whether the column already holds as many cards as its limit allows."""
-    return column.wip_limit is not None and column.cards.count() >= column.wip_limit
 
 
 class MoveCardForm(Form):
@@ -47,6 +48,7 @@ class MoveCardForm(Form):
 
     class Meta:
         transport = "any"
+        public = True
 
     def __init__(
         self, *args: object, targets: QuerySet[Column] | None = None, **kwargs: object
@@ -75,7 +77,7 @@ class MoveCardForm(Form):
         target_column = self.cleaned_data["target_column"]
         move_card(card, target_column, self.cleaned_data["target_position"])
         if is_partial_request(request):
-            snapshot = board_snapshot(target_column.board, request)
+            snapshot = board_snapshot(target_column.board)
             return Patches(request).context(board=snapshot).response()
         return HttpResponseRedirect(
             with_query(
@@ -94,6 +96,9 @@ class CreateCardForm(Form):
     body = django_forms.CharField(
         required=False, widget=ComponentWidget("textarea", rows=4)
     )
+
+    class Meta:
+        public = True
 
     def __init__(
         self, *args: object, columns: QuerySet[Column] | None = None, **kwargs: object
@@ -116,29 +121,26 @@ class CreateCardForm(Form):
     def clean(self) -> dict[str, object]:
         """Reject creation when the column is at its WIP limit.
 
-        Best effort, the authoritative check runs in `on_valid` under a row lock.
+        Best effort, the authoritative check runs in `create_card` under a row lock.
         """
         cleaned = super().clean() or {}
         column = cleaned.get("column")
-        if column is not None and _is_full(column):
+        if column is not None and column.is_full():
             raise django_forms.ValidationError(WIP_LIMIT_REACHED)
         return cleaned
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Append a card at the tail of the target column under a row lock."""
+        """Append the card through the service, which rechecks the limit under lock."""
         column = self.cleaned_data["column"]
-        with transaction.atomic():
-            locked = Column.objects.select_for_update().get(pk=column.pk)
-            count = locked.cards.count()
-            if _is_full(locked):
-                return HttpResponseBadRequest(
-                    WIP_LIMIT_REACHED, content_type="text/plain; charset=utf-8"
-                )
-            card = Card.objects.create(
-                column=locked,
+        try:
+            card = create_card(
+                column,
                 title=self.cleaned_data["title"],
                 body=self.cleaned_data.get("body", ""),
-                position=count,
+            )
+        except ColumnFullError:
+            return HttpResponseBadRequest(
+                WIP_LIMIT_REACHED, content_type="text/plain; charset=utf-8"
             )
         # The redirect names the new row as move_card does, so a fetch learns the id.
         return HttpResponseRedirect(
@@ -154,14 +156,16 @@ class CreateColumnForm(Form):
         required=False, min_value=1, widget=ComponentWidget("input", type="number")
     )
 
+    class Meta:
+        public = True
+
     def on_valid(
         self, request: HttpRequest, board: DObject[Board]
     ) -> HttpResponseRedirect:
-        """Append a column to the board at the next free position."""
-        next_position = board.columns.count()
-        board.columns.create(
+        """Append a column to the board through the service."""
+        add_column(
+            board,
             title=self.cleaned_data["title"],
-            position=next_position,
             wip_limit=self.cleaned_data.get("wip_limit"),
         )
         return HttpResponseRedirect(page_reverse(BOARD_SETTINGS_PAGE, board=board.pk))
@@ -172,6 +176,7 @@ class BoardSettingsForm(ModelForm):
 
     class Meta:
         abstract = True
+        public = True
 
     @classmethod
     def get_initial(cls, board: DObject[Board]) -> Board:
@@ -187,8 +192,8 @@ class RenameBoardForm(BoardSettingsForm):
         fields: ClassVar = ["title"]
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        """Update the board title and return to settings."""
-        self.save()
+        """Rename the board through the service and return to settings."""
+        rename_board(self.instance, title=self.cleaned_data["title"])
         return HttpResponseRedirect(
             page_reverse(BOARD_SETTINGS_PAGE, board=self.instance.pk)
         )
@@ -202,8 +207,8 @@ class ArchiveBoardForm(BoardSettingsForm):
         fields: ClassVar = ["archived"]
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
-        """Toggle the archived flag and redirect."""
-        self.save()
+        """Set the archived flag through the service and redirect."""
+        set_archived(self.instance, archived=self.cleaned_data["archived"])
         if self.instance.archived:
             return HttpResponseRedirect(page_reverse())
         return HttpResponseRedirect(
@@ -216,6 +221,9 @@ class SignInForm(Form):
 
     username = django_forms.CharField(max_length=150, widget=ComponentWidget("input"))
     password = django_forms.CharField(widget=ComponentWidget("input", type="password"))
+
+    class Meta:
+        public = True
 
     def clean(self) -> dict[str, object]:
         """Reject a username and password pair that names no active account."""
@@ -236,6 +244,9 @@ class SignInForm(Form):
 
 class SignOutForm(Form):
     """End the session of the signed-in member."""
+
+    class Meta:
+        login_required = True
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         """Log out and go back to the board list."""

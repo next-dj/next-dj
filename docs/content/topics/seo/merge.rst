@@ -17,7 +17,7 @@ Unset and nearest
 A callable returning ``{"description": post.summary}`` for a post whose summary is ``None`` therefore keeps the site description rather than erasing it.
 Among the layers that do set a key, the one nearest to the page wins, because a page knows its own title better than the root does.
 
-This is the opposite of inherited ``@context``, where the outermost ancestor wins.
+This is the opposite of inherited ``@context``, where the outermost ancestor wins, see :ref:`topics-context-inheritance`.
 :doc:`/content/topics/caching` tabulates what every ``page.py`` name passes down the tree.
 
 Merge rules
@@ -32,7 +32,7 @@ Each key merges by the rule of its field, and the table below is the whole set.
    * - Key
      - How the nearer layer merges over the ancestors
    * - ``title``
-     - Its own walk, the template in force applied to the nearest title, see :ref:`the title template <topics-metadata>`.
+     - Its own walk, the template in force applied to the nearest title, see :ref:`the title template <topics-seo-metadata>`.
    * - ``description``, ``site_name``, ``canonical``, ``keywords``, ``manifest``, ``viewport``, ``theme_color``, ``color_scheme``, ``icons``, ``links``
      - Replaced whole by the nearest layer that sets them.
    * - ``robots``

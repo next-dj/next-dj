@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import fields, is_dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, override
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard, override
 
 from django.conf import settings
 from django.urls import clear_url_caches
@@ -15,20 +15,15 @@ from django.utils.functional import Promise
 from next.backends import BackendListManager, load_backends
 from next.caches import FRAMEWORK, ROUTES
 from next.conf.defaults import DEFAULTS
-from next.conf.scopes import scope_value
+from next.conf.scopes import scope_setting
 from next.conf.sentinels import UNSET, Unset
 from next.diagnostics import FailureLog
 from next.site.config import site_closed_to_crawlers, site_config
-from next.urls.manager import seo_routes_version
+from next.urls.manager import SEO_ROUTES
 from next.utils import template_edits_watched
 
 from .backends import SitemapBackend, backend_path, shortest_cache
-from .discovery import (
-    SOURCE_NAMES,
-    BrokenSource,
-    forget_page_tree_roots,
-    page_tree_roots,
-)
+from .discovery import SOURCE_NAMES, BrokenSource, page_tree_roots
 from .registry import sitemap_items_registry
 from .robots import RobotsSource, robots_candidates
 from .signals import sitemap_backend_loaded
@@ -58,12 +53,22 @@ _DEFAULT_ENTRIES: Final[list[Mapping[str, Any]]] = DEFAULTS[SEO_SCOPE][SITEMAP_B
 _DEFAULT_BACKEND: Final = str(_DEFAULT_ENTRIES[0]["BACKEND"])
 _FINGERPRINT_WIDTH: Final = 12
 
+BACKEND_ENTRIES: Final = "a list or a tuple of mappings, one per backend"
+"""The shape `SITEMAP_BACKENDS` takes, as its reader and its check word it."""
 
-def sitemap_backend_entries() -> list[Mapping[str, Any]]:
-    """Return the `SITEMAP_BACKENDS` entries, the default list for a non-list value."""
-    raw = scope_value(SEO_SCOPE, SITEMAP_BACKENDS)
-    entries = raw if isinstance(raw, list) else _DEFAULT_ENTRIES
-    return [entry for entry in entries if isinstance(entry, Mapping)]
+
+def valid_backend_entries(value: object) -> TypeGuard[Sequence[Mapping[str, Any]]]:
+    """Whether a `SITEMAP_BACKENDS` value is a list or a tuple of mappings."""
+    return isinstance(value, list | tuple) and all(
+        isinstance(entry, Mapping) for entry in value
+    )
+
+
+def sitemap_backend_entries() -> Sequence[Mapping[str, Any]]:
+    """Return the `SITEMAP_BACKENDS` entries, refusing a value of another shape."""
+    return scope_setting(
+        SEO_SCOPE, SITEMAP_BACKENDS, valid_backend_entries, BACKEND_ENTRIES
+    )
 
 
 def _first_served[P: tuple[Path, object]](
@@ -161,7 +166,7 @@ class SeoManager(BackendListManager[SitemapBackend]):
     @property
     def version(self) -> int:
         """Return the SEO routes version, which every reset changes."""
-        return seo_routes_version.value
+        return SEO_ROUTES.version
 
     @override
     def reload(self) -> None:
@@ -186,12 +191,11 @@ class SeoManager(BackendListManager[SitemapBackend]):
         The mounted routes depend on the sources, so the URL caches are cleared too.
         """
         with self._lock:
-            seo_routes_version.move()
+            SEO_ROUTES.move()
             self._backends = []
             self._loaded = False
             self._robots = UNSET
             self._fingerprint = None
-            forget_page_tree_roots()
         clear_url_caches()
 
     def refresh(self) -> None:
@@ -299,6 +303,7 @@ ROUTES.attach(seo_manager.reset)
 
 
 __all__ = [
+    "BACKEND_ENTRIES",
     "SEO_KEYS",
     "SEO_SCOPE",
     "SITEMAP_BACKENDS",
@@ -307,4 +312,5 @@ __all__ = [
     "seo_manager",
     "sitemap_backend_entries",
     "stable_repr",
+    "valid_backend_entries",
 ]

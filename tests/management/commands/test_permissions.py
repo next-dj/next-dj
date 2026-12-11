@@ -201,6 +201,13 @@ class TestPermissionsOfViews:
             "public",
             "(next.csrf.csrf_view)",
         ] in (views)
+        assert [
+            "view",
+            "/_next/routes/<str:digest>/",
+            "public",
+            "public",
+            "(next.urls.scope.scope_view)",
+        ] in (views)
         assert all(line.split()[0] != "view" for line in lines[: -len(views)])
 
     def test_under_the_middleware_an_unmarked_view_is_closed(self, tmp_path) -> None:

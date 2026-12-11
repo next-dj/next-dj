@@ -59,7 +59,7 @@ A stylesheet that no page or component owns, such as a design token file shared 
      </body>
    </html>
 
-``site/tokens.css`` is a staticfiles name, so it resolves through ``STATIC_URL`` and carries the manifest hash in production, see :doc:`/content/topics/static-assets/name-resolution`.
+``site/tokens.css`` is a staticfiles name, so it resolves through ``STATIC_URL`` and carries the manifest hash in production, see :doc:`/content/topics/assets/name-resolution`.
 Tag assets are prepended to the collector, so the named file loads before the co-located ``layout.css`` and before any ``component.css``.
 
 A vendor file on a CDN
@@ -76,8 +76,8 @@ A stylesheet hosted elsewhere is written as the URL it already has, in the same 
 The URL carries a scheme, so it reaches the document unchanged.
 Both tags prepend, and the collector preserves the order they were written in.
 
-Choosing between the three
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+Choosing a spelling
+~~~~~~~~~~~~~~~~~~~
 
 .. list-table::
    :header-rows: 1
@@ -115,6 +115,6 @@ See also
 .. seealso::
 
    :doc:`/content/topics/layouts` for the layout chain the declaration rides on.
-   :doc:`/content/topics/static-assets/name-resolution` for the rule that decides a name from a URL.
-   :doc:`/content/topics/static-assets/co-located-files` for the stem convention behind ``layout.css``.
+   :doc:`/content/topics/assets/name-resolution` for the rule that decides a name from a URL.
+   :doc:`/content/topics/assets/co-located-files` for the stem convention behind ``layout.css``.
    :doc:`use-a-compiled-stylesheet` for a stylesheet produced by a bundler.

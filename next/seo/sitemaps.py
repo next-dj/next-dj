@@ -19,14 +19,15 @@ from django.urls import NoReverseMatch
 from django.utils import timezone, translation
 
 from next.caches import DEFAULT_CACHE_SIZE, pure_cache
+from next.conf.shapes import is_int
 from next.deps.resolver import current_resolver
+from next.grammar import is_dynamic_trail
 from next.introspect import describe_callable
 from next.pages import page
 from next.pages.access import anonymous_admitted, page_access
 from next.pages.metadata.hreflang import x_default_url
 from next.pages.metadata.normalize import X_DEFAULT
 from next.urls.reverse import page_reverse_in
-from next.utils import is_dynamic_trail, is_int
 
 from .discovery import declared_cache
 from .errors import SitemapTrailError
@@ -335,8 +336,13 @@ class PageTreeSitemap(_SitemapBase):
 
     @property
     @override
-    def paginator(self) -> Paginator:
-        """Paginate the lazy items, paired with the languages under `i18n`."""
+    def paginator(  # type: ignore[override]
+        self,
+    ) -> Paginator[SitemapItem] | Paginator[tuple[SitemapItem, str]]:
+        """Paginate the lazy items, paired with the languages under `i18n`.
+
+        Django pages `(item, lang_code)` pairs under `i18n`, which django-stubs omits.
+        """
         entries = self.entries()
         if self.i18n:
             return Paginator(LanguagePairs(entries, self.language_codes()), self.limit)

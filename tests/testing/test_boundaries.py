@@ -584,7 +584,7 @@ def _any_stream(response: HttpResponseBase, _url: str) -> HttpResponseBase:
 class TestReaderOrder:
     """A stream reader hands the failures on in the order of the document."""
 
-    def test_read_stream_orders_by_the_document(self) -> None:
+    def test_read_stream_orders_by_the_document(self, client) -> None:
         response = StreamingHttpResponse(_late_first_stream())
         with (
             patch.object(Client, "request", return_value=response),
@@ -592,7 +592,7 @@ class TestReaderOrder:
             boundary_errors("render"),
             recorded_failures() as outer,
         ):
-            read_stream(Client(), "/late/")
+            read_stream(client, "/late/")
         assert _names(outer) == ["early", "late"]
 
     def test_aread_stream_orders_by_the_document(self) -> None:
@@ -606,7 +606,7 @@ class TestReaderOrder:
             asyncio.run(aread_stream(AsyncClient(), "/late/"))
         assert _names(outer) == ["early", "late"]
 
-    def test_a_refused_body_hands_its_failures_on_in_render_order(self) -> None:
+    def test_a_refused_body_hands_its_failures_on_in_render_order(self, client) -> None:
         response = StreamingHttpResponse(_late_first_stream(end=b""))
         with (
             patch.object(Client, "request", return_value=response),
@@ -615,7 +615,7 @@ class TestReaderOrder:
             recorded_failures() as outer,
             pytest.raises(AssertionError, match="no chunk"),
         ):
-            read_stream(Client(), "/late/")
+            read_stream(client, "/late/")
         assert _names(outer) == ["late", "early"]
 
 

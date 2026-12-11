@@ -1,8 +1,14 @@
 from access.models import AccessRequest
 
-from next import context, page
+from next import Depends, context, page
 from next.deps import DObject
 from next.pages import MetadataDict
+
+
+@context("filed", guard=True)
+def filed(access_request: AccessRequest = Depends("filed_request")) -> AccessRequest:
+    """Admit the peek for a filed request alone, as the page it covers does."""
+    return access_request
 
 
 @context("receipt")

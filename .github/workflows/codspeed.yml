@@ -70,9 +70,7 @@ jobs:
           run: >-
             uv run --no-sync pytest tests/benchmarks
             -m "perf and not walltime"
-            --test-group=${{ matrix.shard }}
-            --test-group-count=4
-            --test-group-by=filename
+            --bench-shard=${{ matrix.shard }}/4
             ${{ env.PYTEST_FLAGS }}
 
   walltime:

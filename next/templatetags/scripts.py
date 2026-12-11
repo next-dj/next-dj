@@ -14,6 +14,7 @@ from django.template.base import NodeList
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
+from next.assets import AssetCollector, default_placeholders, get_asset_manager
 from next.consent import consent_categories, get_consent
 from next.consent.manager import consent_configured, server_mode
 from next.consent.markers import joint_category
@@ -23,7 +24,6 @@ from next.partial.keys import CONSENTED_ATTR
 from next.scripts.manager import CONSENT_NOTE, GATED_NOTE, SCRIPT_NOTE, GatedNote
 from next.scripts.nodes import ConsentedTagNode
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static import StaticCollector, default_placeholders, get_static_manager
 
 
 if TYPE_CHECKING:
@@ -45,9 +45,9 @@ _STYLES_SLOT: Final = "styles"
 _HELD_KINDS: Final = frozenset({"js", "module"})
 
 
-def _collector(context: template.Context) -> StaticCollector | None:
+def _collector(context: template.Context) -> AssetCollector | None:
     collector = context.get(COLLECTOR_KEY)
-    return collector if isinstance(collector, StaticCollector) else None
+    return collector if isinstance(collector, AssetCollector) else None
 
 
 def _request(context: template.Context) -> HttpRequest | None:
@@ -76,7 +76,7 @@ def _warn_unknown(category: str) -> None:
 
 
 def _merge_held(
-    shadow: StaticCollector, collector: StaticCollector, category: str
+    shadow: AssetCollector, collector: AssetCollector, category: str
 ) -> None:
     """Merge what a client-rendered gated body registered into the render's collector.
 
@@ -155,15 +155,12 @@ class ConsentedNode(ConsentedTagNode):
         return branch.render(context)
 
     def _render_held(
-        self,
-        context: template.Context,
-        collector: StaticCollector | None,
-        category: str,
+        self, context: template.Context, collector: AssetCollector | None, category: str
     ) -> str:
         """Render the body against a collector of its own, then merge what may pass."""
         if collector is None:
             return self.granted.render(context)
-        shadow = get_static_manager().create_collector()
+        shadow = get_asset_manager().create_collector()
         with context.push({COLLECTOR_KEY: shadow}):
             body = self.granted.render(context)
         _merge_held(shadow, collector, category)

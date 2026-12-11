@@ -1,6 +1,7 @@
 """Per-connection limits of a WebSocket, its ping interval and its upstream frames."""
 
 import math
+import os
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -9,22 +10,31 @@ from typing import Final, Self, TypeGuard
 from django.core.exceptions import ImproperlyConfigured
 
 from next.conf.merge import FROZEN_DEFAULTS
-from next.conf.scopes import scope_value
-from next.utils import int_between, positive_number
+from next.conf.scopes import scope_setting, scope_value
+from next.conf.shapes import int_between, positive_number
 
 from .frames import MAX_INBOUND_BYTES
 
 
 _UPSTREAM: Final[Mapping[str, int | float]] = FROZEN_DEFAULTS["REALTIME"]["UPSTREAM"]
 _TUNNEL: Final[Mapping[str, int | float]] = FROZEN_DEFAULTS["REALTIME"]["TUNNEL"]
-_HEARTBEAT: Final[float] = FROZEN_DEFAULTS["REALTIME"]["HEARTBEAT"]
+_CONNECTIONS: Final[Mapping[str, int | float | None]] = FROZEN_DEFAULTS["REALTIME"][
+    "CONNECTIONS"
+]
 UPSTREAM_KEYS: Final = frozenset(_UPSTREAM)
 TUNNEL_KEYS: Final = frozenset(_TUNNEL)
+HANDLER_POOL_KEYS: Final = frozenset(FROZEN_DEFAULTS["REALTIME"]["HANDLER_POOL"])
+WORKER_POOL_KEYS: Final = frozenset(FROZEN_DEFAULTS["REALTIME"]["WORKER_POOL"])
+CONNECTIONS_KEYS: Final = frozenset(_CONNECTIONS)
 MAX_RATE: Final = 1000
 MAX_BURST: Final = 1000
 MAX_CONCURRENCY: Final = 64
 MAX_TIMEOUT: Final = 600
 MAX_REPLY_BYTES: Final = 64 * 1024 * 1024
+MAX_POOL_SIZE: Final = 1024
+MAX_CONNECTIONS: Final = 10_000_000
+MAX_HANDSHAKE_RATE: Final = 100_000
+MAX_RECONNECT: Final = 3600
 
 
 def valid_heartbeat(value: object) -> TypeGuard[float]:
@@ -33,9 +43,15 @@ def valid_heartbeat(value: object) -> TypeGuard[float]:
 
 
 def heartbeat_seconds() -> float:
-    """Return the WebSocket ping interval of `HEARTBEAT`, the default for a bad one."""
-    value = scope_value("REALTIME", "HEARTBEAT")
-    return float(value) if valid_heartbeat(value) else _HEARTBEAT
+    """Return the WebSocket ping interval of `HEARTBEAT`, refusing a misfit one."""
+    return float(
+        scope_setting(
+            "REALTIME",
+            "HEARTBEAT",
+            valid_heartbeat,
+            "a positive finite number of seconds",
+        )
+    )
 
 
 def valid_rate(value: object) -> bool:
@@ -140,6 +156,108 @@ class TunnelLimits:
         return cls(int(concurrency), float(timeout), int(reply))
 
 
+def valid_pool_size(value: object) -> TypeGuard[int | None]:
+    """Whether a pool `SIZE` is None for the default or a thread count up to the cap."""
+    return value is None or int_between(value, 1, MAX_POOL_SIZE)
+
+
+def valid_connection_cap(value: object) -> TypeGuard[int | None]:
+    """Whether `CONNECTIONS['MAX']` is None for no cap or a positive socket count."""
+    return value is None or int_between(value, 1, MAX_CONNECTIONS)
+
+
+def valid_handshake_rate(value: object) -> TypeGuard[float]:
+    """Whether `CONNECTIONS['RATE']` is a positive number of handshakes a second."""
+    return positive_number(value, MAX_HANDSHAKE_RATE)
+
+
+def valid_handshake_burst(value: object) -> TypeGuard[int]:
+    """Whether `CONNECTIONS['BURST']` is a positive whole number of handshakes."""
+    return int_between(value, 1, MAX_HANDSHAKE_RATE)
+
+
+def valid_reconnect(value: object) -> TypeGuard[float]:
+    """Whether `CONNECTIONS['RECONNECT']` is a positive number of seconds."""
+    return positive_number(value, MAX_RECONNECT)
+
+
+def _section(key: str, keys: frozenset[str]) -> Mapping[str, object]:
+    """Return a limits mapping of `REALTIME`, refusing one with an unknown key."""
+    raw = scope_value("REALTIME", key)
+    if not isinstance(raw, Mapping) or not set(raw) <= keys:
+        msg = f"REALTIME.{key} must be a mapping of {', '.join(sorted(keys))}."
+        raise ImproperlyConfigured(msg)
+    return raw
+
+
+def _default_pool_size() -> int:
+    """Size a pool like the default executor of an event loop."""
+    return min(32, (os.cpu_count() or 1) + 4)
+
+
+@dataclass(frozen=True, slots=True)
+class PoolLimits:
+    """How many threads a pool runs and how many of them one connection may hold."""
+
+    size: int
+    share: int
+
+    @classmethod
+    def handlers(cls) -> Self:
+        """Read `REALTIME['HANDLER_POOL']`, a quarter of the pool per connection."""
+        raw = _section("HANDLER_POOL", HANDLER_POOL_KEYS)
+        size, share = raw.get("SIZE"), raw.get("SHARE")
+        if not valid_pool_size(size) or not valid_pool_size(share):
+            msg = "REALTIME.HANDLER_POOL holds a value out of range."
+            raise ImproperlyConfigured(msg)
+        threads = _default_pool_size() if size is None else int(size)
+        held = max(1, threads // 4) if share is None else min(int(share), threads)
+        return cls(threads, held)
+
+    @classmethod
+    def workers(cls) -> Self:
+        """Read `REALTIME['WORKER_POOL']`, whose threads no connection holds alone."""
+        size = _section("WORKER_POOL", WORKER_POOL_KEYS).get("SIZE")
+        if not valid_pool_size(size):
+            msg = "REALTIME.WORKER_POOL holds a value out of range."
+            raise ImproperlyConfigured(msg)
+        threads = _default_pool_size() if size is None else int(size)
+        return cls(threads, threads)
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionLimits:
+    """The sockets one process serves at once, its handshake pace and reconnect spread.
+
+    `reconnect` bounds the jittered delay a client waits after a refusal or a shutdown.
+    """
+
+    cap: int | None
+    rate: float
+    burst: int
+    reconnect: float
+
+    @classmethod
+    def configured(cls) -> Self:
+        """Read `REALTIME['CONNECTIONS']`, raising `ImproperlyConfigured` if misfit."""
+        raw = _section("CONNECTIONS", CONNECTIONS_KEYS)
+        cap = raw.get("MAX", _CONNECTIONS["MAX"])
+        rate = raw.get("RATE", _CONNECTIONS["RATE"])
+        burst = raw.get("BURST", _CONNECTIONS["BURST"])
+        reconnect = raw.get("RECONNECT", _CONNECTIONS["RECONNECT"])
+        if not (
+            valid_connection_cap(cap)
+            and valid_handshake_rate(rate)
+            and valid_handshake_burst(burst)
+            and valid_reconnect(reconnect)
+        ):
+            msg = "REALTIME.CONNECTIONS holds a value out of range."
+            raise ImproperlyConfigured(msg)
+        return cls(
+            None if cap is None else int(cap), float(rate), int(burst), float(reconnect)
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class SocketLimits:
     """The upstream and tunnel limits of a connection, None for a disabled tunnel."""
@@ -181,13 +299,22 @@ class TokenBucket:
 
 
 __all__ = [
+    "CONNECTIONS_KEYS",
+    "HANDLER_POOL_KEYS",
     "MAX_BURST",
     "MAX_CONCURRENCY",
+    "MAX_CONNECTIONS",
+    "MAX_HANDSHAKE_RATE",
+    "MAX_POOL_SIZE",
     "MAX_RATE",
+    "MAX_RECONNECT",
     "MAX_REPLY_BYTES",
     "MAX_TIMEOUT",
     "TUNNEL_KEYS",
     "UPSTREAM_KEYS",
+    "WORKER_POOL_KEYS",
+    "ConnectionLimits",
+    "PoolLimits",
     "SocketLimits",
     "TokenBucket",
     "TunnelLimits",
@@ -195,9 +322,14 @@ __all__ = [
     "heartbeat_seconds",
     "valid_burst",
     "valid_concurrency",
+    "valid_connection_cap",
+    "valid_handshake_burst",
+    "valid_handshake_rate",
     "valid_heartbeat",
     "valid_max_bytes",
+    "valid_pool_size",
     "valid_rate",
+    "valid_reconnect",
     "valid_reply_bytes",
     "valid_timeout",
 ]

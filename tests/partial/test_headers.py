@@ -142,13 +142,8 @@ class TestPartialIntentMemoised:
             partial_intent(request)
 
     def test_parses_only_once(self) -> None:
-        request = MagicMock(spec=HttpRequest)
-        meta = MagicMock()
-        meta.get.return_value = None
-        request.META = meta
-        partial_intent(request)
-        partial_intent(request)
-        assert meta.get.call_count == 1
+        request = _request_with_headers(**{"X-Next-Request": "1"})
+        assert partial_intent(request) is partial_intent(request)
 
 
 class TestNonPartialIntentShared:

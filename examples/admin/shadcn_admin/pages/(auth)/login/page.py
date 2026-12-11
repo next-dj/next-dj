@@ -18,20 +18,17 @@ def admin_login_form_factory(
 
 @context("login_state")
 def login_state(request: HttpRequest) -> dict[str, Any]:
-    """Provide an unbound login form to the template."""
+    """Provide an unbound login form and the vetted post-login target."""
     return {
         "form": AuthenticationForm(request),
-        "next_url": request.GET.get("next", utils.dashboard_url()),
+        "next_url": utils.safe_next_url(request, request.GET.get("next")),
     }
 
 
 @action("admin:login", form_class=admin_login_form_factory)
 def admin_login(request: HttpRequest, form: AuthenticationForm) -> HttpResponse:
-    """Authenticate via `AuthenticationForm.get_user()` and redirect."""
+    """Sign the validated user in and redirect to a target on this host."""
     user = form.get_user()
-    if user is None:  # pragma: no cover
-        messages.error(request, "Invalid username or password.")
-        return HttpResponseRedirect(utils.LOGIN_URL)
     login(request, user)
     messages.success(request, f"Welcome, {user.get_username()}.")
-    return HttpResponseRedirect(request.POST.get("next") or utils.dashboard_url())
+    return HttpResponseRedirect(utils.safe_next_url(request, request.POST.get("next")))

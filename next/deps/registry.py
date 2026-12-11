@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from types import CodeType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
+
+from next.caches import Registry
 
 from .signals import provider_registered
 
@@ -34,24 +36,19 @@ def _address(cls: type) -> _Address:
     return (_body_file(cls), cls.__module__, cls.__qualname__)
 
 
-class ProviderRegistry:
+class ProviderRegistry(Registry):
     """Ordered list of provider classes with a version every resolver compares.
 
     A class registering under a held address replaces it, so a reload leaves one entry.
     """
 
-    __slots__ = ("_index", "_ordered", "_version")
+    __slots__ = ("_index", "_ordered")
 
     def __init__(self) -> None:
-        """Start empty at version zero."""
+        """Start empty at a fresh version."""
+        super().__init__()
         self._ordered: list[type[RegisteredParameterProvider]] = []
         self._index: dict[_Address, int] = {}
-        self._version: int = 0
-
-    @property
-    def version(self) -> int:
-        """Monotonic counter bumped on every mutation."""
-        return self._version
 
     def add(self, cls: type[RegisteredParameterProvider]) -> None:
         """Register `cls`, replacing an earlier class of the same address."""
@@ -62,17 +59,20 @@ class ProviderRegistry:
             self._ordered.append(cls)
         else:
             self._ordered[index] = cls
-        self._version += 1
+        self.changed()
         provider_registered.send(sender=cls)
 
     def replace(self, classes: Iterable[type[RegisteredParameterProvider]]) -> None:
-        """Put `classes` in place of the registered ones and move the version on.
-
-        The counter still moves forward, so no two states share a version.
-        """
+        """Put `classes` in place of the registered ones and move the version on."""
         self._ordered[:] = classes
         self._index = {_address(cls): i for i, cls in enumerate(self._ordered)}
-        self._version += 1
+        self.changed()
+
+    @override
+    def clear(self) -> None:
+        """Drop every registered class."""
+        self._ordered.clear()
+        self._index.clear()
 
     def __iter__(self) -> Iterator[type[RegisteredParameterProvider]]:
         """Iterate over the classes in registration order."""

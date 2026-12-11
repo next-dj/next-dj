@@ -1,6 +1,7 @@
 from typing import Any
 
 from django import forms
+from django.contrib.auth.models import Group
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.middleware.csrf import rotate_token
 
@@ -8,11 +9,33 @@ from next.forms import Form
 from next.partial import Patches, PatchResponse
 
 
+class InstanceRedirectForm(Form):
+    """Form whose handler returns a row, which redirects to its canonical URL."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
+    name = forms.CharField(max_length=100)
+
+    def on_valid(self, request: HttpRequest) -> Group:
+        """Return a row whose `get_absolute_url` names a same-site path."""
+        group = Group(name=self.cleaned_data["name"])
+        vars(group)["get_absolute_url"] = lambda: "/groups/ok/"
+        return group
+
+
 class InternalRedirectForm(Form):
     """Form whose handler redirects to a same-site URL.
 
     The shaping layer packs the redirect into an internal visit the host approves.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -27,6 +50,11 @@ class ExternalRedirectForm(Form):
     The shaping layer packs the URL into a visit with the full-navigation marker.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
@@ -40,6 +68,11 @@ class AuthoredPatchForm(Form):
     A handler that returns a PatchResponse passes through unchanged.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> PatchResponse:
@@ -49,6 +82,11 @@ class AuthoredPatchForm(Form):
 
 class MetaSyncForm(Form):
     """Form whose handler syncs the head of the page it was posted from."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -66,6 +104,11 @@ class RichResponseForm(Form):
     A non-redirect rich response falls through to the existing full path.
     """
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
@@ -78,6 +121,11 @@ class RotatingResultForm(Form):
 
     A login mid-submit rotates the token, so the success envelope carries the fresh one.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 
@@ -97,6 +145,11 @@ class RotatingInvalidForm(Form):
 
     The invalid-shape envelope must carry the fresh CSRF payload.
     """
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=100)
 

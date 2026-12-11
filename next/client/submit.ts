@@ -1,9 +1,18 @@
 // The URL a plain GET form navigates to, what the router follows instead of the submit.
 
-import { inPlace } from "./events";
-import { ATTR_PREFIX } from "./protocol";
+import type { Kernel } from "./kernel";
+import {
+  ATTR_ACTION,
+  ATTR_TARGET,
+  ATTR_TRIGGER,
+  ATTR_VALIDATE,
+  asUrl,
+} from "./protocol";
 
-export function submitUrl(event: Event): URL | undefined {
+// The marks of a form another part of the runtime submits, an action or a filter.
+const OWNED = `[${ATTR_ACTION}],[${ATTR_TARGET}],[${ATTR_TRIGGER}],[${ATTR_VALIDATE}]`;
+
+export function submitUrl(event: Event, inPlace: Kernel["inPlace"]): URL | undefined {
   const form = event.target;
   if (!(form instanceof HTMLFormElement) || event.defaultPrevented) return undefined;
   const { submitter } = event as SubmitEvent;
@@ -12,10 +21,11 @@ export function submitUrl(event: Event): URL | undefined {
   if (
     (pick("method") ?? "get").toLowerCase() !== "get" ||
     !inPlace(pick("target") ?? null) ||
-    form.getAttributeNames().some((name) => name.startsWith(ATTR_PREFIX))
+    form.matches(OWNED)
   )
     return undefined;
-  const url = new URL(pick("action") ?? location.href, document.baseURI);
+  const url = asUrl(pick("action") ?? location.href, document.baseURI);
+  if (url === undefined) return undefined;
   const query = new URLSearchParams();
   for (const [name, value] of new FormData(form, submitter))
     if (typeof value === "string") query.append(name, value);

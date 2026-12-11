@@ -12,6 +12,7 @@ from django.template.exceptions import TemplateSyntaxError
 from django.template.loader_tags import BlockNode
 from django.test import override_settings
 
+from next.assets import ScriptInjectionPolicy
 from next.boundaries import boundary_failed, contain
 from next.boundaries.calls import DEFERRALS_KEY, Addressing, stable_key
 from next.boundaries.failures import ErrorKind, shown_source
@@ -40,7 +41,6 @@ from next.pages.loaders import NO_BOUNDARIES, ErrorBoundary, forget_layout_texts
 from next.pages.nodes import PageBoundaryNode, contained_by, enclosing
 from next.ports import PortSlot, render_deferred
 from next.seeding import JS_CONTEXT_KEY, JS_SERIALIZERS_KEY, TEMPLATE_PATH_KEY
-from next.static import ScriptInjectionPolicy
 from next.testing import capture_signals
 from tests.pages.shells import boom, boundary_tag, deferred_tag, error_shell, shell_gate
 from tests.support import touch_later
@@ -359,7 +359,7 @@ class TestPageBoundaryNode:
     ) -> None:
         builder = SimpleNamespace(policy=ScriptInjectionPolicy.DISABLED)
         monkeypatch.setattr(
-            "next.static.ports.get_static_manager",
+            "next.assets.ports.get_asset_manager",
             lambda: SimpleNamespace(script_builder=lambda: builder),
         )
         error_file.write_text("{{ error.retry }}")

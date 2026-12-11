@@ -83,7 +83,7 @@ The framework also logs a contained failure on ``next.boundaries`` at ``ERROR``,
 Tell it to leave that logger out, since the receiver already sends each failure.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    import sentry_sdk
    from sentry_sdk.integrations.logging import ignore_logger
@@ -118,7 +118,7 @@ A reporter that returns a digest owns the report, so the framework logs nothing 
            return sentry_sdk.capture_exception(exc)
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {
        "BOUNDARIES": {"REPORTER": "shop.reporting.report"},

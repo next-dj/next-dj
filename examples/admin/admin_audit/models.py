@@ -46,6 +46,6 @@ class AdminActivityLog(models.Model):
         verbose_name = "admin activity"
         verbose_name_plural = "admin activity"
 
-    def __str__(self) -> str:  # pragma: no cover
+    def __str__(self) -> str:
         target = f"{self.app_label}.{self.model_name}" if self.app_label else "-"
         return f"{self.timestamp:%Y-%m-%d %H:%M:%S} {self.action} {target}"

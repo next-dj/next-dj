@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
@@ -16,10 +17,10 @@ from next.conf.settings import next_framework_settings
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from next.assets.assets import CollectedAsset
+    from next.assets.collector import AssetCollector
+    from next.assets.serializers import JsContextSerializer
     from next.boundaries.options import BoundaryOptions
-    from next.static.assets import StaticAsset
-    from next.static.collector import StaticCollector
-    from next.static.serializers import JsContextSerializer
 
 
 class Delivery(enum.StrEnum):
@@ -109,7 +110,7 @@ class Effects:
 class Added:
     """One asset a job added, `prepend` placing it before the others of its slot."""
 
-    asset: StaticAsset
+    asset: CollectedAsset
     prepend: bool = False
 
 
@@ -139,7 +140,7 @@ class Delta:
 
     steps: tuple[Step, ...] = ()
 
-    def apply(self, collector: StaticCollector) -> None:
+    def apply(self, collector: AssetCollector) -> None:
         """Replay every step onto `collector`, whose dedup and merge policy decide."""
         for step in self.steps:
             if isinstance(step, Added):
@@ -344,12 +345,16 @@ class LaneFacts:
 
 @dataclass(frozen=True, slots=True)
 class Capacity:
-    """The pool lane in one reading, `delay` being how long its oldest job waited."""
+    """The pool lane in one reading, `delay` being how long its oldest job waited.
+
+    `limit` bounds the queue, so admission reads the live pool and no setting.
+    """
 
     workers: int
     busy: int
     queued: int
     delay: float
+    limit: int = sys.maxsize
 
     @property
     def idle(self) -> int:

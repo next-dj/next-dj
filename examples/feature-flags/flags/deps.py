@@ -9,7 +9,7 @@ from next.deps import (
     ParameterFiller,
     RegisteredParameterProvider,
     ResolutionContext,
-    resolver,
+    current_resolver,
 )
 
 from .cache import get_cached_flag
@@ -27,7 +27,7 @@ class FlagService:
         return bool(flag and flag.enabled)
 
 
-@resolver.dependency("flag_service")
+@current_resolver().dependency("flag_service")
 def flag_service() -> FlagService:
     """Resolve the shared `FlagService` for `Depends("flag_service")` parameters."""
     return FlagService()

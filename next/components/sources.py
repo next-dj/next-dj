@@ -11,10 +11,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
-from django.template import Engine, Template, TemplateDoesNotExist, TemplateSyntaxError
+from django.template import TemplateDoesNotExist, TemplateSyntaxError
 from django.template.base import FilterExpression, NodeList
 from django.template.loader_tags import BlockNode, ExtendsNode, IncludeNode
 
+from next import djx
 from next.caches import FRAMEWORK, Memo
 from next.conf import next_framework_settings
 from next.discovery import get_route_manager, iter_page_tree_component_folders
@@ -93,10 +94,7 @@ def import_component_modules() -> tuple[Path, ...]:
 
 
 def import_live_component_modules() -> tuple[Path, ...]:
-    """Run every `component.py` through the live manager, whose modules a render reuses.
-
-    The manager of the checks loads modules of its own, so a module would run twice.
-    """
+    """Run every `component.py` of the live manager, with its page tree folders."""
     if not components_listed():
         return ()
     _register_page_tree_component_folders(components_manager)
@@ -136,14 +134,14 @@ def _literal(expression: object) -> str | None:
 
 
 @dataclass(frozen=True, slots=True)
-class Position:
+class WalkPosition:
     """Where a walk stands, the block overrides it carries and the files on its path."""
 
     under: bool = False
     blocks: _Blocks = field(default_factory=dict)
     trail: frozenset[object] = frozenset()
 
-    def entering(self, key: object) -> Position:
+    def entering(self, key: object) -> WalkPosition:
         """Return the position one file further down the path."""
         return replace(self, trail=self.trail | {key})
 
@@ -164,11 +162,11 @@ class TemplateWalk(ABC):
         """Return whether the walk ends at `node` before placing it."""
 
     @abstractmethod
-    def place(self, node: Node, at: Position) -> None:
+    def place(self, node: Node, at: WalkPosition) -> None:
         """Note a node the walk reached at `at`."""
 
     @abstractmethod
-    def inner(self, node: Node, at: Position) -> Position:
+    def inner(self, node: Node, at: WalkPosition) -> WalkPosition:
         """Return the position the child node lists of `node` are walked at."""
 
     @abstractmethod
@@ -183,20 +181,20 @@ class TemplateWalk(ABC):
     def read(self, path: Path) -> None:
         """Note a file the walk read a template from."""
 
-    def component(self, source: TemplateSource, at: Position) -> bool:
+    def component(self, source: TemplateSource, at: WalkPosition) -> bool:
         """Walk the template of one component, once per path through the files."""
         if source.path in at.trail:
             return False
         self.read(source.path)
         try:
-            compiled = Template(source.text)
+            compiled = djx.Template(source.text)
         except TemplateSyntaxError:
             return self.lost()
         return self.template(
             compiled.nodelist, replace(at, blocks={}).entering(source.path)
         )
 
-    def template(self, nodelist: NodeList, at: Position) -> bool:
+    def template(self, nodelist: NodeList, at: WalkPosition) -> bool:
         """Walk a template, through the parent it extends with its blocks merged."""
         extends = next(
             (node for node in nodelist if isinstance(node, ExtendsNode)), None
@@ -208,10 +206,10 @@ class TemplateWalk(ABC):
             merged[name] = (*merged.get(name, ()), block.nodelist)
         return self._named(extends.parent_name, replace(at, blocks=merged))
 
-    def _nodes(self, nodelist: NodeList, at: Position) -> bool:
+    def _nodes(self, nodelist: NodeList, at: WalkPosition) -> bool:
         return any(self._node(node, at) for node in nodelist)
 
-    def _node(self, node: Node, at: Position) -> bool:
+    def _node(self, node: Node, at: WalkPosition) -> bool:
         if self.stops(node):
             return True
         self.place(node, at)
@@ -225,13 +223,13 @@ class TemplateWalk(ABC):
         inner = self.inner(node, at)
         return any(self._nodes(child, inner) for child in child_nodelists(node))
 
-    def _nested(self, name: str, at: Position) -> bool:
+    def _nested(self, name: str, at: WalkPosition) -> bool:
         source = self.source(name)
         if source is None:
             return self.lost()
         return self.component(source, at)
 
-    def _named(self, expression: object, at: Position) -> bool:
+    def _named(self, expression: object, at: WalkPosition) -> bool:
         """Follow a template named by a string, losing the walk when it cannot."""
         name = _literal(expression)
         if name is None:
@@ -239,7 +237,7 @@ class TemplateWalk(ABC):
         if name in at.trail:
             return False
         try:
-            template = Engine.get_default().get_template(name)
+            template = djx.engine().get_template(name)
         except (TemplateDoesNotExist, TemplateSyntaxError):
             return self.lost()
         with suppress(OSError, ValueError):
@@ -262,11 +260,11 @@ class _Reach(TemplateWalk):
         return False
 
     @override
-    def place(self, node: Node, at: Position) -> None:
+    def place(self, node: Node, at: WalkPosition) -> None:
         return
 
     @override
-    def inner(self, node: Node, at: Position) -> Position:
+    def inner(self, node: Node, at: WalkPosition) -> WalkPosition:
         return at
 
     @override
@@ -293,13 +291,13 @@ def reached_components(nodelist: NodeList, anchor: Path) -> tuple[ComponentInfo,
     Each name resolves from `anchor` as a render of the page resolves it.
     """
     walk = _Reach(get_components_manager(), anchor)
-    walk.template(nodelist, Position())
+    walk.template(nodelist, WalkPosition())
     return tuple(walk.found)
 
 
 __all__ = [
-    "Position",
     "TemplateWalk",
+    "WalkPosition",
     "components_listed",
     "get_components_manager",
     "import_component_modules",

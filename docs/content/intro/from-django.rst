@@ -37,9 +37,28 @@ The left column names the Django idiom, the middle column names the shape that t
    * - ``request.GET.get("page")``
      - A parameter annotated ``DQuery[int]``
      - :doc:`/content/topics/dependency-injection`
+   * - ``ListView`` with ``paginate_by``
+     - A ``@context`` callable that returns ``Paginator(rows, n).get_page(page)`` for a ``page: DQuery[int]`` parameter
+     - :ref:`topics-pages-pagination`
+   * - ``DetailView``
+     - A ``[int:note]`` directory whose ``page.py`` reads the row through a ``note: DObject[Note]`` parameter, scoped by ``visible_to``
+     - :ref:`topics-di-dobject`
+   * - ``CreateView`` and ``UpdateView``
+     - A ``ModelForm`` subclass, with ``Meta.instance_from_url`` on the update form, rendered by ``{% form %}`` on the page
+     - :doc:`/content/topics/forms/modelforms`
+   * - ``DeleteView``
+     - A ``ModelForm`` with ``fields = ()`` and ``Meta.instance_from_url`` whose ``on_valid`` deletes the instance, posted from a button on the detail page
+     - :doc:`/content/intro/tutorial04`
+   * - ``SuccessMessageMixin``
+     - ``Meta.success_message``, interpolated over ``cleaned_data``
+     - :ref:`topics-forms-actions-success`
    * - ``FormView`` with its URL entry, its template, and its redirect
-     - A ``Form`` or ``ModelForm`` subclass that registers itself and gains a POST endpoint
+     - A ``Form`` or ``ModelForm`` subclass that registers itself and gains a POST endpoint.
+       A form declared outside a page tree states its access with ``Meta.login_required``, ``Meta.permission_required``, or ``Meta.public``, otherwise every POST answers 403.
      - :doc:`/content/topics/forms/overview`
+   * - ``get_object_or_404(Note, pk=self.kwargs["pk"])``
+     - A ``DObject[Note]`` parameter, or ``Meta.instance_from_url`` on a form, which loads the row through ``visible_to(scope)``
+     - :ref:`topics-di-dobject`
    * - ``form_valid``
      - ``on_valid``
      - :doc:`/content/topics/forms/actions`
@@ -62,42 +81,62 @@ The left column names the Django idiom, the middle column names the shape that t
      - ``page_reverse("notes/[int:id]", id=note.id)``
      - :doc:`/content/topics/url-reversing`
    * - ``django.test.Client``
-     - ``NextClient``, a subclass that adds action and zone helpers
+     - ``NextClient``, a subclass that adds action, zone, stream, boundary, and navigation helpers
      - :doc:`/content/topics/testing`
    * - A second view and URL with ``hx-get`` and ``hx-trigger="load"`` for a slow widget
-     - A ``loading.djx`` beside the component, with no view and no URL
-     - :doc:`/content/topics/boundaries/index`
+     - A ``loading.djx`` beside the component, with no view and no URL.
+       It streams under a threaded WSGI worker or an ASGI server and arrives whole under a sync worker by default, while a client-trip mode needs no streaming at all.
+     - :doc:`/content/topics/boundaries/index`, :doc:`/content/deployment/boundaries`
    * - ``try`` and ``except`` in the view around a widget that can fail
      - An ``error.djx`` beside the component
      - :doc:`/content/topics/boundaries/errors`
    * - ``hx-boost`` or Turbo Drive for navigation without a full reload
-     - The client router, on by default
-     - :doc:`/content/topics/router/index`
+     - The client router, on by default.
+       A script bound to ``DOMContentLoaded`` runs once per document, so page scripts register through ``Next.partial.onMount``.
+     - :doc:`/content/topics/router/index`, :doc:`/content/topics/partial-rendering/co-located-js`
+   * - ``path("sitemap.xml", sitemap, {"sitemaps": sitemaps})`` and a robots view in ``urls.py``
+     - A ``sitemap.py`` and a ``robots.py`` at the top of the page root, served under ``include("next.urls")``, with the origin from ``NEXT_FRAMEWORK["SITE"]``.
+       An existing Django ``Sitemap`` class becomes a section through a sitemap backend.
+       A Django sitemap route listed above ``include("next.urls")`` keeps answering, since the URLconf matches it first, and beside a ``sitemap.py`` :checkcode:`next.seo.W005` reports that crawlers never reach the framework route.
+     - :doc:`/content/topics/seo/sitemaps`, :doc:`/content/topics/seo/sitemap-sections`
    * - A full page reload after every POST
      - A ``{% zone %}`` block the server re-renders on its own
      - :doc:`/content/topics/partial-rendering/index`
 
 The table maps shapes, not a mechanical rewrite.
-A ``FormView`` carries a URL, a view class, and a redirect target, and the next.dj replacement folds all three into one class declaration.
+A ``FormView`` carries a URL, a view class, and a redirect target, and the next.dj replacement folds them into one class declaration.
 :doc:`/content/topics/forms/overview` has a class-based-view mapping of its own that covers the remaining hooks.
+:ref:`topics-pages-view-decorators` maps each Django view decorator to the page declaration that replaces it, and :ref:`topics-pages-http-methods` states which methods a page answers.
 
 Every file-routed page also gets a generated ``next:page_...`` name that plain ``reverse`` and ``{% url %}`` accept, which is what the tutorial uses throughout.
 ``page_reverse`` names the directory shape instead of the generated name, so a caller never spells the normalisation rule out by hand.
 
+.. _intro-from-django-differs:
+
+What behaves differently
+------------------------
+
+A Django subsystem below keeps its name in next.dj but changes a rule a Django developer relies on.
+
+Template context processors.
+   The processors listed in the ``TEMPLATES`` entry that names ``next.templates.NextTemplates`` run for file-routed pages, and a page backend may add more under its ``OPTIONS.context_processors`` key.
+   They differ from Django in two ways.
+
+   - A processor runs after every ``@context`` callable, so a processor key such as ``user`` or ``messages`` overwrites a ``@context`` value of the same name, where Django lets the view context win.
+   - A processor that raises ``TypeError``, ``ValueError``, ``AttributeError``, or ``KeyError`` is logged and skipped until ``NEXT_FRAMEWORK["STRICT_CONTEXT"]`` is ``True``, where Django lets the exception propagate.
+
+   See :ref:`topics-layouts-context-processors` for the rule and :ref:`topics-context-resolution-order` for the merge order.
+
 What next.dj extends
 --------------------
 
-Two Django subsystems keep working exactly as in a stock Django project and gain an extra source.
-
-Template context processors.
-   The processors listed in the first ``DjangoTemplates`` entry of ``TEMPLATES`` run for file-routed pages as well.
-   Each page backend may add more under its ``OPTIONS.context_processors`` key, and the framework merges both lists with duplicates dropped.
-   See :doc:`/content/topics/context` for the merge order.
+The Django subsystem below keeps working as in a stock Django project and gains an extra source.
 
 Static files.
    ``django.contrib.staticfiles``, ``STATICFILES_DIRS``, ``{% static %}``, and ``collectstatic`` behave as in any Django project.
-   next.dj registers an extra finder that also serves the CSS and JS files sitting next to a page or a component, and injects their tags into the ``{% collect_styles %}`` and ``{% collect_scripts %}`` collector slots.
-   See :doc:`/content/topics/static-assets/overview`.
+   The project lists ``next.assets.NextStaticFilesFinder`` in ``STATICFILES_FINDERS`` beside Django's own finders, and it serves the CSS and JS files sitting next to a page or a component, whose tags the framework injects into the ``{% collect_styles %}`` and ``{% collect_scripts %}`` slots.
+   The framework adds no finder itself, and ``manage.py check`` reports a missing one as :checkcode:`next.assets.E011`.
+   See :doc:`/content/topics/assets/overview`.
 
 .. _intro-from-django-unchanged:
 
@@ -109,7 +148,8 @@ next.dj adds no middleware to ``MIDDLEWARE`` on its own and no model layer, so t
 - Models, the ORM, and migrations are untouched.
 - ``django.contrib.admin`` is included as usual, see :doc:`/content/howto/integrate-django-admin`.
 - Authentication, permissions, and sessions come from ``django.contrib.auth``.
-- The ``MIDDLEWARE`` list is yours, and the framework contributes no entry to it.
+- The ``MIDDLEWARE`` list belongs to the project, and the framework adds no entry to it on its own.
+  Two opt-in entries exist, ``next.middleware.CompressionMiddleware`` for compressed responses and ``next.middleware.SharedCacheGuardMiddleware``, which a page that declares a shared ``cache`` needs, see :ref:`intro-install-optional` and :ref:`topics-caching-shared-cache-guard`.
 - Management commands, caching, signals, and internationalisation follow Django's documentation.
 - Ordinary ``.html`` templates rendered by hand-written views keep rendering.
 - Plain Django views coexist with file-routed pages, see *Coexisting with plain Django views* in :doc:`/content/topics/pages`.
@@ -125,7 +165,7 @@ Where to start
 
 Install the package first, then build the Notes application to see each replacement in a running project.
 :doc:`install` covers the settings block and the single ``include`` line.
-:doc:`tutorial01` starts the seven-part walkthrough.
+:doc:`tutorial01` starts the walkthrough.
 
 .. seealso::
 

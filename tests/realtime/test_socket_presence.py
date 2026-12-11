@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
+import json
 import logging
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
 
-from next.realtime import WebSocketApp, socket as socket_module
+from next.realtime import WebSocketApp, outbox as outbox_module, socket as socket_module
 from next.realtime.attendance import Attendance
 from next.realtime.backends import BrokerBackend, MemoryBroker
 from next.realtime.frames import Close
@@ -29,6 +31,7 @@ from tests.support.realtime import (
     refresh_envelope,
     signed_in_session,
 )
+from tests.support.waits import until_loop
 
 
 _HERE = "tests.realtime.test_socket_presence"
@@ -215,15 +218,12 @@ def test_a_failing_stream_leaves_the_roster(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ticket = issue_session_ticket(presence=True)
-    encode = socket_module.frames.patches
 
     def failing_patches(message: Message, *args: object, **kwargs: object) -> str:
-        if message.seq:
-            msg = "encoding failed"
-            raise RuntimeError(msg)
-        return encode(message, *args, **kwargs)
+        msg = "encoding failed"
+        raise RuntimeError(msg)
 
-    monkeypatch.setattr(socket_module.frames, "patches", failing_patches)
+    monkeypatch.setattr(outbox_module, "shared_patches", failing_patches)
 
     async def scenario() -> None:
         broker = _broker()
@@ -487,26 +487,34 @@ class _ClockedAttendanceSocket(TopicSocket):
 _IDLE_HEARTBEAT = 60.0
 
 
-def test_idle_heartbeat_touches_the_record_before_its_ping(clock: ServerClock) -> None:
+def test_the_upkeep_timer_touches_the_record_without_a_frame(
+    clock: ServerClock,
+) -> None:
     ticket = issue_session_ticket(presence=True)
 
     async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        real, start = loop.time, clock()
         broker = ScriptedBroker(clock=clock, schedule=manual_schedule(clock))
         port = MemoryPort()
         handshake = Handshake(ticket.credential, AnonymousUser(), None)
         socket = _ClockedAttendanceSocket(port, handshake, broker=broker, clock=clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        (record,) = broker._rosters[_TOPIC].anonymous.values()
-        assert _presence_detail(await _frame(port)) == {"count": 1}
-        clock.advance(_IDLE_HEARTBEAT)
-        broker.feed.put_nowait(None)
-        assert (await _frame(port))["type"] == "ping"
-        (touched,) = broker._rosters[_TOPIC].anonymous.values()
-        assert touched == record + _IDLE_HEARTBEAT
-        port.disconnect()
-        await _finish(task)
+        with patch.object(loop, "time", lambda: real() + clock() - start):
+            task = asyncio.create_task(socket.serve(port.inbound()))
+            port.push_json(ticket.subscribe_frame())
+            assert (await _frame(port))["type"] == "hello"
+            (record,) = broker._rosters[_TOPIC].anonymous.values()
+            assert _presence_detail(await _frame(port)) == {"count": 1}
+            clock.advance(_IDLE_HEARTBEAT)
+            await until_loop(
+                lambda: (
+                    broker._rosters[_TOPIC].anonymous[socket.connection_id]
+                    == record + _IDLE_HEARTBEAT
+                )
+            )
+            assert json.loads(port.sent[-1])["type"] != "ping"
+            port.disconnect()
+            await _finish(task)
 
     asyncio.run(scenario())
 

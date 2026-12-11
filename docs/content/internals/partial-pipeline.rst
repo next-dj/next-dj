@@ -12,7 +12,7 @@ The partial pipeline compiles a zone out of a page template, routes a partial re
 Overview
 --------
 
-``next.partial`` answers two kinds of request with the same envelope.
+``next.partial`` answers the kinds of request below with the same envelope.
 A zone request names one or more zones of a page and gets their re-rendered HTML back.
 A form dispatch that happens to be partial gets the patches its outcome implies, which may morph a zone, morph the failed form alone, raise a toast, or drive a navigation.
 
@@ -50,7 +50,7 @@ Modules
 ``next.partial.headers``.
    The request header names, the ``PartialIntent`` value object, ``partial_intent``, ``is_partial_request``, and ``set_partial_vary``.
    ``partial_intent`` parses once and memoises the result on the request, and a request without the ``X-Next-Request`` switch shares one frozen empty intent rather than building a new one.
-   ``VARY_HEADERS`` names the eight headers that change the body under one URL, the switch, the zone list, the merge mode, the asserted version, the boundary, the navigation, the declared layouts, and the prefetch, while the validate and request-id headers stay out because they never change what a shared cache could store.
+   ``VARY_HEADERS`` names the headers that change the body under one URL, the switch, the zone list, the merge mode, the asserted version, the boundary, the navigation, the declared layouts, and the prefetch, while the validate and request-id headers stay out because they never change what a shared cache could store.
    ``set_stream_vary`` adds ``Accept`` to a read that may answer a stream, a stream adds ``Accept`` and ``Accept-Encoding`` itself, and a zone response adds ``X-Next-Origin`` while the active-link pass marks its links against that origin, see :ref:`topics-partial-rendering-reference-vary`.
 
 ``next.partial.zone``.
@@ -62,11 +62,11 @@ Modules
    ``next.pages.skeletons`` finds the skeleton file beside the page body or the layout that declares the zone, with the walk held until the page registry reloads and repeated on every render while template edits are watched.
 
 ``next.partial.registry``.
-   Two unrelated records behind one address, ``ops`` for the patch verbs and ``zones`` for the zones of a compiled template.
+   Unrelated records behind one address, ``ops`` for the patch verbs and ``zones`` for the zones of a compiled template.
 
 ``next.partial.render``.
    ``render_zone`` and the ``ZoneRenderResult`` it returns, which carries the wrapped HTML per zone, the bare body per zone, and the collector the bodies registered assets on.
-   The two HTML forms exist because a morph addresses the wrapper and an append or prepend grafts the bare body, which would otherwise nest a second wrapper inside the live one.
+   The wrapped and the bare forms exist because a morph addresses the wrapper and an append or prepend grafts the bare body, which would otherwise nest a second wrapper inside the live one.
 
 ``next.partial.view``.
    ``zone_response``, the branch the page view takes when the intent names zones, together with the 400 and 409 short-circuits.
@@ -74,7 +74,7 @@ Modules
 ``next.partial.patches``.
    The ``Patches`` builder and the ``PatchResponse`` it serialises into.
    Every verb has a method of its own, ``morph``, ``replace``, ``inner``, ``append``, ``prepend``, ``remove``, ``refresh``, ``toast``, ``event``, ``layer_open``, ``layer_close``, ``push_url``, ``replace_url``, ``redirect``, ``context``, and ``meta``.
-   The builder also has ``morph_zone`` and ``morph_foreign_zone``, which render before recording.
+   The builder also has ``morph_zone``, ``morph_foreign_zone``, and ``morph_url``, which render before recording.
    It has ``add_asset`` for an asset the render did not collect and ``op`` for a registered project verb.
 
 ``next.partial.envelope``.
@@ -97,17 +97,14 @@ Modules
 ``next.partial.sse``.
    ``PatchEventStream``, the long-lived response that emits envelopes as ``next-patches`` events, see :doc:`/content/topics/partial-rendering/sse`.
 
-``next.partial.origin``.
-   ``resolve_partial_origin``, which names the host page a request morphs out of band.
-
 ``next.partial.shaping.shaper``.
    ``FormShaper``, the default ``ResponseShaper`` of every form backend.
 
 ``next.partial.errors``.
-   The thirteen exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``CrossSiteHrefError``.
+   The exceptions a caller that breaks a wire contract meets, from ``UnknownZoneError`` and ``UnknownPatchOpError`` to ``ForeignPageNotAuthorizedError`` and ``UnsafeHrefError``.
 
 ``next.partial.checks``.
-   The largest checks package in the framework, split into ``backends``, ``forms``, ``intercepts``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.
+   The largest checks package in the framework, split into ``backends``, ``forms``, ``intercepts``, ``more``, ``ops``, ``templates``, and ``zones``, with ``nodes`` holding the node walk the zone and form checks share.
 
 ``next.partial.codes``.
    The ``CheckCode`` constants of every identifier the area emits.
@@ -132,7 +129,7 @@ The form dispatcher branches at the same seam.
 Rendering a zone
 ----------------
 
-``render_zone`` takes the page path and the requested names and performs five steps.
+``render_zone`` takes the page path and the requested names and performs the steps below.
 
 First it compiles the page, through ``page.composed_template_for``, which is the same composed template a full render uses, layout chain included.
 Second it indexes the zones of that template with ``zones_of(template, page_path)``.
@@ -146,14 +143,14 @@ A zone declared inside the body of another zone renders as part of that body, so
 ``ZoneInfo.nested`` holds those names, computed once when the template is first indexed, and ``_context_zone_names`` unions them into the batch before ``build_render_context`` sees it.
 The context registry then skips any ``@context`` whose declared zones are disjoint from that widened set, which is what keeps a zone render from paying for the whole page's context.
 
-Fifth it renders each zone body through ``render_zone_body``, which returns the bare body and the wrapped element, and it seeds a fresh ``StaticCollector`` so the co-located assets the bodies pull in ride back in the envelope.
+Fifth it renders each zone body through ``render_zone_body``, which returns the bare body and the wrapped element, and it seeds a fresh ``AssetCollector`` so the co-located assets the bodies pull in ride back in the envelope.
 
 Each zone body is timed on its own, the context build left out, and only when something listens to ``zone_rendered``, so a production render with no receiver pays no clock reads.
 
 Registries
 ----------
 
-The two registries in ``next.partial.registry`` have nothing in common but their address.
+The registries in ``next.partial.registry`` have nothing in common but their address.
 
 ``zones`` is a read-through index rather than a registration point.
 ``zones_of`` walks a compiled template once for its ``ZoneNode`` instances, builds a ``ZoneInfo`` per name, and memoises the mapping in a ``WeakKeyDictionary`` keyed on the template object.
@@ -164,15 +161,15 @@ A recompiled page is a different object, so it gets a fresh entry and the old on
 The first read of a template announces each zone through ``zone_registered``, which is why the signal fires on a render rather than at startup.
 
 ``ops`` is an ordinary registry.
-``BUILTIN_OPS`` is the frozen set of fifteen verbs the client already understands, and ``PatchOpRegistry`` records the ones a project adds through ``register_patch_op``.
+``BUILTIN_OPS`` is the frozen set of verbs the client already understands, and ``PatchOpRegistry`` records the ones a project adds through ``register_patch_op``.
 Membership is what ``Patches.op`` consults, and the recorded names are what :checkcode:`next.partial.E010` reads.
 ``register`` raises ``BuiltinPatchOpError`` for a built-in verb before anything is recorded or announced.
-The registry carries a ``version`` counter bumped on each new name.
+The registry carries a ``version`` drawn from the process-wide ``SERIALS`` source on each new name.
 
 Caches
 ------
 
-Four memos sit on the partial path, each with its own lifetime.
+The memos below sit on the partial path, each with its own lifetime.
 
 The zone index is per compiled template and weakly held, so it lives exactly as long as the template does.
 
@@ -180,12 +177,12 @@ The composed page template itself is memoised by ``next.pages``, and the composi
 A zone render therefore costs no template compile on a warm process.
 
 ``asset_version`` is a process-wide ``memo(SETTINGS)`` of ``next.caches``.
-Every partial response stamps it, and the resolution reads the pinned ``VERSION``, then ``STATIC_VERSION``, then the manifest branch, which reads the storage's ``manifest_hash`` and hashes the staticfiles path mapping only when the storage records none, so it resolves once per configuration rather than once per request.
+Every partial response stamps it, and the resolution reads the pinned ``VERSION``, then ``ASSET_VERSION``, then the manifest branch, which reads the storage's ``manifest_hash`` and hashes the staticfiles path mapping only when the storage records none, so it resolves once per configuration rather than once per request.
 It is cleared on any settings change, because the storage behind the manifest hash is configured on the Django half of the settings.
 
 The partial intent is memoised on the request object, so the page view, the dispatcher, and a template tag all read one parse.
 
-The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` through ``reset_check_caches``.
+The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed``, a ``RunMemo`` that keeps one compile per page for a whole check run and is dropped by ``forget_run_memos`` and by ``reset_framework``.
 
 Signals
 -------
@@ -197,7 +194,7 @@ Signals
 ``partial_backend_loaded`` fires when the protocol backend is built from settings.
 
 ``field_validated`` fires once per validate-only pass, with the action, the field names the pass checked, and the error count.
-``intercept_access_denied`` fires when an intercepting route refuses a zone request, with the served page, the target page, the status, and the reason.
+``intercept_access_denied`` fires when an intercepting route refuses a zone request, with the served page, the target page, the status, and the reason, beside the ``page_access_denied`` of ``next.pages`` that every refused entry of a page sends once.
 Only ``sse_stream_opened`` and ``sse_stream_closed`` are sent robustly, so a raising receiver of any other partial signal breaks the operation that emitted it.
 
 Extension points
@@ -215,6 +212,6 @@ See also
 .. seealso::
 
    :doc:`/content/topics/partial-rendering/how-it-works` for the request path as a user reads it.
-   :doc:`/content/topics/partial-rendering/reference` for the headers, the verbs, and the status codes.
+   :doc:`/content/ref/partial-protocol` for the headers, the verbs, and the status codes.
    :doc:`/content/ref/partial` for the public API.
    :doc:`request-lifecycle` for the surrounding request pipeline.

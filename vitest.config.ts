@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["next/client/**/*.test.ts"],
+    setupFiles: ["next/client/testing/css.ts"],
     // Spies come off the shared globals (console, performance, Element.prototype)
     // after every case, so one genuine failure cannot leak a live spy into the
     // rest of the file and turn a single red into a cascade.
@@ -13,12 +14,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["next/client/*.ts", "next/client/entries/*.ts"],
-      exclude: [
-        "next/client/*.test.ts",
-        // What is left in adapters.ts is a thin hand-off to a browser global jsdom
-        // cannot implement, so the file is excluded rather than painted with fake hits.
-        "next/client/adapters.ts",
-      ],
+      exclude: ["next/client/*.test.ts"],
       // A cumulative 100% across every metric, mirroring the Python core, with no buffer.
       thresholds: {
         lines: 100,

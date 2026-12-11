@@ -22,10 +22,10 @@ class TestBenchBrokerReplay:
 
     @pytest.mark.parametrize("behind", [1, 64])
     @pytest.mark.benchmark(group="realtime.replay")
-    def test_after_cursor(
+    def test_missed_tail(
         self, any_broker: MemoryBroker | RedisBroker, behind: int, benchmark
     ) -> None:
-        """The cursor trails the topic by ``behind`` messages of the same epoch."""
+        """Read only the ``behind`` messages a cursor of the same epoch missed."""
         current = _published(any_broker, behind + 1)
         cursor = Position(current.epoch, current.seq - behind)
         replay = benchmark(any_broker.replay, "room:1", cursor)
@@ -35,10 +35,10 @@ class TestBenchBrokerReplay:
         )
 
     @pytest.mark.benchmark(group="realtime.replay")
-    def test_stale_epoch(
+    def test_previous_epoch(
         self, any_broker: MemoryBroker | RedisBroker, benchmark
     ) -> None:
-        """A cursor from a previous epoch reads the log and reports the gap."""
+        """A cursor from a previous epoch reports the gap without reading the log."""
         current = _published(any_broker, 65)
         assert current.epoch != _STALE_EPOCH
         replay = benchmark(any_broker.replay, "room:1", Position(_STALE_EPOCH, 1))
@@ -51,7 +51,7 @@ class TestBenchCatchUp:
 
     @pytest.mark.parametrize("count", [1, 64])
     @pytest.mark.benchmark(group="realtime.replay")
-    def test_one_behind_per_topic(
+    def test_one_missed_per_topic(
         self, any_broker: MemoryBroker | RedisBroker, count: int, benchmark
     ) -> None:
         """Each of ``count`` topics trails its snapshot by one message."""

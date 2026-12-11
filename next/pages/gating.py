@@ -10,15 +10,11 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.conf import settings
 
-from next.deps.introspect import (
-    HINT_ERRORS,
-    cached_signature,
-    cached_type_hints,
-    prepared_parameter,
-)
+from next.caches import PageCache
+from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
-from next.introspect import callable_name
+from next.introspect import HINT_ERRORS, callable_name
 
 from .graph import Blame, Phase, arun_phase, closure, merged, run_phase
 
@@ -30,9 +26,9 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
+    from next.assets.serializers import JsContextSerializer
     from next.deps.providers import ParameterProvider
     from next.deps.resolver import DependencyResolver
-    from next.static.serializers import JsContextSerializer
 
     from .context import ContextResult
     from .graph import ContextGraph, Step
@@ -208,15 +204,64 @@ def _prefix(last: int) -> frozenset[int]:
 
 
 def guard_steps(graph: ContextGraph) -> frozenset[int]:
-    """Return the steps a shell runs for the guards of `graph`, each one up to the last.
+    """Return the guard steps of `graph` with every step they read, nothing else.
 
-    A boundary reload runs them before its component, as if every step were gated.
+    An admission runs them alone, so a step no guard reads runs in the render only.
     """
     resolver = current_resolver()
-    guards = [
+    guards = frozenset(
         index for index in range(len(graph.steps)) if _guarding(graph, index, resolver)
-    ]
-    return _prefix(guards[-1]) if guards else _NONE
+    )
+    return closure(graph, guards) if guards else _NONE
+
+
+_GUARDS: PageCache[Path, tuple[ContextGraph, frozenset[int]]] = PageCache(depends=())
+
+
+def page_guards(graph: ContextGraph, file_path: Path) -> frozenset[int]:
+    """Return the guard steps of the page `graph` belongs to, read once a graph."""
+    held = _GUARDS.get(file_path)
+    if held is None or held[0] is not graph:
+        held = _GUARDS[file_path] = (graph, guard_steps(graph))
+    return held[1]
+
+
+def run_guards(
+    graph: ContextGraph,
+    file_path: Path,
+    request: HttpRequest,
+    url_kwargs: Mapping[str, object],
+    dep_cache: dict[str, Any],
+) -> Mapping[int, object]:
+    """Run the guard steps of a page and its layouts and return what each returned.
+
+    A guard raises as in a page render, a response it returns as `GuardAnswer`.
+    """
+    steps = page_guards(graph, file_path)
+    if not steps:
+        return {}
+    phase = Phase(steps, {}, admits=True)
+    if any(graph.steps[index].is_async for index in steps):
+        return bridged_scope(
+            dep_cache,
+            partial(
+                arun_phase,
+                graph,
+                file_path,
+                phase,
+                request=request,
+                url_kwargs=url_kwargs,
+                dep_cache=dep_cache,
+            ),
+        )
+    return run_phase(
+        graph,
+        file_path,
+        phase,
+        request=request,
+        url_kwargs=url_kwargs,
+        dep_cache=dep_cache,
+    )
 
 
 def _pulled(
@@ -453,6 +498,8 @@ __all__ = [
     "answers_by_contract",
     "guard_steps",
     "note_slow",
+    "page_guards",
     "plan_gating",
+    "run_guards",
     "step_levels",
 ]

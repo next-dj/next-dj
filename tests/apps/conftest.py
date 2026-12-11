@@ -1,11 +1,23 @@
 from __future__ import annotations
 
-import pytest
+import tempfile
+from typing import TYPE_CHECKING
 
-from tests.support import MockAutoreloadSender
+import pytest
+from django.utils.autoreload import StatReloader
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture()
-def mock_autoreload_sender() -> MockAutoreloadSender:
-    """Minimal sender stub for ``autoreload_started`` signal tests."""
-    return MockAutoreloadSender()
+def autoreload_sender(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StatReloader:
+    """Return a stopped reloader, so the observer its signal starts ends at once.
+
+    The sentinel directory goes to the test's own folder, never the shared one.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    reloader = StatReloader()
+    reloader.stop()
+    return reloader

@@ -13,6 +13,7 @@ from django.test import override_settings
 from django.utils.datastructures import MultiValueDict
 from django.utils.safestring import SafeString
 
+from next.assets import AssetCollector
 from next.components.facade import get_component
 from next.forms.backends import ActionRegistration, FormActionBackend
 from next.forms.checks import (
@@ -30,10 +31,9 @@ from next.forms.widgets import (
 )
 from next.requests import next_of
 from next.seeding import RenderFrame
-from next.static import StaticCollector
 from next.testing import override_component_backends
 from tests.support.components import components_config
-from tests.support.forms import echo_form, register_page_action
+from tests.support.forms import echo_form, register_page_action, serve_form_backends
 
 
 _ECHO_TEMPLATE = (
@@ -520,12 +520,12 @@ class TestComponentWidgetAssetCollection:
     """`render` discovers co-located component assets when a collector is bound."""
 
     def _render_with_collector(
-        self, component_name: str, anchor: Path, collector: StaticCollector | None
+        self, component_name: str, anchor: Path, collector: AssetCollector | None
     ) -> None:
         widget = ComponentWidget(component_name)
         widget._frame = RenderFrame(template_path=anchor, collector=collector)
         with mock.patch(
-            "next.static.backends.staticfiles_storage.url",
+            "next.assets.backends.staticfiles_storage.url",
             return_value="/static/next/components/echo_box.css",
         ):
             widget.render("slug", "v", attrs={})
@@ -533,13 +533,13 @@ class TestComponentWidgetAssetCollection:
     def test_composite_component_collects_assets(
         self, echo_box_component: Path
     ) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         self._render_with_collector("echo_box", echo_box_component, collector)
         style_urls = [a.url for a in collector.assets_in_slot("styles")]
         assert "/static/next/components/echo_box.css" in style_urls
 
     def test_simple_component_collects_nothing(self, echo_component: Path) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         self._render_with_collector("echo", echo_component, collector)
         assert collector.assets_in_slot("styles") == ()
         assert collector.assets_in_slot("scripts") == ()
@@ -564,10 +564,10 @@ class TestBindComponentWidgets:
         assert bound_widget._frame.template_path == echo_component
         assert bound_widget._frame.request is request
 
-    def test_sets_static_collector(self, echo_component: Path) -> None:
+    def test_sets_asset_collector(self, echo_component: Path) -> None:
         widget = ComponentWidget("echo")
         form = echo_form(widget)()
-        collector = StaticCollector()
+        collector = AssetCollector()
         bind_component_widgets(form, template_path=echo_component, collector=collector)
         bound_widget = form.fields["field"].widget
         assert bound_widget._frame.collector is collector
@@ -611,7 +611,7 @@ class TestBindComponentWidgets:
         formset_class = formset_factory(echo_form(ComponentWidget("echo")), extra=2)
         formset = formset_class()
         request = object()
-        collector = StaticCollector()
+        collector = AssetCollector()
         bind_component_widgets(
             formset, template_path=echo_component, request=request, collector=collector
         )
@@ -677,7 +677,7 @@ class TestCheckComponentWidgetComponents:
         assert check_component_widget_components() == []
 
     def test_meta_with_no_form_class_is_skipped(self) -> None:
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="formless",
                 file_path="/fake/page.py",
@@ -702,7 +702,7 @@ class TestCheckComponentWidgetComponents:
             def dispatch(self, request: HttpRequest, uid: str) -> HttpResponse:
                 return HttpResponse()
 
-        monkeypatch.setattr(form_action_manager, "_backends", [_BareBackend()])
+        serve_form_backends(monkeypatch, _BareBackend())
         assert check_component_widget_components() == []
 
     def test_action_without_any_anchor_is_skipped(self) -> None:
@@ -845,7 +845,7 @@ class TestCheckComponentWidgetFieldTypes:
         assert check_component_widget_field_types() == []
 
     def test_meta_with_no_form_class_is_skipped(self) -> None:
-        form_action_manager.default_backend.register_action(
+        form_action_manager.register_action(
             ActionRegistration(
                 name="formless_types",
                 file_path="/fake/page.py",

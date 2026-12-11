@@ -5,6 +5,7 @@ from django.http import HttpRequest
 from django.template import Template
 from django.test import override_settings
 
+from next import djx
 from next.conf import next_framework_settings
 from next.pages.processors import (
     _get_context_processors,
@@ -27,7 +28,7 @@ def _templates_with(*processor_paths: str) -> list[dict]:
     """Return one Django template engine declaring the given processor paths."""
     return [
         {
-            "BACKEND": "django.template.backends.django.DjangoTemplates",
+            "BACKEND": "next.templates.NextTemplates",
             "OPTIONS": {"context_processors": list(processor_paths)},
         }
     ]
@@ -196,8 +197,11 @@ class TestPageContext:
     ) -> None:
         request = rf.get("/")
         request.current_app = "first"
-        html, _ = page_instance.render_with_static_assets(
-            tmp_path / "page.py", "{% url 'polls:index' %}", {}, request=request
+        html, _ = page_instance.render_with_assets(
+            tmp_path / "page.py",
+            djx.Template("{% url 'polls:index' %}"),
+            {},
+            request=request,
         )
         assert html == "/first/"
 

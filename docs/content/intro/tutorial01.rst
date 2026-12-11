@@ -1,26 +1,24 @@
 .. _intro-tutorial01:
 
-Building the first page
-=======================
+Tutorial part 1: Building the first page
+========================================
+
+This is part 1 of the Notes tutorial, and it starts from the project :doc:`install` sets up.
 
 Goal
 ----
 
-By the end of this part the Notes application has a model, a fixture, and an index page at ``/`` that lists notes from the database.
+By the end of this part the Notes application has a model, two seeded notes, and an index page at ``/`` that lists notes from the database.
 The work uses the file router and a single ``@context`` function.
 
 Prerequisites
 -------------
 
-You have followed :doc:`install` and you can serve a placeholder page at ``http://127.0.0.1:8000/``.
-You have a Django application named ``notes`` registered in ``INSTALLED_APPS``.
-From :doc:`install` your ``config/urls.py`` already forwards URLs to next.dj through ``include("next.urls")``.
+The project from :doc:`install` serves a placeholder page at ``http://127.0.0.1:8000/``.
+A Django application named ``notes`` is registered in ``INSTALLED_APPS``.
+From :doc:`install` the ``config/urls.py`` already forwards URLs to next.dj through ``include("next.urls")``.
 If ``/`` does not respond, revisit :doc:`install`.
-
-.. note::
-
-   Throughout the seven parts, a captioned code block holds the complete content of the named file.
-   A block that shows only a fragment says so in its caption, for example ``notes/forms.py, the create form``.
+A captioned code block holds the complete file, and a caption that names a fragment says so, as :doc:`install` explains.
 
 Walkthrough
 -----------
@@ -73,6 +71,7 @@ The two blocks below replace both files whole.
 The ``title`` context from the installation page goes away with them, and the HTML envelope moves into a layout in :doc:`tutorial02`.
 
 Replace the page module.
+A function decorated with ``@context("notes")`` runs on every request to the page, and its return value reaches the template as ``notes``.
 
 .. code-block:: python
    :caption: notes/pages/page.py
@@ -107,7 +106,7 @@ Replace the template.
    </html>
 
 The framework composes the body of ``template.djx`` with any ancestor ``layout.djx``.
-You do not have a layout yet, so the page renders standalone.
+The project has no layout yet, so the page renders standalone.
 
 Run the server
 ~~~~~~~~~~~~~~
@@ -119,14 +118,16 @@ Start the development server.
 
    uv run python manage.py runserver
 
-Visit ``http://127.0.0.1:8000/`` and you should see the two seeded notes.
+Visit ``http://127.0.0.1:8000/`` and the page lists the two seeded notes.
 The development server restarts itself on every Python edit, so reloading the browser page shows the change without a manual restart.
 
 Trace the URL name
 ~~~~~~~~~~~~~~~~~~
 
 Every file-routed page receives a stable URL name in the ``next`` namespace.
-For ``notes/pages/page.py`` that name is ``next:page_``.
+The name is ``page_`` followed by the directory path below the page root, with every run of slashes, brackets, colons, hyphens, and underscores turned into a single underscore.
+The directory ``notes/[int:id]/`` of the next part becomes ``next:page_notes_int_id`` this way.
+The index page has an empty path, so its name is the bare prefix ``next:page_``.
 Open a Django shell and reverse it to confirm.
 
 .. code-block:: bash
@@ -138,7 +139,7 @@ Open a Django shell and reverse it to confirm.
    "
 
 The shell prints ``/``.
-You will use these names from templates through the standard ``{% url %}`` tag.
+Templates use these names through the standard ``{% url %}`` tag.
 
 Inspect through system checks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -159,27 +160,85 @@ The same command imports every ``page.py`` and ``component.py`` and compiles eve
 Checkpoint
 ----------
 
-At the end of this part the project layout looks like this.
+The index page lists notes from the database, and the URL name ``next:page_`` reverses to ``/``.
+The tree leaves out the files ``startproject`` and ``startapp`` wrote that the tutorial never edits.
 
 .. code-block:: text
-   :caption: notes/ layout
+   :caption: project tree
 
-   notes/
-     models.py
-     migrations/
-       0001_initial.py
-     pages/
-       page.py
-       template.djx
+   notes-site/
+     manage.py
+     config/
+       settings.py
+       urls.py
+     notes/
+       models.py
+       migrations/
+         0001_initial.py
+       pages/
+         page.py
+         template.djx
 
-The index page lists notes from the database.
-The URL ``/`` responds with HTML and the URL name ``next:page_`` reverses cleanly.
+The files this part created or changed read as follows, and ``makemigrations`` wrote ``0001_initial.py``.
+
+.. dropdown:: notes/models.py
+
+   .. code-block:: python
+      :caption: notes/models.py
+
+      from django.db import models
+
+      class Note(models.Model):
+          title = models.CharField(max_length=120)
+          body = models.TextField(blank=True)
+          created_at = models.DateTimeField(auto_now_add=True)
+
+          class Meta:
+              ordering = ("-created_at",)
+
+          def __str__(self) -> str:
+              return self.title
+
+.. dropdown:: notes/pages/page.py
+
+   .. code-block:: python
+      :caption: notes/pages/page.py
+
+      from notes.models import Note
+
+      from next import context
+
+      @context("notes")
+      def recent_notes() -> list[Note]:
+          return list(Note.objects.all())
+
+.. dropdown:: notes/pages/template.djx
+
+   .. code-block:: jinja
+      :caption: notes/pages/template.djx
+
+      <!doctype html>
+      <html>
+        <body>
+          <h1>Notes</h1>
+          <ul>
+            {% for note in notes %}
+              <li>
+                <strong>{{ note.title }}</strong>
+                {% if note.body %}<p>{{ note.body }}</p>{% endif %}
+                <small>{{ note.created_at|date:"Y-m-d H:i" }}</small>
+              </li>
+            {% endfor %}
+          </ul>
+        </body>
+      </html>
 
 Common pitfalls
 ---------------
 
 Page module is not discovered.
-   Confirm that ``NEXT_FRAMEWORK["PAGE_BACKENDS"][0]["APP_DIRS"]`` is ``True``.
+   Confirm that ``pages/`` sits directly inside the ``notes`` package and that ``notes`` is listed in ``INSTALLED_APPS``.
+   A project that defines its own ``NEXT_FRAMEWORK["PAGE_BACKENDS"]`` also keeps ``"APP_DIRS": True`` in that entry, the default the tutorial relies on.
 
 The page module raises while importing.
    A ``page.py`` that fails to import keeps its URL, and every request to it answers 500 with ``PageModuleImportError``, the technical page under ``DEBUG`` naming the original error.
@@ -198,7 +257,7 @@ OperationalError: no such table.
 Next steps
 ----------
 
-You have a page that renders dynamic data.
+The project now has a page that renders dynamic data.
 The next part wraps every page in a layout and shares site-wide context.
 
 .. seealso::

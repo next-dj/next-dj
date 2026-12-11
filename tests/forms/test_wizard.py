@@ -1,32 +1,20 @@
-import datetime as dt
-import json
-from decimal import Decimal
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
-from uuid import UUID, uuid4
 
 import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group, User
 from django.contrib.sessions.backends.cache import SessionStore
-from django.core.cache import caches
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import RequestFactory, override_settings
 
 from next.forms import Form, ModelForm, PermissionOutcome
-from next.forms.dispatch.wizard import live_cleaned_data
+from next.forms.drafts import CacheFormWizardBackend, SessionFormWizardBackend
 from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
-from next.forms.wizard import (
-    CacheFormWizardBackend,
-    FormWizard,
-    SessionFormWizardBackend,
-    _ensure_session_key,
-    _replace_step_segment,
-    wizard_backend_manager,
-)
+from next.forms.wizard import FormWizard, _replace_step_segment, wizard_backend_manager
 
 
 class IdentityStep(Form):
@@ -125,7 +113,7 @@ class TestWizardRegistration:
         """A wizard registers under the snake_case of its class name."""
         meta = form_action_manager.default_backend.get_meta("demo_wizard")
         assert meta is not None
-        assert meta["wizard_class"] is DemoWizard
+        assert meta.wizard_class is DemoWizard
 
     def test_abstract_meta_skips_registration(self) -> None:
         """A wizard with Meta.abstract = True is not registered."""
@@ -153,7 +141,7 @@ class TestWizardRegistration:
         assert backend.get_meta("abstract_flow_wizard") is None
         meta = backend.get_meta("concrete_flow_wizard")
         assert meta is not None
-        assert meta["wizard_class"] is ConcreteFlowWizard
+        assert meta.wizard_class is ConcreteFlowWizard
 
     def test_subclass_redeclaring_abstract_skips_registration(self) -> None:
         """A subclass with its own Meta.abstract = True stays unregistered."""
@@ -198,7 +186,7 @@ class TestWizardRegistration:
 
         meta = form_action_manager.default_backend.get_meta("shared_scope_wizard")
         assert meta is not None
-        assert meta["scope"] == "shared"
+        assert meta.scope == "shared"
 
     def test_diagnostics_clear_empties_wizard_list(self) -> None:
         """`registration_diagnostics.clear` drops accumulated registration state."""
@@ -207,25 +195,14 @@ class TestWizardRegistration:
         assert registration_diagnostics.wizard_without_steps == []
         registration_diagnostics.restore(snapshot)
 
-    def test_virtual_path_skips_registration(self) -> None:
-        """A wizard defined in a virtual frame is not registered."""
-        with patch("next.forms.base._definition_file_of", return_value="<stdin>"):
+    def test_a_wizard_of_a_module_without_a_file_serves_no_action(self) -> None:
+        """A wizard naming a module no import holds has no owner and registers nothing."""
+        body = {"__module__": "next_dj_virtual_module"}
 
-            class VirtualWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
+        with pytest.warns(RuntimeWarning, match="'VirtualWizard'"):
+            type("VirtualWizard", (FormWizard,), body)
 
         assert form_action_manager.default_backend.get_meta("virtual_wizard") is None
-
-    def test_empty_path_skips_registration(self) -> None:
-        """A wizard whose definition frame is empty is not registered."""
-        with patch("next.forms.base._definition_file_of", return_value=""):
-
-            class EmptyPathWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
-
-        assert form_action_manager.default_backend.get_meta("empty_path_wizard") is None
 
     def test_outside_base_dir_records_warning(self, settings, tmp_path) -> None:
         """A wizard outside BASE_DIR is flagged by next.forms.W001, not registered."""
@@ -235,7 +212,7 @@ class TestWizardRegistration:
         fake_path = str(outside / "wizards.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class OutsideWizard(FormWizard):
                 class Meta:
@@ -351,51 +328,97 @@ class TestWizardStorageInteraction:
     """What the wizard writes to storage and reads back out of it."""
 
     def test_save_step_then_get_all_cleaned_data_merges(self) -> None:
-        """Saved steps merge into a single cleaned-data mapping read from storage."""
-        request = _request()
-        wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
-        wizard.save_step("scope", {"scope": "ops"})
+        """Saved steps revalidate into a single cleaned-data mapping."""
+        wizard = DemoWizard(_request())
+        assert wizard.save_step("identity", {"name": ("Ada",)}) is True
+        wizard.save_step("scope", {"scope": ("ops",)})
         assert wizard.get_all_cleaned_data() == {"name": "Ada", "scope": "ops"}
 
     def test_get_cleaned_data_for_step_returns_step_data(self) -> None:
-        """`get_cleaned_data_for_step` returns one step's stored mapping."""
-        request = _request()
-        wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
-        wizard.save_step("scope", {"scope": "ops"})
+        """`get_cleaned_data_for_step` returns one step's revalidated mapping."""
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
         assert wizard.get_cleaned_data_for_step("identity") == {"name": "Ada"}
-        assert wizard.get_cleaned_data_for_step("scope") == {"scope": "ops"}
 
     def test_get_cleaned_data_for_step_missing_returns_none(self) -> None:
         """`get_cleaned_data_for_step` returns None for an unstored step."""
+        assert DemoWizard(_request()).get_cleaned_data_for_step("identity") is None
+
+    def test_get_cleaned_data_for_an_invalid_step_is_none(self) -> None:
+        """Stored data that no longer validates reads as no data."""
         wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("x" * 200,)})
         assert wizard.get_cleaned_data_for_step("identity") is None
 
     def test_get_cleaned_data_for_step_returns_copy(self) -> None:
-        """Mutating the returned mapping never leaks into stored data."""
-        request = _request()
-        wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
+        """Mutating the returned mapping never leaks into the memo."""
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
         first = wizard.get_cleaned_data_for_step("identity")
         first["name"] = "mutated"
         assert wizard.get_cleaned_data_for_step("identity") == {"name": "Ada"}
 
     def test_completed_steps_lists_saved_steps(self) -> None:
         """`completed_steps` reports the saved step names in order."""
-        request = _request()
-        wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
         assert wizard.completed_steps() == ["identity"]
 
-    def test_clear_storage_drops_saved_steps(self) -> None:
-        """`clear_storage` removes every saved step."""
+    def test_first_incomplete_step_stops_at_before(self) -> None:
+        """A step whose earlier steps are stored has no gap before it."""
+        wizard = DemoWizard(_request())
+        assert wizard.first_incomplete_step(before="identity") is None
+        assert wizard.first_incomplete_step(before="scope") == "identity"
+        wizard.save_step("identity", {"name": ("Ada",)})
+        assert wizard.first_incomplete_step(before="scope") is None
+        assert wizard.first_incomplete_step() == "scope"
+
+    def test_each_save_moves_the_version(self) -> None:
+        """Every stored step is the next version of the same run."""
+        wizard = DemoWizard(_request())
+        run = wizard.draft.run
+        wizard.save_step("identity", {"name": ("Ada",)})
+        wizard.save_step("identity", {"name": ("Bo",)})
+        assert (wizard.draft.run, wizard.draft.version) == (run, 2)
+        assert wizard.completed_steps() == ["identity"]
+
+    def test_a_draft_another_request_moved_is_read_again(self) -> None:
+        """A save over a stale version reloads and keeps the other write."""
         request = _request()
-        wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
+        stale = DemoWizard(request)
+        assert stale.draft.version == 0
+        moved = stale.draft.with_step("scope", {"scope": ("ops",)})
+        assert wizard_backend_manager.get().save(request, stale.storage_id, moved)
+        assert stale.save_step("identity", {"name": ("Ada",)}) is True
+        assert stale.completed_steps() == ["scope", "identity"]
+
+    def test_a_save_that_keeps_losing_gives_up(self) -> None:
+        """A backend that refuses every write answers False after the attempts."""
+        wizard = DemoWizard(_request())
+        with patch.object(wizard._backend, "save", return_value=False) as save:
+            assert wizard.save_step("identity", {"name": ("Ada",)}) is False
+        assert save.call_count == 3
+        assert wizard.completed_steps() == []
+
+    def test_clear_storage_drops_saved_steps(self) -> None:
+        """`clear_storage` removes every saved step and starts a new run."""
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
+        run = wizard.draft.run
         wizard.clear_storage()
         assert wizard.get_all_cleaned_data() == {}
         assert wizard.completed_steps() == []
+        assert wizard.draft.run != run
+
+    def test_claim_is_taken_once_per_version(self) -> None:
+        """A second claim of one run at one version is refused."""
+        request = _request()
+        wizard = DemoWizard(request)
+        wizard.save_step("identity", {"name": ("Ada",)})
+        assert wizard.claim() is True
+        assert DemoWizard(request).claim() is False
+        wizard.save_step("identity", {"name": ("Bo",)})
+        assert wizard.claim() is True
 
     def test_wizard_id_and_url_param_defaults(self) -> None:
         """The wizard exposes its derived id and URL parameter."""
@@ -407,7 +430,7 @@ class TestWizardStorageInteraction:
 
 
 class TestWizardRequestLoadMemo:
-    """Per-request load memo and the in-place write-through after save."""
+    """Per-request load memo shared by sibling instances."""
 
     def test_sibling_instances_share_one_backend_load(self) -> None:
         """Two instances bound to one request pay a single backend load."""
@@ -422,46 +445,44 @@ class TestWizardRequestLoadMemo:
         assert load_mock.call_count == 1
 
     def test_save_after_load_skips_the_reload(self) -> None:
-        """A save after a load updates the mapping in place without a reload."""
-        request = _request()
-        wizard = DemoWizard(request)
+        """A save after a load holds the new draft without a reload."""
+        wizard = DemoWizard(_request())
         wizard.completed_steps()
         with patch.object(
             wizard._backend, "load", wraps=wizard._backend.load
         ) as load_mock:
-            wizard.save_step("identity", {"name": "Ada"})
+            wizard.save_step("identity", {"name": ("Ada",)})
             assert wizard.get_cleaned_data_for_step("identity") == {"name": "Ada"}
         assert load_mock.call_count == 0
 
-    def test_save_from_unloaded_instance_updates_sibling_memo(self) -> None:
-        """A save from a fresh instance is visible to an already-loaded sibling."""
+    def test_save_reaches_a_fresh_sibling(self) -> None:
+        """A save is what a sibling built after it reads."""
         request = _request()
-        reader = DemoWizard(request)
-        reader.completed_steps()
-        writer = DemoWizard(request)
-        writer.save_step("identity", {"name": "Ada"})
-        assert writer._loaded is reader._loaded
-        assert reader.get_cleaned_data_for_step("identity") == {"name": "Ada"}
+        DemoWizard(request).save_step("identity", {"name": ("Ada",)})
+        assert DemoWizard(request).get_cleaned_data_for_step("identity") == {
+            "name": "Ada"
+        }
 
-    def test_clear_storage_drops_request_memo(self) -> None:
-        """`clear_storage` evicts the memo so a sibling reads fresh storage."""
+    def test_clear_storage_reaches_a_fresh_sibling(self) -> None:
+        """`clear_storage` leaves a sibling reading an empty draft."""
         request = _request()
         wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
-        wizard.completed_steps()
+        wizard.save_step("identity", {"name": ("Ada",)})
         wizard.clear_storage()
-        fresh = DemoWizard(request)
-        assert fresh.completed_steps() == []
+        assert DemoWizard(request).completed_steps() == []
 
 
 class TestWizardStorageScopeIsolation:
     """Same-named wizards from different modules use distinct storage buckets."""
 
     def _make_wizard(self, fake_path: str) -> type[FormWizard]:
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class CheckoutWizard(FormWizard):
                 class Meta:
+                    """Open to everyone on purpose."""
+
+                    public = True
                     steps: ClassVar = [("identity", IdentityStep)]
 
                 def done(self, request, cleaned_data) -> HttpResponse:
@@ -487,14 +508,11 @@ class TestWizardStorageScopeIsolation:
         settings.BASE_DIR = tmp_path
         first_cls, second_cls = self._two_same_named_wizards(tmp_path)
         request = _request()
-
         first = first_cls(request)
-        first.save_step("identity", {"name": "Ada"})
+        first.save_step("identity", {"name": ("Ada",)})
         second = second_cls(request)
-
         assert first.wizard_id == second.wizard_id == "checkout_wizard"
         assert first.storage_id != second.storage_id
-        assert second.get_all_cleaned_data() == {}
         assert second.completed_steps() == []
 
     def test_clear_storage_does_not_wipe_other_wizard(self, settings, tmp_path) -> None:
@@ -502,10 +520,8 @@ class TestWizardStorageScopeIsolation:
         settings.BASE_DIR = tmp_path
         first_cls, second_cls = self._two_same_named_wizards(tmp_path)
         request = _request()
-
-        first_cls(request).save_step("identity", {"name": "Ada"})
+        first_cls(request).save_step("identity", {"name": ("Ada",)})
         second_cls(request).clear_storage()
-
         assert first_cls(request).get_all_cleaned_data() == {"name": "Ada"}
 
     def test_page_scope_wizard_storage_scope_is_page_path(
@@ -517,26 +533,25 @@ class TestWizardStorageScopeIsolation:
         page_dir.mkdir()
         page_file = page_dir / "page.py"
         page_file.write_text("")
-
         wizard_cls = self._make_wizard(str(page_file))
         assert wizard_cls.__dict__["_storage_scope_key"] == ":shop/page.py"
 
     def test_unregistered_wizard_falls_back_to_module_scope(self) -> None:
         """An unregistered wizard derives its storage scope from its module."""
-        with patch("next.forms.base._definition_file_of", return_value="<stdin>"):
 
-            class GhostWizard(FormWizard):
-                class Meta:
-                    steps: ClassVar = [("identity", IdentityStep)]
+        class GhostWizard(FormWizard):
+            class Meta:
+                abstract = True
+                steps: ClassVar = [("identity", IdentityStep)]
 
-                def done(self, request, cleaned_data) -> HttpResponse:
-                    return HttpResponse("ok")
+            def done(self, request, cleaned_data) -> HttpResponse:
+                return HttpResponse("ok")
 
         assert "_storage_scope_key" not in GhostWizard.__dict__
         request = _request()
         wizard = GhostWizard(request)
         assert wizard.storage_id.endswith(":ghost_wizard")
-        wizard.save_step("identity", {"name": "Ada"})
+        wizard.save_step("identity", {"name": ("Ada",)})
         assert GhostWizard(request).get_all_cleaned_data() == {"name": "Ada"}
 
 
@@ -564,7 +579,7 @@ class TestWizardFormResolution:
         """`current_form` prefills initial values from previously saved data."""
         request = _request()
         wizard = DemoWizard(request)
-        wizard.save_step("identity", {"name": "Ada"})
+        wizard.save_step("identity", {"name": ("Ada",)})
         form = DemoWizard(request).current_form()
         assert form.initial == {"name": "Ada"}
 
@@ -604,7 +619,7 @@ class TestWizardStepCache:
         """`save_step` drops the cache so conditional steps see fresh data."""
         wizard = CountingStepsWizard(_request())
         wizard.step_names()
-        wizard.save_step("identity", {"name": "x"})
+        wizard.save_step("identity", {"name": ("x",)})
         wizard.step_names()
         assert wizard.get_steps_calls == 2
 
@@ -656,7 +671,7 @@ class TestWizardHooks:
         plain = ConditionalWizard(request)
         assert plain.step_names() == ["identity", "scope"]
 
-        plain.save_step("identity", {"name": "needs-detail"})
+        plain.save_step("identity", {"name": ("needs-detail",)})
         expanded = ConditionalWizard(request)
         assert expanded.step_names() == ["identity", "optional", "scope"]
 
@@ -675,16 +690,16 @@ class TestWizardHooks:
 
         request = _request()
         wizard = ConditionalWizard(request)
-        wizard.save_step("identity", {"name": "needs-detail"})
-        wizard.save_step("optional", {"detail": "stale"})
-        wizard.save_step("identity", {"name": "plain"})
-        assert live_cleaned_data(ConditionalWizard(request)) == {"name": "plain"}
+        wizard.save_step("identity", {"name": ("needs-detail",)})
+        wizard.save_step("optional", {"detail": ("stale",)})
+        wizard.save_step("identity", {"name": ("plain",)})
+        assert ConditionalWizard(request).get_all_cleaned_data() == {"name": "plain"}
 
     def test_each_url_keeps_its_own_draft_whatever_the_step(self) -> None:
         """Two orders keep two drafts, and the step kwarg names none of them."""
         request = _request()
         first = DemoWizard(request, url_kwargs={"order": 1, "step": "identity"})
-        first.save_step("identity", {"name": "Ada"})
+        first.save_step("identity", {"name": ("Ada",)})
         same = DemoWizard(request, url_kwargs={"order": "1", "step": "scope"})
         other = DemoWizard(request, url_kwargs={"order": 2, "step": "identity"})
         assert same.get_all_cleaned_data() == {"name": "Ada"}
@@ -766,279 +781,6 @@ class TestWizardDoneContract:
         assert wizard.base_path == "/wizard/a%3Fb/identity/"
 
 
-class TestEnsureSessionKey:
-    """`_ensure_session_key` covers missing sessions, lazy create, bare requests."""
-
-    def test_no_session_attribute_returns_empty(self) -> None:
-        """A request without a `session` attribute yields an empty key."""
-        request = RequestFactory().get("/")
-        assert _ensure_session_key(request, create=True) == ""
-
-    def test_create_false_without_session_returns_empty(self) -> None:
-        """With no session yet and create=False, the key stays empty."""
-        request = _request()
-        assert _ensure_session_key(request, create=False) == ""
-        assert request.session.session_key is None
-
-    def test_create_true_creates_session(self) -> None:
-        """With create=True, a session is created and its key returned."""
-        request = _request()
-        key = _ensure_session_key(request, create=True)
-        assert key
-        assert request.session.session_key == key
-
-
-class TestCacheFormWizardBackend:
-    """`CacheFormWizardBackend` round-trips drafts with namespacing and timeouts."""
-
-    def test_save_load_clear_round_trip(self) -> None:
-        """save_step stores per-step data that load returns and clear drops."""
-        backend = CacheFormWizardBackend()
-        request = _request()
-        backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-        backend.save_step(request, "wiz", "scope", {"scope": "ops"})
-        assert backend.load(request, "wiz") == {
-            "identity": {"name": "Ada"},
-            "scope": {"scope": "ops"},
-        }
-        backend.clear(request, "wiz")
-        assert backend.load(request, "wiz") == {}
-
-    def test_distinct_sessions_are_isolated(self) -> None:
-        """Two requests with different sessions never see each other's drafts."""
-        backend = CacheFormWizardBackend()
-        first = _request()
-        second = _request()
-        backend.save_step(first, "wiz", "identity", {"name": "Ada"})
-        assert backend.load(second, "wiz") == {}
-
-    def test_load_without_session_returns_empty_and_creates_nothing(self) -> None:
-        """`load` on a session-less request returns {} without creating a session."""
-        backend = CacheFormWizardBackend()
-        request = _request()
-        assert backend.load(request, "wiz") == {}
-        assert request.session.session_key is None
-
-    def test_clear_without_session_is_a_noop(self) -> None:
-        """`clear` on a session-less request leaves the session untouched."""
-        backend = CacheFormWizardBackend()
-        request = _request()
-        backend.clear(request, "wiz")
-        assert request.session.session_key is None
-
-    def test_save_step_creates_session(self) -> None:
-        """`save_step` creates a session so anonymous drafts have a key."""
-        backend = CacheFormWizardBackend()
-        request = _request()
-        backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-        assert request.session.session_key is not None
-
-    def test_save_step_without_session_support_raises(self) -> None:
-        """`save_step` on a request without session support fails loudly."""
-        backend = CacheFormWizardBackend()
-        request = RequestFactory().post("/wizard/identity/")
-        with pytest.raises(ImproperlyConfigured, match="requires Django sessions"):
-            backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-
-    @override_settings(
-        CACHES={
-            "default": {
-                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-                "LOCATION": "wizard-default",
-            },
-            "alt": {
-                "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-                "LOCATION": "wizard-alt",
-            },
-        }
-    )
-    def test_cache_alias_option_routes_to_named_cache(self) -> None:
-        """An OPTIONS CACHE_ALIAS routes storage to the named cache only."""
-        caches["default"].clear()
-        caches["alt"].clear()
-        backend = CacheFormWizardBackend({"OPTIONS": {"CACHE_ALIAS": "alt"}})
-        request = _request()
-        backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-        session_key = request.session.session_key
-        key = f"next_wizard:{session_key}:wiz"
-        assert caches["alt"].get(key) == {"identity": {"name": "Ada"}}
-        assert caches["default"].get(key) is None
-
-    def test_timeout_option_is_passed_to_cache_set(self) -> None:
-        """An OPTIONS TIMEOUT flows into the cache set call."""
-        backend = CacheFormWizardBackend({"OPTIONS": {"TIMEOUT": 321}})
-        request = _request()
-        with patch.object(backend, "_cache") as cache_factory:
-            backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-        cache_factory.return_value.set.assert_called_once()
-        assert cache_factory.return_value.set.call_args.args[2] == 321
-
-    def test_timeout_defaults_to_session_cookie_age(self, settings) -> None:
-        """Without an OPTIONS TIMEOUT, `_timeout` falls back to SESSION_COOKIE_AGE."""
-        settings.SESSION_COOKIE_AGE = 1234
-        backend = CacheFormWizardBackend({"OPTIONS": {}})
-        assert backend._timeout() == 1234
-
-    def test_timeout_option_none_is_preserved(self) -> None:
-        """An explicit None TIMEOUT is preserved over SESSION_COOKIE_AGE."""
-        backend = CacheFormWizardBackend({"OPTIONS": {"TIMEOUT": None}})
-        assert backend._timeout() is None
-
-    def test_non_dict_config_uses_defaults(self) -> None:
-        """A non-dict config falls back to the default cache alias."""
-        backend = CacheFormWizardBackend("not-a-dict")
-        assert backend.cache_alias == "default"
-
-    def test_non_dict_options_uses_defaults(self) -> None:
-        """A non-dict OPTIONS value falls back to the default cache alias."""
-        backend = CacheFormWizardBackend({"OPTIONS": "garbage"})
-        assert backend.cache_alias == "default"
-
-
-class TestSessionFormWizardBackend:
-    """`SessionFormWizardBackend` round-trips drafts through the session codec."""
-
-    def test_save_load_clear_round_trip(self) -> None:
-        """save_step stores per-step data that load returns and clear drops."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-        backend.save_step(request, "wiz", "scope", {"scope": "ops"})
-        assert backend.load(request, "wiz") == {
-            "identity": {"name": "Ada"},
-            "scope": {"scope": "ops"},
-        }
-        backend.clear(request, "wiz")
-        assert backend.load(request, "wiz") == {}
-
-    def test_distinct_storage_ids_are_isolated(self) -> None:
-        """Two storage ids in one session never see each other's drafts."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        backend.save_step(request, "first", "identity", {"name": "Ada"})
-        assert backend.load(request, "second") == {}
-
-    def test_stored_bucket_is_json_safe(self) -> None:
-        """The session bucket holds only JSON-serialisable encoded values."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        backend.save_step(
-            request,
-            "wiz",
-            "identity",
-            {"when": dt.date(2026, 6, 11), "amount": Decimal("9.50")},
-        )
-        raw = request.session["_next_wizard:wiz"]
-        assert json.dumps(raw)
-
-    def test_scalar_codec_round_trips_tagged_types(self) -> None:
-        """date, datetime, time, Decimal, and UUID survive the session codec."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        token = uuid4()
-        data = {
-            "day": dt.date(2026, 6, 11),
-            "at": dt.datetime(2026, 6, 11, 12, 30, tzinfo=dt.UTC),
-            "slot": dt.time(9, 15),
-            "amount": Decimal("9.50"),
-            "token": token,
-        }
-        backend.save_step(request, "wiz", "identity", data)
-        loaded = backend.load(request, "wiz")["identity"]
-        assert loaded == data
-        assert isinstance(loaded["day"], dt.date)
-        assert isinstance(loaded["at"], dt.datetime)
-        assert isinstance(loaded["slot"], dt.time)
-        assert isinstance(loaded["amount"], Decimal)
-        assert isinstance(loaded["token"], UUID)
-
-    def test_nested_containers_round_trip(self) -> None:
-        """Lists and nested dicts encode recursively, tuples come back as lists."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        data = {
-            "days": [dt.date(2026, 6, 11), dt.date(2026, 6, 12)],
-            "pair": ("a", "b"),
-            "nested": {"amount": Decimal("1.25")},
-        }
-        backend.save_step(request, "wiz", "identity", data)
-        loaded = backend.load(request, "wiz")["identity"]
-        assert loaded["days"] == [dt.date(2026, 6, 11), dt.date(2026, 6, 12)]
-        assert loaded["pair"] == ["a", "b"]
-        assert loaded["nested"] == {"amount": Decimal("1.25")}
-
-    def test_dict_colliding_with_codec_key_round_trips(self) -> None:
-        """A user dict carrying the codec tag key is escaped and restored."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        data = {"payload": {"__next_wizard__": "user-value", "other": 1}}
-        backend.save_step(request, "wiz", "identity", data)
-        loaded = backend.load(request, "wiz")["identity"]
-        assert loaded == data
-
-    @pytest.mark.django_db()
-    def test_model_instance_round_trips_by_pk(self) -> None:
-        """A model instance is stored as a pk reference and refetched on load."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        user = User.objects.create(username="ada")
-        backend.save_step(request, "wiz", "identity", {"owner": user})
-        loaded = backend.load(request, "wiz")["identity"]
-        assert isinstance(loaded["owner"], User)
-        assert loaded["owner"].pk == user.pk
-
-    @pytest.mark.django_db()
-    def test_deleted_model_instance_decodes_to_none(self) -> None:
-        """A draft outliving its row loads the missing instance as None."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        user = User.objects.create(username="ada")
-        backend.save_step(request, "wiz", "identity", {"owner": user})
-        user.delete()
-        loaded = backend.load(request, "wiz")["identity"]
-        assert loaded["owner"] is None
-
-    def test_unsaved_model_instance_raises(self) -> None:
-        """An instance without a pk cannot be stored as a reference."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        with pytest.raises(ImproperlyConfigured, match="cannot store User"):
-            backend.save_step(request, "wiz", "identity", {"owner": User()})
-
-    def test_unsupported_value_raises_with_backend_hint(self) -> None:
-        """A non-JSON value without a codec fails loudly and names the way out."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        with pytest.raises(ImproperlyConfigured, match="CacheFormWizardBackend"):
-            backend.save_step(request, "wiz", "identity", {"blob": object()})
-
-    def test_non_string_dict_key_raises(self) -> None:
-        """A mapping with non-string keys cannot survive JSON and fails loudly."""
-        backend = SessionFormWizardBackend()
-        request = _request()
-        with pytest.raises(ImproperlyConfigured, match="cannot store int"):
-            backend.save_step(request, "wiz", "identity", {"choices": {1: "a"}})
-
-    def test_save_step_without_session_support_raises(self) -> None:
-        """`save_step` on a request without session support fails loudly."""
-        backend = SessionFormWizardBackend()
-        request = RequestFactory().post("/wizard/identity/")
-        with pytest.raises(ImproperlyConfigured, match="requires Django sessions"):
-            backend.save_step(request, "wiz", "identity", {"name": "Ada"})
-
-    def test_load_without_session_returns_empty(self) -> None:
-        """`load` on a request without session support returns an empty mapping."""
-        backend = SessionFormWizardBackend()
-        request = RequestFactory().get("/")
-        assert backend.load(request, "wiz") == {}
-
-    def test_clear_without_session_is_a_noop(self) -> None:
-        """`clear` on a request without session support does nothing."""
-        backend = SessionFormWizardBackend()
-        request = RequestFactory().get("/")
-        backend.clear(request, "wiz")
-
-
 class TestWizardBackendSelection:
     """The shared manager serves the backend named by `FORM_WIZARD_BACKEND`."""
 
@@ -1049,7 +791,7 @@ class TestWizardBackendSelection:
     def test_configured_backend_replaces_the_default(self) -> None:
         """A reloaded config swaps the backend the manager hands out."""
         config = {
-            "BACKEND": "next.forms.wizard.CacheFormWizardBackend",
+            "BACKEND": "next.forms.CacheFormWizardBackend",
             "OPTIONS": {"CACHE_ALIAS": "alt"},
         }
         with override_settings(NEXT_FRAMEWORK={"FORM_WIZARD_BACKEND": config}):
@@ -1074,7 +816,7 @@ class TestWizardBackendSelection:
         with (
             override_settings(NEXT_FRAMEWORK={"FORM_WIZARD_BACKEND": config}),
             pytest.raises(
-                ImproperlyConfigured, match="not a FormWizardBackend subclass"
+                ImproperlyConfigured, match="not a subclass of FormWizardBackend"
             ),
         ):
             wizard_backend_manager.get()
@@ -1092,6 +834,7 @@ class PermGuardedWizard(FormWizard):
     class Meta:
         """One step routed through the wizard backend."""
 
+        public = True
         steps: ClassVar = [("identity", PermStep)]
 
     @classmethod
@@ -1110,6 +853,7 @@ class RedirectGuardedWizard(FormWizard):
     class Meta:
         """One step routed through the wizard backend."""
 
+        public = True
         steps: ClassVar = [("identity", PermStep)]
 
     @classmethod
@@ -1173,6 +917,7 @@ class ObjectGuardedStepWizard(FormWizard):
     class Meta:
         """A single step bound to the object-guarded ModelForm."""
 
+        public = True
         steps: ClassVar = [("identity", ObjectGuardedStep)]
 
     def done(self, request, cleaned_data) -> HttpResponseRedirect:
@@ -1202,6 +947,7 @@ class RedirectObjectGuardedStepWizard(FormWizard):
     class Meta:
         """A single step bound to the redirect-guarded ModelForm."""
 
+        public = True
         steps: ClassVar = [("identity", RedirectObjectGuardedStep)]
 
     def done(self, request, cleaned_data) -> HttpResponseRedirect:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from next.bridge import drive
 from next.bridge.loop import running_loop
+from next.caches import rlock
 
 from .cache import _CACHE_MISS, RequestMemo, request_memo
 from .errors import DependencyCycleError
@@ -66,7 +66,7 @@ class _Tree:
         """Open the tree on the request loop, `None` until a resolve binds one."""
         self.loop = loop
         self.closed = False
-        self.guard = threading.RLock()
+        self.guard = rlock()
         self.slots: dict[str, object] = {}
 
 
@@ -214,18 +214,27 @@ class RequestScope:
             holder = parent
 
     async def close(self) -> None:
-        """Run the close callbacks, close the layers, then cancel what is left.
+        """Run the close callbacks of the scope and its layers, then cancel their work.
 
-        Every map is dropped at the end, the slots stay for a late reader to see closed.
+        Every callback runs before the first await, so a close cancelled at once ran it.
         """
+        await self._cancel(self._shut_down())
+
+    def _shut_down(self) -> _Shut:
+        """Mark the scope closed and run its close callbacks, then its layers' ones."""
         with self._tree.guard:
             self._mark_closed()
             callbacks, self._closing = self._closing or (), None
             layers, self._layers = self._layers or (), None
         for callback in callbacks:
             callback()
-        if layers:
-            await asyncio.gather(*(layer.close() for layer in layers))
+        return tuple((layer, RequestScope._shut_down(layer)) for layer in layers)
+
+    async def _cancel(self, shut: _Shut) -> None:
+        """Cancel the work of the shut layers, then its own, and drop every map."""
+        if shut:
+            cancel = RequestScope._cancel
+            await asyncio.gather(*(cancel(layer, inner) for layer, inner in shut))
         tasks = list(self._tasks or ())
         for task in tasks:
             task.cancel()
@@ -382,6 +391,10 @@ class RequestScope:
         if future is not None:
             future.set_exception(error)
             future.exception()
+
+
+type _Shut = tuple[tuple[RequestScope, _Shut], ...]
+"""The layers a close shut down, each with the layers it shut down in turn."""
 
 
 @asynccontextmanager

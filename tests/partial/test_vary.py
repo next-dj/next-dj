@@ -40,6 +40,11 @@ _NO_LINKS = {"ENABLED": True, "ACTIVE_LINKS": False}
 class VaryProbeForm(Form):
     """A form whose result the Vary table reads."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField()
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:

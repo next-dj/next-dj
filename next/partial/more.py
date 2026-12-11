@@ -9,21 +9,20 @@ from django.core.paginator import Page
 from django.http import HttpRequest, QueryDict
 from django.template import TemplateSyntaxError
 from django.template.base import Node, NodeList
-from django.template.engine import Engine
 from django.utils.html import escape
 from django.utils.safestring import SafeString
 from django.utils.text import unescape_string_literal
 
+from next import djx
+from next.assets.collector import require_bundle
+from next.assets.runtime import MORE_CHUNK_KEY
 from next.conf.settings import fail_loudly
 from next.seeding import REQUEST_KEY
-from next.static.collector import require_bundle
-from next.static.runtime import MORE_CHUNK_KEY
 
-from .headers import MergeMode
+from .headers import SLUG, MergeMode
 from .keys import KEY_ATTR, TARGET_ATTR
 from .paging import (
     _DIGITS,
-    _SLUG,
     DEFAULT_PARAM,
     MAX_TOKEN,
     RESTORE_PARAM,
@@ -106,7 +105,7 @@ def _raw_token(value: object) -> str | None:
     if _DIGITS.fullmatch(value) is not None:
         number = int(value) if _NUMBER.fullmatch(value) is not None else 0
         return str(number) if number >= 1 else None
-    return value if _SLUG.fullmatch(value) is not None else None
+    return value if SLUG.fullmatch(value) is not None else None
 
 
 def next_page(value: object) -> int | None:
@@ -339,7 +338,7 @@ def _choice[E: enum.StrEnum](raw: str, key: str, kind: type[E]) -> E:
 def _slug(raw: str, key: str) -> str:
     """Return a quoted option value that is an ASCII slug."""
     value = _literal(raw, key)
-    if _SLUG.fullmatch(value) is None:
+    if SLUG.fullmatch(value) is None:
         msg = (
             f"{key}= must be an ASCII slug of letters, digits, - and _, got {value!r}."
         )
@@ -446,10 +445,7 @@ def _zone(name: str, body: Node, parser: "Parser", token: "Token") -> ZoneNode:
     body.token = token
     body.origin = origin
     partial = ZonePartial(
-        nodelist=NodeList([body]),
-        name=name,
-        origin=parser.origin,
-        engine=Engine.get_default(),
+        nodelist=NodeList([body]), name=name, origin=parser.origin, engine=djx.engine()
     )
     node = ZoneNode(name=name, partial=partial, options=ZoneOptions())
     node.token = token

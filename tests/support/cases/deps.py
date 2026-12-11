@@ -34,33 +34,24 @@ class CoerceUrlValueCase:
 
 COERCE_URL_VALUE_CASES: tuple[CoerceUrlValueCase, ...] = (
     CoerceUrlValueCase("int_ok", "42", int, 42),
-    CoerceUrlValueCase("int_bad", "x", int, "x"),
     CoerceUrlValueCase("bool_true", "true", bool, True),
     CoerceUrlValueCase("bool_one", "1", bool, True),
     CoerceUrlValueCase("bool_yes", "yes", bool, True),
     CoerceUrlValueCase("bool_zero", "0", bool, False),
     CoerceUrlValueCase("bool_false", "false", bool, False),
+    CoerceUrlValueCase("bool_on", "on", bool, True),
+    CoerceUrlValueCase("bool_off", "OFF", bool, False),
     CoerceUrlValueCase("float_ok", "3.14", float, 3.14),
-    CoerceUrlValueCase("float_bad", "x", float, "x"),
     CoerceUrlValueCase("str_pass", "hello", str, "hello"),
     CoerceUrlValueCase("uuid_ok", _UUID_TEXT, UUID, _UUID_VALUE),
-    CoerceUrlValueCase("uuid_bad", "not-a-uuid", UUID, "not-a-uuid"),
     CoerceUrlValueCase("decimal_ok", "3.14", Decimal, Decimal("3.14")),
-    CoerceUrlValueCase("decimal_bad", "x", Decimal, "x"),
     CoerceUrlValueCase("date_ok", "2026-01-15", date, date(2026, 1, 15)),
-    CoerceUrlValueCase("date_bad", "x", date, "x"),
     CoerceUrlValueCase(
         "datetime_ok",
         "2026-01-15T10:30:00+00:00",
         datetime,
         datetime(2026, 1, 15, 10, 30, tzinfo=UTC),
     ),
-    CoerceUrlValueCase("datetime_bad", "x", datetime, "x"),
-    CoerceUrlValueCase("isinstance_uuid", _UUID_VALUE, UUID, _UUID_VALUE),
-    CoerceUrlValueCase("isinstance_int", 42, int, 42),
-    CoerceUrlValueCase("non_type_hint", "anything", "not-a-type", "anything"),
-    CoerceUrlValueCase("str_from_int", 42, str, "42"),
-    CoerceUrlValueCase("unsupported_type", "hello", bytes, "hello"),
 )
 
 
@@ -82,7 +73,7 @@ URL_KWARGS_RESOLVE_CASES: tuple[UrlKwargsResolveCase, ...] = (
         "no_annotation", "slug", inspect.Parameter.empty, {"slug": "hello"}, "hello"
     ),
     UrlKwargsResolveCase(
-        "int_conv_fail", "id", int, {"id": "not-a-number"}, "not-a-number"
+        "no_annotation_converted", "id", inspect.Parameter.empty, {"id": 42}, 42
     ),
     UrlKwargsResolveCase(
         "str_annot", "slug", str, {"slug": "hello-world"}, "hello-world"
@@ -117,6 +108,9 @@ URL_BY_ANNOTATION_RESOLVE_CASES: tuple[UrlByAnnotationResolveCase, ...] = (
     ),
     UrlByAnnotationResolveCase(
         "key_only_no_coercion", "note_id", DUrl["id"], {"id": "7"}, "7"
+    ),
+    UrlByAnnotationResolveCase(
+        "key_only_converted", "note_id", DUrl["id"], {"id": 7}, 7
     ),
     UrlByAnnotationResolveCase(
         "two_arg_reads_named_key", "note_id", DUrl["id", int], {"note_id": "9"}, None

@@ -2,29 +2,28 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from django.contrib.auth.models import Group
+from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import PermissionDenied
 from django.db import connection
-from django.http import Http404
+from django.http import Http404, HttpRequest, HttpResponseRedirect
 from django.test import Client, RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
 
-from next.deps import DObject, UnboundObjectError
+from next.deps import Depends, DObject, UnboundObjectError, UnknownDependencyError
 from next.deps.objects import SCOPE_DEPENDENCY
-from next.pages import page
+from next.pages import access as pages_access, page
 from next.pages.access import (
     AccessGate,
     enforce,
     forget_page_access,
     owner_access,
     page_access,
-    refusal,
     refuse_broken,
-    render_guard,
     url_lookup,
 )
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import load_python_module_memo
+from next.pages.visits import visit_request
 from next.permissions import add_perm
 from next.permissions.access import declarations
 from next.permissions.markers import OPEN, AccessRule, Requirement
@@ -439,12 +438,11 @@ class TestLiftedRequirements:
 
         assert rule.sources == (root / "a" / "page.py",)
 
-    def test_the_view_carries_the_public_flag(self, root) -> None:
+    def test_the_view_carries_the_public_flag(self, root, client) -> None:
         write_page(root, "open", page_source("page.public()\n"))
         write_page(root, "shut", page_source())
 
         with routed(root):
-            client = Client()
             opened = client.get("/open/").resolver_match.func
             shut = client.get("/shut/").resolver_match.func
 
@@ -690,7 +688,7 @@ class TestEnforce:
 
 
 class TestRefusal:
-    """`refusal()` redirects to login, raises a 403, or raises for a broken chain."""
+    """A rule alone redirects to login, raises a 403, or raises for a broken chain."""
 
     def test_a_denied_permission_raises_403(self, root, rf: RequestFactory) -> None:
         page_path = write_page(
@@ -700,7 +698,7 @@ class TestRefusal:
         request.user = PermissionHolder()
 
         with routed(root), pytest.raises(PermissionDenied):
-            refusal(page_path, request, {}, {})
+            page.admission(page_path, request, {}, {}, guards=False)
 
     def test_a_broken_page_above_raises_its_import_failure(
         self, root, rf: RequestFactory
@@ -713,7 +711,7 @@ class TestRefusal:
             routed(root),
             pytest.raises(PageModuleImportError, match="failed to import"),
         ):
-            refusal(page_path, request, {}, {})
+            page.admission(page_path, request, {}, {}, guards=False)
 
     def test_a_fixed_page_above_applies_on_the_next_request(self, root) -> None:
         declaring = write_guard(root, "raise RuntimeError('boom')\n")
@@ -866,46 +864,140 @@ class TestOwnerAccess:
             assert owner_access(tmp_path / "elsewhere" / "forms.py") is None
 
 
-_RENDERS = "def render(request):\n    return 'ok'\n"
+_OBJECT_RULE = (
+    "from django.contrib.auth.models import Group\n\n"
+    "from next.deps import DObject\n"
+    "from next.pages import page\n\n"
+    'page.permission_required("auth.edit_group", obj=DObject[Group])\n\n'
+    'template = "x"\n'
+)
 
 
-class TestRenderGuard:
-    """A page-scoped action answers to the `render()` of the page in its directory."""
+class _Unsigned:
+    """A scope binding whose signature `inspect.signature` refuses to read."""
 
-    @pytest.mark.parametrize("debug", [False, True])
-    def test_a_page_with_render_guards_the_files_beside_it(self, root, debug) -> None:
-        page_path = write_page(root, "a", _RENDERS)
-        beside = str(root / "a" / "forms.py")
+    __signature__ = "unreadable"
 
-        with routed(root), override_settings(DEBUG=debug):
-            first = render_guard(beside, "page")
-            second = render_guard(beside, "page")
+    def __call__(self) -> str:
+        return "t"
 
-        assert (first, second) == (page_path, page_path)
 
-    @pytest.mark.parametrize(
-        ("source", "scope"), [(_RENDERS, "shared"), ('template = "ok"\n', "page")]
-    )
-    def test_nothing_guards_without_a_page_render(self, root, source, scope) -> None:
-        page_path = write_page(root, "a", source)
+def _get_only(request: HttpRequest) -> str:
+    return "t" if request.method == "GET" else "post"
 
-        with routed(root):
-            assert render_guard(str(page_path), scope) is None
 
-    def test_a_file_outside_every_tree_has_no_guard(self, root, tmp_path) -> None:
-        with routed(root):
-            assert (
-                render_guard(str(tmp_path / "elsewhere" / "forms.py"), "page") is None
+@pytest.fixture()
+def visits(monkeypatch: pytest.MonkeyPatch) -> list[HttpRequest]:
+    """Return every visit an admission builds, in order."""
+    built: list[HttpRequest] = []
+
+    def visit(live: HttpRequest, url: str | None) -> HttpRequest:
+        made = visit_request(live, url)
+        built.append(made)
+        return made
+
+    monkeypatch.setattr(pages_access, "visit_request", visit)
+    return built
+
+
+@pytest.mark.usefixtures("scoped_models")
+class TestObjectRuleVisit:
+    """An object rule asks a visit only while its row lookup may read the request."""
+
+    @pytest.fixture()
+    def owned(self, root) -> Path:
+        return write_page(root, "edit/[int:group]", _OBJECT_RULE)
+
+    @pytest.fixture()
+    def group(self) -> Group:
+        return Group.objects.create(name="t:ada")
+
+    def _admit(self, owned: Path, group: Group, rf: RequestFactory, user) -> object:
+        request = rf.post("/_next/form/x/", {"note": "hi"})
+        request.user = user
+        with routed(owned.parents[2]):
+            return page.admission(
+                owned, request, {"group": group.pk}, {}, visit_url="/edit/?q=1"
             )
 
-    def test_a_page_loaded_again_is_read_again(self, root) -> None:
-        page_path = write_page(root, "a", 'template = "ok"\n')
+    @pytest.mark.parametrize(
+        "scope",
+        [
+            pytest.param(lambda: "t", id="bare"),
+            pytest.param(_Unsigned(), id="unsigned"),
+        ],
+    )
+    def test_a_scope_reading_nothing_builds_no_visit(
+        self, owned, group, rf, visits, scope
+    ) -> None:
+        holder = PermissionHolder("auth.edit_group")
 
-        with routed(root):
-            before = render_guard(str(page_path), "page")
-            page_path.write_text(_RENDERS)
-            touch_later(page_path)
-            load_python_module_memo(page_path)
-            after = render_guard(str(page_path), "page")
+        with bound_dependency(SCOPE_DEPENDENCY, scope):
+            assert self._admit(owned, group, rf, holder) is None
+            with pytest.raises(PermissionDenied):
+                self._admit(owned, group, rf, PermissionHolder())
 
-        assert (before, after) == (None, page_path)
+        assert holder.asked == [("auth.edit_group", group)]
+        assert visits == []
+
+    def test_a_scope_reading_the_request_asks_the_visit(
+        self, owned, group, rf, visits
+    ) -> None:
+        seen: list[tuple[str | None, dict[str, str]]] = []
+
+        def scope(request: HttpRequest) -> str:
+            seen.append((request.method, request.GET.dict()))
+            return "t"
+
+        with bound_dependency(SCOPE_DEPENDENCY, scope):
+            holder = PermissionHolder("auth.edit_group")
+            assert self._admit(owned, group, rf, holder) is None
+            with pytest.raises(PermissionDenied):
+                self._admit(owned, group, rf, PermissionHolder())
+
+        assert len(visits) == 2
+        assert seen == [("GET", {"q": "1"}), ("GET", {"q": "1"})]
+
+    def test_a_scope_depending_on_the_request_asks_the_visit(
+        self, owned, group, rf, visits
+    ) -> None:
+        def scope(tenant: str = Depends("tenant")) -> str:
+            return tenant
+
+        with (
+            bound_dependency("tenant", _get_only),
+            bound_dependency(SCOPE_DEPENDENCY, scope),
+        ):
+            holder = PermissionHolder("auth.edit_group")
+            assert self._admit(owned, group, rf, holder) is None
+
+        assert len(visits) == 1
+
+    def test_an_unbound_scope_asks_the_visit(self, owned, group, rf, visits) -> None:
+        holder = PermissionHolder("auth.edit_group")
+
+        with pytest.raises(UnknownDependencyError):
+            self._admit(owned, group, rf, holder)
+
+        assert len(visits) == 1
+
+    def test_a_rebound_scope_is_decided_again(self, owned, group, rf, visits) -> None:
+        holder = PermissionHolder("auth.edit_group")
+
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            assert self._admit(owned, group, rf, holder) is None
+            with bound_dependency(SCOPE_DEPENDENCY, _get_only):
+                assert self._admit(owned, group, rf, holder) is None
+            assert self._admit(owned, group, rf, holder) is None
+
+        assert len(visits) == 1
+
+    def test_an_anonymous_request_asks_the_visit_for_its_login_return(
+        self, owned, group, rf, visits
+    ) -> None:
+        with bound_dependency(SCOPE_DEPENDENCY, lambda: "t"):
+            denial = self._admit(owned, group, rf, AnonymousUser())
+
+        assert len(visits) == 1
+        assert isinstance(denial, HttpResponseRedirect)
+        assert "next=/edit/%3Fq%3D1" in denial.url

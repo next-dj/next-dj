@@ -13,6 +13,7 @@ from django.template.response import TemplateResponse
 from django.test import Client, RequestFactory, override_settings
 
 import next.pages.loaders as loaders_module
+from next.assets import get_asset_manager
 from next.pages import Page, context, page
 from next.pages.loaders import (
     NO_BOUNDARIES,
@@ -25,7 +26,6 @@ from next.pages.loaders import (
     page_boundaries,
 )
 from next.pages.registry import PageContextRegistry
-from next.static import default_manager as static_default_manager
 from next.testing import assert_metadata, override_next_settings
 from next.views import page_view
 from tests.support import (
@@ -309,7 +309,7 @@ class TestPageHasTemplateAndLazyRender:
     def test_render_forwards_request_to_static_inject(
         self, page_instance, tmp_path
     ) -> None:
-        """render() passes the HttpRequest through to StaticManager.inject."""
+        """render() passes the HttpRequest through to AssetManager.inject."""
         page_file = tmp_path / "page.py"
         page_file.write_text("x = 1")
         (tmp_path / "template.djx").write_text("hello")
@@ -318,7 +318,7 @@ class TestPageHasTemplateAndLazyRender:
         request.method = "GET"
 
         with mock.patch.object(
-            static_default_manager, "inject", return_value="hello"
+            get_asset_manager(), "inject", return_value="hello"
         ) as inject_mock:
             page_instance.render(page_file, request)
 
@@ -334,7 +334,7 @@ class TestPageHasTemplateAndLazyRender:
         request.method = "GET"
 
         with mock.patch.object(
-            static_default_manager, "inject", return_value="hello"
+            get_asset_manager(), "inject", return_value="hello"
         ) as inject_mock:
             page_instance.render(page_file, request=request)
 
@@ -787,7 +787,7 @@ class TestBrokenPageImportView:
         ok_dir = tmp_path / "dyn"
         ok_dir.mkdir()
         ok_file = ok_dir / "page.py"
-        ok_file.write_text("def render(request):\n    return '<p>dyn body</p>'\n")
+        ok_file.write_text("def render(request):\n    return 'dyn body'\n")
         ok_pattern = page_instance.create_url_pattern(
             "dyn", ok_file, url_parser, page_view
         )
@@ -797,7 +797,7 @@ class TestBrokenPageImportView:
             response = ok_pattern.callback(build_page_request())
 
         assert response.status_code == 200
-        assert b"<p>dyn body</p>" in response.content
+        assert b"dyn body" in response.content
 
     def test_broken_page_requests_do_not_reexec_module(
         self, page_instance, tmp_path, url_parser, monkeypatch
@@ -987,7 +987,7 @@ class TestTheHeadThroughARequest:
         assert_metadata(second, title="Leaf | Edited", description="Edited")
 
     def test_braces_in_a_title_and_a_site_name_stay_literal(
-        self, tmp_path: Path
+        self, tmp_path: Path, client
     ) -> None:
         root = tmp_path / "pages"
         write_page(
@@ -1001,7 +1001,7 @@ class TestTheHeadThroughARequest:
             root, "deals", 'metadata = {"title": "Deals {50%} {title}"}\n', body=HEAD
         )
         with routed(root):
-            response = Client().get("/deals/")
+            response = client.get("/deals/")
         assert response.status_code == 200
         assert_metadata(response, title="Deals {50%} {title} | Acme {Co}")
 
@@ -1036,7 +1036,7 @@ class TestStaticFastPathView:
         fast = view(request, title="Hi").content.decode()
 
         reference = Page()
-        body = reference._load_static_body(page_file, module)
+        body = reference._static_template(page_file, module)
         slow = reference.render_composed(
             page_file, body, request, {"title": "Hi"}, dep_cache={}
         )

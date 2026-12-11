@@ -16,12 +16,14 @@ from django.core.checks import run_checks
 from django.core.management import call_command
 from django.db import connection
 from django.db.models import UniqueConstraint
+from django.http import HttpResponse
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from library.demo import DEMO_BOOKS, seed_demo
 from library.models import Book, Chapter, Tag
 from shadcn_admin.forms import AdminFormSpec, AdminInlineSpec, InlineRights
 
+from next.forms.manager import form_action_manager
 from next.router import CutKind
 from next.testing import (
     NextClient,
@@ -134,8 +136,53 @@ class TestAuth:
         r2 = next_client.get("/admin/")
         assert r2.status_code == 200
 
-    def test_logout_clears_session(self, admin_client):
-        r = admin_client.post_action("admin:logout", {}, origin="/admin/")
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "https://evil.example/phish",
+            "//evil.example/x",
+            "http:/\\evil.example",
+            "javascript:alert(1)",
+            "",
+        ],
+    )
+    def test_login_ignores_a_target_off_this_host(
+        self, next_client, admin_user, target
+    ):
+        r = next_client.post_action(
+            "admin:login",
+            {"username": "admin", "password": "admin-pass", "next": target},
+            origin="/admin/login/",
+        )
+        assert r.status_code == 302
+        assert r["Location"] == "/admin/"
+
+    def test_login_keeps_a_target_on_this_host(self, next_client, admin_user):
+        r = next_client.post_action(
+            "admin:login",
+            {"username": "admin", "password": "admin-pass", "next": "/admin/activity/"},
+            origin="/admin/login/",
+        )
+        assert r["Location"] == "/admin/activity/"
+
+    def test_login_page_renders_no_foreign_target(self, next_client):
+        body = next_client.get("/admin/login/?next=//evil.example/x").content.decode()
+        assert '<input type="hidden" name="next" value="/admin/">' in body
+
+    def test_login_page_keeps_a_local_target(self, next_client):
+        body = next_client.get("/admin/login/?next=/admin/activity/").content.decode()
+        assert '<input type="hidden" name="next" value="/admin/activity/">' in body
+
+    def test_sign_out_is_a_framework_form(self, admin_client):
+        body = admin_client.get("/admin/").content.decode()
+        form = action_form(admin_client, body, "admin:logout")
+        assert form_fields(form)["_next_form_origin"] == "/admin/"
+
+    def test_logout_clears_session(
+        self, admin_client, django_capture_on_commit_callbacks
+    ):
+        with django_capture_on_commit_callbacks(execute=True):
+            r = admin_client.post_action("admin:logout", {}, origin="/admin/")
         assert r.status_code == 302
         assert r["Location"] == "/admin/logout/"
         r2 = admin_client.get("/admin/")
@@ -291,7 +338,7 @@ PERMISSION_CHECKS = frozenset(
         "next.pages.E040",
         "next.pages.E041",
         "next.forms.W012",
-        "next.forms.W013",
+        "next.forms.W018",
     }
 )
 
@@ -380,7 +427,7 @@ class TestTreeAccess:
             "public (shadcn_admin/pages/(auth)/page.py)",
         )
         assert rows["admin:login"][1] == "public"
-        assert rows["admin:logout"][1:] == ("login (default)", "LOGIN_REQUIRED")
+        assert rows["admin:logout"] == ("action", "login", "shadcn_admin/forms.py")
 
     def test_the_permission_table_narrows_to_one_url(self):
         rows = permission_rows("/admin/library/book/1/history/")
@@ -1713,12 +1760,13 @@ class TestCustomBulkAction:
 class TestActivityLog:
     """`action_dispatched` receiver writes one row per admin:* action."""
 
-    def test_add_records_entry(self, admin_client):
-        admin_client.post_action(
-            "admin:add",
-            {"name": "Thriller", "slug": "thriller"},
-            origin="/admin/library/tag/add/",
-        )
+    def test_add_records_entry(self, admin_client, django_capture_on_commit_callbacks):
+        with django_capture_on_commit_callbacks(execute=True):
+            admin_client.post_action(
+                "admin:add",
+                {"name": "Thriller", "slug": "thriller"},
+                origin="/admin/library/tag/add/",
+            )
         entries = list(AdminActivityLog.objects.all())
         assert len(entries) == 1
         entry = entries[0]
@@ -1728,15 +1776,18 @@ class TestActivityLog:
         assert entry.object_repr == "Thriller"
         assert entry.user is not None
 
-    def test_bulk_action_records_entry_without_user(self, admin_client, book):
-        admin_client.post_action(
-            "admin:bulk_action",
-            {"action": "mark_as_published", "_selected_action": [str(book.pk)]},
-            origin="/admin/library/book/",
-        )
+    def test_bulk_action_records_its_actor(
+        self, admin_client, admin_user, book, django_capture_on_commit_callbacks
+    ):
+        with django_capture_on_commit_callbacks(execute=True):
+            admin_client.post_action(
+                "admin:bulk_action",
+                {"action": "mark_as_published", "_selected_action": [str(book.pk)]},
+                origin="/admin/library/book/",
+            )
         entries = list(AdminActivityLog.objects.filter(action="bulk_action"))
         assert len(entries) == 1
-        assert entries[0].user is None
+        assert entries[0].user == admin_user
 
     def test_activity_page_renders_rows(self, admin_client):
         AdminActivityLog.objects.create(
@@ -2550,7 +2601,7 @@ INTERCEPT_CHECKS = frozenset(
         "next.pages.E048",
         "next.pages.W023",
         "next.pages.W024",
-        "next.pages.W025",
+        "next.pages.W032",
         "next.pages.W026",
         "next.pages.W027",
         "next.partial.E012",
@@ -2902,3 +2953,116 @@ class TestManuscriptPeek:
             "login, perm shadcn_admin.use_admin, perm library.view_book on library.Book",
             f"{LIBRARY_RULE}, library/pages/library/book/[int:book]/(.)manuscript/page.py",
         )
+
+
+class TestAdminContractEdges:
+    """Branches a stock `ModelAdmin` configuration reaches, outside the seeded admins."""
+
+    def test_a_computed_column_renders_its_value(
+        self, admin_client, make_tag, monkeypatch
+    ):
+        tag_admin = admin.site.get_model_admin(Tag)
+        monkeypatch.setattr(tag_admin, "list_display", ("name", "__str__"))
+        make_tag("Fantasy")
+        body = admin_client.get("/admin/library/tag/").content.decode()
+        assert len(re.findall(r"<td[^>]*>\s*(?:<a[^>]*>\s*)?Fantasy\s*<", body)) == 2
+
+    def test_a_bulk_action_may_answer_with_its_own_response(
+        self, admin_client, make_tag
+    ):
+        tag = make_tag("Fantasy")
+
+        def confirm(modeladmin, request, queryset):
+            names = ", ".join(queryset.values_list("name", flat=True))
+            return HttpResponse(f"Confirm: {names}")
+
+        admin.site.add_action(confirm, "confirm")
+        try:
+            r = admin_client.post_action(
+                "admin:bulk_action",
+                {"action": "confirm", "_selected_action": [str(tag.pk)]},
+                origin="/admin/library/tag/",
+            )
+        finally:
+            admin.site.disable_action("confirm")
+        assert r.status_code == 200
+        assert r.content == b"Confirm: Fantasy"
+
+    def test_an_inline_post_to_a_model_without_inlines_is_not_found(
+        self, admin_client, make_tag
+    ):
+        tag = make_tag("Fantasy")
+        r = admin_client.post_action(
+            "admin:inline_add",
+            {"title": "Orphan"},
+            origin=f"/admin/library/tag/{tag.pk}/change/",
+        )
+        assert r.status_code == 404
+
+    def test_an_activity_entry_reads_as_time_action_and_target(self):
+        entry = log_entry("Dune")
+        assert str(entry).endswith(
+            f"{entry.action} {entry.app_label}.{entry.model_name}"
+        )
+        bare = AdminActivityLog.objects.create(action="login", response_status=302)
+        assert str(bare).endswith("login -")
+
+    def test_the_per_request_form_classes_register_no_action(
+        self, admin_client, make_tag, book_with_one_chapter
+    ):
+        def registered() -> list[str]:
+            return sorted(
+                entry.name
+                for backend in form_action_manager.backends
+                for entry in backend.iter_actions()
+            )
+
+        before = registered()
+        tag = make_tag("Fantasy")
+        book, chapter = book_with_one_chapter
+        saved = admin_client.post_action(
+            "admin:change",
+            {"name": "Epic", "slug": "epic"},
+            origin=f"/admin/library/tag/{tag.pk}/change/",
+        )
+        row = admin_client.post_action(
+            "admin:inline_change",
+            {
+                "_inline": "chapter",
+                "_inline_pk": str(chapter.pk),
+                "number": "1",
+                "title": "Opening",
+                "word_count": "5",
+            },
+            origin=f"/admin/library/book/{book.pk}/change/",
+        )
+        assert saved.status_code == 302
+        assert row.status_code in {200, 302}
+        assert registered() == before
+
+    def test_the_inline_actions_belong_to_the_change_page(self):
+        out = StringIO()
+        call_command("permissions", stdout=out)
+        rows = out.getvalue().splitlines()
+        for name in _INLINE_ACTIONS:
+            (row,) = [line for line in rows if f" {name} " in line]
+            assert "[int:pk]/change/page.py" in row
+            assert "perm shadcn_admin.use_admin" in row
+
+    def test_a_duplicate_row_reports_its_error_once(
+        self, admin_client, book_with_two_chapters
+    ):
+        book, first, _second = book_with_two_chapters
+        r = admin_client.post_action(
+            "admin:inline_add",
+            {
+                "_inline": "chapter",
+                "number": str(first.number),
+                "title": "Twin",
+                "word_count": "1",
+            },
+            origin=f"/admin/library/book/{book.pk}/change/",
+        )
+        assert r.status_code == 200
+        assert r.content.decode().count("already exists") == 1
+        assert book.chapters.count() == 2

@@ -2,6 +2,7 @@ import enum
 
 import pytest
 
+from next.conf.frozen import freeze
 from next.conf.shapes import (
     Misfit,
     Section,
@@ -10,16 +11,22 @@ from next.conf.shapes import (
     choice,
     count,
     flag,
+    int_between,
+    is_int,
     member,
     misfits,
     modes,
+    non_negative_number,
     number,
     owned,
     pick,
+    positive_number,
+    require,
     shown,
     text,
     texts,
 )
+from next.errors import SettingShapeError
 
 
 class Mode(enum.StrEnum):
@@ -66,6 +73,9 @@ class TestShown:
             ("a", "'a'"),
             ([1], "a list"),
             ({}, "a dict"),
+            (freeze([1]), "a list"),
+            (freeze({"A": 1}), "a dict"),
+            ((1,), "a tuple"),
         ],
     )
     def test_a_scalar_by_its_repr_else_by_its_type(self, value, named) -> None:
@@ -206,13 +216,106 @@ class TestOwned:
 
 
 class TestPick:
-    @pytest.mark.parametrize(
-        ("scope", "value"), [({"FLAG": False}, False), ({"FLAG": 1}, True), ({}, True)]
-    )
-    def test_a_usable_value_else_the_default(self, scope, value) -> None:
+    @pytest.mark.parametrize(("scope", "value"), [({"FLAG": False}, False), ({}, True)])
+    def test_the_value_else_the_default_of_an_omitted_key(self, scope, value) -> None:
         assert pick(scope, "FLAG", flag, {"FLAG": True}) is value
+
+    def test_a_value_the_reader_refuses_raises(self) -> None:
+        with pytest.raises(
+            SettingShapeError, match=r"'FLAG' must be a value its reader"
+        ):
+            pick({"FLAG": 1}, "FLAG", flag, {"FLAG": True})
+
+
+class TestRequire:
+    def test_a_usable_value_is_returned(self) -> None:
+        assert require("X", "on", text, "a string") == "on"
+
+    @pytest.mark.parametrize(("value", "found"), [("", "''"), ([1], "a list")])
+    def test_any_other_value_raises_naming_where_and_what(self, value, found) -> None:
+        with pytest.raises(SettingShapeError) as raised:
+            require("NEXT_FRAMEWORK['K']", value, text, "a string")
+        assert raised.value.problems == (
+            f"NEXT_FRAMEWORK['K'] must be a string, got {found}.",
+        )
 
 
 def test_owned_sections_are_walked_below_a_backend() -> None:
     scope = {"BACKEND": "my.Backend", "OPTIONS": {"SIZE": 1}}
     assert misfits(scope, OWNED) == [Misfit(("OPTIONS", "SIZE"), "True or False", "1")]
+
+
+class TestTypePredicates:
+    @pytest.mark.parametrize(
+        ("value", "integer"),
+        [(True, False), (0, True), (1.5, False), ("1", False)],
+        ids=["bool", "int", "float", "str"],
+    )
+    def test_a_bool_is_never_an_int(self, value: object, *, integer: bool) -> None:
+        assert is_int(value) is integer
+
+    @pytest.mark.parametrize(
+        ("value", "inside"),
+        [(0, False), (1, True), (3, True), (4, False), (True, False), (2.0, False)],
+        ids=["below", "low", "high", "above", "bool", "float"],
+    )
+    def test_int_between_takes_only_ints_inside_both_bounds(
+        self, value: object, *, inside: bool
+    ) -> None:
+        assert int_between(value, 1, 3) is inside
+
+    @pytest.mark.parametrize(
+        ("value", "inside"),
+        [
+            (0, False),
+            (0.5, True),
+            (2, True),
+            (2.5, False),
+            (float("inf"), False),
+            (float("nan"), False),
+            (True, False),
+            ("1", False),
+            (10**400, False),
+            (-(10**400), False),
+        ],
+        ids=[
+            "zero",
+            "float",
+            "ceiling",
+            "above",
+            "inf",
+            "nan",
+            "bool",
+            "str",
+            "huge-int",
+            "huge-negative",
+        ],
+    )
+    def test_positive_number_takes_finite_numbers_up_to_the_ceiling(
+        self, value: object, *, inside: bool
+    ) -> None:
+        assert positive_number(value, 2) is inside
+
+    @pytest.mark.parametrize(
+        ("value", "inside"),
+        [
+            (0, True),
+            (2.0, True),
+            (-0.5, False),
+            (2.5, False),
+            (float("nan"), False),
+            (10**400, False),
+        ],
+        ids=["zero", "ceiling", "negative", "above", "nan", "huge-int"],
+    )
+    def test_non_negative_number_takes_zero_too(
+        self, value: object, *, inside: bool
+    ) -> None:
+        assert non_negative_number(value, 2) is inside
+
+    @pytest.mark.parametrize("check", [positive_number, non_negative_number])
+    def test_an_unbounded_ceiling_takes_a_big_int_but_not_one_past_float(
+        self, check
+    ) -> None:
+        assert check(2**1023, float("inf")) is True
+        assert check(10**400, float("inf")) is False

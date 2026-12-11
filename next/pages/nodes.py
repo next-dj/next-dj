@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Final, override
 
 from django.conf import settings
-from django.template.base import Node, NodeList
+from django.template.base import Node, NodeList, Template, render_value_in_context
 
 from next.boundaries.calls import Addressing, BoundarySite, DeferredCall, stable_key
 from next.boundaries.failures import shown_source
@@ -112,6 +112,25 @@ class PageBoundaryNode(Node):
         return html
 
 
+BODY_KEY: Final = "_next_page_body"
+"""The context key of the body a page `render()` returned, which `BodyNode` renders."""
+
+
+class BodyNode(Node):
+    """Render the body a page `render()` returned, at the slot of its layout skeleton.
+
+    A compiled template renders in the page context, any other value as escaped data.
+    """
+
+    @override
+    def render(self, context: Context) -> str:
+        """Render the held body, or nothing when the context holds none."""
+        body = context.get(BODY_KEY, "")
+        if isinstance(body, Template):
+            return body.render(context)
+        return render_value_in_context(body, context)
+
+
 class FailedNode(Node):
     """Raise the failure the page met before its template rendered, for its boundary."""
 
@@ -203,6 +222,8 @@ def failed_by(
 
 
 __all__ = [
+    "BODY_KEY",
+    "BodyNode",
     "EndNode",
     "FailedNode",
     "LayoutSlotNode",

@@ -59,7 +59,7 @@ The envelope
 ~~~~~~~~~~~~
 
 ``navigation_envelope`` in ``next/router/navigation/envelopes.py`` builds the answer from a ``ScannedPage``, the rendered page with the bounds of each layout and its slot, and a ``Cut``.
-The cut is one of three.
+The cut is one of the kinds below.
 
 ``SLOT``
    The declared chain matches the page down to some layout, and the answer replaces that layout's slot.
@@ -98,10 +98,12 @@ Active links
 ~~~~~~~~~~~~
 
 A navigation container, ``<nav>`` or whatever ``ROUTER["ACTIVE_LINKS"]["CONTAINERS"]`` lists, marks the links that point at the current URL.
-Two passes exist, and they must agree.
+The template pass and the document pass must agree.
 
 The template pass runs at compile time.
-``compile_containers`` in ``next/views/containers.py`` wraps each container a template writes in a ``ContainerNode``, so the container marks its own links when it renders and no pass reads the document.
+``mark_containers`` in ``next/views/containers.py`` is the compile pass the ``views`` manifest binds to ``template_pass_slot`` of ``next.ports``.
+A page or component template the framework compiles once and holds runs it inside ``compile_nodelist`` of ``next.djx.Template``, so it wraps each container the template writes in a ``ContainerNode`` before anything reads the nodes, and the container marks its own links when it renders and no pass reads the document.
+The pass notes the containers it read and whether the source showed every one under the ``next.containers`` key of the template's ``extra_data``, which ``compiled_containers`` compares with the active links on each request.
 A container of plain text is read once at compile time into ``StaticLinks``, and a request only compares the path with the notes of its anchors.
 The nodes live in ``next/marks.py`` and ``FragmentPass`` binds the request to them.
 
@@ -115,9 +117,11 @@ Prefetch and shed
 ~~~~~~~~~~~~~~~~~
 
 A prefetch is a navigation request with a depth, ``shell`` for the page without its deferred jobs and ``full`` for the page a press may show.
-The gate checks that the page allows it, then ``shed`` asks the ``PrefetchShed`` backend whether the process is behind.
-``LoadShed`` answers with the age of the oldest waiting job, and the response is a 429 with ``Retry-After``, which makes the client back off before it prefetches again.
-``prefetch_shed`` reports each one.
+The gate checks that the page allows it, then ``shed`` asks the ``ZoneShed`` backend whether the process is behind.
+A zone request with a safe method meets the same ``shed``, while a zone ``POST`` always goes through.
+``LoadShed`` answers with the age of the oldest waiting job, and the response is a 429 with ``Retry-After``, which makes the client back off before it asks again.
+``zone_shed`` reports each one.
+A navigation or a zone request a cross-site page sends meets an empty 403 before either gate.
 A project without deferred boundaries binds no load, so nothing sheds.
 
 The client side
@@ -171,7 +175,7 @@ The client calls ``visitHard`` in each of these cases.
 - The envelope is malformed, or its operations fail to apply.
 - The request fails.
 
-The script case is decided on the server by ``scripted`` in ``next/router/navigation/cuts.py`` through ``dropped_script`` of ``next/static/runtime.py``.
+The script case is decided on the server by ``scripted`` in ``next/router/navigation/cuts.py`` through ``dropped_script`` of ``next/assets/runtime.py``.
 A swap runs an inline script only under the nonce of the response, so a ``src`` script or an inline script without it turns the cut into a ``VISIT`` with the reason ``script``.
 Under ``DEBUG`` the envelope names the script and the template that holds it.
 

@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.checks import run_checks
 from django.test import Client, TestCase
 from django.utils import timezone
 from polls.models import Choice, Poll
@@ -42,10 +43,17 @@ def _detail_html(next_client: NextClient, poll: Poll) -> str:
 
 
 class TestRootRedirect:
-    """The bare site root sends visitors to the polls list."""
+    """The guard step of the bare site root sends every entry to the polls list."""
 
     def test_root_redirects_to_polls(self, next_client: NextClient) -> None:
         response = next_client.get("/")
+        assert response.status_code == 302
+        assert response["Location"] == "/polls/"
+
+    def test_a_zone_of_the_root_redirects_to_polls(
+        self, next_client: NextClient
+    ) -> None:
+        response = next_client.get_zones("/", "open-polls")
         assert response.status_code == 302
         assert response["Location"] == "/polls/"
 
@@ -248,10 +256,13 @@ class TestVoteAction:
         assert choice.votes == rounds
 
     def test_signal_payload_carries_form_and_url_kwargs(
-        self, next_client: NextClient, poll: Poll
+        self, next_client: NextClient, poll: Poll, django_capture_on_commit_callbacks
     ) -> None:
         choice = poll.choices.get(text="Tabs")
-        with SignalRecorder(action_dispatched) as recorder:
+        with (
+            SignalRecorder(action_dispatched) as recorder,
+            django_capture_on_commit_callbacks(execute=True),
+        ):
             response = next_client.post_action(
                 "vote_form",
                 {"poll": poll.pk, "choice": choice.pk},
@@ -685,6 +696,22 @@ class TestEmbedWidget:
         body = self._embed_html(next_client, poll)
         assert "/embed/layout.css" in body
 
+    def test_the_widget_names_the_sites_that_may_frame_it(
+        self, next_client: NextClient, poll: Poll
+    ) -> None:
+        response = next_client.get(f"/polls/{poll.pk}/embed/")
+        assert response["Content-Security-Policy"] == (
+            "frame-ancestors 'self' https://blog.example"
+        )
+        assert "X-Frame-Options" not in response
+
+    def test_the_vote_page_names_no_framing_site(
+        self, next_client: NextClient, poll: Poll
+    ) -> None:
+        response = next_client.get(f"/polls/{poll.pk}/")
+        assert "Content-Security-Policy" not in response
+        assert response["X-Frame-Options"] == "DENY"
+
     def test_detail_page_links_to_the_embed(
         self, next_client: NextClient, poll: Poll
     ) -> None:
@@ -733,7 +760,9 @@ class TestEmbedCode:
         assert envelope.op_verbs() == ["morph", "meta"]
         html = envelope.html_for_zone("embed-code")
         assert "data-embed-code" in html
-        assert f"&lt;iframe src=&quot;http://testserver/polls/{poll.pk}/embed/" in html
+        assert (
+            f"&lt;iframe src=&quot;https://polls.example/polls/{poll.pk}/embed/" in html
+        )
         meta = next(op for op in envelope.ops if op["op"] == "meta")
         assert meta["title"] == f"Embed · {poll.question} · next.dj polls"
 
@@ -752,3 +781,28 @@ class TestEmbedCode:
     ) -> None:
         response = next_client.get_zones("/polls/9999/embed/", "embed-code")
         assert response.status_code == 404
+
+
+class TestViteDevClient:
+    """The Vite dev client reaches a page with Vue assets, and no other page."""
+
+    def test_the_poll_page_loads_the_dev_client_before_its_vue_module(
+        self, next_client: NextClient, poll: Poll
+    ) -> None:
+        body = next_client.get(f"/polls/{poll.pk}/").content.decode()
+        client = 'src="http://test-vite.invalid/@vite/client"'
+        assert client in body
+        assert body.index(client) < body.index(".vue")
+
+    def test_a_page_without_vue_assets_loads_no_dev_client(
+        self, next_client: NextClient
+    ) -> None:
+        body = next_client.get("/polls/").content.decode()
+        assert "@vite/client" not in body
+
+
+class TestDeclaredAccess:
+    """The redirecting root and the vote action state their access to the checks."""
+
+    def test_the_checks_stay_clean(self) -> None:
+        assert not [m for m in run_checks() if m.id.startswith("next.")]

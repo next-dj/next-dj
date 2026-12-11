@@ -2,7 +2,8 @@
 <html lang="en">
 {% component "page_head" %}
 <body class="min-h-screen flex flex-col">
-  {% #component "app_shell" brand="🗳️ next.dj Live polls" brand_href="/polls/" %}
+  {% url 'next:page_polls' as polls_url %}
+  {% #component "app_shell" brand="🗳️ next.dj Live polls" brand_href=polls_url %}
     {% #slot "actions" %}
       {% zone "open-polls" tag="span" class="text-sm text-muted-foreground" %}
         {{ active_polls_count }} open polls

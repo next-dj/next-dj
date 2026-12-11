@@ -17,7 +17,7 @@ next.dj inherits the Django security model and adds a few subsystem specific sur
 :doc:`actions`
    The rule a form action answers to, the forged origin, and the public action warning.
 
-:doc:`static-assets`
+:doc:`assets`
    Origin, hash, and integrity for shipped CSS and JS.
 
 :doc:`csp-and-nonce`
@@ -28,6 +28,9 @@ next.dj inherits the Django security model and adds a few subsystem specific sur
 
 :doc:`file-uploads`
    Limits, validation, and serving rules for user-supplied files.
+
+:doc:`realtime`
+   Access to streams, presence, WebSocket tickets, and the WebSocket tunnel.
 
 :doc:`reporting`
    How to disclose a vulnerability privately.
@@ -40,8 +43,9 @@ next.dj inherits the Django security model and adds a few subsystem specific sur
    csrf-and-forms
    sessions-and-auth
    actions
-   static-assets
+   assets
    csp-and-nonce
    di-and-untrusted-input
    file-uploads
+   realtime
    reporting

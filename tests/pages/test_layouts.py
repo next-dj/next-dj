@@ -169,6 +169,10 @@ class TestLayoutSlotNode:
         with pytest.raises(TemplateSyntaxError, match="takes the id of one layout"):
             Template("{% next:slot %}{% /next:slot %}")
 
+    def test_a_slot_left_open_is_refused(self) -> None:
+        with pytest.raises(TemplateSyntaxError, match="Unclosed tag"):
+            Template("{% next:slot abc %}<p>x</p>")
+
 
 class TestSlotProblem:
     """A placeholder the slot comments cannot wrap is named."""

@@ -1,13 +1,15 @@
 """Framework-level defaults for the `settings.NEXT_FRAMEWORK` mapping.
 
 Only the top level is read-only, so a nested value must never be mutated, and the
-runtime reads the deep-frozen `FROZEN_DEFAULTS`. Nothing here imports the framework.
+runtime reads the deep-frozen `FROZEN_DEFAULTS`. Only `next.wire` is imported.
 """
 
 from __future__ import annotations
 
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
+
+from next.wire import NAV_ATTR
 
 
 if TYPE_CHECKING:
@@ -32,8 +34,10 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         ],
         "URL_NAME_TEMPLATE": "page_{name}",
         "URL_RESOLVER": "next.urls.TrieURLResolver",
+        "ROUTE_VISIBILITY": "next.urls.PageRuleVisibility",
         "DEPENDENCY_RESOLVER": "next.deps.DependencyResolver",
         "LOADER": {"WINDOW": 0.001, "MAX_BATCH": 500},
+        "BRIDGE": {"DEADLINE": 30.0},
         "COMPONENT_BACKENDS": [
             {
                 "BACKEND": "next.components.FileComponentsBackend",
@@ -42,11 +46,11 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             }
         ],
         "COMPONENT_TEMPLATE_LOADER": "next.components.CachedComponentTemplateLoader",
-        "STATIC_BACKENDS": [
-            {"BACKEND": "next.static.StaticFilesBackend", "OPTIONS": {}}
+        "ASSET_BACKENDS": [
+            {"BACKEND": "next.assets.StaticFilesBackend", "OPTIONS": {}}
         ],
-        "STATIC_DISCOVERY_CACHE": True,
-        "STATIC_VERSION": None,
+        "ASSET_DISCOVERY_CACHE": True,
+        "ASSET_VERSION": None,
         "FORM_ACTION_BACKENDS": [
             {
                 "BACKEND": "next.forms.RegistryFormActionBackend",
@@ -85,6 +89,9 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
                 "TIMEOUT": 10.0,
             },
             "TUNNEL": {"CONCURRENCY": 4, "TIMEOUT": 30.0, "MAX_REPLY_BYTES": 1048576},
+            "HANDLER_POOL": {"SIZE": None, "SHARE": None},
+            "WORKER_POOL": {"SIZE": None},
+            "CONNECTIONS": {"MAX": None, "RATE": 100.0, "BURST": 200, "RECONNECT": 5.0},
         },
         "DEV_SERVER": "next.server.asgi.UvicornServer",
         "TEMPLATE_LOADERS": ["next.pages.loaders.DjxTemplateLoader"],
@@ -125,6 +132,11 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
         "FORM_WIZARD_BACKEND": {
             "BACKEND": "next.forms.SessionFormWizardBackend",
             "OPTIONS": {},
+        },
+        "FORM_IDEMPOTENCY": {
+            "CACHE_ALIAS": "default",
+            "TIMEOUT": 86400,
+            "RETRY_AFTER": 1,
         },
         "TRANSACTIONS": {
             "SAFE": AUTO,
@@ -188,7 +200,10 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "THREAD_STATE": [],
             "ADMISSION": {"BACKEND": "next.defer.QueueDelay", "OPTIONS": {}},
             "DEADLINE": 10.0,
-            "DEADLINE_TO_DB": "always",
+            "DEADLINE_CARRIER": {
+                "BACKEND": "next.defer.SessionDeadline",
+                "OPTIONS": {},
+            },
             "WRITE_GRACE": 2.0,
             "WRITE_TIMEOUT": 10.0,
             "REQUEST_CONCURRENCY": 1,
@@ -255,7 +270,7 @@ DEFAULTS: Final[Mapping[str, Any]] = MappingProxyType(
             "ACTIVE_LINKS": {
                 "ENABLED": True,
                 "PASS": "template",
-                "CONTAINERS": ("nav", "[role=navigation]", "[data-next-nav]"),
+                "CONTAINERS": ("nav", "[role=navigation]", f"[{NAV_ATTR}]"),
             },
         },
     }

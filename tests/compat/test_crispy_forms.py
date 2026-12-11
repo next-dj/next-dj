@@ -19,6 +19,11 @@ pytest.importorskip("crispy_bootstrap5")
 class CompatCrispyFilterForm(Form):
     """Zero-config form rendered through the |crispy filter."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
     email = django_forms.EmailField()
 
@@ -29,6 +34,11 @@ class CompatCrispyFilterForm(Form):
 
 class CompatCrispyHelperForm(Form):
     """Form whose helper cedes the form element and CSRF to {% form %}."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=100)
 
@@ -69,7 +79,7 @@ def crispy_env():
 
 
 def _render(source: str, context: dict[str, object]) -> str:
-    return engines["django"].from_string(source).render(context)
+    return engines["templates"].from_string(source).render(context)
 
 
 class TestCrispyFilter:
@@ -88,7 +98,7 @@ class TestCrispyFilter:
         html = _render(FILTER_SOURCE, {"request": csrf_request})
         meta = form_action_manager.get_action_meta("compat_crispy_filter_form")
         assert meta is not None
-        assert f'data-next-action="{meta["uid"]}"' in html
+        assert f'data-next-action="{meta.uid}"' in html
 
     def test_bound_errors_render_invalid_classes(self, crispy_env, csrf_request):
         form = CompatCrispyFilterForm(data={"name": "", "email": "nope"})
@@ -143,7 +153,7 @@ class TestCrispyDispatch:
         assert resp.status_code == 200
         assert resp["X-Next-Form"] == "invalid"
         assert meta is not None
-        assert resp["X-Next-Action"] == meta["uid"]
+        assert resp["X-Next-Action"] == meta.uid
 
     def test_valid_post_redirects(self, crispy_env, next_client):
         resp = next_client.post_action(

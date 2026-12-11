@@ -39,7 +39,7 @@ Options
 ``BoundaryOptions.parse`` raises ``BoundaryOptionError`` for an option outside its shape, and a misfit ``timeout`` carries the :exc:`~next.errors.DurationError` of ``parse_duration`` as its cause.
 ``RESERVED_OPTIONS`` holds ``defer``, ``timeout``, ``reload``, and ``delay``, the keywords a component never takes as a prop.
 A component tag reads ``defer`` and ``timeout`` as boundary options, and ``reload`` and ``delay`` belong to ``{% zone %}`` alone, so a component tag that writes either is a template syntax error.
-A duration option takes a number of seconds or a ``"2s"`` or ``"500ms"`` literal up to ``MAX_DURATION`` of ``next.utils``, one day in seconds.
+A duration option takes a number of seconds or a ``"2s"`` or ``"500ms"`` literal up to ``MAX_DURATION`` of ``next.conf.durations``, one day in seconds.
 
 Failures
 --------
@@ -58,6 +58,10 @@ Error boundaries
 ``contain(boundary, render, error_ui)`` returns what ``render`` returns, or what ``error_ui`` renders when ``render`` raises an exception a boundary contains, and every page and component boundary goes through it.
 It is the sender of ``boundary_failed``, see :doc:`signals`.
 ``NEXT_FRAMEWORK["BOUNDARIES"]`` decides whether a boundary contains at all, how it reports a failure, which kinds it shows, and how it guards the writes of its subtree, see :doc:`settings` and :doc:`transactions`.
+
+``BOUNDARIES["REPORTER"]`` is the dotted path of a callable ``reporter(exc, *, name, addressing, kind, request)``, called once per contained failure.
+A non-empty string it returns is the digest the error UI shows, and the framework then logs nothing of the failure.
+``None`` leaves the failure to the ``next.boundaries`` log, and a reporter that raises or returns anything else is logged at ``ERROR`` and treated as ``None``, see :doc:`/content/howto/send-boundary-failures-to-sentry-and-tracing`.
 
 .. autofunction:: next.boundaries.contain
 

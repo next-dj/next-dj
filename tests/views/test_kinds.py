@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.test import Client
+from django.http.response import HttpResponseBase
 
 from next.defer.lifecycle import boundary_token
 from next.lifecycle import PageCall, lifecycle
@@ -32,13 +32,18 @@ class TestRequestKind:
 
 
 def decide_route(request) -> RequestKind:
-    """Route `request` and run the gates of its kind, as the page view does first."""
-    kind = route_request(request)
-    call = PageCall(request, Path("page.py"), {}, kind, {})
-    if kind is RequestKind.PAGE:
-        for admit in lifecycle.gates(kind).admit:
-            admit(call)
-    return kind
+    """Route `request` and name its kind, as the page view does first."""
+    return route_request(request)
+
+
+def gated(request) -> HttpResponseBase | None:
+    """Route `request` and return what the gates of its kind answer before the page."""
+    call = PageCall(request, Path("page.py"), {}, route_request(request), {})
+    for admit in lifecycle.gates(call.kind).admit:
+        early = admit(call)
+        if early is not None:
+            return early
+    return None
 
 
 def token_of(request) -> str | None:
@@ -69,50 +74,6 @@ class TestDecideRoute:
         assert decide_route(request) is RequestKind.PAGE
         assert token_of(request) is None
 
-    def test_the_query_field_is_stripped_whatever_the_route(self, rf) -> None:
-        request = rf.get("/?_nb=1.1.abc&q=x&q=y")
-        assert decide_route(request) is RequestKind.PAGE
-        assert request.GET.getlist("q") == ["x", "y"]
-        assert "_nb" not in request.GET
-        assert request.GET.urlencode() == "q=x&q=y"
-
-    def test_the_raw_query_string_loses_the_field_too(self, rf) -> None:
-        request = rf.get("/?a=1&_nb=1.1.abc&%5Fnb=x&b=%C3%A9&c")
-        decide_route(request)
-        assert request.META["QUERY_STRING"] == "a=1&b=%C3%A9&c"
-        assert request.get_full_path() == "/?a=1&b=%C3%A9&c"
-        assert request.build_absolute_uri() == "http://testserver/?a=1&b=%C3%A9&c"
-        assert request.environ["QUERY_STRING"] == "a=1&b=%C3%A9&c"
-
-    @pytest.mark.parametrize(
-        ("carrier", "sent", "kept"),
-        [
-            pytest.param("body", {"_nb": "t", "z": "2"}, {"z": ["2"]}, id="body"),
-            pytest.param("body", {"z": "2"}, {"z": ["2"]}, id="body-none"),
-            pytest.param(
-                "header",
-                {"_nb": "t", "z": "2"},
-                {"_nb": ["t"], "z": ["2"]},
-                id="header",
-            ),
-        ],
-    )
-    def test_a_body_carrier_form_loses_the_field(
-        self, carrier: str, sent: dict[str, str], kept: dict[str, list[str]], rf
-    ) -> None:
-        with override_next_settings(
-            DEFER={"TOKENS": {"OPTIONS": {"CARRIER": carrier}}}
-        ):
-            request = rf.post("/", sent)
-            assert decide_route(request) is RequestKind.PAGE
-        assert dict(request.POST.lists()) == kept
-
-    def test_a_query_without_the_field_is_kept_as_is(self, rf) -> None:
-        request = rf.get("/?q=x")
-        query = request.GET
-        decide_route(request)
-        assert request.GET is query
-
     @pytest.mark.parametrize(
         ("carrier", "build"),
         [
@@ -126,16 +87,13 @@ class TestDecideRoute:
             ),
         ],
     )
-    def test_a_field_carrier_reads_the_token_before_the_strip(
-        self, rf, carrier: str, build
-    ) -> None:
+    def test_a_field_carrier_reads_the_token(self, rf, carrier: str, build) -> None:
         with override_next_settings(
             DEFER={"TOKENS": {"OPTIONS": {"CARRIER": carrier}}}
         ):
             request = build(rf)
             assert decide_route(request) is RequestKind.BOUNDARY
             assert token_of(request) == "1.1.abc"
-            assert "_nb" not in request.GET
 
     def test_the_token_is_read_once(self, rf) -> None:
         request = rf.get("/", HTTP_X_NEXT_BOUNDARY="t", **_PARTIAL)
@@ -158,6 +116,49 @@ class TestDecideRoute:
             request = rf.get("/?_nb=", **_PARTIAL)
             assert decide_route(request) is RequestKind.BOUNDARY
             assert token_of(request) == ""
+
+
+class TestFieldlessUrl:
+    """A page request whose URL carries the token field is sent to the URL without it."""
+
+    @pytest.mark.parametrize(
+        ("url", "target"),
+        [
+            ("/?_nb=1.1.abc&q=x&q=y", "?q=x&q=y"),
+            ("/?a=1&_nb=1.1.abc&%5Fnb=x&b=%C3%A9&c", "?a=1&b=%C3%A9&c"),
+            ("/%C3%A9t%C3%A9/?_nb=t", "?"),
+            ("/?_nb", "?"),
+        ],
+    )
+    def test_the_redirect_names_every_other_pair_as_sent(self, rf, url, target) -> None:
+        response = gated(rf.get(url))
+        assert response is not None
+        assert (response.status_code, response["Location"]) == (307, target)
+        assert "no-store" in response["Cache-Control"]
+
+    @pytest.mark.parametrize("extra", [{}, _PARTIAL], ids=["page", "partial"])
+    def test_every_kind_a_page_renders_for_is_redirected(self, rf, extra) -> None:
+        request = rf.get("/?_nb=t", HTTP_X_NEXT_ZONE="z", **extra)
+        response = gated(request)
+        assert response is not None
+        assert response.status_code == 307
+
+    def test_a_post_keeps_its_method_and_its_body(self, rf) -> None:
+        response = gated(rf.post("/?_nb=t&q=1", {"note": "hi"}))
+        assert response is not None
+        assert (response.status_code, response["Location"]) == (307, "?q=1")
+
+    @pytest.mark.parametrize("url", ["/", "/?q=x", "/?q=_nb", "/?nb_=1&x_nb=2"])
+    def test_a_url_without_the_field_is_served(self, rf, url) -> None:
+        request = rf.get(url)
+        assert gated(request) is None
+        assert "GET" not in vars(request)
+
+    def test_a_body_field_without_the_switch_is_left_to_the_page(self, rf) -> None:
+        with override_next_settings(DEFER={"TOKENS": {"OPTIONS": {"CARRIER": "body"}}}):
+            request = rf.post("/", {"_nb": "t", "z": "2"})
+            assert gated(request) is None
+        assert dict(request.POST.lists()) == {"_nb": ["t"], "z": ["2"]}
 
 
 class TestNotePurpose:
@@ -203,8 +204,8 @@ def remember_redirect(get_response):
 class TestForeignRequestNext:
     """A project middleware that claims `request.next` fails the page view by name."""
 
-    def test_the_page_view_names_the_attribute(self, settings) -> None:
+    def test_the_page_view_names_the_attribute(self, settings, client) -> None:
         settings.MIDDLEWARE = [*settings.MIDDLEWARE, f"{__name__}.remember_redirect"]
         owned = re.escape("next.dj owns request.next and refuses any other value")
         with pytest.raises(ImproperlyConfigured, match=owned):
-            Client().get("/")
+            client.get("/")

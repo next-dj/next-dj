@@ -19,6 +19,7 @@ from next.requests import (
     RequestInfo,
     RequestKind,
     RequestNext,
+    cross_site,
     depth_of,
     held_next,
     mark_purpose,
@@ -55,7 +56,12 @@ _FLAGS = (
     "cookie_vary",
 )
 
-_RESET = {"dep_cache": None, "origin_match": UNSET, "boundary_token": None}
+_RESET = {
+    "dep_cache": None,
+    "origin_match": UNSET,
+    "boundary_token": None,
+    "grants": None,
+}
 
 
 class _Shadowed:
@@ -101,7 +107,7 @@ class TestNamespace:
 
 
 class TestFork:
-    """The namespace of a visit shares the boundary state and resets three slots."""
+    """The namespace of a visit shares the boundary state and resets four slots."""
 
     def test_each_slot_follows_its_rule(self) -> None:
         space = RequestNext()
@@ -513,3 +519,19 @@ class TestLoginNamespace:
         with capture_signals(router_cleared) as recorder:
             kinds_client.post("/login/", _CREDENTIALS)
         assert [event.kwargs["reason"] for event in recorder.events] == ["login"]
+
+
+class TestCrossSite:
+    """Only a `Sec-Fetch-Site` other than `same-origin` reads as another site."""
+
+    @pytest.mark.parametrize(
+        ("site", "crossed"),
+        [(None, False), ("same-origin", False), ("same-site", True), ("none", True)],
+    )
+    def test_only_a_foreign_fetch_site_is_cross_site(
+        self, site: str | None, *, crossed: bool
+    ) -> None:
+        headers = {} if site is None else {"HTTP_SEC_FETCH_SITE": site}
+        request = RequestFactory().get("/", **headers)
+        assert cross_site(request) is crossed
+        assert "headers" not in vars(request)

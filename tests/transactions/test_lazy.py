@@ -2,7 +2,13 @@ import pytest
 from django.contrib.auth.models import Group
 from django.db import connection, connections, transaction
 
-from next.transactions import AtomicMode, AtomicScope, request_atomic, savepoints
+from next.transactions import (
+    AtomicMode,
+    AtomicScope,
+    on_commit,
+    request_atomic,
+    savepoints,
+)
 from next.transactions.policy import probe_atomic_aliases
 from next.transactions.savepoints import WRITES, LazySavepoint
 from tests.support.statements import fresh_default, statement_log
@@ -43,9 +49,9 @@ def _get_or_create_then_fail() -> None:
 
 def _hooks_then_fail(events: list[str]) -> None:
     with request_atomic(LAZY):
-        transaction.on_commit(lambda: events.append("early"))
+        on_commit(lambda: events.append("early"))
         Group.objects.create(name="written")
-        transaction.on_commit(lambda: events.append("late"))
+        on_commit(lambda: events.append("late"))
         _fail()
 
 
@@ -144,12 +150,23 @@ class TestOnCommitByMode:
     ) -> None:
         events: list[str] = []
         with request_atomic(AtomicScope(("default",), atomic=atomic)):
-            transaction.on_commit(lambda: events.append("early"))
+            on_commit(lambda: events.append("early"))
             Group.objects.create(name="written")
             events.append("write")
-            transaction.on_commit(lambda: events.append("late"))
+            on_commit(lambda: events.append("late"))
             events.append("end")
         assert events == expected
+
+    def test_djangos_hook_before_the_first_write_runs_at_once(self) -> None:
+        events: list[str] = []
+        with request_atomic(LAZY):
+            transaction.on_commit(lambda: events.append("early"))
+            assert events == ["early"]
+            assert not connection.in_atomic_block
+            Group.objects.create(name="written")
+            transaction.on_commit(lambda: events.append("late"))
+            assert events == ["early"]
+        assert events == ["early", "late"]
 
     def test_a_rollback_drops_the_hooks_set_before_the_first_write_too(self) -> None:
         events: list[str] = []
@@ -162,16 +179,16 @@ class TestOnCommitByMode:
         events: list[str] = []
         with request_atomic(LAZY):
             assert not connection.in_atomic_block
-            transaction.on_commit(lambda: events.append("hook"))
+            on_commit(lambda: events.append("hook"))
             assert connection.in_atomic_block
             assert events == []
         assert events == ["hook"]
 
-    def test_the_hook_is_djangos_own_once_the_block_closes(self) -> None:
+    def test_a_hook_after_the_block_closes_runs_at_once(self) -> None:
         events: list[str] = []
         with request_atomic(LAZY):
             pass
-        transaction.on_commit(lambda: events.append("now"))
+        on_commit(lambda: events.append("now"))
         assert events == ["now"]
 
 

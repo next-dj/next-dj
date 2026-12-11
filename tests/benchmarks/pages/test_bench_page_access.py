@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import logging
 from functools import partial
+from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 import pytest
 from django.core.exceptions import PermissionDenied
 from django.urls import resolve
 
-from next.pages.access import forget_page_access, refusal
+from next.pages import page
+from next.pages.access import forget_page_access
+from next.requests import next_of
 from tests.benchmarks.factories import (
     REQUEST_ROUNDS,
     REQUEST_WARMUP_ROUNDS,
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from django.http import HttpRequest
+    from django.http.response import HttpResponseBase
 
 
 _URL = f"/seg_0/{STAND_IN_PK}/seg_2/"
@@ -79,13 +84,11 @@ def _holder(*perms: str) -> HttpRequest:
     return request
 
 
-def _refused(view: Callable[..., object], request: object, kwargs: dict) -> bool:
-    """Return whether `view` refuses `request` with a 403, as a timed call."""
-    try:
-        view(request, **kwargs)
-    except PermissionDenied:
-        return True
-    return False
+def _refused(
+    view: Callable[..., HttpResponseBase], request: object, kwargs: dict
+) -> bool:
+    """Return whether `view` answers `request` with a 403, as a timed call."""
+    return view(request, **kwargs).status_code == HTTPStatus.FORBIDDEN
 
 
 @pytest.mark.usefixtures("stand_in_scope")
@@ -137,10 +140,16 @@ class TestBenchPageAccess:
             )
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_declared_chain_refuses_a_missing_permission(
-        self, tmp_path: Path, benchmark
+    def test_declared_chain_renders_the_403_of_a_missing_permission(
+        self, tmp_path: Path, benchmark, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The 403 of the `obj=` requirement, after its row loads."""
+        """The 403 page Django's handler renders for the `obj=` requirement.
+
+        Its warning stays out of pytest's capture, which would format the traceback.
+        """
+        logger = logging.getLogger("django.request")
+        monkeypatch.setattr(logger, "handlers", [logging.NullHandler()])
+        monkeypatch.setattr(logger, "propagate", False)
         root = tmp_path / "pages"
         root.mkdir()
         _write_chain(root, "declared")
@@ -167,10 +176,18 @@ _INTERCEPT_RULE = 'page.permission_required("auth.view_user")\n'
 _TARGET_RULE = 'page.permission_required("auth.add_user")\n'
 
 
+def first_admission(
+    file_path: Path, request: object, url_kwargs: dict[str, object], cache: dict
+) -> object:
+    """Admit a request to a page with no grant held, which keeps one when it admits."""
+    next_of(request).grants = None
+    return page.admission(file_path, request, url_kwargs, cache, guards=False)
+
+
 def _refused_file(file_path: Path, request: object) -> bool:
     """Return whether the page at `file_path` refuses `request` with a 403."""
     try:
-        refusal(file_path, request, {"pk": 3}, {})
+        first_admission(file_path, request, {"pk": 3}, {})
     except PermissionDenied:
         return True
     return False
@@ -187,33 +204,33 @@ def _write_photo_site(root: Path) -> tuple[Path, Path]:
     return target, intercept
 
 
-class TestBenchInterceptRefusal:
-    """The refusal an intercept page owes a request, against its target's."""
+class TestBenchInterceptAdmission:
+    """The first admission an intercept page owes a request, against its target's."""
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_intercept_refusal_allowed(self, tmp_path: Path, benchmark) -> None:
+    def test_intercept_admission_allowed(self, tmp_path: Path, benchmark) -> None:
         _target, intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.view_user", "auth.add_user")
         with routed(tmp_path):
-            assert refusal(intercept, request, {"pk": 3}, {}) is None
+            assert first_admission(intercept, request, {"pk": 3}, {}) is None
             assert _asked(request.user.asked) == [("auth.view_user",)]
             request.user = QuietHolder("auth.view_user", "auth.add_user")
-            benchmark(refusal, intercept, request, {"pk": 3}, {})
+            benchmark(first_admission, intercept, request, {"pk": 3}, {})
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_target_refusal_allowed(self, tmp_path: Path, benchmark) -> None:
+    def test_target_admission_allowed(self, tmp_path: Path, benchmark) -> None:
         target, _intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.view_user", "auth.add_user")
         with routed(tmp_path):
-            assert refusal(target, request, {"pk": 3}, {}) is None
+            assert first_admission(target, request, {"pk": 3}, {}) is None
             assert _asked(request.user.asked) == [("auth.add_user",)]
             request.user = QuietHolder("auth.view_user", "auth.add_user")
-            benchmark(refusal, target, request, {"pk": 3}, {})
+            benchmark(first_admission, target, request, {"pk": 3}, {})
 
     @pytest.mark.benchmark(group="pages.page_access")
-    def test_intercept_refusal_denied(self, tmp_path: Path, benchmark) -> None:
+    def test_intercept_admission_denied(self, tmp_path: Path, benchmark) -> None:
         _target, intercept = _write_photo_site(tmp_path)
         request = plain_get(_PHOTO_URL)
         request.user = PermissionHolder("auth.add_user")

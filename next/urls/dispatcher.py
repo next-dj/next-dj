@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
     from pathlib import Path
 
-    from next.utils import InterceptPage
+    from next.grammar import InterceptPage
 
 
 class FilesystemTreeDispatcher:

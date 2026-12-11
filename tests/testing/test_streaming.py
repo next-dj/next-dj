@@ -252,17 +252,18 @@ class TestDecodedAndCustomStreams:
         with pytest.raises(AssertionError, match="no chunk and no end marker"):
             StreamedPage(writes, StreamingHttpResponse(iter(())))
 
+    def test_a_plain_answer_is_refused_with_its_reason(self) -> None:
+        response = HttpResponse("x")
+        response["X-Next-Stream"] = "inline (bot)"
 
-def test_a_plain_answer_is_refused_with_its_reason() -> None:
-    response = HttpResponse("x")
-    response["X-Next-Stream"] = "inline (bot)"
+        class _Client:
+            def get(self, url: str, **extra: object) -> HttpResponse:
+                return response
 
-    class _Client:
-        def get(self, url: str, **extra: object) -> HttpResponse:
-            return response
-
-    with pytest.raises(AssertionError, match=r"answered 200 without a stream inline"):
-        read_stream(_Client(), "/x/")
+        with pytest.raises(
+            AssertionError, match=r"answered 200 without a stream inline"
+        ):
+            read_stream(_Client(), "/x/")
 
 
 def _event(name: str, data: object) -> bytes:
@@ -527,27 +528,6 @@ def thing() -> str:
 """
 
 
-@pytest.mark.django_db()
-def test_a_page_boundary_failure_names_its_streamed_wrapper(tmp_path: Path) -> None:
-    root = tmp_path / "pages"
-    root.mkdir()
-    (root / "layout.djx").write_text(_LAYOUT)
-    write_page(root, "down", _FAILING_PAGE, body="<main>{{ thing }}</main>")
-    (root / "down" / "loading.djx").write_text("<p>wait</p>")
-    (root / "down" / "error.djx").write_text("<p>page failed</p>")
-    with (
-        routed(root, COMPONENT_BACKENDS=COMPONENTS),
-        boundary_errors("render"),
-        recorded_failures() as failures,
-    ):
-        page = read_stream(Client(), "/down/")
-    (failure,) = failures
-    (chunk,) = page.chunks
-    assert failure.addressing == "page"
-    assert failure.id == chunk.id
-    assert f'id="{failure.id}"' in page.shell
-
-
 _TRIP_FAILING = """from next.components import component
 
 component.defer("load", props=("sku",))
@@ -557,28 +537,6 @@ component.defer("load", props=("sku",))
 def thing(sku: str) -> str:
     raise ValueError(sku)
 """
-
-
-@pytest.mark.django_db()
-def test_a_reloaded_failure_names_the_wrapper_it_morphs(tmp_path: Path) -> None:
-    root = tmp_path / "pages"
-    folder = root / "_components" / "card"
-    folder.mkdir(parents=True)
-    (folder / "component.py").write_text(_TRIP_FAILING)
-    (folder / "component.djx").write_text("<p>{{ thing }}</p>")
-    (folder / "error.djx").write_text("<p>card failed</p>")
-    (root / "layout.djx").write_text(_LAYOUT)
-    write_page(root, "shop", "x = 1\n", body='{% component "card" sku="a" %}')
-    with (
-        routed(root, COMPONENT_BACKENDS=COMPONENTS),
-        boundary_errors("render"),
-        recorded_failures() as failures,
-    ):
-        reloaded = NextClient().get_boundary("/shop/", "card", sku="b")
-    (failure,) = failures
-    assert reloaded.id == failure.id
-    assert (reloaded.state, reloaded.kind) == ("error", ErrorKind.ERROR)
-    assert reloaded.html == "<p>card failed</p>"
 
 
 def _down(tmp_path: Path) -> Path:
@@ -607,33 +565,82 @@ def _async_next(url: str) -> StreamedPage:
     return asyncio.run(AsyncNextClient().get_stream(url))
 
 
-@pytest.mark.django_db()
-@pytest.mark.parametrize(
-    "reader",
-    [_plain, _next, _async, _async_next],
-    ids=["read_stream", "get_stream", "aread", "async_get_stream"],
-)
-def test_a_chunk_failure_reaches_every_enclosing_block_once(
-    tmp_path: Path, reader: Callable[[str], StreamedPage]
-) -> None:
-    with (
-        routed(_down(tmp_path), COMPONENT_BACKENDS=COMPONENTS),
-        boundary_errors("render"),
-        recorded_failures() as outer,
-        recorded_failures() as inner,
-    ):
-        page = reader("/down/")
-    (chunk,) = page.chunks
-    assert [failure.id for failure in outer] == [chunk.id]
-    assert outer == inner
+class TestChunkFailures:
+    """A boundary failure names its wrapper and reaches every enclosing block."""
 
+    @pytest.mark.django_db()
+    def test_a_page_boundary_failure_names_its_streamed_wrapper(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        root.mkdir()
+        (root / "layout.djx").write_text(_LAYOUT)
+        write_page(root, "down", _FAILING_PAGE, body="<main>{{ thing }}</main>")
+        (root / "down" / "loading.djx").write_text("<p>wait</p>")
+        (root / "down" / "error.djx").write_text("<p>page failed</p>")
+        with (
+            routed(root, COMPONENT_BACKENDS=COMPONENTS),
+            boundary_errors("render"),
+            recorded_failures() as failures,
+        ):
+            page = read_stream(Client(), "/down/")
+        (failure,) = failures
+        (chunk,) = page.chunks
+        assert failure.addressing == "page"
+        assert failure.id == chunk.id
+        assert f'id="{failure.id}"' in page.shell
 
-@pytest.mark.django_db()
-def test_get_stream_keeps_the_chunk_failure_on_the_response(tmp_path: Path) -> None:
-    with (
-        routed(_down(tmp_path), COMPONENT_BACKENDS=COMPONENTS),
-        boundary_errors("render"),
-        recorded_failures() as outer,
-    ):
-        page = NextClient().get_stream("/down/")
-    assert outer == list(page.response.boundary_failures)
+    @pytest.mark.django_db()
+    def test_a_reloaded_failure_names_the_wrapper_it_morphs(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        folder = root / "_components" / "card"
+        folder.mkdir(parents=True)
+        (folder / "component.py").write_text(_TRIP_FAILING)
+        (folder / "component.djx").write_text("<p>{{ thing }}</p>")
+        (folder / "error.djx").write_text("<p>card failed</p>")
+        (root / "layout.djx").write_text(_LAYOUT)
+        write_page(root, "shop", "x = 1\n", body='{% component "card" sku="a" %}')
+        with (
+            routed(root, COMPONENT_BACKENDS=COMPONENTS),
+            boundary_errors("render"),
+            recorded_failures() as failures,
+        ):
+            reloaded = NextClient().get_boundary("/shop/", "card", sku="b")
+        (failure,) = failures
+        assert reloaded.id == failure.id
+        assert (reloaded.state, reloaded.kind) == ("error", ErrorKind.ERROR)
+        assert reloaded.html == "<p>card failed</p>"
+
+    @pytest.mark.django_db()
+    @pytest.mark.parametrize(
+        "reader",
+        [_plain, _next, _async, _async_next],
+        ids=["read_stream", "get_stream", "aread", "async_get_stream"],
+    )
+    def test_a_chunk_failure_reaches_every_enclosing_block_once(
+        self, tmp_path: Path, reader: Callable[[str], StreamedPage]
+    ) -> None:
+        with (
+            routed(_down(tmp_path), COMPONENT_BACKENDS=COMPONENTS),
+            boundary_errors("render"),
+            recorded_failures() as outer,
+            recorded_failures() as inner,
+        ):
+            page = reader("/down/")
+        (chunk,) = page.chunks
+        assert [failure.id for failure in outer] == [chunk.id]
+        assert outer == inner
+
+    @pytest.mark.django_db()
+    def test_get_stream_keeps_the_chunk_failure_on_the_response(
+        self, tmp_path: Path
+    ) -> None:
+        with (
+            routed(_down(tmp_path), COMPONENT_BACKENDS=COMPONENTS),
+            boundary_errors("render"),
+            recorded_failures() as outer,
+        ):
+            page = NextClient().get_stream("/down/")
+        assert outer == list(page.response.boundary_failures)

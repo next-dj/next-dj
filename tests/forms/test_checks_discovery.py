@@ -68,7 +68,7 @@ class TestFormsChecksDiscoverTheirOwnPages:
             ),
         ):
             warnings = check_wizard_step_field_collisions()
-        assert [warning.id for warning in warnings] == ["next.forms.W007"]
+        assert [warning.id for warning in warnings] == ["next.forms.W017"]
         assert "shared" in warnings[0].msg
 
     def test_page_scoped_wizard_reaches_a_diagnostics_check(

@@ -5,7 +5,6 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth.models import AnonymousUser, User
 from django.template import Context, Engine, Template, TemplateSyntaxError
-from django.test import Client
 
 from next.boundaries.calls import DEFERRALS_KEY, DeferredCall
 from next.boundaries.options import DeferMode
@@ -344,8 +343,7 @@ def guarded_layout(tmp_path: Path) -> Iterator[Path]:
 
 @pytest.mark.django_db()
 @pytest.mark.usefixtures("guarded_layout")
-def test_a_guard_of_the_layout_around_the_page_slot_is_claimed() -> None:
-    client = Client()
+def test_a_guard_of_the_layout_around_the_page_slot_is_claimed(client) -> None:
     client.force_login(User.objects.create_superuser("root", password="pw"))
     with patch.object(component_tags, "TripInput", wraps=TripInput) as minted:
         response = client.get("/home/")

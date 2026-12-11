@@ -1,5 +1,3 @@
-import os
-import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -13,13 +11,11 @@ from next.components import (
     ComponentsBackend,
     ComponentsManager,
     FileComponentsBackend,
-    ModuleCache,
-    ModuleLoader,
     component_extra_roots_from_config,
     components_manager,
+    modules,
     refresh_component_files,
 )
-from next.components.modules import last_load_error
 from tests.support import (
     DUMMY_COMPONENTS_BACKEND,
     DummyComponentsBackend,
@@ -285,22 +281,14 @@ class TestFileComponentsBackend:
         component_py = comp_dir / "component.py"
         component_py.write_text("component = 'card'\n")
 
-        disk_reads: list[Path] = []
-        original_load_from_disk = ModuleLoader._load_from_disk
-
-        def tracking_load_from_disk(self, path):
-            disk_reads.append(path)
-            return original_load_from_disk(self, path)
-
-        with patch.object(ModuleLoader, "_load_from_disk", tracking_load_from_disk):
+        with patch.object(modules, "_execute", wraps=modules._execute) as execute:
             backend = FileComponentsBackend(
                 {**min_component_config, "DIRS": [str(tmp_path)]}
             )
             backend._ensure_loaded()
             backend.import_component_modules()
 
-        reads_for_comp = [p for p in disk_reads if p == component_py]
-        assert len(reads_for_comp) == 1
+        assert [call.args for call in execute.call_args_list] == [(component_py,)]
 
     def test_import_component_modules_imports_lazy_modules(
         self, tmp_path: Path, min_component_config: dict
@@ -320,7 +308,9 @@ class TestFileComponentsBackend:
         ):
             backend = FileComponentsBackend(config)
             with patch.object(
-                backend._module_loader, "load", wraps=backend._module_loader.load
+                backends_mod,
+                "load_component_module",
+                wraps=modules.load_component_module,
             ) as load_spy:
                 paths = backend.import_component_modules()
 
@@ -683,124 +673,3 @@ class TestComponentsManagerLoading:
         b2.get_component.return_value = hit
         _install(mgr, b1, b2)
         assert mgr.get_component("n", Path("/t")) is hit
-
-
-class TestModuleCache:
-    """ModuleCache LRU and dunder methods."""
-
-    def test_lru_evicts_oldest_when_at_capacity(self, tmp_path: Path) -> None:
-        """Adding a new path when full removes the least recently used entry."""
-        cache = ModuleCache(maxsize=2)
-        p1 = tmp_path / "a.py"
-        p2 = tmp_path / "b.py"
-        p3 = tmp_path / "c.py"
-        m1 = types.ModuleType("a")
-        m2 = types.ModuleType("b")
-        m3 = types.ModuleType("c")
-        cache.set(p1, m1)
-        cache.set(p2, m2)
-        cache.get(p1)
-        cache.set(p3, m3)
-        assert p1 in cache
-        assert p3 in cache
-        assert p2 not in cache
-
-    def test_len_and_contains(self, tmp_path: Path) -> None:
-        """__len__ and __contain__ reflect cache keys."""
-        cache = ModuleCache()
-        p = tmp_path / "x.py"
-        assert len(cache) == 0
-        assert p not in cache
-        cache.set(p, types.ModuleType("x"))
-        assert len(cache) == 1
-        assert p in cache
-
-    def test_clear_empties_cache(self, tmp_path: Path) -> None:
-        """Clear removes all entries and access order."""
-        cache = ModuleCache()
-        cache.set(tmp_path / "a.py", types.ModuleType("a"))
-        cache.clear()
-        assert len(cache) == 0
-
-
-class TestModuleLoader:
-    """ModuleLoader disk paths and cache."""
-
-    def test_load_uses_cache_on_second_call(self, tmp_path: Path) -> None:
-        """Second load for the same path does not re-read disk (cache hit updates LRU)."""
-        path = tmp_path / "mod.py"
-        path.write_text("x = 1\n")
-        cache = ModuleCache()
-        loader = ModuleLoader(cache)
-        m1 = loader.load(path)
-        m2 = loader.load(path)
-        assert m1 is m2
-
-    def test_empty_shared_cache_is_kept(self, tmp_path: Path) -> None:
-        """An empty ``ModuleCache`` handed in stays the loader's cache.
-
-        It defines ``__len__``, so a truthiness check would unshare it.
-        """
-        path = tmp_path / "mod.py"
-        path.write_text("x = 1\n")
-        shared = ModuleCache()
-        assert len(shared) == 0
-        loaded = ModuleLoader(shared).load(path)
-        assert loaded is not None
-        assert path in shared
-        assert ModuleLoader(shared).load(path) is loaded
-
-    def test_a_failing_import_is_recorded_for_the_system_check(
-        self, tmp_path: Path
-    ) -> None:
-        """A swallowed import failure is the one a render turns into a bare body."""
-        path = tmp_path / "broken.py"
-        path.write_text("from nowhere_at_all import BRAND\n")
-
-        assert ModuleLoader(ModuleCache()).load(path) is None
-
-        error = last_load_error(path)
-        assert isinstance(error, ImportError)
-
-    def test_a_later_success_clears_the_record(self, tmp_path: Path) -> None:
-        path = tmp_path / "flaky.py"
-        path.write_text("from nowhere_at_all import BRAND\n")
-        ModuleLoader(ModuleCache()).load(path)
-        path.write_text("BRAND = 'ok'\n")
-
-        assert ModuleLoader(ModuleCache()).load(path) is not None
-        assert last_load_error(path) is None
-
-
-class TestModuleLoaderDisk:
-    """ModuleLoader loads from disk the same way the old helper did."""
-
-    def test_success_and_failure(self, tmp_path: Path) -> None:
-        """A valid module loads. Syntax errors yield ``None``."""
-        good = tmp_path / "ok.py"
-        good.write_text("ANSWER = 42\n")
-        loader = ModuleLoader()
-        mod = loader.load(good)
-        assert mod is not None
-        assert mod.ANSWER == 42
-
-        bad = tmp_path / "bad.py"
-        bad.write_text("def x(\n")
-        assert loader.load(bad) is None
-
-    def test_a_suffix_without_a_loader_returns_none(self, tmp_path: Path) -> None:
-        """A file importlib has no loader for yields ``None``."""
-        p = tmp_path / "component.txt"
-        p.write_text("pass\n")
-        assert ModuleLoader(ModuleCache()).load(p) is None
-
-    def test_a_same_second_rewrite_runs_the_new_code(self, tmp_path: Path) -> None:
-        """A same-size rewrite within one second is not served stale bytecode."""
-        p = tmp_path / "component.py"
-        p.write_text("VALUE = 1\n")
-        stamp = p.stat().st_mtime_ns
-        first = ModuleLoader(ModuleCache()).load(p)
-        p.write_text("VALUE = 2\n")
-        os.utime(p, ns=(stamp + 1, stamp + 1))
-        second = ModuleLoader(ModuleCache()).load(p)
-        assert (first.VALUE, second.VALUE) == (1, 2)

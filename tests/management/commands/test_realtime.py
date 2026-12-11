@@ -30,11 +30,11 @@ class PlainBroker(BrokerBackend):
         super().__init__()
         self.inner = MemoryBroker()
 
-    def publish(self, topic, envelope):
-        return self.inner.publish(topic, envelope)
+    def publish(self, topic, envelope, *, gap=0):
+        return self.inner.publish(topic, envelope, gap=gap)
 
-    async def apublish(self, topic, envelope):
-        return self.inner.publish(topic, envelope)
+    async def apublish(self, topic, envelope, *, gap=0):
+        return self.inner.publish(topic, envelope, gap=gap)
 
     def subscribe(self, topics, *, timeout):
         return self.inner.subscribe(topics, timeout=timeout)
@@ -217,7 +217,7 @@ class TestPositions:
     def test_reports_a_misconfigured_broker(self) -> None:
         with (
             _broker("missing.realtime.Backend"),
-            pytest.raises(CommandError, match="Could not import the configured"),
+            pytest.raises(CommandError, match="cannot be imported"),
         ):
             _run("positions", TOPIC)
 

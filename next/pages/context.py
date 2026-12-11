@@ -21,9 +21,9 @@ from next.deps.objects import names_object
 if TYPE_CHECKING:
     import inspect
 
+    from next.assets.serializers import JsContextSerializer
     from next.deps import ResolutionContext
     from next.deps.plan import ParameterFiller, Reach
-    from next.static.serializers import JsContextSerializer
 
 
 _CONTEXT_DEFAULT_UNSET: object = object()

@@ -1,21 +1,20 @@
 """The configured consent backend and the consent each request carries."""
 
 import logging
-from collections.abc import Mapping
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Final, Literal, TypeGuard
 
-from django.conf import settings
 from django.http import HttpRequest
 
+from next.assets.runtime import CONSENT_PAYLOAD_KEY
 from next.backends import SingleBackendManager
 from next.caches import FRAMEWORK, memo
-from next.conf.defaults import DEFAULTS, USER_SETTING
-from next.conf.scopes import scope_value
-from next.conf.settings import fail_loudly
+from next.conf.defaults import AUTO, DEFAULTS
+from next.conf.scopes import scope_setting
+from next.conf.settings import fail_loudly, user_settings
 from next.diagnostics import FailureLog, mark_degraded
 from next.pages.responses import shared_render
 from next.requests import next_of
-from next.static.runtime import CONSENT_PAYLOAD_KEY
 
 from .backends import ConsentBackend
 from .markers import NECESSARY, UNDECIDED, Consent
@@ -48,27 +47,46 @@ consent_backend_manager: SingleBackendManager[ConsentBackend] = SingleBackendMan
 @memo(FRAMEWORK)
 def consent_configured() -> bool:
     """Whether the project sets `CONSENT`, so every page sends `$consent`."""
-    raw = getattr(settings, USER_SETTING, None)
-    return isinstance(raw, dict) and "CONSENT" in raw
+    raw = user_settings()
+    return raw is not None and "CONSENT" in raw
+
+
+def category_names(value: object) -> TypeGuard[Sequence[str]]:
+    """Whether a `CATEGORIES` value is a list or a tuple of non-empty names."""
+    return isinstance(value, list | tuple) and all(
+        isinstance(name, str) and name for name in value
+    )
+
+
+def categories_usable(value: object) -> TypeGuard[Sequence[str]]:
+    """Whether a `CATEGORIES` value lists names, `necessary` among them."""
+    return category_names(value) and NECESSARY in value
+
+
+def render_mode(value: object) -> TypeGuard[bool | Literal["auto"]]:
+    """Whether a `SERVER_RENDER` value is `"auto"`, `True` or `False`."""
+    return isinstance(value, bool) or value == AUTO
 
 
 @memo(FRAMEWORK)
 def consent_categories() -> tuple[str, ...]:
-    """Return the configured categories, `necessary` first whether listed or not."""
-    raw = scope_value("CONSENT", "CATEGORIES")
-    names = (
-        [name for name in raw if isinstance(name, str) and name]
-        if isinstance(raw, list | tuple)
-        else []
+    """Return the configured categories, `necessary` first."""
+    names = scope_setting(
+        "CONSENT",
+        "CATEGORIES",
+        categories_usable,
+        f"a list of category names that holds {NECESSARY!r}",
     )
     return tuple(dict.fromkeys((NECESSARY, *names)))
 
 
 @memo(FRAMEWORK)
 def server_render() -> bool | None:
-    """Return the `SERVER_RENDER` mode, `None` for `"auto"` and anything unusable."""
-    value = scope_value("CONSENT", "SERVER_RENDER")
-    return value if isinstance(value, bool) else None
+    """Return the `SERVER_RENDER` mode, `None` for `"auto"`."""
+    mode = scope_setting(
+        "CONSENT", "SERVER_RENDER", render_mode, "'auto', True or False"
+    )
+    return None if mode == AUTO else mode
 
 
 def get_consent(request: HttpRequest | None) -> Consent:
@@ -230,11 +248,14 @@ FRAMEWORK.attach(consent_backend_manager.reset)
 
 __all__ = [
     "CONSENT_KEYS",
+    "categories_usable",
+    "category_names",
     "consent_backend_manager",
     "consent_categories",
     "consent_configured",
     "consent_payload",
     "get_consent",
+    "render_mode",
     "server_mode",
     "server_render",
 ]

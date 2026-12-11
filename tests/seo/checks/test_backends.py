@@ -21,6 +21,11 @@ class TestSeoSettings:
         assert _check({"SITEMAP_BACKENDS": [DEFAULT]}) == []
         assert _check({}) == []
 
+    def test_a_tuple_passes_and_its_entries_are_checked(self) -> None:
+        assert _check({"SITEMAP_BACKENDS": (DEFAULT,)}) == []
+        messages = _check({"SITEMAP_BACKENDS": (DEFAULT, {"BACKEND": "nope.Nope"})})
+        assert check_ids(messages) == ["next.seo.E013"]
+
     def test_no_scope_or_a_wrong_scope_type_is_left_to_the_settings_check(self) -> None:
         with override_settings(NEXT_FRAMEWORK={}):
             assert check_seo_settings() == []
@@ -34,32 +39,32 @@ class TestSeoSettings:
         assert check_ids(messages) == ["next.conf.E001"]
         assert "NEXT_FRAMEWORK['SEO'] has unknown keys 'SITEMAPS'" in messages[0].msg
 
-    def test_a_backend_list_of_the_wrong_type_is_an_error(self) -> None:
-        messages = _check({"SITEMAP_BACKENDS": {"BACKEND": "x"}})
-        assert check_ids(messages) == ["next.seo.E011"]
-        assert "expected a list of backend entries" in messages[0].msg
+    @pytest.mark.parametrize(
+        ("value", "shown"),
+        [({"BACKEND": "x"}, "a dict"), (["next.seo.PageTreeSitemapBackend"], "a list")],
+        ids=["mapping", "string-entry"],
+    )
+    def test_a_backend_list_of_the_wrong_shape_is_an_error(self, value, shown) -> None:
+        messages = _check({"SITEMAP_BACKENDS": value})
+        assert check_ids(messages) == ["next.seo.E013"]
+        assert messages[0].msg == (
+            "NEXT_FRAMEWORK['SEO']['SITEMAP_BACKENDS'] must be a list or a tuple of "
+            f"mappings, one per backend, got {shown}."
+        )
 
     @pytest.mark.parametrize(
         ("entry", "phrase"),
         [
-            ("next.seo.PageTreeSitemapBackend", "expected a mapping with BACKEND"),
             ({"BACKEND": "nope.Nope"}, "names no usable sitemap backend"),
             ({"BACKEND": "next.seo.SitemapBackend"}, "names no usable sitemap backend"),
             ({"BACKEND": "next.urls.FilePageBackend"}, "names no usable"),
             ({"OPTIONS": {}}, "names no usable sitemap backend"),
             ({**DEFAULT, "OPTIONS": []}, "['OPTIONS'] is [], expected a mapping"),
         ],
-        ids=[
-            "string",
-            "unimportable",
-            "abstract",
-            "wrong-family",
-            "no-backend",
-            "options-list",
-        ],
+        ids=["unimportable", "abstract", "wrong-family", "no-backend", "options-list"],
     )
     def test_an_unusable_entry_is_an_error(self, entry, phrase) -> None:
         messages = _check({"SITEMAP_BACKENDS": [DEFAULT, entry]})
-        assert check_ids(messages) == ["next.seo.E011"]
+        assert check_ids(messages) == ["next.seo.E013"]
         assert "NEXT_FRAMEWORK['SEO']['SITEMAP_BACKENDS'][1]" in messages[0].msg
         assert phrase in messages[0].msg

@@ -5,7 +5,8 @@ import pytest
 from django.template import Engine, Template
 from django.template.base import TextNode
 
-from next.components import ComponentInfo, sources
+from next import djx
+from next.components import ComponentInfo
 from next.components.renderers import TemplateSource
 from next.partial import guards
 from next.partial.guards import Components, bound_zones, guarded_zones
@@ -240,7 +241,7 @@ class TestMemoAndStamps:
     """A verdict is kept per anchor and text, with the files it read and when."""
 
     def test_the_same_anchor_and_text_is_read_once(self, page_file: Path) -> None:
-        with patch.object(sources, "Template", wraps=Template) as compiled:
+        with patch.object(djx, "Template", wraps=djx.Template) as compiled:
             assert _components(page_file, card=GUARDED_CHILDREN).guarding("card")
             assert _components(page_file, card=GUARDED_CHILDREN).guarding("card")
         assert compiled.call_count == 1
@@ -250,7 +251,7 @@ class TestMemoAndStamps:
         for path in (first, second):
             path.parent.mkdir()
             path.write_text("x = 1\n")
-        with patch.object(sources, "Template", wraps=Template) as compiled:
+        with patch.object(djx, "Template", wraps=djx.Template) as compiled:
             for path in (first, second):
                 assert _components(path, card=GUARDED_CHILDREN).guarding("card")
         assert compiled.call_count == 2

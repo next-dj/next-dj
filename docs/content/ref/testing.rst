@@ -3,12 +3,73 @@
 Testing reference
 =================
 
+.. _ref-testing-modules:
+
 Module summary
 --------------
 
 ``next.testing`` exposes a test client, partial envelope decoding, signal recorder, registry isolation, action helpers, HTML utilities, rendering helpers, loaders, patching helpers, dependency context builders, metadata and sitemap assertions, a check on the numbering of an application's check codes, and realtime helpers for the broker, the SSE stream, and the WebSocket.
 ``next.testing.plugin`` sits apart from that surface as an opt-in pytest plugin and is the only module in the package that imports pytest.
 The package imports ``defusedxml`` for ``parse_sitemap``, so it needs the ``testing`` extra, ``next.dj[testing]``.
+
+``next.testing`` groups its helpers into submodules, one per testing job.
+Every helper in the table is importable from the ``next.testing`` package as well as from its own submodule, except ``recorded_failures``, ``HeldFailures``, and ``gated``, which only ``next.testing.boundaries`` holds, and the plugin options and fixtures, which pytest supplies once the plugin is loaded.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 45 40
+
+   * - Submodule
+     - Helpers
+     - Use it for
+   * - ``client``
+     - ``NextClient``, ``AsyncNextClient``, ``envelope_of``, ``PartialEnvelope``, ``ReloadedBoundary``, ``Navigation``, ``declared_layouts``
+     - HTTP against a page or an action, from a sync or an async test, partial zone requests, client router navigations, and structural assertions on a patch envelope.
+   * - ``rendering``
+     - ``render_page``, ``render_component_by_name``
+     - Rendering a page body or a single component without an HTTP round trip.
+   * - ``html``
+     - ``find_anchor``, ``find_form``, ``form_action``, ``form_fields``, ``hidden_fields``, ``init_payload``, ``assert_has_class``, ``assert_missing_class``
+     - Asserting on rendered markup, on a form's target and fields, and on the bootstrap payload.
+   * - ``capture``
+     - ``SignalRecorder``, ``capture_signals``, ``capture_framework_signals``, ``SignalEvent``
+     - Recording signal emissions and reading their payloads.
+   * - ``actions``
+     - ``build_form_for``, ``resolve_action_url``
+     - Validating a form or resolving a dispatch URL without posting.
+   * - ``patching``
+     - ``override_next_settings``, ``override_dependency``, ``override_provider``, ``override_form_action``, ``override_component_backends``, ``patch_asset_collector``, ``AssetCollectorProxy``
+     - Swapping settings, a dependency, a provider, an action, the component backends, or the asset collector for one block.
+   * - ``deps``
+     - ``resolve_call``, ``make_resolution_context``
+     - Unit-testing a custom provider or resolver path.
+   * - ``loaders``
+     - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
+     - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
+   * - ``isolation``
+     - ``reset_framework``
+     - Dropping every backend, memo, and compiled template after mutating settings or files on disk.
+   * - ``metadata``
+     - ``assert_metadata``
+     - Asserting the head tags a page renders, with ``None`` for a tag that must be absent.
+   * - ``seo``
+     - ``parse_sitemap``, ``SitemapUrl``
+     - Reading the URLs a sitemap or a sitemap index response lists.
+   * - ``streaming``, ``boundaries``, ``tokens``
+     - ``read_stream``, ``aread_stream``, ``StreamedPage``, ``StreamedChunk``, ``boundary_errors``, ``boundary_gate``, ``parallel_boundaries``, ``issue_boundary_token``, ``freeze_token_clock``, ``FrozenClock``, ``NoSeal``, ``expire_boundary_token``
+     - Reading a streamed page, holding a deferred job, rendering the error UI of a boundary, and minting tokens, see :ref:`topics-testing-boundaries`.
+   * - ``boundaries`` alone, imported as ``next.testing.boundaries``
+     - ``recorded_failures``, ``HeldFailures``, ``gated``
+     - Recording the failures boundaries contain and holding the jobs of a component by name, see :ref:`topics-testing-boundaries`.
+   * - ``realtime``
+     - ``memory_broker``, ``capture_published``, ``PublishedMessages``, ``SseReader``, ``SseEvent``, ``sse_events``, ``WebSocketCommunicator``, ``MemoryPort``, ``issue_socket_ticket``, ``aissue_socket_ticket``, ``SocketTicket``, ``override_websocket_mount``
+     - Isolating the broker, recording publications, and driving an SSE stream or a WebSocket, see :ref:`topics-testing-realtime`.
+   * - ``ids``
+     - ``code_problems``
+     - Asserting that the check codes an application declares are numbered and named by the rules of its label.
+   * - ``plugin``
+     - ``next_pages``, ``next_components``, ``next_clear_cache``, ``next_client``, ``rendered_boundary_errors``
+     - The pytest ini options, the client fixture, and the fixture that renders the error UI of a failed boundary, once the plugin is loaded.
 
 Public API
 ----------
@@ -20,10 +81,12 @@ Public API
 Pytest plugin
 ~~~~~~~~~~~~~
 
-``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client`` fixture, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
+``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client`` and ``rendered_boundary_errors`` fixtures, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
 
 .. automodule:: next.testing.plugin
    :members:
+
+.. _ref-testing-client:
 
 Client
 ~~~~~~
@@ -31,6 +94,10 @@ Client
 ``NextClient`` extends Django's test client with form-action shortcuts and ``get_zones`` for end to end HTTP tests.
 ``AsyncNextClient`` extends :class:`~django.test.AsyncClient` the same way, holding and re-raising contained failures, with awaitable ``post_action``, ``get_zones``, and ``get_stream``, the last reading through ``aread_stream``, and ``get_action_url``.
 The module also ships ``envelope_of`` and ``PartialEnvelope`` for decoding patch responses.
+``PartialEnvelope`` wraps a raw mapping, or envelope objects through ``PartialEnvelope.from_envelope(envelope)`` or the keyword form ``PartialEnvelope(envelope=envelope)``, and exposes ``version``, ``ops``, and ``assets``, plus ``op_verbs``, ``targets``, ``zone_targets``, ``form_targets``, ``form_meta``, ``toasts``, and ``html_for_zone`` for asserting on the server contract without parsing HTML.
+For a view built from objects, ``data`` serializes once and returns the same mapping on every read.
+``zone_targets`` lists the zone of every op that addresses one, the ``zone`` a ``refresh`` names on itself included, so a published ``Patches(None).refresh(zone="results")`` reads as ``["results"]``.
+``html_for_zone`` raises ``AssertionError`` when no op targets the named zone.
 
 ``NextClient.navigate(path, *, origin=None, layouts=None, prefetch=False, headers=None, **extra)`` sends the request the client router sends for a link from ``origin`` to ``path``, with ``X-Next-Request``, ``X-Next-Navigate``, ``X-Next-Layouts``, ``X-Next-Origin``, and ``Sec-Fetch-Site: same-origin``, and ``X-Next-Prefetch`` when ``prefetch`` is set.
 Without ``layouts`` it loads ``origin`` as a document first and declares the layouts that document shows, and without ``origin`` either it declares none.
@@ -117,11 +184,11 @@ They live in ``next.testing.capture``, which leaves the name ``signals`` to the 
 Isolation
 ~~~~~~~~~
 
-``reset_registries`` and its narrower variants clear the framework registries between tests.
-``reset_form_registration_state`` additionally clears the registration diagnostics and the cached wizard backend.
-``reset_scripts`` drops every discovered ``scripts.py`` and ``reset_seo`` the discovered SEO sources and the ``@sitemap.items`` registrations, for a test that rewrites a source, since outside ``DEBUG`` each one is read once.
-``reset_failure_logs`` makes every failure the framework contained log again, for a test that asserts on a log record whatever ran before it.
-``reset_check_caches`` drops every per-run system-check cache, for a test that runs checks after rewriting the page or component tree in place, see :doc:`system-checks`.
+``reset_framework`` puts the framework back in the state a freshly configured process holds.
+It moves the ``FRAMEWORK`` and ``ROUTES`` sources of ``next.caches`` and the ``CHECK_RUN`` source of ``next.checks.common``, so every backend, settings memo, route scan, discovered ``scripts.py`` and SEO source, failure log, and per-run check cache attached to them is dropped.
+It also drops the compiled page and component templates, the page registrations, and the asset kinds, placeholders, and stems a test added, and registers the default ones again.
+Registrations a module makes on import stay, since nothing imports that module again.
+A test calls it after rewriting a source on disk, after running checks against a tree it changed in place, or before asserting on a failure log that an earlier test already wrote, see :doc:`system-checks`.
 
 .. automodule:: next.testing.isolation
    :members:
@@ -129,7 +196,7 @@ Isolation
 Check codes
 ~~~~~~~~~~~
 
-``code_problems`` lists the faults of a module of ``CheckCode`` constants, for a project to assert in its own suite that its codes keep one label and a numbering without gaps, see :doc:`/content/howto/declare-your-own-check-codes`.
+``code_problems`` lists the faults of a module of ``CheckCode`` constants, for a project to assert in its own suite that its codes keep one label and one constant per id, see :doc:`/content/howto/declare-your-own-check-codes`.
 It lives in ``next.testing.ids`` and, like the rest of the package, needs the ``testing`` extra.
 
 .. automodule:: next.testing.ids
@@ -155,6 +222,7 @@ A form action answers ``POST``, which the default ``TRANSACTIONS["UNSAFE"] = "au
 A test that posts an action therefore needs database access even when the action touches no table, the ``db`` fixture or ``@pytest.mark.django_db`` under pytest-django, which otherwise refuses the ``BEGIN`` with ``Database access not allowed``.
 An action declared with ``@action(atomic="writes")`` or ``Meta.atomic = "writes"`` opens its transaction right before its first write, so a test of an action that touches no table needs no database.
 An action that never reaches the database also opts out with ``@action(atomic=False)`` or ``Meta.atomic = False`` on its form, and a test opts its whole block out through the scope, with ``False`` or ``"writes"``.
+The signals, the success flash, and the draft clearing an action owes run once its transaction commits, so a test inside the transaction of the ``db`` fixture runs them through ``django_capture_on_commit_callbacks(execute=True)``, see :ref:`topics-testing-on-commit`.
 
 .. code-block:: python
 
@@ -170,7 +238,7 @@ Rendering
 
 ``render_page`` and ``render_component_by_name`` render a single page or component without an HTTP round trip.
 ``at`` drives visibility and seeds the ambient path the body composes from, so a nested ``{% component %}`` resolves from it as well, the way a field component does under :ref:`topics-forms-field-components-composition`.
-The ``collector`` keyword takes a ``StaticCollector`` that catches the co-located assets of the component itself and of anything it nests, which is the one ambient value ``context`` cannot state without naming a private key.
+The ``collector`` keyword takes an ``AssetCollector`` that catches the co-located assets of the component itself and of anything it nests, which is the one ambient value ``context`` cannot state without naming a private key.
 The ``page_module_path`` keyword names the ``page.py`` a page-scoped ``{% form %}`` or ``{% action_url %}`` in the body resolves against.
 A ``context`` entry naming a seeded key wins over the seed, so a test that wants a different ambient value states it there.
 
@@ -180,9 +248,26 @@ A ``context`` entry naming a seeded key wins over the seed, so a test that wants
 Loaders
 ~~~~~~~
 
-``eager_load_components``, ``eager_load_pages``, and ``clear_loaded_dirs`` force-import or reset the per-directory memoisation of ``page.py`` and ``component.py`` modules in tests.
-``eager_load_pages`` runs each ``page.py`` through the loader a request uses, so a page never executes as a second module that registers its actions again, and a broken page raises ``PageModuleImportError`` with the original exception as its cause.
-``clear_loaded_dirs`` drops the loaded modules with the directory memo, so the next call executes the files afresh.
+``eager_load_components`` and ``eager_load_pages`` force-import the ``component.py`` and ``page.py`` modules of a test project, and ``reset_loaded_pages`` drops the loaded page modules.
+``eager_load_pages`` runs each ``page.py`` through the loader a request uses, so a page never executes as a second module that registers its actions again, a repeat call executes nothing, and a broken page raises ``PageModuleImportError`` with the original exception as its cause.
+``reset_loaded_pages`` drops the loaded page modules with the page scan, so the next call executes the files afresh.
+
+``loaded_module(path)`` returns the module the framework runs for a ``page.py`` or a ``component.py``, so a unit test calls the functions of the module a request uses instead of executing the file a second time under another name with ``importlib``.
+A ``page.py`` comes from the page loader and a ``component.py`` from the module loader of the component render, each executed once and reused on the next call.
+A file that fails to import raises ``PageModuleImportError`` or ``ComponentModuleImportError`` with the original exception as its cause, a missing file raises ``FileNotFoundError``, and any other file name raises ``ValueError``.
+
+.. code-block:: python
+
+   from pathlib import Path
+
+   from next.testing import loaded_module
+
+   CARD = Path(__file__).parent.parent / "shop" / "pages" / "_components" / "card" / "component.py"
+
+
+   def test_the_card_formats_the_price():
+       card = loaded_module(CARD)
+       assert card.price_label(1250) == "12.50"
 
 .. automodule:: next.testing.loaders
    :members:
@@ -196,10 +281,34 @@ HTML utilities
 .. automodule:: next.testing.html
    :members:
 
+.. _ref-testing-patching:
+
 Patching
 ~~~~~~~~
 
-The ``override_*`` context managers and ``patch_static_collector`` swap framework wiring for the duration of a block.
+The ``override_*`` context managers and ``patch_asset_collector`` swap framework wiring for the duration of a block.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Helper
+     - Effect
+   * - ``override_next_settings``
+     - Temporarily override ``NEXT_FRAMEWORK`` keys.
+   * - ``override_dependency``
+     - Temporarily replace a named dependency value.
+   * - ``override_provider``
+     - Temporarily register a parameter provider.
+   * - ``override_form_action``
+     - Temporarily register a form action.
+   * - ``override_component_backends``
+     - Temporarily swap the component backend configs.
+   * - ``patch_asset_collector``
+     - Temporarily swap the asset collector implementation.
+   * - ``AssetCollectorProxy``
+     - Handle exposing the collector most recently built inside the patch.
+
 
 .. automodule:: next.testing.patching
    :members:
@@ -399,9 +508,10 @@ Streamed shells
 
 ``NextClient.get_stream(url)`` and ``read_stream(client, url)`` read a streamed page whole into a ``StreamedPage``, sending the request as a threaded worker serves it, and ``aread_stream`` does the same with an async client.
 A ``StreamedPage`` holds the ``shell``, the ``chunks`` as ``StreamedChunk`` values, and ``final_html()``, the shell with every chunk applied as a browser applies it, and ``boundary(key)`` or ``boundary(page=directory)`` returns the chunk of one boundary.
+``tail`` holds the document after the last chunk, ``ended`` tells whether the stream reached its end marker, ``cut`` whether the body stopped before its end, a frame cut mid-way included, and ``response`` is the streamed response the page was read from.
 ``key`` is the wire id, the stable ``data-next-boundary-key``, or the component name, and ``page`` names a page boundary by the directory of its ``loading.djx``, an absolute path or one relative to ``BASE_DIR``, as ``boundary_gate(page=...)`` does.
 The names come from ``boundary_settled``, which ``get_stream``, ``read_stream``, ``aread_stream``, and the ``stream`` of a ``Navigation`` record while they read.
-A ``StreamedChunk`` holds the ``id`` of the wrapper, the ``boundary`` it settles, its ``state``, ``ready`` or ``error``, the ``ErrorKind`` of a failure as ``kind``, the ``digest``, and the ``html`` that fills the wrapper.
+A ``StreamedChunk`` holds the ``id`` of the wrapper, the ``boundary`` it settles, its ``state``, ``ready`` or ``error``, the ``ErrorKind`` of a failure as ``kind``, the ``digest``, the ``html`` that fills the wrapper, and ``parent``, the wire id of the boundary that nests this one, ``None`` for a boundary of the shell.
 A name that two chunks share, as two calls of one component do, raises ``LookupError`` that lists each wire id with its key, and a boundary no chunk settles raises ``LookupError`` too.
 A streamed response writes its shell before any job runs, and a gate makes the order of the reads deterministic as well.
 ``boundary_gate(..., after_shell=True)`` lets ``get_stream`` and ``aread_stream`` release the gate once they hold the shell, so the boundary always shows its loading UI in ``shell`` and its content arrives in its chunk.
@@ -429,7 +539,7 @@ A test that checks state between the shell and the chunks reads ``streaming_cont
 ``expire_boundary_token(request, claims, *, tokens=())`` mints one whose lifetime ended a second before now, or at the epoch for a backend other than the shipped stack.
 ``freeze_token_clock(at)`` holds the clock every token reads at the Unix second ``at`` inside the block and yields the ``FrozenClock``.
 ``NoSeal`` is a token seal that protects nothing, so a test that names ``"next.testing.NoSeal"`` in ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` reads the claims of its tokens, and :checkcode:`next.defer.E001` refuses it while ``DEBUG`` is off.
-``reset_failure_logs``, under `Isolation`_, makes a repeated failure log again.
+``reset_framework``, under `Isolation`_, makes a repeated failure log again.
 
 ``gated(name)`` holds every job of the component ``name`` inside the block and yields the ``ComponentGate`` that ``boundary_gate(component=name)`` yields, with its ``wait()`` and ``release()``.
 

@@ -8,20 +8,23 @@ from django.core.exceptions import ImproperlyConfigured
 from django.urls import URLPattern, URLResolver, get_resolver
 
 from next.checks import NEXT, CheckCode, register
-from next.checks.common import errors_for_unknown_keys, get_route_manager
-from next.conf.defaults import USER_SETTING
+from next.conf.checks import errors_for_unknown_keys
 from next.conf.scopes import scope_value
+from next.conf.settings import user_settings
+from next.discovery import get_route_manager
 from next.pages.loaders import load_python_module_memo
 from next.pages.scan import iter_existing_scanned_pages
 
-from .backends import BrokerBackend, MemoryBroker
+from .backends import BrokerBackend, MemoryBroker, valid_broker_options
 from .binding import binding_class
 from .codes import (
     E_REALTIME_BROKER_BACKEND_INVALID,
     E_REALTIME_BROKER_NOT_A_MAPPING,
     E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING,
+    E_REALTIME_CONNECTIONS_INVALID,
     E_REALTIME_HANDLER_DUPLICATE,
     E_REALTIME_HANDLER_PATTERN_INVALID,
+    E_REALTIME_HANDLER_POOL_INVALID,
     E_REALTIME_HANDLERS_INVALID,
     E_REALTIME_HEARTBEAT_INVALID,
     E_REALTIME_INTROSPECTION_TOKEN_MISSING,
@@ -45,6 +48,7 @@ from .codes import (
     E_REALTIME_UPSTREAM_NOT_A_MAPPING,
     E_REALTIME_UPSTREAM_RATE_INVALID,
     E_REALTIME_UPSTREAM_TIMEOUT_INVALID,
+    E_REALTIME_WORKER_POOL_INVALID,
     E_REALTIME_WS_PATH_INVALID,
     W_REALTIME_BROKER_PROCESS_LOCAL,
     W_REALTIME_PRESENCE_BROKER_UNAWARE,
@@ -55,12 +59,14 @@ from .frames import MAX_INBOUND_BYTES
 from .handlers import (
     MAX_NAME_LENGTH,
     MAX_PATTERN_LENGTH,
-    Route,
+    EventRoute,
     handler_registry,
     valid_modules,
     valid_name,
 )
 from .limits import (
+    CONNECTIONS_KEYS,
+    HANDLER_POOL_KEYS,
     MAX_BURST,
     MAX_CONCURRENCY,
     MAX_RATE,
@@ -68,11 +74,17 @@ from .limits import (
     MAX_TIMEOUT,
     TUNNEL_KEYS,
     UPSTREAM_KEYS,
+    WORKER_POOL_KEYS,
     valid_burst,
     valid_concurrency,
+    valid_connection_cap,
+    valid_handshake_burst,
+    valid_handshake_rate,
     valid_heartbeat,
     valid_max_bytes,
+    valid_pool_size,
     valid_rate,
+    valid_reconnect,
     valid_reply_bytes,
     valid_timeout,
 )
@@ -98,6 +110,7 @@ from .roster import (
 )
 from .tickets import MAX_TICKET_AGE, valid_ticket_age, valid_ws_path
 from .topics import TopicStream
+from .transports import valid_transports
 from .views import TicketIntrospectionView
 
 
@@ -117,7 +130,37 @@ _REALTIME_KEYS = frozenset(
         "HANDLERS",
         "UPSTREAM",
         "TUNNEL",
+        "HANDLER_POOL",
+        "WORKER_POOL",
+        "CONNECTIONS",
     }
+)
+_SECTIONS: tuple[
+    tuple[str, frozenset[str], Mapping[str, Callable[[object], bool]], CheckCode], ...
+] = (
+    (
+        "HANDLER_POOL",
+        HANDLER_POOL_KEYS,
+        {"SIZE": valid_pool_size, "SHARE": valid_pool_size},
+        E_REALTIME_HANDLER_POOL_INVALID,
+    ),
+    (
+        "WORKER_POOL",
+        WORKER_POOL_KEYS,
+        {"SIZE": valid_pool_size},
+        E_REALTIME_WORKER_POOL_INVALID,
+    ),
+    (
+        "CONNECTIONS",
+        CONNECTIONS_KEYS,
+        {
+            "MAX": valid_connection_cap,
+            "RATE": valid_handshake_rate,
+            "BURST": valid_handshake_burst,
+            "RECONNECT": valid_reconnect,
+        },
+        E_REALTIME_CONNECTIONS_INVALID,
+    ),
 )
 
 
@@ -127,8 +170,8 @@ def check_realtime_settings(*args: object, **kwargs: object) -> list[CheckMessag
 
     A missing `REALTIME` key still runs the checks against the defaults.
     """
-    raw = getattr(settings, USER_SETTING, None)
-    realtime = raw.get("REALTIME", {}) if isinstance(raw, dict) else {}
+    raw = user_settings()
+    realtime = {} if raw is None else raw.get("REALTIME", {})
     if realtime is None:
         realtime = {}
     if not isinstance(realtime, Mapping):
@@ -169,6 +212,7 @@ def check_realtime_settings(*args: object, **kwargs: object) -> list[CheckMessag
     errors.extend(_handler_module_errors(realtime))
     errors.extend(_upstream_errors(realtime))
     errors.extend(_tunnel_errors(realtime))
+    errors.extend(_section_errors(realtime))
     errors.extend(_broker_errors(broker))
     errors.extend(_presence_warnings(realtime, broker))
     errors.extend(_deployment_warnings(realtime))
@@ -291,8 +335,7 @@ def _presence_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
 
 def _handler_module_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     """Require `HANDLERS` to be None or a list of dotted module names."""
-    modules = realtime.get("HANDLERS")
-    if modules is None or valid_modules(modules):
+    if valid_modules(realtime.get("HANDLERS")):
         return []
     return [
         E_REALTIME_HANDLERS_INVALID.emit(
@@ -417,6 +460,30 @@ def _tunnel_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     return errors
 
 
+def _section_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
+    """Report each pool or connection section with an unknown key or a bad value."""
+    errors: list[CheckMessage] = []
+    for section, keys, rules, code in _SECTIONS:
+        if section not in realtime:
+            continue
+        value = realtime[section]
+        where = f"{_PREFIX}['{section}']"
+        if not isinstance(value, Mapping) or not set(value) <= keys:
+            errors.append(
+                code.emit(
+                    f"{where} must be a mapping of {', '.join(sorted(keys))}.",
+                    obj=settings,
+                )
+            )
+            continue
+        errors.extend(
+            code.emit(f"{where}['{key}'] is out of range.", obj=settings)
+            for key, valid in rules.items()
+            if key in value and not valid(value[key])
+        )
+    return errors
+
+
 def _presence_warnings(
     realtime: Mapping[str, object], broker: Mapping[str, object]
 ) -> list[CheckMessage]:
@@ -444,26 +511,15 @@ def _presence_warnings(
 
 def _transport_errors(realtime: Mapping[str, object]) -> list[CheckMessage]:
     """Validate the explicit transport list or tuple the runtime reads."""
-    transports = realtime.get("TRANSPORTS")
-    if transports is None:
+    if valid_transports(realtime.get("TRANSPORTS")):
         return []
-    if (
-        not isinstance(transports, list | tuple)
-        or not transports
-        or any(
-            not isinstance(item, str) or item not in {"sse", "ws"}
-            for item in transports
+    return [
+        E_REALTIME_TRANSPORTS_INVALID.emit(
+            f"{_PREFIX}['TRANSPORTS'] must be a unique non-empty list or tuple of "
+            "only 'sse' and 'ws'.",
+            obj=settings,
         )
-        or len(set(transports)) != len(transports)
-    ):
-        return [
-            E_REALTIME_TRANSPORTS_INVALID.emit(
-                f"{_PREFIX}['TRANSPORTS'] must be a unique non-empty list or tuple of "
-                "only 'sse' and 'ws'.",
-                obj=settings,
-            )
-        ]
-    return []
+    ]
 
 
 def _deployment_warnings(realtime: Mapping[str, object]) -> list[CheckMessage]:
@@ -484,7 +540,7 @@ def _broker_errors(broker: Mapping[str, object]) -> list[CheckMessage]:
     )
     backend_class = _broker_class(broker)
     options = broker.get("OPTIONS")
-    if options is not None and not isinstance(options, Mapping):
+    if not valid_broker_options(options):
         errors.append(
             E_REALTIME_BROKER_OPTIONS_NOT_A_MAPPING.emit(
                 f"{_PREFIX}['BROKER']['OPTIONS'] must be a mapping.", obj=settings
@@ -534,7 +590,7 @@ def _broker_class(broker: Mapping[str, object]) -> type[BrokerBackend] | None:
     """Resolve the class the broker manager would build, None when it cannot."""
     try:
         return broker_class(broker)
-    except ImproperlyConfigured:
+    except (ImproperlyConfigured, ImportError):
         return None
 
 
@@ -569,8 +625,8 @@ def check_shared_broker(*args: object, **kwargs: object) -> list[CheckMessage]:
 
 def _realtime_in_use() -> bool:
     """Whether the project configures, routes, handles or streams realtime topics."""
-    raw = getattr(settings, USER_SETTING, None)
-    if isinstance(raw, Mapping) and raw.get("REALTIME"):
+    raw = user_settings()
+    if raw is not None and raw.get("REALTIME"):
         return True
     return len(handler_registry) > 0 or _routes_tickets() or _streams_topics()
 
@@ -612,7 +668,7 @@ def _introspection(view: Callable[..., object]) -> bool:
 
 @register(NEXT, deploy=True)
 def check_broker_deployment(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Report the selected broker's deploy warnings, `next.realtime.W008` for Redis."""
+    """Report the deploy warnings the selected broker class names for its options."""
     broker = scope_value("REALTIME", "BROKER")
     if not isinstance(broker, Mapping):
         return []
@@ -648,7 +704,7 @@ def check_upstream_handlers(*args: object, **kwargs: object) -> list[CheckMessag
     return messages
 
 
-def _invalid_route(entry: Route) -> str:
+def _invalid_route(entry: EventRoute) -> str:
     """Describe why a route can never match."""
     if not valid_name(entry.name):
         return (
@@ -663,7 +719,7 @@ def _invalid_route(entry: Route) -> str:
     )
 
 
-def _handler_label(entry: Route) -> str:
+def _handler_label(entry: EventRoute) -> str:
     """Return the dotted name of a route's handler."""
     handler = entry.handler
     module = getattr(handler, "__module__", None) or "?"

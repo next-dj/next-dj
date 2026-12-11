@@ -20,7 +20,7 @@ from django.http.multipartparser import MultiPartParserError
 
 from next.conf.boundaries import boundary_settings
 from next.diagnostics import INTENDED_EXCEPTIONS
-from next.ports import static_assets_slot
+from next.ports import assets_slot
 from next.utils import is_within, resolve_base_dir
 
 
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.static.collector import StaticCollector
+    from next.assets.collector import AssetCollector
 
     from .calls import Addressing
 
@@ -113,7 +113,7 @@ class Boundary:
     name: str
     addressing: Addressing
     request: HttpRequest | None = None
-    collector: StaticCollector | None = None
+    collector: AssetCollector | None = None
     started: bool = False
     owner: Hashable | None = None
     site: str = ""
@@ -188,7 +188,7 @@ def shown_kind(kind: ErrorKind, *, opaque: bool) -> ErrorKind:
 
 def retry_loads() -> bool:
     """Return whether the runtime script loads, which every retry needs."""
-    return static_assets_slot.get().runtime_loads()
+    return assets_slot.get().runtime_loads()
 
 
 def unrun_error(kind: ErrorKind) -> BoundaryFailure:

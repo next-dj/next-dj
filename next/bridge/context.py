@@ -11,16 +11,15 @@ from contextlib import suppress
 from functools import partial
 from typing import Any
 
-from .deadline import remaining
+from .deadline import due
 from .hops import InlineExecutor, hop_on
 from .loop import launch, listed, running_loop
-from .request import RequestThreadExecutor, arrive_on, request_executor
+from .request import RequestThreadExecutor, arrive_on, request_executor, wait
 
 
 _RESTORE_ON_LOOP = (
     "You cannot restore a context onto a thread running an event loop - await it there."
 )
-_LATE = "The deadline passed before the snapshot was restored on this thread."
 
 
 def _idle() -> None:
@@ -63,7 +62,7 @@ class ContextSnapshot:
     def restore(self) -> contextvars.Context:
         """Return the snapshot restored on this thread by a hop from a loop, kept after.
 
-        It waits until the current deadline at most and refuses a thread running a loop.
+        It waits until the deadline of `due` at most, and refuses a loop thread.
         """
         found = self.get()
         if found is not None:
@@ -71,13 +70,11 @@ class ContextSnapshot:
         if running_loop() is not None:
             raise RuntimeError(_RESTORE_ON_LOOP)
         arrived: Future[contextvars.Context] = Future()
+        until = due()
         with request_executor() as executor:
-            arrived.add_done_callback(lambda _: executor.wake())
             context = self.context.copy()
             launch(partial(_begin, executor, arrived, context))
-            executor.serve(arrived, remaining())
-        if not arrived.done():
-            raise TimeoutError(_LATE)
+            wait(arrived, until=until)
         return self.keep(arrived.result())
 
     async def arestore(self) -> contextvars.Context:

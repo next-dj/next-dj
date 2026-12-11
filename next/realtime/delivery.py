@@ -1,120 +1,88 @@
 """Publish subscriber-safe patch envelopes to realtime topics and read who is there."""
 
-import json
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import replace
-from typing import Literal, cast, overload
+from collections.abc import Callable
+from typing import Literal, overload
 
-from asgiref.sync import async_to_sync
-from django.db import transaction
-
-from next.introspect import is_async_callable
+from next import transactions
+from next.caches import FORK, FRAMEWORK, lock
 from next.partial.envelope import Envelope
-from next.partial.headers import partial_intent
 from next.partial.patches import Patches
 
-from .errors import TopicPayloadError
-from .lifecycle import apublished, published
+from .backends import BrokerBackend
+from .lifecycle import apublished, log_failures, published
 from .manager import broker_manager
 from .messages import Message, validate_topic
-from .pool import run_detached
+from .outbox import prepare
 from .roster import Presence, presence_broker
+from .signals import publish_failed
 
 
 logger = logging.getLogger(__name__)
 
-_ALLOWED_OPS = frozenset({"refresh", "event", "toast", "remove"})
-_TRANSFORM_FAILED = "Realtime transform failed on %s seq %s, skipping it"
 
+class Gaps:
+    """The numbers each topic owes its subscribers for publishes that failed here.
 
-def _prepare(patches: object) -> Envelope:
-    """Build an envelope, stamp request echo metadata, and validate its wire form."""
-    if isinstance(patches, Patches):
-        envelope = patches.envelope()
-        if envelope.request_id is None and patches.request is not None:
-            request_id = partial_intent(patches.request).request_id
-            if request_id is not None:
-                envelope = replace(envelope, request_id=request_id)
-    elif isinstance(patches, Envelope):
-        envelope = patches
-    else:
-        msg = "publish() requires a Patches builder or partial Envelope."
-        raise TypeError(msg)
-
-    return _validate_topic_payload(envelope)
-
-
-def _validate_topic_payload(envelope: Envelope) -> Envelope:
-    """Validate and detach JSON data before deferred publication can retain it."""
-    if envelope.assets:
-        reason = "assets are not allowed"
-        raise TopicPayloadError(reason)
-    if envelope.form is not None:
-        reason = "form metadata is not allowed"
-        raise TopicPayloadError(reason)
-    if envelope.csrf is not None:
-        reason = "CSRF metadata is not allowed"
-        raise TopicPayloadError(reason)
-    for patch in envelope.ops:
-        if patch.op not in _ALLOWED_OPS:
-            reason = f"patch operation {patch.op!r} is not allowed"
-            raise TopicPayloadError(reason)
-        if patch.html is not None:
-            reason = f"patch operation {patch.op!r} carries HTML"
-            raise TopicPayloadError(reason)
-    try:
-        snapshot = json.loads(json.dumps(envelope.as_dict(), allow_nan=False))
-    except (TypeError, ValueError) as exc:
-        reason = "the envelope is not JSON serializable"
-        raise TopicPayloadError(reason) from exc
-    return Envelope.from_dict(snapshot)
-
-
-type _Transform = Callable[[Message], object]
-type _AsyncTransform = Callable[[Message], Awaitable[object]]
-
-
-def _applied(message: Message, result: object) -> Message | None:
-    """Return the message carrying a transform result, None for a skip."""
-    return None if result is None else replace(message, envelope=_prepare(result))
-
-
-def transformed(message: Message, transform: _Transform) -> Message | None:
-    """Return the message a subscriber transform makes of it, None for a skip.
-
-    A transform that raises or returns an unsafe payload skips the message it failed on.
+    The next publish from this process skips them, so subscribers see a gap and resync.
     """
-    try:
-        if is_async_callable(transform):
-            result = async_to_sync(cast("_AsyncTransform", transform))(message)
-        else:
-            result = transform(message)
-        return _applied(message, result)
-    except Exception:
-        logger.exception(_TRANSFORM_FAILED, message.topic, message.seq)
-        return None
+
+    __slots__ = ("_lock", "_owed")
+
+    def __init__(self) -> None:
+        """Start owing nothing."""
+        self._lock = lock()
+        self._owed: dict[str, int] = {}
+
+    def take(self, topic: str) -> int:
+        """Return and clear the numbers a topic owes."""
+        with self._lock:
+            return self._owed.pop(topic, 0)
+
+    def owe(self, topic: str, count: int) -> None:
+        """Record `count` numbers a topic owes, added to any it owed already."""
+        with self._lock:
+            self._owed[topic] = self._owed.get(topic, 0) + count
+
+    def forget(self) -> None:
+        """Owe nothing, as a forked child or once the broker's streams start over."""
+        self._lock = lock()
+        self._owed = {}
 
 
-async def atransformed(message: Message, transform: _Transform) -> Message | None:
-    """Return the transformed message, awaiting an async transform on the event loop.
+gaps = Gaps()
+FORK.attach(gaps.forget)
+FRAMEWORK.attach(gaps.forget)
 
-    A sync transform runs on the shared pool, so it never blocks the loop.
+
+def _failed(
+    topic: str, envelope: Envelope, owed: int, error: Exception, *, deferred: bool
+) -> None:
+    """Owe a failed publish to the topic and send `publish_failed`."""
+    gaps.owe(topic, owed + 1)
+    responses = publish_failed.send_robust(
+        sender=BrokerBackend,
+        topic=topic,
+        envelope=envelope,
+        error=error,
+        deferred=deferred,
+    )
+    log_failures("publish_failed", responses, "topic", topic)
+
+
+def _publish_now(topic: str, envelope: Envelope, *, deferred: bool) -> Message:
+    """Publish once, send `message_published` after the broker accepts it, return it.
+
+    A failure owes the topic a number and sends `publish_failed` before it raises.
     """
-    if not is_async_callable(transform):
-        return await run_detached(transformed, message, transform)
+    owed = gaps.take(topic)
     try:
-        result = await cast("_AsyncTransform", transform)(message)
-        return _applied(message, result)
-    except Exception:
-        logger.exception(_TRANSFORM_FAILED, message.topic, message.seq)
-        return None
-
-
-def _publish_now(topic: str, envelope: Envelope) -> Message:
-    """Publish once, send `message_published` after the broker accepts it, return it."""
-    backend = broker_manager.get()
-    return published(backend, backend.publish(topic, envelope))
+        backend = broker_manager.get()
+        message = backend.publish(topic, envelope, gap=owed)
+    except Exception as error:
+        _failed(topic, envelope, owed, error, deferred=deferred)
+        raise
+    return published(backend, message)
 
 
 def _deferred(topic: str, envelope: Envelope) -> Callable[[], None]:
@@ -124,7 +92,7 @@ def _deferred(topic: str, envelope: Envelope) -> Callable[[], None]:
     """
 
     def deliver() -> None:
-        _publish_now(topic, envelope)
+        _publish_now(topic, envelope, deferred=True)
 
     deliver.__qualname__ = f"publish({topic!r})"
     return deliver
@@ -162,10 +130,10 @@ def publish(
     A deferred broker failure is logged by Django instead of failing a committed write.
     """
     validated_topic = validate_topic(topic)
-    envelope = _prepare(patches)
+    envelope = prepare(patches)
     if not on_commit:
-        return _publish_now(validated_topic, envelope)
-    transaction.on_commit(
+        return _publish_now(validated_topic, envelope, deferred=False)
+    transactions.on_commit(
         _deferred(validated_topic, envelope), using=using, robust=True
     )
     return None
@@ -174,9 +142,15 @@ def publish(
 async def apublish(topic: str, patches: Patches | Envelope) -> Message:
     """Publish safe patch instructions through the broker's async API."""
     validated_topic = validate_topic(topic)
-    envelope = _prepare(patches)
-    backend = await broker_manager.aget()
-    return await apublished(backend, await backend.apublish(validated_topic, envelope))
+    envelope = prepare(patches)
+    owed = gaps.take(validated_topic)
+    try:
+        backend = await broker_manager.aget()
+        message = await backend.apublish(validated_topic, envelope, gap=owed)
+    except Exception as error:
+        _failed(validated_topic, envelope, owed, error, deferred=False)
+        raise
+    return await apublished(backend, message)
 
 
 def presence(topic: str) -> Presence:
@@ -191,11 +165,4 @@ async def apresence(topic: str) -> Presence:
     return await broker.apresence(validate_topic(topic))
 
 
-__all__ = [
-    "apresence",
-    "apublish",
-    "atransformed",
-    "presence",
-    "publish",
-    "transformed",
-]
+__all__ = ["Gaps", "apresence", "apublish", "gaps", "presence", "publish"]

@@ -1,6 +1,7 @@
 from collections.abc import Callable
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.test import RequestFactory, override_settings
 from django.utils.functional import Promise
@@ -22,7 +23,7 @@ from next.pages.metadata.scope import (
     site_segment,
     site_tier,
 )
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import next_framework_settings_stand_in
 
 
@@ -31,25 +32,32 @@ def _live_only(request: HttpRequest | None) -> bool:
 
 
 class TestMetadataOptions:
-    """The upper-case options are read leniently beside the defaults."""
+    """The upper-case options are read beside the defaults, a misfit refused."""
 
     def test_default_options(self) -> None:
         assert metadata_options() == MetadataOptions(canonical_query=())
 
     def test_options_are_read_from_the_scope(self) -> None:
-        scope = {"CANONICAL_QUERY": ["page", 1, "sort"]}
+        scope = {"CANONICAL_QUERY": ["page", "sort"]}
         with override_settings(NEXT_FRAMEWORK={"METADATA": scope}):
             options = metadata_options()
         assert options == MetadataOptions(canonical_query=("page", "sort"))
 
     @pytest.mark.parametrize(
         "scope",
-        [{"CANONICAL_QUERY": "page"}, {"CANONICAL_QUERY": 1}],
-        ids=["query_is_a_string", "query_is_an_int"],
+        [
+            {"CANONICAL_QUERY": "page"},
+            {"CANONICAL_QUERY": 1},
+            {"CANONICAL_QUERY": ["page", 1]},
+        ],
+        ids=["query_is_a_string", "query_is_an_int", "query_holds_an_int"],
     )
-    def test_unusable_values_fall_back(self, scope: dict[str, object]) -> None:
-        with override_settings(NEXT_FRAMEWORK={"METADATA": scope}):
-            assert metadata_options() == MetadataOptions()
+    def test_unusable_values_are_refused(self, scope: dict[str, object]) -> None:
+        with (
+            override_settings(NEXT_FRAMEWORK={"METADATA": scope}),
+            pytest.raises(ImproperlyConfigured, match="CANONICAL_QUERY"),
+        ):
+            metadata_options()
 
 
 class TestSiteSegment:
@@ -179,9 +187,12 @@ class TestSiteSegment:
         ):
             assert site_segment().metadata.site_name == "Own"
 
-    def test_a_non_mapping_defaults_value_folds_to_an_empty_segment(self) -> None:
-        with override_settings(NEXT_FRAMEWORK={"METADATA": {"DEFAULTS": "x"}}):
-            assert site_segment() == Segment(SITE_SOURCE)
+    def test_a_non_mapping_defaults_value_is_refused(self) -> None:
+        with (
+            override_settings(NEXT_FRAMEWORK={"METADATA": {"DEFAULTS": "x"}}),
+            pytest.raises(ImproperlyConfigured, match="a mapping of metadata keys"),
+        ):
+            site_segment()
 
     def test_a_non_mapping_scope_folds_to_an_empty_segment(
         self, monkeypatch: pytest.MonkeyPatch
@@ -228,7 +239,7 @@ class TestForgetMetadataScope:
 
     @pytest.mark.parametrize(
         "reset",
-        [forget_metadata_scope, next_framework_settings.reload, reset_check_caches],
+        [forget_metadata_scope, next_framework_settings.reload, reset_framework],
         ids=["explicit", "settings_reload", "check_reset"],
     )
     def test_the_trigger_clears_both_memos(self, reset: Callable[[], object]) -> None:

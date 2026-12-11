@@ -46,6 +46,9 @@ class InlineExecutor(BoundaryExecutor):
     def steal(self, task: StealableTask[Any]) -> bool:
         return False
 
+    def cancel(self, task: StealableTask[Any]) -> bool:
+        return False
+
     def capacity(self) -> Capacity:
         return Capacity(1, 0, 0, 0.0)
 

@@ -20,7 +20,7 @@ Walkthrough
 -----------
 
 Read a single parameter
-~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~
 
 Declare the parameter with a type and a default.
 The default is used when the key is absent from the query string.
@@ -38,7 +38,7 @@ The default is used when the key is absent from the query string.
 
    @context("featured")
    def featured(show: DQuery[int] = DEFAULT_FEATURED) -> list[Product]:
-       count = max(1, min(MAX_FEATURED, show if isinstance(show, int) else DEFAULT_FEATURED))
+       count = max(1, min(MAX_FEATURED, show))
        return list(
            Product.objects.filter(in_stock=True)
            .select_related("category")
@@ -47,6 +47,8 @@ The default is used when the key is absent from the query string.
 
 A request to ``/?show=8`` injects ``show=8`` as an ``int``.
 A request to ``/`` injects the default ``3``.
+
+.. _howto-read-query-parameters-coercion:
 
 Type coercion
 ~~~~~~~~~~~~~
@@ -60,41 +62,53 @@ The annotation drives coercion of the raw query string.
 
 ``DQuery[int]``.
    Parsed with ``int()``.
-   A value that does not parse, such as ``?show=abc``, falls back to the raw string rather than raising.
-   Validate when a bad value must be rejected.
+   A value that does not parse, such as ``?show=abc``, answers ``400`` and the callable does not run.
 
 ``DQuery[float]``.
-   Parsed with ``float()``, with the same string fallback on a parse failure.
+   Parsed with ``float()``, with the same ``400`` on a parse failure.
 
 ``DQuery[bool]``.
-   ``True`` when the value is ``1``, ``true``, or ``yes``, case-insensitive.
-   Every other value, including ``0`` and ``false``, is ``False``.
+   ``True`` when the value is ``1``, ``true``, ``yes``, or ``on``, and ``False`` when it is ``0``, ``false``, ``no``, or ``off``, case-insensitive, so a checked HTML checkbox in a GET form reads as ``True``.
+   Any other non-empty value, such as ``maybe``, answers ``400``.
 
 ``DQuery[UUID]``.
    Parsed with :class:`UUID(...) <uuid.UUID>`.
-   A value that does not parse falls back to the raw string.
+   A value that does not parse answers ``400``.
 
 ``DQuery[Decimal]``.
    Parsed with :class:`Decimal(...) <decimal.Decimal>`.
-   A value that does not parse falls back to the raw string.
+   A value that does not parse answers ``400``.
 
 ``DQuery[date]`` and ``DQuery[datetime]``.
    Parsed via :meth:`date.fromisoformat <datetime.date.fromisoformat>` and :meth:`datetime.fromisoformat <datetime.datetime.fromisoformat>`.
-   A value that does not parse falls back to the raw string.
+   A value that does not parse answers ``400``.
 
 ``DQuery[str]``.
    The raw value, unchanged.
 
+``DQuery[Literal["new", "top"]]``.
+   The choice the value spells, an ``int`` choice by its digits and a ``bool`` one by the words ``DQuery[bool]`` reads.
+   A value outside the choices answers ``400``.
+
+``DQuery[Sort]`` for an :class:`~enum.Enum` subclass ``Sort``.
+   The member whose value the text spells, so ``?sort=top`` reads ``Sort.TOP`` when ``Sort.TOP.value`` is ``"top"``.
+   A value no member carries answers ``400``.
+
 ``DQuery[list[T]]``.
-   Three wire formats are accepted, but only one is consulted per request.
+   The wire formats below are accepted, but only one is consulted per request.
    ``request.GET.getlist(name)`` runs first.
    When it returns more than one value, the plain repeated form ``?brand=Acme&brand=Globex`` is used as-is.
    When the plain value is empty, the resolver falls back to the bracket form ``?brand[]=Acme&brand[]=Globex``.
    When the plain value is a single non-empty string that contains a comma, the resolver falls back to the comma-delimited form ``?brand=Acme,Globex``.
-   Each element is then coerced using the same rules as the scalar form for ``T``.
+   Each element is then coerced using the same rules as the scalar form for ``T``, so one element that does not parse answers ``400``.
+
+Any other type, such as ``time``, ``tuple[int, ...]``, ``set[int]``, or ``int | str``, reads no single text value, so the first call raises ``TypeError`` and ``manage.py check`` reports it as :checkcode:`next.deps.E009` with the parameter and the supported types.
+``X | None`` reads as ``X``.
 
 A scalar parameter that is absent from the query string receives the declared default, or ``None`` when no default is given.
-A ``DQuery[list[T]]`` parameter that is absent in all three wire formats returns the declared default, or an empty list when no default is given.
+An empty value, such as ``?show=`` from a form field left blank, reads as absent for every scalar type but ``str``, which receives the empty string.
+The default never stands in for a value that does not parse.
+A ``DQuery[list[T]]`` parameter that is absent in every wire format returns the declared default, or an empty list when no default is given.
 
 Read several typed parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -117,16 +131,15 @@ Each annotation drives its own coercion.
    ) -> dict:
        return {"q": q, "page": page, "in_stock": in_stock, "brands": list(brand)}
 
-List elements follow the same three wire formats described above under *Type coercion*.
+List elements follow the same wire formats described under :ref:`howto-read-query-parameters-coercion`.
 
 Build a typed snapshot once
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 When several callables need the same filter set, parse it once into a frozen dataclass and register the parser as a named dependency.
-``get_multi_values`` reads a multi-value parameter through the same three wire formats as ``DQuery[list[T]]``.
+``get_multi_values`` reads a multi-value parameter through the same wire formats as ``DQuery[list[T]]``.
 
-Annotate the ``request`` parameter with :class:`~django.http.HttpRequest`.
-The resolver injects the request by annotation and never by parameter name, so a bare ``def parse_filters(request)`` receives ``None`` and fails on its first attribute read.
+A parameter named ``request`` receives the request with or without an :class:`~django.http.HttpRequest` annotation, and the annotation documents the type.
 
 .. code-block:: python
    :caption: catalog/deps.py
@@ -135,7 +148,7 @@ The resolver injects the request by annotation and never by parameter name, so a
 
    from django.http import HttpRequest
 
-   from next.deps import resolver
+   from next.deps import current_resolver
    from next.urls import get_multi_values
 
    @dataclass(frozen=True, slots=True)
@@ -145,13 +158,13 @@ The resolver injects the request by annotation and never by parameter name, so a
        in_stock: bool = False
        sort: str = "newest"
 
-   @resolver.dependency("filters")
+   @current_resolver().dependency("filters")
    def parse_filters(request: HttpRequest) -> Filters:
        g = request.GET
        return Filters(
            q=g.get("q", "").strip(),
            brands=tuple(get_multi_values(request, "brand")),
-           in_stock=g.get("in_stock", "").lower() in {"1", "true", "yes"},
+           in_stock=g.get("in_stock", "").lower() in {"1", "true", "yes", "on"},
            sort=g.get("sort") or "newest",
        )
 
@@ -184,7 +197,7 @@ The resolution cache memoises the value by its registered name for the rest of t
 The template then reads ``{{ current_filters.q }}`` and iterates ``filtered_products``.
 
 Render the form
-~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~
 
 Search is idempotent, so the filter form uses ``method="get"`` and posts back to the same page.
 A bookmarked URL reproduces the same listing.
@@ -206,7 +219,7 @@ Reserve ``@action`` for POST side effects such as creating or deleting rows.
    </form>
 
 Share the snapshot across a layout chain
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Register a resolved value with ``inherit_context=True`` so nested pages receive the same instance through DI.
 The ``[category]`` bracket segment becomes a URL kwarg.

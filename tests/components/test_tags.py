@@ -5,12 +5,13 @@ from unittest.mock import patch
 
 import pytest
 from django.http import HttpRequest
-from django.template import Context, Template
+from django.template import Context
 from django.template.base import TemplateSyntaxError
 from django.template.engine import Engine
 from django.test import RequestFactory, override_settings
 from django.utils.safestring import SafeString
 
+from next.assets import AssetCollector, get_asset_manager
 from next.caches import ROUTES
 from next.components import (
     ComponentInfo,
@@ -19,7 +20,7 @@ from next.components import (
     tags as component_tags,
 )
 from next.components.tags import ComponentNode
-from next.static import StaticCollector
+from next.djx import Template
 from tests.support import record_path_calls
 from tests.support.cases.components import (
     INTERPOLATION_CASES,
@@ -177,10 +178,10 @@ class TestComponentTag:
         assert looked_up == [page]
         assert resolved == []
 
-    def test_component_tag_triggers_static_discovery_for_composite(
+    def test_component_tag_triggers_asset_discovery_for_composite(
         self, tmp_path: Path
     ) -> None:
-        """A composite component render triggers default_manager discovery."""
+        """A composite component render triggers asset manager discovery."""
         (tmp_path / "card.djx").write_text('<div class="card">ok</div>')
         info = ComponentInfo(
             name="card",
@@ -190,19 +191,17 @@ class TestComponentTag:
             module_path=None,
             is_simple=False,
         )
-        collector = StaticCollector()
+        collector = AssetCollector()
         with (
             patch.object(components_manager, "get_component", return_value=info),
-            patch(
-                "next.static.manager.default_manager.discover_component_assets"
-            ) as spy,
+            patch.object(get_asset_manager(), "discover_component_assets") as spy,
         ):
             t = Template('{% load components %}{% component "card" %}')
             t.render(
                 Context(
                     {
                         "current_template_path": str(tmp_path / "template.djx"),
-                        "_static_collector": collector,
+                        "_asset_collector": collector,
                     }
                 )
             )

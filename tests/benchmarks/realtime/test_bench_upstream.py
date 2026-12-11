@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from next.realtime import handlers
-from next.realtime.handlers import HandlerRegistry, Route, Upstream, dispatch
+from next.realtime.handlers import EventRoute, HandlerRegistry, Upstream, dispatch
 
 
 _EVENT = Upstream("room:1", "vote", {"choice": 2}, None, "subject", "c1")
@@ -30,9 +30,9 @@ class _AsyncCountingHandler:
 def _registry(routes: int, handler: object) -> HandlerRegistry:
     """Bind the target route, then fill the rest with routes under other event names."""
     registry = HandlerRegistry()
-    registry.add(Route.bind("room:{id}", "vote", handler))
+    registry.add(EventRoute.bind("room:{id}", "vote", handler))
     for index in range(routes - 1):
-        registry.add(Route.bind(f"noise{index}:{{id}}", f"noise{index}", handler))
+        registry.add(EventRoute.bind(f"noise{index}:{{id}}", f"noise{index}", handler))
     assert len(registry) == routes
     return registry
 
@@ -80,7 +80,7 @@ class TestBenchDispatch:
     ) -> None:
         """The handler is awaited on the loop, no thread hop."""
         handler = _AsyncCountingHandler()
-        fresh_registry.add(Route.bind("room:{id}", "vote", handler))
+        fresh_registry.add(EventRoute.bind("room:{id}", "vote", handler))
 
         def run() -> bool:
             return bench_loop.run_until_complete(dispatch(_EVENT))
@@ -100,7 +100,7 @@ class TestBenchDispatch:
     ) -> None:
         """The handler runs on the handler pool, one thread hop per event."""
         handler = _CountingHandler()
-        fresh_registry.add(Route.bind("room:{id}", "vote", handler))
+        fresh_registry.add(EventRoute.bind("room:{id}", "vote", handler))
 
         def run() -> bool:
             return bench_loop.run_until_complete(dispatch(_EVENT))

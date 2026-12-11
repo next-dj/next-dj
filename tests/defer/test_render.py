@@ -7,6 +7,10 @@ from django.http import Http404
 from django.template import Context, Engine, Template
 from django.test import override_settings
 
+from next.assets import AssetCollector
+from next.assets.assets import CollectedAsset
+from next.assets.runtime import BUNDLE_NOTE
+from next.assets.serializers import JsonJsContextSerializer
 from next.boundaries.calls import DeferredCall
 from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.defer import render as render_module
@@ -15,15 +19,11 @@ from next.defer.markers import Added, Delta, Merged, Noted
 from next.defer.render import Frame, Recording, current_frame, error_ui, run, unframed
 from next.diagnostics import degraded_status, mark_degraded, watch_degraded
 from next.seeding import COLLECTOR_KEY
-from next.static import StaticCollector
-from next.static.assets import StaticAsset
-from next.static.runtime import BUNDLE_NOTE
-from next.static.serializers import JsonJsContextSerializer
 from tests.support.boundaries import make_call, open_session
 
 
-def _asset(url: str) -> StaticAsset:
-    return StaticAsset(url=url, kind="css")
+def _asset(url: str) -> CollectedAsset:
+    return CollectedAsset(url=url, kind="css")
 
 
 @dataclass
@@ -127,7 +127,7 @@ class TestDelta:
     """A delta replays in order, the page collector's policies deciding."""
 
     def test_the_steps_replay_onto_the_page(self) -> None:
-        page = StaticCollector()
+        page = AssetCollector()
         page.add(_asset("/page.css"))
         page.add_js_context("j", "page")
         Delta(
@@ -321,12 +321,12 @@ class TestUnframed:
         assert current_frame() is frame
 
 
-DEFER = StaticAsset(url="/static/next/next.boundaries.min.js", kind="js")
+DEFER = CollectedAsset(url="/static/next/next.boundaries.min.js", kind="js")
 NEED = (Added(DEFER), Noted(BUNDLE_NOTE, DEFER.url))
 
 
-def _page() -> StaticCollector:
-    return StaticCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
+def _page() -> AssetCollector:
+    return AssetCollector(bundle_url=lambda name: f"/static/next/next.{name}.min.js")
 
 
 class TestRetryNeedsTheDeferBundle:

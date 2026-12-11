@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAssets, nativeLinkLoader } from "./assets";
+import { createAssets, createGuard, nativeLinkLoader } from "./assets";
 import type { LinkLoader, SessionStore } from "./assets";
 import type { Asset } from "./apply";
 import type { Clock } from "./wire";
@@ -335,6 +335,13 @@ describe("assets registry and delta", () => {
     const { assets, loaded } = makeAssets();
     assets.loadCss([{ kind: "css" } as never, css("http://x/ok.css")], () => undefined);
     expect(loaded).toEqual(["http://x/ok.css"]);
+  });
+
+  it("keys a manifest url that parses as no URL as itself", () => {
+    const { assets, loaded } = makeAssets();
+    assets.loadCss([css("https://[::1")], () => undefined);
+    assets.loadCss([css("https://[::1")], () => undefined);
+    expect(loaded).toEqual(["https://[::1"]);
   });
 
   it("only loads the css kind from a mixed manifest", () => {
@@ -911,18 +918,46 @@ describe("seeding across the parse window", () => {
     expect(loaded).toEqual(["/static/chunk.css"]);
   });
 
-  it("scans a streaming document once for the css and the js phase of one apply", () => {
-    const { assets } = makeAssets();
+  const SCRIPT: Asset = { kind: "js", url: "/static/chunk.js", load: "script" };
+
+  function scansOf(run: (assets: ReturnType<typeof makeAssets>["assets"]) => void) {
+    const pending: ((ok: boolean) => void)[] = [];
+    const { assets } = makeAssets({
+      loadLink: (_url, _nonce, done) => void pending.push(done),
+    });
     assets.seed();
     document.body.setAttribute("data-next-streamed", "");
     const scans = vi.spyOn(document, "querySelectorAll");
-    assets.loadCss([css("/static/chunk.css")], () => undefined);
-    assets.loadJs([{ kind: "js", url: "/static/chunk.js", load: "script" }]);
+    run(assets);
+    for (const done of pending) done(true);
     document.body.removeAttribute("data-next-streamed");
-    const sheets = scans.mock.calls.filter(([selector]) =>
-      selector.startsWith("link[rel"),
+    return scans.mock.calls.filter(([selector]) => selector.startsWith("link[rel"));
+  }
+
+  it("scans a streaming document once for the css and the js phase of one apply", () => {
+    const sheets = scansOf((assets) =>
+      assets.loadCss([inlineCss("p{}")], () => assets.loadJs([SCRIPT])),
     );
     expect(sheets).toHaveLength(1);
+  });
+
+  it("scans again for the js phase of an apply whose css phase had to wait", () => {
+    const sheets = scansOf((assets) =>
+      assets.loadCss([css("/static/chunk.css")], () => assets.loadJs([SCRIPT])),
+    );
+    expect(sheets).toHaveLength(2);
+  });
+
+  it("scans again for the next apply, even one whose done threw", () => {
+    const sheets = scansOf((assets) => {
+      expect(() =>
+        assets.loadCss([], () => {
+          throw new Error("ops failed");
+        }),
+      ).toThrow("ops failed");
+      assets.loadCss([], () => undefined);
+    });
+    expect(sheets).toHaveLength(2);
   });
 });
 
@@ -935,7 +970,6 @@ describe("version safeguard and reload-once", () => {
     const navigate = vi.fn();
     const { assets } = makeAssets({ navigate });
     expect(assets.versionMismatch("v1", "/here/")).toBe(false);
-    assets.acceptVersion("v1");
     expect(navigate).not.toHaveBeenCalled();
     expect(assets.version()).toBe("");
   });
@@ -950,7 +984,7 @@ describe("version safeguard and reload-once", () => {
     expect(navigate).toHaveBeenCalledWith(`${location.origin}/here/`);
   });
 
-  it("visits once on a mismatch and degrades on the second", () => {
+  it("visits once on a mismatch and reports on the page that visit produced", () => {
     const navigate = vi.fn();
     const session = memorySession();
     const made = makeAssets({ navigate, session });
@@ -996,23 +1030,127 @@ describe("version safeguard and reload-once", () => {
     expect("zones" in errors[1]!.detail).toBe(false);
   });
 
-  it("keeps the reload flag through an unversioned envelope", () => {
+  it("visits again for a newer version on the page an earlier visit produced", () => {
+    const navigate = vi.fn();
     const session = memorySession();
-    const { assets } = makeAssets({ session });
-    assets.pin("v1");
-    assets.versionMismatch("v2", "/here/");
-    assets.acceptVersion("");
-    expect(session.get("next:partial:reloaded")).toBe("1");
+    const first = makeAssets({ navigate, session });
+    first.assets.pin("v1");
+    expect(first.assets.versionMismatch("v2", "/page/")).toBe(true);
+    const second = makeAssets({ navigate, session });
+    second.assets.pin("v2");
+    expect(second.assets.versionMismatch("v3", "/page/")).toBe(true);
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(second.dispatched).toEqual([]);
   });
 
-  it("clears the reload flag once a version matches", () => {
+  it("stays put on every page while the same version keeps mismatching", () => {
+    const navigate = vi.fn();
     const session = memorySession();
-    const { assets } = makeAssets({ session });
-    assets.pin("v1");
-    assets.versionMismatch("v2", "/here/");
-    expect(session.get("next:partial:reloaded")).toBe("1");
-    assets.acceptVersion("v1");
-    expect(session.get("next:partial:reloaded")).toBeNull();
+    const pages = [1, 2, 3].map(() => {
+      const made = makeAssets({ navigate, session });
+      made.assets.pin("v1");
+      made.assets.versionMismatch("v2", "/here/");
+      return made.dispatched.filter((d) => d.event === "partial:error").length;
+    });
+    expect(pages).toEqual([0, 1, 1]);
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("visits again from a page the mismatch spared, as that page hands on nothing", () => {
+    const navigate = vi.fn();
+    const session = memorySession();
+    const first = makeAssets({ navigate, session });
+    first.assets.pin("v1");
+    first.assets.versionMismatch("v2", "/here/");
+    makeAssets({ navigate, session }).assets.pin("v2");
+    const third = makeAssets({ navigate, session });
+    third.assets.pin("v1");
+    third.assets.versionMismatch("v2", "/here/");
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(third.dispatched).toEqual([]);
+  });
+});
+
+describe("the leave guard", () => {
+  it("leaves nothing over a store that keeps nothing, as no loop could be stopped", () => {
+    const go = vi.fn();
+    const guard = createGuard({
+      get: () => null,
+      set: () => undefined,
+      remove: () => undefined,
+    });
+    expect(guard.leave("release", go)).toBe(false);
+    expect(go).not.toHaveBeenCalled();
+  });
+
+  it("hands every cause of a page on, each refused on the page it produced", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    const first = createGuard(session);
+    expect(first.leave("a", go)).toBe(true);
+    expect(first.leave("b", go)).toBe(true);
+    const second = createGuard(session);
+    expect(second.leave("b", go)).toBe(false);
+    expect(second.leave("a", go)).toBe(false);
+    expect(second.leave("c", go)).toBe(true);
+    expect(go).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops two pages that send each other away after a bounded chain", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    const left = ["/b/", "/a/", "/b/"].map((cause) =>
+      createGuard(session).leave(cause, go),
+    );
+    expect(left).toEqual([true, true, false]);
+    expect(go).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a chain of leaves to an address that changes every time", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    const left = [1, 2, 3].map((id) =>
+      createGuard(session).leave(`/challenge?id=${id}`, go),
+    );
+    expect(left).toEqual([true, true, false]);
+  });
+
+  it("lets every page reached by hand leave once more, the chain starting over", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    createGuard(session).leave("/a/", go);
+    createGuard(session);
+    expect(createGuard(session).leave("/b/", go)).toBe(true);
+    expect(createGuard(session).leave("/c/", go)).toBe(true);
+    expect(go).toHaveBeenCalledTimes(3);
+  });
+
+  it("forgets a healed cause, both the one it came from and the one it refused", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    createGuard(session).leave("a", go);
+    const second = createGuard(session);
+    second.heal("a");
+    expect(session.get("next:left")).toBeNull();
+    expect(second.leave("a", go)).toBe(true);
+    session.set("next:left", "0\na");
+    const third = createGuard(session);
+    expect(third.leave("a", go)).toBe(false);
+    third.heal("a");
+    expect(session.get("next:left")).toBe("0");
+    expect(third.leave("a", go)).toBe(true);
+    expect(go).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the chain a healed cause was part of, so a heal reopens no loop", () => {
+    const session = memorySession();
+    const go = vi.fn();
+    createGuard(session).leave("a", go);
+    createGuard(session).leave("b", go);
+    const third = createGuard(session);
+    third.heal("b");
+    expect(third.leave("b", go)).toBe(false);
+    expect(go).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1039,14 +1177,16 @@ describe("the release guard", () => {
     expect(errors[0]!.detail.kind).toBe("asset");
   });
 
-  it("forgets the reload once a page boots on the matching release", () => {
+  it("reloads again from a page that booted on the matching release", () => {
     const navigate = vi.fn();
     const session = memorySession();
-    const made = makeAssets({ navigate, session });
-    made.assets.release(false);
-    made.assets.release(true);
-    made.assets.release(false);
+    makeAssets({ navigate, session }).assets.release(false);
+    const matching = makeAssets({ navigate, session });
+    matching.assets.release(true);
+    const later = makeAssets({ navigate, session });
+    later.assets.release(false);
     expect(navigate).toHaveBeenCalledTimes(2);
+    expect([...matching.dispatched, ...later.dispatched]).toEqual([]);
   });
 });
 

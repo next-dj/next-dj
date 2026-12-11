@@ -1,7 +1,9 @@
 import logging
 import os
+import threading
+import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Never
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -14,6 +16,7 @@ import next.pages.loaders as loaders_module
 from next.caches import BoundedCache
 from next.conf import next_framework_settings
 from next.errors import AsyncCallableError, SettingError
+from next.introspect import current_load
 from next.pages.loaders import (
     NO_BOUNDARIES,
     AncestorStamps,
@@ -45,16 +48,16 @@ from next.pages.loaders import (
     load_python_module_memo,
     module_generation,
     module_stamps,
+    module_string_lists,
     module_version,
     page_boundaries,
     page_tree_depth,
-    read_module_string_lists,
     reset_module_memo,
     serves,
     shared_layouts,
     template_source,
 )
-from next.pages.placeholder import ROOT_MARKER
+from next.pages.placeholder import BODY_TAG, ROOT_MARKER
 from next.pages.processors import _get_context_processors, _import_context_processor
 from next.stamps import RACY_MTIME_WINDOW_NS, stat_mtime_ns, trusted
 from next.utils import MAX_ANCESTOR_WALK_DEPTH
@@ -828,13 +831,10 @@ class TestLayoutTemplateLoader:
         [[], ["."], [".."], [".", "..", "../.."]],
         ids=["none", "sibling", "ancestor", "chain"],
     )
-    @pytest.mark.parametrize(
-        "body", ["<p>b</p>", "", "{% template %}"], ids=["body", "empty", "placeholder"]
-    )
-    def test_filled_skeleton_equals_a_direct_compose(
-        self, tmp_path, layouts, body
+    def test_the_skeleton_holds_one_body_tag_where_a_body_composes(
+        self, tmp_path, layouts
     ) -> None:
-        """Filling the cached skeleton reproduces `compose_body` to the character."""
+        """The skeleton is the chain composed around the body tag, which it holds once."""
         loader = LayoutTemplateLoader()
 
         page_dir = tmp_path / "a" / "b"
@@ -846,10 +846,10 @@ class TestLayoutTemplateLoader:
             target.write_text(f'<div class="l{index}">{{% template %}}</div>')
 
         skeleton = loader.compose_skeleton(page_file)
+        tag = f"{{% {BODY_TAG} %}}"
 
-        assert loader.fill_skeleton(skeleton, body) == loader.compose_body(
-            body, page_file
-        )
+        assert skeleton == loader.compose_body(tag, page_file)
+        assert skeleton.count(tag) == 1
 
     def test_compose_layout_hierarchy_skips_a_verbatim_placeholder(
         self, tmp_path
@@ -950,7 +950,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {
                     "context_processors": [
                         "test_app.context_processors.test_processor",
@@ -987,7 +987,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {
                     "context_processors": [
                         "test_app.context_processors.template_processor"
@@ -1026,7 +1026,7 @@ class TestContextProcessors:
 
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {"context_processors": [shared_path]},
             }
         ]
@@ -1060,7 +1060,7 @@ class TestContextProcessors:
         """When TEMPLATES context_processors is not a list, fallback yields empty."""
         templates_config = [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "OPTIONS": {"context_processors": "not_a_list"},
             }
         ]
@@ -1312,42 +1312,34 @@ class TestTemplateLoaderContract:
         assert Stub().source_path(tmp_path / "page.py") is None
 
 
-class TestReadModuleStringLists:
-    """`read_module_string_lists` is the narrow read the static area needs."""
+def _module(**attrs: object) -> ModuleType:
+    module = ModuleType("page_module")
+    vars(module).update(attrs)
+    return module
 
-    def test_returns_one_list_per_requested_name(self, tmp_path: Path) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text('styles = ["a.css"]\nscripts = ["b.js", "c.js"]\n')
-        assert read_module_string_lists(module_file, ["styles", "scripts"]) == {
+
+class TestModuleStringLists:
+    """`module_string_lists` is the narrow read the assets area needs."""
+
+    def test_returns_one_list_per_requested_name(self) -> None:
+        module = _module(styles=["a.css"], scripts=["b.js", "c.js"])
+        assert module_string_lists(module, ["styles", "scripts"]) == {
             "styles": ["a.css"],
             "scripts": ["b.js", "c.js"],
         }
 
-    def test_an_unknown_name_reads_as_an_empty_list(self, tmp_path: Path) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text("x = 1\n")
-        assert read_module_string_lists(module_file, ["styles"]) == {"styles": []}
+    def test_an_unknown_name_reads_as_an_empty_list(self) -> None:
+        assert module_string_lists(_module(x=1), ["styles"]) == {"styles": []}
 
-    def test_a_non_sequence_and_its_junk_entries_are_dropped(
-        self, tmp_path: Path
-    ) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text('styles = "a.css"\nscripts = ["b.js", 3, ""]\n')
-        assert read_module_string_lists(module_file, ["styles", "scripts"]) == {
+    def test_a_non_sequence_and_its_junk_entries_are_dropped(self) -> None:
+        module = _module(styles="a.css", scripts=["b.js", 3, ""])
+        assert module_string_lists(module, ["styles", "scripts"]) == {
             "styles": [],
             "scripts": ["b.js"],
         }
 
-    def test_a_module_that_does_not_load_answers_none(self, tmp_path: Path) -> None:
-        """`None` tells an absent or broken module apart from an empty one."""
-        assert read_module_string_lists(tmp_path / "missing.py", ["styles"]) is None
-
-    def test_no_names_asked_for_still_reports_the_module_loaded(
-        self, tmp_path: Path
-    ) -> None:
-        module_file = tmp_path / "page.py"
-        module_file.write_text("x = 1\n")
-        assert read_module_string_lists(module_file, []) == {}
+    def test_no_names_asked_for_reads_nothing(self) -> None:
+        assert module_string_lists(_module(x=1), []) == {}
 
 
 class TestBuildRegisteredLoaders:
@@ -1433,6 +1425,22 @@ def _loader_records(caplog, level: int) -> list[logging.LogRecord]:
         for r in caplog.records
         if r.name == "next.pages.loaders" and r.levelno == level
     ]
+
+
+class TestThePageLoadIsNamed:
+    """The loader marks the `page.py` it executes as the owner of what it creates."""
+
+    def test_the_module_body_runs_inside_the_load_of_its_file(self, tmp_path) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text(
+            "from next.introspect import current_load\n\nLOAD = current_load()\n"
+        )
+
+        module = load_python_module_memo(page_file)
+
+        assert (module.LOAD.file, module.LOAD.module_name) == (page_file, "page_module")
+        assert module.__name__ == module.LOAD.module_name
+        assert current_load() is None
 
 
 class TestPageModuleImportErrors:
@@ -1598,6 +1606,38 @@ class TestPageModuleImportErrors:
 
         assert calls == [page_file]
         assert len(_loader_records(caplog, logging.ERROR)) == 1
+
+    def test_threads_missing_one_stamp_execute_the_file_once(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        page_file = tmp_path / "page.py"
+        page_file.write_text("x = 1\n")
+        real_load = loaders_module._load_python_module
+        calls: list[Path] = []
+        entered = threading.Event()
+
+        def waiting(file_path: Path) -> object:
+            calls.append(file_path)
+            entered.set()
+            holders = loaders_module._LOADING._held[file_path]
+            deadline = time.monotonic() + 5
+            while holders.count < 2 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            return real_load(file_path)
+
+        monkeypatch.setattr(loaders_module, "_load_python_module", waiting)
+        modules: list[object] = []
+        leader = threading.Thread(
+            target=lambda: modules.append(load_python_module_memo(page_file))
+        )
+        leader.start()
+        entered.wait(5)
+        modules.append(load_python_module_memo(page_file))
+        leader.join(5)
+
+        assert calls == [page_file]
+        assert modules[0] is modules[1]
+        assert len(loaders_module._LOADING) == 0
 
     def test_memo_reexecutes_on_mtime_change_and_updates_error(self, tmp_path) -> None:
         page_file = tmp_path / "page.py"

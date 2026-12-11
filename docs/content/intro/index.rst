@@ -3,23 +3,29 @@
 Getting started
 ===============
 
-This section gets you from zero to a running next.dj project.
-Read the overview to learn the mental model, map your Django vocabulary onto it, then install the package.
-The seven tutorial parts build a small Notes application from there.
+This section goes from zero to a running next.dj project.
+Decide whether next.dj fits the project, read the overview to learn the mental model, map the Django vocabulary onto it, then install the package.
+The Notes tutorial is the learning path from there, in numbered parts that each build on the part before.
 
 .. rubric:: Read first
+
+:doc:`why`
+   Which projects next.dj fits, which it does not, and what a team gives up by adopting it.
 
 :doc:`overview`
    The mental model behind next.dj.
    Read it once to understand pages, layouts, components, and actions.
 
 :doc:`from-django`
-   A mapping table from the Django concepts you already know to their next.dj counterparts.
+   A mapping table from familiar Django concepts to their next.dj counterparts.
 
 :doc:`install`
    Install the package, register it in Django, and serve a single page.
 
-.. rubric:: Build the Notes app
+.. rubric:: The Notes tutorial
+
+Work through the parts in order.
+Each part closes its walkthrough with a checkpoint that prints the project tree and every file the part created or changed.
 
 :doc:`tutorial01`
    Create the Notes application, model the data, and serve the index page.
@@ -31,7 +37,7 @@ The seven tutorial parts build a small Notes application from there.
    Extract a component and ship co-located CSS and JS.
 
 :doc:`tutorial04`
-   Render forms and dispatch actions to create, edit, and delete notes.
+   Give each note an owner, close the pages to anonymous visitors, and dispatch actions that create, edit, and delete the notes of the signed-in user.
 
 :doc:`tutorial05`
    Test pages end to end and use the development server.
@@ -54,6 +60,7 @@ The seven tutorial parts build a small Notes application from there.
    :hidden:
    :maxdepth: 1
 
+   why
    overview
    from-django
    install

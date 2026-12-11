@@ -49,7 +49,7 @@ A router prefetch names the ``PrefetchDepth`` of ``next.requests`` it asks for, 
 .. autoclass:: next.defer.ServerKind
    :no-special-members:
 
-``DeliveryFacts.server`` names the server the request arrived through, ``ServerKind.ASGI`` or one of the two WSGI kinds, threaded or not.
+``DeliveryFacts.server`` names the server the request arrived through, ``ServerKind.ASGI`` or one of the WSGI kinds, threaded or not.
 
 .. autoclass:: next.defer.DeliveryDecision
    :no-special-members:
@@ -74,7 +74,7 @@ Lanes
 -----
 
 .. autoclass:: next.defer.BoundaryExecutor
-   :members: submit, steal, capacity, shutdown
+   :members: submit, steal, cancel, capacity, shutdown
 
 .. autoclass:: next.defer.LaneExecutor
    :no-members:
@@ -101,9 +101,61 @@ Lanes
 A project executor subclasses ``BoundaryExecutor``, takes the settings entry in its constructor, and reads its own ``OPTIONS`` from ``self.options``.
 ``DEFER["ADMISSION"]["BACKEND"]`` names the admission class, ``next.defer.QueueDelay`` by default, and a project one subclasses ``Admission``.
 
+.. _ref-defer-admission:
+
+A project admission
+~~~~~~~~~~~~~~~~~~~
+
+``admit(capacity)`` answers for the next queued job, ``Admit.POOL`` to keep it for the pool, ``Admit.REQUEST`` to run it on its request thread, and ``Admit.SHED`` to settle its boundary as ``overloaded`` at once.
+The framework asks again for each queued job, so a verdict reads only the ``Capacity`` it receives and does no I/O.
+The constructor takes the settings entry, and ``self.options`` holds its ``OPTIONS``.
+The admission below sheds once the oldest job waited ``SHED_AFTER`` seconds and never hands a job to a request thread, which suits a server whose request threads are scarce.
+
+.. code-block:: python
+   :caption: myproject/admission.py
+
+   from next.defer import Admission, Admit, Capacity
+
+   class ShedEarly(Admission):
+       def admit(self, capacity: Capacity) -> Admit:
+           limit = float(self.options.get("SHED_AFTER", 0.25))
+           if capacity.delay >= limit or capacity.queued >= capacity.limit:
+               return Admit.SHED
+           return Admit.POOL
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "DEFER": {
+           "ADMISSION": {
+               "BACKEND": "myproject.admission.ShedEarly",
+               "OPTIONS": {"SHED_AFTER": 0.25},
+           },
+       },
+   }
+
 ``DEFER["THREAD_STATE"]`` and ``DEFER["CONNECTION_STATE"]`` list the replay backends.
 Each replay backend names in ``covers`` the detected sources it replays, by the kind of a source or by its full ``kind:detail`` name.
 The kinds are ``routers`` and ``tenant_middleware`` for a ``ConnectionState``, and ``thread_local_middleware`` and the name of a detected library, such as ``django-crum``, for a ``ThreadState``, see :doc:`/content/howto/replay-request-state-on-a-pool-thread`.
+
+Deadline carriers
+~~~~~~~~~~~~~~~~~
+
+A deadline carrier hands the remaining time of a job to each PostgreSQL connection the job uses.
+``DEFER["DEADLINE_CARRIER"]`` names it, see :doc:`settings`.
+
+.. autoclass:: next.defer.DeadlineCarrier
+   :members: standalone, reaches, arm, join, disarm
+
+.. autoclass:: next.defer.SessionDeadline
+   :no-members:
+
+.. autoclass:: next.defer.TransactionDeadline
+   :no-members:
+
+.. autoclass:: next.defer.NoDeadline
+   :no-members:
 
 Errors
 ------
@@ -162,7 +214,7 @@ Tokens
        The dotted path of a ``SubjectBinding`` subclass selects a binding of the project, and the dotted path of a request callable binds the subject it returns.
    * - ``CARRIER``
      - ``"header"``
-     - ``"header"`` sends ``X-Next-Boundary``, ``"query"`` the ``_nb`` query field, and ``"body"`` a ``POST`` form field, the three places the client runtime knows.
+     - ``"header"`` sends ``X-Next-Boundary``, ``"query"`` the ``_nb`` query field, and ``"body"`` a ``POST`` form field, the places the client runtime knows.
 
 The storage, the seal and the binding are dotted paths, such as ``"next.defer.EncryptedSeal"``, and a project class takes the place of a shipped one by subclassing ``TokenStorage``, ``TokenSeal`` or ``SubjectBinding``.
 A token reads ``version.epoch.profile.sealed``, where the profile names the ``tokens=`` overrides of the component it was minted for, ``0`` for none.
@@ -191,11 +243,26 @@ A storage and a seal carry ``BoundaryClaims``, what one token proves, and ``sett
 .. autoclass:: next.defer.TokenStorage
    :members: inline, put, get, overflow
 
+.. autoclass:: next.defer.InlineStorage
+   :no-members:
+
+.. autoclass:: next.defer.CacheStorage
+   :no-members:
+
+.. autoclass:: next.defer.SpillStorage
+   :no-members:
+
 .. autoclass:: next.defer.StorageTerms
    :no-special-members:
 
 .. autoclass:: next.defer.TokenSeal
    :members: protects, available, seal, open
+
+.. autoclass:: next.defer.SignedSeal
+   :no-members:
+
+.. autoclass:: next.defer.EncryptedSeal
+   :no-members:
 
 .. autoclass:: next.defer.TokenRejection
    :no-special-members:
@@ -203,7 +270,7 @@ A storage and a seal carry ``BoundaryClaims``, what one token proves, and ``sett
 .. autoclass:: next.defer.SubjectBinding
    :members: issue, bound, binds, shared, needs_sessions
 
-A token backend implements ``issue``, ``open``, and ``settle``, the three methods the core calls, and inherits the rest.
+A token backend implements ``issue``, ``open``, and ``settle``, the methods the core calls, and inherits the rest.
 ``redeem`` opens and settles in one call for a test, and ``announce`` sends ``boundary_token_rejected`` through ``send_robust`` and logs the refusal to ``next.defer``, a refusal that is no stale token also to ``django.security.BoundaryTokenError``.
 
 .. autoclass:: next.defer.BoundaryTokenBackend
@@ -216,7 +283,7 @@ Signals
 -------
 
 ``boundary_failed`` lives in ``next.boundaries``, and the other boundary signals in ``next.defer``, all re-exported from ``next.signals``, see :doc:`signals`.
-Those are ``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
+Those are ``boundary_job_started``, ``boundary_job_finished``, ``boundary_jobs_cut``, ``boundary_jobs_hung``, ``boundary_settled``, ``boundary_state_written``, ``boundary_token_rejected``, ``page_stream_opened``, ``page_stream_closed``, and ``page_stream_declined``.
 ``defer_backend_loaded`` is sent once per ``DEFER`` backend the manager builds, from ``EXECUTOR``, ``ADMISSION``, ``DELIVERY``, ``SERVER``, or ``TOKENS``.
 ``boundary_job_started``, ``boundary_job_finished``, ``boundary_settled``, and ``boundary_state_written`` are sent by the ``Job`` of one deferred boundary, and ``page_stream_opened`` and ``page_stream_closed`` of a partial response by its ``PartialStream``.
 

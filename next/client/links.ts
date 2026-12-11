@@ -13,13 +13,11 @@ export interface Here {
   homes: readonly string[];
 }
 
-const encoder = new TextEncoder();
-
 const canonical = (segment: string): string =>
   segment
     .split(/(%[\da-f]{2})/i)
     .flatMap((part, index) =>
-      index % 2 ? [parseInt(part.slice(1), 16)] : [...encoder.encode(part)],
+      index % 2 ? [parseInt(part.slice(1), 16)] : [...new TextEncoder().encode(part)],
     )
     .map((byte) => {
       const char = String.fromCharCode(byte);

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from next.static import StaticFilesBackend
+from next.assets import StaticFilesBackend
 from notes.middleware import get_active_tenant
 
 
@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 PREFIX_FORMAT = "/_t/{slug}"
 
 
-class TenantPrefixStaticBackend(StaticFilesBackend):
+class TenantPrefixAssetBackend(StaticFilesBackend):
     """Prepend a per-tenant URL prefix to every asset URL the pipeline renders.
 
     The tenant comes from `request.tenant`, attached by `TenantMiddleware`.

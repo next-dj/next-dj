@@ -84,7 +84,7 @@ The ``action`` and ``method`` attributes belong to the tag, as does every attrib
 Partial attributes
 ------------------
 
-Five argument names are reserved for partial rendering and never land as raw HTML attributes.
+The argument names in the table below are reserved for partial rendering and never land as raw HTML attributes.
 The tag compiles each one to a ``data-next-*`` attribute the client runtime reads.
 
 .. list-table::
@@ -111,7 +111,7 @@ The tag compiles each one to a ``data-next-*`` attribute the client runtime read
      - ``data-next-key``
      - The match key that names the form instance among repeated forms, so a partial morph lands on the submitted copy.
 
-See :doc:`/content/topics/partial-rendering/reference` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
+See :doc:`/content/ref/partial-protocol` for the attribute semantics and :doc:`/content/topics/partial-rendering/index` for the topic.
 
 Pass each as a ``key="value"`` argument like any other, and the value resolves as a string literal or a context variable the same way an HTML attribute value does.
 
@@ -134,7 +134,9 @@ A submit that ``form.requestSubmit(button)`` fires takes the same path with ``bu
 Submits of one form that overlap keep the form marked until the last of them settles, and a request that still holds the form as a zone keeps its ``aria-busy``.
 
 A second submit of a form whose request is still in flight is dropped before it leaves, so a double click or a second Enter sends one request and the marks stay those of the first.
-Forms that post to the same action, such as the repeated forms of a list, share one lock per action, so a submit of one while another is in flight ends at once with the ``dropped`` status.
+The lock is held per action and ``data-next-key`` together, so the repeated forms of a list that carry different keys post side by side, each with its own marks and events.
+Forms that share both the action and the key, or carry no key at all, share one lock, and a submit of one while another is in flight is dropped the same way as a second press, with no marks and no events.
+``Next.partial.submit({ action, key })`` locks on the same pair.
 The runtime leaves the button enabled, since disabling the focused button moves the focus away and a keyboard user loses the place.
 
 No framework CSS is applied, so a stylesheet turns the marks into feedback.
@@ -179,7 +181,7 @@ Scope resolution
 ----------------
 
 The tag resolves a name against the nearest anchor first.
-Inside a component's own template the chain has four steps, the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
+Inside a component's own template the chain runs through the component's ``component.py``, then the anchor the enclosing ``{% form %}`` tag resolved for its own action, then the enclosing page's ``page.py``, then the shared registry.
 In a page or layout template the chain is the page's ``page.py``, then the shared registry.
 An anchor match only counts when the registration carries page scope, so a shared registration answers a lookup that no anchor claims.
 This means a page-local ``NoteForm`` takes precedence over a shared ``NoteForm`` with the same derived name.

@@ -12,10 +12,10 @@ from next.deps.context import ResolutionContext
 from next.deps.resolver import current_resolver
 from next.deps.scope import bridged_scope
 from next.diagnostics import FailureLog, exception_text, type_name
+from next.grammar import is_intercept_name, is_route_group, strip_route_groups
 from next.introspect import callable_name, is_coroutine_callable
 from next.pages.errors import PageMetadataConflictError, PageMetadataShapeError
 from next.pages.loaders import AncestorStamps, load_page_module
-from next.utils import is_intercept_name, is_route_group, strip_route_groups
 
 from .fold import (
     EMPTY_STATE,

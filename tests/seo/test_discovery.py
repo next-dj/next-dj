@@ -25,7 +25,7 @@ from next.seo.discovery import (
 )
 from next.seo.manager import seo_manager
 from next.seo.registry import sitemap_items_registry
-from next.urls.manager import seo_routes_version
+from next.urls.manager import SEO_ROUTES
 from tests.support import (
     POSTS_ITEMS,
     importable_dir,
@@ -310,7 +310,7 @@ class TestPageTreeRoots:
         def discover_across_a_reset(manager):
             calls.append(1)
             if len(calls) == 1:
-                seo_routes_version.move()
+                SEO_ROUTES.move()
             return ()
 
         root = write_tree(tmp_path / "pages", sitemap="")

@@ -34,28 +34,22 @@ from .html import (
     init_payload,
 )
 from .ids import code_problems
-from .isolation import (
-    reset_check_caches,
-    reset_component_templates,
-    reset_components,
-    reset_failure_logs,
-    reset_form_actions,
-    reset_form_registration_state,
-    reset_page_cache,
-    reset_registries,
-    reset_scripts,
-    reset_seo,
+from .isolation import reset_framework
+from .loaders import (
+    eager_load_components,
+    eager_load_pages,
+    loaded_module,
+    reset_loaded_pages,
 )
-from .loaders import clear_loaded_dirs, eager_load_components, eager_load_pages
 from .metadata import assert_metadata
 from .patching import (
-    StaticCollectorProxy,
+    AssetCollectorProxy,
     override_component_backends,
     override_dependency,
     override_form_action,
     override_next_settings,
     override_provider,
-    patch_static_collector,
+    patch_asset_collector,
 )
 from .realtime import (
     MemoryPort,
@@ -84,6 +78,7 @@ from .tokens import (
 
 
 __all__ = [
+    "AssetCollectorProxy",
     "AsyncNextClient",
     "FrozenClock",
     "MemoryPort",
@@ -99,7 +94,6 @@ __all__ = [
     "SocketTicket",
     "SseEvent",
     "SseReader",
-    "StaticCollectorProxy",
     "StreamedChunk",
     "StreamedPage",
     "WebSocketCommunicator",
@@ -114,7 +108,6 @@ __all__ = [
     "capture_framework_signals",
     "capture_published",
     "capture_signals",
-    "clear_loaded_dirs",
     "code_problems",
     "declared_layouts",
     "eager_load_components",
@@ -130,6 +123,7 @@ __all__ = [
     "init_payload",
     "issue_boundary_token",
     "issue_socket_ticket",
+    "loaded_module",
     "make_resolution_context",
     "memory_broker",
     "override_component_backends",
@@ -140,20 +134,12 @@ __all__ = [
     "override_websocket_mount",
     "parallel_boundaries",
     "parse_sitemap",
-    "patch_static_collector",
+    "patch_asset_collector",
     "read_stream",
     "render_component_by_name",
     "render_page",
-    "reset_check_caches",
-    "reset_component_templates",
-    "reset_components",
-    "reset_failure_logs",
-    "reset_form_actions",
-    "reset_form_registration_state",
-    "reset_page_cache",
-    "reset_registries",
-    "reset_scripts",
-    "reset_seo",
+    "reset_framework",
+    "reset_loaded_pages",
     "resolve_action_url",
     "resolve_call",
     "sse_events",

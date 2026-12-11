@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import partial
@@ -15,7 +14,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 
 from next.bridge import drive
-from next.caches import BoundedCache
+from next.caches import BoundedCache, lock
 
 from .cache import _CACHE_MISS, DependencyCache, request_memo
 
@@ -30,7 +29,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _adapted: BoundedCache[str, None] = BoundedCache(depends=())
-_adapted_lock = threading.Lock()
+_adapted_lock = lock()
 
 
 class SegmentRunner(Protocol):

@@ -1,11 +1,11 @@
 from django import forms as django_forms
-from django.db.models import F
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
 from next.forms import Form
 from next.partial import Patches, is_partial_request
 from next.urls import page_reverse
 from polls.models import Choice, Poll
+from polls.services import cast_vote
 from polls.snapshots import build_snapshot
 
 
@@ -21,6 +21,9 @@ class VoteForm(Form):
     choice = django_forms.ModelChoiceField(
         queryset=Choice.objects.none(), widget=django_forms.HiddenInput
     )
+
+    class Meta:
+        public = True
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Narrow the choice queryset to the submitted poll on binding."""
@@ -38,10 +41,10 @@ class VoteForm(Form):
         return cleaned_data
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Increment the chosen choice, then morph the results zone with new counts."""
+        """Cast the vote through the service, then morph the results zone."""
         selected: Poll = self.cleaned_data["poll"]
         choice: Choice = self.cleaned_data["choice"]
-        Choice.objects.filter(pk=choice.pk).update(votes=F("votes") + 1)
+        cast_vote(choice)
         if not is_partial_request(request):
             return HttpResponseRedirect(page_reverse("polls/[int:id]", id=selected.pk))
         snapshot = build_snapshot(selected).to_payload()

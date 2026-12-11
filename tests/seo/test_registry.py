@@ -5,6 +5,8 @@ from next.seo.registry import (
     SitemapItemsEntry,
     SitemapItemsRegistry,
 )
+from next.seo.signals import sitemap_items_registered
+from next.testing import capture_signals
 
 
 def _one() -> list[dict[str, str]]:
@@ -103,3 +105,34 @@ class TestSitemapItemsRegistry:
             SITEMAP: ("_one", "_two"),
             Path("/b/helpers.py"): ("_one",),
         }
+
+
+class TestSitemapItemsRegistryVersion:
+    """Every change draws a new version, and a registration announces itself."""
+
+    def test_register_announces_the_entry(self) -> None:
+        registry = SitemapItemsRegistry()
+        entry = _entry(SITEMAP, "posts/[slug]")
+        with capture_signals(sitemap_items_registered) as recorder:
+            registry.register(entry)
+        event = recorder.first_for(sitemap_items_registered)
+        assert event.sender is SitemapItemsRegistry
+        assert event.kwargs == {"entry": entry}
+
+    def test_register_forget_and_reset_move_the_version(self) -> None:
+        registry = SitemapItemsRegistry()
+        seen = [registry.version]
+        registry.register(_entry(SITEMAP, "posts/[slug]"))
+        seen.append(registry.version)
+        registry.forget(SITEMAP)
+        seen.append(registry.version)
+        registry.reset()
+        seen.append(registry.version)
+        assert len(set(seen)) == len(seen)
+
+    def test_forgetting_nothing_keeps_the_version(self) -> None:
+        registry = SitemapItemsRegistry()
+        registry.register(_entry(SITEMAP, "posts/[slug]"))
+        version = registry.version
+        registry.forget(Path("/c/sitemap.py"))
+        assert registry.version == version

@@ -3,6 +3,8 @@ import {
   ATTR_BUSY,
   MAX_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
+  assetKey,
+  asUrl,
   bare,
   duration,
   isBusy,
@@ -10,10 +12,12 @@ import {
   mime,
   now,
   requestTimeout,
+  sameOrigin,
   says,
   stamp,
   stamped,
   streaming,
+  webUrl,
 } from "./protocol";
 
 describe("requestTimeout", () => {
@@ -243,5 +247,66 @@ describe("the router headers", () => {
 
   it("drops the fragment of a URL and keeps its query", () => {
     expect(bare("/b/?q=1#part#more")).toBe("/b/?q=1");
+  });
+});
+
+describe("webUrl", () => {
+  it.each([
+    ["/a/?b=1", `${location.origin}/a/?b=1`],
+    ["https://example.com/x", "https://example.com/x"],
+    ["http://example.com/x", "http://example.com/x"],
+  ])("resolves %j", (url, expected) => {
+    expect(webUrl(url, document)).toBe(expected);
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "JAVASCRIPT:1",
+    "data:text/html,x",
+    "http://",
+    "https://[::1",
+  ])("refuses %j", (url) => {
+    expect(webUrl(url, document)).toBeUndefined();
+  });
+});
+
+describe("asUrl", () => {
+  it("parses a URL against its base", () => {
+    expect(asUrl("/a/?b=1", location.href)?.href).toBe(`${location.origin}/a/?b=1`);
+    expect(asUrl("https://example.com/x")?.href).toBe("https://example.com/x");
+  });
+
+  it.each(["https://[::1", "http://exa mple.com/", "/a/"])(
+    "parses %j with no base as no URL",
+    (url) => {
+      expect(asUrl(url)).toBeUndefined();
+    },
+  );
+});
+
+describe("sameOrigin", () => {
+  it.each([
+    ["/a/", `${location.origin}/a/`],
+    ["//evil.example/x", `${location.origin}//evil.example/x`],
+    [`${location.origin}/b/`, `${location.origin}/b/`],
+  ])("resolves %j on this origin", (url, expected) => {
+    expect(sameOrigin(url, document)).toBe(expected);
+  });
+
+  it.each(["https://elsewhere.example/a/", "https://[::1", "http://exa mple.com/"])(
+    "refuses %j",
+    (url) => {
+      expect(sameOrigin(url, document)).toBeUndefined();
+    },
+  );
+});
+
+describe("assetKey", () => {
+  it("resolves an asset URL against the page and drops its fragment", () => {
+    expect(assetKey("/a.css?v=1#x", document)).toBe(`${location.origin}/a.css?v=1`);
+  });
+
+  it("keys a URL that parses as none as itself", () => {
+    expect(assetKey("https://[::1", document)).toBe("https://[::1");
   });
 });

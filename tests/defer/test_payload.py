@@ -2,9 +2,9 @@ from collections.abc import Iterator
 
 import pytest
 
+from next.assets.runtime import BOUNDARIES_CHUNK_KEY, STREAM_PAYLOAD_KEY
 from next.defer.payload import StreamScripts, partial_streams
 from next.ports import ScriptShare, page_scripts
-from next.static.runtime import BOUNDARIES_CHUNK_KEY, STREAM_PAYLOAD_KEY
 from tests.support.ports import StubRender
 
 

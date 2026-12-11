@@ -1,7 +1,6 @@
 """The server side of the client router, keeping shared layouts across navigations."""
 
-from . import checks
-from .backends import ChromeDigest, LoadShed, NavigationCut, PrefetchShed, VerifiedCut
+from .backends import ChromeDigest, LoadShed, NavigationCut, VerifiedCut, ZoneShed
 from .markers import (
     ClientLayouts,
     Cut,
@@ -14,9 +13,9 @@ from .markers import (
 from .navigation import router_clear
 from .signals import (
     navigation_rendered,
-    prefetch_shed,
     router_backend_loaded,
     router_cleared,
+    zone_shed,
 )
 
 
@@ -29,13 +28,13 @@ __all__ = [
     "LayoutKey",
     "LoadShed",
     "NavigationCut",
-    "PrefetchShed",
     "ScannedLayout",
     "ScannedPage",
     "VerifiedCut",
+    "ZoneShed",
     "navigation_rendered",
-    "prefetch_shed",
     "router_backend_loaded",
     "router_clear",
     "router_cleared",
+    "zone_shed",
 ]

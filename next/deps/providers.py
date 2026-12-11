@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
     from .context import ResolutionContext
     from .plan import AsyncParameterFiller, ParameterFiller, Reach
-    from .resolver import DependencyResolver
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +70,8 @@ class CompilingParameterProvider(ParameterProvider, Protocol):
     def compile_resolve(self, param: inspect.Parameter) -> ParameterFiller | None:
         """Fold the work `resolve` repeats for `param` into one call the plan holds.
 
-        Asked only for parameters `static_can_handle` claimed, once per plan.
+        Asked once per plan for a parameter `static_can_handle` claims or defers on, and
+        the call for a deferred one runs only once `can_handle` claims it.
         """
 
 
@@ -131,7 +131,6 @@ class RegisteredParameterProvider(ABC):
     A provider that only reads the context in memory sets `blocking` to False.
     """
 
-    resolver: ClassVar[DependencyResolver]
     priority: ClassVar[int] = 100
     blocking: ClassVar[bool] = True
 
@@ -159,7 +158,7 @@ class RegisteredParameterProvider(ABC):
     def compile_resolve(self, _param: inspect.Parameter) -> ParameterFiller | None:
         """Leave every resolve to `resolve`.
 
-        A provider claiming a parameter statically overrides this with a prebuilt call.
+        A provider that reads its parameter the same way per call overrides this.
         """
         return None
 

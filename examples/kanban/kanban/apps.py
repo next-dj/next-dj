@@ -1,6 +1,6 @@
 from django.apps import AppConfig
 
-from next.static import default_kinds, default_stems
+from next.assets import default_kinds, default_stems
 
 
 class KanbanConfig(AppConfig):

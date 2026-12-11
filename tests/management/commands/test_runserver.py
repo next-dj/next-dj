@@ -1,6 +1,9 @@
+import os
 import re
+import tempfile
 from collections.abc import Generator
 from io import StringIO
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -19,6 +22,7 @@ from next.management.commands import runserver
 from next.management.commands.runserver import Command
 from next.realtime.frames import MAX_INBOUND_BYTES
 from next.realtime.transports import announce_websocket
+from next.server.autoreload import sentinel_directory
 from next.testing import override_next_settings, override_websocket_mount
 
 
@@ -67,6 +71,38 @@ def _run(
 
 def _apps(*names: str) -> override_settings:
     return override_settings(INSTALLED_APPS=list(names))
+
+
+class TestSentinelCleanup:
+    """The reloading parent removes the sentinel its children shared, however they end."""
+
+    @pytest.fixture()
+    def left(self, tmp_path: Path, monkeypatch) -> Path:
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        left = sentinel_directory(os.getpid())
+        left.mkdir()
+        (left / "routes").write_text("")
+        return left
+
+    def test_a_served_run_removes_it(self, uvicorn, left: Path) -> None:
+        _run()
+        assert not left.exists()
+
+    def test_a_child_that_ended_in_os_exit_leaves_it_to_the_parent(
+        self, monkeypatch, left: Path
+    ) -> None:
+        """Django's parent exits with the code of a child `os._exit` ended."""
+
+        def child_exited(main: object, **options: object) -> None:
+            raise SystemExit(1)
+
+        monkeypatch.setattr(
+            django_runserver.autoreload, "run_with_reloader", child_exited
+        )
+        with pytest.raises(SystemExit) as exited:
+            call_command(Command(), stdout=StringIO(), stderr=StringIO())
+        assert exited.value.code == 1
+        assert not left.exists()
 
 
 class TestCommandOrder:
@@ -280,7 +316,7 @@ class TestMisshapenSettings:
     @pytest.mark.parametrize(
         ("key", "value", "address"),
         [
-            ("STATIC_VERSION", 5, "['STATIC_VERSION']"),
+            ("ASSET_VERSION", 5, "['ASSET_VERSION']"),
             ("DEFER", {"MAX_DEPTH": 0}, "['DEFER']['MAX_DEPTH']"),
             ("BOUNDARIES", {"KINDS": "x"}, "['BOUNDARIES']['KINDS']"),
             ("ROUTER", {"PREFETCH": "hover"}, "['ROUTER']['PREFETCH']"),
@@ -297,8 +333,8 @@ class TestMisshapenSettings:
         ):
             _run(skip_checks=False)
         report = str(raised.value)
-        assert f"(next.conf.E002) NEXT_FRAMEWORK{address} must be" in report
-        assert re.findall(r"\((?:\w+\.)+E\d+\)", report) == ["(next.conf.E002)"]
+        assert f"(next.conf.E005) NEXT_FRAMEWORK{address} must be" in report
+        assert re.findall(r"\((?:\w+\.)+E\d+\)", report) == ["(next.conf.E005)"]
         assert uvicorn == []
 
 

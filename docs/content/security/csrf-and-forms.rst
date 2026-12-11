@@ -15,8 +15,10 @@ Standard path
 The ``{% form %}`` tag emits a CSRF token automatically on a page no shared cache holds.
 A bound page renders ``<input type="hidden" name="csrfmiddlewaretoken" value="...">`` inside the form element.
 
-Django's :doc:`CsrfViewMiddleware <django:ref/csrf>` validates the token on every POST to ``/_next/form/<uid>/``.
+The dispatch view at ``/_next/form/<uid>/`` is wrapped in :func:`~django.views.decorators.csrf.csrf_protect`, so the token is checked on every POST even in a project whose ``MIDDLEWARE`` drops :doc:`CsrfViewMiddleware <django:ref/csrf>`.
+Behind the middleware the token is checked once.
 A missing or stale token returns HTTP 403.
+``manage.py check`` reports a form action route that no CSRF check guards, such as one a custom backend serves, as :checkcode:`next.forms.E030`.
 
 The tag also depends on ``request`` existing in the template context so Django can render the CSRF field.
 If ``manage.py check`` reports a missing ``request`` context processor, add ``django.template.context_processors.request`` to the ``OPTIONS.context_processors`` list of the Django ``TEMPLATES`` entry.
@@ -26,14 +28,17 @@ Token delivery
 --------------
 
 A token in the HTML sets the CSRF cookie and ``Vary: Cookie``, which keeps a CDN from caching the page, and a token baked into a cached copy goes stale.
-``NEXT_FRAMEWORK["CSRF_DELIVERY"]`` decides where a rendered page puts it, and its default ``"auto"`` defers the token on a page whose ``cache`` lets a shared cache keep it, see :doc:`/content/ref/settings` for the three modes.
+``NEXT_FRAMEWORK["CSRF_DELIVERY"]`` decides where a rendered page puts it, and its default ``"auto"`` defers the token on a page whose ``cache`` lets a shared cache keep it, see :doc:`/content/ref/settings` for the modes.
 On a private page ``"auto"`` embeds the token only once the render read one, so a page with a ``{% form %}`` carries it in the form and in ``$csrf``, and a page without one hands the runtime the endpoint and sets no cookie.
 A streamed page mints the token with its shell, since a form in a deferred boundary renders after the headers leave.
+``manage.py check`` warns with :checkcode:`next.forms.W010` when ``CSRF_DELIVERY`` is ``"eager"`` and a page a CDN may hold renders a ``{% form %}`` or the runtime, since every such response sets the cookie and turns private.
 
 A deferred page renders ``{% form %}`` without the hidden field and hands the runtime ``{"header": ..., "url": "/_next/csrf/"}`` in place of the token.
 The runtime fetches ``/_next/csrf/`` once, on the first focus or press inside a form and before the first unsafe request at the latest, and sends the token in the CSRF header, which Django reads when the form field is absent.
 A fetch that fails keeps the mutation from leaving and raises a ``partial:error`` of kind ``csrf``.
 A browser without JavaScript posts no token and gets 403, which :checkcode:`next.forms.W011` reports for a shared page that renders a form, unless its action declares ``requires_runtime``, see :ref:`topics-forms-actions-requires-runtime`.
+
+.. _security-csrf-and-forms-token-endpoint:
 
 The token endpoint
 ------------------
@@ -48,7 +53,7 @@ Origin validation
 The framework adds a second hidden field named ``_next_form_origin``.
 The ``{% form %}`` tag sets it to the URL the form was rendered under with its query string, so the HTML never exposes the server filesystem layout.
 The dispatcher resolves the field on every POST, to recover the origin page's URL kwargs for dependency injection and to ask the page it names whether it authorizes the submission.
-The checks below therefore run on every POST, and a resolved origin page that carries a ``render()`` gates every action posted from it, see :doc:`/content/topics/pages`.
+The checks below therefore run on every POST, and the access rule and the guard steps of a resolved origin page gate every action posted from it, see :doc:`/content/topics/pages`.
 A value that is missing or fails the checks yields no origin match, and the dispatcher answers HTTP 400 before any access check, guard, or handler runs.
 
 The value passes the same-site test only when all of the following hold.
@@ -154,7 +159,7 @@ Cross origin requests
 Add the public origin to ``CSRF_TRUSTED_ORIGINS`` for cross subdomain or cross origin submissions.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    CSRF_TRUSTED_ORIGINS = [
        "https://app.example.com",
@@ -170,7 +175,7 @@ Cookie settings
 Use these cookie flags in production.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    CSRF_COOKIE_SECURE = True
    CSRF_COOKIE_HTTPONLY = True
@@ -208,8 +213,8 @@ Stale token in a cached page.
    Declare the page's ``cache`` so ``CSRF_DELIVERY="auto"`` defers its token, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 
 Token rotation on a partial response.
-   A login inside a partial flow rotates the CSRF token, and Django flags the rotation on the request as ``CSRF_COOKIE_NEEDS_UPDATE``.
-   The response shaper reads that flag and places the fresh token in the patch envelope.
+   A login inside a partial flow rotates the CSRF token, and Django marks the rotation on the request.
+   The response shaper reads the mark through ``next.csrf.token_minted`` and places the fresh token in the patch envelope.
    The client runtime then rewrites ``csrfmiddlewaretoken`` in every form on the document, so forms outside the morphed region do not keep a stale token.
    No project code is needed, see :doc:`/content/topics/partial-rendering/how-it-works` for the envelope.
 

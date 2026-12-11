@@ -1,44 +1,14 @@
+from operator import attrgetter
+
 import pytest
 
 from next.compression.negotiation import MAX_HEADER, negotiate, parse_accept_encoding
+from tests.support.cases.compression import NEGOTIATION_CASES, NegotiationCase
 
 
-SERVER = ("zstd", "br", "gzip")
-
-
-@pytest.mark.parametrize(
-    ("header", "offered", "expected"),
-    [
-        ("gzip, deflate, br, zstd", SERVER, "zstd"),
-        ("gzip, deflate, br", SERVER, "br"),
-        ("gzip", SERVER, "gzip"),
-        ("deflate", SERVER, None),
-        ("", SERVER, None),
-        ("identity", SERVER, None),
-        ("gzip", (), None),
-        ("zstd;q=0, br;q=0.5, gzip", SERVER, "gzip"),
-        ("br;q=0.5, gzip;q=0.5", SERVER, "br"),
-        ("gzip;q=1.0, br;q=0.999", SERVER, "gzip"),
-        ("*", SERVER, "zstd"),
-        ("*;q=0.5, zstd;q=0", SERVER, "br"),
-        ("*;q=0", SERVER, None),
-        ("identity;q=0", SERVER, None),
-        ("GZIP ; Q=0.8", SERVER, "gzip"),
-        ("  br  ,  gzip  ", ("gzip", "br"), "gzip"),
-        ("x-gzip", SERVER, "gzip"),
-        ("gzip;q=abc", SERVER, None),
-        ("gzip;q=1.5", SERVER, None),
-        ("gzip;q=0.1234", SERVER, None),
-        ("gzip;q", SERVER, None),
-        ("gzip;level=9", SERVER, "gzip"),
-        ("gzip;q=0, gzip;q=1", SERVER, None),
-        (",,; ;,", SERVER, None),
-        ("gz ip, br", SERVER, "br"),
-        ("br", ("gzip",), None),
-    ],
-)
-def test_negotiate(header: str, offered: tuple[str, ...], expected) -> None:
-    assert negotiate(header, offered) == expected
+@pytest.mark.parametrize("case", NEGOTIATION_CASES, ids=attrgetter("id"))
+def test_negotiate(case: NegotiationCase) -> None:
+    assert negotiate(case.header, case.offered) == case.expected
 
 
 class TestParse:

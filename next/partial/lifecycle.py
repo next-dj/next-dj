@@ -131,7 +131,7 @@ class PartialParticipant:
         return _claimed
 
     def gate(self, _kind: RequestKind) -> Gate | None:
-        """Return no gate, the zone gate of a prefetch is the router's."""
+        """Return no gate, the router gates every zone request."""
         return None
 
     def share(self, facts: PageFacts) -> Share | None:

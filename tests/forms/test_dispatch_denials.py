@@ -78,6 +78,11 @@ def _post(client, action_name: str, origin: str = "/", **data: str) -> HttpRespo
 class _DenialStep(Form):
     """A wizard step with one field."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=20)
 
 
@@ -86,6 +91,11 @@ class TestViewLevelDenial:
 
     def test_a_form_keeps_what_the_receiver_wrote(self, member, audit, opened) -> None:
         class DenialViewForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=20)
 
             @classmethod
@@ -107,6 +117,9 @@ class TestViewLevelDenial:
     ) -> None:
         class DenialViewGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
 
@@ -126,6 +139,9 @@ class TestViewLevelDenial:
     ) -> None:
         class DenialViewWizard(FormWizard):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 steps: ClassVar = [("identity", _DenialStep)]
 
             @classmethod
@@ -146,6 +162,11 @@ class TestViewLevelDenial:
         self, member, audit, opened
     ) -> None:
         class DenialRaisingForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls) -> PermissionOutcome:
                 raise PermissionDenied
@@ -164,6 +185,9 @@ class TestViewLevelDenial:
 
         class AllowedViewGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
 
@@ -185,6 +209,7 @@ class TestViewLevelDenial:
         assert opened == [("default",)]
 
 
+@pytest.mark.usefixtures("open_groups")
 class TestObjectLevelDenial:
     """An object check runs on the row inside the transaction and is announced after."""
 
@@ -197,6 +222,9 @@ class TestObjectLevelDenial:
     ) -> None:
         class DenialObjectGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -220,6 +248,9 @@ class TestObjectLevelDenial:
     ) -> None:
         class AnsweringObjectGroupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -260,7 +291,9 @@ class TestObjectLevelDenial:
             class Meta:
                 abstract = True
 
-        @action("denial_factory_action", form_class=lambda: DenialFactoryForm)
+        @action(
+            "denial_factory_action", form_class=lambda: DenialFactoryForm, public=True
+        )
         def denial_factory_action(form: Form) -> HttpResponse:
             return HttpResponse("ran")
 

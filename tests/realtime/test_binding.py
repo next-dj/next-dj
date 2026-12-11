@@ -38,6 +38,7 @@ from next.realtime.manager import broker_manager
 from next.realtime.socket import Handshake
 from next.realtime.tickets import issue_ticket, verify_ticket
 from next.realtime.views import TicketIntrospectionView
+from next.requests import next_of
 from next.testing import SseReader, override_next_settings
 from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
 from tests.support.realtime import ROOM_AUTHORIZER_REF, websocket_scope
@@ -551,6 +552,14 @@ def test_reply_without_a_negotiation_sets_no_visitor_cookie() -> None:
     assert not response.cookies
 
 
+def test_reply_to_a_request_issue_never_saw_sets_no_visitor_cookie() -> None:
+    request = RequestFactory().get("/")
+    next_of(request)
+    response = HttpResponse()
+    SignedCookieBinding().respond(request, response)
+    assert not response.cookies
+
+
 @pytest.mark.parametrize("engine", [_ENGINES[0], _SIGNED_ENGINE], indirect=True)
 @pytest.mark.usefixtures("realtime")
 def test_planted_visitor_cookie_ends_with_the_first_signed_in_negotiation(
@@ -613,7 +622,7 @@ def test_handshake_without_cookies_is_refused_before_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pooled = Mock(side_effect=AssertionError("pooled"))
-    monkeypatch.setattr(socket_module, "run_detached", pooled)
+    monkeypatch.setattr(socket_module, "worker_pool", pooled)
     assert asyncio.run(Handshake.from_cookies({})) is None
     pooled.assert_not_called()
 

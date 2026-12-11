@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from django.test import override_settings
 
 from next.conf import next_framework_settings
@@ -29,7 +30,6 @@ def unwarned() -> Iterator[None]:
         ("yes", ["sse"], ("sse",)),
         ("no", ["ws"], ("ws", "sse")),
         ("yes", ["ws"], ("ws", "sse")),
-        ("yes", ["invalid"], ("sse",)),
     ],
 )
 def test_active_transports_mount_and_preference_pick_the_order(
@@ -60,13 +60,24 @@ def test_active_transports_repeated_reads_are_cached_until_settings_change() -> 
     assert transports.active_transports() == ("ws", "sse")
 
 
-@pytest.mark.parametrize("requested", [("ws",), ("sse", "ws"), ["ws", "invalid"]])
+@pytest.mark.parametrize("requested", [("ws",), ("sse", "ws")])
 def test_active_transports_any_ws_entry_enables_it_without_a_mount(
     requested: object,
 ) -> None:
     with override_next_settings(REALTIME={"TRANSPORTS": requested}):
         assert transports.active_transports() == ("ws", "sse")
     assert transports.withdraw_websocket() is False
+
+
+@pytest.mark.parametrize(
+    "requested", [["invalid"], ["ws", "invalid"], [], ["ws", "ws"], "ws"]
+)
+def test_active_transports_refuse_a_list_of_no_usable_shape(requested: object) -> None:
+    with (
+        override_next_settings(REALTIME={"TRANSPORTS": requested}),
+        pytest.raises(ImproperlyConfigured, match=r"\['TRANSPORTS'\] must be None"),
+    ):
+        transports.active_transports()
 
 
 def test_active_transports_read_the_default_of_a_non_mapping_setting() -> None:

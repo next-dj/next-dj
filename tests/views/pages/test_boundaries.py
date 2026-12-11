@@ -62,6 +62,7 @@ def shared():
 """
 
 _FAILING_ASYNC_CONTEXT = """
+from next.djx import Template
 from next.pages import context
 
 
@@ -71,10 +72,11 @@ async def value():
 
 
 async def render():
-    return "<h1>{{ value }}</h1>"
+    return Template("<h1>{{ value }}</h1>")
 """
 
 _WORKING_ASYNC = """
+from next.djx import Template
 from next.pages import context
 
 
@@ -84,7 +86,7 @@ async def value():
 
 
 async def render():
-    return "<h1>{{ value }}</h1>"
+    return Template("<h1>{{ value }}</h1>")
 """
 
 _FAILING_WIDGET = """
@@ -585,6 +587,7 @@ def value():
 _WRITES_ASYNC_CONTEXT = """
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import Group
+from next.djx import Template
 from next.pages import context
 
 
@@ -595,7 +598,7 @@ async def value():
 
 
 async def render():
-    return "{{ value }}"
+    return Template("{{ value }}")
 """
 
 _WRITES_ASYNC_RENDER = """
@@ -635,14 +638,14 @@ class TestPageBoundaryWrites:
         ],
     )
     def test_atomic_false_keeps_the_writes_of_autocommit(
-        self, bounded, source: str, name: str
+        self, bounded, source: str, name: str, client
     ) -> None:
         write_page(bounded / "sec" / "leaf", source=source, body="{{ value }}")
 
         with routed(
             bounded, COMPONENT_BACKENDS=COMPONENTS, BOUNDARIES={"ATOMIC": False}
         ):
-            response = Client().get("/sec/leaf/")
+            response = client.get("/sec/leaf/")
 
         assert response.status_code == 500
         assert list(Group.objects.values_list("name", flat=True)) == [name]

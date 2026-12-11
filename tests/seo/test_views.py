@@ -250,7 +250,7 @@ class TestSafeMethods:
 class TestStaticSitemap:
     """A bare `sitemap.py` lists every static route a crawler may index."""
 
-    def test_lists_every_static_route_and_nothing_else(self, tmp_path) -> None:
+    def test_lists_every_static_route_and_nothing_else(self, tmp_path, client) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("", "about", "posts/[slug]", "admin/users"),
@@ -259,43 +259,45 @@ class TestStaticSitemap:
         write_page(root, "secret", NOINDEX)
         write_page(root, "hidden", NOINDEX_TEXT)
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 200
         assert response["Content-Type"] == "application/xml"
         assert response["X-Robots-Tag"] == "noindex, noodp, noarchive"
         assert _locs(response) == [f"{BASE}/", f"{BASE}/about/"]
 
     @override_settings(**HOSTS)
-    def test_without_a_site_url_the_request_host_is_the_origin(self, tmp_path) -> None:
+    def test_without_a_site_url_the_request_host_is_the_origin(
+        self, tmp_path, client
+    ) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
         with routed(root):
-            response = Client().get("/sitemap.xml", HTTP_HOST="req.example")
+            response = client.get("/sitemap.xml", HTTP_HOST="req.example")
         assert _locs(response) == ["http://req.example/about/"]
 
-    def test_a_disallowed_host_answers_400(self, tmp_path) -> None:
+    def test_a_disallowed_host_answers_400(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
         with routed(root):
-            response = Client().get("/sitemap.xml", HTTP_HOST="evil.example")
+            response = client.get("/sitemap.xml", HTTP_HOST="evil.example")
         assert response.status_code == 400
 
-    def test_module_defaults_render_for_every_url(self, tmp_path) -> None:
+    def test_module_defaults_render_for_every_url(self, tmp_path, client) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("about",),
             sitemap="changefreq = 'weekly'\npriority = 0.4\n",
         )
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 200
         assert response.content.decode() == URLSET.format(
             f"<url><loc>{BASE}/about/</loc><changefreq>weekly</changefreq>"
             "<priority>0.4</priority></url>"
         )
 
-    def test_a_loc_escapes_every_character_it_carries(self, tmp_path) -> None:
+    def test_a_loc_escapes_every_character_it_carries(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("tags/[str:name]",), sitemap=NAMES)
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.content.decode() == URLSET.format(
             f"<url><loc>{BASE}/tags/a&amp;b%20c/</loc></url>"
             f"<url><loc>{BASE}/tags/caf%C3%A9/</loc></url>"
@@ -319,10 +321,12 @@ class TestStaticSitemap:
         assert english.content == german.content
         assert _locs(german) == [f"{BASE}/about/"]
 
-    def test_a_broken_sitemap_py_answers_404_and_marks_no_page(self, tmp_path) -> None:
+    def test_a_broken_sitemap_py_answers_404_and_marks_no_page(
+        self, tmp_path, client
+    ) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="1/0\n")
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
             assert has_load_errors() is False
         assert response.status_code == 404
 
@@ -359,16 +363,16 @@ class TestBrokenSources:
         assert first.status_code == second.status_code == status
         assert caplog.text.count(f"{root / failed} failed to import") == 1
 
-    def test_a_broken_sitemap_answers_the_plain_404(self, tmp_path) -> None:
+    def test_a_broken_sitemap_answers_the_plain_404(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", sitemap="1/0\n")
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.content == b"Not found"
 
-    def test_a_broken_robots_asks_crawlers_to_retry(self, tmp_path) -> None:
+    def test_a_broken_robots_asks_crawlers_to_retry(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", robots="1/0\n")
         with routed(root, **WITH_BASE):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response["Retry-After"] == "300"
         assert response.content == b""
 
@@ -384,10 +388,10 @@ class TestBrokenSources:
 class TestDeclaredItems:
     """`@sitemap.items` fills a dynamic route through the page URL."""
 
-    def test_entries_reverse_through_the_page_url(self, tmp_path) -> None:
+    def test_entries_reverse_through_the_page_url(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("", "posts/[slug]"), sitemap=ITEMS)
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         urls = parse_sitemap(response)
         assert sorted(url.loc for url in urls) == [
             f"{BASE}/",
@@ -399,17 +403,17 @@ class TestDeclaredItems:
         assert "Last-Modified" not in response
         assert CALLS == ["/sitemap.xml"]
 
-    def test_last_modified_needs_every_item_dated(self, tmp_path) -> None:
+    def test_last_modified_needs_every_item_dated(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=DATED)
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response["Last-Modified"] == "Fri, 02 Jan 2026 00:00:00 GMT"
 
     @override_settings(TIME_ZONE="America/Chicago")
-    def test_a_date_renders_as_declared_west_of_utc(self, tmp_path) -> None:
+    def test_a_date_renders_as_declared_west_of_utc(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=DATED)
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert parse_sitemap(response)[0].lastmod == "2026-01-02"
         assert response["Last-Modified"] == "Fri, 02 Jan 2026 06:00:00 GMT"
 
@@ -424,7 +428,7 @@ class TestDeclaredItems:
         [record] = [r for r in caplog.records if r.name == "next.seo.views"]
         assert "/sitemap.xml raised SitemapTrailError" in record.getMessage()
 
-    def test_a_failing_template_answers_503(self, tmp_path, caplog) -> None:
+    def test_a_failing_template_answers_503(self, tmp_path, caplog, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=DATED)
         broken = PropertyMock(side_effect=TemplateSyntaxError("bad tag"))
         with (
@@ -432,27 +436,27 @@ class TestDeclaredItems:
             patch.object(SimpleTemplateResponse, "rendered_content", broken),
             caplog.at_level(logging.ERROR, logger="next.seo"),
         ):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 503
         assert response["Retry-After"] == "300"
         [record] = [r for r in caplog.records if r.name == "next.seo.views"]
         assert "/sitemap.xml raised TemplateSyntaxError" in record.getMessage()
 
     @override_settings(DEBUG=True)
-    def test_debug_raises_an_unknown_trail(self, tmp_path) -> None:
+    def test_debug_raises_an_unknown_trail(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap=UNKNOWN)
         with routed(root), pytest.raises(SitemapTrailError, match="nope") as caught:
-            Client().get("/sitemap.xml")
+            client.get("/sitemap.xml")
         assert "answers 503" in caught.value.__notes__[-1]
 
-    def test_an_items_trail_under_exclude_lists_nothing(self, tmp_path) -> None:
+    def test_an_items_trail_under_exclude_lists_nothing(self, tmp_path, client) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("", "posts/[slug]"),
             sitemap="exclude = ['posts/*']\n" + ITEMS,
         )
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert _locs(response) == [f"{BASE}/"]
         assert CALLS == []
 
@@ -502,34 +506,36 @@ class TestIndex:
         assert missing.status_code == garbled.status_code == unknown.status_code == 404
 
     def test_last_modified_takes_the_latest_when_every_section_is_dated(
-        self, tmp_path
+        self, tmp_path, client
     ) -> None:
         first = write_tree(tmp_path / "a", pages=("posts/[slug]",), sitemap=DATED)
         second = write_tree(tmp_path / "b", pages=("docs/[slug]",), sitemap=STAMPED)
         with routed(first, second, **WITH_BASE):
-            index = Client().get("/sitemap.xml")
+            index = client.get("/sitemap.xml")
         assert index["Last-Modified"] == "Sat, 03 Jan 2026 00:00:00 GMT"
         assert [url.lastmod for url in parse_sitemap(index)] == [
             "2026-01-02T00:00:00+00:00",
             "2026-01-03T00:00:00+00:00",
         ]
 
-    def test_an_undated_section_drops_the_header(self, tmp_path) -> None:
+    def test_an_undated_section_drops_the_header(self, tmp_path, client) -> None:
         first = write_tree(tmp_path / "a", pages=("about",), sitemap="")
         second = write_tree(tmp_path / "b", pages=("docs/[slug]",), sitemap=STAMPED)
         with routed(first, second, **WITH_BASE):
-            index = Client().get("/sitemap.xml")
+            index = client.get("/sitemap.xml")
         assert "Last-Modified" not in index
 
     @override_settings(**I18N)
-    def test_i18n_alternates_travel_through_the_index_pages(self, tmp_path) -> None:
+    def test_i18n_alternates_travel_through_the_index_pages(
+        self, tmp_path, client
+    ) -> None:
         root = write_tree(
             tmp_path / "pages",
             pages=("about",),
             sitemap="i18n = True\nalternates = True\nx_default = True\n",
         )
         with routed(root, urlconf=I18N_URLCONF, **WITH_BASE):
-            [url, _german] = parse_sitemap(Client().get("/sitemap.xml"))
+            [url, _german] = parse_sitemap(client.get("/sitemap.xml"))
         assert url.alternates == (
             ("en", f"{BASE}/about/"),
             ("de", f"{BASE}/de/about/"),
@@ -558,20 +564,20 @@ class TestCache:
         assert "max-age=60" in second["Cache-Control"]
         assert "Cache-Control" not in robots
 
-    def test_the_key_prefix_carries_the_fingerprint(self, tmp_path) -> None:
+    def test_the_key_prefix_carries_the_fingerprint(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", pages=("posts/[slug]",), sitemap=CACHED)
         with (
             routed(root, **WITH_BASE),
             patch("next.seo.views.cache_page", wraps=views.cache_page) as wrapper,
         ):
-            Client().get("/sitemap.xml")
+            client.get("/sitemap.xml")
             fingerprint = seo_manager.fingerprint()
         wrapper.assert_called_once_with(60, key_prefix=f"next-seo-{fingerprint}-1")
 
-    def test_a_declared_robots_cache_caches_robots(self, tmp_path) -> None:
+    def test_a_declared_robots_cache_caches_robots(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", robots="cache = 3600\n")
         with routed(root, **WITH_BASE):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response["Cache-Control"] == "public, max-age=3600"
 
     def test_a_cache_dict_sets_its_directives_and_caches_its_age(
@@ -608,10 +614,10 @@ class TestCache:
         assert first["Cache-Control"] == header
         assert CALLS == ["/sitemap.xml", "/sitemap.xml"]
 
-    def test_a_404_carries_no_declared_cache(self, tmp_path) -> None:
+    def test_a_404_carries_no_declared_cache(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", sitemap="cache = 60\n")
         with routed(root, **WITH_BASE):
-            response = Client().get("/sitemap-ghost.xml")
+            response = client.get("/sitemap-ghost.xml")
         assert response.status_code == 404
         assert "public" not in response.get("Cache-Control", "")
 
@@ -670,10 +676,10 @@ class TestReloadKeepsDeclaredItems:
 class TestRobots:
     """`/robots.txt` renders the `robots.py` groups or serves the static file."""
 
-    def test_the_groups_render_with_every_sitemap_line(self, tmp_path) -> None:
+    def test_the_groups_render_with_every_sitemap_line(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", sitemap="", robots=ROBOTS)
         with routed(root, **WITH_BASE):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response["Content-Type"] == "text/plain; charset=utf-8"
         assert response.content.decode() == (
             "User-agent: *\n"
@@ -688,9 +694,9 @@ class TestRobots:
             "Sitemap: https://cdn.example/news.xml\n"
         )
 
-    def test_an_empty_module_allows_everything(self, tmp_path) -> None:
+    def test_an_empty_module_allows_everything(self, tmp_path, client) -> None:
         with routed(write_tree(tmp_path / "pages", robots="")):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response.content.decode() == "User-agent: *\nDisallow:\n"
 
     @override_settings(**HOSTS)
@@ -713,17 +719,17 @@ class TestRobots:
         )
         assert docs.content == again.content
 
-    def test_an_injected_line_break_never_renders(self, tmp_path) -> None:
+    def test_an_injected_line_break_never_renders(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", robots=INJECTED)
         with routed(root):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response.status_code == 503
 
-    def test_a_static_file_is_served_byte_for_byte(self, tmp_path) -> None:
+    def test_a_static_file_is_served_byte_for_byte(self, tmp_path, client) -> None:
         raw = b"\xff\xfeUser-agent: *\r\nDisallow: /x/\r\n"
         root = write_tree(tmp_path / "pages", sitemap="", robots_txt=raw)
         with routed(root):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response["Content-Type"] == "text/plain; charset=utf-8"
         assert response.content == raw
 
@@ -773,16 +779,16 @@ class TestRobots:
         assert failed.status_code == 503
         assert failed["Retry-After"] == "300"
 
-    def test_robots_py_wins_in_one_root(self, tmp_path) -> None:
+    def test_robots_py_wins_in_one_root(self, tmp_path, client) -> None:
         root = write_tree(tmp_path / "pages", robots="", robots_txt=b"static\n")
         with routed(root):
-            assert Client().get("/robots.txt").content.startswith(b"User-agent: *")
+            assert client.get("/robots.txt").content.startswith(b"User-agent: *")
 
-    def test_the_first_root_wins_across_roots(self, tmp_path) -> None:
+    def test_the_first_root_wins_across_roots(self, tmp_path, client) -> None:
         first = write_tree(tmp_path / "a", robots_txt=b"first\n")
         second = write_tree(tmp_path / "b", robots="")
         with routed(first, second):
-            assert Client().get("/robots.txt").content == b"first\n"
+            assert client.get("/robots.txt").content == b"first\n"
 
 
 class TestClosedSite:
@@ -806,10 +812,12 @@ class TestClosedSite:
         ],
         ids=["robots-py", "robots-txt", "broken-robots-py"],
     )
-    def test_robots_answers_the_fixed_open_document(self, tmp_path, sources) -> None:
+    def test_robots_answers_the_fixed_open_document(
+        self, tmp_path, sources, client
+    ) -> None:
         root = write_tree(tmp_path / "pages", sitemap="", **sources)
         with routed(root, **CLOSED_SITE):
-            response = Client().get("/robots.txt")
+            response = client.get("/robots.txt")
         assert response.content == b"User-agent: *\nDisallow:\n"
         assert response["X-Robots-Tag"] == "noindex, nofollow"
 
@@ -942,11 +950,11 @@ def test_an_seo_view_is_exempt_from_the_login_middleware(view) -> None:
 @pytest.mark.django_db()
 @pytest.mark.parametrize("path", ["/robots.txt", "/sitemap.xml"])
 def test_an_anonymous_visitor_reads_it_under_the_login_middleware(
-    tmp_path, path: str
+    tmp_path, path: str, client
 ) -> None:
     root = write_tree(tmp_path / "pages", sitemap="", robots="")
     with login_required_middleware(), routed(root, urlconf=USER_URLCONF):
-        response = Client().get(path)
+        response = client.get(path)
     assert response.status_code == 200
 
 
@@ -966,10 +974,10 @@ def _closed_tree(root: Path) -> Path:
 class TestClosedPagesInTheSitemap:
     """The sitemap lists only the static pages an anonymous request may open."""
 
-    def test_a_declared_requirement_keeps_a_page_out(self, tmp_path) -> None:
+    def test_a_declared_requirement_keeps_a_page_out(self, tmp_path, client) -> None:
         root = _closed_tree(tmp_path / "pages")
         with routed(root, urlconf=USER_URLCONF):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert _locs(response) == [
             "http://testserver/",
             "http://testserver/open/",
@@ -982,10 +990,9 @@ class TestClosedPagesInTheSitemap:
         ids=["middleware", "setting"],
     )
     def test_the_default_login_leaves_only_public_pages(
-        self, tmp_path, framing
+        self, tmp_path, framing, client
     ) -> None:
         root = _closed_tree(tmp_path / "pages")
-        client = Client()
         with routed(root, urlconf=USER_URLCONF):
             before = client.get("/sitemap.xml")
             with framing():
@@ -993,22 +1000,22 @@ class TestClosedPagesInTheSitemap:
         assert len(_locs(before)) == 3
         assert _locs(closed) == ["http://testserver/public/"]
 
-    def test_a_page_under_a_broken_chain_is_left_out(self, tmp_path) -> None:
+    def test_a_page_under_a_broken_chain_is_left_out(self, tmp_path, client) -> None:
         root = tmp_path / "pages"
         write_tree(root, pages=("",), sitemap="")
         write_page(root, "broken", page_source("raise RuntimeError('boom')\n"))
         write_page(root, "broken/child", page_source())
         with routed(root, urlconf=USER_URLCONF):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert _locs(response) == ["http://testserver/"]
 
-    def test_a_guard_page_is_left_out(self, tmp_path) -> None:
+    def test_a_guard_page_is_left_out(self, tmp_path, client) -> None:
         root = tmp_path / "pages"
         write_tree(root, pages=("",), sitemap="")
         write_guard(root / "docs", "page.public(inherit=True)\n")
         write_page(root, "docs/intro", page_source())
         with routed(root, urlconf=USER_URLCONF):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert _locs(response) == [
             "http://testserver/",
             "http://testserver/docs/intro/",

@@ -11,31 +11,37 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
+from django.core.exceptions import BadRequest, PermissionDenied, SuspiciousOperation
 from django.http import Http404, HttpResponse
+from django.http.multipartparser import MultiPartParserError
 
 from next.bridge import drive
+from next.conf.sentinels import UNSET
+from next.conf.settings import refuse_mistyped
 from next.deps.cache import render_dep_cache
 from next.deps.runner import run_segment
 from next.deps.scope import render_scope
-from next.diagnostics import watch_degraded
+from next.diagnostics import degraded_status, watch_degraded
 from next.introspect import is_coroutine_callable
 from next.lifecycle import PageCall, ResponseSource, lifecycle
-from next.pages.access import page_access, refusal, routed
+from next.pages.access import Admitted, page_access, routed
 from next.pages.boundaries import Caught, boundary_scope
+from next.pages.graph import GuardAnswer
 from next.pages.loaders import load_page_module, load_python_module_memo, serves
 from next.pages.manager import Built
 from next.pages.responses import (
     finish_response,
     finish_zone_response,
+    never_store,
     prepare_page_render,
     response_policy,
     zone_policy,
 )
-from next.partial.headers import set_partial_vary
+from next.partial.headers import partial_intent, set_partial_vary
 from next.partial.stream import owned
 from next.requests import RequestKind
 from next.transactions import skip_atomic_requests
-from next.transactions.policy import SAFE_METHODS
+from next.utils import exception_response
 
 from .kinds import route_request
 from .plan import PagePlans
@@ -60,6 +66,14 @@ if TYPE_CHECKING:
 
 _SUCCESS: Final = range(200, 300)
 _PAIR: Final = 2
+_ANSWERED: Final = (
+    Http404,
+    PermissionDenied,
+    BadRequest,
+    SuspiciousOperation,
+    MultiPartParserError,
+)
+"""The errors Django answers with a 4xx, which a kind whose gates shape one answers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,30 +131,53 @@ def _called(
     request: HttpRequest, file_path: Path, kwargs: dict[str, object]
 ) -> PageCall:
     """Return the call of one request, its kind and purpose noted on it."""
+    refuse_mistyped()
     watch_degraded()
     kind = route_request(request)
     return PageCall(request, file_path, kwargs, kind, render_dep_cache(request))
 
 
-def _admission(call: PageCall, gates: Gates) -> HttpResponseBase | None:
+def _admission(page: Page, call: PageCall, gates: Gates) -> HttpResponseBase | None:
     """Settle every access decision of a request, `None` to serve it.
 
     It runs before the page is read and before the transaction opens, so a refused
-    request composes and opens nothing. A kind a gate answers decides its access itself.
+    request composes and opens nothing. Every kind asks the page access here.
     """
     for admit in gates.admit:
         early = admit(call)
         if early is not None:
             return early
-    if gates.answers:
+    visit = gates.visit
+    outcome = page.admits(
+        call.file_path,
+        call.request,
+        call.kwargs,
+        call.dep_cache,
+        visit_url=UNSET if visit is None else visit(call),
+    )
+    if isinstance(outcome, Admitted):
         return None
-    denied = refusal(call.file_path, call.request, call.kwargs, call.dep_cache)
-    if denied is None:
-        return None
-    denial: HttpResponseBase = denied
+    return _refusal(call, gates, page.refusal_response(call.request, outcome))
+
+
+def _refusal(
+    call: PageCall, gates: Gates, denial: HttpResponseBase
+) -> HttpResponseBase:
+    """Return `denial`, never stored and shaped by every gate of the kind."""
+    never_store(denial)
     for refuse in gates.refuse:
         denial = refuse(call, denial)
     return denial
+
+
+def _raised(call: PageCall, gates: Gates, error: Exception) -> HttpResponseBase:
+    """Answer an error the page raised past admission as the refusal of its kind.
+
+    A guard step's response stands as it is, and any other error as Django answers it.
+    """
+    if isinstance(error, GuardAnswer):
+        return _refusal(call, gates, error.response)
+    return _refusal(call, gates, exception_response(call.request, error))
 
 
 def _policy(
@@ -175,6 +212,7 @@ def _finish(
         pass
     elif kind is RequestKind.NAVIGATE and not built:
         finish_zone_response(response, policy, request)
+        _failed(response)
     else:
         finish_response(response, policy, request, call.file_path)
         if kind is RequestKind.PAGE and (not built or _stored(response)):
@@ -182,6 +220,16 @@ def _finish(
     for finish in points.finish:
         response = finish(call, response)
     return response
+
+
+def _failed(response: HttpResponseBase) -> None:
+    """Give a navigation the status a document of its failed body would answer.
+
+    A stream sent its status with the first frame, so it keeps it.
+    """
+    status = None if response.streaming else degraded_status()
+    if status is not None:
+        response.status_code = status
 
 
 def _stored(response: HttpResponseBase) -> bool:
@@ -268,23 +316,35 @@ def _static_view(page: Page, file_path: Path) -> Callable[..., HttpResponseBase]
     def view(request: HttpRequest, **kwargs: object) -> HttpResponseBase:
         call = _called(request, file_path, kwargs)
         gates = lifecycle.gates(call.kind)
-        denied = _admission(call, gates)
+        denied = _admission(page, call, gates)
         if denied is not None:
             return denied
-        safe = request.method in SAFE_METHODS
-        if gates.answers:
-            points = plans.blind().points(call.kind, safe=safe)
-            return _inside(points.around, call, partial(_served, page, call, points))
-        template = page.composed_template_for(file_path)
-        plan = plans.of(template)
-        points = plan.points(call.kind, safe=safe)
-        plain = plan.plain and safe
-        if not points.around:
-            return _static(page, template, call, points, plain=plain)
-        serve = partial(_static, page, template, call, points, plain=plain)
-        return _inside(points.around, call, serve)
+        try:
+            return _serve_static(page, plans, call, gates)
+        except _ANSWERED as error:
+            if not gates.refuse:
+                raise
+            return _raised(call, gates, error)
 
     return view
+
+
+def _serve_static(
+    page: Page, plans: PagePlans, call: PageCall, gates: Gates
+) -> HttpResponseBase:
+    """Serve an admitted request of a page whose body is its template."""
+    safe = partial_intent(call.request).safe
+    if gates.serves:
+        points = plans.blind().points(call.kind, safe=safe)
+        return _inside(points.around, call, partial(_served, page, call, points))
+    template = page.composed_template_for(call.file_path)
+    plan = plans.of(template)
+    points = plan.points(call.kind, safe=safe)
+    plain = plan.plain and safe
+    if not points.around:
+        return _static(page, template, call, points, plain=plain)
+    serve = partial(_static, page, template, call, points, plain=plain)
+    return _inside(points.around, call, serve)
 
 
 def _static(
@@ -338,24 +398,42 @@ def _resolving_view(
             raise Http404
         call = _called(request, file_path, kwargs)
         gates = lifecycle.gates(call.kind)
-        denied = _admission(call, gates)
+        denied = _admission(page, call, gates)
         if denied is not None:
             return denied
-        safe = request.method in SAFE_METHODS
-        if gates.answers:
-            points = plans.blind().points(call.kind, safe=safe)
-            return _inside(points.around, call, partial(_served, page, call, points))
-        skeleton = None if driven else page.layout_skeleton(file_path)
-        plan = plans.blind() if skeleton is None else plans.of(skeleton[1])
-        points = plan.points(call.kind, safe=safe)
         active = load_python_module_memo(file_path) if broken_at_build else module
-        plain = plan.plain and safe
-        if not points.around:
-            return _resolved(page, active, skeleton, call, points, plain=plain)
-        serve = partial(_resolved, page, active, skeleton, call, points, plain=plain)
-        return _inside(points.around, call, serve)
+        try:
+            return _serve_resolving(page, plans, active, call, gates, driven=driven)
+        except _ANSWERED as error:
+            if not gates.refuse:
+                raise
+            return _raised(call, gates, error)
 
     return view
+
+
+def _serve_resolving(
+    page: Page,
+    plans: PagePlans,
+    module: types.ModuleType | None,
+    call: PageCall,
+    gates: Gates,
+    *,
+    driven: bool,
+) -> HttpResponseBase:
+    """Serve an admitted request of a page that resolves a per-request body."""
+    safe = partial_intent(call.request).safe
+    if gates.serves:
+        points = plans.blind().points(call.kind, safe=safe)
+        return _inside(points.around, call, partial(_served, page, call, points))
+    skeleton = None if driven else page.layout_skeleton(call.file_path)
+    plan = plans.blind() if skeleton is None else plans.of(skeleton[1])
+    points = plan.points(call.kind, safe=safe)
+    plain = plan.plain and safe
+    if not points.around:
+        return _resolved(page, module, skeleton, call, points, plain=plain)
+    serve = partial(_resolved, page, module, skeleton, call, points, plain=plain)
+    return _inside(points.around, call, serve)
 
 
 def _resolved(
@@ -367,7 +445,7 @@ def _resolved(
     *,
     plain: bool,
 ) -> HttpResponseBase:
-    """Resolve the body sync or in one drive, then answer it as the plan says.
+    """Resolve the body, then answer it as the plan says.
 
     A plain body resolves outside the page boundaries, which its plan found none of.
     """
@@ -434,11 +512,10 @@ def _answered(
         render = partial(
             page.render_plain,
             file_path,
-            skeleton[0],
+            page.filled(file_path, outcome.body or "", skeleton),
             request,
             kwargs,
             dep_cache=call.dep_cache,
-            body=outcome.body or "",
         )
     else:
         render = partial(

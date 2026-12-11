@@ -8,14 +8,10 @@ from django.conf import settings
 from django.db import connections
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    DeclaringCall,
-    callable_problem,
-    misplaced_errors,
-    raw_scope,
-)
+from next.checks.common import DeclaringCall, misplaced_errors, raw_scope
 from next.conf.checks import error_for_misfit, error_for_unusable_path
 from next.conf.defaults import AUTO
+from next.conf.imports import callable_problem
 from next.conf.shapes import misfits
 from next.conf.transactions import SCOPE, SHAPE, alias_list
 from next.forms.checks.sources import diagnostics

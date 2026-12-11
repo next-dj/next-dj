@@ -7,20 +7,19 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import fields, is_dataclass
 from datetime import date
 from functools import partial
-from types import UnionType
 from typing import (
     Any,
     Final,
     Literal,
     TypeAliasType,
-    Union,
     cast,
     get_args,
     get_origin,
     get_type_hints,
 )
 
-from next.utils import is_int
+from next.conf.shapes import is_int
+from next.deps.introspect import union_arms
 
 from .dicts import (
     AlternatesDict,
@@ -173,10 +172,10 @@ def _options(hint: object) -> tuple[object, ...]:
         return (hint,)
     if isinstance(hint, TypeAliasType):
         return _options(hint.__value__)
-    origin = get_origin(hint)
-    if origin is Union or origin is UnionType:
-        return tuple(option for arg in get_args(hint) for option in _options(arg))
-    if origin is Replace:
+    arms = union_arms(hint)
+    if arms is not None:
+        return tuple(option for arg in arms for option in _options(arg))
+    if get_origin(hint) is Replace:
         return ()
     return (hint,)
 

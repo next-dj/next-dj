@@ -8,20 +8,19 @@ from __future__ import annotations
 import logging
 import os
 import stat
-import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, ClassVar, Final, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, override
 
 from next.boundaries.markup import wrapper_tag
 from next.boundaries.options import DEFAULT_TAG
-from next.caches import FRAMEWORK, ROUTES, SETTINGS, PageCache, memo
+from next.caches import FRAMEWORK, ROUTES, SETTINGS, KeyedLocks, PageCache, lock, memo
 from next.conf import next_framework_settings
 from next.conf.imports import import_class_cached
 from next.conf.router import router_enabled
 from next.discovery import get_pages_directories_for_watch
 from next.errors import SettingError
-from next.introspect import is_coroutine_callable, refuse_async
+from next.introspect import is_coroutine_callable, loading, refuse_async
 from next.pages.errors import PageModuleImportError
 from next.permissions.access import declarations
 from next.stamps import all_fresh, stamp_of, stat_mtime_ns, trusted
@@ -45,6 +44,7 @@ from .layouts import (
 )
 from .paths import page_path_info
 from .placeholder import (
+    BODY_TAG,
     BOUNDARY_END_TAG,
     BOUNDARY_TAG,
     FAILED_TAG,
@@ -62,17 +62,17 @@ from .placeholder import (
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
 
 logger = logging.getLogger(__name__)
 
 
-# A token no template source contains, so filling the slot is unambiguous.
-_BODY_SLOT = "\x00next-page-body\x00"
+_BODY_SLOT: Final = f"{{% {BODY_TAG} %}}"
 
 PAGE_MODULE: Final = "page.py"
+_MODULE_NAME: Final = "page_module"
 ERROR_TEMPLATE: Final = "error.djx"
 LOADING_TEMPLATE: Final = "loading.djx"
 
@@ -94,7 +94,9 @@ class _PageLoad:
 
 _MODULE_MEMO: PageCache[Path, _PageLoad] = PageCache(depends=())
 _FAILED_PATHS: set[Path] = set()
-_MEMO_WRITE_LOCK = threading.Lock()
+_MEMO_WRITE_LOCK = lock()
+# One lock per file, so the threads missing one stamp execute its `page.py` once.
+_LOADING: Final[KeyedLocks[Path]] = KeyedLocks()
 
 # Load stamp per path, kept on eviction since a re-exec at that mtime is a no-op.
 _stamps: dict[Path, int] = {}
@@ -243,7 +245,8 @@ def _load_python_module(file_path: Path) -> types.ModuleType | None:
 
     An async generator `render` raises here too, so the refusal runs once per load.
     """
-    module = exec_module_file(file_path, "page_module")
+    with loading(file_path, _MODULE_NAME):
+        module = exec_module_file(file_path, _MODULE_NAME)
     render = getattr(module, "render", None)
     if callable(render) and not is_coroutine_callable(render):
         refuse_async(render, "page.py render")
@@ -299,7 +302,15 @@ def _page_load(file_path: Path) -> _PageLoad | None:
     if cached is not None and cached.stamp == mtime_ns:
         # Not reordered, since it runs up to three times per dispatch.
         return cached
+    with _LOADING.hold(file_path):
+        cached = _MODULE_MEMO.get(file_path)
+        if cached is not None and cached.stamp == mtime_ns:
+            return cached
+        return _executed(file_path, mtime_ns)
 
+
+def _executed(file_path: Path, mtime_ns: int) -> _PageLoad | None:
+    """Execute `file_path` as of `mtime_ns` and remember the load, `None` once gone."""
     stamp = stamp_of(mtime_ns)
     try:
         with declarations.collecting(file_path):
@@ -343,7 +354,7 @@ def reset_module_memo() -> None:
         declarations.forget(file_path)
 
 
-def _pages_dirs_for_config(config: dict) -> list[Path]:
+def _pages_dirs_for_config(config: Mapping[str, Any]) -> list[Path]:
     """Return candidate roots from one router `DIRS` entry (paths only)."""
     path_roots, _ = classify_dirs_entries(config.get("DIRS"), resolve_base_dir())
     return list(path_roots)
@@ -450,16 +461,10 @@ def _read_string_list(module: types.ModuleType, attr: str) -> list[str]:
     return [str(item) for item in value if isinstance(item, str) and item]
 
 
-def read_module_string_lists(
-    file_path: Path, attrs: Iterable[str]
-) -> dict[str, list[str]] | None:
-    """Return the named module-level string lists a page-tree module declares.
-
-    `None` tells an absent or broken module from one declaring none.
-    """
-    module = load_python_module_memo(file_path)
-    if module is None:
-        return None
+def module_string_lists(
+    module: types.ModuleType, attrs: Iterable[str]
+) -> dict[str, list[str]]:
+    """Return the named module-level string lists a loaded module declares."""
     return {attr: _read_string_list(module, attr) for attr in attrs}
 
 
@@ -1025,19 +1030,15 @@ class LayoutTemplateLoader:
         return bool(layout_chain(file_path, cut=False))
 
     def compose_skeleton(self, file_path: Path) -> str:
-        """Return the layout chain for `file_path` with a slot where the body goes.
+        """Return the layout chain for `file_path` with a body tag where the body goes.
 
-        The chain depends on the path alone, so a per-request body fills a cached slot.
+        The chain depends on the path alone, so it compiles once for every body.
         """
         return self.compose_body(_BODY_SLOT, file_path)
 
     def compose_slotted(self, file_path: Path) -> tuple[str, BoundaryChain]:
         """Return what `compose_skeleton` returns with the chain the walk found."""
         return self.compose_chained(_BODY_SLOT, file_path)
-
-    def fill_skeleton(self, skeleton: str, body: str) -> str:
-        """Return `skeleton` with `body` substituted into its body slot."""
-        return skeleton.replace(_BODY_SLOT, body)
 
     def compose_body(self, body: str, file_path: Path) -> str:
         """Wrap `body` through the ancestor layout chain for `file_path`.
@@ -1131,7 +1132,7 @@ class LayoutTemplateLoader:
         """Return `layout.djx` paths from near to far plus global layouts, root cut."""
         return list(layout_chain(file_path, resolved=resolved))
 
-    def _get_pages_dirs_for_config(self, config: dict) -> list[Path]:
+    def _get_pages_dirs_for_config(self, config: Mapping[str, Any]) -> list[Path]:
         """Return candidate roots from one router `DIRS` entry (paths only)."""
         return _pages_dirs_for_config(config)
 

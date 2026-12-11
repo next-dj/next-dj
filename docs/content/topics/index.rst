@@ -45,12 +45,12 @@ Read the topic that matches the part you are touching, then jump to the referenc
 :doc:`scripts/index`
    Third-party scripts, consent, and page views.
 
-.. rubric:: Forms and static assets
+.. rubric:: Forms and assets
 
 :doc:`forms/index`
    Actions, templates, modelforms, field components, formsets, multi-step wizards, dispatch internals, signals.
 
-:doc:`static-assets/index`
+:doc:`assets/index`
    Co-located files, deduplication, asset kinds, backends, JS context.
 
 :doc:`partial-rendering/index`
@@ -77,7 +77,7 @@ Read the topic that matches the part you are touching, then jump to the referenc
    ``NextClient``, ``SignalRecorder``, registry isolation.
 
 :doc:`extending`
-   Six extension mechanisms across the framework.
+   The backends, providers, registries, and ports a project or a package extends the framework through.
 
 .. rubric:: Project layout
 
@@ -107,7 +107,7 @@ Read the topic that matches the part you are touching, then jump to the referenc
    compression
    scripts/index
    forms/index
-   static-assets/index
+   assets/index
    partial-rendering/index
    boundaries/index
    realtime

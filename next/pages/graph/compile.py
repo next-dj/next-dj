@@ -6,13 +6,9 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from next.deps.introspect import (
-    HINT_ERRORS,
-    cached_signature,
-    cached_type_hints,
-    prepared_parameter,
-)
+from next.deps.introspect import cached_signature, cached_type_hints, prepared_parameter
 from next.deps.providers import READS_EVERY
+from next.introspect import HINT_ERRORS
 
 
 if TYPE_CHECKING:
@@ -68,16 +64,14 @@ class ContextGraph:
     layers: tuple[tuple[int, ...], ...]
     parallel: bool
     shielded: frozenset[str]
+    guarded: bool
     reads: tuple[frozenset[int], ...] = ()
     shared: frozenset[str] = frozenset()
-    providers: tuple[ParameterProvider, ...] = ()
-    bindings: tuple[tuple[str, Callable[..., object] | None], ...] = ()
+    version: int = 0
 
     def current(self, resolver: DependencyResolver) -> bool:
-        """Return whether `resolver` holds the providers and bindings the graph read."""
-        return resolver.providers == self.providers and all(
-            resolver.get_dependency(name) is bound for name, bound in self.bindings
-        )
+        """Return whether `resolver` changed no provider or binding since the build."""
+        return resolver.version == self.version
 
 
 class _Analysis:
@@ -86,13 +80,13 @@ class _Analysis:
     A provider without `static_reads` may read any key, so its parameter reads all.
     """
 
-    __slots__ = ("bindings", "providers", "resolver")
+    __slots__ = ("providers", "resolver", "version")
 
     def __init__(self, resolver: DependencyResolver) -> None:
-        """Read the providers once, so the whole graph sees one list."""
+        """Read the version and then the providers once, so a racing change shows."""
         self.resolver = resolver
+        self.version = resolver.version
         self.providers = resolver.providers
-        self.bindings: dict[str, Callable[..., object] | None] = {}
 
     def callable_reads(
         self, func: Callable[..., object], seen: frozenset[str | int]
@@ -123,7 +117,6 @@ class _Analysis:
         if name in seen:
             return _NOTHING
         bound = self.resolver.get_dependency(name)
-        self.bindings[name] = bound
         if bound is None:
             return _NOTHING
         found = self.callable_reads(bound, seen | {name})
@@ -248,10 +241,10 @@ def compile_graph(
         layers,
         parallel,
         shielded,
+        any(step.guard for step in steps),
         reads=tuple(named),
         shared=frozenset(name for name, count in counts.items() if count > 1),
-        providers=analysis.providers,
-        bindings=tuple(analysis.bindings.items()),
+        version=analysis.version,
     )
 
 

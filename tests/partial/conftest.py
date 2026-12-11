@@ -57,17 +57,16 @@ def next_client() -> NextClient:
 def restored_op_registry() -> Generator[PatchOpRegistry, None, None]:
     """Yield the process-global patch-op registry and put its records back after.
 
-    Order, index, and version are restored together so no verb leaks into later tests.
+    Order and index are restored as a change so no verb leaks into later tests.
     """
     ordered = list(patch_op_registry._ordered)
     by_name = dict(patch_op_registry._by_name)
-    version = patch_op_registry.version
     try:
         yield patch_op_registry
     finally:
         patch_op_registry._ordered = ordered
         patch_op_registry._by_name = by_name
-        patch_op_registry._version = version
+        patch_op_registry.changed()
 
 
 @pytest.fixture()

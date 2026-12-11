@@ -10,11 +10,11 @@ from django.core.management import call_command
 from flags.cache import FLAG_PREFIX, MISSING_SENTINEL, get_cached_flag, invalidate_flag
 from flags.demo import DEMO_FLAGS, seed_demo
 from flags.deps import WRITE_GATE_FLAG, DFlag, FlagProvider, FlagService, flag_service
-from flags.metrics import RENDER_INDEX_KEY, record_render, render_counts
+from flags.metrics import RENDERS, record_event, record_render, render_counts
 from flags.models import Flag
 from flags.pages._components.feature_guard import component as guard
 from flags.pages.admin.page import BulkToggleForm
-from flags.signals import DENIED_COUNT_KEY, PAGES_ROOT, _page_key, access_denied_count
+from flags.signals import DENIED_EVENT, PAGES_ROOT, _page_key, access_denied_count
 
 from next.testing import make_resolution_context, resolve_call
 
@@ -153,8 +153,7 @@ class TestRenderCounts:
     def test_index_is_deduplicated(self) -> None:
         record_render("demo")
         record_render("demo")
-        tracked = cache.get(RENDER_INDEX_KEY)
-        assert tracked == {"demo"}
+        assert RENDERS.names() == {"demo"}
 
     def test_empty_index_returns_empty_dict(self) -> None:
         assert render_counts() == {}
@@ -219,6 +218,7 @@ class TestAccessDeniedCount:
     def test_counter_starts_at_zero(self) -> None:
         assert access_denied_count() == 0
 
-    def test_counter_reads_cached_value(self) -> None:
-        cache.set(DENIED_COUNT_KEY, 3)
+    def test_counter_reads_the_recorded_events(self) -> None:
+        for _ in range(3):
+            record_event(DENIED_EVENT)
         assert access_denied_count() == 3

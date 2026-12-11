@@ -1,6 +1,5 @@
 """System checks for the `NEXT_FRAMEWORK` keys the forms subsystem reads."""
 
-import inspect
 from collections.abc import Callable
 
 from django.conf import settings
@@ -9,15 +8,18 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.checks import NEXT, register
 from next.conf import import_class_cached
+from next.conf.checks import error_for_misfit, error_for_wrong_shape
+from next.conf.settings import user_settings
+from next.conf.shapes import Section, misfits, shown
 from next.forms.backends import FormActionBackend, ResponseShaper
 from next.forms.codes import (
-    E_FORMS_ANCHOR_FILES_NOT_LIST,
+    E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE,
     E_FORMS_ANCHOR_FILES_NOT_STRINGS,
     E_FORMS_BACKEND_ENTRY_NOT_DICT,
     E_FORMS_BACKEND_NOT_IMPORTABLE,
     E_FORMS_BACKEND_NOT_STRING,
     E_FORMS_BACKEND_WRONG_BASE,
-    E_FORMS_BACKENDS_NOT_LIST,
+    E_FORMS_BACKENDS_NOT_A_SEQUENCE,
     E_FORMS_RENDER_INVALID_PAGE_NO_UID,
     E_FORMS_SHAPER_INVALID,
     E_FORMS_WIZARD_BACKEND_NOT_DICT,
@@ -25,8 +27,17 @@ from next.forms.codes import (
     E_FORMS_WIZARD_BACKEND_NOT_STRING,
     E_FORMS_WIZARD_BACKEND_WRONG_BASE,
 )
+from next.forms.drafts import (
+    CACHE_OPTIONS,
+    SESSION_OPTIONS,
+    WIZARD_OPTIONS,
+    CacheFormWizardBackend,
+    FormWizardBackend,
+    SessionFormWizardBackend,
+    usable_options,
+)
 from next.forms.manager import form_action_manager
-from next.forms.wizard import FormWizardBackend
+from next.introspect import signature_of
 
 
 _FORM_ACTION_BACKEND_SETTINGS_KEY = "FORM_ACTION_BACKENDS"
@@ -39,17 +50,17 @@ def check_form_action_backends_configuration(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Validate `FORM_ACTION_BACKENDS` shape and import paths."""
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     configs = raw.get(_FORM_ACTION_BACKEND_SETTINGS_KEY)
     if configs is None:
         return []
-    if not isinstance(configs, list):
+    if not isinstance(configs, list | tuple):
         key = _FORM_ACTION_BACKEND_SETTINGS_KEY
         return [
-            E_FORMS_BACKENDS_NOT_LIST.emit(
-                f"NEXT_FRAMEWORK[{key!r}] must be a list.", obj=settings
+            E_FORMS_BACKENDS_NOT_A_SEQUENCE.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must be a list or a tuple.", obj=settings
             )
         ]
     errors: list[CheckMessage] = []
@@ -141,15 +152,15 @@ def _takes_uid(method: Callable[..., object]) -> bool:
     return any(
         parameter.kind is parameter.VAR_KEYWORD
         or (parameter.name == "uid" and parameter.kind is not parameter.POSITIONAL_ONLY)
-        for parameter in inspect.signature(method).parameters.values()
+        for parameter in signature_of(method).parameters.values()
     )
 
 
 @register(NEXT)
 def check_form_wizard_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate `FORM_WIZARD_BACKEND` shape and import path."""
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     config = raw.get(_FORM_WIZARD_BACKEND_SETTINGS_KEY)
     if config is None:
@@ -192,24 +203,41 @@ def _validate_form_wizard_backend(config: object) -> list[CheckMessage]:
                 obj=settings,
             )
         ]
-    return []
+    section = next((held for base, held in _BUNDLED if issubclass(cls, base)), None)
+    return [] if section is None else _option_errors(config.get("OPTIONS", {}), section)
+
+
+_BUNDLED: tuple[tuple[type[FormWizardBackend], Section], ...] = (
+    (CacheFormWizardBackend, CACHE_OPTIONS),
+    (SessionFormWizardBackend, SESSION_OPTIONS),
+)
+
+
+def _option_errors(options: object, section: Section) -> list[CheckMessage]:
+    """Return the `OPTIONS` misfits a bundled wizard backend refuses when built."""
+    if not usable_options(options):
+        return [error_for_wrong_shape(WIZARD_OPTIONS, "a dict", shown(options))]
+    return [
+        error_for_misfit(WIZARD_OPTIONS, misfit)
+        for misfit in misfits(options, section)
+        if not misfit.unknown
+    ]
 
 
 @register(NEXT)
 def check_form_anchor_files(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Validate that FORM_ANCHOR_FILES is None or a collection of strings."""
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     value = raw.get(_FORM_ANCHOR_FILES_SETTINGS_KEY)
     if value is None:
         return []
     key = _FORM_ANCHOR_FILES_SETTINGS_KEY
-    # Only a list round-trips the settings merge, so tuples and sets are rejected here.
-    if not isinstance(value, list):
+    if not isinstance(value, list | tuple):
         return [
-            E_FORMS_ANCHOR_FILES_NOT_LIST.emit(
-                f"NEXT_FRAMEWORK[{key!r}] must be None or a list of strings.",
+            E_FORMS_ANCHOR_FILES_NOT_A_SEQUENCE.emit(
+                f"NEXT_FRAMEWORK[{key!r}] must be None, a list or a tuple of strings.",
                 obj=settings,
             )
         ]

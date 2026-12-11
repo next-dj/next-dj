@@ -3,7 +3,7 @@ from pathlib import Path
 
 from django.http import HttpRequest
 
-from next.static import StaticCollector
+from next.assets import AssetCollector
 
 
 def port_methods(port: type) -> list[str]:
@@ -36,7 +36,7 @@ class StubRender:
     def __init__(
         self,
         *,
-        collector: StaticCollector | None = None,
+        collector: AssetCollector | None = None,
         request: HttpRequest | None = None,
         page_path: Path | None = None,
         runtime: bool = True,
@@ -45,7 +45,7 @@ class StubRender:
         bundles: bool = True,
     ) -> None:
         """Hold the render facts, a bare collector unless one is given."""
-        self.collector = collector or StaticCollector()
+        self.collector = collector or AssetCollector()
         self.request = request
         self.page_path = page_path
         self.runtime = runtime

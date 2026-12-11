@@ -13,8 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from next.assets.serializers import JsContextSerializer
     from next.pages.registry import PageContextEntry
-    from next.static.serializers import JsContextSerializer
 
 
 def keyless_shape_error(
@@ -60,6 +60,7 @@ class RunOrder(NamedTuple):
 
     steps: tuple[Step, ...]
     shielded: frozenset[str]
+    guarded: bool
 
 
 class Ordered(Protocol):
@@ -72,6 +73,10 @@ class Ordered(Protocol):
     @property
     def shielded(self) -> frozenset[str]:
         """Return the keyed values the keyless callable's merge must not overwrite."""
+
+    @property
+    def guarded(self) -> bool:
+        """Return whether any step is a guard step, whose response answers the run."""
 
 
 def spread(merged: dict[str, object], value: dict[str, object]) -> tuple[str, ...]:

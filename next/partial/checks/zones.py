@@ -23,12 +23,10 @@ from next.partial.codes import (
     E_ZONE_IN_DECIDING_BLOCK,
     E_ZONE_IN_FOR,
     E_ZONE_IN_IF,
-    E_ZONE_NAME_NOT_SLUG,
     W_SKELETON_UNSHOWN,
     W_WITH_OVER_ZONE,
 )
 from next.partial.guards import Components, guarded_zones, opaque_zones
-from next.partial.headers import ZONE
 from next.partial.registry import zones_of
 from next.partial.zone import LOADING, zones_under
 from next.permissions.nodes import HasPermNode
@@ -63,7 +61,6 @@ _CONDITION_REASON: Final = (
     "instead."
 )
 
-_ZONE_SLUG = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 _ZONE_TAG = re.compile(r"\{%\s*(zone|more)(?=\s|%\})")
 
 _TAG_LABELS: Final[dict[type[Node], str]] = {
@@ -90,25 +87,6 @@ def check_duplicate_zone_names(*args: object, **kwargs: object) -> list[CheckMes
                     f"page template for {page_path}. Zone names address one node "
                     "each, so they must be unique across the layout chain and "
                     "the page body.",
-                    obj=str(page_path),
-                )
-            )
-    return messages
-
-
-@register(Tags.templates, NEXT)
-def check_zone_name_is_slug(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Error when a zone name is not an ASCII slug (`next.partial.E002`)."""
-    messages: list[CheckMessage] = []
-    for page_path, template in iter_composed_pages():
-        for node in zone_nodes(template):
-            if _ZONE_SLUG.match(node.name):
-                continue
-            messages.append(
-                E_ZONE_NAME_NOT_SLUG.emit(
-                    f'Zone name "{node.name}" in {page_path} is not an ASCII '
-                    f"slug. Zone names travel in the {ZONE} header, which "
-                    "is latin-1. Use letters, digits, hyphens, or underscores.",
                     obj=str(page_path),
                 )
             )
@@ -427,7 +405,6 @@ __all__ = [
     "check_duplicate_zone_names",
     "check_no_zone_in_component",
     "check_with_directly_over_zone",
-    "check_zone_name_is_slug",
     "check_zone_not_in_has_perm",
     "check_zone_not_in_if",
     "check_zone_not_in_loop",

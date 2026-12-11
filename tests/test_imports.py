@@ -19,7 +19,7 @@ _EARLY_APP_MODULE = textwrap.dedent(
 
     from next.seo import RobotsRule
     from next.signals import page_rendered
-    from next.static import default_kinds
+    from next.assets import default_kinds
 
 
     class EarlyConfig(AppConfig):

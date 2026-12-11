@@ -8,7 +8,8 @@ from next.caches import FORK, FRAMEWORK
 from next.conf.defer import SCOPE, defer_option, defer_seconds
 
 from .admission import Admission
-from .executors import BoundaryExecutor
+from .connections import DeadlineCarrier, deadline_carriers
+from .executors import BoundaryExecutor, boundary_executors
 from .policy import DeliveryPolicy
 from .probe import ServerProbe, server_probes
 from .signals import defer_backend_loaded
@@ -27,17 +28,18 @@ def _entry[T](key: str, base: BackendRoot[T]) -> SingleBackendManager[T]:
 
 
 class DeferManager:
-    """Hold the pool executor, the admission, the policy, the probe and the tokens.
+    """Hold the pool, the admission, the policy, the probe, the tokens and the carrier.
 
-    Each holder builds under its own double-checked lock, and `forget` swaps the locks.
+    Each holder builds under its own double-checked lock, and `forget` drops them all.
     """
 
     def __init__(self) -> None:
         """Hold no backend until the first use."""
-        self._executor = _entry("EXECUTOR", BoundaryExecutor)
+        self._executor = boundary_executors
         self._admission = _entry("ADMISSION", Admission)
         self._policy = _entry("DELIVERY", DeliveryPolicy)
         self._tokens = _entry("TOKENS", BoundaryTokenBackend)
+        self._carrier = deadline_carriers
 
     def forget(self) -> None:
         """Drop the backends without stopping them, as a forked child must."""
@@ -45,6 +47,7 @@ class DeferManager:
         self._admission.forget()
         self._policy.forget()
         self._tokens.forget()
+        self._carrier.forget()
         server_probes.forget()
 
     def executor(self) -> BoundaryExecutor:
@@ -73,6 +76,10 @@ class DeferManager:
             return None
         return waited
 
+    def carrier(self) -> DeadlineCarrier:
+        """Return the deadline carrier, building it on the first call."""
+        return self._carrier.get()
+
     def policy(self) -> DeliveryPolicy:
         """Return the delivery policy, building it on the first call."""
         return self._policy.get()
@@ -91,6 +98,7 @@ class DeferManager:
         self._admission.reset()
         self._policy.reset()
         self._tokens.reset()
+        self._carrier.reset()
         server_probes.reset()
         if executor is not None:
             executor.shutdown()

@@ -1,0 +1,14 @@
+<h1>Sign in</h1>
+{% form "sign_in" %}
+  <input type="hidden" name="next" value="{{ next_url }}">
+  {% for error in form.non_field_errors %}<p role="alert">{{ error }}</p>{% endfor %}
+  <p>
+    <label for="id_username">Username</label>
+    {% component "input" name="username" id="id_username" autocomplete="username" required=True autofocus=True %}
+  </p>
+  <p>
+    <label for="id_password">Password</label>
+    {% component "input" name="password" id="id_password" type="password" autocomplete="current-password" required=True %}
+  </p>
+  {% component "button" type="submit" text="Sign in" variant="default" %}
+{% endform %}

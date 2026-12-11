@@ -6,17 +6,17 @@ The sources use their own loader, so an import failure never flags a page as bro
 from __future__ import annotations
 
 import re
-import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from django.utils.text import slugify
 
+from next.caches import Memo, rlock
 from next.discovery import routed_page_trees
 from next.pages.access import routed_pages
 from next.pages.responses import cache_control
 from next.stamps import all_fresh, snapshot
-from next.urls.manager import route_manager, seo_routes_version
+from next.urls.manager import SEO_ROUTES, route_manager
 from next.utils import TreeSource, app_holding, load_tree_source, walk_page_tree
 
 from .errors import SeoSourceImportError
@@ -200,23 +200,14 @@ def discover_seo_roots(manager: RouteManager) -> tuple[SeoRoot, ...]:
     )
 
 
-class _RootsMemo:
-    """The discovered trees, tagged with the SEO routes version they were built at."""
-
-    __slots__ = ("held", "lock")
-
-    def __init__(self) -> None:
-        """Start empty, with the lock that serialises discovery."""
-        self.held: tuple[int, tuple[SeoRoot, ...]] | None = None
-        self.lock = threading.RLock()
-
-    def current(self, version: int) -> tuple[SeoRoot, ...] | None:
-        """Return the trees discovered at `version`, `None` for another version."""
-        held = self.held
-        return held[1] if held is not None and held[0] == version else None
+_roots: Final[Memo[tuple[SeoRoot, ...]]] = Memo(depends=(SEO_ROUTES,))
+_discovery: Final = rlock()
 
 
-_roots_memo: Final = _RootsMemo()
+def _discovered() -> tuple[SeoRoot, ...]:
+    """Discover the trees under the lock, unless a caller it waited on already did."""
+    with _discovery:
+        return _roots.get(lambda: discover_seo_roots(route_manager))
 
 
 def page_tree_roots() -> tuple[SeoRoot, ...]:
@@ -224,22 +215,12 @@ def page_tree_roots() -> tuple[SeoRoot, ...]:
 
     Discovery runs under a lock, so concurrent callers execute each source once.
     """
-    roots = _roots_memo.current(seo_routes_version.value)
-    if roots is not None:
-        return roots
-    with _roots_memo.lock:
-        version = seo_routes_version.value
-        roots = _roots_memo.current(version)
-        if roots is None:
-            roots = discover_seo_roots(route_manager)
-            _roots_memo.held = (version, roots)
-        return roots
+    return _roots.get(_discovered)
 
 
 def forget_page_tree_roots() -> None:
     """Clear the discovered trees, so the next call loads every source again."""
-    with _roots_memo.lock:
-        _roots_memo.held = None
+    _roots.forget()
 
 
 __all__ = [

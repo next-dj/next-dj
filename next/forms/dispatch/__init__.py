@@ -3,6 +3,7 @@
 import logging
 import time
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.core.exceptions import BadRequest
@@ -13,11 +14,15 @@ from django.http import (
     HttpResponseNotAllowed,
     HttpResponseRedirect,
 )
+from django.http.response import HttpResponseBase
 
+from next.conf.settings import refuse_mistyped
 from next.deps import UnboundObjectError, bind_dep_cache
 from next.deps.resolver import current_resolver
+from next.forms.build import construct_form, form_for_class, resolve_form_class
 from next.forms.errors import SessionRotationError
 from next.forms.formsets import error_field_names, error_message_count
+from next.forms.idempotency import run_once
 from next.forms.origin import resolve_origin
 from next.forms.signals import (
     action_dispatched,
@@ -27,7 +32,6 @@ from next.forms.signals import (
 )
 from next.forms.transport import (
     TRANSPORT_HEADER,
-    discard_session,
     http_only,
     mark_dispatched,
     pin_session,
@@ -35,38 +39,41 @@ from next.forms.transport import (
     rotation_refused,
     tunneled,
 )
+from next.pages import page
+from next.pages.grants import forget_result, spend_grants
+from next.pages.graph import GuardAnswer
+from next.pages.responses import frame_page_response
 from next.permissions.markers import OPEN
 from next.ports import marked_zones, stamp_router
 from next.requests import RequestKind
 from next.transactions import atomic_scope, request_atomic
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
-from .build import _construct_form, _form_for_class, _resolve_form_class
+from .effects import Effect, after_commit, announce, open_transactions
 from .permissions import (
-    _branch,
-    _check_access,
-    _check_owner_page_access,
-    _check_page_access,
-    _check_tree_access,
-    _declared_view_permissions,
-    _emit_form_access_denied,
-    _enforce_object_permissions,
-    _enforce_registered_permissions,
-    _enforce_view_permissions,
-    _object_permissions,
+    action_branch,
+    check_login,
+    check_permissions,
+    check_tree_access,
+    declared_view_permissions,
+    emit_form_access_denied,
+    enforce_object_permissions,
+    enforce_registered_permissions,
+    enforce_view_permissions,
     guard_rule,
+    object_permissions,
 )
 from .responses import (
-    _HTTP_ERROR_FLOOR,
+    HTTP_ERROR_FLOOR,
     MISSING_ORIGIN,
     NO_ORIGIN_PAGE,
     ActionOutcome,
     ActionOutcomeKind,
-    _flash_success_before_rerender,
-    _send_success_message,
     ensure_http_response,
+    normalize_handler_response,
+    send_success_message,
 )
-from .wizard import _dispatch_wizard, _maybe_validate_only
+from .wizard import dispatch_wizard, maybe_validate_only
 
 
 if TYPE_CHECKING:
@@ -75,7 +82,7 @@ if TYPE_CHECKING:
 
     from django import forms as django_forms
     from django.forms import BaseForm, BaseFormSet
-    from django.http import HttpRequest, HttpResponseBase
+    from django.http import HttpRequest
 
     from next.forms.backends import ActionMeta, FormActionBackend
     from next.forms.base import BaseForm as NextBaseForm
@@ -109,10 +116,22 @@ class FormActionDispatch:
         """Authorize the action, then validate the form and run the handler atomically.
 
         A refused request opens no transaction, so a denial receiver's writes survive.
-        A login or logout inside the action clears the client router.
+        A keyed submission runs once, and each resend of its key replays that answer.
         """
+        refuse_mistyped()
         if request.method != "POST":
             return HttpResponseNotAllowed(["POST"])
+        run = partial(FormActionDispatch._stamped, backend, request, action_name, meta)
+        return run_once(request, meta.uid, run)
+
+    @staticmethod
+    def _stamped(
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        action_name: str,
+        meta: "ActionMeta",
+    ) -> "HttpResponseBase":
+        """Run the action, a login or logout inside it clearing the client router."""
         with marked_zones(request):
             response = FormActionDispatch._transported(
                 backend, request, action_name, meta
@@ -127,7 +146,7 @@ class FormActionDispatch:
         meta: "ActionMeta",
     ) -> "HttpResponseBase":
         """Run the action the posted origin authorizes, a tunnel needing `"any"`."""
-        transport = meta.get("transport", "http")
+        transport = meta.transport
         if not tunneled(request):
             response = FormActionDispatch._unbound(
                 backend, request, action_name, meta, None
@@ -163,7 +182,7 @@ class FormActionDispatch:
                 response[TRANSPORT_HEADER] = "any"
                 return response
         roll_back(request)
-        discard_session(request)
+        pin.discard()
         logger.warning(
             "action %r rotated the session over the tunnel and was refused", action_name
         )
@@ -177,11 +196,16 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs."""
+        """Admit the action, a 400 for an origin that lacks a URL kwarg it needs.
+
+        A guard step a render after the handler asks again may answer its response.
+        """
         try:
             return FormActionDispatch._admitted(
                 backend, request, action_name, meta, pin
             )
+        except GuardAnswer as answered:
+            return answered.response
         except UnboundObjectError as exc:
             if exc.parent:
                 raise
@@ -202,7 +226,7 @@ class FormActionDispatch:
         meta: "ActionMeta",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Route the action once the page tree, its guard and the origin admit it."""
+        """Route the action once its owner, the origin page and its guard admit it."""
         origin_match = resolve_origin(request)
         if origin_match is None:
             raise BadRequest(MISSING_ORIGIN)
@@ -213,11 +237,11 @@ class FormActionDispatch:
         )
         if refusal is not None:
             return refusal
-        state = _DispatchState(
+        state = DispatchState(
             url_kwargs=dict(origin_match.url_kwargs),
             dep_cache=dep_cache,
             dep_stack=[],
-            uid=meta.get("uid"),
+            uid=meta.uid,
             origin_match=origin_match,
             guard=guard,
         )
@@ -235,24 +259,27 @@ class FormActionDispatch:
         request: "HttpRequest",
         action_name: str,
         meta: "ActionMeta",
-        state: "_DispatchState",
+        state: "DispatchState",
         pin: "SessionPin | None",
     ) -> "HttpResponseBase":
-        """Run the declared class's view check, then route inside the transaction.
+        """Run the declared class's view check, route inside the transaction, answer.
 
         A rotation the action swallowed still raises here, so the block rolls back.
+        The response is shaped once the block commits, so it renders what was saved.
         """
-        denial = _declared_view_permissions(meta, request, state)
+        denial = declared_view_permissions(meta, request, state)
         if denial is not None:
             return denial
-        scope = atomic_scope(request, RequestKind.ACTION, meta.get("atomic"))
+        scope = atomic_scope(request, RequestKind.ACTION, meta.atomic)
         with request_atomic(scope):
-            response = FormActionDispatch._route(
+            routed = FormActionDispatch._route(
                 backend, request, action_name, meta, state
             )
             if pin is not None and pin.rotated:
                 raise SessionRotationError
-        return response
+        if isinstance(routed, HttpResponseBase):
+            return routed
+        return state.answer(backend, request, routed)
 
     @staticmethod
     def _route(
@@ -260,15 +287,15 @@ class FormActionDispatch:
         request: "HttpRequest",
         action_name: str,
         meta: "ActionMeta",
-        state: "_DispatchState",
-    ) -> "HttpResponseBase":
+        state: "DispatchState",
+    ) -> "HttpResponseBase | ActionOutcome":
         """Run the wizard, handler-only or form branch the action declares."""
-        branch = _branch(meta)
+        branch = action_branch(meta)
         if branch == "wizard":
-            wizard_class = cast("type[FormWizard]", meta.get("wizard_class"))
-            return _dispatch_wizard(backend, request, action_name, wizard_class, state)
+            wizard_class = cast("type[FormWizard]", meta.wizard_class)
+            return dispatch_wizard(backend, request, action_name, wizard_class, state)
         if branch == "handler":
-            handler = cast("Callable[..., Any]", meta.get("handler"))
+            handler = cast("Callable[..., Any]", meta.handler)
             return FormActionDispatch._dispatch_handler_only(
                 backend, handler, request, action_name, state
             )
@@ -281,7 +308,7 @@ class FormActionDispatch:
         logger.warning(
             "action %r declared in %s has no handler, form_class, or wizard_class",
             action_name,
-            meta["file_path"],
+            meta.file_path,
         )
         return HttpResponseBadRequest(
             f"Action {action_name!r} has no handler, form_class, or wizard_class."
@@ -297,42 +324,25 @@ class FormActionDispatch:
         *,
         guard: "AccessRule",
     ) -> "HttpResponseBase | None":
-        """Return the denial of the page tree, the guard, the origin or the owner page.
+        """Return the denial of the `Meta` login, the owner, the origin page or a perm.
 
-        The rule of the owner and of the origin page answers before the guard of `Meta`.
+        The login reads no row, so an anonymous flood never reaches an admission.
         """
-        denial: HttpResponseBase | None = _check_tree_access(
+        denial: HttpResponseBase | None = check_login(request, guard)
+        if denial is not None:
+            return denial
+        denial = check_tree_access(
             request,
-            meta["file_path"],
+            meta,
             origin_match,
             dep_cache,
             action_name=action_name,
-            uid=meta.get("uid"),
-            sender=_DispatchState.signal_sender,
+            sender=DispatchState.signal_sender,
         )
         if denial is not None:
             return denial
-        denial = _check_access(request, guard)
-        if denial is not None:
-            return denial
-        denial = _check_page_access(
-            request,
-            origin_match,
-            action_name=action_name,
-            uid=meta.get("uid"),
-            sender=_DispatchState.signal_sender,
-        )
-        if denial is not None:
-            return denial
-        return _check_owner_page_access(
-            request,
-            meta["file_path"],
-            origin_match,
-            scope=meta["scope"],
-            action_name=action_name,
-            uid=meta.get("uid"),
-            sender=_DispatchState.signal_sender,
-        )
+        check_permissions(request, guard)
+        return None
 
     @staticmethod
     def _dispatch_form_class(
@@ -340,14 +350,14 @@ class FormActionDispatch:
         request: "HttpRequest",
         action_name: str,
         meta: "ActionMeta",
-        state: "_DispatchState",
-    ) -> HttpResponse:
+        state: "DispatchState",
+    ) -> "HttpResponseBase | ActionOutcome":
         """Resolve the form class, then bind and dispatch.
 
         A class a factory produced answers its view check here, inside the transaction.
         """
-        declared = meta.get("form_class")
-        resolved_form_class, init_kwargs = _resolve_form_class(
+        declared = meta.form_class
+        resolved_form_class, init_kwargs = resolve_form_class(
             declared,
             request,
             state.url_kwargs,
@@ -355,15 +365,15 @@ class FormActionDispatch:
             action_name=action_name,
         )
         if not isinstance(declared, type):
-            denial = _enforce_view_permissions(resolved_form_class, request, state)
+            denial = enforce_view_permissions(resolved_form_class, request, state)
             if denial is not None:
                 return denial
         params = _FormDispatchParams(
             action_name=action_name,
-            handler=meta.get("handler"),
+            handler=meta.handler,
             form_class=resolved_form_class,
             init_kwargs=init_kwargs,
-            object_permissions=_object_permissions(state.guard),
+            object_permissions=object_permissions(state.guard),
         )
         return FormActionDispatch._dispatch_with_form(backend, request, params, state)
 
@@ -373,8 +383,9 @@ class FormActionDispatch:
         handler: "Callable[..., Any]",
         request: "HttpRequest",
         action_name: str,
-        state: "_DispatchState",
-    ) -> HttpResponse:
+        state: "DispatchState",
+    ) -> ActionOutcome:
+        del backend
         resolved = current_resolver().resolve_dependencies(
             handler,
             request=request,
@@ -382,34 +393,36 @@ class FormActionDispatch:
             _stack=state.dep_stack,
             **state.url_kwargs,
         )
+        spend_grants(request)
         start = time.perf_counter()
         raw = handler(**resolved)
         duration_ms = (time.perf_counter() - start) * 1000
-        response = backend.shape_response(
-            request,
-            ActionOutcome(
-                kind=ActionOutcomeKind.RESULT,
-                action_name=action_name,
-                uid=state.uid,
-                raw=raw,
-            ),
+        result = normalize_handler_response(raw, handler)
+        state.reports.append(
+            partial(
+                state.emit_action_dispatched, request, action_name, None, duration_ms
+            )
         )
-        state.emit_action_dispatched(request, action_name, None, duration_ms, response)
-        return response
+        return ActionOutcome(
+            kind=ActionOutcomeKind.RESULT,
+            action_name=action_name,
+            uid=state.uid,
+            raw=result,
+        )
 
     @staticmethod
     def _dispatch_with_form(
         backend: "FormActionBackend",
         request: "HttpRequest",
         params: "_FormDispatchParams",
-        state: "_DispatchState",
-    ) -> HttpResponse:
+        state: "DispatchState",
+    ) -> "HttpResponseBase | ActionOutcome":
         if params.init_kwargs:
-            form = _construct_form(
+            form = construct_form(
                 params.form_class, params.init_kwargs, request=request
             )
         else:
-            form = _form_for_class(
+            form = form_for_class(
                 params.form_class,
                 request,
                 state.url_kwargs,
@@ -417,31 +430,29 @@ class FormActionDispatch:
                 bound=True,
                 action_name=params.action_name,
             )
-        _enforce_registered_permissions(form, request, params.object_permissions, state)
-        denial = _enforce_object_permissions(form, request, state)
+        enforce_registered_permissions(form, request, params.object_permissions, state)
+        denial = enforce_object_permissions(form, request, state)
         if denial is not None:
             return denial
-        validated = _maybe_validate_only(
+        validated = maybe_validate_only(
             backend, request, form, params.action_name, state
         )
         if validated is not None:
             return validated
         if not form.is_valid():
             state.emit_form_validation_failed(request, params.action_name, form)
-            state.forget_row(getattr(form, "instance", None))
-            return backend.shape_response(
-                request,
-                ActionOutcome(
-                    kind=ActionOutcomeKind.INVALID,
-                    action_name=params.action_name,
-                    uid=state.uid,
-                    form=form,
-                    url_kwargs=state.url_kwargs,
-                    page_path=state.page_path,
-                    origin=state.origin,
-                ),
+            state.forget_row(request, getattr(form, "instance", None))
+            return ActionOutcome(
+                kind=ActionOutcomeKind.INVALID,
+                action_name=params.action_name,
+                uid=state.uid,
+                form=form,
+                url_kwargs=state.url_kwargs,
+                page_path=state.page_path,
+                origin=state.origin,
             )
 
+        spend_grants(request)
         if params.handler is None:
             next_form = cast("NextBaseForm", form)
             resolved = current_resolver().resolve_dependencies(
@@ -453,6 +464,7 @@ class FormActionDispatch:
             )
             start = time.perf_counter()
             raw = next_form.on_valid(**resolved)
+            answered: Callable[..., object] = next_form.on_valid
         else:
             resolved = current_resolver().resolve_dependencies(
                 params.handler,
@@ -464,32 +476,32 @@ class FormActionDispatch:
             )
             start = time.perf_counter()
             raw = params.handler(**resolved)
+            answered = params.handler
 
         duration_ms = (time.perf_counter() - start) * 1000
-        flashed = _flash_success_before_rerender(
-            request, form, form.cleaned_data, raw, state.page_path
+        result = normalize_handler_response(raw, answered)
+        state.succeed(request, form, dict(form.cleaned_data), rerenders=result is None)
+        state.reports.append(
+            partial(
+                state.emit_action_dispatched,
+                request,
+                params.action_name,
+                form,
+                duration_ms,
+            )
         )
-        response = backend.shape_response(
-            request,
-            ActionOutcome(
-                kind=ActionOutcomeKind.RESULT,
-                action_name=params.action_name,
-                uid=state.uid,
-                raw=raw,
-                form=form,
-            ),
+        return ActionOutcome(
+            kind=ActionOutcomeKind.RESULT,
+            action_name=params.action_name,
+            uid=state.uid,
+            raw=result,
+            form=form,
         )
-        if not flashed and response.status_code < _HTTP_ERROR_FLOOR:
-            _send_success_message(request, form, form.cleaned_data)
-        state.emit_action_dispatched(
-            request, params.action_name, form, duration_ms, response
-        )
-        return response
 
     @staticmethod
     def shape_response(
         backend: "FormActionBackend", request: "HttpRequest", outcome: ActionOutcome
-    ) -> HttpResponse:
+    ) -> "HttpResponseBase":
         """Build the default envelope for one pipeline outcome.
 
         Invalid ones re-render the origin with HTTP 200, wizard advances redirect.
@@ -506,6 +518,7 @@ class FormActionDispatch:
                 uid=outcome.uid,
             )
             response = HttpResponse(html)
+            frame_page_response(page, outcome.page_path, request, response)
             response[RESPONSE_FORM] = "invalid"
             if outcome.uid:
                 response[RESPONSE_ACTION] = outcome.uid
@@ -524,7 +537,7 @@ class FormActionDispatch:
 
 
 @dataclass(slots=True)
-class _DispatchState:
+class DispatchState:
     """Bundle of mutable dispatch state threaded through helper methods."""
 
     # The pipeline submodules cannot import the facade without a cycle.
@@ -537,6 +550,50 @@ class _DispatchState:
     uid: str | None = None
     guard: "AccessRule" = OPEN
     denial: "tuple[HookLayer, DenialReason] | None" = None
+    prelude: list[Effect] = field(default_factory=list)
+    """Effects the response waits on, the flash an in-place re-render shows."""
+    reports: "list[Callable[[HttpResponseBase], None]]" = field(default_factory=list)
+    """Effects that read the response, the signals and what a success leaves."""
+
+    def answer(
+        self,
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        outcome: ActionOutcome,
+    ) -> "HttpResponseBase":
+        """Shape the committed outcome, its effects run once every transaction commits.
+
+        A rollback of a transaction around the action drops them with its writes.
+        """
+        prelude, reports = self.prelude, self.reports
+        waiting = open_transactions() if prelude or reports else ()
+        after_commit(prelude, waiting)
+        response = backend.shape_response(request, outcome)
+        after_commit([partial(report, response) for report in reports], waiting)
+        return response
+
+    def succeed(
+        self,
+        request: "HttpRequest",
+        source: object,
+        cleaned_data: dict[str, Any],
+        *,
+        rerenders: bool,
+    ) -> None:
+        """Flash the success message of `source` once the action commits.
+
+        An in-place re-render shows it, so it goes ahead of the response there.
+        """
+        flash: Effect = partial(send_success_message, request, source, cleaned_data)
+        if rerenders and self.page_path is not None:
+            self.prelude.append(flash)
+            return
+
+        def flash_success(response: "HttpResponseBase") -> None:
+            if response.status_code < HTTP_ERROR_FLOOR:
+                flash()
+
+        self.reports.append(flash_success)
 
     def refuse(self, layer: "HookLayer", reason: "DenialReason") -> None:
         """Record the denial of a permission hook, announced once its block closes."""
@@ -550,7 +607,7 @@ class _DispatchState:
         if self.denial is None:
             return
         layer, reason = self.denial
-        _emit_form_access_denied(
+        emit_form_access_denied(
             request,
             action_name,
             self.uid,
@@ -569,13 +626,14 @@ class _DispatchState:
         """Return the validated origin URL path."""
         return self.origin_match.origin
 
-    def forget_row(self, row: object) -> None:
+    def forget_row(self, request: "HttpRequest", row: object) -> None:
         """Drop every cache entry holding `row`, so the re-render loads it afresh.
 
         A failed `ModelForm` still writes posted values into the row the contexts read.
         """
         if not isinstance(row, Model):
             return
+        forget_result(request, row)
         stale = [key for key, value in self.dep_cache.items() if value is row]
         for key in stale:
             del self.dep_cache[key]
@@ -586,25 +644,27 @@ class _DispatchState:
         action_name: str,
         form: "django_forms.Form | None",
         duration_ms: float,
-        response: HttpResponse,
+        response: "HttpResponseBase",
     ) -> None:
-        """Send `action_dispatched` when a receiver listens for this sender."""
-        sender = self.signal_sender
-        if action_dispatched.has_listeners(sender):
-            action_dispatched.send(
-                sender=sender,
-                action_name=action_name,
-                uid=self.uid,
-                request=request,
-                form=form,
-                url_kwargs=dict(self.url_kwargs),
-                duration_ms=duration_ms,
-                response_status=response.status_code,
-                dep_cache=dict(self.dep_cache),
-            )
+        """Send `action_dispatched` to every receiver of this sender."""
+        announce(
+            action_dispatched,
+            self.signal_sender,
+            action_name=action_name,
+            uid=self.uid,
+            request=request,
+            form=form,
+            url_kwargs=dict(self.url_kwargs),
+            duration_ms=duration_ms,
+            response_status=response.status_code,
+            dep_cache=dict(self.dep_cache),
+        )
 
     def emit_form_validation_failed(
-        self, request: "HttpRequest", action_name: str, form: "BaseForm | BaseFormSet"
+        self,
+        request: "HttpRequest",
+        action_name: str,
+        form: "BaseForm | BaseFormSet[BaseForm]",
     ) -> None:
         """Send `form_validation_failed` when a receiver listens for this sender."""
         sender = self.signal_sender
@@ -625,15 +685,15 @@ class _DispatchState:
         step_name: str,
         cleaned: dict[str, Any],
     ) -> None:
-        """Send `wizard_step_submitted` when a receiver listens for this sender."""
-        if wizard_step_submitted.has_listeners(wizard_class):
-            wizard_step_submitted.send(
-                sender=wizard_class,
-                step=step_name,
-                cleaned_data=cleaned,
-                uid=self.uid,
-                request=request,
-            )
+        """Send `wizard_step_submitted` to every receiver of the wizard."""
+        announce(
+            wizard_step_submitted,
+            wizard_class,
+            step=step_name,
+            cleaned_data=cleaned,
+            uid=self.uid,
+            request=request,
+        )
 
     def emit_wizard_completed(
         self,
@@ -641,11 +701,14 @@ class _DispatchState:
         wizard_class: "type[FormWizard]",
         merged: dict[str, Any],
     ) -> None:
-        """Send `wizard_completed` when a receiver listens for this sender."""
-        if wizard_completed.has_listeners(wizard_class):
-            wizard_completed.send(
-                sender=wizard_class, cleaned_data=merged, uid=self.uid, request=request
-            )
+        """Send `wizard_completed` to every receiver of the wizard."""
+        announce(
+            wizard_completed,
+            wizard_class,
+            cleaned_data=merged,
+            uid=self.uid,
+            request=request,
+        )
 
 
 @dataclass(slots=True)

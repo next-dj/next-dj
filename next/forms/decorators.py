@@ -8,16 +8,12 @@ from typing import Any, Final, TypedDict, Unpack, overload
 from next.introspect import defining_file
 from next.transactions import AtomicMode, AtomicOverride
 
-from .backends import (
-    ActionGuard,
-    ActionRegistration,
-    _resolved_path_str,
-    build_action_guard,
-)
-from .base import Form, _compute_scope, _is_self_registered, _meta_atomic
+from .backends import ActionGuard, ActionRegistration, build_action_guard
+from .base import Form, compute_scope, is_self_registered, meta_atomic
 from .manager import form_action_manager
 from .registration import checked_atomic, registration_diagnostics
 from .transport import Transport, checked_transport
+from .uid import resolved_path
 
 
 _VALID_SCOPES = ("page", "shared")
@@ -31,6 +27,7 @@ class _ActionOptions(TypedDict, total=False):
     scope: str | None
     login_required: bool
     permission_required: str | Iterable[str] | None
+    public: bool
     requires_runtime: bool
     transport: Transport
     atomic: AtomicMode | AtomicOverride | None
@@ -63,6 +60,7 @@ class _HandlerSpec:
     scope: str | None = None
     form_class: "type[Form] | Callable[..., Any] | None" = None
     guard: ActionGuard | None = None
+    public: bool = False
     requires_runtime: bool = False
     transport: Transport = "http"
     atomic: object = _FROM_FORM
@@ -73,7 +71,7 @@ def _atomic_of(spec: _HandlerSpec, owner: str) -> AtomicOverride | None:
     if spec.atomic is not _FROM_FORM:
         return checked_atomic(spec.atomic, owner)
     if isinstance(spec.form_class, type):
-        return _meta_atomic(spec.form_class)
+        return meta_atomic(spec.form_class)
     return None
 
 
@@ -91,11 +89,12 @@ def _register_handler(
     form_action_manager.register_action(
         ActionRegistration(
             name=spec.name,
-            file_path=_resolved_path_str(file_path),
-            scope=spec.scope if spec.scope is not None else _compute_scope(file_path),
+            file_path=resolved_path(file_path),
+            scope=spec.scope if spec.scope is not None else compute_scope(file_path),
             handler=func,
             form_class=spec.form_class,
             guard=spec.guard,
+            public=spec.public,
             requires_runtime=spec.requires_runtime,
             transport=transport,
             atomic=_atomic_of(spec, owner),
@@ -113,6 +112,7 @@ def action[C: Callable[..., Any]](
     scope: str | None = None,
     login_required: bool = False,
     permission_required: str | Iterable[str] | None = None,
+    public: bool = False,
     requires_runtime: bool = False,
     transport: Transport = "http",
     atomic: AtomicMode | AtomicOverride | None = None,
@@ -134,7 +134,7 @@ def action(
         )
         return name
     form_class = options.get("form_class")
-    if isinstance(form_class, type) and _is_self_registered(form_class):
+    if isinstance(form_class, type) and is_self_registered(form_class):
         msg = (
             f"@action's form_class={form_class.__name__} already registers "
             f"its own endpoint. Set Meta.abstract = True on "
@@ -159,6 +159,7 @@ def action(
                 scope=options.get("scope"),
                 form_class=form_class,
                 guard=guard,
+                public=options.get("public", False),
                 requires_runtime=options.get("requires_runtime", False),
                 transport=options.get("transport", "http"),
                 atomic=options.get("atomic", _FROM_FORM),

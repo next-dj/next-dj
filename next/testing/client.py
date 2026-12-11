@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Generator
+from dataclasses import dataclass, field
 from html import unescape
-from typing import TYPE_CHECKING, Any, Final, cast, override
+from typing import TYPE_CHECKING, Any, Final, Literal, cast, override
 
 from django.apps import apps
-from django.contrib.auth import get_user
+from django.contrib.auth import aget_user, get_user
 from django.http import HttpRequest, QueryDict, StreamingHttpResponse
 from django.test import AsyncClient, Client, RequestFactory
 from django.urls import resolve
@@ -327,12 +327,42 @@ class Navigation:
         return _declaration(chain) if isinstance(chain, list) else ""
 
 
+@dataclass(frozen=True, slots=True)
+class _Send:
+    """A request a shortcut asks its client to send, answered with the response."""
+
+    method: Literal["get", "post"]
+    path: str
+    headers: dict[str, str]
+    data: dict[str, Any] | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Drain:
+    """A streamed response a shortcut asks its client to read, answered with writes."""
+
+    response: StreamingHttpResponse
+
+
+type _Flow[R] = Generator[_Send | _Drain, object, R]
+"""A shortcut written once, sending requests and draining streams through a driver."""
+
+
+def _sent(response: object) -> HttpResponseBase:
+    return cast("HttpResponseBase", response)
+
+
+def _drained(writes: object) -> list[bytes]:
+    return cast("list[bytes]", writes)
+
+
 def _read_envelope(
     response: HttpResponseBase, recorder: SignalRecorder
-) -> tuple[PartialEnvelope | None, StreamedPage | None]:
+) -> _Flow[tuple[PartialEnvelope | None, StreamedPage | None]]:
     """Return the envelope of a navigation response and the stream it opened, if any."""
     if isinstance(response, StreamingHttpResponse):
-        writes = list(cast("Iterator[bytes]", response.streaming_content))
+        writes = _drained((yield _Drain(response)))
         stream = StreamedPage(writes, response, names=names_of(recorder))
         parsed = stream.envelope
         envelope = (
@@ -345,9 +375,13 @@ def _read_envelope(
     return envelope_of(cast("HttpResponse", response)), None
 
 
-def _navigation(response: HttpResponseBase, recorder: SignalRecorder) -> Navigation:
+def _navigation(
+    response: HttpResponseBase,
+    recorder: SignalRecorder,
+    envelope: PartialEnvelope | None,
+    stream: StreamedPage | None,
+) -> Navigation:
     """Return the navigation `response` answers, its cut read from the signal sent."""
-    envelope, stream = _read_envelope(response, recorder)
     events = recorder.events_for(navigation_rendered)
     if events:
         sent = events[-1].kwargs
@@ -364,14 +398,14 @@ def _navigation(response: HttpResponseBase, recorder: SignalRecorder) -> Navigat
     return Navigation(response, envelope, CutKind.VISIT if visit else None)
 
 
-def _document(response: HttpResponseBase) -> str:
+def _document(response: HttpResponseBase) -> _Flow[str]:
     """Return the whole HTML of a document response, a streamed one read to its end."""
     if isinstance(response, StreamingHttpResponse):
-        return b"".join(cast("Iterator[bytes]", response.streaming_content)).decode()
+        return b"".join(_drained((yield _Drain(response)))).decode()
     return cast("HttpResponse", response).content.decode()
 
 
-def _source_html(source: HttpResponseBase | PartialEnvelope) -> str:
+def _source_html(source: HttpResponseBase | PartialEnvelope) -> _Flow[str]:
     """Return the HTML a document holds, or that the ops of an envelope carry."""
     if isinstance(source, PartialEnvelope):
         envelope = source
@@ -379,10 +413,152 @@ def _source_html(source: HttpResponseBase | PartialEnvelope) -> str:
         media_type(source.get("Content-Type", ""))
         != partial_backend_manager.get().content_type
     ):
-        return _document(source)
+        return (yield from _document(source))
     else:
         envelope = envelope_of(cast("HttpResponse", source))
     return "".join(op.get("html") or "" for op in envelope.ops)
+
+
+def _navigate(
+    path: str,
+    *,
+    origin: str | None,
+    layouts: str | None,
+    prefetch: bool,
+    headers: dict[str, str] | None,
+    extra: dict[str, Any],
+) -> _Flow[Navigation]:
+    """GET `path` as the client router does, reading the origin document for layouts."""
+    if layouts is None:
+        layouts = ""
+        if origin is not None:
+            shown = _sent((yield _Send("get", origin, {})))
+            layouts = declared_layouts((yield from _document(shown)))
+    sent = {
+        REQUEST_FLAG: "1",
+        NAVIGATE: "1",
+        LAYOUTS: layouts,
+        SEC_FETCH_SITE: _SAME_ORIGIN,
+    }
+    if origin is not None:
+        sent[ORIGIN] = origin
+    if prefetch:
+        sent[PREFETCH] = "1"
+    sent.update(headers or {})
+    with capture_signals(navigation_rendered, boundary_settled) as recorder:
+        response = _sent((yield _Send("get", path, sent, extra=extra)))
+        envelope, stream = yield from _read_envelope(response, recorder)
+        return _navigation(response, recorder, envelope, stream)
+
+
+def _reload(
+    url: str, ident: str, token: str, place: str, name: str
+) -> _Flow[HttpResponse]:
+    """Send the boundary reload the runtime sends for the wrapper `ident`."""
+    sent = {REQUEST_FLAG: "1", ZONE: ident}
+    field_name = name or FIELD
+    if place == "query":
+        path, _, query = url.partition("?")
+        fields = QueryDict(query, mutable=True)
+        fields[field_name] = token
+        send = _Send("get", f"{path}?{fields.urlencode()}", sent)
+    elif place == "body":
+        send = _Send("post", url, sent, {field_name: token})
+    else:
+        sent[BOUNDARY] = token
+        send = _Send("get", url, sent)
+    return cast("HttpResponse", (yield send))
+
+
+def _reload_token(url: str, token: str) -> _Flow[HttpResponse]:
+    """Send `token` to `url` in the configured carrier, as the runtime does."""
+    place = defer_manager.tokens().carrier.describe()
+    return (yield from _reload(url, _ADDRESS, token, place.place, place.name))
+
+
+def _get_boundary(url: str, token: str) -> _Flow[ReloadedBoundary]:
+    """Reload the boundary `token` names and return what settled."""
+    return _reloaded(envelope_of((yield from _reload_token(url, token))))
+
+
+def _responded_request(response: HttpResponseBase | None) -> HttpRequest:
+    """Return the request a test client sent for `response`, sync or async."""
+    request = getattr(response, "wsgi_request", None) or getattr(
+        response, "asgi_request", None
+    )
+    if not isinstance(request, HttpRequest):
+        msg = "follow_boundary reads a response a test client returned"
+        raise TypeError(msg)
+    return request
+
+
+def _follow_boundary(
+    source: HttpResponseBase | PartialEnvelope | ReloadedBoundary, key: str
+) -> _Flow[ReloadedBoundary]:
+    """Reload a client-trip boundary a document or an envelope holds, as a browser."""
+    if isinstance(source, ReloadedBoundary):
+        source = source.envelope
+    response = source.response if isinstance(source, PartialEnvelope) else source
+    request = _responded_request(response)
+    wrappers = list(_WRAPPER.finditer((yield from _source_html(source))))
+    found = next(
+        (one for one in wrappers if key in {one["id"], unescape(one["key"])}), None
+    )
+    if found is None:
+        backend = defer_manager.tokens()
+        found = next(
+            (
+                one
+                for one in wrappers
+                if backend.open(request, unescape(one["token"])).component == key
+            ),
+            None,
+        )
+    if found is None:
+        msg = f"the source holds no client-trip boundary {key!r}"
+        raise LookupError(msg)
+    place, _, name = unescape(found["carrier"] or "").partition(":")
+    token = unescape(found["token"])
+    url = request.get_full_path()
+    return _reloaded(
+        envelope_of((yield from _reload(url, found["id"], token, place, name)))
+    )
+
+
+def _one(send: _Send) -> _Flow[HttpResponse]:
+    """Send one request and return its response."""
+    return cast("HttpResponse", (yield send))
+
+
+def _token_request(url: str) -> tuple[HttpRequest, Path, dict[str, Any]]:
+    """Return a bare request for `url`, the page it reaches and its URL kwargs."""
+    match = resolve(url.split("?", 1)[0])
+    page_path = getattr(match.func, "next_page_path", None)
+    if page_path is None:
+        msg = f"{url} reaches no page view"
+        raise LookupError(msg)
+    return RequestFactory().get(url), page_path, match.kwargs
+
+
+def _minted(
+    request: HttpRequest,
+    page_path: Path,
+    kwargs: dict[str, Any],
+    name: str,
+    props: dict[str, object],
+) -> str:
+    """Mint the token the page gives the component `name`, bound as `request` is."""
+    note_route(request, kwargs)
+    info = _component(page_path, name)
+    return mint(request, TripInput(info, DeferMode.LOAD, props))
+
+
+def _session_installed() -> bool:
+    return apps.is_installed(_SESSIONS_APP)
+
+
+def _auth_installed(request: HttpRequest) -> bool:
+    return apps.is_installed(_AUTH_APP) and hasattr(request, "session")
 
 
 def _held(response: HttpResponseBase, held: HeldFailures) -> None:
@@ -435,10 +611,20 @@ def _zones(
     return sent
 
 
-class NextClient(Client):
-    """Django test client with next-dj form-action shortcuts.
+class _Shortcuts:
+    """The shortcuts that send no request, shared by both clients."""
 
-    `post_action` POSTs to an action name, `get_zones` GETs a URL as partial zones.
+    def get_action_url(
+        self, action_name: str, *, page: str | PathLike[str] | None = None
+    ) -> str:
+        """Return the reverse URL for a registered form action, `page` picking one."""
+        return resolve_action_url(action_name, page=page)
+
+
+class NextClient(_Shortcuts, Client):
+    """Django test client with next-dj shortcuts.
+
+    Every shortcut is one flow `AsyncNextClient` drives too, so the two never differ.
     """
 
     @override
@@ -452,6 +638,26 @@ class NextClient(Client):
             response = super().request(**request)
         _held(response, held)
         return response
+
+    def _drive[R](self, flow: _Flow[R]) -> R:
+        """Run `flow`, sending each request and draining each stream it asks for."""
+        answer: object = None
+        while True:
+            try:
+                effect = flow.send(answer)
+            except StopIteration as done:
+                return cast("R", done.value)
+            if isinstance(effect, _Drain):
+                content = effect.response.streaming_content
+                answer = list(cast("Iterator[bytes]", content))
+            else:
+                send = getattr(self, effect.method)
+                answer = send(
+                    effect.path,
+                    data=effect.data,
+                    headers=effect.headers,
+                    **effect.extra,
+                )
 
     def post_action(
         self,
@@ -478,16 +684,7 @@ class NextClient(Client):
             version=version,
             headers=headers,
         )
-        forwarded: dict[str, Any] = extra
-        return cast(
-            "HttpResponse", self.post(url, data=payload, headers=sent, **forwarded)
-        )
-
-    def get_action_url(
-        self, action_name: str, *, page: str | PathLike[str] | None = None
-    ) -> str:
-        """Return the reverse URL for a registered form action, `page` picking one."""
-        return resolve_action_url(action_name, page=page)
+        return self._drive(_one(_Send("post", url, sent, payload, extra)))
 
     def get_stream(self, url: str, **extra: object) -> StreamedPage:
         """GET `url` as a streamed page, read whole into its shell and chunks.
@@ -502,35 +699,26 @@ class NextClient(Client):
 
         It is bound to the session and the user this client holds.
         """
-        match = resolve(url.split("?", 1)[0])
-        page_path = getattr(match.func, "next_page_path", None)
-        if page_path is None:
-            msg = f"{url} reaches no page view"
-            raise LookupError(msg)
-        request = RequestFactory().get(url)
-        if apps.is_installed(_SESSIONS_APP):
+        request, page_path, kwargs = _token_request(url)
+        if _session_installed():
             request.session = self.session
-        if apps.is_installed(_AUTH_APP) and hasattr(request, "session"):
+        if _auth_installed(request):
             request.user = get_user(request)
-        note_route(request, match.kwargs)
-        info = _component(page_path, name)
-        return mint(request, TripInput(info, DeferMode.LOAD, props))
+        return _minted(request, page_path, kwargs, name, props)
 
     def get_boundary(self, url: str, name: str, **props: object) -> ReloadedBoundary:
         """Mint a token for the component `name` and reload it, as the browser does.
 
         The token travels in the configured carrier, and the settled boundary returns.
         """
-        token = self.boundary_token(url, name, **props)
-        return _reloaded(envelope_of(self.reload_boundary(url, token)))
+        return self._drive(_get_boundary(url, self.boundary_token(url, name, **props)))
 
     def reload_boundary(self, url: str, token: str) -> HttpResponse:
         """Send `token` to `url` as a boundary reload and return the response as is.
 
         The token may come from another client, so a test reads the refusal it earns.
         """
-        place = defer_manager.tokens().carrier.describe()
-        return self._reload(url, _ADDRESS, token, place.place, place.name)
+        return self._drive(_reload_token(url, token))
 
     def follow_boundary(
         self, source: HttpResponseBase | PartialEnvelope | ReloadedBoundary, key: str
@@ -539,54 +727,7 @@ class NextClient(Client):
 
         `key` is the wire id, the stable key or the component name the token claims.
         """
-        if isinstance(source, ReloadedBoundary):
-            source = source.envelope
-        response = source.response if isinstance(source, PartialEnvelope) else source
-        request = getattr(response, "wsgi_request", None)
-        if not isinstance(request, HttpRequest):
-            msg = "follow_boundary reads a response a test client returned"
-            raise TypeError(msg)
-        wrappers = list(_WRAPPER.finditer(_source_html(source)))
-        found = next(
-            (one for one in wrappers if key in {one["id"], unescape(one["key"])}), None
-        )
-        if found is None:
-            backend = defer_manager.tokens()
-            found = next(
-                (
-                    one
-                    for one in wrappers
-                    if backend.open(request, unescape(one["token"])).component == key
-                ),
-                None,
-            )
-        if found is None:
-            msg = f"the source holds no client-trip boundary {key!r}"
-            raise LookupError(msg)
-        place, _, name = unescape(found["carrier"] or "").partition(":")
-        token = unescape(found["token"])
-        url = request.get_full_path()
-        return _reloaded(
-            envelope_of(self._reload(url, found["id"], token, place, name))
-        )
-
-    def _reload(
-        self, url: str, ident: str, token: str, place: str, name: str
-    ) -> HttpResponse:
-        """Send the boundary reload the runtime sends for the wrapper `ident`."""
-        sent = {REQUEST_FLAG: "1", ZONE: ident}
-        field = name or FIELD
-        if place == "query":
-            path, _, query = url.partition("?")
-            fields = QueryDict(query, mutable=True)
-            fields[field] = token
-            response = self.get(f"{path}?{fields.urlencode()}", headers=sent)
-        elif place == "body":
-            response = self.post(url, data={field: token}, headers=sent)
-        else:
-            sent[BOUNDARY] = token
-            response = self.get(url, headers=sent)
-        return cast("HttpResponse", response)
+        return self._drive(_follow_boundary(source, key))
 
     def navigate(
         self,
@@ -602,27 +743,16 @@ class NextClient(Client):
 
         Without `layouts` the origin loads as a document and its layouts block declares.
         """
-        if layouts is None:
-            layouts = "" if origin is None else declared_layouts(self._shown(origin))
-        sent = {
-            REQUEST_FLAG: "1",
-            NAVIGATE: "1",
-            LAYOUTS: layouts,
-            SEC_FETCH_SITE: _SAME_ORIGIN,
-        }
-        if origin is not None:
-            sent[ORIGIN] = origin
-        if prefetch:
-            sent[PREFETCH] = "1"
-        sent.update(headers or {})
-        forwarded: dict[str, Any] = extra
-        with capture_signals(navigation_rendered, boundary_settled) as recorder:
-            response = self.get(path, headers=sent, **forwarded)
-            return _navigation(response, recorder)
-
-    def _shown(self, origin: str) -> str:
-        """Return the document a browser on `origin` shows, loaded as a plain GET."""
-        return _document(self.get(origin))
+        return self._drive(
+            _navigate(
+                path,
+                origin=origin,
+                layouts=layouts,
+                prefetch=prefetch,
+                headers=headers,
+                extra=extra,
+            )
+        )
 
     def get_zones(
         self,
@@ -637,13 +767,21 @@ class NextClient(Client):
 
         `zones` joins into `X-Next-Zone` and `version` sets the asset version header.
         """
-        sent = _zones(zones, version, headers)
-        forwarded: dict[str, Any] = extra
-        return cast("HttpResponse", self.get(url, headers=sent, **forwarded))
+        return self._drive(
+            _one(_Send("get", url, _zones(zones, version, headers), extra=extra))
+        )
 
 
-class AsyncNextClient(AsyncClient):
-    """Django's async test client with the next-dj shortcuts that read no document.
+async def _drain(response: StreamingHttpResponse) -> list[bytes]:
+    """Return every write of a stream, async or sync."""
+    content = response.streaming_content
+    if isinstance(content, AsyncIterator):
+        return [chunk async for chunk in content]
+    return list(content)
+
+
+class AsyncNextClient(_Shortcuts, AsyncClient):
+    """Django's async test client with every next-dj shortcut `NextClient` has.
 
     Each request holds its contained failures and re-raises the first, as `NextClient`.
     """
@@ -656,6 +794,25 @@ class AsyncNextClient(AsyncClient):
             response = await super().request(**request)
         _held(response, held)
         return response
+
+    async def _drive[R](self, flow: _Flow[R]) -> R:
+        """Run `flow`, sending each request and draining each stream it asks for."""
+        answer: object = None
+        while True:
+            try:
+                effect = flow.send(answer)
+            except StopIteration as done:
+                return cast("R", done.value)
+            if isinstance(effect, _Drain):
+                answer = await _drain(effect.response)
+            else:
+                send = getattr(self, effect.method)
+                answer = await send(
+                    effect.path,
+                    data=effect.data,
+                    headers=effect.headers,
+                    **effect.extra,
+                )
 
     async def post_action(
         self,
@@ -679,19 +836,62 @@ class AsyncNextClient(AsyncClient):
             version=version,
             headers=headers,
         )
-        forwarded: dict[str, Any] = extra
-        response = await self.post(url, data=payload, headers=sent, **forwarded)
-        return cast("HttpResponse", response)
-
-    def get_action_url(
-        self, action_name: str, *, page: str | PathLike[str] | None = None
-    ) -> str:
-        """Return the reverse URL for a registered form action, `page` picking one."""
-        return resolve_action_url(action_name, page=page)
+        return await self._drive(_one(_Send("post", url, sent, payload, extra)))
 
     async def get_stream(self, url: str, **extra: object) -> StreamedPage:
         """GET `url` as a streamed page, read whole into its shell and chunks."""
         return await aread_stream(self, url, **extra)
+
+    async def boundary_token(self, url: str, name: str, **props: object) -> str:
+        """Mint the token the page at `url` gives the component `name` with `props`.
+
+        It is bound to the session and the user this client holds.
+        """
+        request, page_path, kwargs = _token_request(url)
+        if _session_installed():
+            request.session = await self.asession()
+        if _auth_installed(request):
+            request.user = await aget_user(request)
+        return _minted(request, page_path, kwargs, name, props)
+
+    async def get_boundary(
+        self, url: str, name: str, **props: object
+    ) -> ReloadedBoundary:
+        """Mint a token for the component `name` and reload it, as the browser does."""
+        token = await self.boundary_token(url, name, **props)
+        return await self._drive(_get_boundary(url, token))
+
+    async def reload_boundary(self, url: str, token: str) -> HttpResponse:
+        """Send `token` to `url` as a boundary reload and return the response as is."""
+        return await self._drive(_reload_token(url, token))
+
+    async def follow_boundary(
+        self, source: HttpResponseBase | PartialEnvelope | ReloadedBoundary, key: str
+    ) -> ReloadedBoundary:
+        """Reload a client-trip boundary a document or an envelope holds."""
+        return await self._drive(_follow_boundary(source, key))
+
+    async def navigate(
+        self,
+        path: str,
+        *,
+        origin: str | None = None,
+        layouts: str | None = None,
+        prefetch: bool = False,
+        headers: dict[str, str] | None = None,
+        **extra: object,
+    ) -> Navigation:
+        """GET `path` as the client router does on a link from the `origin` page."""
+        return await self._drive(
+            _navigate(
+                path,
+                origin=origin,
+                layouts=layouts,
+                prefetch=prefetch,
+                headers=headers,
+                extra=extra,
+            )
+        )
 
     async def get_zones(
         self,
@@ -704,9 +904,7 @@ class AsyncNextClient(AsyncClient):
     ) -> HttpResponse:
         """GET `url` as a partial request for the named zones."""
         sent = _zones(zones, version, headers)
-        forwarded: dict[str, Any] = extra
-        response = await self.get(url, headers=sent, **forwarded)
-        return cast("HttpResponse", response)
+        return await self._drive(_one(_Send("get", url, sent, extra=extra)))
 
 
 def _component(page_path: Path, name: str) -> ComponentInfo:

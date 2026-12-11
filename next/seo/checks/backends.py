@@ -10,10 +10,18 @@ from django.core.exceptions import ImproperlyConfigured
 
 from next.backends import resolve_backend_class
 from next.checks import NEXT, SEO, register
-from next.checks.common import errors_for_unknown_keys, raw_scope
+from next.checks.common import raw_scope
+from next.conf.checks import errors_for_unknown_keys
+from next.conf.shapes import shown
 from next.seo.backends import SitemapBackend
 from next.seo.codes import E_SITEMAP_BACKEND_INVALID
-from next.seo.manager import SEO_KEYS, SEO_SCOPE, SITEMAP_BACKENDS
+from next.seo.manager import (
+    BACKEND_ENTRIES,
+    SEO_KEYS,
+    SEO_SCOPE,
+    SITEMAP_BACKENDS,
+    valid_backend_entries,
+)
 
 
 if TYPE_CHECKING:
@@ -27,11 +35,9 @@ def _seo_error(message: str) -> CheckMessage:
     return E_SITEMAP_BACKEND_INVALID.emit(message, obj=settings)
 
 
-def _entry_errors(index: int, entry: object) -> list[CheckMessage]:
-    """Return `next.seo.E011` when a `SITEMAP_BACKENDS` entry names no backend."""
+def _entry_errors(index: int, entry: Mapping[str, object]) -> list[CheckMessage]:
+    """Return `next.seo.E013` when a `SITEMAP_BACKENDS` entry names no backend."""
     where = f"{_PREFIX}[{SITEMAP_BACKENDS!r}][{index}]"
-    if not isinstance(entry, Mapping):
-        return [_seo_error(f"{where} is {entry!r}, expected a mapping with BACKEND.")]
     try:
         resolve_backend_class(entry, base=SitemapBackend)
     except (ImproperlyConfigured, ImportError) as exc:
@@ -49,7 +55,7 @@ def _entry_errors(index: int, entry: object) -> list[CheckMessage]:
 
 @register(NEXT, SEO)
 def check_seo_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
-    """Validate `SEO` keys (`next.conf.E001`) and sitemap backends (`next.seo.E011`)."""
+    """Validate `SEO` keys (`next.conf.E001`) and sitemap backends (`next.seo.E013`)."""
     scope = raw_scope(SEO_SCOPE)
     if scope is None:
         return []
@@ -57,11 +63,11 @@ def check_seo_settings(*args: object, **kwargs: object) -> list[CheckMessage]:
     if SITEMAP_BACKENDS not in scope:
         return errors
     entries = scope[SITEMAP_BACKENDS]
-    if not isinstance(entries, list):
+    if not valid_backend_entries(entries):
         errors.append(
             _seo_error(
-                f"{_PREFIX}[{SITEMAP_BACKENDS!r}] is {entries!r}, expected a list of "
-                "backend entries. The default page-tree backend answers instead."
+                f"{_PREFIX}[{SITEMAP_BACKENDS!r}] must be {BACKEND_ENTRIES}, got "
+                f"{shown(entries)}."
             )
         )
         return errors

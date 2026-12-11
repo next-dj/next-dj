@@ -1,7 +1,6 @@
-"""Replay captured state around a job on a pool thread, connection state lazily."""
+"""Replay captured state around a job on a pool thread and carry its deadline."""
 
 import math
-import re
 import time
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
@@ -11,27 +10,22 @@ from typing import Final, Protocol, cast
 from django.db import connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
 
-from next.conf.defer import DeadlineMode, deadline_mode
 from next.defer.executors import retire_thread
 from next.defer.markers import Captured
 from next.transactions.savepoints import awaits_write
-from next.transactions.statements import StatementKind, statement_kind
+from next.transactions.statements import (
+    SavepointAction,
+    StatementKind,
+    savepoint_action,
+    statement_kind,
+)
+from next.transactions.status import transaction_open
 
 from .backends import ConnectionState, ThreadState
+from .carriers import DeadlineCarrier, deadline_carriers
 
-
-_POSTGRESQL: Final = "postgresql"
-_HOOK_FIELDS: Final = 3
-_SAVEPOINT: Final = re.compile(r"\s*(?:RELEASE|ROLLBACK\s+TO)\b", re.IGNORECASE)
 
 type _Entries = list[tuple[ConnectionState, object]]
-type _Statement = Callable[[], tuple[str, tuple[str, str]]]
-
-DEADLINE_SQL: Final = (
-    "SELECT set_config('statement_timeout', %s, true), "
-    "set_config('idle_in_transaction_session_timeout', %s, true)"
-)
-"""Both timeouts local to the transaction, so they end with it and never leak."""
 
 TIMEOUT_FLOOR: Final = 0.05
 """The least timeout in seconds a job deadline sends to the database."""
@@ -40,15 +34,6 @@ TIMEOUT_FLOOR: Final = 0.05
 def timeout_ms(remaining: float, floor: float) -> int:
     """Return `remaining` seconds in whole milliseconds rounded up, at least `floor`."""
     return max(math.ceil(remaining * 1000), math.ceil(floor * 1000))
-
-
-def deadline_statement(remaining: float, floor: float) -> tuple[str, tuple[str, str]]:
-    """Return the SQL and parameters setting both timeouts to the remaining budget.
-
-    `set_config` takes text, so the milliseconds travel as a string parameter.
-    """
-    value = str(timeout_ms(remaining, floor))
-    return DEADLINE_SQL, (value, value)
 
 
 class Replayable(Protocol):
@@ -63,89 +48,73 @@ class Replayable(Protocol):
         """Return the captured connection states, each naming its alias."""
 
 
-class _Hook:
-    """The commit hook whose wait proves that the replayed transaction is still open."""
-
-    __slots__ = ()
-
-    def __call__(self) -> None:
-        """Do nothing, as only its place among the commit hooks counts."""
-
-
-def _pending(connection: BaseDatabaseWrapper, hook: _Hook | None) -> bool | None:
-    """Whether `hook` waits among the commit hooks, `None` when they read differently.
-
-    Django drops them on commit and on rollback, and a savepoint rollback drops the
-    ones it covers, just as the server undoes a transaction-local setting.
-    """
-    hooks = getattr(connection, "run_on_commit", None)
-    if not isinstance(hooks, list):
-        return None
-    for entry in hooks:
-        if not (isinstance(entry, tuple) and len(entry) == _HOOK_FIELDS):
-            return None
-        if entry[1] is hook:
-            return True
-    return False
-
-
-def _savepoint(sql: object) -> bool:
-    """Whether a control statement only releases or rolls back to a savepoint."""
-    return isinstance(sql, str) and _SAVEPOINT.match(sql) is not None
-
-
 class _Replay:
-    """The execute wrapper replaying one alias's state before its first data statement.
+    """The execute wrapper of one alias for the length of a job.
 
-    Applied in a user's block, it holds while its commit hook still waits, and a
-    commit hook list it cannot read replays before every data statement instead.
+    It carries the deadline before the job's first data statement and replays the state
+    in a transaction of its own, or in the job's open one for as long as that one lasts.
     """
 
     __slots__ = (
+        "armed",
         "block",
         "borrowed",
         "busy",
+        "carrier",
         "connection",
-        "hook",
-        "stale",
+        "deadline",
+        "driver",
+        "lapsed",
+        "opened",
         "states",
-        "timeout",
+        "token",
     )
 
     def __init__(
         self,
         connection: BaseDatabaseWrapper,
         states: _Entries,
-        timeout: _Statement | None,
+        carrier: DeadlineCarrier | None,
+        deadline: float,
     ) -> None:
-        """Hold the states and the deadline statement, applying nothing yet."""
+        """Hold the states and the carrier, applying nothing yet."""
         self.connection = connection
         self.states = tuple(states)
-        self.timeout = timeout
+        self.carrier = carrier
+        self.deadline = deadline
         self.block: transaction.Atomic | None = None
-        self.borrowed = False
-        self.stale = False
         self.busy = False
-        self.hook: _Hook | None = None
+        self.driver: object = None
+        self.token: object = None
+        self.armed = False
+        self.borrowed = False
+        self.lapsed = False
+        self.opened: list[str] = []
 
     def __call__(
         self, execute: Callable[..., object], sql: object, *rest: object
     ) -> object:
-        """Replay the state when the statement reads or writes data without it."""
+        """Carry the deadline and replay the state before a data statement needs it."""
         if self.busy or self.block is not None:
             return execute(sql, *rest)
+        tied = self.armed or self.borrowed
+        if tied and not self._open():
+            self.lapsed = True
         kind = statement_kind(sql)
-        in_block = self.connection.in_atomic_block
         if kind < StatementKind.READ:
-            control = kind is StatementKind.CONTROL and not _savepoint(sql)
-            if self.borrowed and (control or not in_block):
-                self.stale = True
-            return execute(sql, *rest)
-        if self.borrowed and in_block and self._holds():
+            if tied:
+                self._watch(sql, kind)
             return execute(sql, *rest)
         self.busy = True
         try:
-            opened = self._apply()
+            acted = self._arm()
+            opened: transaction.Atomic | None = None
+            if self.states:
+                opened, replayed = self._apply()
+                acted = acted or replayed
+            if acted:
+                self.lapsed = False
+                self.opened = []
         finally:
             self.busy = False
         if opened is None:
@@ -156,47 +125,88 @@ class _Replay:
             self._abandon(opened, exc)
             raise
 
-    def _holds(self) -> bool:
-        """Whether the state replayed in the user's block holds in its transaction."""
-        if self.stale or self.hook is None:
+    def _open(self) -> bool:
+        """Whether a transaction of the job still runs, an unknown one counted ended."""
+        connection = self.connection
+        return connection.in_atomic_block and transaction_open(connection) is True
+
+    def _watch(self, sql: object, kind: StatementKind) -> None:
+        """Mark what the wrapper set in the job's transaction lapsed once undone.
+
+        A rollback keeps it only to a savepoint opened after the wrapper acted.
+        """
+        found = savepoint_action(sql)
+        if found is None:
+            self.lapsed = self.lapsed or kind is StatementKind.CONTROL
+            return
+        action, name = found
+        opened = self.opened
+        if action is SavepointAction.OPEN:
+            opened.append(name)
+        elif name in opened:
+            kept = action is SavepointAction.ROLLBACK
+            del opened[opened.index(name) + kept :]
+        elif action is SavepointAction.ROLLBACK:
+            self.lapsed = True
+
+    def _remaining(self) -> int:
+        return timeout_ms(self.deadline - time.monotonic(), TIMEOUT_FLOOR)
+
+    def _doomed(self) -> bool:
+        """Whether the job's block waits for a rollback, so no statement reaches it."""
+        connection = self.connection
+        return connection.in_atomic_block and transaction.get_rollback(
+            using=connection.alias
+        )
+
+    def _arm(self) -> bool:
+        """Carry the deadline once per driver connection, again once its block lapsed.
+
+        It returns whether it set the deadline inside a transaction the job opened.
+        """
+        carrier = self.carrier
+        connection = self.connection
+        driver = connection.connection
+        fresh = driver is not self.driver
+        if carrier is None or not (fresh or (self.armed and self.lapsed)):
             return False
-        return _pending(self.connection, self.hook) is True
+        if self._doomed():
+            return False
+        token = carrier.arm(connection, self._remaining())
+        if fresh:
+            self.driver = driver
+            self.token = token
+        self.armed = connection.in_atomic_block
+        return self.armed
 
-    def _apply(self) -> transaction.Atomic | None:
-        """Replay in the open block, else open the state transaction, replay, return it.
+    def _apply(self) -> tuple[transaction.Atomic | None, bool]:
+        """Replay in the job's open block, else open the state transaction and replay.
 
+        It returns the transaction it opened and whether it replayed in the job's own.
         A doomed block gets nothing, its statement raising before it reaches the server.
         """
         connection = self.connection
-        alias = connection.alias
         if connection.in_atomic_block:
-            if not transaction.get_rollback(using=alias):
-                self._replay()
-                self.borrowed = True
-                self.stale = False
-                self.hook = None
-                if _pending(connection, None) is not None:
-                    self.hook = _Hook()
-                    transaction.on_commit(self.hook, using=alias)
-            return None
-        block = transaction.atomic(using=alias)
+            if (self.borrowed and not self.lapsed) or self._doomed():
+                return None, False
+            self._replay()
+            self.borrowed = True
+            return None, True
+        block = transaction.atomic(using=connection.alias)
         block.__enter__()
         self.block = block
         self.borrowed = False
-        self.stale = False
         try:
             self._replay()
         except BaseException as exc:
             self._abandon(block, exc)
             raise
-        return block
+        return block, False
 
     def _replay(self) -> None:
         connection = self.connection
-        if self.timeout is not None:
-            sql, params = self.timeout()
-            with connection.cursor() as cursor:
-                cursor.execute(sql, params)
+        if self.carrier is not None:
+            self.carrier.join(connection, self._remaining())
         for backend, state in self.states:
             backend.apply(state, connection)
 
@@ -214,31 +224,38 @@ class _Replay:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> bool:
-        """Commit the state transaction on success and roll it back on an exception."""
+        """End the state transaction as the job ends, then undo what the carrier set."""
         block = self.block
         self.block = None
-        if block is not None:
-            block.__exit__(exc_type, exc_value, traceback)
+        self.busy = True
+        try:
+            if block is not None:
+                block.__exit__(exc_type, exc_value, traceback)
+        finally:
+            carrier = self.carrier
+            driver = self.driver
+            if carrier is not None and driver is not None:
+                self._disarm(carrier, driver)
         return False
 
-
-def _remaining(deadline: float, floor: float) -> _Statement:
-    def statement() -> tuple[str, tuple[str, str]]:
-        return deadline_statement(deadline - time.monotonic(), floor)
-
-    return statement
+    def _disarm(self, carrier: DeadlineCarrier, driver: object) -> None:
+        """Undo what the carrier set, unless the job closed the connection it armed."""
+        if driver is self.connection.connection:
+            carrier.disarm(self.connection, self.token)
 
 
-def _entries(captured: tuple[Captured, ...], mode: DeadlineMode) -> dict[str, _Entries]:
-    """Group the captured states by alias, adding PostgreSQL aliases under `always`."""
+def _entries(
+    captured: tuple[Captured, ...], carrier: DeadlineCarrier
+) -> dict[str, _Entries]:
+    """Group the captured states by alias, adding each alias a carrier arms alone."""
     entries: dict[str, _Entries] = {}
     for item in captured:
         if item.alias is not None:
             source = cast("ConnectionState", item.source)
             entries.setdefault(item.alias, []).append((source, item.state))
-    if mode == "always":
+    if carrier.standalone:
         for alias in connections:
-            if connections[alias].vendor == _POSTGRESQL:
+            if carrier.reaches(connections[alias]):
                 entries.setdefault(alias, [])
     return entries
 
@@ -267,18 +284,19 @@ def _reset(backend: ThreadState, token: object) -> None:
 
 
 def _wrap(
-    stack: ExitStack, entries: dict[str, _Entries], mode: DeadlineMode, deadline: float
+    stack: ExitStack,
+    entries: dict[str, _Entries],
+    carrier: DeadlineCarrier,
+    deadline: float,
 ) -> None:
-    """Push one replay wrapper per alias, its connection opened by the first query.
+    """Push one wrapper per alias, its connection opened by the first query.
 
     `callproc` and the raw driver skip every execute wrapper, so they get no state.
     """
     for alias, states in entries.items():
         connection = connections[alias]
-        timeout = None
-        if mode is not False and connection.vendor == _POSTGRESQL:
-            timeout = _remaining(deadline, TIMEOUT_FLOOR)
-        replay = _Replay(connection, states, timeout)
+        reached = carrier if carrier.reaches(connection) else None
+        replay = _Replay(connection, states, reached, deadline)
         stack.enter_context(connection.execute_wrapper(replay))
         stack.push(replay.close)
 
@@ -288,49 +306,39 @@ def job_guard(states: Replayable, *, deadline: float) -> Generator[None]:
     """Run a pool job with the view's thread state and lazy connection state replayed.
 
     `deadline` is the job's monotonic settle instant, and every replay unwinds on exit.
-    Its no-op commit hook shows among the callbacks `captureOnCommitCallbacks` collects.
     """
-    mode = deadline_mode()
-    entries = _entries(states.connections, mode)
+    carrier = deadline_carriers.get()
+    entries = _entries(states.connections, carrier)
     if not states.threads and not entries:
         yield
         return
     with ExitStack() as stack:
         _apply_threads(stack, states.threads)
-        _wrap(stack, entries, mode, deadline)
+        _wrap(stack, entries, carrier, deadline)
         yield
 
 
 @contextmanager
 def deadline_guard(*, deadline: float) -> Generator[None]:
-    """Hand a request-lane job's deadline to PostgreSQL under `"always"`, opened lazily.
+    """Hand a request-lane job's deadline to each connection a carrier arms alone.
 
-    A connection already in a transaction stays bare, a local timeout outliving the job.
+    A connection in or awaiting a view transaction stays bare, as it outlives the job.
     """
-    if deadline_mode() != "always":
-        yield
-        return
+    carrier = deadline_carriers.get()
     entries: dict[str, _Entries] = {}
-    for alias in connections:
-        connection = connections[alias]
-        if connection.vendor != _POSTGRESQL or connection.in_atomic_block:
-            continue
-        if not awaits_write(connection):
-            entries[alias] = []
+    if carrier.standalone:
+        for alias in connections:
+            connection = connections[alias]
+            if not carrier.reaches(connection) or connection.in_atomic_block:
+                continue
+            if not awaits_write(connection):
+                entries[alias] = []
     if not entries:
         yield
         return
     with ExitStack() as stack:
-        _wrap(stack, entries, "always", deadline)
+        _wrap(stack, entries, carrier, deadline)
         yield
 
 
-__all__ = [
-    "DEADLINE_SQL",
-    "TIMEOUT_FLOOR",
-    "Replayable",
-    "deadline_guard",
-    "deadline_statement",
-    "job_guard",
-    "timeout_ms",
-]
+__all__ = ["TIMEOUT_FLOOR", "Replayable", "deadline_guard", "job_guard", "timeout_ms"]

@@ -122,4 +122,4 @@ See also
 
 .. seealso::
 
-   :doc:`/content/ref/pages` for the registry and the four declarations next.dj ships.
+   :doc:`/content/ref/pages` for the registry and the declarations next.dj ships.

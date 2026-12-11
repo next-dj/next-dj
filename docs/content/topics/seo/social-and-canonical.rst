@@ -15,7 +15,7 @@ Absolute URLs
 
 A canonical link, an hreflang alternate, and a social image are only useful as absolute URLs, so the framework makes every URL field absolute before it renders.
 An ``http`` or ``https`` URL passes through, a root-relative path such as ``/notes/`` is joined to the site origin, and a path without a leading slash is resolved against the request path first.
-The origin is ``site_origin(request)`` of :doc:`site`, ``SITE["URL"]`` first, then the ``Site`` row of ``django.contrib.sites``, then the request host, the same origin the sitemap lists the page under.
+The origin is ``site_origin(request)`` of :doc:`site`, the same origin the sitemap lists the page under.
 A protocol-relative URL such as ``//cdn.notes.example/cover.png`` keeps its own host and takes the scheme of that origin.
 A relative URL with neither a site URL nor a request raises ``SiteOriginError``.
 
@@ -65,8 +65,8 @@ A ``googlebot`` block that blocks while the general one does not answers ``X-Rob
 A ``render()`` that returns its own response resolves no head, so the header follows the ``metadata`` dict of the page, and a ``@page.metadata`` callable of such a page never reaches it.
 A header the response already carries wins.
 
-hreflang alternates
--------------------
+``hreflang`` alternates
+-----------------------
 
 ``alternates`` describes the language variants of a page.
 ``languages`` is either a mapping of language codes to URLs or ``True``, and ``x_default`` names the fallback variant.

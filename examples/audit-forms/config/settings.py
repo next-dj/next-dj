@@ -10,7 +10,7 @@ SECRET_KEY = "django-insecure-audit-forms-replace-me"
 
 DEBUG = True
 
-ALLOWED_HOSTS: list[str] = ["*"]
+ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "testserver"]
 
 SITE_URL = "https://access.example"
 
@@ -50,7 +50,7 @@ CONTENT_SECURITY_POLICY = {
 
 TEMPLATES = [
     {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "BACKEND": "next.templates.NextTemplates",
         "DIRS": [],
         "APP_DIRS": True,
         "OPTIONS": {
@@ -91,11 +91,13 @@ STATIC_URL = "static/"
 SHARED_DIR = BASE_DIR.parent / "_shared"
 sys.path.insert(0, str(SHARED_DIR))
 STATICFILES_DIRS = [SHARED_DIR / "static"]
+STATICFILES_FINDERS = [
+    "django.contrib.staticfiles.finders.FileSystemFinder",
+    "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+    "next.assets.NextStaticFilesFinder",
+]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
-
-# The acknowledgement repeats on every step but is read per step, never merged.
-SILENCED_SYSTEM_CHECKS = ["next.forms.W007"]
 
 NEXT_FRAMEWORK = {
     "PAGE_BACKENDS": [
@@ -120,7 +122,7 @@ NEXT_FRAMEWORK = {
         "BACKEND": "next.forms.CacheFormWizardBackend",
         "OPTIONS": {"CACHE_ALIAS": "wizards", "TIMEOUT": 1800},
     },
-    "STATIC_VERSION": "v1",
+    "ASSET_VERSION": "v1",
     "SITE": {"URL": SITE_URL, "NAME": "next.dj audit"},
     "METADATA": {
         "DEFAULTS": {

@@ -23,6 +23,7 @@ def _make_populated_manager() -> FormActionManager:
                 file_path=__file__,
                 scope="shared",
                 handler=noop_form_handler,
+                public=True,
             )
         )
     return manager
@@ -39,7 +40,7 @@ class TestBenchEnsureBackends:
         benchmark(manager._ensure_backends)
 
     @pytest.mark.benchmark(group="forms.manager")
-    def test_reload_cold(self, benchmark) -> None:
+    def test_reload_cold_serial_version(self, benchmark) -> None:
         """A reload rereads settings and rebuilds every configured backend."""
         manager = FormActionManager()
         benchmark(manager.reload)
@@ -49,7 +50,7 @@ class TestBenchRegisterThroughManager:
     """`form_action_manager.register_action` adds the wrapper layer over the backend."""
 
     @pytest.mark.benchmark(group="forms.manager")
-    def test_register_bulk_via_manager(self, benchmark) -> None:
+    def test_register_bulk_frozen_meta_via_manager(self, benchmark) -> None:
         def run() -> None:
             manager = FormActionManager()
             for i in range(_BULK):
@@ -59,6 +60,7 @@ class TestBenchRegisterThroughManager:
                         file_path=__file__,
                         scope="shared",
                         handler=noop_form_handler,
+                        public=True,
                     )
                 )
 
@@ -144,7 +146,7 @@ class TestBenchClearRegistries:
     """`clear_registries` runs in test setup and should stay sub-µs per backend."""
 
     @pytest.mark.benchmark(group="forms.manager")
-    def test_clear_registries(self, benchmark) -> None:
+    def test_clear_registries_of_frozen_meta(self, benchmark) -> None:
         """Times `clear_registries` only, with a per-round re-register setup."""
         manager = _make_populated_manager()
         backend = manager.default_backend
@@ -158,6 +160,7 @@ class TestBenchClearRegistries:
                         file_path=__file__,
                         scope="shared",
                         handler=noop_form_handler,
+                        public=True,
                     )
                 )
             return (), {}

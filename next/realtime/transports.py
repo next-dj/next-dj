@@ -2,16 +2,31 @@
 
 import logging
 import threading
+from collections.abc import Sequence
+from typing import Final, TypeGuard
 
-from next.caches import FRAMEWORK, memo
-from next.conf.scopes import scope_value
+from next.caches import FRAMEWORK, lock, memo
+from next.conf.scopes import scope_setting
 
 
 logger = logging.getLogger(__name__)
 
 _websocket_mounted = threading.Event()
 _unmounted_warned = threading.Event()
-_warning_lock = threading.Lock()
+_warning_lock = lock()
+_TRANSPORTS: Final = frozenset({"sse", "ws"})
+
+
+def valid_transports(value: object) -> TypeGuard[Sequence[str] | None]:
+    """Whether a `TRANSPORTS` value is None or a list of unique `sse` and `ws` names."""
+    if value is None:
+        return True
+    return (
+        isinstance(value, list | tuple)
+        and bool(value)
+        and all(isinstance(item, str) and item in _TRANSPORTS for item in value)
+        and len(set(value)) == len(value)
+    )
 
 
 @memo(FRAMEWORK)
@@ -20,12 +35,15 @@ def active_transports() -> tuple[str, ...]:
 
     Without an explicit `TRANSPORTS` list, `ws` follows a WebSocket app mounted here.
     """
-    selected = scope_value("REALTIME", "TRANSPORTS")
+    selected = scope_setting(
+        "REALTIME",
+        "TRANSPORTS",
+        valid_transports,
+        "None or a unique non-empty list of only 'sse' and 'ws'",
+    )
     if selected is None:
         return ("ws", "sse") if _websocket_mounted.is_set() else ("sse",)
-    if isinstance(selected, list | tuple) and "ws" in selected:
-        return ("ws", "sse")
-    return ("sse",)
+    return ("ws", "sse") if "ws" in selected else ("sse",)
 
 
 def warn_unmounted_websocket() -> None:
@@ -66,6 +84,7 @@ def withdraw_websocket() -> bool:
 __all__ = [
     "active_transports",
     "announce_websocket",
+    "valid_transports",
     "warn_unmounted_websocket",
     "withdraw_websocket",
 ]

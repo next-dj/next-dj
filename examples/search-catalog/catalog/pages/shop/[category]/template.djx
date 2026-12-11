@@ -1,13 +1,13 @@
-{% url 'next:page_catalog_category' category=category.slug as listing_url %}
-<div class="space-y-10" data-landing="{{ category.slug }}">
+{% url 'next:page_catalog_category' category=current_category.slug as listing_url %}
+<div class="space-y-10" data-landing="{{ current_category.slug }}">
   {% script "meta-pixel" %}
 
   {% #component "card" %}
     {% #slot "content" %}
-      <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ category.name }}</p>
-      <h1 class="mt-1 text-3xl font-bold tracking-tight text-foreground">{{ category.name }} at launch prices</h1>
-      {% if category.tagline %}
-        <p class="mt-2 text-muted-foreground">{{ category.tagline }}</p>
+      <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ current_category.name }}</p>
+      <h1 class="mt-1 text-3xl font-bold tracking-tight text-foreground">{{ current_category.name }} at launch prices</h1>
+      {% if current_category.tagline %}
+        <p class="mt-2 text-muted-foreground">{{ current_category.tagline }}</p>
       {% endif %}
       <div class="mt-4">
         {% component "button" href=listing_url text="Shop the range" variant="default" %}
@@ -48,7 +48,7 @@
       {% endfor %}
     </ul>
     <a class="inline-block text-sm text-muted-foreground hover:text-foreground" href="{{ listing_url }}">
-      Browse every {{ category.name|lower }} product
+      Browse every {{ current_category.name|lower }} product
     </a>
   </section>
 
@@ -57,7 +57,7 @@
     {% #consented "marketing" %}
       <iframe data-landing-video class="aspect-video w-full rounded-md border border-border"
               src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ"
-              title="The {{ category.name|lower }} range" loading="lazy" allowfullscreen></iframe>
+              title="The {{ current_category.name|lower }} range" loading="lazy" allowfullscreen></iframe>
     {% else %}
       <p data-landing-video-placeholder class="rounded-md border border-dashed border-border p-6 text-sm text-muted-foreground">
         The video plays from YouTube, which sets marketing cookies. Accept marketing cookies to watch it here.

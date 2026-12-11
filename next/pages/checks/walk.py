@@ -8,24 +8,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from next.checks.common import (
-    RunMemo,
+from next.checks.common import RunMemo
+from next.discovery import (
     first_visit,
     get_page_roots,
     get_route_manager,
     page_tree_skip_names,
 )
-from next.utils import (
-    PAGE_FILES,
+from next.grammar import (
     is_intercept_name,
     is_route_group,
-    is_within,
     join_trail,
-    list_page_dir,
     parse_intercept,
     resolve_intercept,
-    routes_into,
 )
+from next.utils import PAGE_FILES, is_within, list_page_dir, routes_into
 
 
 if TYPE_CHECKING:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from next.checks.common import (
+from next.discovery import (
     first_visit,
     get_page_roots,
     get_route_manager,

@@ -2,6 +2,7 @@
 // from *.test.ts files, so the bundle built from next.ts never ships them.
 
 import { vi } from "vitest";
+import { defaultMove } from "./adapters";
 import type { LayerBridge } from "./apply";
 import { lazyChunk } from "./chunks";
 import type { Lazy, LazyModule } from "./chunks";
@@ -130,7 +131,11 @@ export const chunkModules = {
 export function historyHost(over: Partial<HistoryHost> = {}): HistoryHost {
   return {
     partial: {} as HistoryHost["partial"],
-    headers: vi.fn<HistoryHost["headers"]>(),
+    exchange: vi.fn<HistoryHost["exchange"]>().mockRejectedValue(new Error("offline")),
+    arm: vi.fn<HistoryHost["arm"]>(),
+    backoff: vi.fn<HistoryHost["backoff"]>().mockReturnValue(0),
+    move: defaultMove,
+    version: vi.fn<HistoryHost["version"]>().mockReturnValue(""),
     parse: vi.fn<HistoryHost["parse"]>(),
     serve: vi.fn<HistoryHost["serve"]>(),
     served: vi.fn<() => undefined>(),

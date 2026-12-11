@@ -18,7 +18,7 @@ export const CHUNK_TIMEOUT = 15e3;
 // The attempts a chunk gets before its loader stops appending tags for it.
 export const CHUNK_ATTEMPTS = 3;
 
-const NO_PAYLOAD = "[next] the page has no init payload";
+const NO_PAYLOAD = "[next] no init payload";
 
 /** The runtime functions the scripts chunk factory receives, and nothing more. */
 export interface ScriptsHost {
@@ -211,8 +211,7 @@ export function createScriptsLoader(
   async function land(): Promise<ScriptsChunk> {
     // A chunk that has already loaded is built synchronously, without an await.
     const factory = chunk.get() ?? (await chunk.load());
-    if (factory === undefined)
-      throw new Error("[next] the scripts chunk is unavailable");
+    if (factory === undefined) throw new Error("[next] scripts chunk unavailable");
     return build(factory);
   }
 

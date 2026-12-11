@@ -4,21 +4,23 @@
     ← Back to notes
   </a>
 
-  {% form "note_create_form" %}
-    <div class="space-y-3">
-      {% #component "field" label="Title" for_id="id_title" %}
-        {% #slot "control" %}{{ form.title }}{% /slot %}
-      {% /component %}
-      {% #component "field" label="Body (markdown)" for_id="id_body" %}
-        {% #slot "control" %}{{ form.body }}{% /slot %}
-      {% /component %}
-      <div class="flex items-center justify-between pt-2">
-        <span class="text-xs text-muted-foreground">tenant: {{ tenant.slug }}</span>
-        <button type="submit"
-                class="rounded-md accent-bar px-4 py-2 text-sm font-medium text-white hover:opacity-90">
-          Create note
-        </button>
+  {% zone "note-form" %}
+    {% form "note_create_form" zone="note-form" validate="blur" %}
+      <div class="space-y-3">
+        {% #component "field" label="Title" for_id="id_title" %}
+          {% #slot "control" %}{{ form.title }}{% /slot %}
+        {% /component %}
+        {% #component "field" label="Body (markdown)" for_id="id_body" %}
+          {% #slot "control" %}{{ form.body }}{% /slot %}
+        {% /component %}
+        <div class="flex items-center justify-between pt-2">
+          <span class="text-xs text-muted-foreground">tenant: {{ tenant.slug }}</span>
+          <button type="submit"
+                  class="rounded-md accent-bar px-4 py-2 text-sm font-medium text-white hover:opacity-90">
+            Create note
+          </button>
+        </div>
       </div>
-    </div>
-  {% endform %}
+    {% endform %}
+  {% endzone %}
 </div>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import difflib
 import inspect
 import textwrap
 from dataclasses import dataclass
@@ -10,25 +11,26 @@ from itertools import combinations
 from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
-from django.template import Template, TemplateSyntaxError
+from django.core.checks import Tags
+from django.template import TemplateSyntaxError
 
+from next import djx
 from next.boundaries.options import RESERVED_OPTIONS, DeferMode
 from next.checks import NEXT, register
 from next.checks.common import (
     RegistrationSubject,
     async_callable_error,
     async_refusal,
-    class_problem,
-    errors_for_unknown_keys,
-    import_backend_class,
     registration_file_errors,
 )
 from next.conf import next_framework_settings
 from next.conf.boundaries import boundary_settings
-from next.conf.checks import error_for_unusable_path
+from next.conf.checks import error_for_unusable_path, errors_for_unknown_keys
+from next.conf.durations import MAX_DURATION
+from next.conf.imports import class_problem, import_backend_class
 from next.deps.introspect import cached_signature
 from next.introspect import callable_name
-from next.utils import MAX_DURATION
+from next.pages.checks.composed import component_templates, iter_composed_pages
 
 from .backends import ComponentsBackend
 from .codes import (
@@ -41,11 +43,12 @@ from .codes import (
     E_COMPONENT_BACKENDS_EMPTY,
     E_COMPONENT_CONTEXT_UNCOLLECTED,
     E_COMPONENT_DIR_NOT_STRING,
-    E_COMPONENT_DIRS_NOT_LIST,
+    E_COMPONENT_DIRS_NOT_A_SEQUENCE,
     E_COMPONENT_ERROR_SELF_REFERENCE,
     E_COMPONENT_MODULE_IMPORT_FAILED,
     E_COMPONENT_NAME_DUPLICATE,
     E_COMPONENT_NAME_ROOT_CONFLICT,
+    E_COMPONENT_NAME_UNKNOWN,
     E_COMPONENT_USES_PAGES_CONTEXT,
     W_COMPONENT_CONTEXT_RESERVED_PARAM,
     W_COMPONENT_DEFERRED_NO_LOADING,
@@ -67,6 +70,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from django.core.checks import CheckMessage
+    from django.template import Template
 
     from .info import ComponentInfo
 
@@ -130,10 +134,10 @@ def _validate_single_component_backend(
         )
     else:
         errors.extend(_backend_class_errors(backend_path, prefix))
-    if not isinstance(config["DIRS"], list):
+    if not isinstance(config["DIRS"], list | tuple):
         errors.append(
-            E_COMPONENT_DIRS_NOT_LIST.emit(
-                f"{prefix}.DIRS must be a list.", obj=settings
+            E_COMPONENT_DIRS_NOT_A_SEQUENCE.emit(
+                f"{prefix}.DIRS must be a list or a tuple.", obj=settings
             )
         )
     if not isinstance(config["COMPONENTS_DIR"], str):
@@ -176,10 +180,6 @@ def check_next_components_configuration(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
     """Validate `COMPONENT_BACKENDS` shape in merged `NEXT_FRAMEWORK`."""
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if raw is not None and not isinstance(raw, dict):
-        return []
-
     backends = next_framework_settings.COMPONENT_BACKENDS
     if len(backends) == 0:
         return [
@@ -454,6 +454,38 @@ def _import_component_modules() -> None:
         backend.import_component_modules()
 
 
+def _unknown_names(anchor: Path, template: Template) -> Iterator[CheckMessage]:
+    """Yield `next.components.E016` per name a tag of `template` cannot resolve."""
+    manager = get_components_manager()
+    tags = cast(
+        "list[ComponentTagNode]", template.nodelist.get_nodes_by_type(ComponentTagNode)
+    )
+    for name in dict.fromkeys(tag.name for tag in tags):
+        if manager.get_component(name, anchor) is not None:
+            continue
+        visible = sorted(manager.collect_visible_components(anchor))
+        close = difflib.get_close_matches(name, visible, n=1)
+        yield E_COMPONENT_NAME_UNKNOWN.emit(
+            f"{anchor} renders the component {name!r}, which no component visible "
+            "from there answers, so the tag fails at render time.",
+            hint=f"Did you mean {close[0]!r}?" if close else None,
+            obj=str(anchor),
+        )
+
+
+@register(Tags.templates, NEXT)
+def check_unknown_component_names(
+    *args: object, **kwargs: object
+) -> list[CheckMessage]:
+    """Refuse a `{% component %}` whose name no visible component answers."""
+    sources = (*iter_composed_pages(), *component_templates().items())
+    return [
+        message
+        for anchor, template in sources
+        for message in _unknown_names(anchor, template)
+    ]
+
+
 def _reserved_parameters(func: Callable[..., Any]) -> list[str]:
     """Return the parameters of `func` named like a boundary option of the tag."""
     try:
@@ -491,7 +523,7 @@ def _self_calling_error(info: ComponentInfo) -> Path | None:
     if path is None:
         return None
     try:
-        compiled = Template(path.read_text(encoding="utf-8"))
+        compiled = djx.Template(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, TemplateSyntaxError):
         return None
     tags = cast(
@@ -680,4 +712,5 @@ __all__ = [
     "check_duplicate_component_names",
     "check_keyless_context_props",
     "check_next_components_configuration",
+    "check_unknown_component_names",
 ]

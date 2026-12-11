@@ -150,7 +150,7 @@ SHAPE: Final = Section(
         "SPECULATION": Shape(_speculation, "None, an eagerness or a dict"),
         "CUT": Shape(text, "the dotted path of a NavigationCut subclass"),
         "DIGEST": Shape(text, "the dotted path of a ChromeDigest subclass"),
-        "SHED": Shape(text, "the dotted path of a PrefetchShed subclass"),
+        "SHED": Shape(text, "the dotted path of a ZoneShed subclass"),
         ACTIVE_LINKS: Section(
             {
                 "ENABLED": _FLAG,

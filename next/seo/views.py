@@ -18,11 +18,13 @@ from django.utils.http import http_date
 from django.views.decorators.cache import cache_page
 from django.views.decorators.http import require_safe
 
+from next.caches import Lazy
 from next.diagnostics import FailureLog
 from next.permissions.access import open_view
 from next.site import site_indexable
 from next.site.config import site_closed_to_crawlers, site_url_failed
 from next.site.headers import site_robots
+from next.urls.manager import SEO_ROUTES
 
 from .discovery import BrokenSource
 from .manager import seo_manager
@@ -266,7 +268,6 @@ def _source_response(
 class _Wrapping(NamedTuple):
     """The wrappers of one manager version, built from one read of the cache control."""
 
-    version: int
     view: View
     """The view every request takes, or the one `cache_page` wraps per indexability."""
     stored: CacheControl | None
@@ -286,14 +287,11 @@ class _CachedView:
         """Store the view and the cache control reader, wrapping nothing yet."""
         self.view = view
         self.control = control
-        self.held = _Wrapping(-1, view, None, {})
+        self.held = Lazy(self._load, depends=(SEO_ROUTES,))
 
     def get(self, request: HttpRequest) -> View:
         """Return the view for the manager version and, when stored, for `request`."""
-        version = seo_manager.version
-        held = self.held
-        if held.version != version:
-            held = self.held = self._load(version)
+        held = self.held.get()
         if held.stored is None:
             return held.view
         indexable = int(site_indexable(request))
@@ -304,13 +302,13 @@ class _CachedView:
             held.copies[indexable] = view
         return view
 
-    def _load(self, version: int) -> _Wrapping:
+    def _load(self) -> _Wrapping:
         """Read the cache control once and apply it to the view."""
         control = self.control()
         if control is None:
-            return _Wrapping(version, self.view, None, {})
+            return _Wrapping(self.view, None, {})
         stored = control if control.seconds and control.stores else None
-        return _Wrapping(version, _with_cache(self.view, control), stored, {})
+        return _Wrapping(_with_cache(self.view, control), stored, {})
 
 
 def _with_cache(view: View, control: CacheControl) -> View:

@@ -27,7 +27,10 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "conf",
                     "diagnostics",
                     "discovery",
+                    "djx",
                     "errors",
+                    "grammar",
+                    "html",
                     "identity",
                     "intercept",
                     "interpolation",
@@ -55,7 +58,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
             frozenset({"boundaries"}),
             frozenset({"components"}),
             frozenset({"pages"}),
-            frozenset({"static"}),
+            frozenset({"assets"}),
             frozenset({"forms"}),
             frozenset({"urls"}),
         ),
@@ -76,6 +79,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "next",
                     "server",
                     "signals",
+                    "templates",
                     "templatetags",
                     "views",
                 }
@@ -299,24 +303,22 @@ class TestContracts:
         ]
         assert found == []
 
-    def test_the_static_area_reads_features_only_through_its_providers(self) -> None:
-        """A feature reaches a page head and payload as a provider, never by a slot.
-
-        The layer pass alone stays a slot, read through a fallback that keeps the HTML.
-        """
+    def test_the_assets_area_reads_features_only_through_its_providers(self) -> None:
+        """A feature reaches a page head, payload and HTML as a provider, never a slot."""
         allowed = {
+            "PagePass",
             "PageScripts",
             "ScriptRender",
             "ScriptShare",
-            "StaticAssets",
+            "Assets",
+            "page_passes",
             "page_scripts",
-            "stash_layer_loading",
-            "static_assets_slot",
+            "assets_slot",
         }
         found = [
             f"{module}:{line} imports {name}"
             for module, name, line, _kind in statements()
-            if area_of(module) == "static"
+            if area_of(module) == "assets"
             and name.startswith("next.ports.")
             and name.removeprefix("next.ports.") not in allowed
         ]

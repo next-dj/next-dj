@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Final
 
 from next.boundaries.errors import BoundaryOptionError
 from next.boundaries.options import BoundaryOptions
+from next.caches import SERIALS, lock
 from next.introspect import refused_declaration
 from next.permissions.access import declaring
 
@@ -109,13 +110,13 @@ class DeferDeclarations:
         self._addressable: set[Path] = set()
         self._outside: dict[Path, str] = {}
         self._collecting = _Collecting()
-        self._lock = threading.Lock()
-        self._version = 0
+        self._lock = lock()
+        self._version = SERIALS.draw()
         self._deferring: list[Callable[[], object]] = []
 
     @property
     def version(self) -> int:
-        """Monotonic counter bumped on every change, a token for derived memos."""
+        """Return the serial drawn at the last change, a token for derived memos."""
         return self._version
 
     def on_deferring(self, callback: Callable[[], object]) -> None:
@@ -220,7 +221,7 @@ class DeferDeclarations:
         else:
             self._addressable.discard(file_path)
         if (options, named) != held:
-            self._version += 1
+            self._version = SERIALS.draw()
         if options is not None and options.mode is not None:
             self._modules.add(file_path)
             return True
@@ -235,7 +236,7 @@ class DeferDeclarations:
             self._modules.clear()
             self._addressable.clear()
             self._outside.clear()
-            self._version += 1
+            self._version = SERIALS.draw()
 
 
 defer_declarations = DeferDeclarations()

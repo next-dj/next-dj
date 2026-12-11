@@ -1,43 +1,100 @@
 import asyncio
-import logging
 import zlib
 from inspect import iscoroutinefunction
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
-from django.http import HttpResponse, StreamingHttpResponse
-from django.test import RequestFactory
-from django.urls import ResolverMatch
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
+from django.test import AsyncClient, Client, RequestFactory, override_settings
 
 from next.compression.backends import forget_codec_libraries
 from next.compression.manager import compression_manager
-from next.diagnostics import QUIET_PERIOD
-from next.middleware import (
-    CompressionMiddleware,
-    SharedCacheGuardMiddleware,
-    guard_shared_cache,
-)
+from next.csrf import token_contract
+from next.middleware import CompressionMiddleware, SharedCacheGuardMiddleware
+from next.pages.responses import SHARED_CACHE_GUARD, mark_personal_render
 from next.testing import override_next_settings
+from tests.support import routed, write_page
 from tests.support.compressors import install
 
 
-def _response(
-    cache_control: str | None, *, cookie: bool = True, cdn: bool = True
-) -> HttpResponse:
+LANDING = """
+from next.pages import page
+
+page.public()
+
+cache = {"public": True, "max_age": 60, "s_maxage": 300}
+"""
+SHARED = "public, max-age=60, s-maxage=300"
+PRIVATE = "private, max-age=60"
+BELOW_THE_GUARD = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.http.ConditionalGetMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+]
+CONDITIONAL = [SHARED_CACHE_GUARD, *BELOW_THE_GUARD]
+
+
+def _copy(response: HttpResponse) -> HttpResponse:
+    """Return another response object with the body, the headers and the cookies."""
+    copy = HttpResponse(response.content, status=response.status_code)
+    for name, value in response.items():
+        copy[name] = value
+    copy.cookies.update(response.cookies)
+    return copy
+
+
+def replacing(get_response):
+    """Answer every request with a new response object that copies the inner one."""
+
+    def middleware(request: HttpRequest) -> HttpResponse:
+        return _copy(get_response(request))
+
+    return middleware
+
+
+def replacing_with_a_cookie(get_response):
+    """Answer with a new response object and set a cookie on it, as an A/B mark is."""
+
+    def middleware(request: HttpRequest) -> HttpResponse:
+        copy = _copy(get_response(request))
+        copy.set_cookie("bucket", "b")
+        return copy
+
+    return middleware
+
+
+def failing(get_response):
+    """Answer with an error that keeps every header of the page it replaces."""
+
+    def middleware(request: HttpRequest) -> HttpResponse:
+        copy = _copy(get_response(request))
+        copy.status_code = 503
+        return copy
+
+    return middleware
+
+
+class Cautious(SharedCacheGuardMiddleware):
+    """A project guard that counts a request header as following the visitor."""
+
+    def settle(self, request, response):
+        if "X-Tenant" in request.headers:
+            mark_personal_render(request)
+        return super().settle(request, response)
+
+
+def _foreign(cache_control: str) -> HttpResponse:
     response = HttpResponse("x")
-    if cache_control is not None:
-        response["Cache-Control"] = cache_control
-    if cdn:
-        response["CDN-Cache-Control"] = "max-age=600"
-        response["Surrogate-Control"] = "max-age=600"
-    if cookie:
-        response.set_cookie(
-            "sessionid", "abc", secure=True, httponly=True, samesite="Lax"
-        )
+    response["Cache-Control"] = cache_control
+    response.set_cookie("sessionid", "abc", secure=True, httponly=True)
     return response
-
-
-def _guarded_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [record for record in caplog.records if record.name == "next.middleware"]
 
 
 @pytest.fixture(autouse=True)
@@ -46,117 +103,121 @@ def _rearmed():
         yield
 
 
-class TestGuardSharedCache:
-    """A cookie under a shared `Cache-Control` sends the response private."""
+@pytest.fixture()
+def landing(root: Path) -> Path:
+    write_page(root, "lp", LANDING, body="<p>landing</p>")
+    return root
 
-    @pytest.mark.parametrize(
-        ("before", "after"),
-        [
-            ("public, max-age=60", "private, max-age=60"),
-            (
-                "s-maxage=300, stale-while-revalidate=30",
-                "private, stale-while-revalidate=30",
-            ),
-            ("Public, S-MAXAGE=300, private", "private"),
-        ],
-        ids=["public", "s_maxage", "mixed_case"],
-    )
-    def test_a_shared_cache_with_a_cookie_goes_private(self, before, after) -> None:
-        response = guard_shared_cache(RequestFactory().get("/a/"), _response(before))
-        assert response["Cache-Control"] == after
-        assert "CDN-Cache-Control" not in response
-        assert "Surrogate-Control" not in response
-        assert response["Vary"] == "Cookie"
 
-    @pytest.mark.parametrize(
-        ("before", "after"),
-        [
-            ("private, max-age=60", "private, max-age=60"),
-            (None, "private"),
-            ("max-age=600", "private, max-age=600"),
-        ],
-        ids=["private_beside_a_cdn_header", "cdn_header_alone", "bare_max_age"],
-    )
-    def test_any_lifetime_a_shared_cache_reads_goes_private(
-        self, before, after
+def _signed_in() -> Client:
+    client = Client()
+    client.force_login(get_user_model().objects.create_user("ada", password="p"))
+    return client
+
+
+@pytest.mark.django_db()
+class TestTheSharedCacheOnTheLastSeam:
+    """Whatever a middleware does to the response, the guard decides on what leaves."""
+
+    @override_settings(MIDDLEWARE=CONDITIONAL, SESSION_SAVE_EVERY_REQUEST=True)
+    def test_a_304_that_sets_the_session_cookie_is_private(
+        self, landing, client
     ) -> None:
-        response = _response(before, cdn=before != "max-age=600")
-        guard_shared_cache(RequestFactory().get("/"), response)
-        assert response["Cache-Control"] == after
-        assert "CDN-Cache-Control" not in response
-        assert "Surrogate-Control" not in response
+        with routed(landing):
+            first = client.get("/lp/")
+            visitor = _signed_in()
+            full = visitor.get("/lp/")
+            revalidated = visitor.get("/lp/", headers={"If-None-Match": first["ETag"]})
+        assert (first.status_code, first["Cache-Control"]) == (200, SHARED)
+        assert not first.cookies
+        assert (full.status_code, full["Cache-Control"]) == (200, PRIVATE)
+        assert revalidated.status_code == 304
+        assert "sessionid" in revalidated.cookies
+        assert revalidated["Cache-Control"] == PRIVATE
 
-    def test_an_expires_header_counts_as_a_lifetime(self) -> None:
-        response = _response(None, cdn=False)
-        response["Expires"] = "Thu, 01 Jan 2099 00:00:00 GMT"
-        guard_shared_cache(RequestFactory().get("/"), response)
-        assert response["Cache-Control"] == "private"
+    @override_settings(MIDDLEWARE=CONDITIONAL, SESSION_SAVE_EVERY_REQUEST=True)
+    def test_a_304_of_nobody_in_particular_is_as_shared_as_its_200(
+        self, landing
+    ) -> None:
+        with routed(landing):
+            first = Client().get("/lp/")
+            revalidated = Client().get("/lp/", headers={"If-None-Match": first["ETag"]})
+        assert revalidated.status_code == 304
+        assert not revalidated.cookies
+        assert revalidated["Cache-Control"] == first["Cache-Control"] == SHARED
 
     @pytest.mark.parametrize(
-        ("cache_control", "cookie", "cdn"),
-        [
-            ("public, max-age=60", False, True),
-            ("private, max-age=60", True, False),
-            ("no-store, max-age=60", True, False),
-            (None, True, False),
-        ],
-        ids=["no_cookie", "private", "no_store", "no_lifetime"],
+        ("replacer", "cache_control"),
+        [(replacing, SHARED), (replacing_with_a_cookie, PRIVATE), (failing, PRIVATE)],
+        ids=["a_copy", "a_copy_with_a_cookie", "an_error"],
     )
-    def test_anything_else_passes_untouched(self, cache_control, cookie, cdn) -> None:
-        response = _response(cache_control, cookie=cookie, cdn=cdn)
-        guard_shared_cache(RequestFactory().get("/"), response)
-        assert response.get("Cache-Control") == cache_control
-        assert ("CDN-Cache-Control" in response) is cdn
-        assert "Vary" not in response
-
-    def test_unresolved_requests_share_one_key(self, caplog) -> None:
-        """A path is request data, so it never becomes a key of its own."""
-        for path in ("/a/", "/b/"):
-            guard_shared_cache(RequestFactory().get(path), _response("public"))
-        records = _guarded_records(caplog)
-        assert [record.args for record in records] == [("/a/",)]
-
-    def test_each_route_name_is_reported_once_whatever_its_path(self, caplog) -> None:
-        for path, name in (("/posts/1/", "post"), ("/posts/2/", "post"), ("/", "home")):
-            request = RequestFactory().get(path)
-            request.resolver_match = ResolverMatch(_response, (), {}, url_name=name)
-            guard_shared_cache(request, _response("public"))
-        records = _guarded_records(caplog)
-        assert [record.args for record in records] == [("/posts/1/",), ("/",)]
-
-    def test_a_reconfigure_reports_a_path_again(self, caplog) -> None:
-        guard_shared_cache(RequestFactory().get("/a/"), _response("public"))
-        with override_next_settings(CSP_NONCE=False):
-            guard_shared_cache(RequestFactory().get("/a/"), _response("public"))
-        assert len(_guarded_records(caplog)) == 2
-
-    def test_a_route_is_reported_again_after_the_quiet_period(
-        self, caplog, monkeypatch: pytest.MonkeyPatch
+    def test_a_replaced_response_is_judged_as_it_leaves(
+        self, landing, replacer, cache_control: str, client
     ) -> None:
-        now = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: now[0])
-        for _ in range(3):
-            guard_shared_cache(RequestFactory().get("/a/"), _response("public"))
-        now[0] += QUIET_PERIOD
-        guard_shared_cache(RequestFactory().get("/a/"), _response("public"))
-        records = _guarded_records(caplog)
-        assert [record.suppressed for record in records] == [0, 2]
+        middleware = [
+            SHARED_CACHE_GUARD,
+            f"{__name__}.{replacer.__name__}",
+            *BELOW_THE_GUARD,
+        ]
+        with override_settings(MIDDLEWARE=middleware), routed(landing):
+            response = client.get("/lp/")
+        assert response["Cache-Control"] == cache_control
+
+    @override_settings(SESSION_SAVE_EVERY_REQUEST=True)
+    def test_a_stack_without_the_guard_shares_nothing(self, landing, client) -> None:
+        with override_settings(MIDDLEWARE=BELOW_THE_GUARD), routed(landing):
+            first = client.get("/lp/")
+            visitor = _signed_in()
+            revalidated = visitor.get("/lp/", headers={"If-None-Match": first["ETag"]})
+        assert first["Cache-Control"] == PRIVATE
+        assert revalidated.status_code == 304
+        assert revalidated["Cache-Control"] == PRIVATE
+
+    def test_an_async_stack_grants_and_withholds_alike(self, landing) -> None:
+        async def visit() -> tuple[str, str]:
+            anonymous = await AsyncClient().get("/lp/")
+            signed = await AsyncClient().get(
+                "/lp/", headers={"Authorization": "Bearer t0ken"}
+            )
+            return anonymous["Cache-Control"], signed["Cache-Control"]
+
+        with routed(landing):
+            assert asyncio.run(visit()) == (SHARED, PRIVATE)
+
+    def test_a_subclass_marks_more_responses_personal(self, landing) -> None:
+        middleware = [f"{__name__}.Cautious", *settings.MIDDLEWARE[1:]]
+        with override_settings(MIDDLEWARE=middleware), routed(landing):
+            plain = Client().get("/lp/")
+            tenant = Client().get("/lp/", headers={"X-Tenant": "acme"})
+        assert (plain["Cache-Control"], tenant["Cache-Control"]) == (SHARED, PRIVATE)
 
 
 class TestSharedCacheGuardMiddleware:
-    """The middleware runs the guard on sync and async stacks alike."""
+    """The middleware settles the response on sync and async stacks alike."""
 
     def test_a_sync_stack(self) -> None:
-        middleware = SharedCacheGuardMiddleware(lambda _request: _response("public"))
+        middleware = SharedCacheGuardMiddleware(lambda _request: _foreign("public"))
         assert middleware(RequestFactory().get("/"))["Cache-Control"] == "private"
 
     def test_an_async_stack(self) -> None:
         async def view(request):
-            return _response("public")
+            return _foreign("public")
 
         middleware = SharedCacheGuardMiddleware(view)
+        assert iscoroutinefunction(middleware)
         response = asyncio.run(middleware(RequestFactory().get("/")))
         assert response["Cache-Control"] == "private"
+
+    def test_a_django_whose_token_state_reads_wrong_is_refused(self) -> None:
+        token_contract.cache_clear()
+        try:
+            with (
+                patch("next.csrf.get_token", lambda _request: "masked"),
+                pytest.raises(ImproperlyConfigured, match="CSRF_COOKIE_NEEDS_UPDATE"),
+            ):
+                SharedCacheGuardMiddleware(lambda _request: HttpResponse())
+        finally:
+            token_contract.cache_clear()
 
 
 PAGE = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"

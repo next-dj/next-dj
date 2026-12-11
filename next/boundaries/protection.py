@@ -15,7 +15,7 @@ from .scope import current
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from next.static.collector import StaticCollector
+    from next.assets.collector import AssetCollector
     from next.transactions import AtomicMode
 
 
@@ -25,7 +25,7 @@ class Protection:
     __slots__ = ("_collector", "_mark", "_savepoint")
 
     def __init__(
-        self, savepoint: LazySavepoint, collector: StaticCollector | None, mark: int
+        self, savepoint: LazySavepoint, collector: AssetCollector | None, mark: int
     ) -> None:
         """Hold what `open` took."""
         self._savepoint = savepoint
@@ -37,7 +37,7 @@ class Protection:
         cls,
         aliases: tuple[str, ...],
         atomic: AtomicMode,
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
     ) -> Protection:
         """Open the lazy savepoint, then mark the collector journal."""
         savepoint = LazySavepoint(aliases, atomic=atomic)
@@ -65,7 +65,7 @@ class Protection:
                 self._collector.rollback(self._mark)
 
 
-def protect(collector: StaticCollector | None = None) -> Protection:
+def protect(collector: AssetCollector | None = None) -> Protection:
     """Open the savepoint and the journal mark a boundary guards non-template work with.
 
     The mode is the `ATOMIC` value `contain` reads, and `guarded` keeps or undoes it.

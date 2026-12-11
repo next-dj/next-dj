@@ -51,6 +51,11 @@ class _Api:
     def touch(self, topic: str, connection: str, ttl: float = 30) -> bool:
         return bool(self._call("touch", topic, connection, ttl))
 
+    def touch_all(
+        self, topics: tuple[str, ...], connection: str, ttl: float = 30
+    ) -> object:
+        return self._call("touch_all", topics, connection, ttl)
+
     def leave(self, topic: str, connection: str) -> None:
         self._call("leave", topic, connection)
 
@@ -675,3 +680,14 @@ def test_a_window_without_an_async_announce_runs_the_sync_one_off_the_loop() -> 
     window = _SyncOnlyWindow()
     asyncio.run(window.aannounce_presence(TOPIC))
     assert window.announced == [(TOPIC, False)]
+
+
+def test_touch_all_moves_every_record_and_names_the_missing(build, clock) -> None:
+    api = build()
+    api.join(TOPIC, "a", None, ttl=5)
+    api.join("room:2", "a", None, ttl=5)
+    clock.advance(4)
+    assert api.touch_all((TOPIC, "room:2", "room:3"), "a", ttl=5) == ("room:3",)
+    clock.advance(4)
+    assert api.presence() == Presence(1)
+    assert api.presence("room:2") == Presence(1)

@@ -3,12 +3,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, ClassVar, cast, override
 
-from django.contrib.staticfiles.finders import AppDirectoriesFinder
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 
+from next.assets import (
+    AssetBackend,
+    NextStaticFilesFinder,
+    StaticFilesBackend,
+    default_kinds,
+    static_name,
+)
 from next.components import ComponentInfo, ComponentsBackend
-from next.static import StaticBackend, StaticFilesBackend, default_kinds, static_name
 
 
 _VERSION_PAIR = "?v="
@@ -54,6 +59,23 @@ class RaisingBackend(FakeBackend):
         raise self.ERRORS[str(config["ERROR"])](msg)
 
 
+class ClosingBackend(FakeBackend):
+    """A backend holding resources, recording each release."""
+
+    def __init__(self, config: Mapping[str, Any]) -> None:
+        """Start with nothing released."""
+        super().__init__(config)
+        self.closed: list[str] = []
+
+    def close(self) -> None:
+        """Record a release from synchronous code."""
+        self.closed.append("sync")
+
+    async def aclose(self) -> None:
+        """Record a release from an event loop."""
+        self.closed.append("async")
+
+
 class CountingBackend(FakeBackend):
     """A backend counting how many times the family instantiated it."""
 
@@ -95,6 +117,7 @@ BETA = f"{__name__}.BetaBackend"
 FOREIGN = f"{__name__}.ForeignBackend"
 RAISING = f"{__name__}.RaisingBackend"
 COUNTING = f"{__name__}.CountingBackend"
+CLOSING = f"{__name__}.ClosingBackend"
 CONCRETE = f"{__name__}.ConcreteFakeBackend"
 ABSTRACT = f"{__name__}.AbstractFakeBackend"
 NOT_A_CLASS = f"{__name__}.not_a_class"
@@ -203,22 +226,10 @@ def watching_components_entry(*watch_roots: Path) -> dict[str, Any]:
     }
 
 
-class MockAutoreloadSender:
-    """Minimal ``autoreload_started`` sender that records what it was asked to watch."""
+class PlainAssetBackend(StaticFilesBackend):
+    """Asset backend with deterministic URLs and no bookkeeping of its own.
 
-    def __init__(self) -> None:
-        """Start with no recorded calls."""
-        self.watch_calls: list[tuple[object, str]] = []
-
-    def watch_dir(self, path: object, glob: str) -> None:
-        """Record the directory and glob the framework asked to watch."""
-        self.watch_calls.append((path, glob))
-
-
-class PlainStaticBackend(StaticFilesBackend):
-    """Static backend with deterministic URLs and no bookkeeping of its own.
-
-    Counterpart of `RecordingStaticBackend` for benchmarks, with no log to grow.
+    Counterpart of `RecordingAssetBackend` for benchmarks, with no log to grow.
     """
 
     def register_file(self, source_path: Path, logical_name: str, kind: str) -> str:
@@ -227,8 +238,8 @@ class PlainStaticBackend(StaticFilesBackend):
         return f"/static/next/{logical_name}{default_kinds.extension(kind)}"
 
 
-class RecordingStaticBackend(StaticFilesBackend):
-    """Static backend with deterministic URLs that logs what it registered.
+class RecordingAssetBackend(StaticFilesBackend):
+    """Asset backend with deterministic URLs that logs what it registered.
 
     The log tells a warm render that registered nothing from a cold one.
     """
@@ -245,7 +256,7 @@ class RecordingStaticBackend(StaticFilesBackend):
         return f"/static/next/{logical_name}{default_kinds.extension(kind)}"
 
 
-class PrefixingStaticBackend(StaticFilesBackend):
+class PrefixingAssetBackend(StaticFilesBackend):
     """Backend that stamps a per-request prefix onto every asset URL.
 
     Refuses a URL already carrying a version stamp, so a pipeline stamping early fails.
@@ -261,11 +272,11 @@ class PrefixingStaticBackend(StaticFilesBackend):
         return f"/pfx{url}"
 
 
-PREFIXING_STATIC_BACKEND = f"{__name__}.PrefixingStaticBackend"
-PREFIXED_BACKENDS = {"STATIC_BACKENDS": [{"BACKEND": PREFIXING_STATIC_BACKEND}]}
+PREFIXING_ASSET_BACKEND = f"{__name__}.PrefixingAssetBackend"
+PREFIXED_BACKENDS = {"ASSET_BACKENDS": [{"BACKEND": PREFIXING_ASSET_BACKEND}]}
 
 
-class RequestRecordingStaticBackend(StaticFilesBackend):
+class RequestRecordingAssetBackend(StaticFilesBackend):
     """Backend whose rendered tags name the request they were rendered under.
 
     The injected HTML is where a caller reads whether the request arrived.
@@ -299,9 +310,9 @@ class RequestRecordingStaticBackend(StaticFilesBackend):
         )
 
 
-REQUEST_RECORDING_STATIC_BACKEND = f"{__name__}.RequestRecordingStaticBackend"
+REQUEST_RECORDING_ASSET_BACKEND = f"{__name__}.RequestRecordingAssetBackend"
 REQUEST_RECORDING_BACKENDS = {
-    "STATIC_BACKENDS": [{"BACKEND": REQUEST_RECORDING_STATIC_BACKEND}]
+    "ASSET_BACKENDS": [{"BACKEND": REQUEST_RECORDING_ASSET_BACKEND}]
 }
 
 BUILD_MANIFEST: Mapping[str, str] = {"css/app.css": "/build/css/app.4f2a1b.css"}
@@ -329,22 +340,22 @@ class BuildManifestBackend(StaticFilesBackend):
 
 
 BUILD_MANIFEST_BACKEND = f"{__name__}.BuildManifestBackend"
-MANIFEST_BACKENDS = {"STATIC_BACKENDS": [{"BACKEND": BUILD_MANIFEST_BACKEND}]}
+MANIFEST_BACKENDS = {"ASSET_BACKENDS": [{"BACKEND": BUILD_MANIFEST_BACKEND}]}
 
 
 TEST_ROOT_KEY = "site"
 
 
-class StaticAssetProvider:
+class AssetProvider:
     """The narrow ``BackendProvider`` the asset discovery layer reads.
 
-    Holds a backend and resolved page roots, so discovery needs no static manager.
+    Holds a backend and resolved page roots, so discovery needs no asset manager.
     A bare root is keyed ``TEST_ROOT_KEY``, a pair carries its own key.
     """
 
     def __init__(
         self,
-        backend: StaticBackend,
+        backend: AssetBackend,
         roots: tuple[Path | tuple[Path, str | None], ...] = (),
     ) -> None:
         """Keep the backend and the resolved page trees with their keys."""
@@ -354,12 +365,12 @@ class StaticAssetProvider:
         )
 
     @property
-    def default_backend(self) -> StaticBackend:
+    def default_backend(self) -> AssetBackend:
         """Return the backend every registration goes through."""
         return self._backend
 
     def forget_backend_urls(self) -> None:
-        """Drop the backend's URL memo the way a static manager does."""
+        """Drop the backend's URL memo the way an asset manager does."""
         self._backend.forget_urls()
 
     def page_roots(self) -> tuple[tuple[Path, str | None], ...]:
@@ -367,11 +378,8 @@ class StaticAssetProvider:
         return self._roots
 
 
-class ProjectAppDirectoriesFinder(AppDirectoriesFinder):
-    """A project finder extending Django's app finder rather than the framework's.
-
-    The stock dotted path is rewritten before any check runs.
-    """
+class ProjectStaticFilesFinder(NextStaticFilesFinder):
+    """A project finder extending the framework's co-located assets finder."""
 
 
-PROJECT_APP_DIRECTORIES_FINDER = f"{__name__}.ProjectAppDirectoriesFinder"
+PROJECT_STATIC_FILES_FINDER = f"{__name__}.ProjectStaticFilesFinder"

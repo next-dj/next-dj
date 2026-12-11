@@ -32,7 +32,7 @@ The digest of the chrome is taken after the parts that change on every response 
 - Every ``{% zone %}`` in the chrome, which a kept layout receives fresh as its own morph.
   A zone that wraps the slot itself is no such region, and the chrome it wraps counts as chrome.
 - The head tags ``{% metadata %}`` renders, which the navigation sends as a ``meta`` operation.
-- The placeholders the static injector fills, whose assets the navigation sends as asset operations.
+- The placeholders the asset injector fills, whose assets the navigation sends as asset operations.
 - Every ``nonce`` attribute.
 - The ``value`` of a tag with ``name="csrfmiddlewaretoken"``, when it follows the ``name`` inside the same tag, as ``{% csrf_token %}`` writes it.
 
@@ -45,7 +45,7 @@ The verified cut
 ----------------
 
 ``VerifiedCut``, the default ``ROUTER["CUT"]``, walks the declared chain and the rendered one together from the root and stops at the first layout whose id or digest differs.
-The walk ends in one of three outcomes.
+The walk ends in one of the outcomes below.
 
 Slot morph
    At least one layout matched.

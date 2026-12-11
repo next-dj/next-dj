@@ -6,8 +6,11 @@ Every area that registers a decorated object reads both, so the walk sits below.
 from __future__ import annotations
 
 import functools
+import importlib
 import inspect
 import sys
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from types import (
     BuiltinFunctionType,
@@ -16,7 +19,7 @@ from types import (
     MethodType,
     MethodWrapperType,
 )
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -24,7 +27,7 @@ from next.errors import AsyncCallableError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Generator
 
 
 _CLASS_BODY_MEMBERS: tuple[str, ...] = ("__call__", "__init__")
@@ -118,6 +121,62 @@ def registering_site() -> DeclaringSite:
     )
 
 
+class ModuleLoad:
+    """One execution of a file by a framework loader, under the module name it runs as.
+
+    Work deferred to it runs when the execution ends, whether or not its body raised.
+    """
+
+    __slots__ = ("_deferred", "file", "module_name")
+
+    def __init__(self, file: Path, module_name: str) -> None:
+        """Start the execution of `file` with no deferred work."""
+        self.file = file
+        self.module_name = module_name
+        self._deferred: dict[object, Callable[[], None]] = {}
+
+    def defer(self, key: object, settle: Callable[[], None]) -> None:
+        """Hold `settle` under `key` until the execution ends or the key is settled."""
+        self._deferred[key] = settle
+
+    def settle(self, key: object) -> None:
+        """Run the work held under `key` now, once, and nothing when none is held."""
+        settle = self._deferred.pop(key, None)
+        if settle is not None:
+            settle()
+
+    def end(self) -> None:
+        """Run the held work in the order it was deferred, past one that raises."""
+        with ExitStack() as stack:
+            for key in reversed(tuple(self._deferred)):
+                stack.callback(self.settle, key)
+
+
+_loads: ContextVar[tuple[ModuleLoad, ...]] = ContextVar("next_loads", default=())
+"""The file executions under way in this context, the innermost last."""
+
+
+@contextmanager
+def loading(file: Path, module_name: str) -> Generator[ModuleLoad]:
+    """Mark `file` as executing under `module_name` until the block ends.
+
+    The loader names the file, so what the module creates needs no call stack to own it.
+    """
+    load = ModuleLoad(file, module_name)
+    token = _loads.set((*_loads.get(), load))
+    try:
+        yield load
+    finally:
+        _loads.reset(token)
+        load.end()
+
+
+def current_load() -> ModuleLoad | None:
+    """Return the innermost file execution under way, `None` outside any."""
+    stack = _loads.get()
+    return stack[-1] if stack else None
+
+
 def declared_file(
     func: Callable[..., Any],
     registered_from: Path,
@@ -146,6 +205,37 @@ def describe_callable(func: Callable[..., Any]) -> str:
     name = callable_name(func)
     filename = code_filename(func)
     return f'"{name}"' if filename is None else f'"{name}" ({filename})'
+
+
+# Everything an annotation expression may fail with, string hints included.
+HINT_ERRORS: tuple[type[Exception], ...] = (
+    NameError,
+    TypeError,
+    AttributeError,
+    ValueError,
+    SyntaxError,
+    KeyError,
+    ImportError,
+    RecursionError,
+)
+
+# From 3.14 `inspect.signature` evaluates annotations unless it is asked for text.
+_SOURCE_TEXT: Final[dict[str, Any]] = (
+    {"annotation_format": importlib.import_module("annotationlib").Format.STRING}
+    if sys.version_info >= (3, 14)
+    else {}
+)
+
+
+def signature_of(func: Callable[..., Any]) -> inspect.Signature:
+    """Return the signature of `func`, every annotation as source text if one fails.
+
+    It matches what `from __future__ import annotations` leaves on any Python version.
+    """
+    try:
+        return inspect.signature(func)
+    except HINT_ERRORS:
+        return inspect.signature(func, **_SOURCE_TEXT)
 
 
 # Plain routines. Anything else, a `__get__`-only descriptor too, has `__call__` read.
@@ -209,9 +299,12 @@ def is_coroutine_callable(func: object) -> TypeGuard[Callable[..., Awaitable[obj
 
 
 def refuse_async(func: Callable[..., Any], role: str) -> None:
-    """Raise `AsyncCallableError` naming `role` and `func` when `func` is async."""
-    if is_async_callable(func):
-        raise AsyncCallableError(role, describe_callable(func))
+    """Raise `AsyncCallableError` for an async `func`, naming `role` and its kind."""
+    flag = _async_flag(func)
+    if flag:
+        raise AsyncCallableError(
+            role, describe_callable(func), generator=flag == inspect.CO_ASYNC_GENERATOR
+        )
 
 
 class MisattributedContext(NamedTuple):
@@ -251,18 +344,23 @@ class MisattributionLog:
 
 
 __all__ = [
+    "HINT_ERRORS",
     "DeclaringSite",
     "MisattributedContext",
     "MisattributionLog",
+    "ModuleLoad",
     "callable_name",
     "code_filename",
+    "current_load",
     "declared_file",
     "defining_file",
     "describe_callable",
     "is_async_callable",
     "is_coroutine_callable",
+    "loading",
     "refuse_async",
     "refused_declaration",
     "registering_file",
     "registering_site",
+    "signature_of",
 ]

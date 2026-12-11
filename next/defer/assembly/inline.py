@@ -16,8 +16,8 @@ from next.partial.keys import BOUNDARY_ATTR
 
 
 if TYPE_CHECKING:
+    from next.assets.collector import AssetCollector
     from next.defer.markers import Rendered
-    from next.static.collector import StaticCollector
 
 
 _STALE: Final = re.compile(
@@ -47,7 +47,7 @@ class _Assembly:
     def __init__(
         self,
         pieces: dict[str, Piece],
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
         response_id: str,
     ) -> None:
         """Hold the pieces by id, nothing found yet."""
@@ -109,7 +109,7 @@ def _stale(shell_html: str, response_id: str) -> None:
 def assemble(
     shell_html: str,
     pieces: Iterable[Piece],
-    collector: StaticCollector | None,
+    collector: AssetCollector | None,
     *,
     response_id: str,
 ) -> str:
@@ -141,7 +141,7 @@ def prune(session: ResponseJobs, shell_html: str) -> ResponseJobs:
 
 
 def finish(
-    shell_html: str, session: ResponseJobs, collector: StaticCollector | None, run: Run
+    shell_html: str, session: ResponseJobs, collector: AssetCollector | None, run: Run
 ) -> str:
     """Drop the jobs the shell lost, run the rest through `run`, assemble the page."""
     live = prune(session, shell_html)

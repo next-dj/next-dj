@@ -8,7 +8,7 @@ Each page lists the public surface plus configuration and signal entries that be
 
 .. rubric:: Top-level API
 
-The ``next`` package itself exports five curated names, the ones that page modules, component modules, and form handlers use most often.
+The ``next`` package itself exports curated names, the ones that page modules, component modules, and form handlers use most often.
 Import them from the package root with ``from next import Depends, action, component, context, page``.
 
 ``next.page``
@@ -27,10 +27,10 @@ Import them from the package root with ``from next import Depends, action, compo
    The dependency marker for injected values, re-exported from :doc:`deps`.
 
 ``next.VERSION``
-   The framework version string, the sixth and only eager name in ``next.__all__``.
+   The framework version string, the only eager name in ``next.__all__``.
 
-Each of the five resolves from its owning subpackage on first attribute access, so ``import next`` on its own pulls in no Django module.
-Anything outside the five stays a deep import, such as ``from next.urls import DUrl`` or ``from next.forms import Form``.
+Every name above except ``VERSION`` resolves from its owning subpackage on first attribute access, so ``import next`` on its own pulls in no Django module.
+Anything outside these names stays a deep import, such as ``from next.urls import DUrl`` or ``from next.forms import Form``.
 The subsystem pages below are the reference for that wider surface.
 
 .. warning::
@@ -47,14 +47,18 @@ The laziness covers the package root, not the subsystems it fronts.
 Reading ``Depends`` imports ``next.deps``, which pulls in ``django.core.exceptions`` and ``django.dispatch``, and with them a large part of ``django.core`` and ``django.utils``.
 Reading ``page``, ``context``, ``component``, or ``action`` loads a much larger part of Django.
 
+.. rubric:: What these pages promise
+
+Every name these pages document is public API, and a name with a leading underscore is internal, as :ref:`faq-safe-symbols` states.
+That covers the extension contract as well, the backend base classes, the ports of :doc:`ports`, the dependency providers of :doc:`deps`, and the other seams :doc:`/content/topics/extending` names.
+A change that breaks a public name is listed under the breaking changes of the release notes, see :ref:`misc-project-status-stability`.
+
 .. rubric:: API tiers and the cross-area contract
 
-Subsystem pages carry their own tier vocabularies.
+Subsystem pages carry their own tier vocabularies, which name the audience of a name rather than whether it is public.
 :doc:`forms` and :doc:`partial` group their surface into Stable, Advanced, and Internal hooks, while :doc:`components` uses Application imports, Framework extension, and Internal infrastructure.
-The cross-area contract is a fourth category beside those tiers and replaces none of them.
-It covers underscore-free methods that one ``next`` area calls on another.
-Such a method is safe from removal without notice, but it carries no Stable-tier guarantee for application code.
-:doc:`pages` lists the concrete methods.
+The cross-area contract is a further category beside those tiers and replaces none of them.
+It covers underscore-free methods that one ``next`` area calls on another, which serve framework areas rather than application code, and :doc:`pages` lists them.
 
 .. rubric:: Subsystems
 
@@ -70,11 +74,14 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
 :doc:`forms`
    ``next.forms`` for form actions, dispatch, formsets, and frozen specs.
 
-:doc:`static`
-   ``next.static`` for the static collector, asset kinds, and backends.
+:doc:`assets`
+   ``next.assets`` for the asset collector, asset kinds, and backends.
 
 :doc:`partial`
    ``next.partial`` for the patch builder, zones, SSE streams, and the protocol backend.
+
+:doc:`partial-protocol`
+   The wire protocol of partial rendering, the envelope fields, verbs, headers, status codes, ``data-next-*`` attribute values, and ``PARTIAL_BACKENDS``.
 
 :doc:`compression`
    ``next.compression`` for the zstd, brotli and gzip codecs, the negotiation, the compression middleware, and the streams that compress themselves.
@@ -137,7 +144,7 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
    ``next.apps`` for the Django application configuration.
 
 :doc:`utils`
-   ``next.utils`` for ``PageRoot``, the directory-name grammars, and the shared path helpers.
+   ``next.utils`` for ``PageRoot`` and the shared path helpers, ``next.grammar`` for the directory-name grammars, ``next.html`` for the HTML scan, and ``next.conf.durations`` for durations.
 
 :doc:`errors`
    ``next.errors`` for the configuration exceptions shared by more than one subsystem.
@@ -183,8 +190,9 @@ Such a method is safe from removal without notice, but it carries no Stable-tier
    components
    urls
    forms
-   static
+   assets
    partial
+   partial-protocol
    compression
    boundaries
    transactions

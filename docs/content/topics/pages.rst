@@ -12,51 +12,93 @@ A page is a directory under a configured page root that produces a body when its
 Overview
 --------
 
+A page replaces the view, the URLconf entry, and the ``get_context_data`` method that a Django page otherwise costs.
 The smallest page is a folder that contains a ``page.py`` and a sibling ``template.djx``.
-A page module declares context functions, action handlers, page metadata, and optional ``render`` or ``template`` attributes, and any number of ancestor ``layout.djx`` files wrap the resulting body.
-The metadata, a ``metadata`` dict or a ``@page.metadata`` callable, is what ``{% metadata %}`` in the root layout renders as the head, see :doc:`seo/metadata`.
+A page module declares context functions, action handlers, and optional ``render`` or ``template`` attributes, and any number of ancestor ``layout.djx`` files wrap the resulting body.
+Pages live beside hand-written Django views, so an existing project moves one section at a time, see :ref:`topics-pages-plain-django-views`.
+
+.. _topics-pages-body-sources:
 
 Body sources
 ------------
 
-A page module can supply its body through these sources.
+A page module supplies its body through one of these sources, highest priority first.
 
-``render`` function on the page module.
-   A module-level ``def render(...)`` that takes :doc:`DI-resolved <dependency-injection>` arguments and returns the body.
+A ``render`` function.
+   A module-level function whose arguments the :doc:`dependency injection <dependency-injection>` resolver fills, returning the body or a whole response.
 
-``template`` module attribute.
-   A plain string assigned at module level.
+   .. code-block:: python
+      :caption: notes/pages/hello/page.py
 
-Registered template loaders.
-   The ordered list under ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]``, whose default first entry ``DjxTemplateLoader`` resolves the sibling ``template.djx``.
+      from django.http import HttpRequest
+
+      def render(request: HttpRequest) -> str:
+          return f"Hello from {request.path}"
+
+A ``template`` attribute.
+   A string assigned at module level.
+
+   .. code-block:: python
+      :caption: notes/pages/health/page.py
+
+      template = "<p>ok</p>"
+
+A template file.
+   A sibling ``template.djx`` beside the ``page.py``, read by ``DjxTemplateLoader``, the default first entry of ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]``.
+   Other registered loaders read other files, see :ref:`topics-pages-custom-loaders`.
+
+   .. code-block:: jinja
+      :caption: notes/pages/about/template.djx
+
+      <h1>About</h1>
 
 A ``layout.djx`` is no body source, since it only wraps the body of the page beneath it.
-A ``page.py`` with none of the three sources routes no URL, even beside or under a ``layout.djx``, and :checkcode:`next.pages.E005` reports it unless it declares access, passes context to the pages below, or serves an ``@action`` of its directory, see *A layout is no body* under :doc:`layouts`.
+A ``page.py`` with none of these sources routes no URL, even beside or under a ``layout.djx``, and :checkcode:`next.pages.E005` reports it unless it declares access, passes context to the pages below, or serves an ``@action`` of its directory, see :ref:`topics-layouts-no-body`.
 
-See *Render order* below for the per-request sequence and the ``render`` short-circuit.
+See :ref:`topics-pages-render-order` for the per-request sequence and the ``render`` short-circuit.
 Processor ordering and ``STRICT_CONTEXT`` behaviour are documented in :doc:`context` and :ref:`ref-settings`.
-Multiple body sources trigger :checkcode:`next.pages.W003`, and the full priority table lives under *Priority resolution* below.
+Multiple body sources trigger :checkcode:`next.pages.W003`, and the full priority table lives under :ref:`topics-pages-priority`.
+
+.. _topics-pages-render-order:
 
 Render order
 ------------
 
-The body source runs before the template context is built.
-This is the authoritative ordering for the page render path.
+The steps below use these terms.
 
-1. The body source produces the body markup.
+Admission.
+   The check every entry to a page asks before the page renders, a visit, a form submission, a zone request, or a boundary reload alike.
+   It runs the access rule of the page first and its guard steps after it.
+
+Guard step.
+   A callable that may refuse the entry, either a ``@context(..., guard=True)`` callable or a callable that takes a :term:`DObject` row.
+   It refuses by raising a 404 or a 403 or by returning a response, see :ref:`topics-pages-guard-redirect`.
+
+A full page request runs these steps in order, and the body source runs before the template context is built.
+
+1. The admission of the page runs.
+   A refusal answers the request before the page module is read, see :ref:`internals-request-lifecycle-render-paths`.
+2. The body source produces the body markup.
    A ``render`` function is called first with its :doc:`DI-resolved <dependency-injection>` arguments.
-   When ``render`` returns an :class:`~django.http.HttpResponseBase` the response is sent verbatim and the remaining steps are skipped, so layouts and the static pipeline do not run.
+   When ``render`` returns an :class:`~django.http.HttpResponseBase` the response is sent verbatim and the remaining steps are skipped, so layouts and the asset pipeline do not run.
    A ``template`` attribute or a template file supplies the body string directly.
-2. The body is composed through the ancestor layouts.
-3. The ``@context`` callables are collected and run, and the composed template renders with that namespace.
-4. The page metadata folds when ``{% metadata %}`` renders inside that pass, which is where a ``@page.metadata`` callable runs, with the dependency cache the previous steps filled.
+3. The body is composed through the ancestor layouts.
+4. The ``@context`` callables are collected and run, and the composed template renders with that namespace.
+5. The page metadata folds when ``{% metadata %}`` renders inside that pass, which is where a ``@page.metadata`` callable runs, with the dependency cache the previous steps filled.
 
-A ``render`` function therefore cannot read a value that a ``@context`` callable would publish, because the callables have not run yet.
-A response returned from ``render`` in step 1 skips the metadata as it skips the layouts, so a metadata callable never runs for a redirect or a download.
+.. warning::
+
+   A ``render`` function cannot read a value that a ``@context`` callable publishes, because the callables run in step 4, after ``render`` has returned.
+   A body that needs those values returns a compiled ``Template``, which renders in the context of the page, as :ref:`topics-pages-render-function` shows.
+
+The page metadata is a ``metadata`` dict or a ``@page.metadata`` callable in ``page.py``, and ``{% metadata %}`` in the root layout renders it as the head, see :doc:`seo/metadata`.
+A response returned from ``render`` in step 2 skips the metadata as it skips the layouts, so a metadata callable never runs for a redirect or a download.
 
 A partial-zone request takes a different path.
-When the request targets named zones, the view returns a zone response before step 2, so the full page render does not run and no metadata callable runs either.
+When the request targets named zones, the view returns a zone response before step 3, so the full page render does not run and no metadata callable runs either.
 See :doc:`/content/topics/partial-rendering/zones` for the zone-morph request.
+
+.. _topics-pages-render-function:
 
 The ``render`` function
 -----------------------
@@ -64,56 +106,96 @@ The ``render`` function
 The ``render`` function takes any DI-resolved parameters the resolver can fill.
 The most common shape is ``request`` plus captured URL parameters and marker-driven values.
 
-The request is injected by annotation, never by parameter name.
-Annotate the parameter :class:`~django.http.HttpRequest` and import the class, because the resolver treats ``request`` as a reserved name that no name-based provider claims.
-A bare ``def render(request)`` therefore receives ``None``.
+A parameter named ``request`` receives the request being served, with or without an :class:`~django.http.HttpRequest` annotation, so a bare ``def render(request)`` works as it does in a Django view.
+Any other parameter with no default that nothing fills raises ``UnansweredParameterError`` on the call, and ``manage.py check`` reports it as :checkcode:`next.deps.E008`, see :doc:`/content/topics/dependency-injection`.
 
 .. code-block:: python
-   :caption: notes/pages/reports/[int:report_id]/page.py
+   :caption: notes/pages/reports/[int:report]/page.py
 
    from django.http import HttpRequest
    from notes.models import Report
 
    from next import context
-   from next.urls import DUrl
+   from next.deps import DObject
+   from next.djx import Template
+
+   BODY = Template("<section>Report {{ report.title }}</section>")
 
    @context("report")
-   def report(report_id: DUrl[int]) -> Report:
-       return Report.objects.get(pk=report_id)
+   def report(report: DObject[Report]) -> Report:
+       return report
 
-   def render(request: HttpRequest) -> str:
-       return "<section>Report {{ report.title }}</section>"
+   def render(request: HttpRequest) -> Template:
+       return BODY
 
-.. warning::
-
-   The string that ``render`` returns is compiled as template source.
-   Request, user, and model data therefore belongs in ``@context`` callables and is read in the string with ``{{ ... }}``.
-   Interpolating such data into the string with an f-string, ``%``, ``str.format``, or concatenation lets a value that contains template syntax run as template code.
+``DObject[Report]`` loads the row through the ``visible_to(scope)`` method of the default manager, so a report the visitor may not see answers 404 like a missing one, see :ref:`topics-di-dobject`.
 
 The return value follows a strict contract.
 
 String body.
-   The framework composes the string through the ancestor layouts.
-   Context processors, the static collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
+   A plain ``str`` is data, escaped into the body slot of the layouts like any template variable, so request, user, and model data never runs as template code.
+   A string marked safe, such as the result of :func:`~django.utils.html.format_html` or :func:`~django.utils.safestring.mark_safe`, goes in as markup.
+
+Compiled template.
+   A compiled ``Template``, such as a ``next.djx.Template`` built once at module level, renders in the context of the page, so it reads every ``@context`` value with ``{{ ... }}``.
+   The layout skeleton around it is compiled once with a ``{% next:body %}`` slot, and each request fills that slot with its body.
+
+Either body composes through the ancestor layouts, and context processors, the asset collector, and the ``page_rendered`` signal run exactly as for a ``template.djx`` page.
 
 :class:`~django.http.HttpResponseBase` subclass.
    Returned verbatim to the client.
-   Layout composition and static placeholder injection are skipped, which makes this the right shape for redirects, JSON APIs, streaming responses, and downloads.
+   Layout composition and asset placeholder injection are skipped, which makes this the right shape for redirects, JSON APIs, streaming responses, and downloads.
+   The partial ``Vary`` headers reach it only when it is a successful :class:`~django.http.HttpResponse` that carries ``Cache-Control``.
+   Any other such response from a URL that also answers partial requests calls ``set_partial_vary(response)`` from ``next.partial.headers``, or a shared cache may serve one answer for the other, see :ref:`ref-partial`.
 
 Anything else.
    The framework raises ``TypeError`` naming the page module so the mistake surfaces during development.
 
 Exceptions raised inside ``render`` propagate to the Django request stack unchanged.
 
+.. _topics-pages-non-html:
+
+Responses other than HTML
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``render`` that returns ``JsonResponse`` serves a JSON endpoint that keeps its URL name and its access rule.
+``StreamingHttpResponse`` serves a body produced incrementally, such as Server Sent Events or a large export.
+
+.. code-block:: python
+   :caption: notes/pages/notes/[int:note_id]/stream/page.py
+
+   import time
+   from collections.abc import Iterator
+
+   from django.http import StreamingHttpResponse
+   from django.shortcuts import get_object_or_404
+   from notes.models import Note
+
+   from next import Depends
+   from next.urls import DUrl
+
+   def event_stream(note: Note) -> Iterator[bytes]:
+       while True:
+           note.refresh_from_db()
+           yield f"data: {note.title}\n\n".encode()
+           time.sleep(5)
+
+   def render(note_id: DUrl[int], scope=Depends("scope")) -> StreamingHttpResponse:
+       note = get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
+       return StreamingHttpResponse(
+           event_stream(note),
+           content_type="text/event-stream",
+           headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+       )
+
+A synchronous generator works under WSGI and the development server.
+An ASGI deployment can yield from an async generator instead.
+See ``examples/live-polls`` for a worked SSE broker.
+
 The ``template`` attribute
 --------------------------
 
-Assign a string to the module-level ``template`` attribute when the body is small enough to live next to the Python code.
-
-.. code-block:: python
-   :caption: notes/pages/health/page.py
-
-   template = "<p>ok</p>"
+Assign a string to the module-level ``template`` attribute when the body is small enough to live next to the Python code, as the health page under :ref:`topics-pages-body-sources` does.
 
 A ``render`` function outranks this attribute.
 When no ``render`` function exists the ``template`` attribute is consulted before any registered template loader, so a module-level ``template`` string wins over a sibling ``template.djx``.
@@ -145,18 +227,21 @@ Context functions
 A ``@context`` decorator publishes one or more values into the template scope.
 
 .. code-block:: python
-   :caption: keyed single value
+   :caption: notes/pages/page.py
+
+   from notes.models import Note
 
    from next import context
 
    @context("notes")
-   def all_notes() -> list:
-       return list(Note.objects.all())
+   def all_notes() -> list[Note]:
+       return list(Note.objects.order_by("-created_at"))
 
 The framework calls the function at request time.
 The return value lands in the template under the configured key.
+``from next import context`` and ``from next.pages import context`` import the same decorator, and this manual uses the first.
 
-The decorator has two shapes.
+The decorator has the shapes below.
 
 Keyed single value.
    ``@context("name")`` registers the return value under that name.
@@ -169,20 +254,21 @@ Unkeyed dict.
    A callable that answers a non-mapping at render time raises ``next.pages.PageContextShapeError``, a :class:`TypeError` subclass carrying the name of the callable and the path of the page it was building.
 
    .. code-block:: python
-      :caption: unkeyed dict
+      :caption: blog/pages/posts/[int:post]/page.py
 
-      from notes.models import Post
+      from blog.models import Post
 
       from next import context
+      from next.deps import DObject
 
       @context
-      def post_context(post: Post) -> dict[str, object]:
+      def post_context(post: DObject[Post]) -> dict[str, object]:
           return {
               "post": post,
               "comments": post.comment_set.all(),
           }
 
-The ``inherit_context=True`` flag works on both the keyed and the unkeyed-dict shapes.
+The ``inherit_context=True`` flag works on the keyed and the unkeyed-dict shapes alike.
 It publishes the value to every descendant page rather than to the declaring page alone.
 See :doc:`context` for that flag and the other ways to vary the decorator.
 
@@ -195,13 +281,61 @@ See :ref:`Serialization for the browser <topics-context-serialization>` for the 
 Pass ``serializer=`` with a ``JsContextSerializer`` instance to use a per-key serializer for that value instead of the global ``JS_CONTEXT_SERIALIZER`` setting.
 
 .. code-block:: python
-   :caption: page.py
+   :caption: notes/pages/page.py
 
    from next import context
 
    @context("featured", serialize=True)
    def featured_payload() -> dict:
        return {"id": 1, "title": "Hello"}
+
+.. _topics-pages-pagination:
+
+Paginated list page
+~~~~~~~~~~~~~~~~~~~
+
+Django's :class:`~django.core.paginator.Paginator` works unchanged inside a context function.
+Publish its page under the name the template expects, and read the requested page number from the query string with ``DQuery[int]``.
+The queryset goes through ``visible_to(scope)`` like every other row lookup, so the list never pages through notes the visitor may not see, see :ref:`topics-di-dobject`.
+
+.. code-block:: python
+   :caption: notes/pages/page.py
+
+   from django.core.paginator import Page as PaginatorPage, Paginator
+   from notes.models import Note
+
+   from next import Depends, context
+   from next.urls import DQuery
+
+   PER_PAGE = 20
+
+   @context("page_obj")
+   def note_page(page: DQuery[int] = 1, scope=Depends("scope")) -> PaginatorPage:
+       notes = Note.objects.visible_to(scope).order_by("-created_at")
+       return Paginator(notes, PER_PAGE).get_page(page)
+
+``Paginator.get_page`` is the safe entry point here.
+``DQuery[int]`` reads the value as an integer, and so do ``DQuery[int | None]`` and an ``Annotated`` wrapper around ``int``.
+An absent ``page`` and an empty ``?page=`` both fall back to the default, and a value that does not parse answers 400 before the callable runs.
+``get_page`` answers an out-of-range number with the first or last page instead of raising.
+
+The template reads the standard :class:`~django.core.paginator.Page` API.
+
+.. code-block:: jinja
+   :caption: notes/pages/template.djx
+
+   <ul>
+     {% for note in page_obj %}
+       <li>{{ note.title }}</li>
+     {% endfor %}
+   </ul>
+
+   {% if page_obj.has_next %}
+     <a href="?page={{ page_obj.next_page_number }}">Older notes</a>
+   {% endif %}
+
+Wrap the list and its links in a ``{% zone %}`` to page without a full reload, and the same ``page_obj`` value serves the zone re-render.
+See :doc:`/content/topics/partial-rendering/zones` for the zone body and :doc:`/content/topics/partial-rendering/scenarios` for the paginated table walkthrough.
 
 .. _topics-pages-sync-callables:
 
@@ -214,7 +348,7 @@ An async ``@context`` callable therefore awaits native async I/O directly, and t
 Two async callables that do not read each other run concurrently.
 
 .. code-block:: python
-   :caption: page.py
+   :caption: weather/pages/page.py
 
    from weather.client import fetch_forecast
 
@@ -248,14 +382,119 @@ A requirement a section shares carries ``inherit=True``, which binds every page 
 ``page.public()`` lifts what every ``page.py`` above requires for that page alone, and ``manage.py permissions`` names the file of the lift.
 See :ref:`topics-permissions-tree` for the order of the checks and the answer to a refusal.
 
+.. _topics-pages-guard-redirect:
+
+Redirects and refusals
+~~~~~~~~~~~~~~~~~~~~~~
+
+A page that always redirects elsewhere uses a ``render`` function that returns ``HttpResponseRedirect``.
+
+.. code-block:: python
+   :caption: notes/pages/login/page.py
+
+   from django.http import HttpRequest, HttpResponseRedirect
+
+   from next.urls import page_reverse
+
+   def render(request: HttpRequest) -> HttpResponseRedirect:
+       return HttpResponseRedirect(page_reverse("auth/login"))
+
+A redirect that has to hold for a form submission, a zone, or a boundary reload of the page as well returns from a guard step instead.
+Every entry of the page runs its guard steps first and answers the redirect the way it answers a login redirect, and the guard steps after it do not run.
+The same holds for any other response a guard step returns, so a returned ``HttpResponseForbidden`` or ``HttpResponse(status=401)`` refuses every entry with its own status.
+
+.. code-block:: python
+   :caption: notes/pages/archive/page.py
+
+   from django.http import HttpRequest, HttpResponseRedirect
+
+   from next import context
+   from next.urls import page_reverse
+
+   @context("archive", guard=True)
+   def archive(request: HttpRequest) -> HttpResponseRedirect | bool:
+       if not request.user.is_staff:
+           return HttpResponseRedirect(page_reverse("notes"))
+       return True
+
+.. note::
+
+   ``render`` runs only inside the view of its own page, after the access rule and the guard steps of the page, and it only builds the body of that page.
+   A redirect, a 403, or a paywall it returns answers a visit of the page URL and nothing else.
+   A form submission that names this page as its origin, a zone morph against that origin, a wizard step advance into this page, and the reload of a client-trip boundary on it never call ``render``.
+   Each of them asks the admission of the page, its declared access rule followed by its guard steps.
+
+   Access control therefore belongs in ``page.login_required()``, ``page.permission_required()``, or a guard step, which raises a 404 or a 403 or returns a response.
+   ``manage.py check`` reports a ``render`` that refuses, by a redirect, a status of 300 or above, or a 404, a 403 or a 400 it raises, on a page with a form action or a zone and no guard step as :checkcode:`next.pages.E050`, whatever access rule the page declares, the default login included.
+   A page that only redirects moves the redirect into a guard step, since ``page.public()`` does not clear the check.
+   See :ref:`internals-request-lifecycle-render-paths` for the table, and :doc:`/content/security/overview` for the other layers an identity check can sit in.
+
+.. _topics-pages-admission-request:
+
+How an admission sees the request
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The request a rule and a guard step are asked with describes the page, not the endpoint that asked on its behalf.
+The framework builds a new request of the same class for a GET of the URL under admission, so ``request.method`` is ``GET``, ``request.path`` is the page URL, ``request.GET`` holds that URL's query string, and the body, the stream, and ``request.FILES`` are empty.
+The user, the session, and everything else a middleware attached come through as the same objects, while no middleware runs again, so a value a middleware computed from the live path, such as the language of an ``i18n_patterns`` prefix, stays the one of the live request.
+A guard step that reads a query parameter, the method, or the path therefore answers a submission exactly as it answers a visit.
+``Patches.morph(zone=..., page=...)`` names its foreign page by file path rather than by URL, so its admission asks as a GET with no query and the live path in place.
+
+The live request keeps its method, path, and POST, so the dispatcher reads its own POST once the page has admitted the request, and a cookie or CSRF token a guard step used reaches the response it sends.
+A page admits a request once, and until the action handler runs a re-render takes what the guard steps returned for the visit, while every other callable runs on the live request.
+Once the handler has run, a re-render or a zone morph calls every context callable again, a guard step on the same GET visit and every other callable on the live request, so it shows what the handler wrote.
+See :doc:`/content/internals/request-lifecycle` for the grant that holds the verdict and what each re-render reuses.
+
+.. _topics-pages-framing:
+
+Framing
+-------
+
+``XFrameOptionsMiddleware`` answers every page with ``X-Frame-Options: DENY`` unless a page says otherwise.
+A page that another site may show in an ``<iframe>``, an embed widget for one, lists those sites in ``frame_ancestors``.
+
+.. code-block:: python
+   :caption: polls/pages/polls/[int:id]/embed/page.py
+
+   from django.conf import settings
+
+   frame_ancestors = ["'self'", *settings.POLLS_EMBED_SITES]
+
+Each entry is a source expression of the CSP ``frame-ancestors`` directive, such as ``"'self'"``, ``"https://blog.example"``, or ``"https://*.example.com"``.
+An empty list lets no site frame the page, the same as ``'none'``.
+The directive reaches the full page, its zone responses, and the HTML re-render a form action of the page sends without the runtime.
+Such a response is exempt from ``XFrameOptionsMiddleware``, the way Django's :func:`~django.views.decorators.clickjacking.xframe_options_exempt` exempts a view.
+
+The directive goes where the project keeps its policy.
+
+- Under Django's ``ContentSecurityPolicyMiddleware`` the response carries ``SECURE_CSP`` with ``frame-ancestors`` replaced, as ``csp_override`` would set it.
+- Under django-csp the directive replaces that one directive of the site policy, as ``csp_replace`` would.
+- Without a CSP middleware the response carries ``Content-Security-Policy: frame-ancestors ...`` on its own.
+
+The site policy and its nonce therefore stay whole, which is why ``headers`` refuses ``Content-Security-Policy`` and ``X-Frame-Options`` as :checkcode:`next.pages.E053`.
+
+``frame_ancestors`` binds its own page and no page below it, like ``cache``.
+``manage.py check`` reports a value that is not a list of source expressions as :checkcode:`next.pages.E053`, and the page keeps the site framing until it is fixed.
+See :doc:`/content/security/csp-and-nonce` for the CSP the rest of the site carries.
+
 Transactions
 ------------
 
 Database transactions of next.dj views follow the HTTP method.
-A ``GET``, ``HEAD``, ``OPTIONS``, or ``TRACE`` request runs in autocommit and touches no connection before its first query, and any other method runs inside one transaction on each alias of ``TRANSACTIONS["ALIASES"]``, ``default`` alone unless the project names more.
-Page views, zone requests, and form action dispatch follow this rule in place of the ``ATOMIC_REQUESTS`` wrapping, which plain Django views keep, and the default ``"auto"`` wraps every request on an ``ATOMIC_REQUESTS`` alias as Django would, while ``manage.py check`` reports such an alias under an explicit choice as :checkcode:`next.transactions.W001`.
-The view settles the access check before it opens the transaction, so a refused request opens none, and closes the transaction once the response object exists, so an exception rolls the work back, a returned response commits it whatever its status, and a :func:`~django.db.transaction.on_commit` hook waits for that commit.
-A row the access rule loads from the URL kwargs is read before the transaction and reused by the render, so a render that locks it reloads it with ``select_for_update()``.
+
+- A ``GET``, ``HEAD``, ``OPTIONS``, or ``TRACE`` request runs in autocommit and touches no connection before its first query.
+- Any other method runs inside one transaction on each alias of ``TRANSACTIONS["ALIASES"]``, ``default`` alone unless the project names more.
+
+Page views, zone requests, and form action dispatch follow this rule in place of ``ATOMIC_REQUESTS``, which plain Django views keep.
+With ``TRANSACTIONS["SAFE"]`` and ``TRANSACTIONS["UNSAFE"]`` at their default ``"auto"`` and no ``TRANSACTIONS["RULE"]``, an alias that sets ``ATOMIC_REQUESTS`` still wraps every request as Django would.
+Under any other choice ``manage.py check`` reports such an alias as :checkcode:`next.transactions.W001`.
+
+The view places the transaction between the access check and the response.
+
+- The access check settles first, so a refused request opens no transaction.
+- The transaction closes once the response object exists, so an exception rolls the work back and a returned response commits it whatever its status.
+- A :func:`~django.db.transaction.on_commit` hook waits for that commit.
+- A row the access rule loads from the URL kwargs is read before the transaction and reused by the render, so a render that locks it reloads it with ``select_for_update()``.
 
 A ``page.py`` that writes on a ``GET``, or a page that must not hold a transaction on a ``POST``, declares its own choice at the top of the module.
 
@@ -266,10 +505,65 @@ A ``page.py`` that writes on a ``GET``, or a page that must not hold a transacti
 
    page.transaction(atomic=True, aliases=["default", "ledger"])
 
+``atomic="writes"`` opens the transaction on each alias right before its first write or ``next.transactions.on_commit`` hook, so a page that writes nothing opens none.
+``atomic=False`` keeps the page in autocommit.
+
 ``page.transaction()`` covers the full page, zone, boundary, and navigation requests of its page and none of the actions the page declares.
 A form action takes its own choice as ``@action(..., atomic=False)`` or ``Meta.atomic = False``, and ``TRANSACTIONS["RULE"]`` replaces the method table for the whole project, see ``TRANSACTIONS`` in :doc:`/content/ref/settings`.
 Inside an action an ``on_commit`` hook fires when the action's transaction commits, so a handler that sleeps, calls another service, or sends mail opts out to hold no connection in an open transaction, see :ref:`topics-forms-actions-transactions`.
 A streamed page writes its deferred boundaries after the view returned, so their jobs run outside this transaction, see :doc:`/content/topics/boundaries/async`.
+
+Plain Django views
+~~~~~~~~~~~~~~~~~~
+
+A plain Django view keeps the ``ATOMIC_REQUESTS`` wrapping of Django.
+A view of a project that mounts its own route and opens the transaction itself applies ``next.transactions.skip_atomic_requests`` to the final callable, so ``ATOMIC_REQUESTS`` leaves it alone on every alias.
+``next.transactions.atomic_scope`` names the transaction the ``TRANSACTIONS`` rule gives the request, and ``next.transactions.request_atomic`` opens it as a context manager.
+See :doc:`/content/ref/transactions` for these functions and :doc:`/content/howto/write-a-form-action-backend` for a view that uses them.
+
+.. _topics-pages-http-methods:
+
+HTTP methods
+------------
+
+A page answers every HTTP method with the same render, and the framework sends no 405 of its own.
+The method changes what surrounds the render.
+
+- Django's ``CsrfViewMiddleware`` refuses a ``POST``, ``PUT``, ``PATCH``, or ``DELETE`` that carries no CSRF token, as it does for any view.
+- Only a ``GET`` or a ``HEAD`` response carries the ``cache`` the page declares, see :doc:`caching`.
+- A method other than ``GET``, ``HEAD``, ``OPTIONS``, or ``TRACE`` runs inside a transaction, see `Transactions`_.
+
+A ``POST`` to the page URL reaches ``render`` and the template, never a form.
+A ``{% form %}`` posts to its own action endpoint, which validates the form, runs the ``@action`` handler, and re-renders the page on a failure, see :doc:`forms/actions`.
+Writes therefore belong in an ``@action`` handler rather than in a ``render`` that branches on ``request.method``.
+
+.. _topics-pages-view-decorators:
+
+In place of view decorators
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The router generates the view of a page, so a ``page.py`` declares what a Django view decorator would add.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Django view decorator or setting
+     - Page declaration
+   * - ``login_required``, ``permission_required``
+     - ``page.login_required()``, ``page.permission_required()``, see `Page access`_.
+   * - ``cache_page``, ``cache_control``, ``never_cache``, ``vary_on_headers``
+     - The ``cache`` attribute, whose ``vary`` key names the ``Vary`` headers, see :doc:`caching`.
+   * - ``xframe_options_exempt``, ``xframe_options_sameorigin``
+     - The ``frame_ancestors`` attribute, see `Framing`_.
+   * - ``ATOMIC_REQUESTS``, ``non_atomic_requests``, ``transaction.atomic``
+     - ``page.transaction(atomic=...)``, see `Transactions`_.
+   * - A decorator that sets a response header
+     - The ``headers`` attribute, see :doc:`caching`.
+   * - ``require_http_methods``, ``require_POST``
+     - No declaration, since a page answers every method, see `HTTP methods`_.
+
+``cache_page`` stores the rendered response in the Django cache, while ``cache`` sets the ``Cache-Control`` a browser or a CDN obeys, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 
 Loading and error UI
 --------------------
@@ -277,6 +571,8 @@ Loading and error UI
 A ``loading.djx`` in the page directory, in a directory above it inside the page tree, or beside a layout that wraps the page from another root turns everything below that directory into a deferred boundary, and the response shows the loading UI in its place until the job settles.
 An ``error.djx`` there turns it into an error boundary, which renders in place of a body or a context callable that failed, and ``page.defer(timeout=..., parallel=...)`` tunes the job of the page boundary.
 See :doc:`/content/topics/boundaries/loading` and :doc:`/content/topics/boundaries/errors`.
+
+.. _topics-pages-custom-loaders:
 
 Custom template loaders
 -----------------------
@@ -308,7 +604,7 @@ Register additional loaders in ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]`` to support
            return candidate if candidate.exists() else None
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the NEXT_FRAMEWORK setting
 
    NEXT_FRAMEWORK = {
        "TEMPLATE_LOADERS": [
@@ -325,7 +621,7 @@ See :doc:`/content/howto/add-a-custom-template-loader` for the recipe-shaped wal
 Loader contract
 ~~~~~~~~~~~~~~~
 
-A loader sets one class attribute, implements two required methods, and may override one optional method.
+A loader sets the class attribute below, implements the required methods, and may override the methods marked optional.
 
 ``source_name``.
    Class attribute string used by the system check to name the loader in conflict warnings.
@@ -345,6 +641,52 @@ A loader sets one class attribute, implements two required methods, and may over
    Returns the backing file path for the cache invalidation hook.
    Under ``DEBUG`` edits to that file invalidate the composed template on the next request.
    The default returns ``None`` for non-file-based loaders.
+
+Markdown pages
+~~~~~~~~~~~~~~
+
+With the ``MarkdownTemplateLoader`` above registered, a ``template.md`` beside ``page.py`` takes the place of a ``template.djx``.
+The Markdown becomes a body string that flows through the ancestor layouts, and the page module still supplies context functions and action handlers.
+The loader output renders in one Django template pass with the composed layout, so any ``{{ ... }}`` or ``{% ... %}`` token inside the Markdown source runs.
+
+.. warning::
+
+   A loader source is template code, not data, and a ``{% verbatim %}`` wrapper does not contain it, because the source closes the block with an ``{% endverbatim %}`` of its own.
+   Python-Markdown also passes raw HTML through to its output, so Markdown from an untrusted author is stored XSS even without a template tag.
+   Such Markdown never goes through a loader.
+
+.. _topics-pages-untrusted-markdown:
+
+Markdown from untrusted authors
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Markdown that users write, such as a post stored in the database, reaches the page as a context value, which the template engine never parses.
+Convert it in a ``@context`` callable and run the HTML through a sanitizer such as ``nh3`` before marking it safe.
+
+.. code-block:: python
+   :caption: blog/pages/posts/[slug]/page.py
+
+   import markdown
+   import nh3
+   from blog.models import Post
+   from django.shortcuts import get_object_or_404
+   from django.utils.safestring import SafeString, mark_safe
+
+   from next import context
+   from next.urls import DUrl
+
+   @context("body")
+   def body(slug: DUrl[str]) -> SafeString:
+       post = get_object_or_404(Post, slug=slug, published=True)
+       return mark_safe(nh3.clean(markdown.markdown(post.text)))
+
+The sibling ``template.djx`` renders it with ``{{ body }}``.
+
+.. seealso::
+
+   :ref:`topics-pages-custom-loaders` for the ``template.md`` loader, and :repo:`markdown-blog <tree/main/examples/markdown-blog>` for a working setup.
+
+.. _topics-pages-priority:
 
 Priority resolution
 -------------------
@@ -418,8 +760,8 @@ The form action endpoints at ``/_next/form/<uid>/`` are part of the same include
 What a plain view does not get
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The layout chain, the ``@context`` callables, and the static placeholder slots belong to the view the router generates.
-A template rendered through :func:`django.shortcuts.render` goes straight to the Django template engine, so none of the three run.
+The layout chain, the ``@context`` callables, and the asset placeholder slots belong to the view the router generates.
+A template rendered through :func:`django.shortcuts.render` goes straight to the Django template engine, so none of them run.
 
 - No ancestor ``layout.djx`` wraps the output, and the template renders alone.
 - No ``@context`` callable is collected, so values a ``page.py`` publishes are absent even when the template sits under a page root.
@@ -430,9 +772,9 @@ Supply whatever the template needs through the view's own context dict, the same
 What a plain view does get
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``NextFrameworkConfig.ready`` adds the framework tag libraries to the ``builtins`` option of every ``DjangoTemplates`` engine.
-``{% form %}``, ``{% component %}``, and the static tags therefore compile in any template the project renders, with no ``{% load %}`` line.
-Two of them read a context value the router publishes, and a hand-written view supplies that value itself.
+The ``next.templates.NextTemplates`` backend adds the framework tag libraries to the ``builtins`` option of its engine.
+``{% form %}``, ``{% component %}``, and the asset tags therefore compile in any template that engine renders, with no ``{% load %}`` line.
+The tags below read a context value the router publishes, and a hand-written view supplies that value itself.
 
 ``{% component %}``.
    The tag resolves a name against the components visible from ``current_template_path``, and an absent key leaves it nothing to resolve against.
@@ -468,146 +810,6 @@ The ``next_page_path`` attribute on the last line is the re-render opt-in.
 Without it an invalid submission of a ``{% form %}`` rendered by a hand-written view returns HTTP 400 instead of re-rendering the page.
 See :ref:`topics-forms-templates-handwritten-views` for the full contract.
 
-Common patterns
----------------
-
-.. _topics-pages-pagination:
-
-Paginated list page
-~~~~~~~~~~~~~~~~~~~
-
-Django's :class:`~django.core.paginator.Paginator` works unchanged inside a context function.
-Publish its page under the name the template expects, and read the requested page number from the query string with ``DQuery[int]``.
-
-.. code-block:: python
-   :caption: notes/pages/page.py
-
-   from django.core.paginator import Page as PaginatorPage, Paginator
-   from notes.models import Note
-
-   from next import context
-   from next.urls import DQuery
-
-   PER_PAGE = 20
-
-   @context("page_obj")
-   def note_page(page: DQuery[int] = 1) -> PaginatorPage:
-       paginator = Paginator(Note.objects.order_by("-created_at"), PER_PAGE)
-       return paginator.get_page(page)
-
-``Paginator.get_page`` is the safe entry point here.
-``DQuery[int]`` returns the raw string when the query value does not parse as an integer, and ``get_page`` answers a missing, unparsable, or out-of-range value with the first or last page instead of raising.
-
-The template reads the standard :class:`~django.core.paginator.Page` API.
-
-.. code-block:: jinja
-   :caption: notes/pages/template.djx
-
-   <ul>
-     {% for note in page_obj %}
-       <li>{{ note.title }}</li>
-     {% endfor %}
-   </ul>
-
-   {% if page_obj.has_next %}
-     <a href="?page={{ page_obj.next_page_number }}">Older notes</a>
-   {% endif %}
-
-Wrap the list and its links in a ``{% zone %}`` to page without a full reload, and the same ``page_obj`` value serves the zone re-render.
-See :doc:`/content/topics/partial-rendering/zones` for the zone body and :doc:`/content/topics/partial-rendering/scenarios` for the paginated table walkthrough.
-
-Pure redirect page
-~~~~~~~~~~~~~~~~~~
-
-A page that always redirects elsewhere uses a ``render`` function that returns ``HttpResponseRedirect``.
-
-.. code-block:: python
-   :caption: notes/pages/login/page.py
-
-   from django.http import HttpRequest, HttpResponseRedirect
-
-   from next.urls import page_reverse
-
-   def render(request: HttpRequest) -> HttpResponseRedirect:
-       return HttpResponseRedirect(page_reverse("auth/login"))
-
-.. note::
-
-   A response returned from ``render`` is the page's own access control, and it covers more than a visit to the page URL.
-   A form submission that names this page as its origin, a zone morph against that origin, and a wizard step advance into this page all ask ``render`` whether the requester may be served before they render anything.
-   The body ``render`` returns is discarded on those paths, which compose from the page template, while a response it returns answers the request.
-   See *Render paths and what each one runs* in :doc:`/content/internals/request-lifecycle` for the table, and :doc:`/content/security/overview` for the other layers an identity check can sit in.
-
-.. note::
-
-   The request such a call carries describes the page, not the endpoint that asked on its behalf.
-   The framework restates the live request as a GET of the URL under authorization, so ``request.method`` is ``GET``, ``request.path`` is the page URL, and ``request.GET`` holds that URL's query string, while the user, the session, and everything else a middleware attached come through untouched.
-   A ``render`` that short-circuits on a missing query parameter, on a non-GET method, or on a canonical-URL comparison therefore answers a submission exactly as it answers a visit.
-   The method, the path, and the POST of the live request stay as they were, so the dispatcher reads its own POST as usual once ``render`` has answered.
-   What ``render`` marks for the response comes back to the live request, so a cookie it read or a CSRF token it used reaches the response the dispatcher sends.
-   One caller cannot name a URL, ``Patches.morph(zone=..., page=...)`` addressing the foreign page by file path rather than by URL, and its authorization call asks as a GET with no query and the live path in place.
-
-JSON endpoint
-~~~~~~~~~~~~~
-
-Return ``JsonResponse`` from ``render`` for a JSON endpoint that still benefits from URL naming.
-
-.. code-block:: python
-   :caption: notes/pages/api/health/page.py
-
-   from django.http import HttpRequest, JsonResponse
-
-   def render(request: HttpRequest) -> JsonResponse:
-       return JsonResponse({"status": "ok"})
-
-Streaming response
-~~~~~~~~~~~~~~~~~~
-
-Reach for ``StreamingHttpResponse`` when the body is produced incrementally, such as Server Sent Events or a large export.
-
-.. code-block:: python
-   :caption: notes/pages/notes/[int:note_id]/stream/page.py
-
-   import time
-   from collections.abc import Iterator
-
-   from django.http import StreamingHttpResponse
-   from notes.models import Note
-
-   from next.urls import DUrl
-
-   def event_stream(note_id: int) -> Iterator[bytes]:
-       while True:
-           note = Note.objects.get(pk=note_id)
-           yield f"data: {note.title}\n\n".encode()
-           time.sleep(5)
-
-   def render(note_id: DUrl[int]) -> StreamingHttpResponse:
-       return StreamingHttpResponse(
-           event_stream(note_id),
-           content_type="text/event-stream",
-           headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-       )
-
-A synchronous generator works under WSGI and the development server.
-An ASGI deployment can yield from an async generator instead.
-See ``examples/live-polls`` for a worked SSE broker.
-
-Markdown blog post
-~~~~~~~~~~~~~~~~~~
-
-Register a ``MarkdownTemplateLoader`` in ``NEXT_FRAMEWORK["TEMPLATE_LOADERS"]`` and drop a ``template.md`` next to ``page.py`` instead of a ``template.djx``.
-The loader renders the Markdown to a body string, and that body flows through the ancestor layout chain like any other source.
-The page module still supplies context functions and action handlers as usual.
-
-The loader output is substituted into the composed layout and rendered in one Django template pass.
-Any ``{{ ... }}`` or ``{% ... %}`` token inside the Markdown source is evaluated.
-Wrap untrusted prose in ``{% verbatim %}`` blocks inside the loader, or escape the braces before returning the body, when authors should not be able to invoke template tags.
-
-.. seealso::
-
-   The *Custom template loaders* section above for the ``template.md`` loader, and ``examples/markdown-blog`` for a working setup.
-
 System checks
 -------------
 
@@ -622,7 +824,7 @@ The ``check_page_functions`` check inspects every ``page.py`` and reports the fo
    The page module defines a ``render`` attribute that is not callable.
 
 :checkcode:`next.pages.W003`.
-   More than one body source is declared in the same directory, see *Priority resolution*.
+   More than one body source is declared in the same directory, see :ref:`topics-pages-priority`.
 
 The ``check_context_functions`` check looks for keyless ``@context`` callables in the ``page.py`` files under every page root a router serves.
 
@@ -646,6 +848,8 @@ The ``check_template_loaders`` check validates every ``NEXT_FRAMEWORK["TEMPLATE_
 A bad entry is skipped at render time with a debug log only, so run the checks after editing the list.
 
 Run them through ``uv run python manage.py check``.
+
+.. _topics-pages-broken-modules:
 
 Broken page modules
 -------------------

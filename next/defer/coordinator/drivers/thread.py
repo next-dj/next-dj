@@ -5,16 +5,19 @@ import threading
 import time
 from collections import deque
 from collections.abc import Generator
-from concurrent.futures import Future
+from concurrent.futures import Future, InvalidStateError
+from contextlib import suppress
 from functools import partial
 from queue import Empty, SimpleQueue
 from typing import override
 
+from next.bridge.request import wait
 from next.bridge.tasks import StealableTask
 from next.defer.coordinator import runner
-from next.defer.coordinator.machine import Emit, Unit
+from next.defer.coordinator.machine import Emit, Machine, Unit
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Capacity, Lane, ServerKind
+from next.defer.signals import boundary_jobs_cut
 
 from .base import (
     FAILED,
@@ -45,9 +48,9 @@ class ThreadDriver(Driver):
         buffered: bool = False,
     ) -> None:
         """Open the queue every lane reports into, read by the request thread only."""
-        super().__init__(owner, session, ServerKind.WSGI_THREADED)
-        self._buffered = buffered
+        super().__init__(owner, session, ServerKind.WSGI_THREADED, buffered=buffered)
         self._inbox: SimpleQueue[Message] = SimpleQueue()
+        self._arrival: Future[None] = Future()
         self._backlog: deque[Run] = deque()
         self._stealable: deque[StealableTask[None]] = deque()
         self._wake_at = session.deadline + session.caps.write_grace
@@ -57,13 +60,14 @@ class ThreadDriver(Driver):
     def run(self) -> Generator[Emit | Idle, None, None]:
         """Yield the batches, each request for the next one acknowledging the last.
 
-        An `IDLE` comes only after the batch before it was acknowledged, holding none.
+        An `IDLE` comes only after the batch before it was acknowledged, holding none,
+        and the last batch of a cut still comes after the finish.
         """
         self._request_thread = threading.get_ident()
         try:
             self._open()
             self._idle_at = time.monotonic() + self._idle
-            while self._finish is None:
+            while self._emits or self._finish is None:
                 batch: Emit | Idle
                 if self._emits:
                     batch = self._emits.popleft()
@@ -87,6 +91,9 @@ class ThreadDriver(Driver):
             logger.exception(FAILED)
         finally:
             self._close()
+            cut = self._cut(0)
+            if cut is not None:
+                boundary_jobs_cut.send_robust(sender=Machine, **cut)
 
     def _step(self) -> None:
         """Take what arrived, else run, else steal, else wait."""
@@ -156,14 +163,16 @@ class ThreadDriver(Driver):
         return False
 
     def _block(self) -> None:
-        """Wait for a report, the next wake or the idle instant."""
-        until = min(self._wake_at, self._idle_at)
-        try:
-            message = self._inbox.get(timeout=max(0.0, until - time.monotonic()))
-        except Empty:
-            message = None
-        if message is not None:
-            self._receive(message)
+        """Wait for a report, the next wake or the idle instant, serving hops meanwhile.
+
+        A report posted before the wait is armed sits in the inbox, a later one ends it.
+        """
+        arrival: Future[None] = Future()
+        self._arrival = arrival
+        if self._inbox.empty():
+            with suppress(TimeoutError):
+                wait(arrival, until=min(self._wake_at, self._idle_at))
+        self._collect()
         if time.monotonic() >= self._wake_at:
             self._tick()
 
@@ -176,6 +185,8 @@ class ThreadDriver(Driver):
     @override
     def _post(self, message: Message) -> None:
         self._inbox.put(message)
+        with suppress(InvalidStateError):
+            self._arrival.set_result(None)
 
     @override
     def _watch(self, run: Run, work: StealableTask[None]) -> None:

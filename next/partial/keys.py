@@ -14,6 +14,7 @@ from next.wire import (
     DIGEST_ATTR,
     ERROR_ATTR,
     KEY_ATTR,
+    NAV_ATTR,
     SOURCE_ATTR,
     STATE_ATTR,
 )
@@ -105,9 +106,6 @@ FORM_SELECTOR: Final = "form"
 
 TARGET_ATTR: Final = "data-next-target"
 """The attribute naming the zone a form or a more control swaps."""
-
-NAV_ATTR: Final = "data-next-nav"
-"""The author mark of a container whose anchors the active-link pass reads."""
 
 MATCH_ATTR: Final = "data-next-match"
 """The author mark choosing how an anchor matches the current path."""

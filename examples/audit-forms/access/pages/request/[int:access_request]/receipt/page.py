@@ -1,15 +1,14 @@
-from access import services
 from access.models import AccessRequest
-from django.http import Http404, HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse
 
-from next import context, page
+from next import Depends, context, page
 from next.deps import DObject
+from next.djx import Template
 from next.pages import MetadataDict
 
 
-page.transaction(atomic="writes")
-
-RECEIPT = """
+RECEIPT = Template(
+    """
 <div class="mx-auto max-w-xl space-y-6" data-receipt>
   <a href="{% url 'next:page_request_int_access_request_audit' access_request=pk %}"
      class="text-xs text-muted-foreground hover:text-foreground">← Back to the trail</a>
@@ -23,20 +22,22 @@ RECEIPT = """
   <a href="?format=txt" class="text-sm font-medium underline">Download as text</a>
 </div>
 """
+)
+
+
+@context("filed", guard=True)
+def filed(access_request: AccessRequest = Depends("filed_request")) -> AccessRequest:
+    """Admit a zone, an action or a morph of this page for a filed request alone."""
+    return access_request
 
 
 def render(
-    request: HttpRequest, access_request: DObject[AccessRequest]
-) -> str | HttpResponse:
-    """Serve the receipt of a filed request, as a text download on `?format=txt`.
+    request: HttpRequest, access_request: AccessRequest = Depends("filed_request")
+) -> Template | HttpResponse:
+    """Build the receipt of a filed request, as a text download on `?format=txt`.
 
-    The first opening writes one audit row, the transaction opens right before it.
-    The string is template source, so request data reaches it through context only.
+    The template is compiled once, so request data reaches it through context only.
     """
-    if not access_request.is_filed():
-        msg = "No receipt before the backend records the filing."
-        raise Http404(msg)
-    services.issue_receipt(access_request)
     if request.GET.get("format") != "txt":
         return RECEIPT
     response = HttpResponse(

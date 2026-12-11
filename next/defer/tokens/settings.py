@@ -13,8 +13,8 @@ from django.utils.module_loading import import_string
 
 from next.boundaries.options import TOKEN_OVERRIDES
 from next.caches import pure_cache
+from next.conf.durations import MAX_DURATION
 from next.identity import SubjectBinding
-from next.utils import MAX_DURATION
 
 from .binding import build_binding
 from .claims import VERSION, BoundaryClaims, Pairs

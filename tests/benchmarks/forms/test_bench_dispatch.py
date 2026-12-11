@@ -11,10 +11,10 @@ from django.test import RequestFactory
 from next.conf.sentinels import UNSET
 from next.forms import Form
 from next.forms.backends import ActionRegistration, RegistryFormActionBackend
+from next.forms.build import form_action_context_callable
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _form_action_context_callable
-from next.forms.dispatch.permissions import _trees
-from next.forms.dispatch.responses import _normalize_handler_response
+from next.forms.dispatch.permissions import _owners
+from next.forms.dispatch.responses import normalize_handler_response
 from next.forms.origin import OriginMatch, filter_reserved_url_kwargs, resolve_origin
 from next.forms.uid import ORIGIN_FIELD_NAME, validated_origin_path
 from next.pages.access import forget_page_access
@@ -24,7 +24,7 @@ from next.transactions.savepoints import WRITES
 from tests.benchmarks.factories import STAND_IN_PK
 from tests.support import PermissionHolder, QuietHolder, routed
 from tests.support.access import write_guard
-from tests.support.helpers import build_mock_http_request
+from tests.support.helpers import build_http_request
 
 
 if TYPE_CHECKING:
@@ -33,31 +33,22 @@ if TYPE_CHECKING:
     from next.forms.backends import ActionMeta
 
 
-class _RedirectDuck:
-    """Plain `.url` carrier so the bench measures the duck path, not MagicMock."""
-
-    url = "/redirect-target/"
+_HANDLER = "a form action handler"
 
 
 class TestBenchDispatchHelpers:
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_none(self, benchmark) -> None:
-        benchmark(_normalize_handler_response, None)
+        benchmark(normalize_handler_response, None, _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_httpresponse(self, benchmark) -> None:
         response = HttpResponse("ok")
-        benchmark(_normalize_handler_response, response)
+        benchmark(normalize_handler_response, response, _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_normalize_str(self, benchmark) -> None:
-        benchmark(_normalize_handler_response, "hello world")
-
-    @pytest.mark.benchmark(group="forms.dispatch")
-    def test_normalize_redirect_duck(self, benchmark) -> None:
-        raw = _RedirectDuck()
-        benchmark(_normalize_handler_response, raw)
-        assert isinstance(_normalize_handler_response(raw), HttpResponseRedirect)
+        benchmark(normalize_handler_response, "hello world", _HANDLER)
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_filter_reserved_url_kwargs(self, benchmark) -> None:
@@ -68,9 +59,9 @@ class TestBenchDispatchHelpers:
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_resolve_origin_cold(self, benchmark) -> None:
         # A fixed urlconf measures the resolver, not the live test site page count.
-        request = build_mock_http_request(
+        request = build_http_request(
             method="POST",
-            POST={"_next_form_origin": "/items/42/"},
+            POST=QueryDict("_next_form_origin=/items/42/"),
             urlconf="tests.benchmarks.forms.urls_bench",
         )
 
@@ -84,9 +75,9 @@ class TestBenchDispatchHelpers:
 
     @pytest.mark.benchmark(group="forms.dispatch")
     def test_resolve_origin_memoised(self, benchmark) -> None:
-        request = build_mock_http_request(
+        request = build_http_request(
             method="POST",
-            POST={"_next_form_origin": "/items/42/"},
+            POST=QueryDict("_next_form_origin=/items/42/"),
             urlconf="tests.benchmarks.forms.urls_bench",
         )
         first = resolve_origin(request)
@@ -108,6 +99,11 @@ class TestBenchOriginValidation:
 class _BenchForm(Form):
     """Minimal form used by the end-to-end dispatch benches."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = forms.CharField(max_length=32)
 
 
@@ -119,11 +115,8 @@ def _action_request(origin: str, **fields: str) -> HttpRequest:
     """Return an action POST from `origin`, resolved against the fixed bench urlconf."""
     post = QueryDict(mutable=True)
     post.update({**fields, ORIGIN_FIELD_NAME: origin})
-    return build_mock_http_request(
-        method="POST",
-        POST=post,
-        FILES=None,
-        urlconf="tests.benchmarks.forms.urls_bench",
+    return build_http_request(
+        method="POST", POST=post, urlconf="tests.benchmarks.forms.urls_bench"
     )
 
 
@@ -140,6 +133,7 @@ def _declared_action(
             handler=_ok_handler,
             form_class=_BenchForm,
             atomic=atomic,
+            public=True,
         )
     )
     meta = backend.get_meta("bench_action")
@@ -182,6 +176,7 @@ class TestBenchDispatchTransaction:
             handler=_records_the_block,
             form_class=_BenchForm,
             atomic=atomic,
+            public=True,
         )
         backend.register_action(probe)
         probed = backend.get_meta("probe_action")
@@ -207,6 +202,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -233,6 +229,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -260,6 +257,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -291,6 +289,7 @@ class TestBenchDispatchEndToEnd:
                 scope="shared",
                 handler=_ok_handler,
                 form_class=_BenchForm,
+                public=True,
             )
         )
         meta = backend.get_meta("bench_action")
@@ -307,6 +306,11 @@ _BUILD_KWARGS: dict[str, object] = {"prefix": "bench", "initial": {"name": "benc
 
 class _KwargsHookBenchForm(Form):
     """The bench form again, its constructor kwargs coming from the hook."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = forms.CharField(max_length=32)
 
@@ -327,16 +331,16 @@ class TestBenchFormBuild:
 
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_get_form_kwargs(self, benchmark) -> None:
-        build = _form_action_context_callable(_KwargsHookBenchForm)
-        request = build_mock_http_request(method="GET")
+        build = form_action_context_callable(_KwargsHookBenchForm)
+        request = build_http_request(method="GET")
         namespace = benchmark(build, request)
         assert namespace.form.prefix == "bench"
         assert namespace.form.initial == {"name": "bench"}
 
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_factory_function(self, benchmark) -> None:
-        build = _form_action_context_callable(_bench_form_factory)
-        request = build_mock_http_request(method="GET")
+        build = form_action_context_callable(_bench_form_factory)
+        request = build_http_request(method="GET")
         namespace = benchmark(build, request)
         assert namespace.form.prefix == "bench"
         assert namespace.form.initial == {"name": "bench"}
@@ -344,8 +348,8 @@ class TestBenchFormBuild:
     @pytest.mark.benchmark(group="forms.build")
     def test_build_through_get_initial(self, benchmark) -> None:
         """The form without the hook override keeps the plain `get_initial` path."""
-        build = _form_action_context_callable(_BenchForm)
-        request = build_mock_http_request(method="GET")
+        build = form_action_context_callable(_BenchForm)
+        request = build_http_request(method="GET")
         assert _BenchForm._has_get_form_kwargs is False
         namespace = benchmark(build, request)
         assert namespace.form.initial == {}
@@ -388,6 +392,7 @@ def _tree_action(
             scope="shared",
             handler=_ok_handler,
             form_class=_BenchForm,
+            public=True,
         )
     )
     meta = backend.get_meta("bench_action")
@@ -400,6 +405,14 @@ def _tree_post(origin: str) -> HttpRequest:
     return RequestFactory().post(
         "/_next/form/bench/", {"name": "bench", ORIGIN_FIELD_NAME: origin}
     )
+
+
+def _first_dispatch(
+    backend: object, request: HttpRequest, name: str, meta: object
+) -> object:
+    """Dispatch with no grant an earlier round kept, as a request of its own does."""
+    next_of(request).grants = None
+    return FormActionDispatch.dispatch(backend, request, name, meta)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -425,13 +438,11 @@ class TestBenchDispatchUnderTreeAccess:
             assert response.url == "/"
             assert bool(request.user.asked) is (shape != "open")
             request.user = QuietHolder("auth.change_user")
-            benchmark(
-                FormActionDispatch.dispatch, backend, request, "bench_action", meta
-            )
+            benchmark(_first_dispatch, backend, request, "bench_action", meta)
 
     @pytest.mark.benchmark(group="forms.dispatch.access")
     def test_dispatch_after_the_rules_drop(self, tmp_path: Path, benchmark) -> None:
-        """The first dispatch after a reload, which joins the rules over it again."""
+        """The first dispatch after a reload, which reads the owner and its rules again."""
         root = tmp_path / "pages"
         backend, meta = _tree_action(root, "guarded-object")
         request = _tree_post(f"/guarded/{STAND_IN_PK}/")
@@ -439,7 +450,7 @@ class TestBenchDispatchUnderTreeAccess:
 
         def forget() -> tuple[tuple[object, ...], dict[str, object]]:
             forget_page_access()
-            _trees.clear()
+            _owners.clear()
             return (backend, request, "bench_action", meta), {}
 
         with routed(root):
@@ -447,6 +458,4 @@ class TestBenchDispatchUnderTreeAccess:
                 backend, request, "bench_action", meta
             )
             assert isinstance(response, HttpResponseRedirect)
-            benchmark.pedantic(
-                FormActionDispatch.dispatch, setup=forget, rounds=200, iterations=1
-            )
+            benchmark.pedantic(_first_dispatch, setup=forget, rounds=200, iterations=1)

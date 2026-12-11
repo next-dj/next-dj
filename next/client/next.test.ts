@@ -353,8 +353,8 @@ describe("window.Next", () => {
 });
 
 describe("the release handshake", () => {
-  // The reload-once flag of the version guard in assets.ts.
-  const STALE = "next:partial:stale";
+  // Where the leave guard in assets.ts hands the causes of a page to the next one.
+  const LEFT = "next:left";
 
   afterEach(() => {
     sessionStorage.clear();
@@ -363,10 +363,10 @@ describe("the release handshake", () => {
 
   it("boots on a payload naming the protocol of this runtime", () => {
     const navigate = vi.fn();
+    sessionStorage.setItem(LEFT, "1\nrelease");
     win.Next.partial._configure({ navigate });
-    sessionStorage.setItem(STALE, "1");
     win.Next._init({ $protocol: 2 });
-    expect(sessionStorage.getItem(STALE)).toBeNull();
+    expect(sessionStorage.getItem(LEFT)).toBeNull();
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -375,15 +375,27 @@ describe("the release handshake", () => {
     win.Next.partial._configure({ navigate });
     win.Next._init({ $protocol: 3 });
     expect(navigate).toHaveBeenCalledTimes(1);
-    expect(sessionStorage.getItem(STALE)).toBe("1");
+    expect(sessionStorage.getItem(LEFT)).toBe("1\nrelease");
+  });
+
+  it("reports instead of reloading on the page that reload produced", () => {
+    const navigate = vi.fn();
+    const errors = vi.fn();
+    sessionStorage.setItem(LEFT, "1\nrelease");
+    win.Next.partial._configure({ navigate });
+    const off = win.Next.on("partial:error", errors);
+    win.Next._init({ $protocol: 3 });
+    off();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(LEFT)).toBe("0\nrelease");
   });
 
   it("asserts nothing for a payload that names no protocol", () => {
     const navigate = vi.fn();
+    sessionStorage.setItem(LEFT, "1\nrelease");
     win.Next.partial._configure({ navigate });
-    sessionStorage.setItem(STALE, "1");
     win.Next._init({});
-    expect(sessionStorage.getItem(STALE)).toBe("1");
     expect(navigate).not.toHaveBeenCalled();
   });
 
@@ -986,15 +998,15 @@ describe("a streamed page whose reader never ran", () => {
     expect(state("b-2")).toEqual(["ready", null, null]);
   });
 
-  it("leaves the boundaries to a reader that took over the queue", () => {
-    document.documentElement.setAttribute("data-next-streamed", "");
-    window.$nx = [];
-    window.$nx.push = () => 0;
+  it("leaves a page that was not streamed alone", () => {
     window.dispatchEvent(new Event("load"));
     expect(state("b-1")).toEqual(["loading", null, "true"]);
   });
 
-  it("leaves a page that was not streamed alone", () => {
+  // The bundle stays landed for the rest of the file, so this case runs last.
+  it("leaves the boundaries to their bundle once it has landed", () => {
+    document.documentElement.setAttribute("data-next-streamed", "");
+    win.Next._extend("boundaries", () => true, "test");
     window.dispatchEvent(new Event("load"));
     expect(state("b-1")).toEqual(["loading", null, "true"]);
   });

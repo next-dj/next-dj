@@ -18,6 +18,86 @@ Realtime lets the server tell every open page of a topic that a part of it chang
 Each page then reloads that zone through its own guarded request, so a subscriber never receives HTML rendered for someone else.
 Over a WebSocket a page also sends small events and form submissions back to the server.
 
+.. _topics-realtime-first-page:
+
+A first live page
+-----------------
+
+A room page shows a score in a zone, a stream page beside it subscribes to the room's topic, and a button on the page scores a point and publishes a refresh of that zone.
+The root layout renders ``{% collect_scripts %}``, which loads the client runtime, see :doc:`/content/topics/assets/js-context`.
+``rooms`` is an installed app with a migration for its model.
+
+.. code-block:: python
+   :caption: rooms/models.py
+
+   from django.db import models
+
+   class Room(models.Model):
+       code = models.SlugField(unique=True)
+       score = models.PositiveIntegerField(default=0)
+
+.. code-block:: python
+   :caption: rooms/live.py
+
+   from django.http import HttpRequest
+   from rooms.models import Room
+
+   from next.partial import Patches
+   from next.realtime import publish
+
+   def announce(room: Room, request: HttpRequest | None = None) -> None:
+       publish(f"room:{room.code}", Patches(request).refresh(zone="scoreboard"))
+
+.. code-block:: python
+   :caption: rooms/pages/rooms/[slug:code]/page.py
+
+   from django.db.models import F
+   from django.http import HttpRequest, HttpResponseRedirect
+   from django.shortcuts import get_object_or_404
+   from rooms.live import announce
+   from rooms.models import Room
+
+   from next import action, context
+   from next.forms import redirect_to_origin
+   from next.urls import DUrl
+
+   @context("room")
+   def room(code: DUrl[str]) -> Room:
+       return get_object_or_404(Room, code=code)
+
+   @action("score_point")
+   def score_point(code: DUrl[str], request: HttpRequest) -> HttpResponseRedirect:
+       scored = get_object_or_404(Room, code=code)
+       Room.objects.filter(pk=scored.pk).update(score=F("score") + 1)
+       announce(scored, request)
+       return redirect_to_origin(request)
+
+.. code-block:: jinja
+   :caption: rooms/pages/rooms/[slug:code]/template.djx
+
+   {% zone "scoreboard" %}<p>{{ room.score }}</p>{% endzone %}
+   {% form "score_point" %}<button type="submit">Score</button>{% endform %}
+   <div data-next-stream="/rooms/{{ room.code }}/stream/"></div>
+
+.. code-block:: python
+   :caption: rooms/pages/rooms/[slug:code]/stream/page.py
+
+   from django.http import HttpRequest
+
+   from next.realtime import TopicStream
+   from next.urls import DUrl
+
+   def render(request: HttpRequest, code: DUrl[str]) -> TopicStream:
+       return TopicStream(request, f"room:{code}")
+
+``DUrl[str]`` reads the ``code`` segment of the URL, see :doc:`/content/topics/dependency-injection`.
+Create a room in the shell, open ``/rooms/<code>/`` in two tabs, and press the button in one of them.
+The other tab fetches its ``scoreboard`` zone again through its own request, and the tab that pressed skips the echo of its own update because the action passes its request.
+
+A ``post_save`` receiver or a background task calls ``announce(room)`` without a request, because a ``refresh`` needs none.
+A process outside the server, such as a task worker or ``manage.py shell``, reaches the open pages only through a shared broker, see :ref:`howto-realtime-several-workers`.
+This runs on the development server over SSE with no further setting, and :doc:`/content/howto/stream-live-updates-with-sse` adds a form with fields and an ``authorize`` callback.
+
 How one update travels
 ----------------------
 
@@ -52,8 +132,8 @@ A form whose action opts in with ``transport="any"`` submits through the same so
        Page-->>Tab: zone HTML
        Tab->>Stream: upstream event or tunneled form, WebSocket only
 
-SSE, WebSocket, and Django Channels
------------------------------------
+SSE and WebSocket
+-----------------
 
 .. list-table::
    :header-rows: 1
@@ -75,12 +155,44 @@ SSE, WebSocket, and Django Channels
      - The fallback every stream keeps.
      - Preferred when the process mounts it, with SSE taking over when negotiation or the socket fails.
 
-Both transports carry the same frames, apply the same access rules, and share one broker, so a page does not choose between them in code.
+The transports carry the same frames, apply the same access rules, and share one broker, so a page does not choose between them in code.
+
+.. _topics-realtime-channels:
+
+Compared with Django Channels
+-----------------------------
 
 next.dj neither uses nor requires Django Channels.
 Its WebSocket runs on plain ASGI and loads the Django session itself, and topics travel through the next.dj broker rather than a channel layer.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Concern
+     - Django Channels
+     - next.dj realtime
+   * - Server code for one live page
+     - A consumer class, a route in the ASGI router, and a group join and leave per connection.
+     - A stream page whose ``render`` returns ``TopicStream``.
+   * - Access check
+     - Written in the consumer, usually in ``connect``.
+     - The access rule and guards of the stream page, then the ``authorize`` callback while the stream stays open.
+   * - What a subscriber receives
+     - Whatever the consumer sends, rendered for each connection or once for the group.
+     - Patch instructions, and for a ``refresh`` the HTML its own guarded request renders.
+   * - Fan-out across processes
+     - A channel layer, such as ``channels_redis``.
+     - ``RedisBroker``.
+   * - Without a WebSocket
+     - An HTTP consumer the project writes.
+     - SSE on the same stream URL, under WSGI or ASGI.
+
+Channels fits better where a project needs its own protocol over the socket, such as binary frames, state that lives in a consumer for the length of a connection, or a message a worker addresses to one connection.
+The next.dj socket speaks only its own frames, for topics, upstream events, and tunneled form actions.
 A project that already routes WebSockets with Channels mounts ``WebSocketApp`` as one route of its own router, as :ref:`howto-stream-over-websockets-router` shows.
 It can instead wrap its whole router in ``next.realtime.application``, which serves ``WS_PATH`` itself and passes every other WebSocket path and the lifespan to the router.
+Its consumers and channel layer keep running unchanged beside the next.dj socket, and a consumer reaches next.dj pages by awaiting ``apublish`` on a topic.
 
 Where to start
 --------------
@@ -104,18 +216,6 @@ Both return the numbered ``Message`` once they have published, and a deferred ``
 A payload the topics reject raises ``TopicPayloadError``.
 A malformed topic name or a topic in the reserved ``next:`` namespace raises ``InvalidTopicError``.
 
-.. code-block:: python
-   :caption: rooms/signals.py
-
-   from django.http import HttpRequest
-   from rooms.models import Room
-
-   from next.partial import Patches
-   from next.realtime import publish
-
-   def announce(request: HttpRequest, room: Room) -> None:
-       publish(f"room:{room.code}", Patches(request).refresh(zone="scoreboard"))
-
 The request ID from a request-bound ``Patches`` builder is attached automatically.
 This lets the browser ignore the update produced by its own successful action.
 An explicit ``echo_of`` value on the builder takes precedence.
@@ -132,21 +232,9 @@ When the broker fails after the commit, Django logs the exception under the call
 Subscribe from an authorized page
 ---------------------------------
 
-Return ``TopicStream`` from a page's ``render`` function.
+Return ``TopicStream`` from a page's ``render`` function, as the stream page of `A first live page`_ does.
 The page's regular access checks and dependency resolution run before the stream opens.
 
-.. code-block:: python
-   :caption: rooms/pages/rooms/[slug:code]/stream/page.py
-
-   from django.http import HttpRequest
-
-   from next.realtime import TopicStream
-   from next.urls import DUrl
-
-   def render(request: HttpRequest, code: DUrl[str]) -> TopicStream:
-       return TopicStream(request, f"room:{code}")
-
-``DUrl[str]`` reads the ``code`` segment of the URL, see :doc:`/content/topics/dependency-injection`.
 The backend subscription is selected from the request's WSGI or ASGI type.
 The broker wait timeout is the heartbeat interval of the transport, ``SSE.HEARTBEAT_SECONDS`` for SSE and ``REALTIME['HEARTBEAT']`` for a WebSocket, 25 seconds each by default.
 The rest of this page calls either one the heartbeat.
@@ -161,44 +249,73 @@ A dotted path is imported when the stream is built and reaches a WebSocket ticke
 Returning ``None`` suppresses the message for that subscriber.
 A transform that raises or returns an unsafe payload suppresses the message the same way and logs the topic and the ``seq`` on ``next.realtime.delivery``, on a live message and on a replayed one alike.
 ``transform`` may be a plain function, an ``async def`` function, or an object whose ``__call__`` is either.
-An async stream or a WebSocket awaits an async transform on the event loop and runs a sync one on the shared thread pool.
+An async stream or a WebSocket awaits an async transform on the event loop and runs a sync one on the ``REALTIME['WORKER_POOL']`` threads.
 A sync stream under WSGI runs an async transform to completion through ``async_to_sync``.
+
+.. _topics-realtime-access:
 
 Access while a stream is open
 -----------------------------
 
-The page guard runs once, when the stream opens.
-An optional ``authorize(user, topic)`` callback on ``TopicStream`` keeps watching the grant afterwards on both transports.
-``authorize`` is a synchronous callable that returns ``True`` to grant the topic, and any other value, a truthy one or an ``async def`` coroutine included, denies it.
-Each live connection rechecks the session behind it and calls ``authorize`` for every topic at most once per heartbeat interval.
+Access to an open stream rests on these rules, on every transport.
+
+- The page guard runs once, when the stream opens.
+- An optional ``authorize(user, topic)`` callback on ``TopicStream`` rechecks each topic at most once per heartbeat interval.
+- A revoked session or a denied topic ends the stream within about two heartbeat intervals, plus the time the transform and the callback take.
+
+``authorize`` is a synchronous callable that returns ``True`` to grant the topic.
+Any other value denies it, a truthy one or an ``async def`` coroutine included.
+Each live connection also rechecks the session behind it.
 The session counts as revoked when it was deleted, flushed, rotated, logged out, or now loads a different or inactive user.
+A recheck runs when a broker message or a heartbeat arrives after the interval has elapsed.
 
 Revocation needs a session that was live when the stream opened.
 An anonymous request whose cookie names a session that no longer exists drops that binding at open and streams anonymously, so only the page guard and ``authorize`` decide.
 An authenticated request without a live session at open counts as revoked straight away.
 
-A recheck runs when a broker message or a heartbeat arrives after the interval has elapsed.
-A revocation is therefore noticed within about two heartbeat intervals, plus the time the transform and the callback take.
+How a denied stream ends
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-Over SSE a topic denial by ``authorize`` ends the stream with a terminal ``next-end`` frame whose data is ``{"code":"auth"}``, and the browser stops reconnecting that stream.
-A revoked session ends the SSE stream without that frame, so the ``EventSource`` reconnects with the current cookie and the page guard decides, a ``403`` stopping it for good.
-Over WebSocket a denial sends ``{"type":"error","code":"auth"}`` and closes the socket with ``4401`` for a session problem or ``4403`` for a topic denial.
-The client then falls back to SSE, where the same rules apply, after one fresh negotiation when the close was ``4401``.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Cause
+     - SSE
+     - WebSocket
+   * - ``authorize`` denies a topic
+     - A terminal ``next-end`` frame whose data is ``{"code":"auth"}``.
+       The browser stops reconnecting that stream.
+     - The ``{"type":"error","code":"auth"}`` frame and close code ``4403``.
+       The client falls back to SSE, where the same rules apply.
+   * - The session is revoked
+     - The stream ends without a frame.
+       The ``EventSource`` reconnects with the current cookie and the page guard decides, a ``403`` stopping it for good.
+     - The ``{"type":"error","code":"auth"}`` frame and close code ``4401``.
+       The client negotiates once more and falls back to SSE when the close repeats.
+
+.. _topics-realtime-tickets:
+
+WebSocket tickets
+~~~~~~~~~~~~~~~~~
 
 When the process mounts a ``WebSocketApp``, the client can negotiate a WebSocket through this same guarded stream URL.
 The signed ticket binds the current session to the topics, transform, and importable ``authorize`` callback chosen by the page.
+A stream without a stable, importable ``authorize`` callback answers negotiation with ``406`` and stays on SSE.
 The client sends the ticket in its first WebSocket frame and never in the URL.
-The first handshake does not consume the ticket, so it stays valid for every handshake until ``REALTIME['TICKET_MAX_AGE']`` elapses.
-A ticket grants at most 64 topics and lives ``TICKET_MAX_AGE`` seconds, 60 by default and at most 600.
-A stream over more topics stays on SSE.
-It is signed from ``SECRET_KEY`` and also verifies under ``SECRET_KEY_FALLBACKS``, so a rotation that keeps the old key as a fallback leaves outstanding tickets valid, and dropping the old key invalidates them.
-The socket checks the request Origin before it accepts, and it rechecks the session and topic access before joining the broker and during the connection.
+
+- The first handshake does not consume the ticket, so it stays valid for every handshake until ``REALTIME['TICKET_MAX_AGE']`` elapses.
+- A ticket grants at most 64 topics and lives ``TICKET_MAX_AGE`` seconds, 60 by default and at most 600, and a stream over more topics stays on SSE.
+- A ticket is signed from ``SECRET_KEY`` and also verifies under ``SECRET_KEY_FALLBACKS``, so a rotation that keeps the old key as a fallback leaves outstanding tickets valid and dropping it invalidates them.
+- The socket checks the request Origin before it accepts, and it rechecks the session and topic access before joining the broker and during the connection.
+
 WebSocket works best with a session engine that stores sessions on the server, and :checkcode:`next.realtime.W002`, logged by ``WebSocketApp`` at startup, flags the signed-cookie engine under the default ticket binding, see `The signed-cookie session engine`_.
 The socket loads its session from the cookie at the handshake and on every recheck, so a session cache that evicts live entries closes sockets with ``4401``.
 Size the session cache for the open connections, or use the ``db`` or ``cached_db`` engine.
 
-WebSocket is optional and SSE remains the fallback.
-A stream without a stable, importable ``authorize`` callback answers negotiation with ``406`` and stays on SSE.
+A negotiation writes to the session store.
+Under the default ``SessionBinding`` a visitor without a live session gets a new session and its cookie, so every anonymous visitor who negotiates a WebSocket adds an entry to the store.
+``SignedCookieBinding`` stores nothing on the server and sets a signed ``next_visitor`` cookie for an anonymous visitor instead, see `The signed-cookie session engine`_.
 
 .. _topics-realtime-signed-cookie:
 
@@ -213,7 +330,7 @@ The signed-cookie session engine works with the default ticket binding only in p
   The socket closes with ``4401`` and the client continues over SSE.
 - A signed cookie stays valid after logout until ``SESSION_COOKIE_AGE`` passes, so logging out leaves an open socket running, and only a password change or an inactive user revokes its session.
 
-Setting ``NEXT_FRAMEWORK['REALTIME']['TICKET_BINDING']`` to ``"next.realtime.SignedCookieBinding"`` removes the first two limits.
+Setting ``NEXT_FRAMEWORK['REALTIME']['TICKET_BINDING']`` to ``"next.realtime.SignedCookieBinding"`` removes the first and the second limit.
 It binds a signed-in user by primary key and auth hash and an anonymous visitor by a signed cookie.
 Neither changes when the engine re-signs the session.
 The third limit stays, because the signed cookie holds nothing on the server to delete.
@@ -221,7 +338,7 @@ The binding needs no server-side session engine.
 Next to one it never rechecks the stored session, so :checkcode:`next.realtime.W006` suggests ``SessionBinding`` there.
 A project with another source of identity writes a binding of its own, see :doc:`/content/howto/bind-tickets-to-your-own-identity`.
 
-The ``db``, ``cache``, ``cached_db``, and ``file`` engines avoid all three with the default binding.
+The ``db``, ``cache``, ``cached_db``, and ``file`` engines avoid all of these limits with the default binding.
 
 Sequences and epochs
 --------------------
@@ -275,13 +392,40 @@ If a broker loses a topic's whole record, epoch and counter together as an evict
 It does not make broker delivery durable if the broker is unavailable after commit.
 Client disconnect also does not roll back a completed mutation or stop a synchronous ORM operation that is already running.
 
+.. _topics-realtime-cost:
+
+What a publication costs
+------------------------
+
+A ``refresh`` costs one zone GET per open subscriber tab, so the zone traffic of a topic is its subscriber count times its publication rate.
+Each GET runs the access rule, the guards, and the context of the page as a visit does, which is the price of never sending one visitor's HTML to another.
+
+The client sends the GET as the frame arrives, with no jitter and no delay.
+A random delay would make every tab show the change late to soften a burst that only a large topic causes.
+The server sheds that burst instead, as the end of this section describes.
+A newer refresh of the same zone in one tab cancels the GET still in flight, although the server may already be rendering it.
+A hidden tab holds no stream and fetches nothing until it shows again, see `Known limitations`_.
+
+These choices lower the cost.
+
+- Publish once per change set, after a bulk update rather than once per row.
+- Give a topic the narrowest audience, such as one room rather than every room, so a publication reaches only the pages that show the change.
+- Refresh the smallest zone that shows the change.
+- Return ``None`` from ``transform`` for a subscriber whose page the change does not touch, which costs it a ``next-skip`` frame and no GET.
+- Publish an ``event`` that carries the data itself when every subscriber may see it, and update the page from a listener, which costs no GET.
+
+``ROUTER["SHED"]`` names the backend that answers a zone read ``429`` with ``Retry-After`` before it renders and sends ``zone_shed``.
+The default ``LoadShed`` sheds while the boundary job queue is behind, see :doc:`/content/deployment/boundaries`.
+A project without deferred boundaries names its own ``ZoneShed`` subclass to shed by another measure, see :ref:`ref-router`.
+:ref:`deployment-capacity` lists the signals that show this load.
+
 Replay after a reconnect
 ------------------------
 
-Both shipped brokers keep the newest messages of each topic in a bounded log, sized by ``NEXT_FRAMEWORK['REALTIME']['REPLAY']``.
+The shipped brokers keep the newest messages of each topic in a bounded log, sized by ``NEXT_FRAMEWORK['REALTIME']['REPLAY']``.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -363,7 +507,7 @@ Members and privacy
 ``identify(user, topic, subject)`` returns a mapping of JSON values that describes the user to the other subscribers, or ``None`` to attend without a description.
 It runs once per topic when the connection opens, with the session user of the request, and under ASGI it runs on the shared worker pool, so it may query the database.
 ``subject`` is the opaque id of the browser's user or visitor, the same string ``Upstream.subject`` holds, so an anonymous visitor can be named too.
-It stays the same across reconnects and on both transports, and under ``SignedCookieBinding`` a guest keeps the visitor cookie's subject across reloads.
+It stays the same across reconnects and on every transport, and under ``SignedCookieBinding`` a guest keeps the visitor cookie's subject across reloads.
 It is empty when the request carries no session or visitor cookie, and an ``identify`` that takes only ``(user, topic)`` is called without the subject.
 
 .. code-block:: python
@@ -381,10 +525,15 @@ It is empty when the request carries no session or visitor cookie, and an ``iden
 .. code-block:: python
    :caption: rooms/pages/rooms/[slug:code]/stream/page.py
 
+   from django.http import HttpRequest
+
+   from next.realtime import TopicStream
+   from next.urls import DUrl
+
    def render(request: HttpRequest, code: DUrl[str]) -> TopicStream:
        return TopicStream(request, f"room:{code}", presence="rooms.presence.identify")
 
-Privacy rests on two rules, because no transform touches a snapshot.
+Privacy rests on the rules that follow, because no transform touches a snapshot.
 The ``members`` list reaches only subscribers that identify their own members, and the stream cuts it from every ``next:presence`` event it sends to any other subscriber, a counter stream or one without presence alike.
 Whatever ``identify`` returns is exactly what those identifying subscribers see, so it is the privacy boundary of presence.
 Return only what each watcher may see of the others, and leave out e-mail addresses, primary keys, and anything private.
@@ -401,7 +550,7 @@ The canonical JSON of the mapping, with sorted keys, is the identity of a member
 Two different people who return the same mapping merge too, so add a distinguishing public key such as a handle when names can repeat.
 A connection whose ``identify`` returned ``None`` counts alone.
 The counter mode counts connections, so two tabs of one user count twice.
-A topic that mixes both kinds of stream adds the counters of the two.
+A topic that mixes member and counter streams adds their counters.
 
 ``REALTIME['PRESENCE']['SIZE']`` caps how many members one event lists, ``100`` by default, and the ``count`` stays exact beyond it.
 A ``SIZE`` of ``0`` sends the count alone.
@@ -521,11 +670,11 @@ The ``upstream_received`` signal fires before each handler runs, with the handle
 Discovery
 ~~~~~~~~~
 
-The ``next`` application imports the ``realtime`` module of every installed application at startup, after every ``forms.py`` and before any ``signals.py``, the way Django's admin finds ``admin.py``, so handlers register by being defined there.
+The ``next`` application imports the ``realtime`` module of every installed application outside Django and next.dj at startup, after every ``forms.py`` and before any ``signals.py``, the way Django's admin finds ``admin.py``, so handlers register by being defined there.
 ``NEXT_FRAMEWORK["REALTIME"]["HANDLERS"]`` replaces that search with an explicit list of dotted module names, and an empty list imports nothing.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -554,8 +703,8 @@ A frame over the budget is refused with ``limit``, and three refusals in a row c
 An event past ``CONCURRENCY`` is refused with ``limit`` as well and never counts toward ``4429``.
 A timeout does not interrupt a synchronous handler, its thread runs on until the handler returns.
 Its ``CONCURRENCY`` slot and its pool thread stay busy for that time, so the side effects of a handler acknowledged as ``timeout`` may still land.
-The handler pool holds ``min(32, os.cpu_count() + 4)`` threads for the whole process, and one connection runs synchronous handlers on at most half of them.
-An event for a synchronous handler that finds no free thread in either bound is refused with ``limit`` instead of waiting in a queue, and never counts toward ``4429``.
+The handler pool holds ``REALTIME['HANDLER_POOL']['SIZE']`` threads for the whole process, ``min(32, os.cpu_count() + 4)`` by default, and one connection runs synchronous handlers on at most ``SHARE`` of them, a quarter of the pool by default.
+An event for a synchronous handler that finds no free thread waits its turn, and freed threads go to the waiting connections in rotation, so a busy connection never starves another.
 Long work belongs in an asynchronous handler, whose timeout cancels it, or in a task queue the handler hands the work to.
 A client that throttles its own sends, a typing indicator at most every few hundred milliseconds, never reaches that code.
 
@@ -563,9 +712,12 @@ What the framework does not cap
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Frame size, frame count, upstream rate, and tunnel limits apply per connection.
-The number of open WebSocket and SSE connections per user, address, or process is not capped by next.dj.
+``REALTIME['CONNECTIONS']`` caps the WebSockets one process serves through ``MAX``, no cap by default, and paces handshakes through ``RATE`` and ``BURST``.
+A socket past either bound gets a ``busy`` frame with a jittered ``retry`` delay and closes with ``1013``.
+
+SSE streams and connections per user or address are not capped by next.dj.
 The proxy, the operating system limit on open file descriptors, and the connection limit of the broker own that bound.
-See :doc:`/content/security/overview` and :doc:`/content/deployment/wsgi-asgi`.
+See :doc:`/content/security/realtime` and :doc:`/content/deployment/wsgi-asgi`.
 
 Send from the page
 ~~~~~~~~~~~~~~~~~~
@@ -605,6 +757,9 @@ The id names one socket only and reveals nothing about the session or the user.
 .. code-block:: python
    :caption: rooms/realtime.py
 
+   from next.partial import Patches
+   from next.realtime import Upstream, apublish, on
+
    @on("room:{code}", "typing")
    async def typing(upstream: Upstream) -> None:
        detail = {"who": str(upstream.user), "from": upstream.connection}
@@ -639,11 +794,10 @@ The tunnel is opt-in per action.
    from django.http import HttpRequest
    from rooms.models import ChatMessage
 
-   import next.forms
-   from next.forms import redirect_to_origin
+   from next.forms import CharField, Form, redirect_to_origin
 
-   class MessageForm(next.forms.Form):
-       body = next.forms.CharField()
+   class MessageForm(Form):
+       body = CharField()
 
        class Meta:
            transport = "any"

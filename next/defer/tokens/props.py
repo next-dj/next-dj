@@ -22,6 +22,7 @@ from next.defer.errors import (
     BoundaryValueError,
 )
 from next.defer.markers import TokenRejection
+from next.deps.introspect import union_arms
 
 from .claims import Pairs, Scalar, Wire
 
@@ -62,13 +63,6 @@ def _refused(name: str, annotation: object) -> BoundaryPropsError:
     )
 
 
-def _arms(annotation: object) -> tuple[object, ...] | None:
-    """Return the arms of a union annotation, `None` for any other annotation."""
-    if isinstance(annotation, types.UnionType):
-        return typing.get_args(annotation)
-    return None
-
-
 def _single(name: str, annotation: object, *, models: bool) -> type:
     """Return the scalar class or, where `models` allows, the model an annotation is."""
     if any(annotation is scalar for scalar in _SCALARS):
@@ -87,7 +81,7 @@ def _spec(name: str, annotation: object) -> _Spec:
     """Read what one prop annotation accepts, refusing every other shape."""
     if annotation is None or annotation is _NONE:
         return _Spec(_NONE)
-    arms = _arms(annotation)
+    arms = union_arms(annotation)
     if arms is not None:
         rest = [arm for arm in arms if arm is not _NONE]
         if len(rest) != 1 or len(rest) == len(arms):

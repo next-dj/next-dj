@@ -1,6 +1,13 @@
 import pytest
 
-from next.transactions.statements import StatementKind, statement_kind
+from next.transactions.statements import (
+    HELD_CHARS,
+    SavepointAction,
+    StatementKind,
+    _classified,
+    savepoint_action,
+    statement_kind,
+)
 
 
 class TestStatementKind:
@@ -226,3 +233,45 @@ class TestAmbiguousText:
     )
     def test_kind(self, sql: str, kind: StatementKind) -> None:
         assert statement_kind(sql) is kind
+
+
+class TestHeldKinds:
+    """A text an ORM repeats is lexed once, a long one every time."""
+
+    def test_a_repeated_text_is_held(self) -> None:
+        sql = "SELECT 1 FROM held_kinds"
+        assert statement_kind(sql) is StatementKind.READ
+        hits = _classified.cache_info().hits
+        assert statement_kind(sql) is StatementKind.READ
+        assert _classified.cache_info().hits == hits + 1
+
+    def test_a_long_text_is_never_held(self) -> None:
+        sql = "SELECT " + ", ".join(["1"] * HELD_CHARS)
+        size = _classified.cache_info().currsize
+        assert statement_kind(sql) is StatementKind.READ
+        assert _classified.cache_info().currsize == size
+
+
+class TestSavepointAction:
+    """A savepoint statement names its action and its savepoint as the server reads."""
+
+    @pytest.mark.parametrize(
+        ("sql", "found"),
+        [
+            ('SAVEPOINT "s1_x1"', (SavepointAction.OPEN, "s1_x1")),
+            ('RELEASE SAVEPOINT "s1_x1"', (SavepointAction.RELEASE, "s1_x1")),
+            ("release Sp;", (SavepointAction.RELEASE, "sp")),
+            ('ROLLBACK TO SAVEPOINT "s1_x1"', (SavepointAction.ROLLBACK, "s1_x1")),
+            ("rollback work to sp", (SavepointAction.ROLLBACK, "sp")),
+            ('SAVEPOINT "a""b"', (SavepointAction.OPEN, 'a"b')),
+            (b"SAVEPOINT x", (SavepointAction.OPEN, "x")),
+        ],
+    )
+    def test_a_savepoint_statement_is_read(
+        self, sql: object, found: tuple[SavepointAction, str]
+    ) -> None:
+        assert savepoint_action(sql) == found
+
+    @pytest.mark.parametrize("sql", ["SELECT 1", "ROLLBACK", "COMMIT", None, b"\xff"])
+    def test_any_other_statement_is_none(self, sql: object) -> None:
+        assert savepoint_action(sql) is None

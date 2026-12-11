@@ -11,17 +11,13 @@ from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Final, cast
 
-from django.http import HttpResponse
-
 from next.conf.router import router_enabled
 from next.intercept import intercepts
 from next.lifecycle import Gate, ResponseSource, Share
-from next.pages.responses import never_store
-from next.partial.headers import SEC_FETCH_SITE, partial_intent, set_partial_vary
+from next.partial.headers import partial_intent, set_partial_vary
 from next.partial.intercept import pick_intercept
 from next.partial.lifecycle import stream_of
 from next.requests import RequestKind, depth_of, purpose_of
-from next.utils import request_header
 
 from . import navigation
 from .declarations import page_router
@@ -33,6 +29,7 @@ from .navigation import (
     navigation_envelope,
     origin_vary,
     page_marking,
+    refused_foreign,
     refused_prefetch,
     visit_envelope,
     zone_marking,
@@ -55,8 +52,6 @@ if TYPE_CHECKING:
 
 
 NAME: Final = "router"
-_FORBIDDEN: Final = 403
-_SAME_ORIGIN: Final = "same-origin"
 _UNMARKED: Final[AbstractContextManager[None]] = nullcontext()
 
 type Fixed = Callable[[], Mapping[str, tuple[str, str | None]]]
@@ -209,11 +204,12 @@ def _navigation_finished(
 ) -> HttpResponseBase:
     """Finish a navigation answer, passing on a response its `render()` returned.
 
-    A redirect reaches the router's fetch and anything else loads hard.
+    A redirect reaches the router's fetch, an error page lands as an envelope and any
+    other response loads hard.
     """
     request = call.request
     if call.source is ResponseSource.BUILT:
-        if navigation.redirects(response):
+        if navigation.redirects(response) or navigation.errs(response):
             return navigation.passed(response, request)
         return navigation.stamp(navigation.answered(visit_envelope(request)), request)
     held = _navigation(call)
@@ -271,30 +267,22 @@ def _zone_finished(
     return navigation.stamp(response, call.request)
 
 
-def _cross_site(request: HttpRequest) -> bool:
-    """Whether the browser reports the request as made from another site."""
-    site = request_header(request, SEC_FETCH_SITE)
-    return site is not None and site != _SAME_ORIGIN
-
-
 def _gated(call: PageCall) -> HttpResponseBase | None:
     """Answer a navigation that needs no render, `None` to render the page.
 
     Another site, a stale version, a layer, an opt-out, a busy pool or `//` stops it.
     """
     request, file_path = call.request, call.file_path
-    if _cross_site(request):
-        refused = HttpResponse(b"", status=_FORBIDDEN)
-        never_store(refused)
-        set_partial_vary(refused)
-        return refused
+    intent = partial_intent(request)
+    if intent.cross_site:
+        return refused_foreign()
     conflict: HttpResponseBase | None = navigation.stale(request)
     if conflict is None:
         conflict = navigation.intercepted(request, file_path)
     if conflict is not None:
         return conflict
     options = page_router(file_path)
-    if partial_intent(request).prefetch:
+    if intent.prefetch:
         if not (options.prefetch and options.navigate):
             return refused_prefetch()
         lagging = navigation.shed(request, file_path)
@@ -306,18 +294,22 @@ def _gated(call: PageCall) -> HttpResponseBase | None:
 
 
 def _zone_gated(call: PageCall) -> HttpResponseBase | None:
-    """Answer a zone prefetch its page refuses or a busy pool sheds, else `None`.
+    """Answer a zone request from another site, a refused prefetch or a shed read.
 
     A layer prefetch renders what the layer would, so a serving intercept may refuse.
+    A busy pool sheds every safe zone read, and a mutation always goes through.
     """
     request, file_path = call.request, call.file_path
     intent = partial_intent(request)
-    if intent.prefetch is None:
+    if intent.cross_site:
+        return refused_foreign()
+    if intent.prefetch is not None:
+        rule = pick_intercept(file_path, intent.zones)
+        served = file_path if rule is None else rule.file
+        if not (page_router(file_path).prefetch and page_router(served).prefetch):
+            return refused_prefetch()
+    elif not intent.safe:
         return None
-    rule = pick_intercept(file_path, intent.zones)
-    served = file_path if rule is None else rule.file
-    if not (page_router(file_path).prefetch and page_router(served).prefetch):
-        return refused_prefetch()
     return navigation.shed(request, file_path)
 
 
@@ -347,7 +339,7 @@ class RouterParticipant:
         return _claimed
 
     def gate(self, kind: RequestKind) -> Gate | None:
-        """Return the gate of a navigation and of a zone prefetch."""
+        """Return the gate of a navigation and of a zone request."""
         return _GATES.get(kind)
 
     def share(self, facts: PageFacts) -> Share | None:

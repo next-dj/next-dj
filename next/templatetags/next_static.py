@@ -11,13 +11,13 @@ from django import template
 from django.template.base import Node, NodeList
 from django.utils.safestring import SafeString
 
-from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static import (
-    StaticAsset,
-    StaticCollector,
+from next.assets import (
+    AssetCollector,
+    CollectedAsset,
     default_placeholders,
-    get_static_manager,
+    get_asset_manager,
 )
+from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 
 
 if TYPE_CHECKING:
@@ -90,24 +90,24 @@ def asset(context: template.Context, reference: str, *, version: object = None) 
     """
     if not isinstance(reference, str) or not reference:
         return ""
-    manager = get_static_manager()
+    manager = get_asset_manager()
     request = cast("HttpRequest | None", context.get(REQUEST_KEY))
     url = manager.resolve_url(reference)
     return manager.asset_url(url, request=request, version=version)
 
 
 def _register_asset(context: template.Context, url: str, kind: str) -> None:
-    """Prepend an asset to the render's ``StaticCollector`` when context carries one.
+    """Prepend an asset to the render's ``AssetCollector`` when context carries one.
 
     URL-tag assets are shared dependencies, so they go ahead of co-located files.
     """
     if not isinstance(url, str) or not url:
         return
     collector = context.get(COLLECTOR_KEY)
-    if not isinstance(collector, StaticCollector):
+    if not isinstance(collector, AssetCollector):
         return
-    resolved = get_static_manager().resolve_url(url)
-    collector.add(StaticAsset(url=resolved, kind=kind), prepend=True)
+    resolved = get_asset_manager().resolve_url(url)
+    collector.add(CollectedAsset(url=resolved, kind=kind), prepend=True)
 
 
 class _InlineAssetNode(Node):
@@ -125,13 +125,13 @@ class _InlineAssetNode(Node):
     def render(self, context: template.Context) -> str:
         """Render the body, register the HTML on the collector, and emit nothing."""
         collector = context.get(COLLECTOR_KEY)
-        if not isinstance(collector, StaticCollector):
+        if not isinstance(collector, AssetCollector):
             return ""
         body = self.nodelist.render(context)
         stripped = body.strip()
         if not stripped:
             return ""
-        collector.add(StaticAsset(url="", kind=self.kind, inline=stripped))
+        collector.add(CollectedAsset(url="", kind=self.kind, inline=stripped))
         return ""
 
 

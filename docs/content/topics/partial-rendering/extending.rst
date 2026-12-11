@@ -5,8 +5,10 @@ Extending the protocol
 
 The protocol is closed by design.
 The server authors every verb and the client never invents one, so a page cannot be asked to do anything the server did not name.
-Three seams open that protocol to an application without forking the runtime.
+Seams open that protocol to an application without forking the runtime.
 A custom verb, a server-pushed context value, and a server-fired event each ride the same envelope and the same apply pipeline as the built-ins.
+Another seam replaces the wire format itself with a protocol backend of the project's own.
+Every name these seams use is documented under :doc:`/content/ref/index`, mainly in :doc:`/content/ref/partial` and :doc:`/content/ref/client`, so each one is public API as :doc:`/content/misc/project-status` defines it.
 
 .. contents::
    :local:
@@ -63,7 +65,7 @@ Supply the handler on the client through a co-located asset.
 The handler receives the patch and an apply context.
 The patch carries the payload fields the server authored, here ``patch.count``.
 The context exposes ``dispatch`` for an event on the ``Next.on`` bus, ``mergeContext`` for a context merge, and ``root`` for the document.
-It also exposes ``dev`` for the runtime's dev mode, which follows Django ``DEBUG`` and is described in the Client runtime section of :doc:`reference`.
+It also exposes ``dev`` for the runtime's dev mode, which follows Django ``DEBUG`` and is described in :ref:`ref-partial-protocol-dev`.
 Registering the handler at load time is safe, because ``defineOp`` records a handler rather than scanning the DOM.
 
 The envelope carries the custom verb beside the built-ins.
@@ -86,6 +88,7 @@ Pushing context
 
 The ``context`` verb merges named values into ``window.Next.context`` and fires ``context-updated``.
 A value is pushed by the name of a registered ``serialize=True`` provider on the origin page, so the wire carries plain data the same serializer produced on the full render.
+The examples of this section share one ``cart/page.py``, and ``Cart`` stands for a model of the project with a ``for_request()`` lookup scoped to the visitor.
 
 .. code-block:: python
    :caption: cart/page.py
@@ -112,7 +115,7 @@ A value is pushed by the name of a registered ``serialize=True`` provider on the
 A name that is not a ``serialize=True`` provider of the origin page raises ``UnknownContextNameError``, so the verb cannot smuggle an arbitrary value past the provider contract.
 The reserved keys of the init payload, ``$csrf``, ``$dev``, ``$chunks``, ``$realtime``, ``$scripts``, ``$consent``, ``$stream``, ``$version``, ``$protocol``, and ``$router``, raise ``ReservedContextKeyError`` whether or not the origin page registered them, symmetric to ``event()`` refusing a framework-owned event name.
 The ``$`` namespace therefore stays the framework's on a patch as it is on a full render.
-A page that registers such a name loses that value on the full render too, so no patch has anything to update, see :doc:`/content/topics/static-assets/js-context`.
+A page that registers such a name loses that value on the full render too, so no patch has anything to update, see :doc:`/content/topics/assets/js-context`.
 
 Read the merged value on the client through ``Next.context`` and react to the merge through ``context-updated``.
 The event payload carries the whole merged store in ``context`` and the keys of the delta in ``changed``, so a listener filters on ``changed`` instead of re-reading every value.
@@ -131,7 +134,7 @@ A zone morph carries the context of its render on its own.
 The client applies it through the same ``context-updated``, so an island next to the zone sees the state the server re-rendered, an error re-render included.
 
 .. code-block:: python
-   :caption: cart/page.py
+   :caption: cart/page.py, added below add_to_cart
 
    @action("remove_from_cart")
    def remove_from_cart(request: HttpRequest) -> HttpResponse:
@@ -156,7 +159,7 @@ A value the zone template reads rather than a client listener rides the render c
 ``morph(zone=, overrides=)`` merges a mapping into the context the zone renders under, so a handler binds a value it computed without registering a provider for it.
 
 .. code-block:: python
-   :caption: cart/page.py
+   :caption: cart/page.py, added below remove_from_cart
 
    @action("apply_coupon")
    def apply_coupon(request: HttpRequest) -> HttpResponse:
@@ -210,9 +213,9 @@ A project that renders notifications itself listens for ``next:toast``, which fi
 Replacing the wire format
 -------------------------
 
-The three seams above extend the envelope from inside.
-The wire format itself is replaced rather than extended, and the replacement is a protocol backend.
-Subclass ``PartialProtocolBackend`` for a format of its own, or the shipped ``JsonPartialProtocolBackend`` to keep its serialization and change one part of it, then install the subclass as the single entry of ``PARTIAL_BACKENDS``, see :doc:`reference` for that settings rule.
+The seams above extend the envelope from inside.
+The wire format itself is replaced rather than extended, and the replacement is a protocol backend, one of the backend families :doc:`/content/topics/extending` lists beside the seams of every other subsystem.
+Subclass ``PartialProtocolBackend`` for a format of its own, or the shipped ``JsonPartialProtocolBackend`` to keep its serialization and change one part of it, then install the subclass as the single entry of ``PARTIAL_BACKENDS``, see :doc:`/content/ref/partial-protocol` for that settings rule.
 
 The example below keeps compact JSON and wraps it in an object of its own, which is the smallest change a format can make.
 
@@ -279,7 +282,7 @@ The hook must return the regular patch envelope with ``topic``, ``epoch``, ``seq
 The ``next-hello``, ``next-skip``, and ``next-end`` control frames are a fixed JSON schema that the client parses without the hook.
 ``sse_hello``, ``sse_skip``, and ``sse_end`` exist on the backend for completeness, and a backend leaves them alone, since a re-encoded control frame silently disables gap recovery.
 
-A backend that leaves ``stream_data`` unimplemented earns :checkcode:`next.partial.E015` at ``manage.py check``, see :doc:`/content/ref/system-checks`.
+A backend that leaves ``stream_data`` unimplemented earns :checkcode:`next.partial.E022` at ``manage.py check``, see :doc:`/content/ref/system-checks`.
 Left unfixed, a backend without ``stream_data`` stays abstract, and the first request that reads the protocol backend through ``partial_backend_manager.get()`` raises ``AbstractBackendError`` naming ``stream_data``.
 
 See :doc:`/content/ref/partial` for the ``PartialProtocolBackend`` API.
@@ -289,8 +292,9 @@ See also
 
 .. seealso::
 
-   :doc:`reference` for the verbs, the lifecycle events, and the backend settings.
+   :doc:`/content/ref/partial-protocol` for the verbs, the lifecycle events, and the backend settings.
    :doc:`/content/ref/client` for the runtime surface the client half of a seam is written against.
    :doc:`co-located-js` for keeping the handler alive across a morph.
    :doc:`sse` for why a stream pushes ``refresh`` rather than ``context``.
    :doc:`/content/ref/partial` for the Python API of ``register_patch_op`` and ``Patches``.
+   :doc:`/content/topics/extending` for the backends, registries, signals, and ports of the whole framework.

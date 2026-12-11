@@ -3,8 +3,8 @@ import asyncio
 import pytest
 
 from next.partial import Patches
-from next.realtime.delivery import atransformed
 from next.realtime.messages import Message
+from next.realtime.outbox import atransformed
 from tests.benchmarks.factories import topic_message
 
 

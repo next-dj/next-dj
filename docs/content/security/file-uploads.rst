@@ -16,29 +16,30 @@ The form action dispatch passes ``request.FILES`` into the form alongside ``requ
 That pass-through is the whole of the framework's involvement.
 The framework runs no size check, no content sniff, and no filename rewrite of its own, so every rule on this page is Django field validation plus project code.
 
-Four framework behaviours around uploads are worth knowing before writing that code.
+The framework behaviours below are worth knowing before writing that code.
 
-An action nothing guards is open to anyone.
-   The dispatch endpoint accepts a POST from any visitor, so an upload action under no access rule of its page tree and with no guard of its own lets an anonymous client write files, which :checkcode:`next.forms.W013` reports once the project declares access anywhere.
+An action of a page tree that nothing guards is open to anyone.
+   The dispatch endpoint accepts a POST from any visitor, so an upload action in a page tree under no access rule, no default login, and no guard of its own lets an anonymous client write files, which :checkcode:`next.forms.W018` reports once the project declares access anywhere.
+   An upload form outside every page tree answers 403 until it states its access, see :ref:`security-actions-outside-tree`.
    Declare ``page.login_required(inherit=True)`` in a ``page.py`` over the page, ``Meta.login_required`` on the form, or a stricter guard, see :doc:`actions`.
 
 The inline validate pass never reports a file field.
    A field-level validate request drops every file field from the set of fields it reports on, so a file field's errors surface only on the full submit, while its validators still run on any file a hand-written client posts with the request.
-   Both authorization layers run before that pass, so a guarded action does not expose its validator to an anonymous caller, yet a hand-written client can still send multipart bytes to it and have them parsed and discarded.
+   The authorization layers run before that pass, so a guarded action does not expose its validator to an anonymous caller, yet a hand-written client can still send multipart bytes to it and have them parsed and discarded.
    The request-level limits below are what bound that work, because no row is ever written on the validate path.
 
 Wizard steps hold no files.
    Wizard storage persists each step's ``cleaned_data`` between requests and an uploaded file does not survive that round trip.
    The :checkcode:`next.forms.W006` check reports a ``FileField`` or ``ImageField`` in a static wizard step.
 
-Uploaded media never travels through the static pipeline.
-   The static collector serves only assets its scanner registered, and it reads nothing from ``MEDIA_ROOT``.
+Uploaded media never travels through the asset pipeline.
+   The asset collector serves only assets its scanner registered, and it reads nothing from ``MEDIA_ROOT``.
    How uploaded files reach a browser is entirely the project's choice, which is why `Serve media from its own origin`_ matters.
 
 Limit the request before it is parsed
 -------------------------------------
 
-Two Django settings bound a multipart request, and neither one caps the total bytes of an upload.
+The Django settings below bound a multipart request, and none of them caps the total bytes of an upload.
 Read :doc:`django:ref/settings` for the canonical semantics and :doc:`django:topics/http/file-uploads` for the parsing path they sit on.
 
 ``DATA_UPLOAD_MAX_MEMORY_SIZE``
@@ -52,7 +53,7 @@ Read :doc:`django:ref/settings` for the canonical semantics and :doc:`django:top
 
 ``DATA_UPLOAD_MAX_NUMBER_FILES`` caps how many file parts one request may carry and raises ``TooManyFilesSent`` past that count, which closes the request that ships ten thousand one-byte files.
 
-A hard ceiling on upload bytes comes from two places instead.
+A hard ceiling on upload bytes comes from outside these settings.
 The web server refuses the oversized request before Python sees it, and a validator on the field refuses what gets through.
 
 .. code-block:: nginx
@@ -61,7 +62,7 @@ The web server refuses the oversized request before Python sees it, and a valida
    client_max_body_size 10m;
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    DATA_UPLOAD_MAX_MEMORY_SIZE = 1 * 1024 * 1024
    DATA_UPLOAD_MAX_NUMBER_FILES = 10
@@ -89,7 +90,7 @@ The attribute is a hint for the user interface and never evidence about the cont
 
 The extension is client-supplied in the same way, and it still deserves an allow list because the extension is what a later web server reads when it picks a response ``Content-Type``.
 :class:`~django.core.validators.FileExtensionValidator` holds that list.
-Combine the three layers, an extension allow list, a media type read from the leading bytes, and a parse of the file by the library that owns the format.
+Combine the layers, an extension allow list, a media type read from the leading bytes, and a parse of the file by the library that owns the format.
 
 .. code-block:: python
    :caption: notes/validators.py
@@ -148,7 +149,7 @@ Never let the filename reach a path
 
 :attr:`~django.core.files.uploadedfile.UploadedFile.name` is the filename the client chose.
 It can carry ``..``, a leading separator, a null byte, a control character, a right-to-left override that disguises the extension, or several hundred characters of padding.
-Three rules follow.
+The rules below follow.
 
 - Never interpolate the uploaded name into a filesystem path, a shell command, or an archive entry.
 - Never open a file by a path a request supplies, on upload or on download.
@@ -191,7 +192,7 @@ The extension allow list is the first defence and the serving rules are the seco
 Serve user media from a hostname that shares no cookies with the application, for example ``usercontent.example.net`` rather than a subdomain of the application domain.
 A cookie scoped to the application domain does not travel to a separate registrable domain, so a script that does run there reaches nothing.
 
-Set two response headers on every media response.
+Set the response headers below on every media response.
 
 ``Content-Disposition: attachment``
    The browser downloads the file rather than rendering it, so no markup in it executes.
@@ -228,7 +229,7 @@ An accepted SVG upload served inline from the application origin is therefore st
 :class:`~django.forms.ImageField` refuses SVG on its own, because Pillow has no SVG decoder and the parse fails.
 The exposure comes from a plain ``FileField`` with an extension list that includes ``svg``, and from a project that accepts SVG deliberately for logos and icons.
 
-Take one of three positions.
+Take one of the positions below.
 
 Refuse SVG.
    Leave ``svg`` out of the extension allow list and out of the sniffed type allow list.
@@ -243,7 +244,7 @@ Sanitise the XML and keep it off the application origin.
    Use a maintained sanitiser rather than a regular expression, and configure the XML parser to resolve no external entities and no DTD, because an uploaded SVG also reaches an XML parser and an entity expansion attack reads server files or exhausts memory.
 
 Never inline an uploaded SVG into a template through ``mark_safe`` or the ``safe`` filter, and never through an ``<svg>`` element built from stored markup.
-Referencing the file from an ``<img>`` element blocks its scripts in current browsers, which makes that the safer of the two inline options, and it is still no substitute for the positions above.
+Referencing the file from an ``<img>`` element blocks its scripts in current browsers, which makes that the safer inline option, and it is still no substitute for the positions above.
 
 Checklist
 ---------
@@ -266,6 +267,6 @@ See also
 
    :doc:`overview` for the wider threat model.
    :doc:`csrf-and-forms` for the token on the upload POST.
-   :doc:`static-assets` for the shipped assets, which are a separate pipeline from user media.
+   :doc:`assets` for the shipped assets, which are a separate pipeline from user media.
    :ref:`howto-file-uploads` for the working upload form.
    :doc:`django:topics/http/file-uploads` for Django's upload handling.

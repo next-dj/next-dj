@@ -10,6 +10,21 @@ This page states which rule an action answers to, why the posted origin cannot l
    :local:
    :depth: 2
 
+.. _security-actions-path-controls:
+
+Path-based controls do not cover actions
+----------------------------------------
+
+An access control keyed on the URL path of a page does not reach the actions of that page.
+A proxy rule such as an nginx ``location /internal/`` with ``allow`` and ``deny``, an SSO gate in front of a prefix, and a middleware that tests ``request.path.startswith("/backoffice/")`` all fence the pages under the prefix.
+The forms on those pages post to ``/_next/form/<uid>/``, where only the declarations of ``page.py`` files and of the action itself decide.
+A project that keeps its access in the proxy alone therefore exposes those mutations to every client that reaches the host.
+
+A project closes the gap in one of the ways below.
+
+- It states the access in the ``page.py`` of the section or on the action, so the dispatcher enforces it on every POST.
+- It extends the proxy rule to ``/_next/form/`` as well and turns ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` on, so the dispatcher still asks a login of every action the proxy lets through.
+
 The owner rule
 --------------
 
@@ -47,8 +62,37 @@ An action in a ``component.py``, in a page tree or outside every tree, also answ
        return HttpResponseRedirect("/notes/")
 
 ``delete_note`` needs no guard of its own, because it answers to the login ``notes/page.py`` passes down and to the permission of its page.
-The dispatcher checks that rule before the ``Meta`` guard, the ``render()`` of the origin page and of the owner page, and any form hook, with the same order and the same answers the page view gives, see :ref:`topics-permissions-tree`.
-An anonymous POST is redirected to ``LOGIN_URL`` with the origin path as ``next``, a refusal answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
+The dispatcher runs the checks in the order below, see :ref:`topics-permissions-tree`.
+
+#. The login of the ``Meta`` guard runs first, since it reads no row.
+#. The rule and the guard steps of the owner page and of the origin page run with the order and the answers the page view gives.
+#. The model permissions of the ``Meta`` guard run next.
+#. The ``check_permissions`` hook runs before the form binds.
+#. A ``Meta`` permission registered in a ``permissions.py`` and then ``has_object_permission`` run on the bound row, see :ref:`topics-forms-actions-dynamic-guards`.
+
+An anonymous POST is redirected to ``LOGIN_URL`` with the origin path as ``next``, and a broken ``page.py`` over the owner refuses the action as it closes the pages.
+A refusal of the rule or of a guard step that raises ``PermissionDenied`` answers 403 and sends ``form_access_denied`` with ``layer="page"`` and ``reason="denied"``, while a response a guard step returns answers the POST as it is and sends no signal.
+
+Cross-site posts and resends
+----------------------------
+
+The dispatch view of the bundled backend is wrapped in :func:`~django.views.decorators.csrf.csrf_protect`, so a post without a valid CSRF token is refused even in a project whose ``MIDDLEWARE`` drops ``CsrfViewMiddleware``.
+``manage.py check`` reports a form action route that no CSRF check guards as :checkcode:`next.forms.E030`.
+A submission the client runtime resends carries the same ``X-Next-Idempotency-Key``, so a double click or a retry after a lost answer runs the action once and replays its outcome, see :ref:`topics-forms-actions-idempotency`.
+
+.. _security-actions-idempotency-store:
+
+The idempotency store
+~~~~~~~~~~~~~~~~~~~~~
+
+The store keeps the status, the body, and the client headers of every answer below 500.
+It writes them to the cache ``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]["CACHE_ALIAS"]`` names, ``default`` unless set, for ``TIMEOUT`` seconds, 86400 by default.
+For that long the cache holds the page a user saw, a re-rendered form with the values typed into it included.
+Each entry sits under a SHA-256 digest of the session key or the user id, the action UID, and the submission key, so one visitor's key never replays another visitor's answer.
+Django unpickles a cache entry when it reads it, so whoever can write to that cache can run code in the worker.
+
+Point ``CACHE_ALIAS`` at a cache whose writers are trusted like those of the session cache.
+Lower ``TIMEOUT`` when answers carry data that should not outlive a retry, see :ref:`ref-settings`.
 
 Over the WebSocket tunnel
 -------------------------
@@ -65,35 +109,52 @@ A POST without the field, or with a value that does not resolve through the URLc
 The rule of the origin page joins the owner rule for that request and removes none of its requirements.
 Posting ``delete_note`` with the origin of a public page therefore still meets the login of ``notes/page.py`` and the permission of the note page.
 
-A guard written inside the ``render()`` of the owner page holds as well.
-When the ``page.py`` that declares a page-scoped action has a ``render()``, the dispatcher refuses a POST whose origin lies outside the directory of that page with HTTP 403 before the handler runs.
+The guard steps of the owner page hold as well, the ``@context(..., guard=True)`` callables of its ``page.py`` and the callables that take a ``DObject`` row.
+When the ``page.py`` that declares a page-scoped action runs a guard step, the dispatcher refuses a POST whose origin lies outside the directory of that page with HTTP 403 before the handler runs.
 An origin that resolves to a route with no page, such as a hand-written Django view, lies outside every page directory and gets the same 403 and the same ``form_access_denied`` with ``reason="denied"``.
-A ``scope="shared"`` action posts from any page, so no owner ``render()`` guards it.
-An origin below that directory runs the owner ``render()`` with the URL kwargs of the origin, and a response it returns answers the POST.
-``manage.py check`` reports such an action with :checkcode:`next.forms.W015` while the page declares no access, because a declaration holds for every origin.
+The owner of an action in a ``component.py`` under ``_components/<name>/`` takes the guard steps its directory inherits, and the directory an origin must lie in is the one that holds ``_components``, so every page that sees the component posts its actions and a page outside that directory gets the 403.
+A ``scope="shared"`` action posts from any page, so it answers to the rule of its owner page and to no guard step of it.
+An origin below that directory runs the guard steps of the owner with the URL kwargs of the origin, against a GET visit of the origin URL, and a 403, a 404, or a 400 they raise or a response they return answers the POST.
+The guard steps of the origin page run the same way, so a submission meets what a visit of that page meets.
 
-The owner rule binds only an action declared inside a page tree.
-An action declared elsewhere, such as a shared form in an ``app/forms.py``, has no owner and answers to the rule of its origin page alone, so without the default login a client that names a public page as the origin reaches it.
-Give such an action a guard of its own through ``Meta.login_required`` and ``Meta.permission_required`` or the same keywords on ``@action``, see :ref:`topics-forms-actions-guards`.
+A ``render()`` takes no part in this.
+It runs only when its own page is visited, so a redirect or a refusal it returns never answers a POST, and ``manage.py check`` reports a refusing ``render()`` on a page that hosts an action and runs no guard step with :checkcode:`next.pages.E050`, whatever access rule the page declares.
+A guard step that returns the response instead answers every entry, the POST included, and one that returns an ``HttpResponseForbidden`` refuses as surely as one that raises, though only the raised ``PermissionDenied`` sends ``form_access_denied``.
+
+The owner rule binds only an action declared inside a page tree, and `Actions outside every page tree`_ covers the rest.
+A form that a ``page.py`` builds while it loads, through a factory in a helper module or ``modelform_factory``, is declared by that page and answers to its rule like a class written there, see :ref:`topics-forms-actions-owner`.
 
 Under the default login
-------------------------
+-----------------------
 
 The action endpoint is marked with :func:`~django.contrib.auth.decorators.login_not_required`, because :class:`~django.contrib.auth.middleware.LoginRequiredMiddleware` cannot tell which page an action serves.
 The dispatcher applies the default login itself, under ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` and under the middleware alike, so an owner rule that declares nothing and is not public requires a login, whatever origin the submission names, see :ref:`topics-access-default-login`.
 An origin page that declares nothing and is not public requires the login as well, so the origin can close an action and never opens one.
 An action whose owner rule is public, through a ``page.public()`` of its directory or a ``page.public(inherit=True)`` above it, stays open to anonymous users when posted from a public origin, such as the login form of the site.
-An action declared outside any page tree has no public page to stand on, so it requires a login under the default login at any origin.
+An anonymous user meeting a login of the default or of a guard is redirected to the login page with the origin as ``next``, and an origin so long that the login URL would exceed the length Django allows in a ``Location`` sends the user to plain ``LOGIN_URL``.
+
+An action stated public, with ``Meta.public = True`` on the class or ``@action(public=True)`` on the handler, means what ``page.public()`` means for a page.
+The dispatcher lifts the default login of its owner for it, wherever its file sits, while a requirement the owner page declares and the admission of the origin page still bind.
 
 The public action warning
 -------------------------
 
-``manage.py check`` warns with :checkcode:`next.forms.W013` about a file of a page tree whose actions nothing guards, no declaration of its page, no ``inherit=True`` declaration of a ``page.py`` above it, no ``Meta`` guard, and no default login.
+``manage.py check`` warns with :checkcode:`next.forms.W018` about a file of a page tree whose actions nothing guards, no declaration of its page, no ``inherit=True`` declaration of a ``page.py`` above it, no ``Meta`` guard, and no default login.
 One message covers every such action of the file, and its hint names the declarations that close them.
 The warning runs only in a project that declares access and keeps the default login off, because a project without any access declaration keeps every action open by design.
 A project declares access once it holds a ``login_required()``, ``permission_required()``, or ``public()`` in a ``page.py`` or a ``component.py``, or a permission registered through ``add_perm``.
 A ``public()`` states that the actions under it are open on purpose, so they draw no warning.
-An action declared outside a page tree is not judged, because its rule depends on the origin each request posts.
+
+.. _security-actions-outside-tree:
+
+Actions outside every page tree
+-------------------------------
+
+An action declared outside every page tree, such as a shared form in an ``app/forms.py``, has no owner page.
+The dispatcher refuses every POST to it with a 403 and sends ``form_access_denied`` until it states its access, at any origin and with or without the default login.
+A guard, ``login_required`` or ``permission_required`` on its ``Meta`` or its ``@action``, or ``Meta.public = True`` or ``@action(public=True)`` states it, and a ``component.py`` outside every tree states it with ``component.login_required()`` or ``component.permission_required()``.
+:checkcode:`next.forms.W019` reports such an action in every project, the default login included.
+The heir of an abstract base in an ``app/forms.py`` is such an action, see :ref:`topics-forms-actions-abstract`.
 
 See also
 --------

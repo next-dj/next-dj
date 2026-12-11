@@ -1,16 +1,15 @@
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import BadRequest, PermissionDenied
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 
-from next.pages.access import page_access
+from next.assets.assets import CollectedAsset
+from next.assets.manager import get_asset_manager
+from next.pages.access import PageRefusal
 from next.partial import ZoneRenderResult
 from next.partial.headers import CONTENT_TYPE
 from next.partial.shaping import outcomes as outcomes_module
-from next.static.assets import StaticAsset
-from next.static.manager import default_manager
 from next.testing import NextClient, envelope_of
 from tests.support import CountingWizardBackend
 
@@ -86,30 +85,34 @@ class TestWizardAdvanceWithoutPartialSwitch:
         assert "X-Next-Version" not in response
 
 
-def _raise(exc: Exception):
-    def refuse(*args, **kwargs):
-        raise exc
-
-    return refuse
+_STEP = Path("step/page.py")
 
 
 @pytest.mark.django_db()
-class TestWizardAdvanceHonoursTheStepRule:
-    """A next step whose declared rule refuses the user falls back to the redirect."""
+class TestWizardAdvanceHonoursTheStepAdmission:
+    """A next step whose page refuses the visit falls back to the redirect."""
 
     @pytest.mark.parametrize(
         "refusal",
         [
-            _raise(PermissionDenied()),
-            _raise(Http404()),
-            lambda *args, **kwargs: HttpResponseRedirect("/login/"),
+            PageRefusal(_STEP, 403, "permission", PermissionDenied()),
+            PageRefusal(_STEP, 404, "not_found", Http404()),
+            PageRefusal(_STEP, 400, "bad_request", BadRequest()),
+            PageRefusal(_STEP, 302, "login", HttpResponseRedirect("/login/")),
         ],
-        ids=["forbidden", "hidden", "login"],
+        ids=["forbidden", "hidden", "malformed", "login"],
     )
     def test_a_refused_step_is_a_redirect_not_its_zone(
         self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch, refusal
     ) -> None:
-        monkeypatch.setattr(outcomes_module, "refusal", refusal)
+        asked = outcomes_module.page_manager.admits
+
+        def admits(page_path, request, url_kwargs, dep_cache, **narrowed):
+            if narrowed.get("visit_url") == "/wizard/scope/":
+                return refusal
+            return asked(page_path, request, url_kwargs, dep_cache, **narrowed)
+
+        monkeypatch.setattr(outcomes_module.page_manager, "admits", admits)
         response = _advance_identity(next_client, partial="wizard-zone")
         assert response.status_code == 302
         assert response["Location"] == "/wizard/scope/"
@@ -117,24 +120,13 @@ class TestWizardAdvanceHonoursTheStepRule:
     def test_a_step_url_on_another_page_is_a_redirect_not_its_zone(
         self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        resolve = outcomes_module._resolve_step_target
+        resolve = outcomes_module.resolve_step_target
 
         def elsewhere(request, href):
             _page, kwargs = resolve(request, href)
             return Path("/elsewhere/page.py"), kwargs
 
-        monkeypatch.setattr(outcomes_module, "_resolve_step_target", elsewhere)
-        response = _advance_identity(next_client, partial="wizard-zone")
-        assert response.status_code == 302
-        assert response["Location"] == "/wizard/scope/"
-
-    def test_a_broken_step_chain_is_a_redirect_not_its_zone(
-        self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def broken(page_path: Path):
-            return replace(page_access(page_path), broken=page_path)
-
-        monkeypatch.setattr(outcomes_module, "page_access", broken)
+        monkeypatch.setattr(outcomes_module, "resolve_step_target", elsewhere)
         response = _advance_identity(next_client, partial="wizard-zone")
         assert response.status_code == 302
         assert response["Location"] == "/wizard/scope/"
@@ -172,7 +164,7 @@ class TestWizardAdvanceCsrfMeta:
         self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # The submit rotated its token, modelled by forcing the flag the shaper reads.
-        monkeypatch.setattr(outcomes_module, "_csrf_rotated", lambda _request: True)
+        monkeypatch.setattr(outcomes_module, "csrf_rotated", lambda _request: True)
         response = _advance_identity(next_client, partial="wizard-zone")
         envelope = envelope_of(response).data
         assert "csrf" in envelope
@@ -215,8 +207,8 @@ class TestWizardAdvanceShipsZoneAssetsAndContext:
     def test_advance_forwards_assets_and_context_delta(
         self, next_client: NextClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        collector = default_manager.create_collector()
-        collector.add(StaticAsset(url="/static/next/wizard.css", kind="css"))
+        collector = get_asset_manager().create_collector()
+        collector.add(CollectedAsset(url="/static/next/wizard.css", kind="css"))
         collector.add_js_context("progress", 42)
         crafted = ZoneRenderResult(
             html={"wizard-zone": '<div data-next-zone="wizard-zone">step</div>'},

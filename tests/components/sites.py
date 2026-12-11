@@ -4,18 +4,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.http import HttpRequest
-from django.template import Context, Engine, Template
+from django.template import Context, Engine
 from django.template.base import UNKNOWN_SOURCE
 
+from next.assets import AssetCollector
+from next.assets.assets import CollectedAsset
 from next.boundaries.calls import stable_key
 from next.components import ComponentInfo, components_manager
-from next.components.modules import ModuleLoader
+from next.components.modules import load_component_module
 from next.defer.assembly import finish
 from next.defer.components import deferring
 from next.defer.ledger import ResponseJobs
+from next.djx import Template
 from next.seeding import COLLECTOR_KEY
-from next.static import StaticCollector
-from next.static.assets import StaticAsset
 from tests.support import component_info
 from tests.support.boundaries import run_sequentially
 
@@ -42,14 +43,21 @@ def stamp(request: HttpRequest) -> dict[str, str]:
 
 
 def template_engine(
-    templates: dict[str, str], *, cached: bool = False, permissions: bool = False
+    templates: dict[str, str],
+    *,
+    cached: bool = False,
+    permissions: bool = False,
+    dialect: bool = False,
 ) -> Engine:
     """Return an engine over `templates` with the call tag built in.
 
     `stamp` is a context processor of it, `cache` a library, `permissions` adds `has_perm`.
+    `dialect` reads the templates through the framework loader, in the `.djx` dialect.
     """
     loader: tuple[str, object] = ("django.template.loaders.locmem.Loader", templates)
-    if cached:
+    if dialect:
+        loader = ("next.djx.CachedLoader", [loader])
+    elif cached:
         loader = ("django.template.loaders.cached.Loader", [loader])
     builtins = ["next.templatetags.components"]
     if permissions:
@@ -103,7 +111,7 @@ def info_in(
     if isinstance(module, str):
         module_path = folder / "component.py"
         module_path.write_text(module)
-        ModuleLoader().load(module_path)
+        load_component_module(module_path)
     elif module is not None:
         module_path = module
     return component_info(
@@ -132,7 +140,7 @@ class ComponentSite:
         """Start with no component under `root`."""
         self.root = root
         self.infos: dict[str, ComponentInfo] = {}
-        self.collector = StaticCollector()
+        self.collector = AssetCollector()
 
     def add(
         self,
@@ -147,13 +155,13 @@ class ComponentSite:
         self.infos[name] = info
         return info
 
-    def collect(self, info: ComponentInfo, collector: StaticCollector | None) -> None:
+    def collect(self, info: ComponentInfo, collector: AssetCollector | None) -> None:
         if collector is not None:
-            collector.add(StaticAsset(url=f"/{info.name}.css", kind="css"))
+            collector.add(CollectedAsset(url=f"/{info.name}.css", kind="css"))
 
     def asset(self, url: str) -> Callable[[], str]:
         def add() -> str:
-            self.collector.add(StaticAsset(url=url, kind="css"))
+            self.collector.add(CollectedAsset(url=url, kind="css"))
             return ""
 
         return add

@@ -70,12 +70,12 @@ class TestBenchFormRegistration:
     @pytest.mark.benchmark(group="forms.registration")
     @pytest.mark.usefixtures("_restore_action_registry")
     def test_define_form_subclasses(self, benchmark) -> None:
-        """20 subclasses built straight through the metaclass."""
+        """20 subclasses built straight through the metaclass, held by this module."""
         metaclass = type(Form)
 
         def run() -> None:
             for i in range(20):
-                metaclass(f"BenchDeclared{i}", (Form,), {})
+                metaclass(f"BenchDeclared{i}", (Form,), {"__module__": __name__})
 
         benchmark(run)
 
@@ -114,4 +114,4 @@ class TestBenchFormRegistration:
         backend = form_action_manager.default_backend
         meta = backend.get_meta("bench_imported0")
         assert meta is not None
-        assert meta["file_path"] == str(Path(imported_forms_module.__file__).resolve())
+        assert meta.file_path == str(Path(imported_forms_module.__file__).resolve())

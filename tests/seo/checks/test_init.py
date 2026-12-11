@@ -8,7 +8,7 @@ from next.checks import NEXT, SEO
 from next.seo import checks
 from next.seo.manager import seo_manager
 from next.seo.registry import SitemapItemsEntry, sitemap_items_registry
-from next.testing import reset_check_caches
+from next.testing import reset_framework
 from tests.support import routed, write_tree
 
 
@@ -48,6 +48,6 @@ class TestResetCheckCaches:
             SitemapItemsEntry(Path(tmp_path) / "sitemap.py", "posts/[slug]", posts)
         )
         version = seo_manager.version
-        reset_check_caches()
+        reset_framework()
         assert seo_manager.version != version
         assert sitemap_items_registry.entries_for(Path(tmp_path) / "sitemap.py") == ()

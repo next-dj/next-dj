@@ -4,10 +4,48 @@ Deployment checklist
 ====================
 
 Use this checklist before pushing a next.dj project to production.
+`Django settings`_ repeats Django's own checklist, and every later section covers what next.dj adds, which :ref:`deployment-adds` sums up.
 
 .. contents::
    :local:
    :depth: 2
+
+.. _deployment-checklist-tutorial:
+
+Shipping the tutorial project
+-----------------------------
+
+The Notes project of the tutorial ships to one host with a threaded WSGI worker behind a reverse proxy.
+Set the production keys first.
+
+.. code-block:: python
+   :caption: config/settings.py, the production keys
+
+   import os
+
+   DEBUG = False
+   SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
+   ALLOWED_HOSTS = ["notes.example.com"]
+   CSRF_TRUSTED_ORIGINS = ["https://notes.example.com"]
+   STATIC_ROOT = BASE_DIR / "staticfiles"
+
+Then build and start the process on the host.
+
+.. code-block:: bash
+   :caption: shell
+
+   uv add gunicorn
+   uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+   uv run python manage.py check --deploy
+   uv run python manage.py migrate
+   uv run python manage.py collectstatic --noinput
+   uv run gunicorn config.wsgi:application --worker-class gthread --threads 4 --bind 127.0.0.1:8000
+
+The second command prints a key, which the host keeps as ``DJANGO_SECRET_KEY`` in the environment of every later command, because a new key signs every visitor out.
+``check --deploy`` reports the HTTPS settings of `Django settings`_ until the project sets them.
+The proxy terminates TLS, serves ``STATIC_ROOT`` at ``STATIC_URL``, and forwards every other path to port 8000, ``/_next/`` included, see :doc:`wsgi-asgi`.
+The ``gthread`` worker streams the boundaries of :doc:`/content/intro/tutorial07`, and ``DEFER["REQUEST_CONCURRENCY"]`` set to its thread count sizes the stream limit, see :ref:`deployment-topologies`.
+The SQLite database of the tutorial suits one host, and a second host asks for a database server such as PostgreSQL, see `Database`_.
 
 Django settings
 ---------------
@@ -37,6 +75,27 @@ next.dj settings
 Tune ``NEXT_FRAMEWORK`` using :doc:`settings` (production-oriented commentary and patterns).
 Canonical semantics for each key live in :doc:`/content/ref/settings`.
 
+.. _deployment-checklist-access:
+
+Access and security
+-------------------
+
+Review these before each release, and read :doc:`/content/security/overview` for what each one defends against.
+
+- Run ``uv run python manage.py permissions`` and read the rule of every page, action, and component it lists, see :doc:`/content/topics/access`.
+- Set ``NEXT_FRAMEWORK["LOGIN_REQUIRED"]`` to ``True`` unless most of the site is public, so a page that declares nothing asks for a login, and open the public pages with ``page.public()``, see :doc:`/content/howto/require-login-on-pages`.
+- Give every form outside a page tree ``Meta.login_required``, ``Meta.permission_required``, or ``Meta.public``, since dispatch answers ``403`` to it until it states its access, see :doc:`/content/security/actions`.
+- Send a Content Security Policy through django-csp or Django's own CSP middleware, and keep ``CSP_NONCE`` on unless pages are cached on a CDN, see :doc:`/content/security/csp-and-nonce`.
+- Set ``DEFER["TOKENS"]["OPTIONS"]["SEAL"]`` to ``"next.defer.EncryptedSeal"`` when a client-trip component carries a prop the visitor must not read, leave ``BINDING`` at a value other than ``"none"`` while users sign in, and raise ``EPOCH`` to revoke every outstanding token after an incident, see :ref:`security-boundary-tokens`.
+- Cap upload sizes at the proxy and serve uploaded media from an origin of its own, see :doc:`/content/security/file-uploads`.
+- Point ``DEFER["TOKENS"]["OPTIONS"]["CACHE_ALIAS"]`` at a cache whose writers are trusted like those of the session cache when ``STORAGE`` is ``CacheStorage`` or ``SpillStorage``, since Django unpickles a cache entry before the token MAC is checked, which :checkcode:`next.defer.W012` reports, see :ref:`security-boundary-tokens`.
+- Point ``NEXT_FRAMEWORK["FORM_IDEMPOTENCY"]["CACHE_ALIAS"]`` at a cache with trusted writers too, since Django unpickles its entries on read, see :ref:`security-actions-idempotency-store`.
+  The cache keeps the answers of form actions for ``TIMEOUT`` seconds, 86400 by default, so lower it when those answers should not outlive a retry.
+- Set ``NEXT_FRAMEWORK["BOUNDARIES"]["KINDS"]`` to ``"opaque"`` where telling ``forbidden`` from ``not_found`` would reveal that an object exists, since the default ``"detailed"`` puts that kind in the page, see :doc:`/content/topics/boundaries/errors`.
+- Rate-limit at the proxy the ``_next/form/`` and ``_next/csrf/`` routes and the requests that carry ``X-Next-Boundary``, since the framework throttles none of them.
+- Pair a proxy rule that fences a section of the site with an access declaration in its ``page.py``, because the actions of those pages post to ``/_next/form/<uid>/`` outside the fenced prefix, see :ref:`deployment-framework-paths` and :ref:`security-actions-path-controls`.
+- Keep the negative tests of `Access control tests`_ in the suite.
+
 Page metadata
 -------------
 
@@ -58,8 +117,8 @@ Review these when a page root carries a ``sitemap.py``, a ``robots.py``, or a ``
 - Fetch ``/sitemap.xml`` and ``/robots.txt`` on the deployed host and read the first ``<loc>`` and the ``Sitemap:`` line for the public origin.
 - A sitemap over a large table answers a ``QuerySet`` from its items callable, declares ``cache``, and the default cache is shared across every worker.
 - A page a CDN caches declares ``cache`` with ``public`` or ``s_maxage``, and the CDN bypasses requests that carry ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.
-- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, or else ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie, which :checkcode:`next.pages.W020` reports, see :doc:`/content/topics/caching`.
-- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.static.W013` report.
+- ``next.middleware.SharedCacheGuardMiddleware`` sits first in ``MIDDLEWARE``, or directly below ``UpdateCacheMiddleware``, since no page reaches a shared cache without it, which :checkcode:`next.pages.E057` and :checkcode:`next.pages.E058` report, see :doc:`/content/topics/caching`.
+- ``CSRF_USE_SESSIONS`` stays off and no CSP nonce is active beside shared pages, since either makes every one of them private, which :checkcode:`next.pages.W019` and :checkcode:`next.assets.W013` report.
 
 See :doc:`/content/topics/seo/sitemaps` and :doc:`/content/topics/seo/robots` for the two files.
 
@@ -91,13 +150,14 @@ Partial rendering
 Review these when the project serves partial responses.
 
 - Run ``collectstatic`` before the first worker of the new release accepts traffic, so the version a response stamps names assets the browser can already fetch.
-- Plan for the window in a rolling deploy where a client that loaded its page from the old release asks the new one for a zone.
-- Set ``STATIC_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
+- A page loaded from the old release that asks the new one for a zone answers 409 and does one full visit.
+- A form whose file or class name a release moves answers 404 to the POST of a tab opened before the deploy, so a long form keeps its file and class name or moves in a release where losing those submissions is acceptable, see :ref:`topics-forms-actions-uid`.
+- Set ``ASSET_VERSION`` to a per-release string when no hashing staticfiles storage is configured, or pin the ``VERSION`` option of the ``PARTIAL_BACKENDS`` entry when the partial stamp has to differ from the one the asset URLs carry.
 - Confirm the version a deployed response stamps changes between releases, because a version that never moves leaves the guard silent.
 
 A client on the old assets answers HTTP 409 and does one full visit, and a version that never moves leaves the guard silent, which ``manage.py check --deploy`` reports as :checkcode:`next.partial.W006`.
 
-See :doc:`/content/topics/partial-rendering/reference` for the header, the status codes, and the ``VERSION`` option.
+See :doc:`/content/ref/partial-protocol` for the header, the status codes, and the ``VERSION`` option.
 
 Realtime streams
 ----------------
@@ -107,7 +167,7 @@ Review these when the project publishes ``TopicStream`` updates.
 - Use a shared broker across workers and hosts, see :ref:`howto-realtime-several-workers`.
   :checkcode:`next.realtime.W007` reports ``MemoryBroker``, and a deployment that truly runs one process lists it in ``SILENCED_SYSTEM_CHECKS``.
 - Under ASGI, keep the proxy upgrade enabled and set read and send timeouts above the intended connection lifetime, see :doc:`wsgi-asgi`.
-- Keep both heartbeats below the shortest idle timeout of the proxy, see :doc:`/content/ref/realtime`.
+- Keep every heartbeat below the shortest idle timeout of the proxy, see :doc:`/content/ref/realtime`.
 - Keep SSE available as the fallback transport and verify a route through the production proxy.
 - Keep authorization on the guarded stream page and provide a stable topic authorizer for WebSocket subscriptions, see :doc:`/content/howto/stream-over-websockets`.
 - Keep ``ALLOWED_HOSTS``, ``CSRF_TRUSTED_ORIGINS`` and ``SECURE_PROXY_SSL_HEADER`` accurate, because the WebSocket Origin check follows Django's CSRF rule.
@@ -151,12 +211,13 @@ Monitoring
 
 - Forward ``page_rendered`` and ``action_dispatched`` to your metrics pipeline.
 - Forward ``form_validation_failed`` to alerting when failure rate exceeds the baseline.
+- Forward ``form_access_denied`` and ``boundary_token_rejected`` to the security log, and alert on a spike of ``403`` answers and of WebSocket ``4403`` closes, which show a client trying actions, boundaries, or topics it was never granted.
 - Track ``routes_reloaded`` if the project routes through a dynamic router.
 - Forward ``sse_stream_opened``, ``sse_stream_closed``, and ``zone_rendered`` when the project uses partial rendering.
 - Forward ``page_stream_closed`` and ``page_stream_declined`` when pages have deferred boundaries, see :doc:`/content/howto/send-boundary-failures-to-sentry-and-tracing`, and alert on ``timeouts``, ``shed``, and ``cut``, since a page whose boundaries all timed out still answers 200, see :doc:`/content/topics/boundaries/streaming`.
 - Handle the ``next.defer`` and ``next.boundaries`` loggers at ``WARNING``, where timeouts, shed jobs, cut streams, absorbed statuses, and deployments that never stream are logged.
 - Point the error tracker at :data:`~django.core.signals.got_request_exception`, which every deferred job that raised outside its error boundaries reaches, and at ``BOUNDARIES["REPORTER"]`` or ``boundary_failed`` for the failures an ``error.djx`` contained, see :doc:`/content/topics/boundaries/errors`.
-- Forward ``message_published``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` when the project publishes realtime streams, and watch the Redis connection count and the ``4401`` close rate beside them, see :ref:`deployment-capacity`.
+- Forward ``message_published``, ``message_dropped``, ``publish_failed``, ``upstream_received``, ``upstream_rejected``, ``stream_subscribed``, and ``stream_unsubscribed`` when the project publishes realtime streams, and watch the Redis connection count and the ``4401`` close rate beside them, see :ref:`deployment-capacity`.
 
 .. _deployment-kill-switch:
 
@@ -185,16 +246,25 @@ A plain ``check`` already reports :checkcode:`next.pages.E007` for a ``page.py``
 
 - :checkcode:`next.defer.E003` reports a boundary token storage whose ``CACHE_ALIAS`` names a ``LocMemCache``.
 - :checkcode:`next.partial.W006` reports an asset version that never moves.
-- :checkcode:`next.static.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
+- :checkcode:`next.assets.W011` reports a client runtime bundle or lazy chunk the static files storage cannot serve.
 - :checkcode:`next.site.W001` reports a missing ``SITE["URL"]``.
 - :checkcode:`next.site.W002` reports a missing ``SITE["URL"]`` while ``ALLOWED_HOSTS`` holds ``'*'``.
 - :checkcode:`next.seo.W014` reports a closed site that still publishes crawler documents.
 - :checkcode:`next.scripts.W003` reports a script over plain HTTP.
 - :checkcode:`next.consent.W001` reports an insecure consent cookie.
 - :checkcode:`next.realtime.W007` reports a process-local realtime broker in a project that uses realtime.
-- :checkcode:`next.realtime.W008` reports a Redis subscription pool left at the redis-py default of 100 connections.
 - :checkcode:`next.defer.W015` reports the connections one process may hold on a PostgreSQL alias without ``OPTIONS['pool']``, to be multiplied by the worker processes.
-- :checkcode:`next.defer.W014`, which every ``check`` runs, reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
+
+The access checks run under a plain ``check`` as well, and a release resolves each of them.
+
+- :checkcode:`next.forms.W018` reports actions in a page tree that no access declaration covers, once the project declares access anywhere.
+- :checkcode:`next.forms.W019` reports actions outside every page tree that state no access, which dispatch refuses with ``403``.
+- :checkcode:`next.pages.E050` reports a ``render()`` that refuses a visitor on a page that runs no guard step, so its actions, zones, and reloads skip that refusal.
+- :checkcode:`next.pages.W031` reports a deferred ``@context`` callable that raises a status after the shell went out.
+- :checkcode:`next.defer.W004` reports a client-trip component call under a template condition that no access rule repeats.
+- :checkcode:`next.defer.W014` reports boundary tokens bound to nobody in a project running ``AuthenticationMiddleware``.
+- :checkcode:`next.defer.W012` reports a cache token storage that leaves ``CACHE_ALIAS`` unset, so its claims land in the ``default`` cache.
+- :checkcode:`next.permissions.W001` reports a guard that names a permission no model defines and no ``add_perm()`` registers.
 
 See :ref:`ref-system-checks` for the full catalog.
 
@@ -213,12 +283,12 @@ Keep at least one negative test per guarded action in the suite, an anonymous PO
 A guard dropped in a refactor breaks no test that posts as the owner, so the denial assertion is the only thing that fails when the protection disappears.
 Run the suite with CSRF enforcement on at least one client as well.
 
-See :ref:`howto-test-actions` for the three guard layers and the status each one produces.
+See :ref:`howto-test-actions` for the guard layers and the status each one produces.
 
 Smoke tests
 -----------
 
-Hit at least three URLs after the deploy.
+Hit at least the URLs below after the deploy.
 
 - The site index ``/``.
 - One captured URL such as ``/notes/<existing-id>/``.

@@ -8,15 +8,17 @@ import pytest
 from django.test import override_settings
 
 from next import discovery
-from next.components import components_manager
+from next.components import ComponentModuleImportError, components_manager
 from next.forms.checks import check_form_action_collisions
 from next.pages.errors import PageModuleImportError
 from next.pages.loaders import load_page_module
 from next.testing import (
-    clear_loaded_dirs,
     eager_load_components,
     eager_load_pages,
+    loaded_module,
     loaders,
+    reset_framework,
+    reset_loaded_pages,
 )
 from tests.support import DummyComponentsBackend, isolated_form_registries
 from tests.support.access import CONTEXT_CALLS
@@ -24,7 +26,7 @@ from tests.support.access import CONTEXT_CALLS
 
 @pytest.fixture(autouse=True)
 def _reset_loader_memo() -> None:
-    clear_loaded_dirs()
+    reset_loaded_pages()
 
 
 def _write_page(path: Path, body: str) -> None:
@@ -55,6 +57,13 @@ note_call("counted")
 @action("counted_ping")
 def counted_ping():
     return None
+"""
+
+
+_COUNTED = """
+from tests.support.access import note_call
+
+note_call("counted")
 """
 
 
@@ -101,10 +110,22 @@ class TestEagerLoadPages:
         loaded = eager_load_pages(str(tmp_path))
         assert len(loaded) == 1
 
-    def test_is_idempotent_for_same_directory(self, tmp_path: Path) -> None:
-        _write_page(tmp_path / "page.py", "VALUE = 4\n")
+    def test_a_repeat_call_answers_the_pages_and_executes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        _write_page(tmp_path / "page.py", _COUNTED)
+        CONTEXT_CALLS.clear()
+        first = eager_load_pages(tmp_path)
+        assert eager_load_pages(tmp_path) == first
+        assert CONTEXT_CALLS == ["counted"]
+
+    def test_a_check_cache_reset_loads_the_pages_again(self, tmp_path: Path) -> None:
+        _write_page(tmp_path / "page.py", _COUNTED)
+        CONTEXT_CALLS.clear()
         eager_load_pages(tmp_path)
-        assert eager_load_pages(tmp_path) == []
+        reset_framework()
+        assert eager_load_pages(tmp_path) == [(tmp_path / "page.py").resolve()]
+        assert CONTEXT_CALLS == ["counted", "counted"]
 
     def test_missing_directory_raises(self, tmp_path: Path) -> None:
         with pytest.raises(FileNotFoundError, match="Pages directory not found"):
@@ -148,17 +169,68 @@ class TestEagerLoadPages:
             collisions = check_form_action_collisions()
         assert collisions == []
 
-    def test_clear_loaded_dirs_allows_reload(self, tmp_path: Path) -> None:
-        _write_page(tmp_path / "page.py", "VALUE = 7\n")
+    def test_reset_loaded_pages_executes_the_pages_again(self, tmp_path: Path) -> None:
+        _write_page(tmp_path / "page.py", _COUNTED)
+        CONTEXT_CALLS.clear()
         eager_load_pages(tmp_path)
-        clear_loaded_dirs()
-        loaded = eager_load_pages(tmp_path)
-        assert len(loaded) == 1
+        reset_loaded_pages()
+        assert len(eager_load_pages(tmp_path)) == 1
+        assert CONTEXT_CALLS == ["counted", "counted"]
 
 
-def test_clear_loaded_dirs_drops_the_page_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+class TestLoadedModule:
+    """`loaded_module` answers the module the framework runs, executing it once."""
+
+    def test_a_page_is_the_module_a_request_loads(self, tmp_path: Path) -> None:
+        page_file = tmp_path / "page.py"
+        _write_page(page_file, _COUNTED)
+        CONTEXT_CALLS.clear()
+        module = loaded_module(str(page_file))
+        assert load_page_module(page_file.resolve())[0] is module
+        assert loaded_module(page_file) is module
+        assert CONTEXT_CALLS == ["counted"]
+
+    def test_a_broken_page_raises_its_import_error(self, tmp_path: Path) -> None:
+        page_file = tmp_path / "page.py"
+        _write_page(page_file, "raise RuntimeError('boom')\n")
+        with pytest.raises(PageModuleImportError) as caught:
+            loaded_module(page_file)
+        assert isinstance(caught.value.__cause__, RuntimeError)
+
+    def test_a_missing_page_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match="Page module not found"):
+            loaded_module(tmp_path / "page.py")
+
+    def test_a_component_is_the_module_its_render_loads(self, tmp_path: Path) -> None:
+        module_file = tmp_path / "_components" / "card" / "component.py"
+        _write_page(module_file, _COUNTED)
+        CONTEXT_CALLS.clear()
+        module = loaded_module(module_file)
+        assert components_manager.module(module_file.resolve()) is module
+        assert loaded_module(module_file) is module
+        assert CONTEXT_CALLS == ["counted"]
+
+    def test_a_broken_component_raises_with_its_cause(self, tmp_path: Path) -> None:
+        module_file = tmp_path / "component.py"
+        _write_page(module_file, "raise RuntimeError('boom')\n")
+        with pytest.raises(ComponentModuleImportError) as caught:
+            loaded_module(module_file)
+        assert isinstance(caught.value.__cause__, RuntimeError)
+
+    def test_a_missing_component_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match="Component module not found"):
+            loaded_module(tmp_path / "component.py")
+
+    def test_another_file_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match=r"neither a page\.py nor a component\.py"):
+            loaded_module(tmp_path / "views.py")
+
+
+def test_reset_loaded_pages_drops_the_page_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(discovery._route_manager_cache, "pages", (object(), []))
-    clear_loaded_dirs()
+    reset_loaded_pages()
     assert discovery._route_manager_cache.pages is None
 
 

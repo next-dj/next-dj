@@ -6,25 +6,34 @@ from unittest.mock import patch
 import pytest
 from django import forms as django_forms
 from django.contrib.auth.models import Group
-from django.http import Http404, HttpRequest, QueryDict
-from django.test import Client
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+    QueryDict,
+)
 
 from next.deps.objects import SCOPE_DEPENDENCY
 from next.forms import ActionRegistration, Form, ModelForm, RegistryFormActionBackend
 from next.forms.base import _instance_from_url_db_fields, _instance_lookup_from_spec
+from next.forms.build import (
+    _accepts_var_keyword,
+    _call_get_initial,
+    form_action_context_callable,
+)
 from next.forms.checks import (
     check_instance_from_url_on_non_model_form,
     check_instance_from_url_unknown_field,
+    check_instance_from_url_unscoped,
 )
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import (
-    _accepts_var_keyword,
-    _call_get_initial,
-    _form_action_context_callable,
-)
+from next.forms.manager import form_action_manager
 from next.forms.registration import registration_diagnostics
 from next.forms.uid import ORIGIN_FIELD_NAME
+from next.pages.loaders import load_page_module
 from next.requests import next_of
+from next.testing import NextClient
 from tests.support import bound_dependency, routed, write_page
 
 
@@ -37,6 +46,7 @@ class GroupByNameForm(ModelForm):
     class Meta:
         """Bind to Group and load by name."""
 
+        abstract = True
         model = Group
         fields: ClassVar[list[str]] = ["name"]
         instance_from_url = "name"
@@ -48,6 +58,7 @@ class GroupByPkForm(ModelForm):
     class Meta:
         """Bind to Group and load by pk via the `id` url kwarg."""
 
+        abstract = True
         model = Group
         fields: ClassVar[list[str]] = ["name"]
         instance_from_url: ClassVar[dict[str, str]] = {"id": "pk"}
@@ -58,6 +69,8 @@ class GroupNoSpecForm(ModelForm):
 
     class Meta:
         """Bind to Group without a URL-driven instance lookup."""
+
+        public = True
 
         model = Group
         fields: ClassVar[list[str]] = ["name"]
@@ -113,13 +126,14 @@ class TestInstanceLookupFromSpec:
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestGetInitial:
     """BaseModelForm.get_initial loads the instance Meta.instance_from_url names."""
 
     def test_loads_group_by_name(self) -> None:
         """A string spec loads the matching Group by name."""
         group = Group.objects.create(name="editors")
-        result = GroupByNameForm.get_initial(name="editors")
+        result = GroupByNameForm.get_initial(HttpRequest(), name="editors")
         assert result == group
         assert result.pk == group.pk
         assert result.name == "editors"
@@ -127,16 +141,19 @@ class TestGetInitial:
     def test_loads_group_by_pk_via_dict(self) -> None:
         """A dict spec loads the matching Group by pk under a mismatched kwarg."""
         group = Group.objects.create(name="staff")
-        result = GroupByPkForm.get_initial(id=group.pk)
+        result = GroupByPkForm.get_initial(HttpRequest(), id=group.pk)
         assert result == group
         assert result.pk == group.pk
         assert result.name == "staff"
 
-    def test_multi_kwarg_dict_one_missing_returns_empty_dict(self) -> None:
-        """A dict spec missing its url kwarg answers create mode, unqueried."""
+    def test_multi_kwarg_dict_one_missing_raises_http404(self) -> None:
+        """A dict spec missing one of its url kwargs names no row, so it is a 404."""
 
         class GroupByIdAndSlugForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url: ClassVar[dict[str, str]] = {
@@ -144,20 +161,22 @@ class TestGetInitial:
                     "slug": "name",
                 }
 
-        assert GroupByIdAndSlugForm.get_initial(id=5) == {}
+        with pytest.raises(Http404, match="GroupByIdAndSlugForm"):
+            GroupByIdAndSlugForm.get_initial(id=5)
 
     def test_no_spec_returns_empty_dict(self) -> None:
         """A form without instance_from_url returns an empty initial dict."""
         assert GroupNoSpecForm.get_initial() == {}
 
-    def test_missing_url_kwarg_returns_empty_dict(self) -> None:
-        """A spec whose url kwarg is absent returns an empty initial dict."""
-        assert GroupByNameForm.get_initial() == {}
+    def test_missing_url_kwarg_raises_http404(self) -> None:
+        """A spec whose url kwarg is absent never turns the form into a create."""
+        with pytest.raises(Http404, match=r"Meta\.instance_from_url"):
+            GroupByNameForm.get_initial()
 
     def test_object_not_found_raises_http404(self) -> None:
         """A spec resolving to no object raises Http404."""
         with pytest.raises(Http404):
-            GroupByNameForm.get_initial(name="nope")
+            GroupByNameForm.get_initial(HttpRequest(), name="nope")
 
 
 def _flagged_unknown_field(class_name: str) -> bool:
@@ -175,6 +194,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class UnknownFieldForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "does_not_exist"
@@ -189,6 +211,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class PkLookupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url: ClassVar[dict[str, str]] = {"id": "pk"}
@@ -200,6 +225,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class ValidFieldForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name"
@@ -211,6 +239,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class RelatedLookupForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 model = Group
                 fields: ClassVar[list[str]] = ["name"]
                 instance_from_url = "name__iexact"
@@ -222,6 +253,9 @@ class TestValidateInstanceFromUrlUnknownFields:
 
         class NoModelForm(ModelForm):
             class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
                 instance_from_url = "anything"
 
         assert not _flagged_unknown_field("NoModelForm")
@@ -238,10 +272,13 @@ class TestValidateInstanceFromUrlNonModelForm:
         fake_path = str(app_dir / "forms.py")
         Path(fake_path).write_text("")
 
-        with patch("next.forms.base._definition_file_of", return_value=fake_path):
+        with patch("next.forms.base._module_file_of", return_value=fake_path):
 
             class PlainFormWithSpec(Form):
                 class Meta:
+                    """Open to everyone on purpose."""
+
+                    public = True
                     instance_from_url = "x"
 
         assert any(
@@ -278,6 +315,57 @@ class TestInstanceFromUrlChecks:
         assert check_instance_from_url_on_non_model_form() == []
 
 
+def _unscoped_flags(name: str) -> list[str]:
+    return [
+        message.id
+        for message in check_instance_from_url_unscoped()
+        if f"{name}'" in message.msg
+    ]
+
+
+class TestInstanceFromUrlUnscopedCheck:
+    """next.forms.E026 names a registered lookup missing either half of the scope."""
+
+    @pytest.fixture(autouse=True)
+    def _register_lookups(self) -> None:
+        for form_class in (GroupByNameForm, GroupByPkForm):
+            form_action_manager.register_action(
+                ActionRegistration(
+                    name=form_class.__name__,
+                    file_path=_FAKE_FILE,
+                    scope="shared",
+                    form_class=form_class,
+                    public=True,
+                )
+            )
+
+    def test_a_manager_without_visible_to_is_an_error(self) -> None:
+        assert _unscoped_flags("GroupByNameForm") == ["next.forms.E026"]
+        (message,) = [
+            message
+            for message in check_instance_from_url_unscoped()
+            if "GroupByNameForm'" in message.msg
+        ]
+        assert "auth.Group a method visible_to(self, scope)" in message.hint
+        assert "self.all()" in message.hint
+
+    def test_a_project_without_a_scope_is_an_error(self, scoped_models) -> None:
+        (message,) = [
+            message
+            for message in check_instance_from_url_unscoped()
+            if "GroupByPkForm'" in message.msg
+        ]
+        assert message.id == "next.forms.E026"
+        assert '"scope" dependency' in message.msg
+
+    @pytest.mark.usefixtures("open_groups")
+    def test_a_public_visible_to_is_silent(self) -> None:
+        assert _unscoped_flags("GroupByNameForm") == []
+
+    def test_a_form_without_the_lookup_is_silent(self) -> None:
+        assert _unscoped_flags("GroupNoSpecForm") == []
+
+
 class TestAcceptsVarKeyword:
     """_accepts_var_keyword detects a **kwargs parameter."""
 
@@ -306,23 +394,29 @@ class TestAcceptsVarKeyword:
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestCallGetInitial:
     """_call_get_initial resolves deps and feeds url_kwargs only to **kwargs forms."""
 
-    def test_var_keyword_path_injects_url_kwargs(self, mock_http_request) -> None:
+    def test_var_keyword_path_injects_url_kwargs(self, http_request) -> None:
         """The default ModelForm get_initial receives url_kwargs and loads the instance."""
         group = Group.objects.create(name="reviewers")
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         result = _call_get_initial(
             GroupByNameForm, request, {"name": "reviewers"}, deps=({}, [])
         )
         assert result == group
 
-    def test_non_var_keyword_path_omits_url_kwargs(self, mock_http_request) -> None:
+    def test_non_var_keyword_path_omits_url_kwargs(self, http_request) -> None:
         """A get_initial without **kwargs gets its named params, never url_kwargs."""
         seen: dict[str, object] = {}
 
         class NamedOnlyForm(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField()
 
             @classmethod
@@ -330,7 +424,7 @@ class TestCallGetInitial:
                 seen["received"] = {"request": request}
                 return {}
 
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         result = _call_get_initial(
             NamedOnlyForm, request, {"name": "ignored"}, deps=({}, [])
         )
@@ -338,25 +432,26 @@ class TestCallGetInitial:
         assert "request" in seen["received"]
         assert "name" not in seen["received"]
 
-    def test_missing_get_initial_raises_typeerror(self, mock_http_request) -> None:
+    def test_missing_get_initial_raises_typeerror(self, http_request) -> None:
         """A form class without get_initial raises TypeError."""
 
         class NoGetInitial:
             pass
 
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         with pytest.raises(TypeError, match=r"^NoGetInitial has no get_initial method"):
             _call_get_initial(NoGetInitial, request, {}, deps=({}, []))
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestSaveUpdatesExistingRow:
     """A ModelForm bound to a loaded instance saves as an update, not a create."""
 
-    def test_save_updates_existing_group(self, mock_http_request) -> None:
+    def test_save_updates_existing_group(self, http_request) -> None:
         """Loading via instance_from_url then saving updates the same row."""
         group = Group.objects.create(name="old-name")
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         instance = _call_get_initial(
             GroupByNameForm, request, {"name": "old-name"}, deps=({}, [])
         )
@@ -368,13 +463,14 @@ class TestSaveUpdatesExistingRow:
         assert Group.objects.count() == 1
 
 
-def _saving_handler(request: HttpRequest, form: ModelForm) -> object:
-    """Persist a bound ModelForm and return a redirect-like object."""
+def _saving_handler(request: HttpRequest, form: ModelForm) -> HttpResponseRedirect:
+    """Persist a bound ModelForm and redirect."""
     form.save()
-    return type("R", (), {"url": "/done/"})()
+    return HttpResponseRedirect("/done/")
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestDispatchInstanceFromUrlEndToEnd:
     """The full POST pipeline loads the URL instance and saves an update, not a create."""
 
@@ -387,14 +483,15 @@ class TestDispatchInstanceFromUrlEndToEnd:
                 scope="shared",
                 handler=_saving_handler,
                 form_class=form_class,
+                public=True,
             )
         )
         return backend
 
-    def _dispatch(self, mock_http_request, form_class, fields: dict[str, str]):
+    def _dispatch(self, http_request, form_class, fields: dict[str, str]):
         post = QueryDict(mutable=True)
         post.update(fields)
-        request = mock_http_request(method="POST", POST=post, FILES=QueryDict())
+        request = http_request(method="POST", POST=post, FILES=QueryDict())
         backend = self._backend_for(form_class)
         meta = backend.get_meta("edit_group")
         assert meta is not None
@@ -408,13 +505,13 @@ class TestDispatchInstanceFromUrlEndToEnd:
         ],
     )
     def test_spec_post_updates_existing_row(
-        self, mock_http_request, form_class, created: str, origin: str
+        self, http_request, form_class, created: str, origin: str
     ) -> None:
         """The origin kwargs drive a spec UPDATE through dispatch."""
         group = Group.objects.create(name=created)
 
         response = self._dispatch(
-            mock_http_request,
+            http_request,
             form_class,
             {
                 "_next_form_origin": origin.format(pk=group.pk),
@@ -426,61 +523,101 @@ class TestDispatchInstanceFromUrlEndToEnd:
         assert Group.objects.count() == 1
         assert Group.objects.get(pk=group.pk).name == f"{created}-renamed"
 
-    def test_post_without_origin_kwargs_creates_new_row(
-        self, mock_http_request
-    ) -> None:
-        """An origin without URL kwargs leaves the spec dormant, so a new row lands."""
+    def test_post_without_origin_kwargs_is_refused(self, http_request) -> None:
+        """An origin without the URL kwarg names no row, so nothing is created."""
         Group.objects.create(name="existing")
 
-        response = self._dispatch(
-            mock_http_request,
-            GroupByNameForm,
-            {ORIGIN_FIELD_NAME: "/", "name": "fresh"},
-        )
+        with pytest.raises(Http404):
+            self._dispatch(
+                http_request, GroupByNameForm, {ORIGIN_FIELD_NAME: "/", "name": "fresh"}
+            )
 
-        assert response.status_code == 302
-        assert Group.objects.count() == 2
-        assert Group.objects.filter(name="fresh").exists()
+        assert list(Group.objects.values_list("name", flat=True)) == ["existing"]
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestGetRenderInstanceFromUrl:
     """The GET-render path binds the loaded instance to the unbound render form."""
 
-    def test_render_binds_loaded_instance(self, mock_http_request) -> None:
-        """`_form_action_context_callable` loads the URL instance onto the render form."""
+    def test_render_binds_loaded_instance(self, http_request) -> None:
+        """`form_action_context_callable` loads the URL instance onto the render form."""
         group = Group.objects.create(name="reviewers")
         post = QueryDict(mutable=True)
         post["_next_form_origin"] = "/groups/reviewers/"
-        request = mock_http_request(method="POST", POST=post)
+        request = http_request(method="POST", POST=post)
 
-        namespace = _form_action_context_callable(GroupByNameForm)(request)
+        namespace = form_action_context_callable(GroupByNameForm)(request)
 
         assert namespace.form.instance.pk == group.pk
         assert namespace.form.instance.name == "reviewers"
         assert namespace.form.is_bound is False
 
-    def test_render_without_origin_kwargs_is_unbound_create(
-        self, mock_http_request
-    ) -> None:
-        """Absent URL kwarg yields an unbound create form whose instance has no pk."""
+    def test_render_without_origin_kwargs_is_a_404(self, http_request) -> None:
+        """Absent URL kwarg renders no create form in place of the edit form."""
         Group.objects.create(name="reviewers")
-        request = mock_http_request(method="POST", POST=QueryDict())
+        request = http_request(method="POST", POST=QueryDict())
 
-        namespace = _form_action_context_callable(GroupByNameForm)(request)
+        with pytest.raises(Http404):
+            form_action_context_callable(GroupByNameForm)(request)
 
-        assert namespace.form.instance.pk is None
-
-    def test_render_no_spec_is_unbound_create(self, mock_http_request) -> None:
+    def test_render_no_spec_is_unbound_create(self, http_request) -> None:
         """A peer form with no spec renders unbound whatever the url kwargs."""
         Group.objects.create(name="reviewers")
         post = QueryDict(mutable=True)
         post["_next_form_origin"] = "/groups/reviewers/"
-        request = mock_http_request(method="POST", POST=post)
+        request = http_request(method="POST", POST=post)
 
-        namespace = _form_action_context_callable(GroupNoSpecForm)(request)
+        namespace = form_action_context_callable(GroupNoSpecForm)(request)
 
         assert namespace.form.instance.pk is None
+
+
+_EDIT_PAGE = """
+from django.contrib.auth.models import Group
+
+import next.forms
+
+
+class EditGroupForm(next.forms.ModelForm):
+    class Meta:
+        model = Group
+        fields = ["name"]
+        instance_from_url = {"slug": "name"}
+"""
+
+
+@pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
+class TestAnEditFormNeverCreates:
+    """An edit form posted from a page that addresses no row answers 404."""
+
+    @pytest.fixture(autouse=True)
+    def _tree(self, settings, root) -> Generator[None, None, None]:
+        settings.BASE_DIR = root.parent
+        write_page(root, "admin", body="<p>admin</p>")
+        edit_page = write_page(root, "groups/[slug]", _EDIT_PAGE, body="<p>edit</p>")
+        assert load_page_module(edit_page)[1] is None
+        Group.objects.create(name="editors")
+        with routed(root):
+            yield
+
+    def _post(self, origin: str) -> HttpResponse:
+        return NextClient().post_action(
+            "edit_group_form", {"name": "renamed"}, origin=origin
+        )
+
+    def test_an_origin_without_the_kwarg_is_a_404_and_creates_nothing(self) -> None:
+        response = self._post("/admin/")
+
+        assert response.status_code == 404
+        assert list(Group.objects.values_list("name", flat=True)) == ["editors"]
+
+    def test_the_origin_of_the_row_updates_it(self) -> None:
+        response = self._post("/groups/editors/")
+
+        assert response.status_code == 302
+        assert list(Group.objects.values_list("name", flat=True)) == ["renamed"]
 
 
 @pytest.fixture()
@@ -534,9 +671,24 @@ class TestScopedGetInitial:
 
 
 @pytest.mark.django_db()
-def test_without_a_scope_the_row_loads_unscoped(scoped_models) -> None:
-    outsiders = Group.objects.create(name="other:outsiders")
-    assert GroupByNameForm.get_initial(name="other:outsiders") == outsiders
+class TestUnscopedLookupIsRefused:
+    """A lookup missing either half of the scope refuses, as a `DObject` does."""
+
+    def test_a_manager_without_visible_to_refuses(self) -> None:
+        Group.objects.create(name="other:outsiders")
+        with pytest.raises(TypeError, match=r"GroupByNameForm.*visible_to\(scope\)"):
+            GroupByNameForm.get_initial(HttpRequest(), name="other:outsiders")
+
+    def test_a_project_without_a_scope_refuses(self, scoped_models) -> None:
+        Group.objects.create(name="other:outsiders")
+        with pytest.raises(TypeError, match='"scope" dependency'):
+            GroupByNameForm.get_initial(HttpRequest(), name="other:outsiders")
+
+    @pytest.mark.usefixtures("open_groups")
+    def test_a_public_visible_to_loads_any_row(self) -> None:
+        outsiders = Group.objects.create(name="other:outsiders")
+        found = GroupByNameForm.get_initial(HttpRequest(), name="other:outsiders")
+        assert found == outsiders
 
 
 _SHARED_PAGE = """
@@ -610,7 +762,7 @@ def save(form: UrlGroupForm) -> HttpResponse:
     ],
 )
 def test_the_page_and_its_form_load_the_row_once(
-    tmp_path: Path, django_assert_num_queries, source: str
+    tmp_path: Path, django_assert_num_queries, source: str, client
 ) -> None:
     group = Group.objects.create(name="auth:staff")
     root = tmp_path / "pages"
@@ -622,6 +774,6 @@ def test_the_page_and_its_form_load_the_row_once(
         "{% endform %}",
     )
     with routed(root), django_assert_num_queries(1):
-        response = Client().get(f"/{group.pk}/")
+        response = client.get(f"/{group.pk}/")
     assert response.status_code == 200
     assert response.content.decode().count("auth:staff") == 2

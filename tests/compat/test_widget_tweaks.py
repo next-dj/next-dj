@@ -15,6 +15,11 @@ pytest.importorskip("widget_tweaks")
 class CompatTweaksForm(Form):
     """Form whose field is restyled by widget-tweaks filters."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=100)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
@@ -43,7 +48,7 @@ class TestWidgetTweaks:
 
     def test_filters_apply_to_unbound_field(self, tweaks_env, csrf_request):
         html = (
-            engines["django"]
+            engines["templates"]
             .from_string(TWEAKS_SOURCE)
             .render({"request": csrf_request})
         )

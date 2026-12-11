@@ -4,13 +4,18 @@ Form signals
 ============
 
 The forms subsystem emits ``action_registered``, ``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``, ``form_backend_loaded``, and ``wizard_backend_loaded`` from ``next.forms.signals``.
-All eight import equivalently from the owning module or from the aggregator ``next.signals``.
+Each imports equivalently from the owning module or from the aggregator ``next.signals``.
 Receivers in the ``signals.py`` of an app connect at startup, before the first request.
 
-Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries two shared keyword arguments.
+Every dispatch-time signal (``action_dispatched``, ``form_validation_failed``, ``wizard_step_submitted``, ``wizard_completed``, ``form_access_denied``) carries shared keyword arguments.
 ``uid`` is the registry identity of the action, the same value the dispatch URL and the ``data-next-action`` markup attribute carry, or ``None`` when a custom backend stores no uid in its meta.
 ``request`` is the live ``HttpRequest`` being dispatched.
 Read the needed values from it inside the receiver and do not retain the object past the receiver call.
+
+``action_dispatched``, ``wizard_step_submitted``, and ``wizard_completed`` announce a write that is durable.
+They are sent once every transaction open around the action commits, together with the success flash and the clearing of a finished wizard draft, and a rollback drops them with the writes.
+They go out through ``send_robust``, so a receiver that raises is logged and the next receiver still runs, since the write it announces can no longer be undone.
+A test inside the transaction that pytest-django or ``TestCase`` wraps it in runs those callbacks through ``django_capture_on_commit_callbacks(execute=True)`` or ``captureOnCommitCallbacks(execute=True)``, see :doc:`/content/topics/testing`.
 
 .. contents::
    :local:
@@ -19,7 +24,7 @@ Read the needed values from it inside the receiver and do not retain the object 
 Connecting receivers
 --------------------
 
-Receivers live in ``signals.py``, which the ``next`` application imports from every installed app at startup, so every receiver is connected before the first request, see :doc:`/content/ref/settings`.
+Receivers live in ``signals.py``, which the ``next`` application imports from every installed app outside Django and next.dj at startup, so every receiver is connected before the first request, see :doc:`/content/ref/settings`.
 
 .. _topics-forms-signals-action-registered:
 
@@ -28,6 +33,7 @@ action_registered
 
 Fires once per form class, ``FormWizard`` class, or ``@action`` call when the backend stores the action target.
 This happens at import time, before any request lands.
+It fires again for every declared action, in declaration order, when the form action backends are rebuilt from a change to ``NEXT_FRAMEWORK``, see :doc:`backends`.
 The sender is the backend class.
 
 The payload carries ``action_name``, ``uid``, ``form_class``, ``wizard_class``, ``file_path``, ``scope``, and ``handler``.
@@ -229,9 +235,9 @@ The sender is ``FormActionDispatch``.
 See :ref:`topics-forms-actions-dynamic-guards` for the hooks themselves and :doc:`/content/topics/pages` for the page-level check.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``layer``, and ``reason``.
-``layer`` is ``"page"`` when the access rule of the page tree refused the user or the ``render()`` of the origin page answered the submission with a response, ``"view"`` for a ``check_permissions`` denial, or ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
+``layer`` is ``"page"`` when the access rule of the page tree or a guard step of the owner or of the origin page refused the user, ``"view"`` for a ``check_permissions`` denial, or ``"object"`` for a ``has_object_permission`` denial or a registered ``Meta.permission_required`` permission refused on the bound form, see :ref:`topics-permissions`.
 ``reason`` is ``"raised"`` when a hook raised :exc:`~django.core.exceptions.PermissionDenied`, ``"denied"`` when it returned ``False`` or a registered permission was refused, or ``"response"`` when it returned an ``HttpResponse`` short-circuit.
-A ``"page"`` denial is ``"denied"`` for a refused access rule and ``"response"`` for a ``render()`` that answered, see :ref:`topics-permissions-tree`.
+A ``"page"`` denial is always ``"denied"``, see :ref:`topics-permissions-tree`.
 
 The dispatcher builds the payload and sends the signal only when at least one receiver is connected, so an audit receiver adds no cost to an allowed request.
 
@@ -289,7 +295,7 @@ The signal fires at load time, outside any request, so it carries neither ``uid`
    def record_backend(sender, *, config, instance, **kwargs) -> None:
        logger.info("loaded form action backend %s from %s", sender.__name__, config)
 
-The manager loads its backends lazily and reloads them when the settings change, so a receiver connected from ``AppConfig.ready`` sees the first load as well as every rebuild.
+The manager loads its backends lazily and rebuilds them on every change to ``NEXT_FRAMEWORK``, leaving an override included, so a receiver connected from ``AppConfig.ready`` sees the first load as well as every rebuild.
 See :doc:`backends` for the loader itself.
 
 .. _topics-forms-signals-wizard-backend-loaded:

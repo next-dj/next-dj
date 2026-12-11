@@ -39,12 +39,14 @@ def boundary_files(directory: Path) -> BoundaryFiles | None:
 
 @dataclass(frozen=True, slots=True)
 class CallRoute:
-    """How a call that names no delivery mode renders, decided at the `stamp` it holds.
+    """How a call of `info` naming no delivery mode renders, at the versions it read.
 
-    The stamp names the declaration stores and their versions the decision read.
+    `defers` and `declares` are the versions of the two declaration stores it consulted.
     """
 
-    stamp: tuple[object, ...]
+    info: ComponentInfo
+    defers: int
+    declares: int
     mode: DeferMode | None
     ruled: bool
 
@@ -61,7 +63,6 @@ class ComponentInfo:
     is_simple: bool
     files: BoundaryFiles | None = None
     resolved_scope_root: Path = field(init=False, repr=False, compare=False)
-    route: CallRoute | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Freeze the resolved form of `scope_root` once at construction."""
@@ -75,10 +76,6 @@ class ComponentInfo:
     def __str__(self) -> str:
         """Name the component as a log reads it, its module beside its name."""
         return f"component {self.name!r} ({self.module_path})"
-
-    def hold_route(self, route: CallRoute) -> None:
-        """Keep how a call naming no delivery mode renders, until `route` goes stale."""
-        object.__setattr__(self, "route", route)
 
     def current_files(self) -> BoundaryFiles | None:
         """Return the boundary files on disk now, `None` for a single-file component."""

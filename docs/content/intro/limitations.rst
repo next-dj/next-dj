@@ -9,12 +9,9 @@ Knowing them up front prevents an architecture built on an assumption the framew
 One layout placeholder
 ----------------------
 
-A layout offers exactly one ``{% template %}`` placeholder.
-Composition produces one flat template, so a page cannot override a named region of an ancestor and there is no ``{{ block.super }}``.
-A region that varies per page is expressed through ``@context`` and a component.
-A section that needs a different document shell opens its layout with ``{% layout root %}``, which stops the chain at that layout.
-The head is the exception, filled through the metadata a ``page.py`` declares and one ``{% metadata %}`` tag renders, see :doc:`/content/topics/seo/metadata`.
-See :doc:`/content/topics/layouts` for the composition rules.
+A layout offers exactly one ``{% template %}`` placeholder, so a page cannot override a named region of an ancestor.
+A region that varies per page is expressed through ``@context`` and a component, and a section with a different document shell opens its layout with ``{% layout root %}``.
+:ref:`misc-design-philosophy-layouts` gives the reason and the cost, and :doc:`/content/topics/layouts` gives the composition rules.
 
 A synchronous render pipeline
 -----------------------------
@@ -69,15 +66,28 @@ The partial backend manager runs one protocol backend.
 A second entry does not fail ``manage.py check`` and is reported as the :checkcode:`next.partial.W005` warning instead.
 See :doc:`/content/topics/partial-rendering/index` for the partial model and its own boundary list.
 
+.. _intro-limitations-windows-segments:
+
+Typed segments on Windows
+-------------------------
+
+A typed segment such as ``[int:id]`` puts a colon in a directory name, and Windows refuses a colon in a file or directory name.
+On Windows a page tree uses the untyped ``[id]`` form instead.
+
+- The segment then matches any text without a slash, so ``/notes/abc/`` reaches the page.
+- A parameter annotated ``DUrl["id", int]`` still reads the value as an ``int`` and answers 400 to text that is not one, where the typed directory answers 404.
+- The reverse name loses the converter prefix, so ``next:page_notes_int_id`` becomes ``next:page_notes_id``.
+
+.. _intro-limitations-di:
+
 Web-coupled dependency injection
 --------------------------------
 
 The dependency resolver is bound to the request and response cycle.
 ``ResolutionContext.request`` is typed as :class:`django.http.HttpRequest` or ``None``, and providers resolve against the request in flight.
-There is no request-free resolution mode, so a background job that wants injected dependencies builds a synthetic request first.
+There is no request-free resolution mode, so a background job that wants injected dependencies builds a synthetic request first, as :doc:`/content/howto/call-an-injected-function-outside-a-request` shows.
 
 What the model costs
 --------------------
 
-The model also charges for what it delivers, through a rename that moves a URL, a context name no tool checks, a context key that shadows a URL segment, and an action that is live from import.
-:doc:`/content/misc/design-philosophy` states each cost beside the principle that incurs it.
+:doc:`/content/misc/design-philosophy` lists what the model charges for what it delivers, each cost beside the principle that incurs it.

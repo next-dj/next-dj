@@ -26,15 +26,16 @@ from next.forms import (
     RegistryFormActionBackend,
     action,
 )
-from next.forms.backends import build_action_guard
+from next.forms.backends import ActionMeta, build_action_guard
 from next.forms.base import _hook_func
+from next.forms.build import resolve_and_call
 from next.forms.checks import check_action_guard_permissions
 from next.forms.dispatch import FormActionDispatch
-from next.forms.dispatch.build import _resolve_and_call
 from next.forms.dispatch.permissions import (
-    _check_access,
-    _emit_form_access_denied,
     _normalize_permission,
+    check_login,
+    check_permissions,
+    emit_form_access_denied,
     guard_rule,
 )
 from next.forms.manager import form_action_manager
@@ -47,6 +48,13 @@ from tests.support.cases.forms import (
     PERMISSION_OUTCOME_CASES,
     PermissionHookCase,
 )
+
+
+def _check_access(request, rule):
+    denial = check_login(request, rule)
+    if denial is None:
+        check_permissions(request, rule)
+    return denial
 
 
 _LOGIN_NEXT = "/accounts/login/?next=/"
@@ -91,6 +99,38 @@ class InheritedGuardForm(GuardedBase):
     """Concrete form inheriting the base guard without its own Meta."""
 
     name = django_forms.CharField(max_length=50)
+
+
+class GuardedModelBase(ModelForm):
+    """Abstract model form base whose guard a concrete heir with its own Meta keeps."""
+
+    class Meta:
+        """Guarded but not registered itself."""
+
+        abstract = True
+        login_required = True
+        permission_required = "auth.add_group"
+
+
+class GuardedGroupForm(GuardedModelBase):
+    """Concrete model form whose own Meta states only the Django options."""
+
+    class Meta:
+        """Model and fields alone."""
+
+        model = Group
+        fields: ClassVar[list[str]] = ["name"]
+
+
+class ReopenedGroupForm(GuardedModelBase):
+    """Concrete model form whose own Meta states the login key itself."""
+
+    class Meta:
+        """Drops the login key and keeps the permission."""
+
+        model = Group
+        fields: ClassVar[list[str]] = ["name"]
+        login_required = False
 
 
 class GuardedWizardStep(Form):
@@ -206,6 +246,16 @@ class TestGuardRegistration:
                 id="guard-inherited-unlike-abstract",
             ),
             pytest.param(
+                "guarded_group_form",
+                ActionGuard(login_required=True, permissions=("auth.add_group",)),
+                id="guard-kept-by-an-own-meta",
+            ),
+            pytest.param(
+                "reopened_group_form",
+                ActionGuard(permissions=("auth.add_group",)),
+                id="own-meta-overrides-only-what-it-states",
+            ),
+            pytest.param(
                 "guarded_wizard",
                 ActionGuard(login_required=True),
                 id="wizard-meta-guard",
@@ -228,11 +278,15 @@ class TestGuardRegistration:
     ) -> None:
         meta = form_action_manager.default_backend.get_meta(action_name)
         assert meta is not None
-        assert meta.get("guard") == expected
+        assert meta.guard == expected
 
 
 def _rule(guard: ActionGuard) -> AccessRule:
-    return guard_rule({"guard": guard, "file_path": "/x/forms.py"})
+    return guard_rule(
+        ActionMeta(
+            name="x", uid="u", file_path="/x/forms.py", scope="shared", guard=guard
+        )
+    )
 
 
 class TestCheckAccess:
@@ -331,6 +385,12 @@ class TestGuardDispatchViaClient:
         assert resp.status_code == 302
         assert resp.url == _LOGIN_NEXT
 
+    def test_an_own_meta_keeps_the_inherited_guard(self, client_no_csrf) -> None:
+        resp = self._post(client_no_csrf, "guarded_group_form", {"name": "Ada"})
+        assert resp.status_code == 302
+        assert resp.url == _LOGIN_NEXT
+        assert not Group.objects.exists()
+
     def test_wizard_step_post_is_guarded(self, client_no_csrf) -> None:
         url = form_action_manager.get_action_url("guarded_wizard")
         resp = client_no_csrf.post(
@@ -418,6 +478,7 @@ def _register_matrix_form(backend: RegistryFormActionBackend, form_class: type) 
             file_path=_FAKE_FILE,
             scope="shared",
             form_class=form_class,
+            public=True,
         )
     )
 
@@ -425,11 +486,21 @@ def _register_matrix_form(backend: RegistryFormActionBackend, form_class: type) 
 class _ViewHookForm(Form):
     """Bench-style form whose check_permissions is patched per matrix row."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
 
 
 class _ObjectHookForm(Form):
     """Form whose has_object_permission is patched per matrix row."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 
@@ -461,35 +532,45 @@ class TestNormalizePermission:
 
 
 class TestCallCheckPermissions:
-    """_resolve_and_call drives the view-level classmethod hook."""
+    """resolve_and_call drives the view-level classmethod hook."""
 
-    def test_resolves_without_var_keyword(self, mock_http_request) -> None:
+    def test_resolves_without_var_keyword(self, http_request) -> None:
         """A hook taking only request resolves and returns its outcome."""
 
         class _Form(BaseForm):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls, request: HttpRequest) -> PermissionOutcome:
                 assert request is sentinel
                 return False
 
-        sentinel = mock_http_request(method="POST")
-        result = _resolve_and_call(
+        sentinel = http_request(method="POST")
+        result = resolve_and_call(
             _Form.check_permissions, sentinel, {"id": 5}, deps=({}, [])
         )
         assert result is False
 
-    def test_spreads_url_kwargs_into_var_keyword(self, mock_http_request) -> None:
+    def test_spreads_url_kwargs_into_var_keyword(self, http_request) -> None:
         """A hook declaring **url_kwargs receives the url kwargs by the spread branch."""
         seen: dict[str, object] = {}
 
         class _Form(BaseForm):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls, **url_kwargs) -> PermissionOutcome:
                 seen.update(url_kwargs)
                 return None
 
-        request = mock_http_request(method="POST")
-        result = _resolve_and_call(
+        request = http_request(method="POST")
+        result = resolve_and_call(
             _Form.check_permissions, request, {"board_id": 7}, deps=({}, [])
         )
         assert result is None
@@ -497,39 +578,49 @@ class TestCallCheckPermissions:
 
 
 class TestCallHasObjectPermission:
-    """_resolve_and_call drives the bound object-level instance hook."""
+    """resolve_and_call drives the bound object-level instance hook."""
 
-    def test_resolves_without_var_keyword(self, mock_http_request) -> None:
+    def test_resolves_without_var_keyword(self, http_request) -> None:
         """A hook taking only request resolves and returns its outcome."""
 
         class _Form(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10, required=False)
 
             def has_object_permission(self, request: HttpRequest) -> PermissionOutcome:
                 assert request is sentinel
                 return False
 
-        sentinel = mock_http_request(method="POST")
+        sentinel = http_request(method="POST")
         form = _Form()
-        result = _resolve_and_call(
+        result = resolve_and_call(
             form.has_object_permission, sentinel, {"id": 5}, deps=({}, [])
         )
         assert result is False
 
-    def test_spreads_url_kwargs_into_var_keyword(self, mock_http_request) -> None:
+    def test_spreads_url_kwargs_into_var_keyword(self, http_request) -> None:
         """A hook declaring **url_kwargs receives the url kwargs by the spread branch."""
         seen: dict[str, object] = {}
 
         class _Form(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             name = django_forms.CharField(max_length=10, required=False)
 
             def has_object_permission(self, **url_kwargs) -> PermissionOutcome:
                 seen.update(url_kwargs)
                 return None
 
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         form = _Form()
-        result = _resolve_and_call(
+        result = resolve_and_call(
             form.has_object_permission, request, {"board_id": 7}, deps=({}, [])
         )
         assert result is None
@@ -537,18 +628,18 @@ class TestCallHasObjectPermission:
 
 
 class TestEmitFormAccessDenied:
-    """_emit_form_access_denied fires only when a receiver is connected."""
+    """emit_form_access_denied fires only when a receiver is connected."""
 
-    def test_emits_when_receiver_present(self, mock_http_request) -> None:
+    def test_emits_when_receiver_present(self, http_request) -> None:
         seen: list[dict[str, object]] = []
 
         def receiver(**kwargs) -> None:
             seen.append(kwargs)
 
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         form_access_denied.connect(receiver)
         try:
-            _emit_form_access_denied(
+            emit_form_access_denied(
                 request,
                 "act",
                 "uid-1",
@@ -565,11 +656,11 @@ class TestEmitFormAccessDenied:
         assert seen[0]["uid"] == "uid-1"
         assert seen[0]["request"] is request
 
-    def test_silent_when_no_receiver(self, mock_http_request) -> None:
+    def test_silent_when_no_receiver(self, http_request) -> None:
         """With no receiver connected the helper makes no send and raises nothing."""
-        request = mock_http_request(method="POST")
+        request = http_request(method="POST")
         assert form_access_denied.receivers == []
-        _emit_form_access_denied(
+        emit_form_access_denied(
             request,
             "act",
             None,
@@ -588,7 +679,10 @@ class TestBaseSentinelHooks:
     def test_base_form_has_object_permission_returns_none(self) -> None:
         # A concrete Form that never overrides the hook calls the base body.
         class _Plain(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         assert _Plain().has_object_permission() is None
 
@@ -601,13 +695,21 @@ class TestDetectionFlags:
 
     def test_unguarded_form_has_both_flags_false(self) -> None:
         class _Plain(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         assert _Plain._has_check_permissions is False
         assert _Plain._has_object_permission is False
 
     def test_view_hook_sets_only_view_flag(self) -> None:
         class _ViewOnly(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             @classmethod
             def check_permissions(cls) -> PermissionOutcome:
                 return None
@@ -617,6 +719,11 @@ class TestDetectionFlags:
 
     def test_object_hook_sets_only_object_flag(self) -> None:
         class _ObjOnly(Form):
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
+
             def has_object_permission(self) -> PermissionOutcome:
                 return None
 
@@ -625,7 +732,10 @@ class TestDetectionFlags:
 
     def test_guarded_subclass_of_unguarded_flips_own_flag(self) -> None:
         class _Base(Form):
-            pass
+            class Meta:
+                """Open to everyone on purpose."""
+
+                public = True
 
         class _Guarded(_Base):
             @classmethod
@@ -709,11 +819,7 @@ class TestPermissionHookReturnContract:
     @pytest.mark.parametrize("layer", _HOOK_LAYERS, ids=lambda layer: layer.id)
     @pytest.mark.parametrize("case", PERMISSION_OUTCOME_CASES, ids=lambda case: case.id)
     def test_matrix_via_dispatch(
-        self,
-        layer: _HookLayer,
-        case: PermissionHookCase,
-        mock_http_request,
-        monkeypatch,
+        self, layer: _HookLayer, case: PermissionHookCase, http_request, monkeypatch
     ) -> None:
         value = _hook_value(case)
 
@@ -732,7 +838,7 @@ class TestPermissionHookReturnContract:
         _register_matrix_form(backend, layer.form_class)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
 
         if case.raises_type_error:
             with pytest.raises(TypeError, match="permission hook returned unsupported"):
@@ -752,6 +858,11 @@ class TestPermissionHookReturnContract:
 class _SpyDBViewForm(Form):
     """View-hook form reading the DB and recording every call."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
     calls: ClassVar[list[bool]] = []
 
@@ -764,6 +875,11 @@ class _SpyDBViewForm(Form):
 class _UnguardedControlForm(Form):
     """Unguarded control whose dispatch never touches a permission hook."""
 
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
     name = django_forms.CharField(max_length=50)
 
 
@@ -774,32 +890,37 @@ class TestGuardedViewFormDispatch:
     def setup_method(self) -> None:
         _SpyDBViewForm.calls.clear()
 
-    def _dispatch(self, form_class: type, mock_http_request) -> HttpResponse:
+    def _dispatch(self, form_class: type, http_request) -> HttpResponse:
         backend = RegistryFormActionBackend()
         _register_matrix_form(backend, form_class)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
         return FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
 
-    def test_db_hook_denies_when_row_absent(self, mock_http_request) -> None:
+    def test_db_hook_denies_when_row_absent(self, http_request) -> None:
         with pytest.raises(PermissionDenied):
-            self._dispatch(_SpyDBViewForm, mock_http_request)
+            self._dispatch(_SpyDBViewForm, http_request)
         assert _SpyDBViewForm.calls == [True]
 
-    def test_db_hook_allows_when_row_present(self, mock_http_request) -> None:
+    def test_db_hook_allows_when_row_present(self, http_request) -> None:
         Group.objects.create(name="gate")
-        response = self._dispatch(_SpyDBViewForm, mock_http_request)
+        response = self._dispatch(_SpyDBViewForm, http_request)
         assert response.status_code == 302
         assert _SpyDBViewForm.calls == [True]
 
-    def test_unguarded_control_never_calls_a_hook(self, mock_http_request) -> None:
-        response = self._dispatch(_UnguardedControlForm, mock_http_request)
+    def test_unguarded_control_never_calls_a_hook(self, http_request) -> None:
+        response = self._dispatch(_UnguardedControlForm, http_request)
         assert response.status_code == 302
 
 
 class _NamedUrlViewHookForm(Form):
     """View hook reading a named URL kwarg resolved as a typed positional param."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
     seen_names: ClassVar[list[str]] = []
@@ -814,13 +935,13 @@ class _NamedUrlViewHookForm(Form):
 class TestUrlKwargReachesViewHook:
     """A named URL kwarg is resolved into a typed positional hook parameter."""
 
-    def test_named_url_kwarg_resolves_into_view_hook(self, mock_http_request) -> None:
+    def test_named_url_kwarg_resolves_into_view_hook(self, http_request) -> None:
         _NamedUrlViewHookForm.seen_names.clear()
         backend = RegistryFormActionBackend()
         _register_matrix_form(backend, _NamedUrlViewHookForm)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request, origin="/groups/editors/")
+        request = build_post_request(http_request, origin="/groups/editors/")
         response = FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
         assert response.status_code == 302
         assert _NamedUrlViewHookForm.seen_names == ["editors"]
@@ -848,7 +969,7 @@ class TestStaticGuardPrecedesDynamicHook:
     """The static ActionGuard runs before the dynamic view hook."""
 
     def test_anonymous_post_redirects_without_reaching_check_permissions(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         _OrderingForm.check_calls.clear()
         backend = RegistryFormActionBackend()
@@ -866,7 +987,7 @@ class TestStaticGuardPrecedesDynamicHook:
         post = QueryDict(mutable=True)
         post["name"] = "Ada"
         post["_next_form_origin"] = "/"
-        request = mock_http_request(method="POST", POST=post, FILES=None)
+        request = http_request(method="POST", POST=post, FILES=None)
         request.user = AnonymousUser()
 
         response = FormActionDispatch.dispatch(
@@ -880,6 +1001,11 @@ class TestStaticGuardPrecedesDynamicHook:
 
 class _ViewDeniesObjectSpyForm(Form):
     """Stacks a denying view hook over a spying object hook on one form."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
     object_calls: ClassVar[list[bool]] = []
@@ -897,13 +1023,13 @@ class _ViewDeniesObjectSpyForm(Form):
 class TestViewDenialShortCircuitsObjectHook:
     """A view denial halts before the form binds and the object hook runs."""
 
-    def test_view_denial_skips_object_hook(self, mock_http_request) -> None:
+    def test_view_denial_skips_object_hook(self, http_request) -> None:
         _ViewDeniesObjectSpyForm.object_calls.clear()
         backend = RegistryFormActionBackend()
         _register_matrix_form(backend, _ViewDeniesObjectSpyForm)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
         with pytest.raises(PermissionDenied):
             FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
         assert _ViewDeniesObjectSpyForm.object_calls == []
@@ -925,6 +1051,7 @@ class _ObjectOwnerModelForm(ModelForm):
     class Meta:
         """Bind to Group and load by name from the origin URL."""
 
+        abstract = True
         model = Group
         fields: ClassVar[list[str]] = ["name"]
         instance_from_url = "name"
@@ -935,6 +1062,7 @@ class _ObjectOwnerModelForm(ModelForm):
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestFactoryFormClassRunsHooks:
     """View and object hooks fire on the resolved class from a factory."""
 
@@ -943,7 +1071,7 @@ class TestFactoryFormClassRunsHooks:
         _ObjectOwnerModelForm.seen_names.clear()
 
     def test_callable_factory_runs_view_hook_on_resolved_class(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         backend = RegistryFormActionBackend()
         backend.register_action(
@@ -952,17 +1080,18 @@ class TestFactoryFormClassRunsHooks:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=_board_factory,
+                public=True,
             )
         )
         meta = backend.get_meta("factory_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
         with pytest.raises(PermissionDenied):
             FormActionDispatch.dispatch(backend, request, "factory_action", meta)
         assert _SpyDBViewForm.calls == [True]
 
     def test_tuple_factory_runs_object_hook_on_resolved_class(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         Group.objects.create(name="editors")
         backend = RegistryFormActionBackend()
@@ -972,6 +1101,7 @@ class TestFactoryFormClassRunsHooks:
                 file_path=_FAKE_FILE,
                 scope="shared",
                 form_class=_board_tuple_factory,
+                public=True,
             )
         )
         meta = backend.get_meta("tuple_factory_action")
@@ -979,7 +1109,7 @@ class TestFactoryFormClassRunsHooks:
         post = QueryDict(mutable=True)
         post["name"] = "editors"
         post["_next_form_origin"] = "/groups/editors/"
-        request = mock_http_request(method="POST", POST=post, FILES=None)
+        request = http_request(method="POST", POST=post, FILES=None)
         response = FormActionDispatch.dispatch(
             backend, request, "tuple_factory_action", meta
         )
@@ -993,6 +1123,7 @@ class _OwnerOnlyModelForm(ModelForm):
     class Meta:
         """Load the Group by its name from the origin URL kwargs."""
 
+        abstract = True
         model = Group
         fields: ClassVar[list[str]] = ["name"]
         instance_from_url = "name"
@@ -1009,6 +1140,7 @@ class _AnonInspectingModelForm(ModelForm):
     class Meta:
         """Load the Group by name."""
 
+        abstract = True
         model = Group
         fields: ClassVar[list[str]] = ["name"]
         instance_from_url = "name"
@@ -1019,11 +1151,12 @@ class _AnonInspectingModelForm(ModelForm):
 
 
 @pytest.mark.django_db()
+@pytest.mark.usefixtures("open_groups")
 class TestObjectLevelOwnerEdit:
     """has_object_permission gates a ModelForm edit on the bound instance."""
 
     def _dispatch(
-        self, form_class: type, name: str, mock_http_request, *, user=None
+        self, form_class: type, name: str, http_request, *, user=None
     ) -> HttpResponse:
         backend = RegistryFormActionBackend()
         _register_matrix_form(backend, form_class)
@@ -1032,24 +1165,24 @@ class TestObjectLevelOwnerEdit:
         post = QueryDict(mutable=True)
         post["name"] = name
         post["_next_form_origin"] = f"/groups/{name}/"
-        request = mock_http_request(method="POST", POST=post, FILES=None)
+        request = http_request(method="POST", POST=post, FILES=None)
         if user is not None:
             request.user = user
         return FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
 
-    def test_owner_passes(self, mock_http_request) -> None:
+    def test_owner_passes(self, http_request) -> None:
         Group.objects.create(name="owned")
-        response = self._dispatch(_OwnerOnlyModelForm, "owned", mock_http_request)
+        response = self._dispatch(_OwnerOnlyModelForm, "owned", http_request)
         assert response.status_code == 302
 
-    def test_non_owner_denied_with_bare_403(self, mock_http_request) -> None:
+    def test_non_owner_denied_with_bare_403(self, http_request) -> None:
         """A denied object hook raises PermissionDenied, never an origin re-render."""
         Group.objects.create(name="stranger")
         with pytest.raises(PermissionDenied):
-            self._dispatch(_OwnerOnlyModelForm, "stranger", mock_http_request)
+            self._dispatch(_OwnerOnlyModelForm, "stranger", http_request)
 
     def test_object_hook_denies_invalid_submission_before_is_valid(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         """A denied object hook wins over an invalid form, never a 200 re-render."""
         Group.objects.create(name="stranger")
@@ -1060,36 +1193,33 @@ class TestObjectLevelOwnerEdit:
         post = QueryDict(mutable=True)
         post["name"] = ""
         post["_next_form_origin"] = "/groups/stranger/"
-        request = mock_http_request(method="POST", POST=post, FILES=None)
+        request = http_request(method="POST", POST=post, FILES=None)
         with pytest.raises(PermissionDenied):
             FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
 
-    def test_http404_precedes_the_hook(self, mock_http_request) -> None:
+    def test_http404_precedes_the_hook(self, http_request) -> None:
         """A missing instance raises Http404 before the object hook runs."""
         _AnonInspectingModelForm.saw_anonymous.clear()
         with pytest.raises(Http404):
-            self._dispatch(_AnonInspectingModelForm, "ghost", mock_http_request)
+            self._dispatch(_AnonInspectingModelForm, "ghost", http_request)
         assert _AnonInspectingModelForm.saw_anonymous == []
 
-    def test_anonymous_user_passes_through_to_hook(self, mock_http_request) -> None:
+    def test_anonymous_user_passes_through_to_hook(self, http_request) -> None:
         Group.objects.create(name="owned")
         _AnonInspectingModelForm.saw_anonymous.clear()
         with pytest.raises(PermissionDenied):
             self._dispatch(
-                _AnonInspectingModelForm,
-                "owned",
-                mock_http_request,
-                user=AnonymousUser(),
+                _AnonInspectingModelForm, "owned", http_request, user=AnonymousUser()
             )
         assert _AnonInspectingModelForm.saw_anonymous == [True]
 
 
-@pytest.mark.django_db()
+@pytest.mark.django_db(transaction=True)
 class TestDepCacheReuse:
     """A Depends provider resolved in the hook is reused by later phases."""
 
     def test_provider_resolves_once_across_hook_and_on_valid(
-        self, mock_http_request
+        self, http_request
     ) -> None:
         seen: dict[str, object] = {}
 
@@ -1104,7 +1234,7 @@ class TestDepCacheReuse:
         _register_matrix_form(backend, GuardedTenantForm)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
 
         action_dispatched.connect(receiver)
         try:
@@ -1123,6 +1253,11 @@ class TestDepCacheReuse:
 
 class _DeniedForm(Form):
     """Form whose hooks deny by the parametrized reason for signal assertions."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
 
     name = django_forms.CharField(max_length=50)
 
@@ -1160,7 +1295,7 @@ class TestFormAccessDeniedPayload:
         ],
     )
     def test_payload_layer_and_reason(
-        self, layer, value, reason, raises, captured, mock_http_request, monkeypatch
+        self, layer, value, reason, raises, captured, http_request, monkeypatch
     ) -> None:
         def make_outcome():
             if value is PERMISSION_HOOK_RAISE:
@@ -1190,7 +1325,7 @@ class TestFormAccessDeniedPayload:
         _register_matrix_form(backend, _DeniedForm)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
 
         if raises:
             with pytest.raises(PermissionDenied):
@@ -1206,7 +1341,7 @@ class TestFormAccessDeniedPayload:
         assert captured[0]["reason"] == reason
 
     def test_bad_type_emits_no_signal(
-        self, captured, mock_http_request, monkeypatch
+        self, captured, http_request, monkeypatch
     ) -> None:
         def view_hook(cls, request=None):
             return ["bad"]
@@ -1217,14 +1352,12 @@ class TestFormAccessDeniedPayload:
         _register_matrix_form(backend, _DeniedForm)
         meta = backend.get_meta("matrix_action")
         assert meta is not None
-        request = build_post_request(mock_http_request)
+        request = build_post_request(http_request)
         with pytest.raises(TypeError, match="permission hook returned unsupported"):
             FormActionDispatch.dispatch(backend, request, "matrix_action", meta)
         assert captured == []
 
-    def test_static_guard_denial_emits_no_signal(
-        self, captured, mock_http_request
-    ) -> None:
+    def test_static_guard_denial_emits_no_signal(self, captured, http_request) -> None:
         backend = RegistryFormActionBackend()
         backend.register_action(
             ActionRegistration(
@@ -1240,7 +1373,7 @@ class TestFormAccessDeniedPayload:
         post = QueryDict(mutable=True)
         post["name"] = "Ada"
         post["_next_form_origin"] = "/"
-        request = mock_http_request(method="POST", POST=post, FILES=None)
+        request = http_request(method="POST", POST=post, FILES=None)
         request.user = AnonymousUser()
         response = FormActionDispatch.dispatch(
             backend, request, "static_only_action", meta

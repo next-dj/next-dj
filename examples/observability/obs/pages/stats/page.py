@@ -2,6 +2,7 @@ from typing import Any
 
 from django.http import HttpRequest
 from obs import metrics
+from obs.cdn import CHART_JS
 from obs.forms import DEFAULT_WINDOW
 from obs.serializers import WrappedJsContextSerializer
 
@@ -12,10 +13,7 @@ from next.pages import MetadataDict
 metadata: MetadataDict = {"title": "Live stats"}
 
 # Page level, not next to the widget, because it must load first.
-scripts = [
-    "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js",
-    "dashboards/js/chart_theme.js",
-]
+scripts = [CHART_JS, "dashboards/js/chart_theme.js"]
 
 WINDOW_TO_MINUTES = {"1m": 1, "5m": 5, "1h": 60}
 LIVE_TOTALS_ZONE = "live-totals"
@@ -35,13 +33,8 @@ def live_zone() -> str:
 
 
 @context("window", inherit_context=True)
-def window(request: HttpRequest | None = None) -> str:
-    """Return the active aggregation window, propagated to nested pages.
-
-    The `HttpRequest | None` default lets unit calls skip DI.
-    """
-    if request is None:
-        return DEFAULT_WINDOW
+def window(request: HttpRequest) -> str:
+    """Return the active aggregation window, propagated to nested pages."""
     return request.POST.get("window") or request.GET.get("window", DEFAULT_WINDOW)
 
 

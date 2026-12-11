@@ -1,11 +1,14 @@
+import asyncio
 import json
 from collections.abc import Callable
+from dataclasses import replace
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
 
 from next.partial import Envelope, JsonPartialProtocolBackend, StreamMeta
 from next.realtime import frames
+from next.realtime.messages import Message
 from next.realtime.socket import Handshake, TopicSocket
 from next.testing.realtime import MemoryPort
 from tests.benchmarks.factories import (
@@ -23,6 +26,7 @@ _META = StreamMeta(
     seq=_MESSAGE.seq,
     epoch=_MESSAGE.epoch,
 )
+_FRAME_ROUNDS = 2000
 
 
 class TestBenchSseFrame:
@@ -41,7 +45,7 @@ class TestBenchSseFrame:
 
 
 class TestBenchWebSocketFrame:
-    """Encode one message as a WebSocket patches frame without an event loop."""
+    """Encode one message as a WebSocket patches frame, on a running loop when it needs one."""
 
     @pytest.mark.benchmark(group="realtime.frame")
     def test_patches_frame(self, benchmark) -> None:
@@ -52,12 +56,38 @@ class TestBenchWebSocketFrame:
         assert json.loads(text)["type"] == "patches"
 
     @pytest.mark.benchmark(group="realtime.frame")
-    def test_socket_frame(self, benchmark) -> None:
-        handshake = Handshake("key", AnonymousUser(), None)
-        socket = TopicSocket(MemoryPort(), handshake, heartbeat=25.0)
+    def test_socket_frame_first(self, benchmark) -> None:
+        """A message no other subscriber of the loop has encoded yet."""
+        socket = _socket()
 
-        def run() -> str:
+        def fresh() -> tuple[tuple[Message], dict[str, object]]:
+            return (replace(_MESSAGE),), {}
+
+        def frame(message: Message) -> str:
+            return run_without_loop(socket._frame_for(message))
+
+        async def measure() -> str:
+            return benchmark.pedantic(
+                frame, setup=fresh, rounds=_FRAME_ROUNDS, warmup_rounds=100
+            )
+
+        assert json.loads(asyncio.run(measure()))["type"] == "patches"
+
+    @pytest.mark.benchmark(group="realtime.frame")
+    def test_socket_frame_shared(self, benchmark) -> None:
+        """A message another subscriber of the loop has encoded already."""
+        socket = _socket()
+
+        def frame() -> str:
             return run_without_loop(socket._frame_for(_MESSAGE))
 
-        text = benchmark(run)
-        assert json.loads(text)["type"] == "patches"
+        async def measure() -> str:
+            return benchmark(frame)
+
+        assert json.loads(asyncio.run(measure()))["type"] == "patches"
+
+
+def _socket() -> TopicSocket:
+    return TopicSocket(
+        MemoryPort(), Handshake("key", AnonymousUser(), None), heartbeat=25.0
+    )

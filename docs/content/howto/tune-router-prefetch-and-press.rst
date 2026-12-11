@@ -16,6 +16,7 @@ Solution
 Set the mode project-wide with ``ROUTER["PREFETCH"]`` and ``ROUTER["PRESS"]``.
 Override it for a region or a link with ``data-next-prefetch`` and ``data-next-press``.
 Refuse it for one page on the server with ``page.router(prefetch=False)``.
+Shed it under load with a project class named in ``ROUTER["SHED"]``.
 
 Walkthrough
 -----------
@@ -101,6 +102,47 @@ The server answers every prefetch of that page with ``204`` before any render, a
 The click then navigates with its own request, which is the only render.
 ``page.router(navigate=False)`` goes further and answers every navigation with a hard load.
 
+.. _howto-tune-router-prefetch-and-press-shed:
+
+Shed prefetches by a custom measure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ROUTER["SHED"]`` names the class that decides whether a prefetch or a safe zone read, such as a poll, yields to the work the process holds.
+The default ``LoadShed`` sheds while the pool queue of deferred boundaries lags.
+A subclass of ``next.router.LoadShed`` adds another measure and keeps the default for the rest.
+
+.. code-block:: python
+   :caption: shop/router.py
+
+   import os
+   from pathlib import Path
+
+   from django.http import HttpRequest
+
+   from next.router import LoadShed
+
+   RETRY_SECONDS = 2.0
+
+
+   class CpuShed(LoadShed):
+       def waited(self, request: HttpRequest, page_path: Path) -> float | None:
+           if os.getloadavg()[0] > (os.cpu_count() or 1):
+               return RETRY_SECONDS
+           return super().waited(request, page_path)
+
+.. code-block:: python
+   :caption: config/settings.py
+
+   NEXT_FRAMEWORK = {
+       "ROUTER": {"SHED": "shop.router.CpuShed"},
+   }
+
+``waited()`` returns ``None`` to serve the request, or the seconds the work waits now to shed it.
+A shed request answers ``429`` before any render, with that wait in ``Retry-After`` rounded up to whole seconds, and sends ``zone_shed``.
+A form ``POST`` and a click navigation are never shed.
+``os.getloadavg()`` exists on Unix hosts only.
+:ref:`ref-router` records the base class ``next.router.ZoneShed``.
+
 Count visits in the browser
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -145,6 +187,25 @@ A page that refuses prefetch answers ``204``, which the client sends as the rout
            assert step.response.status_code == 204
 
 A ``prefetch=True`` argument of ``navigate`` sends the shell depth, and ``headers={"X-Next-Prefetch": "full"}`` sends the press.
+
+The shed answers ``429`` once the measure trips.
+
+.. code-block:: python
+   :caption: tests/test_router.py
+
+   import os
+
+   from next.testing import NextClient
+
+   def test_a_busy_host_sheds_the_prefetch(db, monkeypatch) -> None:
+       busy = float((os.cpu_count() or 1) + 1)
+       monkeypatch.setattr(os, "getloadavg", lambda: (busy, 0.0, 0.0))
+       client = NextClient()
+       client.get("/")
+       step = client.navigate("/reports/", origin="/", prefetch=True)
+       assert step.response.status_code == 429
+       assert step.response["Retry-After"] == "2"
+
 In the browser, the network panel shows the requests with ``X-Next-Prefetch`` on hover and on press, and none for a link the page opted out.
 
 See also

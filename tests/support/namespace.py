@@ -10,7 +10,7 @@ from tests.support.imports import module_files, package_root
 
 _REQUESTS = frozenset({"request", "visit", "req"})
 _MAKERS = frozenset({"next_of", "held_next", "root_of"})
-_DICTS = frozenset({"vars", "instance_dict"})
+_DICTS = frozenset({"vars"})
 _DICT_STORES = frozenset({"setdefault", "pop", "update", "popitem", "clear"})
 _SLOTS = frozenset(RequestNext.__slots__)
 _TYPED = re.compile(rf"\b{RequestNext.__name__}\b")
@@ -88,7 +88,7 @@ def _named(node: ast.expr) -> str:
 
 
 def _dict_owner(node: ast.expr) -> ast.expr | None:
-    """Return `x` of `x.__dict__`, `vars(x)` or `instance_dict(x)`, else `None`."""
+    """Return `x` of `x.__dict__` or `vars(x)`, else `None`."""
     if isinstance(node, ast.Attribute) and node.attr == "__dict__":
         return node.value
     if (
@@ -101,9 +101,24 @@ def _dict_owner(node: ast.expr) -> ast.expr | None:
     return None
 
 
-def _request_dict(node: ast.expr) -> bool:
+def _request_dict(node: ast.expr, aliases: frozenset[str] = frozenset()) -> bool:
+    if isinstance(node, ast.Name) and node.id in aliases:
+        return True
     owner = _dict_owner(node)
     return owner is not None and is_request(owner)
+
+
+def _aliases(tree: ast.AST) -> frozenset[str]:
+    """Name every variable a module binds to the instance dict of a request."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr):
+            continue
+        if node.value is None or not _request_dict(node.value):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return frozenset(names)
 
 
 def _targets(node: ast.AST) -> list[ast.expr]:
@@ -120,7 +135,7 @@ def _targets(node: ast.AST) -> list[ast.expr]:
     return []
 
 
-def _call_store(file: str, node: ast.Call) -> Iterator[Store]:
+def _call_store(file: str, node: ast.Call, aliases: frozenset[str]) -> Iterator[Store]:
     func = node.func
     if isinstance(func, ast.Name) and func.id in {"setattr", "delattr"}:
         if len(node.args) >= 2 and is_request(node.args[0]):
@@ -129,27 +144,31 @@ def _call_store(file: str, node: ast.Call) -> Iterator[Store]:
     elif (
         isinstance(func, ast.Attribute)
         and func.attr in _DICT_STORES
-        and _request_dict(func.value)
+        and _request_dict(func.value, aliases)
     ):
         name = _named(node.args[0]) if node.args else "*"
         yield Store(file, node.lineno, name, How.DICT)
 
 
-def _target_store(file: str, target: ast.expr) -> Iterator[Store]:
+def _target_store(
+    file: str, target: ast.expr, aliases: frozenset[str]
+) -> Iterator[Store]:
     if isinstance(target, ast.Attribute) and is_request(target.value):
         yield Store(file, target.lineno, target.attr, How.ATTRIBUTE)
-    elif isinstance(target, ast.Subscript) and _request_dict(target.value):
+    elif isinstance(target, ast.Subscript) and _request_dict(target.value, aliases):
         yield Store(file, target.lineno, _named(target.slice), How.DICT)
 
 
 def stores(file: str, source: str) -> list[Store]:
     """Return every store of a name onto a request in one module, in source order."""
     found: list[Store] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    aliases = _aliases(tree)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            found.extend(_call_store(file, node))
+            found.extend(_call_store(file, node, aliases))
         for target in _targets(node):
-            found.extend(_target_store(file, target))
+            found.extend(_target_store(file, target, aliases))
     return sorted(found, key=lambda store: store.line)
 
 

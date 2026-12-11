@@ -18,7 +18,7 @@ from next.deps.context import RECEIVER_NAMES
 from next.forms import RegistryFormActionBackend
 from next.forms.manager import form_action_manager
 from next.forms.uid import reverse_form_action
-from next.testing import override_next_settings, reset_check_caches
+from next.testing import override_next_settings, reset_framework
 from next.urls import PageBackend, PageRoot
 from next.urls.checks import (
     _collect_url_patterns,
@@ -27,6 +27,7 @@ from next.urls.checks import (
     check_reserved_url_parameters,
     check_reverse_name_collisions,
     check_route_manager,
+    check_route_visibility,
     check_url_patterns,
 )
 from tests.support import (
@@ -304,7 +305,7 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[unskipped]):
             assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
-        reset_check_caches()
+        reset_framework()
         skipped = _TreeRouter(root_trees=[tree_a, tree_b], components_folder="widgets")
         with patch_checks_route_manager_with_routers(routers=[skipped]):
             assert check_url_patterns(None) == []
@@ -322,7 +323,7 @@ class TestCheckUrlPatterns:
         with patch_checks_route_manager_with_routers(routers=[router]):
             assert any(m.id == "next.urls.E007" for m in check_url_patterns(None))
 
-        reset_check_caches()
+        reset_framework()
         skipping = _TreeRouter(
             root_trees=[tree_a, tree_b], skip_names=frozenset({"drafts"})
         )
@@ -520,7 +521,7 @@ class TestPagesConfigurationCodes:
     """Each `PAGE_BACKENDS` mistake carries a code of its own."""
 
     def test_non_dict_next_framework_is_left_to_the_conf_check(self) -> None:
-        """The type of the whole mapping is reported once, as next.conf.E003."""
+        """The type of the whole mapping is reported once, as next.conf.E006."""
         with override_settings(NEXT_FRAMEWORK=["not a dict"]):
             errors = check_next_pages_configuration()
         assert errors == []
@@ -534,8 +535,12 @@ class TestPagesConfigurationCodes:
 
     @pytest.mark.parametrize(
         ("dirs", "fragment"),
-        [("pages", "must be a list"), ([5], "neither a path nor a segment name")],
-        ids=["not_a_list", "item_of_another_type"],
+        [
+            ("pages", "must be a list or a tuple"),
+            ([5], "neither a path nor a segment name"),
+            (["/nonexistent/next-dj/pages"], "'/nonexistent/next-dj/pages'"),
+        ],
+        ids=["not_a_list", "item_of_another_type", "path_naming_no_directory"],
     )
     def test_a_dirs_value_the_router_cannot_read_is_an_error(
         self, dirs, fragment
@@ -543,11 +548,13 @@ class TestPagesConfigurationCodes:
         entry = {**file_router_config_entry(), "DIRS": dirs}
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [entry]}):
             errors = check_next_pages_configuration()
-        assert [e.id for e in errors] == ["next.urls.E005"]
+        assert [e.id for e in errors] == ["next.urls.E024"]
         assert fragment in errors[0].msg
 
-    def test_paths_strings_and_none_in_dirs_pass(self, tmp_path) -> None:
-        entry = {**file_router_config_entry(), "DIRS": [tmp_path, "shell", None]}
+    @pytest.mark.parametrize("sequence", [list, tuple])
+    def test_paths_strings_and_none_in_dirs_pass(self, tmp_path, sequence) -> None:
+        dirs = sequence([tmp_path, "shell", None])
+        entry = {**file_router_config_entry(), "DIRS": dirs}
         with override_settings(NEXT_FRAMEWORK={"PAGE_BACKENDS": [entry]}):
             assert check_next_pages_configuration() == []
 
@@ -638,41 +645,39 @@ class TenantFormActionBackend(RegistryFormActionBackend):
     """A project backend whose actions exist only once its page modules run."""
 
 
-def _tenant_tree(tmp_path: Path) -> Path:
-    root = tmp_path / "pages"
-    write_page(root, "", _TENANT_PAGE)
-    return root
+_TENANT_BACKENDS = [{"BACKEND": f"{__name__}.TenantFormActionBackend"}]
 
 
 @pytest.fixture()
-def tenant_backend(monkeypatch) -> Iterator[TenantFormActionBackend]:
+def tenant_backend(tmp_path) -> Iterator[TenantFormActionBackend]:
     """Serve the form actions through a fresh project backend nothing has filled."""
-    backend = TenantFormActionBackend()
+    root = tmp_path / "pages"
+    write_page(root, "", _TENANT_PAGE)
     with isolated_form_registries():
-        monkeypatch.setattr(form_action_manager, "_backends", [backend])
-        yield backend
+        form_action_manager.clear_registries()
+        with routed(root, FORM_ACTION_BACKENDS=_TENANT_BACKENDS):
+            backend = form_action_manager.default_backend
+            assert isinstance(backend, TenantFormActionBackend)
+            yield backend
 
 
 class TestFrameworkRoutesBeforeDiscovery:
     """`next.urls.E020` run first discovers the pages that register the form actions."""
 
     def test_a_custom_backend_dispatch_is_recognised(
-        self, tmp_path, tenant_backend: TenantFormActionBackend
+        self, tenant_backend: TenantFormActionBackend
     ) -> None:
-        with routed(_tenant_tree(tmp_path)):
-            assert list(tenant_backend.iter_actions()) == []
-            assert check_framework_routes_reachable() == []
-        assert [meta["name"] for meta in tenant_backend.iter_actions()] == [
-            "tenant_ping"
-        ]
+        assert list(tenant_backend.iter_actions()) == []
+        assert check_framework_routes_reachable() == []
+        assert [meta.name for meta in tenant_backend.iter_actions()] == ["tenant_ping"]
 
     def test_a_pattern_above_the_include_is_still_an_error(
-        self, tmp_path, tenant_backend: TenantFormActionBackend
+        self, tenant_backend: TenantFormActionBackend
     ) -> None:
         urlconf = _urlconf(
             "tenant_catch_all", re_path(r"^.*$", _mine), path("", include("next.urls"))
         )
-        with routed(_tenant_tree(tmp_path)), override_settings(ROOT_URLCONF=urlconf):
+        with override_settings(ROOT_URLCONF=urlconf):
             errors = check_framework_routes_reachable()
         assert [error.id for error in errors] == ["next.urls.E020", "next.urls.E020"]
         assert "form action endpoint" in errors[1].msg
@@ -774,7 +779,7 @@ class TestFrameworkRoutesReachable:
 
 def _url_messages(root: Path, *names: str, urlconf: str | None = None) -> list:
     with installed_apps(root, *names, urlconf=urlconf):
-        reset_check_caches()
+        reset_framework()
         return [*check_url_patterns(None), *check_reverse_name_collisions(None)]
 
 
@@ -876,7 +881,7 @@ class TestPagesTreeUrlChecks:
         with installed_apps(
             tmp_path, "audit", urlconf=urlconf, framework={"PAGE_BACKENDS": routers}
         ):
-            reset_check_caches()
+            reset_framework()
             messages = check_url_patterns(None)
 
         assert check_ids(messages) == []
@@ -972,3 +977,25 @@ class TestRouteGroupConflict:
         assert '"login/"' in conflicts[0].msg
         assert "(auth)/login/page.py" in conflicts[0].msg
         assert "(public)/login/page.py" in conflicts[0].msg
+
+
+class TestRouteVisibility:
+    """`ROUTE_VISIBILITY` names a concrete `RouteVisibility`, or `next.urls.E023`."""
+
+    @pytest.mark.parametrize(
+        "dotted", [None, "next.urls.PageRuleVisibility", 5, ""], ids=repr
+    )
+    def test_a_usable_or_misshapen_value_is_left_alone(self, dotted) -> None:
+        written = {} if dotted is None else {"ROUTE_VISIBILITY": dotted}
+        with override_next_settings(**written):
+            assert check_route_visibility() == []
+
+    @pytest.mark.parametrize(
+        "dotted",
+        ["nowhere.Missing", "next.urls.RouteVisibility", "next.urls.PageBackend"],
+    )
+    def test_an_unusable_class_is_reported(self, dotted: str) -> None:
+        with override_next_settings(ROUTE_VISIBILITY=dotted):
+            messages = check_route_visibility()
+        assert check_ids(messages) == ["next.urls.E023"]
+        assert repr(dotted) in messages[0].msg

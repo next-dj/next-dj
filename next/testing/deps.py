@@ -1,6 +1,6 @@
 """Dependency-injection helpers for tests.
 
-They build a `ResolutionContext` with defaults and delegate to the `resolver`.
+They build a `ResolutionContext` with defaults and delegate to `current_resolver()`.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from next.deps.cache import DependencyCache
 from next.deps.context import ResolutionContext
-from next.deps.resolver import resolver
+from next.deps.resolver import current_resolver
 
 
 if TYPE_CHECKING:
@@ -58,7 +58,7 @@ def resolve_call(
     context = make_resolution_context(
         request=request, form=form, url_kwargs=url_kwargs, context_data=context_data
     )
-    return resolver.resolve(func, context)
+    return current_resolver().resolve(func, context)
 
 
 __all__ = ["make_resolution_context", "resolve_call"]

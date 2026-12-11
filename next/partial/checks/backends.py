@@ -10,11 +10,12 @@ from next.checks import NEXT, register
 from next.conf import import_class_cached, next_framework_settings
 from next.conf.checks import error_for_unusable_path
 from next.conf.imports import class_problem
-from next.partial.backends import PartialProtocolBackend
+from next.conf.settings import user_settings
+from next.partial.backends import PartialProtocolBackend, options_valid
 from next.partial.codes import (
-    E_BACKEND_STALE_CONTRACT,
+    E_BACKEND_STREAM_DATA_ABSTRACT,
     E_BACKEND_WITHOUT_PATH,
-    E_BACKENDS_NOT_A_LIST,
+    E_BACKENDS_NOT_A_SEQUENCE,
     E_SSE_OPTION_INVALID,
     W_ASSET_VERSION_FROZEN,
     W_MANIFEST_VERSION_NO_STORAGE,
@@ -27,11 +28,11 @@ from next.partial.sse import (
     SSE_OPTION,
     heartbeat_seconds_valid,
     retry_ms_valid,
+    sse_options_valid,
 )
 
 
 _STATICFILES_ALIAS: Final = "staticfiles"
-_RETIRED_HOOK: Final = "sse_event"
 _STREAM_HOOK: Final = "stream_data"
 
 
@@ -52,21 +53,21 @@ def partial_backends_active() -> bool:
 def check_partial_backends_is_a_list(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when `PARTIAL_BACKENDS` is not a list (`next.partial.E006`).
+    """Error when `PARTIAL_BACKENDS` is no list or tuple (`next.partial.E020`).
 
     The settings merge keeps the default for a non-list value, so only this names it.
     """
-    raw = getattr(settings, "NEXT_FRAMEWORK", None)
-    if not isinstance(raw, dict):
+    raw = user_settings()
+    if raw is None:
         return []
     configs = raw.get(PARTIAL_BACKENDS_KEY)
-    if configs is None or isinstance(configs, list):
+    if configs is None or isinstance(configs, list | tuple):
         return []
     return [
-        E_BACKENDS_NOT_A_LIST.emit(
-            f"NEXT_FRAMEWORK[{PARTIAL_BACKENDS_KEY!r}] must be a list. The "
-            "settings keep the default protocol backend and every request raises "
-            "ImproperlyConfigured until it is fixed.",
+        E_BACKENDS_NOT_A_SEQUENCE.emit(
+            f"NEXT_FRAMEWORK[{PARTIAL_BACKENDS_KEY!r}] must be a list or a tuple. The "
+            "settings keep the default protocol backend and every page and action "
+            "request raises ImproperlyConfigured until it is fixed.",
             obj=settings,
         )
     ]
@@ -142,30 +143,37 @@ def check_partial_backend_paths(*args: object, **kwargs: object) -> list[CheckMe
 def check_partial_backend_sse_options(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error when a backend's SSE options hold an unusable value (`next.partial.E014`).
+    """Error when a backend's options hold an unusable value (`next.partial.E021`).
 
-    The stream falls back to the default for such a value, so only this reports it.
+    The backend or the stream raises at its first read, the predicates of which it asks.
     """
     messages: list[CheckMessage] = []
     for index, config in enumerate(partial_backend_configs()):
         if not isinstance(config, dict):
             continue
         options = config.get("OPTIONS")
-        sse = options.get(SSE_OPTION) if isinstance(options, dict) else None
-        if sse is None:
+        if not options_valid(options):
+            messages.append(
+                E_SSE_OPTION_INVALID.emit(
+                    f"PARTIAL_BACKENDS entry {index} sets OPTIONS to {options!r}, "
+                    "which is not a dict, so the backend raises when it is built.",
+                    hint="Set OPTIONS to a dict.",
+                )
+            )
             continue
-        if not isinstance(sse, dict):
+        sse = None if options is None else options.get(SSE_OPTION)
+        if not sse_options_valid(sse):
             messages.append(
                 E_SSE_OPTION_INVALID.emit(
                     f"PARTIAL_BACKENDS entry {index} sets OPTIONS[{SSE_OPTION!r}] "
-                    f"to {sse!r}, which is not a dict, so every SSE option falls "
-                    "back to its default.",
+                    f"to {sse!r}, which is not a dict, so the first stream raises.",
                     hint=f"Set {SSE_OPTION} to a dict of {RETRY_OPTION} and "
                     f"{HEARTBEAT_OPTION}.",
                 )
             )
             continue
-        messages.extend(_sse_option_errors(index, sse))
+        if sse is not None:
+            messages.extend(_sse_option_errors(index, sse))
     return messages
 
 
@@ -183,7 +191,7 @@ def _sse_option_errors(index: int, sse: dict[str, object]) -> list[CheckMessage]
         messages.append(
             E_SSE_OPTION_INVALID.emit(
                 f"PARTIAL_BACKENDS entry {index} sets SSE {option} to {value!r}, "
-                "which the stream ignores in favour of the default.",
+                "so the first stream raises.",
                 hint=f"Set SSE {option} to {expected}.",
             )
         )
@@ -194,31 +202,21 @@ def _sse_option_errors(index: int, sse: dict[str, object]) -> list[CheckMessage]
 def check_partial_backend_implements_stream_data(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Error on a backend with the retired `sse_event` contract (`next.partial.E015`).
-
-    Such a class is abstract or has its override ignored, and nothing else says why.
-    """
+    """Error on a backend that leaves `stream_data` abstract (`next.partial.E022`)."""
     messages: list[CheckMessage] = []
     for index, config in enumerate(partial_backend_configs()):
         backend_class = _backend_class(config)
         if backend_class is None:
             continue
-        retired = any(_RETIRED_HOOK in vars(klass) for klass in backend_class.__mro__)
-        missing = _STREAM_HOOK in getattr(backend_class, "__abstractmethods__", ())
-        if not (retired or missing):
+        if _STREAM_HOOK not in getattr(backend_class, "__abstractmethods__", ()):
             continue
-        problem = (
-            f"defines {_RETIRED_HOOK}(), which no stream calls any more"
-            if retired
-            else f"does not implement {_STREAM_HOOK}()"
-        )
         messages.append(
-            E_BACKEND_STALE_CONTRACT.emit(
+            E_BACKEND_STREAM_DATA_ABSTRACT.emit(
                 f"PARTIAL_BACKENDS entry {index} names "
-                f"{backend_class.__qualname__}, which {problem}.",
-                hint=f"Replace {_RETIRED_HOOK}(envelope) with "
-                f"{_STREAM_HOOK}(envelope, meta), which returns the frame as a "
-                "JSON object or as the codec's text.",
+                f"{backend_class.__qualname__}, which does not implement "
+                f"{_STREAM_HOOK}().",
+                hint=f"Implement {_STREAM_HOOK}(envelope, meta), which returns the "
+                "frame as a JSON object or as the codec's text.",
                 obj=backend_class,
             )
         )
@@ -272,15 +270,15 @@ def check_asset_version_moves_between_deploys(
     """
     if not partial_backends_active() or _version_option_named():
         return []
-    if next_framework_settings.STATIC_VERSION or _staticfiles_storage_is_manifest():
+    if next_framework_settings.ASSET_VERSION or _staticfiles_storage_is_manifest():
         return []
     return [
         W_ASSET_VERSION_FROZEN.emit(
-            "No PARTIAL_BACKENDS entry names a VERSION, STATIC_VERSION is "
+            "No PARTIAL_BACKENDS entry names a VERSION, ASSET_VERSION is "
             "unset, and the staticfiles storage does not hash files into a "
             "manifest, so every deploy stamps the same asset version and the "
             "guard cannot ask an open client to reload stale assets. Set "
-            "STATIC_VERSION to the build id the deploy carries, or use a "
+            "ASSET_VERSION to the build id the deploy carries, or use a "
             "ManifestStaticFilesStorage."
         )
     ]

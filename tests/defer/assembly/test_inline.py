@@ -1,6 +1,8 @@
 import pytest
 from django.http import Http404
 
+from next.assets import AssetCollector
+from next.assets.assets import CollectedAsset
 from next.boundaries.failures import ErrorKind
 from next.defer.assembly.inline import assemble, finish, prune
 from next.defer.ledger import ResponseJobs
@@ -12,8 +14,6 @@ from next.diagnostics import (
     reset_failure_logs,
     watch_degraded,
 )
-from next.static import StaticCollector
-from next.static.assets import StaticAsset
 from tests.support.boundaries import make_call, make_job, open_session, piece_at
 
 
@@ -43,7 +43,7 @@ class TestAssemble:
         html = assemble(
             f"[{_wrapper('b-1-0')}]",
             [piece_at("b-1-0", _ready("<c>C</c>"))],
-            StaticCollector(),
+            AssetCollector(),
             response_id="1",
         )
         assert html == (
@@ -67,13 +67,13 @@ class TestAssemble:
     def test_a_nested_outcome_lands_inside_its_parent_and_assets_keep_order(
         self,
     ) -> None:
-        collector = StaticCollector()
+        collector = AssetCollector()
         parent = Rendered(
             f"<o>{_wrapper('b-1-1')}</o>",
-            Delta((Added(StaticAsset(url="/outer.css", kind="css")),)),
+            Delta((Added(CollectedAsset(url="/outer.css", kind="css")),)),
         )
         child = Rendered(
-            "<i>I</i>", Delta((Added(StaticAsset(url="/in.css", kind="css")),))
+            "<i>I</i>", Delta((Added(CollectedAsset(url="/in.css", kind="css")),))
         )
         html = assemble(
             _wrapper("b-1-0"),

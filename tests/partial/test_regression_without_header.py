@@ -28,33 +28,33 @@ def _invalid_form_post(client: NextClient):
 class TestPageGetWithoutPartialSwitch:
     """A page GET without the partial switch keeps its byte-for-byte response."""
 
-    def test_body_and_status_unchanged(self) -> None:
-        response = Client().get("/")
+    def test_body_and_status_unchanged(self, client) -> None:
+        response = client.get("/")
         assert response.status_code == 200
         assert response.content == PAGE_BODY
 
-    def test_request_is_not_partial(self) -> None:
-        response = Client().get("/")
+    def test_request_is_not_partial(self, client) -> None:
+        response = client.get("/")
         assert is_partial_request(response.wsgi_request) is False
 
-    def test_content_type_unchanged(self) -> None:
-        response = Client().get("/")
+    def test_content_type_unchanged(self, client) -> None:
+        response = client.get("/")
         assert response["Content-Type"] == "text/html; charset=utf-8"
 
-    def test_vary_names_every_partial_negotiation_header(self) -> None:
+    def test_vary_names_every_partial_negotiation_header(self, client) -> None:
         # the page and a patch share this URL, so a cache must vary on the switch
-        response = Client().get("/")
+        response = client.get("/")
         varied = {name.strip().lower() for name in response["Vary"].split(",")}
         assert {name.lower() for name in VARY_HEADERS} <= varied
 
-    def test_a_page_without_a_scripts_slot_varies_on_no_cookie(self) -> None:
-        response = Client().get("/")
+    def test_a_page_without_a_scripts_slot_varies_on_no_cookie(self, client) -> None:
+        response = client.get("/")
         varied = {name.strip().lower() for name in response["Vary"].split(",")}
         assert "cookie" not in varied
         assert "csrftoken" not in response.cookies
 
-    def test_no_partial_response_headers_leak(self) -> None:
-        response = Client().get("/")
+    def test_no_partial_response_headers_leak(self, client) -> None:
+        response = client.get("/")
         assert "X-Next-Version" not in response
         assert response["Content-Type"] != "application/vnd.next.patches+json"
 

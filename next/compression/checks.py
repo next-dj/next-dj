@@ -7,14 +7,7 @@ from django.conf import settings
 from django.core.checks import CheckMessage
 
 from next.checks import NEXT, register
-from next.checks.common import (
-    DeclaringCall,
-    callable_problem,
-    class_problem,
-    import_backend_class,
-    misplaced_errors,
-    raw_scope,
-)
+from next.checks.common import DeclaringCall, misplaced_errors, raw_scope
 from next.conf.checks import error_for_misfit, error_for_unusable_path
 from next.conf.compression import (
     SCOPE,
@@ -24,7 +17,9 @@ from next.conf.compression import (
     TopicMode,
     compression_settings,
 )
-from next.conf.shapes import Shape, misfits
+from next.conf.imports import callable_problem, class_problem, import_backend_class
+from next.conf.shapes import misfits
+from next.errors import SettingShapeError
 from next.pages.checks.access import load_declarations
 from next.pages.compression import compress_declaration
 from next.pages.loaders import PAGE_MODULE
@@ -38,7 +33,13 @@ from .codes import (
     W_COMPRESSION_MIDDLEWARE_ORDER,
     W_COMPRESSION_STREAMS_NO_MIDDLEWARE,
 )
-from .manager import GZIP_MIDDLEWARE, MIDDLEWARE, in_range
+from .manager import (
+    GZIP_MIDDLEWARE,
+    MIDDLEWARE,
+    codec_level,
+    codec_window,
+    unserved_codings,
+)
 
 
 BODY_READERS: Final = (
@@ -51,15 +52,7 @@ BODY_READERS: Final = (
 _PREFIX: Final = f"NEXT_FRAMEWORK[{SCOPE!r}]"
 _SAMESITE: Final = ("SESSION_COOKIE_SAMESITE", "CSRF_COOKIE_SAMESITE")
 _CROSS_SITE: Final = "none"
-
-
-def _written(scope: Mapping[str, object] | None, key: str) -> object:
-    """Return the usable value the project writes for `key`, else `None`."""
-    shape = SHAPE.keys[key]
-    if scope is None or key not in scope:
-        return None
-    usable = isinstance(shape, Shape) and shape.usable(scope[key])
-    return scope[key] if usable else None
+_OPTION_HINT: Final = "Write a value the codec takes, or drop the option."
 
 
 def _imported(dotted: str) -> object:
@@ -128,59 +121,38 @@ def check_compression_paths(*args: object, **kwargs: object) -> list[CheckMessag
 
 
 def _codec_error(message: str, hint: str) -> CheckMessage:
-    """Build one `next.compression.E002` error."""
+    """Build one `next.compression.E004` error."""
     return E_COMPRESSION_CODEC_INVALID.emit(message, hint=hint, obj=settings)
 
 
 def _unknown_codings(
-    scope: Mapping[str, object] | None, backends: Mapping[str, CompressionBackend]
+    built: Sequence[_Built], backends: Mapping[str, CompressionBackend]
 ) -> list[CheckMessage]:
-    """Report each coding `ORDER` names and no backend serves."""
-    written = _written(scope, "ORDER")
-    codings = list(written) if isinstance(written, Sequence) else []
+    """Report each coding a written `ORDER` names and no loaded backend serves."""
+    current = compression_settings()
+    skipped = len(built) < len(current.backends)
     known = ", ".join(sorted(backends)) or "none"
+    hint = f"Use a coding a backend serves ({known}) or add its backend."
     return [
-        _codec_error(
-            f"{_PREFIX}['ORDER'] names the coding {coding!r}, which no BACKENDS "
-            "entry serves.",
-            f"Use a coding a backend serves ({known}) or add its backend.",
-        )
-        for coding in dict.fromkeys(codings)
-        if coding not in backends
+        _codec_error(problem, hint)
+        for problem in unserved_codings(current, backends, skipped=skipped)
     ]
 
 
 def _option_errors(built: Sequence[_Built]) -> list[CheckMessage]:
-    """Report each `LEVEL` or `WINDOW` option outside the range of its codec."""
+    """Report each `LEVEL` or `WINDOW` option its reader refuses for the codec."""
     errors: list[CheckMessage] = []
     for index, entry, backend in built:
-        where = f"{_PREFIX}['BACKENDS'][{index}]['OPTIONS']"
-        level = entry.level
-        if level is not None and not in_range(level, backend.levels):
-            low, high = backend.levels
-            errors.append(
-                _codec_error(
-                    f"{where}['LEVEL'] is {level}, outside {low} to {high}, so "
-                    f"the {backend.coding!r} codec keeps its level {backend.level}.",
-                    f"Write a level from {low} to {high}.",
-                )
-            )
-        window = entry.window
-        if window is not None and not in_range(window, backend.windows):
-            span = backend.windows
-            allowed = "no window" if span is None else f"{span[0]} to {span[1]}"
-            errors.append(
-                _codec_error(
-                    f"{where}['WINDOW'] is {window}, while the {backend.coding!r} "
-                    f"codec takes {allowed}, so it keeps its default window.",
-                    "Drop the option or write a window the codec takes.",
-                )
-            )
+        for read in (codec_level, codec_window):
+            try:
+                read(index, entry, backend)
+            except SettingShapeError as exc:
+                errors.append(_codec_error(" ".join(exc.problems), _OPTION_HINT))
     return errors
 
 
 def _missing_library(backend: CompressionBackend) -> CheckMessage:
-    """Build `next.compression.E002` for a codec named without its library."""
+    """Build `next.compression.E004` for a codec named without its library."""
     install = (
         "the library of the codec"
         if backend.extra is None
@@ -194,7 +166,7 @@ def _missing_library(backend: CompressionBackend) -> CheckMessage:
 
 
 def _availability_errors(
-    scope: Mapping[str, object] | None, backends: Mapping[str, CompressionBackend]
+    backends: Mapping[str, CompressionBackend],
 ) -> list[CheckMessage]:
     """Report a codec the project names whose library is missing, and a dead reset mode.
 
@@ -203,8 +175,8 @@ def _availability_errors(
     current = compression_settings()
     if not current.enabled:
         return []
-    order = _written(scope, "ORDER")
-    named = current.backends if _written(scope, "BACKENDS") is not None else ()
+    order = current.order if "ORDER" in current.written else ()
+    named = current.backends if "BACKENDS" in current.written else ()
     ordered = [backends[c] for c in dict.fromkeys(current.order) if c in backends]
     errors = [
         _missing_library(backend)
@@ -212,7 +184,7 @@ def _availability_errors(
         if not backend.available()
         and (
             backend.extra is None
-            or (isinstance(order, Sequence) and backend.coding in order)
+            or backend.coding in order
             or _named(named, type(backend))
         )
     ]
@@ -237,13 +209,12 @@ def _named(entries: Sequence[CodecEntry], klass: type) -> bool:
 @register(NEXT)
 def check_compression_codecs(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Report unknown codings, levels and windows out of range, and missing codecs."""
-    scope = raw_scope(SCOPE)
     built = _built()
     backends = _by_coding(built)
     return [
-        *_unknown_codings(scope, backends),
+        *_unknown_codings(built, backends),
         *_option_errors(built),
-        *_availability_errors(scope, backends),
+        *_availability_errors(backends),
     ]
 
 

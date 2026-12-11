@@ -3,11 +3,12 @@
 Overview
 ========
 
-next.dj is a framework built on Django that turns the filesystem into your URL router, layout tree, and component registry.
+next.dj is a framework built on Django that turns the filesystem into the URL router, layout tree, and component registry of a project.
 It extends a regular Django project while leaving the ORM, admin, auth, and migrations to Django.
 
 This page describes the mental model.
-Read it once before the tutorial, then refer back when the layout of a real project surprises you.
+Read it once before the tutorial, then refer back whenever the layout of a real project raises a question.
+:doc:`why` says which projects the model fits and which it does not.
 
 Why it exists
 -------------
@@ -21,7 +22,7 @@ The requirements in :doc:`install` stay Python, Django, and an ASGI or WSGI serv
 What next.dj adds
 -----------------
 
-next.dj layers ten things on top of a regular Django project.
+next.dj layers the features below on top of a regular Django project.
 Each one starts from work a Django team does by hand today and names the mechanism that removes it.
 
 File router.
@@ -62,14 +63,14 @@ Partial rendering.
    Updating part of a page costs a JSON endpoint, a client-side template, and a second copy of the state that renders it.
    A ``{% zone %}`` block names a slice of a page the server re-renders on its own, and a form, filter, or link targets that zone.
    With JavaScript off the same markup is an ordinary form or anchor, so the page falls back to a full cycle.
-   Zones can also update from a realtime topic, see :doc:`/content/topics/realtime`.
+   Zones can also update from a realtime topic, see :doc:`/content/topics/realtime`, and :ref:`topics-realtime-channels` compares realtime with Django Channels.
    See :doc:`/content/topics/partial-rendering/index`.
 
 Deferred boundaries.
    A slow widget costs a second view and URL, a ``hx-trigger="load"`` placeholder, and hand-written error handling.
    A ``loading.djx`` beside a component or a page turns it into a boundary the response fills in later, and an ``error.djx`` beside it contains its failure.
    The page answers with a shell at once, and the slow part arrives in the same response or on a later request, with the access rules checked again.
-   See :doc:`/content/topics/boundaries/index`.
+   See :doc:`/content/topics/boundaries/index`, and :doc:`/content/topics/boundaries/compared` sets the same task beside htmx, Turbo, Next.js, and LiveView.
 
 Client router.
    A full document load on every click costs the scroll position, the open menus, and the layouts the next page shares with the last.
@@ -82,12 +83,56 @@ Co-located assets.
    A file whose stem matches the ``template.djx``, ``layout.djx``, or ``component.djx`` beside it is discovered as that owner's asset instead, so ``component.css`` and ``component.js`` belong to the component that owns them.
    The ``{% collect_styles %}`` and ``{% collect_scripts %}`` tags mark the collector slots in the layout where the collected assets of the rendered page land.
    A file that no page or component owns, such as a compiled bundle, is named in a tag and resolved through Django staticfiles, which is where ``{% static %}`` reads from as well.
-   See :doc:`/content/topics/static-assets/index`.
+   A shared UI kit in a ``DIRS`` root serves several projects and teams from one folder, see :doc:`/content/topics/multi-project`.
+   See :doc:`/content/topics/assets/index`.
 
 Metadata and SEO.
    The head of a page costs a block in every template and a sitemap and robots view kept by hand.
    A ``metadata`` declaration on a page or layout builds the title, description, and social tags, and the site publishes a sitemap and a robots file from the same sources instead.
    See :doc:`/content/topics/seo/index`.
+
+Third-party scripts and consent.
+   An analytics or marketing tag costs a snippet pasted into the base template, a consent banner wired to it by hand, and a nonce for the Content Security Policy.
+   A ``scripts.py`` declares every script of a page tree instead, a consent gate keeps a script inert until the visitor grants its category, and the framework writes the CSP nonce on each tag.
+   See :doc:`/content/topics/scripts/index`.
+
+.. _intro-overview-request:
+
+How a request flows
+-------------------
+
+A request for a page passes the project middleware, reaches the file router through ``include("next.urls")``, and meets the access rule of the page before any page code runs.
+The page view then resolves the body, wraps it in its layouts, fills the template scope from the ``@context`` callables, and injects the collected assets.
+A form POST takes the dispatch endpoint instead, and a zone request runs the same view and answers with a patch envelope.
+
+.. mermaid::
+
+   flowchart LR
+       Request[Request] --> Middleware[Project middleware]
+       Middleware --> Router["File router"]
+       Middleware -- "POST /_next/form/" --> Dispatch["Form dispatcher"]
+       Dispatch --> OriginAdmission["Admission of the origin page"]
+       OriginAdmission --> Handler["Validate, run handler"]
+       Handler --> Response[HTML or patch envelope]
+       Router --> Admission["Admission<br/>access rule, guard steps"]
+       Admission --> Body["Page body"]
+       Body -- "zone request" --> Envelope["Zone render"]
+       Envelope --> Response
+       Body -- "full page" --> Layouts["Layouts"]
+       Layouts --> Context["@context values"]
+       Context --> Assets["Collected assets"]
+       Assets --> Response
+
+:doc:`/content/internals/request-lifecycle` traces every step in full.
+
+.. _intro-overview-extending:
+
+Every subsystem has a seam
+--------------------------
+
+Each mechanism above runs through a backend, a provider, or a registry that a project or a package replaces or extends without forking the framework.
+A database-backed page tree, an asset kind of its own, a form dispatch wrapper, or a broker for realtime fan-out is a settings entry that names a class.
+:doc:`/content/topics/extending` lists the seams, and each one documented under :doc:`/content/ref/index` is public API.
 
 .. _intro-overview-django-unchanged:
 
@@ -96,12 +141,10 @@ What next.dj does not replace
 
 The ORM, migrations, admin, auth, and middleware stay the same as in a stock Django project.
 next.dj adds the ``NEXT_FRAMEWORK`` dict, includes ``next.urls`` for the file router, and resolves ``.djx`` through ``DjxTemplateLoader``.
-Standard ``.html`` templates in other apps keep rendering, and they gain the framework tags, because next.dj registers its template tag libraries as Django builtins.
+Standard ``.html`` templates in other apps keep rendering, and they gain the framework tags, because the ``next.templates.NextTemplates`` backend the project names in ``TEMPLATES`` adds the tag libraries as Django builtins.
+An existing template needs no change, and :doc:`/content/ref/template-tags` states the one parsing difference, that a framework block tag may span lines.
 
-One parsing change reaches the lexer every template in the process shares.
-The framework adds a line-spanning branch to Django's template tag pattern at startup, and that branch matches only next.dj's own block tags, so one of them may span several lines.
-Every other tag keeps its stock behaviour, a newline inside it still ends it, and ``{{ ... }}`` and ``{# ... #}`` are untouched, so an existing template needs no adjustment before adopting next.dj.
-:doc:`/content/ref/template-tags` states the rule.
+Plain Django views keep working beside file-routed pages, so an existing project adopts the framework one section at a time, see :ref:`topics-pages-plain-django-views` and :doc:`/content/howto/adopt-in-an-existing-project`.
 
 The nouns *page*, *layout*, *component*, *action*, and *context function* carry a specific meaning throughout this manual, and :doc:`/content/misc/glossary` defines each one.
 :doc:`from-django` maps each Django idiom this page describes onto the shape that replaces it.
@@ -115,10 +158,7 @@ Every mechanism trades something away.
 A minimal project
 -----------------
 
-Once installed, the smallest next.dj project is a ``page.py`` plus a ``template.djx`` under an app's ``pages/`` directory such as ``notes/pages/``.
-It also needs a one-line ``include("next.urls")`` in ``config/urls.py``.
-Settings are optional, see :doc:`install`.
-Every new directory under ``pages/`` then adds another page without touching the URL configuration.
+The smallest next.dj project is a ``page.py`` plus a ``template.djx`` under the ``pages/`` directory of an app, inside a Django project with the edits :ref:`intro-install-project` lists.
 
 .. seealso::
 

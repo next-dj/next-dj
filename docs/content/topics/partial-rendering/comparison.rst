@@ -1,12 +1,17 @@
 .. _topics-partial-rendering-comparison:
 
-Zones compared with htmx, Turbo, and Django Unicorn
-===================================================
+Zones and the router compared with htmx, Turbo, and Django Unicorn
+==================================================================
 
-Zones answer a question several mature projects already answer.
-htmx, Turbo, and Django Unicorn each ship a working partial-update model, and for many projects one of them is the better choice.
-This page sets the models side by side on four axes that can be checked rather than argued, and then names where each alternative fits better.
+Zones and the client router answer questions several mature projects already answer.
+htmx, Turbo, and Django Unicorn each ship a working partial-update model, htmx and Turbo also speed up navigation, and for many projects one of them is the better choice.
+This page sets the models side by side on axes that can be checked rather than argued, and then names where each alternative fits better.
 Claims about the alternatives stay inside the model each project describes as its own, with no version-specific detail.
+
+The thesis the page checks is that the whole set reaches further than any one part of it.
+A zone request, a router navigation, a deferred boundary, and a realtime ``refresh`` all reach the same page view and run the same access rule and guard steps, and one runtime applies every answer under the closed protocol.
+Assembling the same behaviour from htmx, Turbo, and Django Channels means a view or a consumer for each concern, and each of them carries its own copy of the access check of the page it serves.
+:ref:`intro-why-one-feature` shows that difference on one feature built both ways.
 
 .. contents::
    :local:
@@ -100,7 +105,7 @@ With JavaScript off
 
 next.dj switches to a partial response only when the request carries ``X-Next-Request``, and the runtime stamps that header.
 Without the runtime the same URL answers with the full document.
-The runtime also intercepts only elements carrying a ``data-next-*`` attribute, so a plain link navigates and a plain form posts.
+The client router takes over same-origin links and ``GET`` forms only through the runtime, so with JavaScript off every link navigates and every form posts as the browser would.
 A filter form stays a GET form, a paginating link stays a link to the next page, and a form written with the ``{% form %}`` tag falls back to the ``POST`` then ``303`` then ``GET`` cycle.
 
 htmx degrades according to how the trigger is written.
@@ -122,6 +127,46 @@ Its steering vocabulary is the ``HX-`` response headers, defined by htmx.
 Turbo defines a stream element with a fixed set of actions, extensible on the client, carried under its own content type.
 Unicorn defines the endpoint and the state payload, which is what lets it round-trip component state without the application describing a wire at all.
 
+.. _topics-partial-rendering-comparison-navigation:
+
+Navigation compared
+-------------------
+
+The next.dj client router, Turbo Drive, and ``hx-boost`` each turn a click on a link into a fetch and a swap, so the page never tears down its window.
+They differ in which links they take, what the server sends back, and what stays on screen.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 22 22 20 20
+
+   * - Approach
+     - Which links it takes
+     - What the server sends
+     - What stays on screen
+     - Forms
+   * - next.dj router
+     - On by default, every same-origin link and ``GET`` form whose URL a page of the file router answers, see :ref:`topics-router-scope`.
+       A link to a plain Django view loads as a document.
+     - The slot of the deepest layout the old and the new page share, rendered by the same page view a document request runs, or the body when no layout matches.
+     - Every shared layout, with its scroll positions, open menus, typed values, and running media.
+     - A ``GET`` form navigates.
+       A ``POST`` form goes through its action, never through the router.
+   * - Turbo Drive
+     - On by default, every same-origin link and form until ``data-turbo="false"`` opts one out.
+     - The whole document.
+     - The window, the document object, and the head assets the new head repeats.
+       The body is replaced.
+     - A submission is fetched, and the redirect that answers it is followed.
+   * - ``hx-boost``
+     - The links and forms inside an element carrying the attribute.
+     - The whole response, swapped into the body by default.
+     - The window and the head.
+     - A ``GET`` and a ``POST`` form are both boosted.
+
+The router knows the layout tree of every page, so it keeps the shared layouts on screen and asks the server for the part that changed, see :doc:`/content/topics/router/layouts`.
+Turbo Drive and ``hx-boost`` know nothing of the server's layouts, so they work over any backend and any view, and the body is rebuilt on every visit.
+The cost on the next.dj side is that a page has to come from the file router to be taken over, and that a page whose template holds a script the swap would lose loads whole, see :ref:`topics-router-browser-scripts`.
+
 Where each alternative fits better
 ----------------------------------
 
@@ -136,8 +181,8 @@ next.dj does not compete with it on the same page, and :doc:`/content/howto/driv
 Turbo
 ~~~~~
 
-Reach for Turbo when accelerating whole-application navigation is the goal rather than patching regions.
-next.dj intercepts only elements carrying a ``data-next-*`` attribute and ships no client router, so it never turns every link in the document into a partial navigation, which is exactly what Turbo Drive is for.
+Reach for Turbo when the site is not built from next.dj pages.
+Turbo Drive speeds up every same-origin link of any server, while the next.dj router takes over only the links to pages it renders through the page view, so a project made mostly of plain Django views gains more from Turbo Drive.
 Turbo is also the established choice for a project that already follows Hotwire idioms or wraps its web views in a native shell.
 
 Django Unicorn
@@ -147,6 +192,21 @@ Reach for Unicorn when the natural unit is a stateful component whose state live
 A zone renders from the page context on every request, and next.dj keeps no per-component state between requests, so an interaction that needs remembered state puts it in the URL, the form, or the database.
 The one server-held exception is the multi-step wizard, which stores step drafts through its own backend, by default in the Django session, and that is a wizard rather than a general component-state mechanism.
 Unicorn is also the shorter path when a team wants reactive behaviour without writing an endpoint for each interaction.
+
+.. _topics-partial-rendering-comparison-spa:
+
+When an SPA is still the better fit
+-----------------------------------
+
+next.dj renders on the server for every interaction and keeps no client component state between requests, and a boundary delivers server-rendered HTML with no hydration, see :doc:`/content/intro/limitations`.
+A single-page application built on a client framework stays the better choice in the cases below.
+
+- The application has to work offline, since every next.dj interaction needs the server.
+- The state of the screen outlives a page and changes faster than a round trip, as in a rich text editor, a canvas, or a spreadsheet grid.
+- A mobile application or a third party consumes the same API, so a JSON API exists anyway and the browser can be one more client of it.
+
+A project with one such screen among many ordinary ones keeps next.dj for the rest and mounts a Vue or React root inside a zone for that screen, see :doc:`framework-islands`.
+An existing client screen moves to a page with a zone as :ref:`howto-replace-a-react-screen-with-pages-and-zones` shows.
 
 Server push
 -----------
@@ -158,7 +218,9 @@ See :doc:`/content/topics/realtime` and :doc:`sse`.
 When zones are the better fit
 -----------------------------
 
-The case for zones is narrow.
+The whole set fits a project that wants one page view and one access rule behind every path, the zone request, the navigation, the deferred boundary, and the realtime ``refresh`` alike.
+:ref:`intro-why-one-feature` builds one feature both ways.
+The case for zones alone is narrower.
 They fit a project that wants the server to stay the only author of what the browser does, so the partial path inherits the page's authorization and the no-script path stays structural rather than a discipline.
 
 Everything this section documents is optional, and a next.dj site that declares no zone at all serves ordinary full pages.
@@ -170,5 +232,6 @@ See also
 .. seealso::
 
    :doc:`limitations` for the boundaries the model draws on purpose.
-   :doc:`extending` for the three seams that open the protocol without forking the runtime.
+   :doc:`/content/topics/router/index` for the client router the navigation comparison describes.
+   :doc:`extending` for the seams that open the protocol without forking the runtime.
    :doc:`/content/howto/drive-form-actions-with-htmx` for running htmx over a next.dj form action.

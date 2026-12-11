@@ -2,11 +2,13 @@
 
 import enum
 import json
+import secrets
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
+from next.partial import keys
 from next.partial.backends import PartialProtocolBackend
 from next.partial.stream import StreamMeta, StreamPosition, StreamSkip, stream_hello
 
@@ -23,6 +25,9 @@ _POSITION_KEYS: Final = frozenset({"epoch", "seq"})
 _UP_KEYS: Final = frozenset({"type", "topic", "name", "data", "id"})
 _REQUEST_KEYS: Final = frozenset({"type", "id", "method", "path", "headers", "body"})
 _EMPTY_CURSOR: Final[Mapping[str, Position | int]] = MappingProxyType({})
+_STAMP: Final = f"next-server-time-{secrets.token_hex(16)}"
+"""A per-process marker no payload holds, where each send splices its server time."""
+_STAMPED: Final = json.dumps(_STAMP)
 
 
 class Close(enum.IntEnum):
@@ -316,10 +321,51 @@ def patches(
     return _encode({"type": "patches", "data": data})
 
 
+class SharedFrame(NamedTuple):
+    """One encoded frame many subscribers send, `server_time` spliced in per send.
+
+    `tail` is None for a frame that carries its time already, or none at all.
+    """
+
+    head: str
+    tail: str | None = None
+
+    def text(self, server_time: int) -> str:
+        """Return the frame as one subscriber sends it at `server_time`."""
+        if self.tail is None:
+            return self.head
+        return f"{self.head}{server_time}{self.tail}"
+
+
+def shared_patches(
+    message: Message, backend: PartialProtocolBackend, *, server_time: int
+) -> SharedFrame:
+    """Encode a topic message once for every subscriber that sends it.
+
+    A JSON frame takes each send's `server_time`, a text codec frame its encode time.
+    """
+    data = backend.stream_data(message.envelope, StreamMeta.of(message, server_time))
+    if not isinstance(data, dict) or data.get(keys.SERVER_TIME) != server_time:
+        return SharedFrame(_encode({"type": "patches", "data": data}))
+    marked = {**data, keys.SERVER_TIME: _STAMP}
+    head, _, tail = _encode({"type": "patches", "data": marked}).partition(_STAMPED)
+    return SharedFrame(head, tail)
+
+
 def skip(message: Message) -> str:
     """Encode the acknowledgment of a message filtered out for this subscriber."""
     body = StreamSkip(message.topic, message.seq, message.epoch).as_dict()
     return _encode({"type": "skip", **body})
+
+
+def going_away(retry: int) -> str:
+    """Encode the frame a server sends before 1001, `retry` milliseconds to wait."""
+    return _encode({"type": "error", "code": "going_away", "retry": retry})
+
+
+def busy(retry: int) -> str:
+    """Encode the frame a full server sends before 1013, `retry` ms to wait."""
+    return _encode({"type": "error", "code": "busy", "retry": retry})
 
 
 def ping(server_time: int) -> str:
@@ -362,8 +408,12 @@ def reply(frame_id: str, answer: Reply | Refusal) -> str:
     )
 
 
+_ENCODER: Final = json.JSONEncoder(separators=(",", ":"))
+"""The compact encoder of every frame, built once as `json.dumps` builds one a call."""
+
+
 def _encode(frame: dict[str, Any]) -> str:
-    return json.dumps(frame, separators=(",", ":"))
+    return _ENCODER.encode(frame)
 
 
 __all__ = [
@@ -378,16 +428,20 @@ __all__ = [
     "Refusal",
     "Reply",
     "Request",
+    "SharedFrame",
     "Subscribe",
     "Unsupported",
     "Up",
     "UpstreamError",
     "ack",
+    "busy",
     "error",
+    "going_away",
     "hello",
     "parse",
     "patches",
     "ping",
     "reply",
+    "shared_patches",
     "skip",
 ]

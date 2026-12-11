@@ -25,7 +25,7 @@ def build_test_settings() -> dict[str, object]:
         },
         "TEMPLATES": [
             {
-                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "BACKEND": "next.templates.NextTemplates",
                 "DIRS": [],
                 "APP_DIRS": True,
                 "OPTIONS": {
@@ -43,6 +43,7 @@ def build_test_settings() -> dict[str, object]:
             "django.contrib.sitemaps",
         ],
         "MIDDLEWARE": [
+            "next.middleware.SharedCacheGuardMiddleware",
             "django.middleware.security.SecurityMiddleware",
             "django.contrib.sessions.middleware.SessionMiddleware",
             "django.middleware.common.CommonMiddleware",
@@ -55,6 +56,11 @@ def build_test_settings() -> dict[str, object]:
         "SECRET_KEY": "test-secret-key-not-for-production",
         "BASE_DIR": PROJECT_ROOT,
         "STATIC_URL": "/static/",
+        "STATICFILES_FINDERS": [
+            "django.contrib.staticfiles.finders.FileSystemFinder",
+            "django.contrib.staticfiles.finders.AppDirectoriesFinder",
+            "next.assets.NextStaticFilesFinder",
+        ],
         "STORAGES": {
             "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
             "staticfiles": {

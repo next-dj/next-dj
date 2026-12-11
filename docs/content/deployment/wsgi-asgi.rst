@@ -22,8 +22,10 @@ ASGI is the right choice when the project uses any of these features.
 
 - Server Sent Events for real time updates, including the patch streams described in :doc:`/content/topics/partial-rendering/sse`.
 - WebSocket delivery through the built-in ``WebSocketApp``.
-- Async view handlers that await I/O.
 - Streaming responses that hold the connection open.
+
+Async page code does not ask for ASGI.
+A ``render``, an ``@context`` callable, or a dependency written as ``async def`` runs under WSGI too, on a background event loop, see :ref:`topics-pages-sync-callables`.
 
 For a patch stream the server kind is a contract rather than a preference, and it binds in both directions.
 ``PatchEventStream`` inspects the request and refuses a mismatched pair in its constructor, because Django buffers a mismatched iterator fully before the first byte and an infinite stream would hang instead of flushing.
@@ -125,7 +127,7 @@ List ``"ws"`` in ``REALTIME['TRANSPORTS']`` there, which the framework trusts as
 The first ticket negotiation in such a process logs one warning on the ``next.realtime.transports`` logger that the process mounts no WebSocket, which a split deployment expects and a logging filter on that logger silences.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the added keys
 
    NEXT_FRAMEWORK = {
        "REALTIME": {
@@ -154,6 +156,38 @@ For WebSockets, configure the proxy to forward ``Upgrade`` and ``Connection`` he
 Keep ``REALTIME['HEARTBEAT']`` and ``SSE.HEARTBEAT_SECONDS``, 25 seconds each by default, below the shortest proxy or load balancer idle timeout.
 A WebSocket client closes a socket whose ``hello`` has not arrived within five seconds of opening, and the server sends ``hello`` only once the broker confirms the subscription, so a slow broker shows up as reconnects and then as SSE fallback.
 See :doc:`/content/topics/partial-rendering/sse` and :doc:`/content/howto/stream-over-websockets`.
+
+.. _deployment-framework-paths:
+
+Framework paths
+~~~~~~~~~~~~~~~
+
+The framework serves its own endpoints, most of them under ``/_next/`` outside the URL space of the pages.
+The proxy forwards each of them to the application, and it forwards ``WS_PATH`` with the WebSocket upgrade headers.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Path
+     - Serves
+   * - ``/_next/form/<uid>/``
+     - Every form action, whatever page renders the form.
+   * - ``/_next/csrf/``
+     - A CSRF token for a page whose HTML omits it.
+   * - ``/_next/routes/<digest>/``
+     - The route table of the client router.
+   * - ``REALTIME['WS_PATH']``, ``/_next/ws/`` by default
+     - The realtime WebSocket.
+   * - ``/sitemap.xml`` and ``/sitemap-<section>.xml``
+     - The sitemap built from ``sitemap.py``, open to every visitor.
+   * - ``/robots.txt``
+     - The robots file built from ``robots.py``, open to every visitor.
+   * - The gateway introspection path the URLconf of the project names
+     - Ticket introspection for a WebSocket gateway, ``POST`` with the ``REALTIME['GATEWAY_TOKEN']`` bearer only, off until a URLconf includes ``next.realtime.urls``, see :ref:`security-realtime-gateway`.
+
+A proxy rule keyed on a page prefix, such as an IP allowlist on ``/staff/``, does not reach the actions of those pages, because they post to ``/_next/form/<uid>/``.
+State the access in the ``page.py`` that owns the action or on the action itself, where the dispatcher enforces it, see :doc:`/content/security/actions`.
 
 .. _deployment-slow-clients:
 
@@ -189,7 +223,7 @@ Two layers repeat the work, and a layer that buffers a streamed page to compress
 When the proxy compresses everything it forwards, turn the application's compression off.
 
 .. code-block:: python
-   :caption: config/settings/prod.py
+   :caption: config/settings/prod.py, the added keys
 
    NEXT_FRAMEWORK = {"COMPRESSION": {"ENABLED": False}}
 
@@ -212,7 +246,7 @@ Health checks
 -------------
 
 Add a health check page that returns ``200`` quickly.
-A pure ``render`` function avoids the layout chain and the static collector.
+A pure ``render`` function avoids the layout chain and the asset collector.
 
 .. code-block:: python
    :caption: notes/pages/healthz/page.py
@@ -254,18 +288,19 @@ Measure it on the install that serves the traffic.
 Watch these signals during a run and in production.
 
 - Delivery latency from publish to the client and the count of lost or replayed messages.
+- Zone GETs per publication, since a ``refresh`` brings one from every open subscriber tab, counted by ``zone_rendered`` beside ``message_published`` and shed reads by ``zone_shed``, see :ref:`topics-realtime-cost`.
 - Server CPU of every ASGI process, since the event loop is single threaded.
-- The Redis subscription pool, because every open WebSocket and SSE stream holds one connection of it, and a full pool refuses the next stream and makes the browser reconnect, while publishing runs on a separate command pool.
+- The Redis subscription pool, which holds one connection per event loop for its shared feed and one per blocking WSGI stream, and a full pool refuses the next stream and makes the browser reconnect, while publishing runs on a separate command pool.
 - The Redis ``maxclients`` limit, which all processes share.
 - The session cache, which closes sockets with ``4401`` when it evicts live sessions.
-- The handler thread pool, which runs sync upstream handlers and refuses an event with ``limit`` when no thread of it is free.
+- The handler thread pool, which runs sync upstream handlers and queues an event while every thread of it or of its connection's share is busy.
 - File descriptor limits of the process and connection limits of the proxy and load balancer.
 - Presence cost, which grows with the attendee count and the ``REALTIME['PRESENCE']['SIZE']`` member cap.
 - Replay cost, which grows with ``REALTIME['REPLAY']['SIZE']`` and the size of each message.
 
 Scale out with more ASGI processes behind one ``RedisBroker``, on one host or several.
 The broker carries every publication to the subscribers of every process, so no process needs to know where a client sits, and sticky sessions are not required.
-Set ``OPTIONS['SUBSCRIBE_MAX_CONNECTIONS']`` of the broker to the streams a process holds at its peak, since each open stream takes one connection of the subscription pool.
+Set ``OPTIONS['SUBSCRIBE_MAX_CONNECTIONS']`` of the broker to the event loops and blocking streams a process serves at its peak, since the streams of one event loop share one feed connection.
 The command pool, sized by ``OPTIONS['CLIENT']['max_connections']``, needs only as many connections as the process runs Redis calls at once.
 Keep the sum of both pools across processes under the Redis ``maxclients``, see :doc:`/content/howto/fan-out-across-processes-with-redis`.
 Repeat the load run after each change of process count, pool size, or replay and presence caps, and run it before launch against the shared broker, see :doc:`checklist`.

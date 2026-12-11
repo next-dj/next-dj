@@ -20,33 +20,33 @@ def filter_zones() -> str:
     return zone_target(CATEGORY_ZONES)
 
 
-@context("category", inherit_context=True)
-def category(category: str) -> Category:
+@context("current_category", inherit_context=True)
+def current_category(category: str) -> Category:
     """Resolve the category slug from the URL, handed to the product page below too."""
     return get_object_or_404(Category, slug=category)
 
 
 @page.metadata
-def category_meta(category: Category) -> MetadataDict:
+def category_meta(current_category: Category) -> MetadataDict:
     """Title the listing after the category the inherited context resolved."""
-    return {"title": category.name}
+    return {"title": current_category.name}
 
 
 @context("products")
 def products(
-    category: Category, filters: DFilters, page: Annotated[Paging, listing]
+    current_category: Category, filters: DFilters, page: Annotated[Paging, listing]
 ) -> Window[Product]:
     """Return the page of the search scoped to the current category."""
-    return page.paginate(search(filters, category=category))
+    return page.paginate(search(filters, category=current_category))
 
 
 @context("total")
-def total(category: Category, filters: DFilters) -> int:
+def total(current_category: Category, filters: DFilters) -> int:
     """Return how many products of the category the search selects."""
-    return cached_count(filters, category=category)
+    return cached_count(filters, category=current_category)
 
 
 @context("all_brands")
-def all_brands(category: Category) -> list[str]:
+def all_brands(current_category: Category) -> list[str]:
     """Return every brand that has products inside the current category."""
-    return brands(category)
+    return brands(current_category)

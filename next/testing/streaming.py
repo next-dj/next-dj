@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from next.assets.runtime import SCRIPT_TEXT
 from next.boundaries.failures import ErrorKind
 from next.compression.manager import response_decoder
 from next.compression.streams import EVENT_STREAM, media_type
@@ -25,7 +26,6 @@ from next.partial.keys import (
     STATE_ATTR,
 )
 from next.partial.stream import END_EVENT, HELLO_EVENT
-from next.static.runtime import SCRIPT_TEXT
 from next.testing.boundaries import HeldFailures, page_boundary, release_gates
 from next.testing.capture import SignalRecorder, capture_signals
 from next.testing.realtime import sse_events

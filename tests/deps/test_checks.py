@@ -8,9 +8,10 @@ from django.contrib.auth.models import Group, Permission
 from django.core.checks import CheckMessage
 
 from next.components.context import component
-from next.deps import DObject
+from next.deps import DObject, current_resolver
 from next.deps.checks import (
     check_loader_settings,
+    check_marker_types,
     check_object_component_contexts,
     check_object_declarations,
     check_object_form_parents,
@@ -18,12 +19,14 @@ from next.deps.checks import (
     check_object_managers,
     check_object_page_bindings,
     check_object_scope,
+    check_unanswered_parameters,
     object_sites,
 )
 from next.forms import ActionRegistration, Form, FormWizard
 from next.forms.manager import form_action_manager
 from next.introspect import describe_callable
 from tests.support import (
+    DeferringProvider,
     bound_dependency,
     check_ids,
     installed_apps,
@@ -36,6 +39,8 @@ from tests.support import (
 )
 from tests.support.access import write_guard
 from tests.support.checks import written
+from tests.support.converters import ThirdsConverter, converters_registered
+from tests.support.deps import DEFERRED_ANNOTATIONS
 
 
 HEADER = """
@@ -148,6 +153,10 @@ def _opaque(group) -> None:
     return None
 
 
+def _misnamed_request(request: int) -> None:
+    return None
+
+
 _opaque.__annotations__ = {"group": "DObject[Missing]"}
 _opaque.__signature__ = "no signature"
 
@@ -158,7 +167,7 @@ def _registered(
     form_class: object = None,
     name: str = "object_check_action",
 ) -> None:
-    form_action_manager.default_backend.register_action(
+    form_action_manager.register_action(
         ActionRegistration(
             name=name,
             file_path=__file__,
@@ -195,6 +204,7 @@ class TestFailedRouters:
             check_object_managers,
             check_object_page_bindings,
             check_object_scope,
+            check_unanswered_parameters,
         ],
     )
     def test_no_route_manager_draws_no_message(self, check: CheckFunction) -> None:
@@ -577,6 +587,21 @@ class TestHints:
         assert check_ids(messages) == ["next.deps.E006"]
         assert 'Parameter "group" of "roster"' in messages[0].msg
 
+    def test_an_unquoted_hint_never_defined_is_reported(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        write_page(
+            root,
+            "",
+            DEFERRED_ANNOTATIONS
+            + HEADER
+            + '\n@context("roster")\ndef roster(group: DObject[Missing]) -> str:\n'
+            + '    return ""\n',
+        )
+        with routed(root):
+            messages = check_object_hints()
+        assert check_ids(messages) == ["next.deps.E006"]
+        assert 'Parameter "group" of "roster"' in messages[0].msg
+
     def test_an_unresolved_dependency_hint_is_reported(self, tmp_path: Path) -> None:
         with bound_dependency("later", _unresolved):
             messages = _run(tmp_path / "pages", check_object_hints)
@@ -609,7 +634,7 @@ class TestScope:
         )
         assert check_ids(messages) == ["next.deps.E005"]
         assert 'DObject[auth.Group] on parameter "group"' in messages[0].msg
-        assert '@resolver.dependency("scope")' in messages[0].msg
+        assert '@current_resolver().dependency("scope")' in messages[0].msg
 
     def test_a_registered_scope_is_silent(self, tmp_path: Path) -> None:
         with bound_dependency("scope", lambda: None):
@@ -896,5 +921,295 @@ class TestLoaderSettings:
             unknown, misfit = check_loader_settings()
         assert unknown.id == "next.conf.E001"
         assert unknown.msg.startswith("NEXT_FRAMEWORK['LOADER'] has unknown keys")
-        assert misfit.id == "next.conf.E002"
+        assert misfit.id == "next.conf.E005"
         assert misfit.msg.startswith("NEXT_FRAMEWORK['LOADER']['WINDOW'] must be")
+
+
+ITEMS_CONTEXT = """
+@context("items")
+def items() -> list:
+    return []
+"""
+
+
+class TestUnansweredParameters:
+    """A parameter with no default is one something fills (`next.deps.E008`)."""
+
+    def test_a_context_typo_is_reported_with_its_route(self, tmp_path: Path) -> None:
+        body = ITEMS_CONTEXT + (
+            '\n@context("total")\ndef total(itemz) -> int:\n    return 0\n'
+        )
+        messages = _run(
+            tmp_path / "pages", check_unanswered_parameters, ("[int:group]", body)
+        )
+        assert check_ids(messages) == ["next.deps.E008"]
+        assert 'Parameter "itemz" of "total"' in messages[0].msg
+        assert 'on the "/<int:group>/" route of ' in messages[0].msg
+        assert "Fix the name" in messages[0].msg
+
+    @pytest.mark.parametrize(
+        "signature",
+        ["items", "group", "request", "itemz=None", "page: DQuery[int]"],
+        ids=["context_key", "route_kwarg", "request", "default", "marker"],
+    )
+    def test_a_supplied_parameter_is_silent(
+        self, tmp_path: Path, signature: str
+    ) -> None:
+        body = ITEMS_CONTEXT + (
+            "\nfrom next.urls import DQuery\n\n"
+            f'@context("total")\ndef total({signature}) -> int:\n    return 0\n'
+        )
+        messages = _run(
+            tmp_path / "pages", check_unanswered_parameters, ("[int:group]", body)
+        )
+        assert messages == []
+
+    def test_a_keyless_context_leaves_every_key_open(self, tmp_path: Path) -> None:
+        body = (
+            "\n@context\ndef everything() -> dict:\n    return {}\n"
+            '\n@context("total")\ndef total(itemz) -> int:\n    return 0\n'
+        )
+        messages = _run(tmp_path / "pages", check_unanswered_parameters, ("", body))
+        assert messages == []
+
+    @pytest.mark.parametrize(
+        ("signature", "expected"),
+        [("request, group", []), ("items", ["next.deps.E008"])],
+        ids=["request_and_kwarg", "context_key"],
+    )
+    def test_a_render_receives_no_page_context(
+        self, tmp_path: Path, signature: str, expected: list[str]
+    ) -> None:
+        body = ITEMS_CONTEXT + f'\ndef render({signature}) -> str:\n    return ""\n'
+        messages = _run(
+            tmp_path / "pages", check_unanswered_parameters, ("[int:group]", body)
+        )
+        assert check_ids(messages) == expected
+
+    def test_a_metadata_callable_reads_an_open_context(self, tmp_path: Path) -> None:
+        body = (
+            "\nfrom next.pages import page\n\n"
+            "@page.metadata\ndef meta(anything, request: int) -> dict:\n"
+            "    return {}\n"
+        )
+        messages = _run(tmp_path / "pages", check_unanswered_parameters, ("", body))
+        assert check_ids(messages) == ["next.deps.E008"]
+        assert 'Parameter "request" of "meta"' in messages[0].msg
+
+    def test_an_unresolved_hint_adds_its_advice(self, tmp_path: Path) -> None:
+        body = '\ndef render(slug: "DUrl[int]") -> str:\n    return ""\n'
+        messages = _run(tmp_path / "pages", check_unanswered_parameters, ("", body))
+        assert check_ids(messages) == ["next.deps.E008"]
+        assert "keep `from __future__ import annotations` out" in messages[0].msg
+
+    def test_a_form_handler_is_judged_where_it_runs(
+        self, tmp_path: Path, forms_isolated
+    ) -> None:
+        _registered(handler=_misnamed_request)
+        messages = _run(tmp_path / "pages", check_unanswered_parameters)
+        assert check_ids(messages) == ["next.deps.E008"]
+        assert "fills it where it runs" in messages[0].msg
+        assert messages[0].obj == describe_callable(_misnamed_request)
+
+    def test_a_component_and_a_dependency_are_judged_once(
+        self, tmp_path: Path, component_registrations
+    ) -> None:
+        source = tmp_path / "components" / "card" / "component.py"
+        component._registry.register(source, "card", _misnamed_request)
+        backend = {**COMPONENT_BACKEND, "DIRS": [str(tmp_path / "components")]}
+        with bound_dependency("misnamed", _misnamed_request):
+            messages = _run(
+                tmp_path / "pages",
+                check_unanswered_parameters,
+                ("", ""),
+                COMPONENT_BACKENDS=[backend],
+            )
+        assert check_ids(messages) == ["next.deps.E008"]
+
+    def test_a_deferring_third_party_provider_may_answer(self, tmp_path: Path) -> None:
+        body = '\n@context("total")\ndef total(itemz) -> int:\n    return 0\n'
+        provider = DeferringProvider("itemz")
+        current_resolver().prepend_provider(provider)
+        try:
+            messages = _run(tmp_path / "pages", check_unanswered_parameters, ("", body))
+        finally:
+            current_resolver().remove_provider(provider)
+        assert messages == []
+
+    def test_an_uninspectable_callable_is_skipped(self, tmp_path: Path) -> None:
+        with bound_dependency("opaque", _opaque):
+            assert _run(tmp_path / "pages", check_unanswered_parameters) == []
+
+
+_MARKER_HEAD = """from datetime import time
+from typing import Literal
+
+from next.pages import context
+from next.urls import DQuery, DUrl
+
+template = "x"
+"""
+
+_QUERY_TIME = """
+@context("at")
+def at(at: DQuery[time] = None) -> object:
+    return at
+"""
+
+_RENDER_UNION = """
+def render(slot: DUrl["slot", int | str]) -> str:
+    return ""
+"""
+
+_QUERY_LITERAL = """
+@context("sort")
+def sort(sort: DQuery[Literal["a", "b"]] = "a") -> str:
+    return sort
+"""
+
+_QUERY_UNRESOLVED = """
+@context("late")
+def late(late: "DQuery[Missing]" = None) -> object:
+    return late
+"""
+
+
+class TestMarkerTypes:
+    """A `DUrl` or `DQuery` reads its value as a type text reads as (`next.deps.E009`)."""
+
+    def _run(self, root: Path, body: str) -> list:
+        write_page(root, "", _MARKER_HEAD + body)
+        with routed(root):
+            return check_marker_types()
+
+    @pytest.mark.parametrize(
+        ("body", "spelled"),
+        [
+            (_QUERY_TIME, 'Parameter "at" reads its DQuery value as time'),
+            (_RENDER_UNION, 'Parameter "slot" reads its DUrl value as int | str'),
+        ],
+        ids=["context_query", "render_url"],
+    )
+    def test_an_unreadable_type_is_reported(
+        self, tmp_path: Path, body: str, spelled: str
+    ) -> None:
+        messages = self._run(tmp_path / "pages", body)
+        assert check_ids(messages) == ["next.deps.E009"]
+        assert messages[0].msg.startswith(spelled)
+        assert "whose first call raises TypeError." in messages[0].msg
+
+    @pytest.mark.parametrize(
+        "body", [_QUERY_LITERAL, _QUERY_UNRESOLVED], ids=["readable", "unresolved_hint"]
+    )
+    def test_a_readable_or_unresolved_marker_is_silent(
+        self, tmp_path: Path, body: str
+    ) -> None:
+        assert self._run(tmp_path / "pages", body) == []
+
+    def test_no_route_manager_draws_no_message(self) -> None:
+        with patch("next.deps.checks.get_route_manager", return_value=(None, ["x"])):
+            assert check_marker_types() == []
+
+    def test_a_segment_a_project_converter_builds_is_silent(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "[thirds:slot]", _MARKER_HEAD + _RENDER_UNION)
+        with converters_registered(thirds=ThirdsConverter()), routed(root):
+            assert check_marker_types() == []
+
+
+def _named(signature: str, *, key: str = "v", inherit: bool = False) -> str:
+    flag = ", inherit_context=True" if inherit else ""
+    return f'\n@context("{key}"{flag})\ndef v({signature}) -> object:\n    return 0\n'
+
+
+class TestKwargTypes:
+    """A parameter read by the name of a URL kwarg reads a type text reads as (E009)."""
+
+    def _run(self, root: Path, *pages: tuple[str, str]) -> list:
+        for trail, body in pages:
+            write_page(root, trail, _MARKER_HEAD + body)
+        with routed(root):
+            return check_marker_types()
+
+    @pytest.mark.parametrize(
+        ("body", "spelled"),
+        [
+            (_named("slug: time"), "time"),
+            (_named("slug: int | str"), "int | str"),
+            (_named("slug: set[int] = None"), "set[int]"),
+            ('\ndef render(slug: time) -> str:\n    return ""\n', "time"),
+        ],
+        ids=["context", "union", "default", "render"],
+    )
+    def test_an_unreadable_type_is_reported(
+        self, tmp_path: Path, body: str, spelled: str
+    ) -> None:
+        messages = self._run(tmp_path / "pages", ("[slug]", body))
+        assert check_ids(messages) == ["next.deps.E009"]
+        assert messages[0].msg.startswith(
+            f'Parameter "slug" reads the URL kwarg of its name as {spelled}, which '
+        )
+        assert 'whose first call on the "/<str:slug>/" route of ' in messages[0].msg
+
+    @pytest.mark.parametrize(
+        "signature",
+        [
+            "slug",
+            "slug: int",
+            "slug: Literal['a', 'b']",
+            "slug: object",
+            "slug: DQuery[time] = None",
+            "other: time = None",
+            "*slug: time",
+            "slug: 'Missing'",
+        ],
+        ids=[
+            "bare",
+            "readable",
+            "literal",
+            "object",
+            "query_marker",
+            "no_kwarg",
+            "variadic",
+            "unresolved_hint",
+        ],
+    )
+    def test_a_parameter_the_provider_reads_or_never_fills_is_silent(
+        self, tmp_path: Path, signature: str
+    ) -> None:
+        messages = self._run(tmp_path / "pages", ("[slug]", _named(signature)))
+        assert not [m for m in messages if "URL kwarg of its name" in m.msg]
+
+    def test_a_kwarg_a_project_converter_builds_is_silent(self, tmp_path: Path) -> None:
+        with converters_registered(thirds=ThirdsConverter()):
+            messages = self._run(
+                tmp_path / "pages", ("[thirds:slug]", _named("slug: time"))
+            )
+        assert messages == []
+
+    @pytest.mark.parametrize("converter", ["int", "slug", "uuid", "path"])
+    def test_a_kwarg_a_stock_converter_builds_is_judged(
+        self, tmp_path: Path, converter: str
+    ) -> None:
+        messages = self._run(
+            tmp_path / "pages", (f"[{converter}:slug]", _named("slug: time"))
+        )
+        assert check_ids(messages) == ["next.deps.E009"]
+        assert f'"/<{converter}:slug>/" route' in messages[0].msg
+
+    def test_a_context_key_of_the_kwarg_name_fills_it_first(
+        self, tmp_path: Path
+    ) -> None:
+        body = _named("", key="slug").replace("def v", "def own") + _named("slug: time")
+        assert self._run(tmp_path / "pages", ("[slug]", body)) == []
+
+    def test_a_callable_many_routes_run_is_reported_once(self, tmp_path: Path) -> None:
+        messages = self._run(
+            tmp_path / "pages",
+            ("[slug]", _named("slug: time", inherit=True)),
+            ("[slug]/edit", ""),
+        )
+        assert check_ids(messages) == ["next.deps.E009"]
+        assert '"/<str:slug>/" route' in messages[0].msg

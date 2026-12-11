@@ -6,6 +6,8 @@ import pytest
 from django.template import Context
 from django.test import RequestFactory, override_settings
 
+from next.assets import AssetCollector
+from next.assets.runtime import BUNDLE_NOTE, URGENT_NOTE
 from next.boundaries.calls import DeferredCall
 from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.boundaries.ids import current_deferral
@@ -23,8 +25,6 @@ from next.defer.components import (
 from next.pages.responses import personal_render
 from next.partial.keys import NOSCRIPT_PARAM
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static import StaticCollector
-from next.static.runtime import BUNDLE_NOTE, URGENT_NOTE
 from next.testing import override_next_settings
 from tests.support.boundaries import make_call, make_site, open_session
 
@@ -432,9 +432,9 @@ DEFER_URL = "/static/next/next.boundaries.min.js"
 
 
 @pytest.fixture()
-def collected(rf: RequestFactory) -> tuple[Context, StaticCollector]:
+def collected(rf: RequestFactory) -> tuple[Context, AssetCollector]:
     """Return a context and the collector it carries, over a plain GET request."""
-    collector = StaticCollector(
+    collector = AssetCollector(
         bundle_url=lambda name: f"/static/next/next.{name}.min.js"
     )
     context = Context({REQUEST_KEY: rf.get("/"), COLLECTOR_KEY: collector})

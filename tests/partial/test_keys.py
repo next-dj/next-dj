@@ -1,3 +1,4 @@
+from next.assets.manager import get_asset_manager
 from next.partial import (
     Asset,
     Envelope,
@@ -8,7 +9,6 @@ from next.partial import (
     keys,
 )
 from next.partial.view import _patch_zone
-from next.static.manager import default_manager
 from next.testing.client import PartialEnvelope
 
 
@@ -93,7 +93,7 @@ class TestProducersWriteTargetSelectorKeys:
         result = ZoneRenderResult(
             html={"list": '<div data-next-zone="list"><ul></ul></div>'},
             bodies={"list": "<ul></ul>"},
-            collector=default_manager.create_collector(),
+            collector=get_asset_manager().create_collector(),
         )
         _patch_zone(patches, "list", result, None)
         view = PartialEnvelope.from_envelope(patches.envelope())

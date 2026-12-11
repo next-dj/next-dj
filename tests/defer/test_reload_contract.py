@@ -3,10 +3,12 @@ import logging
 import re
 import secrets
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from django.contrib.auth.models import User
 from django.core.cache import caches
 from django.http import HttpRequest, HttpResponse
 from django.test import Client, override_settings
@@ -27,9 +29,11 @@ from next.defer.tokens import (
     backends as token_backends,
 )
 from next.defer.tokens.claims import Pairs
-from next.testing import capture_signals, reset_failure_logs
+from next.diagnostics import reset_failure_logs
+from next.testing import capture_signals
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
+from tests.support.cases.admission import RENDERED
 from tests.support.components import write_component
 from tests.support.tokens import fail_cache
 
@@ -109,19 +113,33 @@ def _routed(pages: Path, **tokens: object) -> AbstractContextManager[None]:
     return routed(pages, COMPONENT_BACKENDS=COMPONENTS, DEFER={"TOKENS": tokens})
 
 
-def _wrapper(client: Client) -> re.Match[str]:
-    found = _WRAPPER.search(client.get("/home/").content.decode())
+def _wrapper(client: Client, url: str = "/home/") -> re.Match[str]:
+    found = _WRAPPER.search(client.get(url).content.decode())
     assert found is not None
     return found
 
 
-def _reload(client: Client, found: re.Match[str], token: str = "") -> HttpResponse:
+def _reload(
+    client: Client, found: re.Match[str], token: str = "", *, url: str = "/home/"
+) -> HttpResponse:
     headers = {
         "X-Next-Request": "1",
         "X-Next-Zone": found["id"],
         "X-Next-Boundary": token or found["token"],
     }
-    return client.get("/home/", headers=headers)
+    return client.get(url, headers=headers)
+
+
+def _carried(client: Client, found: re.Match[str], carrier: str) -> HttpResponse:
+    """Reload the boundary of the echo page with its token where `carrier` puts it."""
+    headers = {"X-Next-Request": "1", "X-Next-Zone": found["id"]}
+    if carrier == "body":
+        return client.post("/echo/?q=1", {"_nb": found["token"]}, headers=headers)
+    if carrier == "query":
+        return client.get(f"/echo/?q=1&_nb={found['token']}", headers=headers)
+    return client.get(
+        "/echo/?q=1", headers={**headers, "X-Next-Boundary": found["token"]}
+    )
 
 
 def _html(response: HttpResponse) -> str:
@@ -135,19 +153,17 @@ class TestAbstractContract:
         assert BoundaryTokenBackend.__abstractmethods__ == {"issue", "open", "settle"}
 
     def test_a_minted_token_reloads_through_a_project_backend(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages, BACKEND=f"{__name__}.MemoryTokenBackend"):
-            client = Client()
             response = _reload(client, _wrapper(client))
         assert response.status_code == 200
         assert _html(response) == "<p>card a</p>"
 
     def test_a_project_backend_refusal_answers_one_announced_403(
-        self, pages: Path
+        self, pages: Path, client
     ) -> None:
         with _routed(pages, BACKEND=f"{__name__}.MemoryTokenBackend"):
-            client = Client()
             found = _wrapper(client)
             MemoryTokenBackend.held[found["token"]] = BoundaryClaims.of(
                 "card", "elsewhere", url_path="/home/"
@@ -164,9 +180,8 @@ class TestAbstractContract:
 class TestBodyCarrier:
     """The body carrier answers a reload `POST` that carries the token field."""
 
-    def test_a_token_in_its_form_field_reloads(self, pages: Path) -> None:
+    def test_a_token_in_its_form_field_reloads(self, pages: Path, client) -> None:
         with _routed(pages, OPTIONS={"CARRIER": "body"}):
-            client = Client()
             found = _wrapper(client)
             assert 'data-next-carrier="body:_nb"' in found["rest"]
             response = client.post(
@@ -181,7 +196,7 @@ class TestBodyCarrier:
 class TestRefusals:
     """A refused reload stays one answer whatever a receiver or the cache does."""
 
-    def test_a_raising_receiver_leaves_the_403(self, pages: Path) -> None:
+    def test_a_raising_receiver_leaves_the_403(self, pages: Path, client) -> None:
         def broken(**kwargs: object) -> None:
             msg = "receiver failed"
             raise RuntimeError(msg)
@@ -189,7 +204,6 @@ class TestRefusals:
         boundary_token_rejected.connect(broken, weak=False)
         try:
             with _routed(pages):
-                client = Client()
                 response = _reload(client, _wrapper(client), "1.1.forged")
         finally:
             boundary_token_rejected.disconnect(broken)
@@ -197,33 +211,30 @@ class TestRefusals:
         assert response[RELOAD_HEADER] == REFUSED_SIGNAL
 
     def test_debug_names_the_reason_of_a_refusal(
-        self, pages: Path, caplog: pytest.LogCaptureFixture
+        self, pages: Path, caplog: pytest.LogCaptureFixture, client
     ) -> None:
         with (
             _routed(pages),
             override_settings(DEBUG=True),
             caplog.at_level(logging.WARNING, logger="next.defer"),
         ):
-            client = Client()
             response = _reload(client, _wrapper(client), "1.1.forged")
         assert response.status_code == 403
         assert response[REJECTED_HEADER] == "malformed"
         assert response.content == b""
         assert "its text is not one the token backend mints" in caplog.text
 
-    def test_production_names_no_reason(self, pages: Path) -> None:
+    def test_production_names_no_reason(self, pages: Path, client) -> None:
         with _routed(pages):
-            client = Client()
             response = _reload(client, _wrapper(client), "1.1.forged")
         assert response.status_code == 403
         assert response.content == b""
         assert REJECTED_HEADER not in response
 
     def test_a_token_of_another_claims_version_reloads_the_page(
-        self, pages: Path, monkeypatch: pytest.MonkeyPatch
+        self, pages: Path, monkeypatch: pytest.MonkeyPatch, client
     ) -> None:
         with _routed(pages):
-            client = Client()
             found = _wrapper(client)
             monkeypatch.setattr(token_backends, "VERSIONS", (VERSION + 1,))
             with capture_signals(boundary_token_rejected) as recorder:
@@ -239,9 +250,9 @@ class TestRefusals:
         pages: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
+        client,
     ) -> None:
         with _routed(pages, OPTIONS=_CACHED):
-            client = Client()
             found = _wrapper(client)
             monkeypatch.setattr(caches["default"], "get", fail_cache)
             with caplog.at_level(logging.ERROR, logger="next.defer"):
@@ -252,12 +263,167 @@ class TestRefusals:
         assert isinstance(record.exc_info[1].__cause__, ConnectionError)
 
     def test_a_cache_down_at_mint_renders_the_page_without_a_token(
-        self, pages: Path, monkeypatch: pytest.MonkeyPatch
+        self, pages: Path, monkeypatch: pytest.MonkeyPatch, client
     ) -> None:
         monkeypatch.setattr(caches["default"], "set", fail_cache)
         with _routed(pages, OPTIONS=_CACHED):
-            response = Client().get("/home/")
+            response = client.get("/home/")
         html = response.content.decode()
         assert response.status_code == 200
         assert "data-next-token" not in html
         assert "<p>card a</p>" in html
+
+
+_GATED = """
+from django.core.exceptions import PermissionDenied
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseForbidden,
+    HttpResponseRedirect,
+)
+
+from next import context, page
+from next.djx import Template
+from tests.support.cases.admission import RENDERED
+
+page.public()
+
+
+@context("gate", guard=True)
+def gate(request: HttpRequest) -> str | HttpResponse:
+    held = request.COOKIES.get("gate", "")
+    if held == "deny":
+        raise PermissionDenied
+    if held == "gone":
+        raise Http404
+    if held == "away":
+        return HttpResponseRedirect("/away/")
+    if held == "forbid":
+        return HttpResponseForbidden()
+    if held == "unknown":
+        return HttpResponse(status=401)
+    return held
+
+
+def render(request: HttpRequest) -> Template | HttpResponseRedirect:
+    RENDERED.append(request.COOKIES.get("gate", ""))
+    if request.COOKIES.get("gate") == "login":
+        return HttpResponseRedirect("/login/")
+    return Template('{% component "card" sku="a" %}')
+"""
+
+_MEMBERS = "from next import page\n\npage.login_required()\n"
+
+_ECHO = """
+from django.http import HttpRequest
+
+from next.components import component
+
+component.defer("load")
+
+
+@component.context("seen")
+def seen(request: HttpRequest) -> str:
+    fields = ",".join(sorted(request.POST))
+    return f"{request.method} {request.get_full_path()} [{fields}] {len(request.body)}"
+"""
+
+
+@pytest.fixture()
+def gated(tmp_path: Path, fresh_deferred_components: DeferredComponents) -> Path:
+    root = tmp_path / "pages"
+    root.mkdir()
+    (root / "layout.djx").write_text("<html><body>{% template %}</body></html>")
+    write_component(
+        root, "card", module=_CARD, body="<p>{{ title }}</p>", loading="<i>wait</i>"
+    )
+    write_component(
+        root, "echo", module=_ECHO, body="<p>{{ seen }}</p>", loading="<i>wait</i>"
+    )
+    write_page(root, "home", _GATED)
+    write_page(root, "members", _MEMBERS, body='{% component "card" sku="a" %}')
+    write_page(root, "echo", _PUBLIC, body='{% component "echo" %}')
+    RENDERED.clear()
+    return root
+
+
+class TestPageAdmission:
+    """A reload asks the page for its admission of a visit and never runs `render()`."""
+
+    def _reload_gated(self, gated: Path, gate: str, **tokens: object) -> HttpResponse:
+        with _routed(gated, **tokens):
+            client = Client()
+            found = _wrapper(client)
+            client.cookies["gate"] = gate
+            return _reload(client, found)
+
+    def test_a_guard_denial_answers_the_refused_signal(self, gated: Path) -> None:
+        response = self._reload_gated(gated, "deny")
+        assert response.status_code == 403
+        assert response[RELOAD_HEADER] == REFUSED_SIGNAL
+        assert b"card" not in response.content
+
+    def test_a_guard_404_answers_as_the_page_does(self, gated: Path) -> None:
+        response = self._reload_gated(gated, "gone")
+        assert response.status_code == 404
+        assert "no-store" in response["Cache-Control"]
+
+    def test_a_guard_redirect_reaches_the_client_private(self, gated: Path) -> None:
+        response = self._reload_gated(gated, "away")
+        assert (response.status_code, response["Location"]) == (302, "/away/")
+        assert "no-store" in response["Cache-Control"]
+        assert RENDERED == [""]
+
+    def test_a_returned_403_answers_the_refused_signal(self, gated: Path) -> None:
+        response = self._reload_gated(gated, "forbid")
+        assert response.status_code == 403
+        assert response[RELOAD_HEADER] == REFUSED_SIGNAL
+        assert RENDERED == [""]
+
+    def test_a_returned_401_reaches_the_client_private(self, gated: Path) -> None:
+        response = self._reload_gated(gated, "unknown")
+        assert response.status_code == 401
+        assert "no-store" in response["Cache-Control"]
+        assert b"card" not in response.content
+
+    def test_a_rule_refusal_reaches_the_client_private(
+        self, gated: Path, client
+    ) -> None:
+        with _routed(gated):
+            client.force_login(User.objects.create_user("member", password="x"))
+            found = _wrapper(client, "/members/")
+            client.logout()
+            response = _reload(client, found, url="/members/")
+        assert response.status_code == 302
+        assert response["Location"].endswith("?next=/members/")
+        assert "no-store" in response["Cache-Control"]
+
+    @pytest.mark.parametrize("gate", ["open", "login"])
+    def test_an_admitted_reload_never_runs_render(self, gated: Path, gate: str) -> None:
+        response = self._reload_gated(gated, gate)
+        assert response.status_code == 200
+        assert _html(response) == "<p>card a</p>"
+        assert RENDERED == [""]
+
+    @pytest.mark.parametrize("carrier", ["header", "query", "body"])
+    def test_the_component_renders_against_a_visit_without_the_token(
+        self, gated: Path, carrier: str, client
+    ) -> None:
+        with _routed(gated, OPTIONS={"CARRIER": carrier}):
+            found = _wrapper(client, "/echo/?q=1")
+            response = _carried(client, found, carrier)
+        assert response.status_code == 200
+        assert _html(response) == "<p>GET /echo/?q=1 [] 0</p>"
+
+    def test_unheld_perms_refuse_an_admitted_reload(self, gated: Path, client) -> None:
+        with _routed(gated, BACKEND=f"{__name__}.MemoryTokenBackend"):
+            found = _wrapper(client)
+            held = MemoryTokenBackend.held[found["token"]]
+            MemoryTokenBackend.held[found["token"]] = replace(
+                held, perms=("app.unheld",)
+            )
+            response = _reload(client, found)
+        assert response.status_code == 403
+        assert response[RELOAD_HEADER] == REFUSED_SIGNAL

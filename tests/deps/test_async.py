@@ -1,5 +1,4 @@
 import asyncio
-import importlib
 import logging
 import threading
 from collections.abc import Awaitable, Iterator
@@ -7,12 +6,14 @@ from collections.abc import Awaitable, Iterator
 import pytest
 from django.http import Http404
 
+import next.deps.resolver as resolver_module
 from next.caches import BoundedCache
 from next.deps import (
     DependencyCycleError,
     DependencyResolver,
     Depends,
     RegisteredParameterProvider,
+    UnansweredParameterError,
     UnknownDependencyError,
 )
 from next.deps.cache import DependencyCache, RequestMemo, request_memo
@@ -23,12 +24,11 @@ from next.deps.plan import Awaited, Blocking, Colour, empty_async_plan
 from next.deps.runner import bridge, segment_runner
 from next.deps.scope import RequestScope
 from next.errors import AsyncCallableError
+from next.introspect import describe_callable
 from next.testing import make_resolution_context
 from tests.support import inspect_parameter
 from tests.support.deps import UnhashableHandler
 
-
-_resolver_module = importlib.import_module("next.deps.resolver")
 
 PURE = "pure"
 BLOCKING = Colour.BLOCKING
@@ -380,30 +380,33 @@ class TestAsyncPlanCompile:
         assert not sync_plan.awaits
 
     @pytest.mark.parametrize(
-        ("providers", "colour"),
+        ("dependency_resolver", "colour"),
         [
-            pytest.param(lambda: [Deferring("x")], BLOCKING, id="blocking-candidate"),
+            pytest.param((lambda: Deferring("x"),), BLOCKING, id="blocking-candidate"),
             pytest.param(
-                lambda: [Deferring("x", blocking=False)], PURE, id="pure-candidate"
+                (lambda: Deferring("x", blocking=False),), PURE, id="pure-candidate"
             ),
             pytest.param(
-                lambda: [Deferring("x", blocking=False), Claiming("x")],
+                (lambda: Deferring("x", blocking=False), lambda: Claiming("x")),
                 BLOCKING,
                 id="blocking-terminal",
             ),
             pytest.param(
-                lambda: [Deferring("x", blocking=False), Claiming("x", blocking=False)],
+                (
+                    lambda: Deferring("x", blocking=False),
+                    lambda: Claiming("x", blocking=False),
+                ),
                 PURE,
                 id="pure-candidate-and-terminal",
             ),
-            pytest.param(lambda: [Inert("x")], BLOCKING, id="uncallable-hook"),
+            pytest.param((lambda: Inert("x"),), BLOCKING, id="uncallable-hook"),
         ],
+        indirect=["dependency_resolver"],
     )
     def test_every_provider_an_entry_may_reach_decides_its_colour(
-        self, providers, colour
+        self, dependency_resolver: DependencyResolver, colour
     ) -> None:
-        instance = DependencyResolver(*providers())
-        assert _colours(instance._aplan_for(_one)) == {"x": colour}
+        assert _colours(dependency_resolver._aplan_for(_one)) == {"x": colour}
 
     def test_a_provider_classifies_each_parameter_on_its_own(self) -> None:
         instance = DependencyResolver(PerParam("cheap"))
@@ -511,22 +514,20 @@ class TestAresolve:
         assert pure.threads == [loop_thread]
         assert runner.calls == 0
 
-    @pytest.mark.parametrize(
-        ("claims", "expected"),
-        [
-            pytest.param(True, "D", id="claimed"),
-            pytest.param(False, None, id="fallback"),
-        ],
-    )
-    def test_a_blocking_candidate_is_asked_inside_the_segment(
-        self, claims, expected
-    ) -> None:
-        instance = DependencyResolver(Deferring("x", "D", claims=claims))
+    def test_a_blocking_candidate_is_asked_inside_the_segment(self) -> None:
+        instance = DependencyResolver(Deferring("x", "D", claims=True))
         runner = InlineRunner()
         context = make_resolution_context()
-        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {
-            "x": expected
-        }
+        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {"x": "D"}
+        assert runner.calls == 1
+
+    def test_a_declining_blocking_candidate_leaves_the_segment_raising(self) -> None:
+        instance = DependencyResolver(Deferring("x", "D", claims=False))
+        runner = InlineRunner()
+        context = make_resolution_context()
+        with pytest.raises(UnansweredParameterError, match='"x"') as caught:
+            _drive(runner, lambda: instance.aresolve(_one, context))
+        assert caught.value.func is _one
         assert runner.calls == 1
 
     def test_each_segment_is_one_runner_call_in_signature_order(self) -> None:
@@ -955,7 +956,7 @@ class TestNamedAsyncDependencies:
         async def feed() -> str:
             return "async"
 
-        monkeypatch.setattr(_resolver_module, "bridge", counting)
+        monkeypatch.setattr(resolver_module, "bridge", counting)
         instance.register_dependency("feed", feed)
         cache: dict[str, object] = {}
         for _ in range(3):
@@ -976,7 +977,7 @@ class TestNamedAsyncDependencies:
         async def feed() -> str:
             return "async"
 
-        monkeypatch.setattr(_resolver_module, "bridge", counting)
+        monkeypatch.setattr(resolver_module, "bridge", counting)
         instance.register_dependency("feed", feed)
         cache = DependencyCache()
         cache.mark_in_progress("feed")
@@ -1239,8 +1240,8 @@ class TestAsyncDependencyError:
         assert error.role == "dependency-injected callable"
         assert "_atarget" in error.subject
         message = str(error)
-        assert "await resolver.aresolve(func, context)" in message
-        assert "await resolver.acall(func, context)" in message
+        assert "await current_resolver().aresolve(func, context)" in message
+        assert "await current_resolver().acall(func, context)" in message
 
     def test_an_async_generator_is_told_to_return_its_value(self) -> None:
         message = str(AsyncDependencyError(_agen, name="feed"))
@@ -1251,10 +1252,18 @@ class TestAsyncDependencyError:
     def test_a_named_bind_is_named_in_the_role(self) -> None:
         assert AsyncDependencyError(_afactory, name="feed").role == "dependency 'feed'"
 
+    @pytest.mark.parametrize(
+        ("func", "generator"),
+        [(_atarget, False), (_agen, True)],
+        ids=["coroutine", "generator"],
+    )
+    def test_the_generator_flag_names_the_kind(self, func, generator) -> None:
+        assert AsyncDependencyError(func).generator is generator
+
     @pytest.mark.parametrize("func", [_atarget, _agen], ids=["coroutine", "generator"])
     def test_the_sync_compile_refuses_an_async_target(self, func) -> None:
         instance = DependencyResolver()
-        with pytest.raises(AsyncDependencyError, match=r"resolver\.acall"):
+        with pytest.raises(AsyncDependencyError, match=r"current_resolver\(\)\.acall"):
             instance.resolve_dependencies(func)
         assert introspect_key(func) not in instance._plan_cache
 
@@ -1559,3 +1568,77 @@ class TestFactoryMemoAsync:
             RequestMemo(RequestScope(), share_all=True),
         )
         assert result == (1, 2)
+
+
+class _Inline:
+    """Claims the parameters it names and reports the call each makes inline."""
+
+    blocking = False
+
+    def __init__(self, reached: dict[str, object]) -> None:
+        self.reached = reached
+
+    def can_handle(self, param, context) -> bool:
+        return param.name in self.reached
+
+    def static_can_handle(self, param) -> bool:
+        return param.name in self.reached
+
+    def resolve(self, param, context) -> object:
+        return self.reached[param.name]
+
+    def static_reach(self, param):
+        found = self.reached.get(param.name)
+        return () if found is None else ((None, found),)
+
+
+def _inline_root(outer: int = 0) -> int:
+    return outer
+
+
+class TestInlineMarks:
+    """An inline call is marked by its identity, so two alike-named ones never clash."""
+
+    def test_two_lambdas_of_one_file_reach_each_other_without_a_cycle(self) -> None:
+        reached = {"outer": lambda inner=0: inner, "inner": lambda: 2}
+        assert len({describe_callable(call) for call in reached.values()}) == 1
+        instance = DependencyResolver(_Inline(reached))
+        assert instance._aplan_for(_inline_root).target is Colour.BLOCKING
+
+    def test_a_call_reaching_itself_is_a_cycle_named_by_its_description(self) -> None:
+        def looping(outer: int = 0) -> int:
+            return outer
+
+        instance = DependencyResolver(_Inline({"outer": looping}))
+        with pytest.raises(DependencyCycleError) as caught:
+            instance._aplan_for(_inline_root)
+        named = describe_callable(looping)
+        assert caught.value.cycle == [named, named]
+
+
+def _unsettled_dependency(value=0) -> int:
+    return 1
+
+
+_unsettled_dependency.__annotations__["value"] = "_LateValue"
+
+
+def _reaching(found: int = Depends("late")) -> int:
+    return found
+
+
+class TestProvisionalReach:
+    """A plan reaching one compiled on unresolved hints stays out of the cache."""
+
+    def test_the_reaching_plan_is_cached_once_the_hints_resolve(self) -> None:
+        instance = DependencyResolver()
+        instance.register_dependency("late", _unsettled_dependency)
+        instance._aplan_for(_reaching)
+        assert introspect_key(_reaching) not in instance._aplan_cache
+        globals()["_LateValue"] = int
+        try:
+            instance._aplan_for(_reaching)
+        finally:
+            del globals()["_LateValue"]
+        assert introspect_key(_reaching) in instance._aplan_cache
+        assert introspect_key(_unsettled_dependency) in instance._aplan_cache

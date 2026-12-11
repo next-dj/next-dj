@@ -10,6 +10,9 @@ from django.conf import settings
 from django.contrib.staticfiles import finders
 from django.core.checks import CheckMessage, Tags
 
+from next.assets import ScriptInjectionPolicy
+from next.assets.assets import static_name
+from next.assets.errors import AssetTraversalError
 from next.checks import NEXT, CheckCode, register
 from next.conf import next_framework_settings
 from next.consent.checks import category_list_problem
@@ -17,9 +20,6 @@ from next.consent.manager import consent_categories, consent_configured, server_
 from next.pages.checks.composed import iter_composed_pages
 from next.pages.checks.metadata.templates import TemplateSearch
 from next.pages.paths import page_template_path
-from next.static import ScriptInjectionPolicy
-from next.static.assets import static_name
-from next.static.errors import StaticAssetTraversalError
 
 from .codes import (
     E_SCRIPT_ATTRIBUTE_INVALID,
@@ -105,7 +105,7 @@ def check_script_names(*args: object, **kwargs: object) -> list[CheckMessage]:
 def check_script_categories(*args: object, **kwargs: object) -> list[CheckMessage]:
     """Report a script in a category the list leaves out (`next.scripts.E005`).
 
-    While `next.consent.E001` reports the list itself, no script is reported against it.
+    While `next.consent.E007` reports the list itself, no script is reported against it.
     """
     if category_list_problem() is not None:
         return []
@@ -133,7 +133,7 @@ def _src_problem(src: str) -> str | None:
         return "a URL that is not an absolute http or https URL"
     try:
         name = static_name(src)
-    except StaticAssetTraversalError:
+    except AssetTraversalError:
         return "a path outside the static root"
     if name is None:
         return "a path, not a staticfiles name"

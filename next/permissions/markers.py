@@ -8,6 +8,8 @@ from typing import Final, Literal
 
 from django.db.models import Model
 
+from next.introspect import signature_of
+
 
 type Test = Callable[..., object]
 
@@ -45,7 +47,7 @@ class Predicate:
 def _parameters(test: Test) -> list[inspect.Parameter] | None:
     """Return the parameters of `test`, `None` when Python cannot read its signature."""
     try:
-        return list(inspect.signature(test).parameters.values())
+        return list(signature_of(test).parameters.values())
     except (TypeError, ValueError):
         return None
 

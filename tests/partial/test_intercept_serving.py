@@ -11,7 +11,7 @@ from next.intercept import Intercept, intercepts
 from next.pages.errors import PageModuleImportError
 from next.partial import Patches
 from next.partial.errors import ForeignPageNotAuthorizedError
-from next.partial.shaping.targets import _served_target
+from next.partial.shaping.targets import served_target
 from next.partial.signals import intercept_access_denied
 from next.testing import NextClient, capture_signals, envelope_of
 from tests.support import partial_meta, routed, write_page
@@ -33,6 +33,20 @@ _PROBE = (
     "@page.metadata\n"
     "def head(probe: str) -> dict[str, str]:\n"
     '    return {"title": f"title {probe}"}\n'
+)
+_REDIRECTING_GUARD = (
+    "from django.http import HttpResponseRedirect\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> HttpResponseRedirect:\n"
+    '    return HttpResponseRedirect("/photo/3/")\n'
+)
+_ANSWERING_GUARD = (
+    "from django.http import HttpResponse\n"
+    "from next.pages import context\n\n\n"
+    '@context("gate", guard=True)\n'
+    "def gate() -> HttpResponse:\n"
+    "    return HttpResponse(status={status})\n"
 )
 _PEEK_AND_SIDE = zone_body("peek") + '{% zone "side" %}{{ side_probe }}{% endzone %}'
 
@@ -78,9 +92,12 @@ class TestDenialAnnounced:
         ("rule", "user", "status", "reason"),
         [
             ("page.permission_required('auth.add_user')\n", "visitor", 403, "raised"),
-            ("page.login_required()\n", None, 302, "redirect"),
+            ("page.login_required()\n", None, 302, "response"),
+            (_REDIRECTING_GUARD, None, 302, "response"),
+            (_ANSWERING_GUARD.format(status=403), None, 403, "response"),
+            (_ANSWERING_GUARD.format(status=401), None, 401, "response"),
         ],
-        ids=["denied", "login"],
+        ids=["denied", "login", "guard", "forbidden", "unauthorized"],
     )
     def test_the_signal_names_the_pages_and_the_answer(
         self, root: Path, rule: str, user: str | None, status: int, reason: str
@@ -177,7 +194,7 @@ class TestRefusingInterceptOnTheActionPath:
         with routed(root):
             resolve("/photo/3/")
             with pytest.raises(PermissionDenied) as caught:
-                _served_target(request, target, {"pk": 3})
+                served_target(request, target, {"pk": 3})
 
         assert isinstance(caught.value.__cause__, ForeignPageNotAuthorizedError)
 
@@ -192,7 +209,7 @@ class TestRefusingInterceptOnTheActionPath:
         with routed(root):
             resolve("/photo/3/")
             with pytest.raises(PageModuleImportError):
-                _served_target(request, target, {"pk": 3})
+                served_target(request, target, {"pk": 3})
 
 
 class TestInterceptSkeleton:

@@ -36,7 +36,7 @@ def _page_file(page: str | PathLike[str]) -> str:
 def _refuse_ambiguous(action_name: str) -> None:
     """Raise when a bare name lands on one page while other files declare it too."""
     bound = form_action_manager.get_action_meta(action_name)
-    if bound is None or bound.get("scope") != "page":
+    if bound is None or bound.scope != "page":
         return
     declared = sorted(set(declaring_files(form_action_manager.backends, action_name)))
     if len(declared) > 1:
@@ -76,7 +76,7 @@ def build_form_for(
     Raises `FormActionNotFoundError` for an unknown action, `LookupError` for no form.
     """
     meta = form_action_manager.require_action_meta(action_name)
-    form_class = meta.get("form_class")
+    form_class = meta.form_class
     if form_class is None:
         msg = (
             f"Action {action_name!r} is registered without a form_class, as "

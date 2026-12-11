@@ -9,7 +9,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from next.checks import NEXT, register
-from next.checks.common import RunMemo, get_route_manager, iter_scanned_pages
+from next.checks.common import RunMemo
+from next.discovery import get_route_manager, iter_scanned_pages
+from next.grammar import (
+    ROUTE_BRACKET_PATTERN,
+    normalise_route_name,
+    parse_intercept,
+    strip_route_groups,
+)
 from next.pages.access import anonymous_admitted, default_login, page_access, routed
 from next.pages.codes import (
     E_INTERCEPT_CLIMBS_ABOVE_ROOT,
@@ -26,13 +33,7 @@ from next.pages.loaders import load_page_module, serves
 from next.pages.manager import page
 from next.pages.metadata.normalize import normalize_metadata
 from next.ports import route_access_slot
-from next.utils import (
-    LAYOUT_TEMPLATE,
-    ROUTE_BRACKET_PATTERN,
-    normalise_route_name,
-    parse_intercept,
-    strip_route_groups,
-)
+from next.utils import LAYOUT_TEMPLATE
 
 from .metadata.crumbs import declares_crumb
 from .walk import tree_walk
@@ -332,7 +333,7 @@ def _inert_declarations(served: ServedIntercept) -> list[str]:
             found.append("a breadcrumb")
     found.extend(
         name
-        for name in ("headers", "cache")
+        for name in ("headers", "cache", "frame_ancestors")
         if getattr(served.module, name, None) is not None
     )
     return found
@@ -342,7 +343,7 @@ def _inert_declarations(served: ServedIntercept) -> list[str]:
 def check_intercept_inert_declarations(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn about what an intercept page declares in vain (`next.pages.W025`).
+    """Warn about what an intercept page declares in vain (`next.pages.W032`).
 
     A zone response keeps the headers of its target, is never cached, gives no crumb.
     """

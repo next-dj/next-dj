@@ -6,7 +6,9 @@ Utils reference
 Module summary
 --------------
 
-``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, the ``PageRoot`` value object, the readers of the two directory-name grammars that route groups and intercepting routes use, and a lexical HTML scan.
+``next.utils`` exposes ``resolve_base_dir``, ``classify_dirs_entries``, ``redirect_or_fallback``, and the ``PageRoot`` value object.
+Other flat modules sit beside it.
+``next.grammar`` holds the directory-name grammars that route groups and intercepting routes use, ``next.html`` a lexical HTML scan, and ``next.conf.durations`` the reader of a duration setting.
 ``resolve_base_dir`` returns ``settings.BASE_DIR`` coerced to ``pathlib.Path``, or ``None`` when it is unset, for backends that resolve project-relative paths.
 ``classify_dirs_entries`` splits a backend ``DIRS`` list into existing directory roots and plain skip-name segments, the same split the file router applies.
 A ``DIRS`` that is no sequence of trees raises :class:`~next.errors.InvalidDirsError`, a bare string included, because iterating a string would split it into characters.
@@ -15,7 +17,10 @@ A ``DIRS`` that is no sequence of trees raises :class:`~next.errors.InvalidDirsE
 ``route_trail(trail)`` returns the trail a page at the tree-relative ``trail`` routes by, prefix included.
 It lives here rather than beside the router because the system checks build one too, and it is re-exported as ``next.urls.PageRoot`` for the router contract that produces it.
 
-A directory named ``(name)`` is a route group and adds nothing to the URL.
+Grammar
+-------
+
+A directory named ``(name)`` is a route group and adds nothing to the URL, and ``next.grammar`` reads its name.
 ``ROUTE_GROUP_PATTERN`` is its grammar, a letter or ``_`` first and then letters, digits, ``_``, and ``-`` inside the parentheses.
 ``is_route_group(name)`` tells whether a directory name is a group, and ``strip_route_groups(raw_trail)`` returns a file-system trail with its group segments left out.
 A directory named with a marker and a segment, such as ``(.)photo``, is an intercepting route.
@@ -24,22 +29,31 @@ A directory named with a marker and a segment, such as ``(.)photo``, is an inter
 ``resolve_intercept(scope_trail, marker, rest)`` returns the URL trail the intercept targets from the group-free URL trail of the directory that holds it, or ``None`` when ``(..)`` climbs past the tree root.
 ``InterceptPage`` is the frozen value the walk reports for a page under an intercept directory, with the ``target_trail`` it sits over, its ``file``, the marked ``source`` directory, and the ``marker``.
 
-``parse_duration(value)`` returns the seconds a number of seconds or a ``"2s"`` or ``"500ms"`` literal names, up to ``MAX_DURATION``, one day, and raises :class:`~next.errors.DurationError` for anything else, a bare numeric string included, since a template literal reads it as milliseconds.
+Durations
+---------
 
-``redirect_or_fallback(target, fallback, *, status=302)`` redirects to ``target``, or to ``fallback`` when Django refuses it as a ``Location``.
+``parse_duration(value)`` of ``next.conf.durations`` returns the seconds a number of seconds or a ``"2s"`` or ``"500ms"`` literal names, up to ``MAX_DURATION``, one day, and raises :class:`~next.errors.DurationError` for anything else, a bare numeric string included, since a template literal reads it as milliseconds.
 
-The HTML scan reads markup the way a browser parser splits it into tags, without building a tree.
+HTML scan
+---------
+
+``next.html`` reads markup the way a browser parser splits it into tags, without building a tree.
 ``open_elements(text)`` returns the lowercased name and the attributes of each element ``text`` leaves open, and comments, raw-text content, void elements, and a self-closing tag in ``svg`` or ``math`` markup leave none open.
 ``misrooted(body)`` returns how ``body`` misses a single root element, ``"loose text"`` or a count such as ``"2 root elements"``, and ``None`` when it has one.
 ``root_ends(body)`` returns where the name of each top-level element ends, the place a wrapper attribute goes, and whether text lies outside every element, and ``root_miss(ends, *, loose)`` turns that pair into the answer ``misrooted`` gives.
 ``VOID_ELEMENTS`` holds the start tags a parser never leaves open, obsolete ones included, and ``RAW_TEXT_ELEMENTS`` the elements whose content a parser reads as text up to their own end tag.
 
-The rest of the module is shared framework machinery and is excluded from the listing below.
-It holds the page-tree walk described next, the listing and shape probes the router and the system checks share, the trail helpers behind ``PageRoot.route_trail``, and ``TreeSource`` with ``load_tree_source``, the one loader of a Python file at the top of a page tree.
+Shared machinery
+----------------
+
+``redirect_or_fallback(target, fallback, *, status=302)`` of ``next.utils`` redirects to ``target``, or to ``fallback`` when Django refuses it as a ``Location``.
+
+The rest of ``next.utils`` is shared framework machinery and is excluded from the listing below.
+It holds the page-tree walk described next, the listing and shape probes the router and the system checks share, and ``TreeSource`` with ``load_tree_source``, the one loader of a Python file at the top of a page tree.
 ``load_tree_source`` keeps any failure of that user code on the returned ``TreeSource`` for the checks to report, and ``TreeSource.stale()`` tells a watched process to read the file again.
 
 Other flat modules at the root of the package, among them ``next.caches``, ``next.introspect``, ``next.discovery``, ``next.diagnostics``, ``next.stamps``, and ``next.seeding``, are framework-internal.
-:doc:`/content/internals/overview` maps each one, and :ref:`topics-failure-containment` covers ``FailureLog`` and its ``guard`` boundary.
+:doc:`/content/internals/overview` maps each one, :ref:`topics-failure-containment` states the policy ``FailureLog`` applies, and :ref:`internals-failure-log` covers its ``guard`` boundary.
 ``next.seeding`` holds the ``RenderFrame`` that seeds a render context, ``ambient_frame(frame)`` publishes one for the widgets a binder had no instance to reach, and ``current_ambient_frame()`` reads it.
 
 The page-tree walk
@@ -58,8 +72,16 @@ Public API
 ----------
 
 .. automodule:: next.utils
+   :members: resolve_base_dir, classify_dirs_entries, redirect_or_fallback, PageRoot
+
+.. automodule:: next.grammar
+   :members: ROUTE_GROUP_PATTERN, INTERCEPT_PATTERN, is_route_group, strip_route_groups, parse_intercept, resolve_intercept, InterceptPage
+
+.. automodule:: next.html
    :members:
-   :exclude-members: walk_page_tree, PageDir, list_page_dir, routes_into, PAGE_FILES, page_roots_shape_error, template_edits_watched, normalise_route_name, app_holding, resolved_tree, MAX_ANCESTOR_WALK_DEPTH, WEB_SCHEMES, is_int, ROUTE_BRACKET_PATTERN, is_dynamic_trail, prefix_trail, join_trail, TreeSource, load_tree_source, decode_url_path, exec_module_file, is_middleware, middleware_listed, int_between, positive_number, non_negative_number, is_within, child_nodelists, is_intercept_name, regex_trail, UNMOUNTED, LAYOUT_TEMPLATE
+
+.. automodule:: next.conf.durations
+   :members:
 
 See also
 --------

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.test import RequestFactory
 
+from next.assets import collect_component_assets
 from next.boundaries.scope import render_boundaries
 from next.components.facade import render_component
 from next.components.manager import components_manager
@@ -18,7 +19,6 @@ from next.components.renderers import COMPONENT_PROPS_CONTEXT_KEY
 from next.pages.manager import defers, page
 from next.ports import render_deferred
 from next.seeding import RenderFrame
-from next.static import collect_component_assets
 
 from .boundaries import HeldFailures, raise_first
 
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from django.http import HttpRequest
 
-    from next.static import StaticCollector
+    from next.assets import AssetCollector
 
 
 def render_page(
@@ -54,7 +54,7 @@ def render_component_by_name(
     context: Mapping[str, Any] | None = None,
     props: Mapping[str, Any] | None = None,
     request: HttpRequest | None = None,
-    collector: StaticCollector | None = None,
+    collector: AssetCollector | None = None,
     page_module_path: Path | str | None = None,
 ) -> str:
     """Render component `name` as resolved from the template path `at`.

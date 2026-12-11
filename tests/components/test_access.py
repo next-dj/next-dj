@@ -7,6 +7,7 @@ import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.test import override_settings
 
+from next.assets import AssetCollector
 from next.components import (
     ComponentInfo,
     ComponentModuleImportError,
@@ -25,7 +26,6 @@ from next.components.access import (
 from next.components.calls import props_lookup
 from next.permissions import UnknownAccessObjectError, add_perm
 from next.permissions.markers import AccessRule, Denial, Requirement
-from next.static import StaticCollector
 from tests.support import routed
 from tests.support.access import COMPONENTS, client_as
 from tests.support.components import CALLS, write_component
@@ -202,13 +202,13 @@ class TestComponentDeclarations:
         published: bool,
     ) -> None:
         keys: list[str] = []
-        original = StaticCollector.add_js_context
+        original = AssetCollector.add_js_context
 
         def spy(collector, key, value, **kwargs):
             keys.append(key)
             original(collector, key, value, **kwargs)
 
-        monkeypatch.setattr(StaticCollector, "add_js_context", spy)
+        monkeypatch.setattr(AssetCollector, "add_js_context", spy)
         add_perm(_READ, lambda _user, obj: obj == allowed)
         pages = _tree(
             tmp_path, _OBJECT_PERM + _SECRET + _CONTEXTS, '{% component "card" %}'

@@ -5,10 +5,12 @@ The merge replaces a default scope whole, so a key the user leaves out is read h
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import TypeGuard
 
 from .merge import FROZEN_DEFAULTS
 from .settings import next_framework_settings
+from .shapes import require
 
 
 def scope_value(name: str, key: str) -> object:
@@ -19,4 +21,17 @@ def scope_value(name: str, key: str) -> object:
     return FROZEN_DEFAULTS[name].get(key)
 
 
-__all__ = ["scope_value"]
+def scope_setting[T](
+    name: str, key: str, usable: Callable[[object], TypeGuard[T]], expected: str
+) -> T:
+    """Return `key` of the `name` scope as `usable` types it, refusing any misfit.
+
+    The system check of the key asks `usable` too, so both name the same values.
+    """
+    value = scope_value(name, key)
+    if usable(value):
+        return value
+    return require(f"NEXT_FRAMEWORK[{name!r}][{key!r}]", value, usable, expected)
+
+
+__all__ = ["scope_setting", "scope_value"]

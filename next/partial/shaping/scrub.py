@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, cast, override
+from typing import TYPE_CHECKING, override
 
 from django.core.exceptions import NON_FIELD_ERRORS
 from django.forms import BaseForm, BaseFormSet, FileField
@@ -13,12 +13,6 @@ from next.partial.envelope import FormMeta
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-
-
-class _NonFormErrors(Protocol):
-    """The writable non-form-errors attribute Django keeps no setter for."""
-
-    _non_form_errors: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +83,7 @@ class _FormPass(_Pass):
 class _FormSetPass(_Pass):
     """The many-member view of a formset, whose fields travel prefixed."""
 
-    formset: BaseFormSet
+    formset: "BaseFormSet[BaseForm]"
 
     @override
     def members(self) -> "Iterable[_Member]":
@@ -100,20 +94,19 @@ class _FormSetPass(_Pass):
 
     @override
     def clear_cross_errors(self) -> None:
-        """Clear the non-form errors a cross-form clean produced."""
-        formset = self.formset
-        cast("_NonFormErrors", formset)._non_form_errors = formset.error_class()
+        """Empty in place the non-form error list the formset renders."""
+        self.formset.non_form_errors().clear()
 
 
-def _pass_over(form: "BaseForm | BaseFormSet") -> _Pass:
+def _pass_over(form: "BaseForm | BaseFormSet[BaseForm]") -> _Pass:
     """Return the member view of a form or a formset."""
     if isinstance(form, BaseFormSet):
         return _FormSetPass(form)
     return _FormPass(form)
 
 
-def _validate_targets(
-    form: "BaseForm | BaseFormSet", validate_fields: tuple[str, ...]
+def validate_targets(
+    form: "BaseForm | BaseFormSet[BaseForm]", validate_fields: tuple[str, ...]
 ) -> frozenset[str]:
     """Return the requested field names with file fields removed.
 
@@ -123,14 +116,16 @@ def _validate_targets(
     return frozenset(name for name in validate_fields if name not in files)
 
 
-def _file_field_names(form: "BaseForm | BaseFormSet") -> frozenset[str]:
+def _file_field_names(form: "BaseForm | BaseFormSet[BaseForm]") -> frozenset[str]:
     """Return the wire names of every file field a form or a formset declares."""
     return frozenset(
         name for member in _pass_over(form).members() for name in member.file_fields()
     )
 
 
-def _scrub_errors(form: "BaseForm | BaseFormSet", requested: frozenset[str]) -> None:
+def scrub_errors(
+    form: "BaseForm | BaseFormSet[BaseForm]", requested: frozenset[str]
+) -> None:
     """Drop every error the validate request did not ask to surface.
 
     A formset loses its non-form errors too, so no cross-member clean surfaces.
@@ -141,7 +136,7 @@ def _scrub_errors(form: "BaseForm | BaseFormSet", requested: frozenset[str]) -> 
     walk.clear_cross_errors()
 
 
-def _form_meta(uid: str, form: "BaseForm | BaseFormSet") -> FormMeta:
+def form_meta(uid: str, form: "BaseForm | BaseFormSet[BaseForm]") -> FormMeta:
     """Build the machine-readable form meta from a bound form's errors."""
     errors = wire_errors(form)
     return FormMeta(uid=uid, valid=not errors, errors=errors)

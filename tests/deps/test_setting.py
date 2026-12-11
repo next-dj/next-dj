@@ -6,17 +6,15 @@ from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.utils.functional import empty
 
 from next.deps import Depends
 from next.deps.linear import LinearDependencyResolver
 from next.deps.resolver import (
+    _RESOLVER,
     DependencyResolver,
     _configured_resolver_class,
-    _holder,
     apply_resolver_setting,
     current_resolver,
-    resolver,
 )
 from next.testing import override_next_settings, resolve_call
 from tests.support import restored_resolver
@@ -103,7 +101,7 @@ class TestConfiguredResolverClass:
     )
     def test_non_resolver_target_raises_improperly_configured(self, dotted) -> None:
         """Importable targets outside DependencyResolver subclasses are rejected."""
-        with pytest.raises(ImproperlyConfigured, match="DependencyResolver subclass"):
+        with pytest.raises(ImproperlyConfigured, match=r"subclass of next\.deps"):
             apply_with(dotted)
 
     def test_a_rejected_target_leaves_the_singleton_alone(self) -> None:
@@ -114,18 +112,19 @@ class TestConfiguredResolverClass:
 
 
 class TestApplyResolverSetting:
-    """`apply_resolver_setting` rebuilds the singleton behind the shared holder."""
+    """`apply_resolver_setting` rebuilds the resolver singleton."""
 
-    def test_a_swap_rebuilds_the_object_behind_the_holder(self) -> None:
-        """A holder imported before the swap reads the resolver in force after it."""
+    def test_a_swap_rebuilds_the_resolver(self) -> None:
+        """The resolver read after the swap is the one the setting names."""
         before = current_resolver()
         apply_with(WIDE_SKIP_PATH)
         assert current_resolver() is not before
-        assert resolver.__class__ is WideSkipResolver
+        assert type(current_resolver()) is WideSkipResolver
+        assert current_resolver().skips.__self__ is current_resolver()
 
-    def test_an_untouched_holder_builds_the_core_resolver_on_first_read(self) -> None:
-        """Nothing has to apply the setting for a holder to stand for a resolver."""
-        _holder._wrapped = empty
+    def test_an_unapplied_setting_builds_the_core_resolver_on_first_read(self) -> None:
+        """The first read builds the core resolver when nothing applied the setting."""
+        _RESOLVER.forget()
         assert type(current_resolver()) is DependencyResolver
 
     def test_a_swap_runs_the_constructor_of_the_class_it_adopts(self) -> None:
@@ -148,8 +147,8 @@ class TestApplyResolverSetting:
             assert previous._plan_cache
             assert previous._leaf_dependencies
             apply_with(WIDE_SKIP_PATH)
-            assert not resolver._plan_cache
-            assert not resolver._leaf_dependencies
+            assert not current_resolver()._plan_cache
+            assert not current_resolver()._leaf_dependencies
         finally:
             previous.unregister_dependency("greeting")
 
@@ -158,11 +157,11 @@ class TestApplyResolverSetting:
         apply_with(WIDE_SKIP_PATH)
         built = current_resolver()
         resolve_call(widget)
-        held = list(resolver._plan_cache)
+        held = list(current_resolver()._plan_cache)
         assert held
         apply_with(WIDE_SKIP_PATH)
         assert current_resolver() is built
-        assert list(resolver._plan_cache) == held
+        assert list(current_resolver()._plan_cache) == held
 
     def test_returning_to_the_default_restores_the_core_class(self) -> None:
         """The default path takes a swapped singleton back to the core resolver."""
@@ -176,7 +175,7 @@ class TestApplyResolverSetting:
         apply_with(LINEAR_PATH)
         assert type(current_resolver()) is LinearDependencyResolver
         assert resolve_call(widget) == {"size": 3, "label": "plain"}
-        assert not resolver._plan_cache
+        assert not current_resolver()._plan_cache
 
     def test_a_subclass_with_slots_is_built_like_any_other(self) -> None:
         """Own slots are no obstacle once the object is built rather than retyped."""

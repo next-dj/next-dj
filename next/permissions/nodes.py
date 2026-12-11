@@ -6,8 +6,7 @@ A token re-checks on reload what those branches name, at compile time and at ren
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import override
-from weakref import WeakKeyDictionary
+from typing import Final, override
 
 from django.template import Context
 from django.template.base import FilterExpression, Node, NodeList, Parser
@@ -20,7 +19,7 @@ from .access import holds
 type Guards = tuple[str | None, ...]
 """The granting branches around a call by the permission each names, `None` unnamed."""
 
-_granting: WeakKeyDictionary[Parser, list[str | None]] = WeakKeyDictionary()
+_GRANTING: Final = "next.permissions.granting"
 _rendering: ContextVar[Guards] = ContextVar("next_granting_branches", default=())
 
 
@@ -51,7 +50,7 @@ def granting(
     parser: Parser, perm: FilterExpression, obj: FilterExpression | None
 ) -> Generator[None]:
     """Hold one granting branch open on `parser` while the branch compiles."""
-    stack = _granting.setdefault(parser, [])
+    stack: list[str | None] = parser.extra_data.setdefault(_GRANTING, [])
     stack.append(_claim(perm, obj))
     try:
         yield
@@ -61,7 +60,7 @@ def granting(
 
 def granted_perms(parser: Parser) -> tuple[str, ...] | None:
     """Return the permissions the granting branches open on `parser` name, if all do."""
-    return _joined(_granting.get(parser, ()))
+    return _joined(parser.extra_data.get(_GRANTING, ()))
 
 
 def rendering_guards() -> Guards:

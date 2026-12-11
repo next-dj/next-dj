@@ -26,7 +26,7 @@ Point the setting at it.
    :caption: config/settings.py
 
    NEXT_FRAMEWORK = {
-       "JS_CONTEXT_SERIALIZER": "next.static.PydanticJsContextSerializer",
+       "JS_CONTEXT_SERIALIZER": "next.assets.PydanticJsContextSerializer",
    }
 
 Context functions can now return Pydantic models directly.
@@ -50,7 +50,12 @@ Write a custom serializer
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A serializer is any class with a ``dumps`` method that returns a JSON string.
-See :doc:`/content/topics/static-assets/js-context` for the protocol and a minimal ``CompactSerializer`` example, then set ``JS_CONTEXT_SERIALIZER`` to your dotted path.
+See :doc:`/content/topics/assets/js-context` for the protocol and a minimal ``CompactSerializer`` example, then set ``JS_CONTEXT_SERIALIZER`` to your dotted path.
+
+.. warning::
+
+   The output of ``dumps`` is spliced into the init ``<script>`` as a JavaScript literal under the page nonce, and the framework escapes only ``<``, ``>``, ``&``, and the line separators that would end the element or the string early.
+   A serializer must therefore emit one JSON value, because anything else it emits runs as script.
 
 The framework instantiates the class with no arguments, so a serializer that needs configuration reads it from settings or from class attributes rather than from constructor parameters.
 ``PydanticJsContextSerializer`` shows the shape, its own constructor takes nothing and raises ``ImportError`` when the optional pydantic package is absent.
@@ -66,8 +71,8 @@ Outside ``DEBUG`` and ``STRICT_LOADING`` a value that cannot serve gives way to 
 Under ``DEBUG`` the ``ImportError`` of an unimportable path or the ``TypeError`` of a class without a ``dumps(value) -> str`` method reaches the page.
 
 Run ``uv run python manage.py check`` before deploying.
-Five warnings split the failures, :checkcode:`next.static.W003` for a value that is not a dotted-path string, :checkcode:`next.static.W007` for a path that cannot be imported, :checkcode:`next.static.W008` for a path that imports into something other than a class, :checkcode:`next.static.W009` for a class that refuses to instantiate with no arguments, and :checkcode:`next.static.W010` for an instance without a ``dumps`` method.
-:checkcode:`next.static.W009` is also what a missing pydantic package reports against ``PydanticJsContextSerializer``, whose constructor raises ``ImportError``.
+Warnings split the failures, :checkcode:`next.assets.W003` for a value that is not a dotted-path string, :checkcode:`next.assets.W007` for a path that cannot be imported, :checkcode:`next.assets.W008` for a path that imports into something other than a class, :checkcode:`next.assets.W009` for a class that refuses to instantiate with no arguments, and :checkcode:`next.assets.W010` for an instance without a ``dumps`` method.
+:checkcode:`next.assets.W009` is also what a missing pydantic package reports against ``PydanticJsContextSerializer``, whose constructor raises ``ImportError``.
 
 Per-key override
 ~~~~~~~~~~~~~~~~
@@ -75,7 +80,7 @@ Per-key override
 Pass ``serializer=`` on a single ``@context`` so only that key uses a different encoder.
 That argument takes a serializer instance rather than a dotted path, because the decorator runs in Python where the object is already available.
 Everything else keeps the project default.
-See the Per-key serializer section in :doc:`/content/topics/static-assets/js-context` for a concrete snippet.
+See the Per-key serializer section in :doc:`/content/topics/assets/js-context` for a concrete snippet.
 
 Verification
 ------------
@@ -88,5 +93,5 @@ See also
 
 .. seealso::
 
-   :doc:`/content/topics/static-assets/js-context` for the topic guide.
+   :doc:`/content/topics/assets/js-context` for the topic guide.
    :doc:`/content/topics/context` for the ``serialize`` flag.

@@ -4,7 +4,7 @@ Context
 =======
 
 Context is the data that pages and components publish into their template scope.
-:doc:`/content/topics/static-assets/js-context` covers the full ``window.Next.context`` mechanics behind the ``serialize`` flag, and :doc:`/content/howto/override-the-js-context-serializer` walks through replacing the serializer.
+:doc:`/content/topics/assets/js-context` covers the full ``window.Next.context`` mechanics behind the ``serialize`` flag, and :doc:`/content/howto/override-the-js-context-serializer` walks through replacing the serializer.
 
 .. contents::
    :local:
@@ -16,7 +16,7 @@ Overview
 A context function is a Python callable that returns a value.
 The framework calls it at request time, resolves its parameters through the :doc:`dependency injector <dependency-injection>`, and publishes the result under a key that the template can render.
 
-Two call sites share the same decorator surface.
+The call sites below share the same decorator surface.
 
 Page context.
    ``@context("key")`` in a ``page.py``.
@@ -30,10 +30,10 @@ Component context.
 Framework-provided keys
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-A page render starts with three keys populated.
-A component body rendered by ``{% component %}`` carries a fourth.
-A component rendered through ``ComponentWidget`` or through ``render_component_by_name`` is seeded with the same path keys and with the static collector, so a body outside a page render composes from the same anchors.
-The two path keys are seeded before any user-defined ``@context`` callable runs, while ``request`` joins the scope after context collection finishes.
+A page render starts with every key below populated but ``current_component_module_path``.
+A component body rendered by ``{% component %}`` carries that key as well.
+A component rendered through ``ComponentWidget`` or through ``render_component_by_name`` is seeded with the same path keys and with the asset collector, so a body outside a page render composes from the same anchors.
+The page path keys are seeded before any user-defined ``@context`` callable runs, while the ``request`` key joins the scope after context collection finishes.
 
 ``request``.
    The active :class:`~django.http.HttpRequest`, when the route was reached through the HTTP stack.
@@ -49,20 +49,19 @@ The two path keys are seeded before any user-defined ``@context`` callable runs,
    The absolute path of the ``component.py`` beside the component template being rendered, or ``None`` for a component without one.
    The ``{% component %}`` tag writes it for the component's own template body, so it never leaks into slot bodies rendered by the page.
 
-A user ``@context`` callable reads ``request`` through an ``HttpRequest`` annotation rather than by parameter name.
-These path keys live in the template scope for the ``{% form %}`` and ``{% component %}`` tags to consume.
-They are not injected into a context function by parameter name.
+These keys fill the template scope that templates and tags read, which is a separate channel from the arguments the dependency resolver passes to a ``@context`` callable.
+A callable receives the request from the resolver, through a parameter named ``request``, annotated or not, or through any parameter annotated ``HttpRequest``, so it never waits for the ``request`` key.
+The path keys exist for the ``{% form %}`` and ``{% component %}`` tags, and the resolver never passes them to a callable by parameter name.
 
-All four of these keys are reserved inside a component, so an unkeyed ``@component.context`` that returns ``request``, ``current_template_path``, ``current_page_module_path``, or ``current_component_module_path`` raises ``ValueError`` at render time.
-The two path anchors are guarded because ``{% form %}`` scopes its action lookup through them, so shadowing one would silently retarget a dispatch.
+All of these keys are reserved inside a component, so an unkeyed ``@component.context`` that returns ``request``, ``current_template_path``, ``current_page_module_path``, or ``current_component_module_path`` raises ``ValueError`` at render time.
+The path anchors are guarded because ``{% form %}`` scopes its action lookup through them, so shadowing one would silently retarget a dispatch.
 See :doc:`components` for the rest of the reserved set.
 
 The decorator
 -------------
 
-The page-side ``@context`` decorator has two shapes.
-One is a keyed single value, the other is an unkeyed dict.
-The ``inherit_context`` flag, the ``zone`` keyword, and direct registration, covered after the two shapes, vary how a function is registered.
+The page-side ``@context`` decorator comes in a keyed single-value shape and an unkeyed dict shape.
+The ``inherit_context`` flag, the ``zone`` keyword, the ``guard`` flag, and direct registration, covered after the shapes, vary how a function is registered.
 
 Keyed single value
 ~~~~~~~~~~~~~~~~~~
@@ -171,8 +170,36 @@ When the callable must also stay idle on a full render, it checks ``zone_request
 A zone declared inside the body of a requested zone counts as requested with it, so its bound callables run when the outer body renders.
 
 A ``zone=`` that names a zone the page does not declare is reported as :checkcode:`next.partial.E009` by ``manage.py check``, because no zone request would ever match the callable.
-A callable that takes the key of a zone-bound provider as a parameter receives ``None`` outside that zone, where the provider is skipped, and :checkcode:`next.pages.W004` warns about the pair.
-Bind the reader to the same zone with ``zone=``, or have it handle the ``None``.
+A callable that takes the key of a zone-bound provider as a parameter finds no value outside that zone, where the provider is skipped, so it raises ``UnansweredParameterError`` unless the parameter has a default, and :checkcode:`next.pages.E052` reports the pair as an error.
+Bind the reader to the same zone with ``zone=``, or give the parameter a default.
+
+The guard flag
+~~~~~~~~~~~~~~
+
+``guard=True`` makes the callable a guard step of the page, a check that every entry of the page runs before it serves anything.
+A visit, an action posted from the page, a zone request, a wizard step, and the reload of a client-trip boundary all run the guard steps first, so the check holds where a check inside ``render()`` holds for a visit alone.
+A callable with a ``DObject`` parameter is a guard step without the flag, since its lookup answers 404 for a row the scope cannot see.
+
+.. code-block:: python
+   :caption: notes/pages/archive/page.py
+
+   from django.http import HttpRequest, HttpResponseRedirect
+
+   from next import context
+   from next.urls import page_reverse
+
+   @context("archive", guard=True)
+   def archive(request: HttpRequest) -> HttpResponseRedirect | bool:
+       if not request.user.is_staff:
+           return HttpResponseRedirect(page_reverse("notes"))
+       return True
+
+A guard step refuses by raising ``Http404``, ``PermissionDenied``, or ``BadRequest``, or by returning an ``HttpResponse``.
+Any response it returns, a redirect, an ``HttpResponseForbidden``, or an ``HttpResponse(status=401)`` alike, answers the request on every entry, and the guard steps after it do not run.
+Any other value is published under the key like the value of a plain context callable.
+:doc:`pages` covers the guard steps beside ``render()``, and :doc:`access` covers the declared access rules that run before them.
+
+.. _topics-context-shared-helper:
 
 Reusing a shared helper
 ~~~~~~~~~~~~~~~~~~~~~~~
@@ -205,7 +232,7 @@ Reading values into a context function
 --------------------------------------
 
 A context function receives its parameters through the :doc:`dependency injector <dependency-injection>`.
-Three forms pull a value out of the surrounding context, and they differ only in how explicit the source is.
+The forms below pull a value out of the surrounding context, and they differ only in how explicit the source is.
 
 Plain parameter name.
    Declare a parameter whose name matches a context key and the value is injected with no marker.
@@ -225,25 +252,29 @@ The factory takes its own dependency-injected arguments, so it can ask for the r
 .. code-block:: python
    :caption: notes/pages/notes/[int:note_id]/page.py
 
+   from django.shortcuts import get_object_or_404
    from notes.models import Note
 
-   from next import context
+   from next import Depends, context
    from next.pages import Context
    from next.urls import DUrl
 
-   def load_note(note_id: DUrl[int]) -> Note:
-       return Note.objects.get(pk=note_id)
+   def load_note(note_id: DUrl[int], scope=Depends("scope")) -> Note:
+       return get_object_or_404(Note.objects.visible_to(scope), pk=note_id)
 
    @context("word_count")
    def word_count(note: Note = Context(load_note)) -> int:
        return len(note.body.split())
 
-The framework resolves ``load_note`` with its own ``note_id`` argument from the URL, then passes the resulting ``Note`` into ``word_count`` as the ``note`` parameter.
+The framework resolves ``load_note`` with its own ``note_id`` argument from the URL and the ``scope`` dependency, then passes the resulting ``Note`` into ``word_count`` as the ``note`` parameter.
+The load goes through ``visible_to(scope)``, so a note the visitor may not see answers 404 like a missing one.
 
 ``Depends(...)`` default.
-   Reads a callable registered through ``resolver.dependency`` after ``from next.deps import resolver`` rather than the request context.
+   Reads a callable registered through ``current_resolver().dependency`` after ``from next.deps import current_resolver`` rather than the request context.
    Use it for values produced by shared dependency callables.
    See :doc:`dependency-injection`.
+
+.. _topics-context-resolution-order:
 
 Resolution order
 ----------------
@@ -260,18 +291,20 @@ The framework computes the template scope in this order.
    A callable tagged ``zone="name"`` runs only when that zone belongs to the batch the current zone GET asks for, and a callable of any other zone is never called.
    A full page render carries no batch and runs every page level callable, tagged or not.
 4. Context processors run after every ``@context`` callable.
-   A processor is called with the request, and the callable must declare a parameter named ``request``.
+   A processor is called with the request as its one positional argument, so the parameter name is free.
    The first source is ``OPTIONS.context_processors`` on each page backend entry inside ``PAGE_BACKENDS``.
-   The second source is the ``OPTIONS.context_processors`` list on the first ``DjangoTemplates`` entry of ``TEMPLATES``, the engine every page compiles on, in Django settings.
+   The second source is the ``OPTIONS.context_processors`` list on the first ``TEMPLATES`` entry that names ``next.templates.NextTemplates``, the engine every page compiles on, in Django settings.
    See :ref:`ref-settings` and :doc:`project-layout` for the backend layout.
-   The two lists merge in that order with duplicate dotted paths dropped, so a processor listed twice runs once.
+   The lists merge in that order with duplicate dotted paths dropped, so a processor listed twice runs once.
    Each processor return dict is applied with ``update``, so a processor key overwrites a page or inherited value.
    A callable a deferred page boundary runs later keeps this order, so the processor value wins there too.
 5. Component context functions when a ``{% component %}`` tag is encountered during render.
 
 A later step that uses the same key overrides earlier values.
 The full merged dict is shared across the entire ``layout.djx`` chain for that request, so all layout wrappers see the same final scope.
-The :doc:`layouts` page restates this from the layout side under *Context processors*.
+The :ref:`topics-layouts-context-processors` section restates this from the layout side.
+
+.. _topics-context-inheritance:
 
 Inheritance rules
 -----------------
@@ -285,7 +318,9 @@ The walk follows the directories on disk, not the URL, so a tree that ``pages()`
 - A page at ``/admin/links/`` sees both layers because it sits below both directories.
 
 When two ancestor directories publish the same inherited key, the value from the outermost ancestor wins, and the nearer callable is never called.
-Within one file a dict merge spares a key a keyed callable published, whichever of the two the file declares first.
+The outer file owns the section, so a value it publishes, such as the tenant or the signed-in account, holds for every page below it and no nested ``page.py`` replaces it by accident.
+A page that does need another value shadows the key on its own render, as described below.
+Within one file a keyed callable always keeps its key, because an unkeyed dict that returns the same key never overwrites it, whichever of the two the file declares first.
 Page metadata folds the other way round, the segment nearest to the page wins, so the two rules are not interchangeable, see :doc:`seo/metadata`.
 
 The chain is read from the registry of ``@context`` registrations rather than probed on disk, so a ``page.py`` deleted inside a running process keeps publishing its inherited values until the registry is rebuilt.
@@ -345,7 +380,7 @@ Every page under ``(app)/`` reads ``note_count``, and a page under ``(auth)/`` d
 Serialization for the browser
 -----------------------------
 
-next.dj ships a ``window.Next`` object to the browser through the :doc:`static pipeline <static-assets/index>`.
+next.dj ships a ``window.Next`` object to the browser through the :doc:`asset pipeline <assets/index>`.
 Pass ``serialize=True`` on ``@context`` or ``@component.context`` to publish the return value under ``window.Next.context``.
 Pass ``serializer=`` on that decorator for a per-key encoder, or set ``NEXT_FRAMEWORK["JS_CONTEXT_SERIALIZER"]`` for a project-wide default.
 
@@ -361,7 +396,7 @@ Values not marked ``serialize=True`` stay server-side only.
 Template rendering iterates a queryset or resolves a lazy string directly.
 The materialisation rule applies only to keys that travel to the client.
 
-See :doc:`static-assets/js-context` for serializers, duplicate-key policies, ``NEXT_JS_OPTIONS``, and reading values from co-located JS.
+See :doc:`assets/js-context` for serializers, duplicate-key policies, ``NEXT_JS_OPTIONS``, and reading values from co-located JS.
 See :doc:`/content/howto/override-the-js-context-serializer` for a guided recipe when the default JSON encoder is not enough.
 
 Component context vs page context
@@ -435,9 +470,9 @@ When two context functions need the same expensive value, register the callable 
    from django.http import HttpRequest
    from notes.models import Tenant
 
-   from next.deps import resolver
+   from next.deps import current_resolver
 
-   @resolver.dependency("active_tenant")
+   @current_resolver().dependency("active_tenant")
    def active_tenant(request: HttpRequest) -> Tenant:
        return Tenant.objects.get(pk=request.session["tenant_id"])
 
@@ -463,7 +498,7 @@ The unkeyed dict shape is the other answer, and it fits when the two values belo
 
 A custom DI provider is the wrong tool here.
 Provider results are never cached, so a provider claiming the same parameter in two callables runs twice, and sharing the value takes a request-scoped store the provider writes and reads itself.
-See :doc:`dependency-injection` under *Resolution cache* for the scope of the shared store and :doc:`/content/internals/di-resolver` for what the resolver memoises.
+See :ref:`topics-di-resolution-cache` for the scope of the shared store and :doc:`/content/internals/di-resolver` for what the resolver memoises.
 
 System checks
 -------------
@@ -480,10 +515,10 @@ The slot holds one callable whatever its ``zone=``, so a second bare ``@context`
 Give each function a key or merge them.
 
 ``check_context_registration_files`` reports :checkcode:`next.pages.E015` for a registration no page render ever collects.
-``@context`` keys on the file that declares the callable, so an imported helper decorated in place binds to its own module and a callable imported from a sibling ``page.py`` binds to that other page, as *Reusing a shared helper* above describes.
+``@context`` keys on the file that declares the callable, so an imported helper decorated in place binds to its own module and a callable imported from a sibling ``page.py`` binds to that other page, as :ref:`topics-context-shared-helper` describes.
 
-``check_context_reads_foreign_zone`` reports :checkcode:`next.pages.W004` for a callable that reads the key of a provider bound to a zone it does not share.
-A zone GET that does not name the bound zone skips the provider while the reader still runs and receives ``None``.
+``check_context_reads_foreign_zone`` reports :checkcode:`next.pages.E052` for a callable that reads the key of a provider bound to a zone it does not share.
+A zone GET that does not name the bound zone skips the provider while the reader still runs, so it takes its default or raises ``UnansweredParameterError``.
 
 ``check_context_processor_signature`` reports :checkcode:`next.pages.E012` when a processor listed under ``OPTIONS.context_processors`` cannot be called with the request as its one positional argument, which is how Django calls it, so the parameter may be named ``_request`` when the processor does not read it.
 The check covers ``PAGE_BACKENDS`` entries only, not the Django ``TEMPLATES`` list.
@@ -496,6 +531,6 @@ See also
    :doc:`pages` for page level context.
    :doc:`layouts` for layout composition rules.
    :doc:`dependency-injection` for the resolver and providers.
-   :doc:`static-assets/js-context` for the browser side ``Next`` object.
+   :doc:`assets/js-context` for the browser side ``Next`` object.
    :doc:`/content/ref/decorators` for the page-side ``@context`` API.
    :doc:`/content/ref/components` for the ``@component.context`` API.

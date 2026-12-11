@@ -57,7 +57,9 @@ HEADER_CASES: tuple[HeaderCase, ...] = (
     ),
     HeaderCase("navigate", "navigate", "plain", _NO_STORE, _PARTIAL),
     HeaderCase("navigate-degraded", "navigate", "degraded", _NO_STORE, _PARTIAL),
-    HeaderCase("navigate-caught", "navigate", "caught", _NO_STORE, _PARTIAL),
+    HeaderCase(
+        "navigate-caught", "navigate", "caught", _NO_STORE, _PARTIAL, status=500
+    ),
     HeaderCase(
         "navigate-stream", "navigate", "streamed", _STREAM, _STREAMED, stream=True
     ),

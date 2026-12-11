@@ -33,12 +33,17 @@ A vendor adapter counts the page it loads on from ``Next.navigation.current()`` 
 .. code-block:: javascript
    :caption: shop/static/shop/pageviews.js
 
-   const Next = window.Next;
+   async function start() {
+     const Next = await runtime();
+     window.plausible("pageview", { u: Next.navigation.current().url });
+     Next.on("next:navigated", ({ url, action }) => {
+       if (action !== "none") window.plausible("pageview", { u: url });
+     });
+   }
 
-   window.plausible("pageview", { u: Next.navigation.current().url });
-   Next.on("next:navigated", ({ url, action }) => {
-     if (action !== "none") window.plausible("pageview", { u: url });
-   });
+   start();
+
+A head script may run before the runtime is on the page, so the snippet waits for ``window.Next`` with the ``runtime()`` helper of :doc:`/content/howto/write-a-vendor-adapter`.
 
 A layer that opens under its own address fires with ``push``, and closing it fires again for the host address, with ``replace`` or with ``pop`` when Back closed it.
 An adapter that should not count the return to the host compares ``path`` with the path it reported before the layer opened.
@@ -64,4 +69,4 @@ See also
 
    :doc:`/content/howto/write-a-vendor-adapter` for complete Plausible and GA4 adapters.
    :doc:`/content/ref/client-extras` for ``next:navigated`` and ``Next.navigation``.
-   :doc:`/content/topics/partial-rendering/reference` for the ``url`` and ``meta`` verbs.
+   :doc:`/content/ref/partial-protocol` for the ``url`` and ``meta`` verbs.

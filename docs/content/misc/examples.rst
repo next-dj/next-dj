@@ -8,6 +8,7 @@ Each runs on SQLite and in-process ``LocMemCache``, with no Docker and no extern
 Tailwind loads from the Play CDN through a shared ``page_head`` component every root layout calls, so a machine with no network renders the pages unstyled.
 That component renders the head through ``{% metadata %}``, and every example names itself in ``SITE["NAME"]``, declares its viewport and title template in ``METADATA["DEFAULTS"]``, and names its tab icon, a static ``icon.svg``, in the ``icons`` metadata key.
 ``manage.py check --deploy --tag seo`` passes clean in every example.
+The Notes application of the tutorial is not one of them, and the checkpoint at the end of each tutorial part prints its files as they stand at that point, see :doc:`/content/intro/index`.
 
 Shared conventions
 ------------------
@@ -20,7 +21,7 @@ The :repo:`examples README <blob/main/examples/README.md>` carries the run comma
 Realtime examples
 -----------------
 
-Three examples show realtime, ``live-polls``, ``kanban`` and ``observability``, and each one is described in its row of the catalog below.
+The ``live-polls``, ``kanban`` and ``observability`` examples show realtime, and each one is described in its row of the catalog below.
 Their streams run over SSE on any server, and the WebSocket transport needs an ASGI server, so install ``uvicorn[standard]`` and start the project with ``manage.py runserver``, whose ``next`` override serves the WebSocket upgrade.
 That command wins only when ``next`` sits above ``django.contrib.staticfiles`` in ``INSTALLED_APPS``.
 
@@ -49,7 +50,7 @@ The table runs roughly in order of how much it assumes.
        Adds a dated sitemap and a ``robots.py``.
        Serves a print view of each post under a root layout that cuts the site shell.
        Sets ``ROUTER["PREFETCH"]`` to ``"viewport"`` so every link in view is prefetched, and keeps the print link out of it with ``data-next-prefetch="off"``, since its root layout answers a navigation with a full load.
-     - :doc:`/content/topics/layouts`, :doc:`/content/howto/give-a-section-its-own-document-shell`, :doc:`/content/topics/context`, :doc:`/content/topics/static-assets/js-context`, :doc:`/content/topics/seo/metadata`, :doc:`/content/topics/seo/structured-data`, :doc:`/content/topics/seo/breadcrumbs`, :doc:`/content/topics/router/prefetch`
+     - :doc:`/content/topics/layouts`, :doc:`/content/howto/give-a-section-its-own-document-shell`, :doc:`/content/topics/context`, :doc:`/content/topics/assets/js-context`, :doc:`/content/topics/seo/metadata`, :doc:`/content/topics/seo/structured-data`, :doc:`/content/topics/seo/breadcrumbs`, :doc:`/content/topics/router/prefetch`
    * - :repo:`feature-flags <tree/main/examples/feature-flags>`
      - Turns features on and off behind a composite guard component, and invalidates the flag cache from signal receivers rather than from the views that read it.
        Titles each panel with a one-line ``metadata`` dict and keeps the admin subtree ``noindex``.
@@ -69,21 +70,22 @@ The table runs roughly in order of how much it assumes.
        Pages the product list through a pager with a ``{% more %}`` sentinel that sets ``prune`` and ``url``, so a long list drops its top batches and a shared address restores the window, and a ``previous=`` tag above the list loads the earlier batches back.
      - :doc:`/content/topics/dependency-injection`, :doc:`/content/topics/context`, :doc:`/content/topics/seo/social-and-canonical`, :doc:`/content/topics/scripts/index`, :doc:`/content/howto/write-a-vendor-adapter`, :doc:`/content/topics/boundaries/index`, :doc:`/content/topics/boundaries/async`, :ref:`topics-file-router-intercepts`
    * - :repo:`wiki <tree/main/examples/wiki>`
-     - Serves articles out of the database through a hybrid router that rebuilds its routes on a signal, with a search zone that answers as the visitor types and an editor that previews Markdown live.
+     - Serves file pages and database articles through the stock file router, with each article row addressed by the ``slug`` parameter of one route and a shared ``DBySlug`` provider that turns the slug into the row or a 404.
+       Its editor renders a Markdown preview on the server from the bound field, a validate-only round trip refreshes that preview in its zone when a field loses focus, and its search zone answers as the visitor types.
        Titles and describes each article through a ``@page.metadata`` callable that reuses the row its context resolved, marks the editing pages ``noindex``, lists the articles through a lazy ``QuerySet`` sitemap dated per row, and keeps crawlers out of the search pages through a ``robots.py``.
        Previews an article over the search results through a ``(..)wiki`` intercept.
        Its search zone declares ``reload="loading"``, so a slow search shows its ``loading.search-results.djx`` in place of the results while it reloads.
-     - :doc:`/content/topics/file-router`, :doc:`/content/howto/write-a-page-backend`, :doc:`/content/topics/partial-rendering/index`, :doc:`/content/topics/seo/metadata`, :doc:`/content/topics/seo/robots`, :ref:`topics-file-router-intercepts`
+     - :doc:`/content/topics/file-router`, :doc:`/content/topics/dependency-injection`, :doc:`/content/topics/partial-rendering/index`, :doc:`/content/topics/seo/metadata`, :doc:`/content/topics/seo/robots`, :ref:`topics-file-router-intercepts`
    * - :repo:`multi-tenant <tree/main/examples/multi-tenant>`
      - Resolves a tenant from a request header in middleware, rewrites every co-located asset URL per tenant on top of the staticfiles names it inherits, stamps a deploy build id into those URLs, and shares a header and footer across page roots.
        Makes the tenant the ``site_name`` and the default title of every workspace page through ``@page.metadata(inherit=True)``, which keeps each workspace ``noindex`` as well.
        Makes the tenant the ``scope`` dependency, so the editor page loads its note through ``DObject`` and ``visible_to``.
-     - :doc:`/content/howto/scope-requests-per-tenant`, :doc:`/content/topics/dependency-injection`, :doc:`/content/topics/static-assets/backends`, :doc:`/content/topics/seo/metadata`
+     - :doc:`/content/howto/scope-requests-per-tenant`, :doc:`/content/topics/dependency-injection`, :doc:`/content/topics/assets/backends`, :doc:`/content/topics/seo/metadata`
    * - :repo:`kanban <tree/main/examples/kanban>`
-     - Drives a board of React cards, teaching the pipeline a ``.jsx`` asset kind through a custom static backend, deep-merging serialised context across levels, and deduplicating co-located CSS by content hash.
+     - Drives a board of React cards, teaching the pipeline a ``.jsx`` asset kind through a custom asset backend, deep-merging serialised context across levels, and deduplicating co-located CSS by content hash.
        Shows a realtime board as well, with an action that moves a card over the WebSocket, a presence list of who has the board open, and upstream events that broadcast a card while it is dragged.
        Previews the columns of a board over the index through a ``(.)board`` intercept.
-     - :doc:`/content/topics/static-assets/asset-kinds`, :doc:`/content/topics/static-assets/deduplication`, :doc:`/content/topics/partial-rendering/framework-islands`, :doc:`/content/topics/realtime`, :ref:`topics-file-router-intercepts`
+     - :doc:`/content/topics/assets/asset-kinds`, :doc:`/content/topics/assets/deduplication`, :doc:`/content/topics/partial-rendering/framework-islands`, :doc:`/content/topics/realtime`, :ref:`topics-file-router-intercepts`
    * - :repo:`live-polls <tree/main/examples/live-polls>`
      - Streams poll results to every open browser over SSE by default, with optional WebSocket delivery under ASGI, fanning out from a signal receiver that reads the bound form.
        Publishes to topics, replays the messages a reconnecting browser missed, and shows a presence count of the viewers.

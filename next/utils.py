@@ -1,4 +1,4 @@
-"""Cross-area helpers for paths, `DIRS` entries, page trees, routes, edits and HTML.
+"""Cross-area helpers for paths, `DIRS` entries, page trees, middleware and edits.
 
 It sits below the subpackages that share it, so no shared object closes a cycle.
 """
@@ -9,25 +9,23 @@ import importlib.machinery
 import importlib.util
 import logging
 import os
-import re
-import reprlib
-import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import Enum
+from importlib import import_module
 from itertools import groupby
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeGuard, cast, override
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast, override
 from urllib.parse import unquote_to_bytes
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import AppRegistryNotReady, DisallowedRedirect
+from django.core.handlers.exception import response_for_exception
 from django.http import HttpResponseRedirect
 from django.template.base import NodeList
 from django.utils.encoding import repercent_broken_unicode
-from django.utils.module_loading import import_string
-from django.utils.regex_helper import normalize
+from django.utils.module_loading import import_string, module_has_submodule
 
 from next.caches import (
     DEFAULT_CACHE_SIZE,
@@ -36,11 +34,20 @@ from next.caches import (
     SETTINGS,
     BoundedCache,
     IdentityMemo,
-    instance_dict,
     memo,
     pure_cache,
 )
-from next.errors import DurationError, InvalidDirsError
+from next.errors import InvalidDirsError
+from next.grammar import (
+    ROUTE_BRACKET_PATTERN,
+    ROUTE_GROUP_PATTERN,
+    InterceptPage,
+    is_intercept_name,
+    join_trail,
+    parse_intercept,
+    prefix_trail,
+    resolve_intercept,
+)
 from next.stamps import fresh, settled, snapshot
 
 
@@ -48,7 +55,7 @@ if TYPE_CHECKING:
     import types
     from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 
-    from django.http import HttpRequest
+    from django.http import HttpRequest, HttpResponse
     from django.template.base import Node
 
 
@@ -60,150 +67,6 @@ MAX_ANCESTOR_WALK_DEPTH = 64
 
 WEB_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 """The URL schemes a page, a head tag or a sitemap may point a crawler at."""
-
-
-def is_int(value: object) -> TypeGuard[int]:
-    """Whether `value` is an int that is not a bool."""
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def int_between(value: object, low: int, high: int) -> TypeGuard[int]:
-    """Whether `value` is an int that is not a bool, from `low` up to `high`."""
-    return is_int(value) and low <= value <= high
-
-
-def positive_number(value: object, ceiling: float) -> TypeGuard[float]:
-    """Whether `value` is a finite int or float above zero and up to `ceiling`."""
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and 0 < value <= min(ceiling, sys.float_info.max)
-    )
-
-
-def non_negative_number(value: object, ceiling: float) -> TypeGuard[float]:
-    """Whether `value` is a finite int or float from zero up to `ceiling`."""
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and 0 <= value <= min(ceiling, sys.float_info.max)
-    )
-
-
-ROUTE_BRACKET_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"\[\[(?P<wild>[^\[\]]+)\]\]|\[(?P<param>[^\[\]]+)\]"
-)
-"""The bracket segments of a trail, a double-bracket wildcard or a typed parameter."""
-
-ROUTE_GROUP_PATTERN: Final[re.Pattern[str]] = re.compile(r"\(([^\W\d][\w-]*)\)")
-"""A route group directory name, an identifier in parentheses the URL leaves out."""
-
-INTERCEPT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?P<marker>\(\.\)|(?:\(\.\.\))+|\(\.\.\.\))(?P<rest>[^()\s/]+)"
-)
-"""An intercept directory name, one marker kind then the segment it targets."""
-
-
-_DJANGO_PARAMETER: Final[re.Pattern[str]] = re.compile(r"<([^<>]+)>")
-
-_REGEX_PARAMETER: Final[re.Pattern[str]] = re.compile(r"%\((\w+)\)s")
-
-_UNREVERSIBLE_TRAIL: Final = "[[route]]"
-"""The trail of a `re_path()` route Django cannot reverse, a wildcard listing none."""
-
-
-@pure_cache(DEFAULT_CACHE_SIZE)
-def prefix_trail(prefix: str) -> str:
-    """Return a Django `path()` prefix as a trail, `<int:pk>` read as `[int:pk]`."""
-    return _DJANGO_PARAMETER.sub(r"[\1]", prefix.strip("/"))
-
-
-@pure_cache(DEFAULT_CACHE_SIZE)
-def regex_trail(regex: str) -> str:
-    """Return a `re_path()` route as a trail, read the way Django reverses it.
-
-    A route Django cannot reverse is a wildcard, so no page under it reads as static.
-    """
-    try:
-        route = normalize(regex)[0][0]
-    except ValueError:
-        return _UNREVERSIBLE_TRAIL
-    if not route and regex.strip("^$/"):
-        return _UNREVERSIBLE_TRAIL
-    return _REGEX_PARAMETER.sub(r"[\1]", route.strip("/"))
-
-
-def join_trail(head: str, tail: str) -> str:
-    """Join two trails with one slash, either of them possibly empty."""
-    if not head:
-        return tail
-    return f"{head}/{tail}" if tail else head
-
-
-def is_dynamic_trail(url_path: str) -> bool:
-    """Whether `url_path` carries a bracket segment, so it routes with parameters."""
-    return ROUTE_BRACKET_PATTERN.search(url_path) is not None
-
-
-def is_route_group(name: str) -> bool:
-    """Whether the directory `name` is a route group, which adds nothing to the URL."""
-    return name[:1] == "(" and ROUTE_GROUP_PATTERN.fullmatch(name) is not None
-
-
-def strip_route_groups(raw_trail: str) -> str:
-    """Return a file-system trail with its route group segments left out."""
-    if "(" not in raw_trail:
-        return raw_trail
-    return "/".join(
-        segment for segment in raw_trail.split("/") if not is_route_group(segment)
-    )
-
-
-def is_intercept_name(name: str) -> bool:
-    """Whether the router reads the directory `name` as an intercept, valid or not."""
-    return name[:2] == "(."
-
-
-def parse_intercept(name: str) -> tuple[str, str] | None:
-    """Return the marker and the targeted segment of an intercept directory `name`."""
-    if not is_intercept_name(name):
-        return None
-    match = INTERCEPT_PATTERN.fullmatch(name)
-    return None if match is None else (match["marker"], match["rest"])
-
-
-def resolve_intercept(scope_trail: str, marker: str, rest: str) -> str | None:
-    """Return the URL trail an intercept targets, `None` when `(..)` passes the root.
-
-    `scope_trail` is the group-free URL trail of the directory holding the intercept.
-    """
-    if marker == "(.)":
-        return join_trail(scope_trail, rest)
-    if marker == "(...)":
-        return rest
-    segments = scope_trail.split("/") if scope_trail else []
-    up = len(marker) // len("(..)")
-    if up > len(segments):
-        return None
-    return "/".join([*segments[: len(segments) - up], rest])
-
-
-@dataclass(frozen=True, slots=True)
-class InterceptPage:
-    """A page found under an intercept directory and the routed trail it serves over.
-
-    `file` is a `page.py`, virtual beside a lone `template.djx`, as the walk yields one.
-    """
-
-    target_trail: str
-    file: Path
-    source: Path
-    marker: str
-
-
-def normalise_route_name(raw_name: str) -> str:
-    """Return the route name a bracket segment maps to, reading `-` as `_`."""
-    return raw_name.replace("-", "_")
 
 
 def decode_url_path(path: str) -> str:
@@ -403,51 +266,83 @@ def app_holding(path: str | Path, *, resolved: bool = False) -> tuple[str, str] 
     return found
 
 
-_SETTINGS: Final = instance_dict(settings)
-"""The dict `LazySettings` caches read settings in, so `DEBUG` skips the proxy lookup.
-
-Every settings write or override drops the cached value, so no read here goes stale.
-"""
+_FRAMEWORK_ROOTS: Final = ("django", "next")
 
 
+def is_framework_app(app_name: str) -> bool:
+    """Whether the dotted app name belongs to Django or to next itself."""
+    return any(
+        app_name == root or app_name.startswith(f"{root}.") for root in _FRAMEWORK_ROOTS
+    )
+
+
+def import_app_modules(name: str) -> None:
+    """Import the `name` submodule of every installed app outside Django and next.
+
+    A module of that name in Django or a framework package is no project declaration.
+    """
+    for config in apps.get_app_configs():
+        if is_framework_app(config.name) or config.module is None:
+            continue
+        if module_has_submodule(config.module, name):
+            import_module(f"{config.name}.{name}")
+
+
+@memo(SETTINGS)
 def template_edits_watched() -> bool:
-    """Whether the caches revalidate snapshots, since autoreload misses `.djx` edits."""
-    debug = _SETTINGS.get("DEBUG", _MISS)
-    if debug is _MISS:
-        debug = settings.DEBUG
-    return bool(debug)
+    """Whether the caches revalidate snapshots, since autoreload misses `.djx` edits.
+
+    The answer holds until `SETTINGS` moves, so a direct write reads after a move only.
+    """
+    return bool(settings.DEBUG)
 
 
 def _dir_entry_candidate(item: Path, base_dir: Path | None) -> Path | None:
     """Return the path a ``DIRS`` entry could name, before it is resolved.
 
-    Only ``BASE_DIR`` can resolve a relative entry, so without one it names a segment.
+    Only ``BASE_DIR`` can resolve a relative entry, so without one it names no tree.
     """
     if item.is_absolute():
         return item
     return None if base_dir is None else base_dir / item
 
 
-def _dir_entry_segment_name(item: Path) -> str:
-    """Return the URL segment name a ``DIRS`` entry that names no tree carries.
-
-    A Windows-style entry read on POSIX has no separator, so split the slashed text.
-    """
-    if item.is_absolute():
-        return item.name
-    text = str(item).replace("\\", "/")
-    return Path(text).name if "/" in text else item.name
+def _spelled_as_path(item: Path) -> bool:
+    """Return whether a ``DIRS`` entry is absolute or holds a separator of any OS."""
+    return item.is_absolute() or any(sep in str(item) for sep in ("/", "\\"))
 
 
-def _iter_dir_entries(entries: Iterable[Any] | None) -> Generator[Path, None, None]:
-    """Yield every ``DIRS`` entry that names anything, as a path."""
+def _iter_dir_entries(
+    entries: Iterable[Any] | None,
+) -> Generator[tuple[object, Path], None, None]:
+    """Yield every ``DIRS`` entry that names anything, as given and as a path."""
     for raw in entries or ():
         if raw is None:
             continue
         item = Path(raw) if not isinstance(raw, Path) else raw
         # `Path("")` spells itself ".", so the one test covers the empty entry.
         if str(item) != ".":
-            yield item
+            yield raw, item
+
+
+def _classified(
+    entries: Iterable[Any] | None, base_dir: Path | None
+) -> list[tuple[object, Path, Path | None]]:
+    """Return each ``DIRS`` entry as given, as a path, and as the tree it names."""
+    if isinstance(entries, str | bytes):
+        raise InvalidDirsError(entries)
+    try:
+        items = list(_iter_dir_entries(entries))
+    except TypeError as exc:
+        raise InvalidDirsError(entries) from exc
+    found: list[tuple[object, Path, Path | None]] = []
+    for raw, item in items:
+        candidate = _dir_entry_candidate(item, base_dir)
+        # Resolved before the probe, so `..` past a missing directory still resolves.
+        resolved = None if candidate is None else resolved_tree(candidate)
+        tree = resolved if resolved is not None and resolved.is_dir() else None
+        found.append((raw, item, tree))
+    return found
 
 
 def classify_dirs_entries(
@@ -455,29 +350,27 @@ def classify_dirs_entries(
 ) -> tuple[list[Path], frozenset[str]]:
     """Split ``DIRS`` into directory roots and URL segment names (file router).
 
-    Settled here rather than per reader, since every caller hands in one settings entry.
+    Only a bare name skips a segment, so a path that names no directory is neither.
     """
-    if isinstance(entries, str | bytes):
-        raise InvalidDirsError(entries)
-    try:
-        items = list(_iter_dir_entries(entries))
-    except TypeError as exc:
-        raise InvalidDirsError(entries) from exc
     path_roots: list[Path] = []
     segments: set[str] = set()
-    for item in items:
-        candidate = _dir_entry_candidate(item, base_dir)
-        # Resolved before the probe, so `..` past a missing directory still resolves.
-        resolved = None if candidate is None else resolved_tree(candidate)
-        if resolved is not None and resolved.is_dir():
-            path_roots.append(resolved)
-        else:
-            name = _dir_entry_segment_name(item)
-            # Separators alone name no segment, and an empty name would be skipped.
-            if name:
-                segments.add(name)
-
+    for _raw, item, tree in _classified(entries, base_dir):
+        if tree is not None:
+            path_roots.append(tree)
+        elif not _spelled_as_path(item):
+            segments.add(item.name)
     return path_roots, frozenset(segments)
+
+
+def missing_dirs_trees(
+    entries: Iterable[Any] | None, base_dir: Path | None
+) -> list[object]:
+    """Return each ``DIRS`` entry, as given, spelled as a path that names no tree."""
+    return [
+        raw
+        for raw, item, tree in _classified(entries, base_dir)
+        if tree is None and _spelled_as_path(item)
+    ]
 
 
 PAGE_FILES: Final = frozenset({"page.py", "template.djx"})
@@ -761,6 +654,14 @@ def middleware_installed(base: str) -> bool:
     return _installed.lists(base)
 
 
+def exception_response(request: HttpRequest, exc: Exception) -> HttpResponse:
+    """Return the response Django's handler answers `exc` with, a 404, 403, 400 or 500.
+
+    The Django function is undocumented, so this is its one import site in the core.
+    """
+    return response_for_exception(request, exc)
+
+
 def child_nodelists(node: Node) -> Iterator[NodeList]:
     """Yield each child node list a node declares on `child_nodelists`."""
     for attr in node.child_nodelists:
@@ -779,190 +680,3 @@ def redirect_or_fallback(
     with suppress(DisallowedRedirect):
         return HttpResponseRedirect(target, status=status)
     return HttpResponseRedirect(fallback, status=status)
-
-
-MAX_DURATION: Final = 86_400
-"""The longest duration an option takes, one day in seconds."""
-
-_DURATION = re.compile(r"(?P<amount>[0-9]+(?:\.[0-9]+)?)(?P<unit>ms|s)")
-_MS_PER_SECOND: Final = 1000
-_SHOWN_DIGITS: Final = 18
-
-
-def _shown(value: object) -> str:
-    """Return how an error names a value, a huge integer without its digits."""
-    if isinstance(value, int) and abs(value) >= 10**_SHOWN_DIGITS:
-        return "a very large integer"
-    return reprlib.repr(value)
-
-
-def _literal_seconds(value: str) -> float:
-    """Return the seconds a `"2s"` or `"500ms"` literal names."""
-    match = _DURATION.fullmatch(value)
-    if match is None:
-        msg = f"a duration literal reads like '2s' or '500ms', got {_shown(value)}"
-        raise DurationError(msg)
-    seconds = float(match["amount"])
-    return seconds / _MS_PER_SECOND if match["unit"] == "ms" else seconds
-
-
-def parse_duration(value: object) -> float:
-    """Return seconds from a number of seconds or a `"2s"` or `"500ms"` literal.
-
-    A bare numeric string is refused, since a template literal reads it as milliseconds.
-    """
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
-        msg = f"a duration is a number of seconds or a '2s' literal, got {value!r}"
-        raise DurationError(msg)
-    seconds = _literal_seconds(value) if isinstance(value, str) else value
-    if not 0 <= seconds <= MAX_DURATION:
-        msg = (
-            "a duration is a number of seconds from 0 up to one day, got "
-            f"{_shown(value)}"
-        )
-        raise DurationError(msg)
-    return float(seconds)
-
-
-VOID_ELEMENTS: Final = frozenset(
-    {
-        "area",
-        "base",
-        "basefont",
-        "bgsound",
-        "br",
-        "col",
-        "embed",
-        "frame",
-        "hr",
-        "img",
-        "input",
-        "keygen",
-        "link",
-        "meta",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-)
-"""The start tags an HTML parser never leaves open, obsolete ones included."""
-
-RAW_TEXT_ELEMENTS: Final = frozenset(
-    {
-        "iframe",
-        "noembed",
-        "noframes",
-        "noscript",
-        "script",
-        "style",
-        "textarea",
-        "title",
-        "xmp",
-    }
-)
-"""The elements whose content an HTML parser reads as text up to their own end tag."""
-
-_FOREIGN_ROOTS: Final = frozenset({"svg", "math"})
-_INTEGRATION_POINTS: Final = frozenset(
-    {"foreignobject", "desc", "annotation-xml", "mi", "mo", "mn", "ms", "mtext"}
-)
-"""The foreign elements whose children are HTML again, where a slash closes nothing."""
-
-_ELEMENT_SCAN: Final = re.compile(
-    r"<!--(?:-?>|.*?(?:--!?>|\Z))"
-    rf"|<(?P<raw>{'|'.join(sorted(RAW_TEXT_ELEMENTS))})(?=[\s/>])"
-    r"(?:[^>\"']|\"[^\"]*\"|'[^']*')*>.*?(?:</(?P=raw)\s*>|\Z)"
-    r"|<(?P<close>/?)(?P<name>[A-Za-z][^\s/>]*)"
-    r"(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*)>",
-    re.DOTALL | re.IGNORECASE,
-)
-
-
-def _element_opens(name: str, attrs: str, *, foreign: bool) -> tuple[bool, bool]:
-    """Return whether a start tag stays open and whether its children are foreign.
-
-    A browser honours a self-closing slash only on an `svg` or `math` or inside one.
-    """
-    if name in VOID_ELEMENTS:
-        return False, foreign
-    own = foreign or name in _FOREIGN_ROOTS
-    if own and attrs.rstrip().endswith("/"):
-        return False, foreign
-    return True, name in _FOREIGN_ROOTS or (foreign and name not in _INTEGRATION_POINTS)
-
-
-def open_elements(text: str) -> list[tuple[str, str]]:
-    """Return the lowercased name and the attributes of each element `text` leaves open.
-
-    Comments, raw-text elements, void elements and self-closing tags leave none open.
-    """
-    stack: list[tuple[str, str]] = []
-    foreign: list[bool] = [False]
-    for match in _ELEMENT_SCAN.finditer(text):
-        name = match["name"]
-        if name is None:
-            continue
-        lowered = name.lower()
-        if not match["close"]:
-            opened, inner = _element_opens(lowered, match["attrs"], foreign=foreign[-1])
-            if opened:
-                stack.append((lowered, match["attrs"]))
-                foreign.append(inner)
-            continue
-        for depth in range(len(stack) - 1, -1, -1):
-            if stack[depth][0] == lowered:
-                del stack[depth:]
-                del foreign[depth + 1 :]
-                break
-    return stack
-
-
-def root_ends(body: str) -> tuple[list[int], bool]:
-    """Return where the name of each top-level element ends and whether text is loose.
-
-    Loose text is text outside every element, which no root element can carry.
-    """
-    ends: list[int] = []
-    foreign: list[bool] = [False]
-    loose = False
-    position = 0
-    for match in _ELEMENT_SCAN.finditer(body):
-        top = len(foreign) == 1
-        if top and body[position : match.start()].strip():
-            loose = True
-        position = match.end()
-        tag = match["raw"] or match["name"]
-        if tag is None:
-            continue
-        if match["close"]:
-            loose = loose or top
-            if not top:
-                foreign.pop()
-            continue
-        if top:
-            ends.append(match.start() + 1 + len(tag))
-        if match["raw"] is None:
-            opened, inner = _element_opens(
-                tag.lower(), match["attrs"], foreign=foreign[-1]
-            )
-            if opened:
-                foreign.append(inner)
-    if len(foreign) == 1 and body[position:].strip():
-        loose = True
-    return ends, loose
-
-
-def root_miss(ends: list[int], *, loose: bool) -> str | None:
-    """Return how the roots `root_ends` found miss a single element, `None` for one."""
-    if loose:
-        return "loose text"
-    if len(ends) == 1:
-        return None
-    return f"{len(ends)} root elements"
-
-
-def misrooted(body: str) -> str | None:
-    """Return how `body` misses a single root element, `None` when it has one."""
-    ends, loose = root_ends(body)
-    return root_miss(ends, loose=loose)

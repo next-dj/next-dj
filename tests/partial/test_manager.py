@@ -19,7 +19,7 @@ _DEFAULT_BACKEND = "next.partial.JsonPartialProtocolBackend"
 
 @contextmanager
 def _backend_options(
-    options: dict[str, object], *, static_version: str | None = None
+    options: dict[str, object], *, asset_version: str | None = None
 ) -> Generator[None]:
     """Run the body against a protocol backend configured with `options`.
 
@@ -27,8 +27,8 @@ def _backend_options(
     """
     config = {"BACKEND": _DEFAULT_BACKEND, "OPTIONS": options}
     framework: dict[str, object] = {"PARTIAL_BACKENDS": [config]}
-    if static_version is not None:
-        framework["STATIC_VERSION"] = static_version
+    if asset_version is not None:
+        framework["ASSET_VERSION"] = asset_version
     with override_settings(NEXT_FRAMEWORK=framework):
         yield
 
@@ -111,26 +111,26 @@ class TestAssetVersion:
         ):
             assert asset_version() == "c0ffee123456"
 
-    def test_project_static_version_derives_the_version(self) -> None:
+    def test_project_asset_version_derives_the_version(self) -> None:
         # the deploy stamp moves between deploys, so it is read before the manifest
         with (
             patch("next.partial.manager.staticfiles_storage", _PlainStorage()),
-            _backend_options({}, static_version="build-42"),
+            _backend_options({}, asset_version="build-42"),
         ):
             assert asset_version() == "build-42"
 
-    def test_project_static_version_wins_over_the_manifest(self) -> None:
+    def test_project_asset_version_wins_over_the_manifest(self) -> None:
         storage = _RecordedHashStorage("c0ffee123456")
         with (
             patch("next.partial.manager.staticfiles_storage", storage),
-            _backend_options({"VERSION": None}, static_version="build-42"),
+            _backend_options({"VERSION": None}, asset_version="build-42"),
         ):
             assert asset_version() == "build-42"
 
     def test_pinned_version_wins_over_the_project_stamp(self) -> None:
         with (
             patch("next.partial.manager.staticfiles_storage", _PlainStorage()),
-            _backend_options({"VERSION": "release-9"}, static_version="build-42"),
+            _backend_options({"VERSION": "release-9"}, asset_version="build-42"),
         ):
             assert asset_version() == "release-9"
 
@@ -138,15 +138,15 @@ class TestAssetVersion:
         # the sentinel names the manifest as the source, so a project stamp stays out
         with (
             patch("next.partial.manager.staticfiles_storage", _PlainStorage()),
-            _backend_options({"VERSION": "manifest"}, static_version="build-42"),
+            _backend_options({"VERSION": "manifest"}, asset_version="build-42"),
         ):
             assert asset_version() == "0"
 
-    def test_empty_project_static_version_derives_onwards(self) -> None:
+    def test_empty_project_asset_version_derives_onwards(self) -> None:
         storage = _RecordedHashStorage("c0ffee123456")
         with (
             patch("next.partial.manager.staticfiles_storage", storage),
-            _backend_options({}, static_version=""),
+            _backend_options({}, asset_version=""),
         ):
             assert asset_version() == "c0ffee123456"
 

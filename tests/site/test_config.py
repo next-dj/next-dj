@@ -101,12 +101,16 @@ class TestSiteConfig:
         with site_settings(NAME="Acme"):
             assert site_config() == SiteConfig(name="Acme")
 
-    @pytest.mark.parametrize(
-        ("name", "expected"), [("Acme", "Acme"), (1, None)], ids=["text", "not_text"]
-    )
-    def test_the_name_must_be_text(self, name: object, expected: object) -> None:
-        with site_settings(NAME=name):
-            assert site_config().name == expected
+    def test_the_name_is_text(self) -> None:
+        with site_settings(NAME="Acme"):
+            assert site_config().name == "Acme"
+
+    def test_a_name_that_is_no_text_refuses_the_read(self) -> None:
+        with (
+            site_settings(NAME=1),
+            pytest.raises(ImproperlyConfigured, match=r"\['NAME'\] must be None"),
+        ):
+            site_config()
 
     @pytest.mark.parametrize(
         ("value", "expected"),
@@ -140,11 +144,16 @@ class TestSiteUrl:
 
     @pytest.mark.parametrize(
         "rule",
+        [empty_url, schemeless_url, path_url, text_less_url],
+        ids=["empty_answer", "schemeless_answer", "path_answer", "not_text_answer"],
+    )
+    def test_an_unusable_answer_answers_none(self, rule: object) -> None:
+        with site_settings(URL=rule):
+            assert site_url(_get("testserver")) is None
+
+    @pytest.mark.parametrize(
+        "rule",
         [
-            empty_url,
-            schemeless_url,
-            path_url,
-            text_less_url,
             f"{__name__}.NOT_CALLABLE",
             "nowhere.at_all",
             42,
@@ -153,10 +162,6 @@ class TestSiteUrl:
             "ftp://acme.example",
         ],
         ids=[
-            "empty_answer",
-            "schemeless_answer",
-            "path_answer",
-            "not_text_answer",
             "not_callable",
             "missing",
             "not_text",
@@ -165,9 +170,12 @@ class TestSiteUrl:
             "literal_ftp",
         ],
     )
-    def test_an_unusable_rule_answers_none(self, rule: object) -> None:
-        with site_settings(URL=rule):
-            assert site_url(_get("testserver")) is None
+    def test_an_unusable_rule_refuses_the_read(self, rule: object) -> None:
+        with (
+            site_settings(URL=rule),
+            pytest.raises(ImproperlyConfigured, match=r"\['URL'\] must be None"),
+        ):
+            site_url(_get("testserver"))
 
 
 class TestUrlOrigin:
@@ -280,9 +288,12 @@ class TestSiteIndexable:
         [42, f"{__name__}.live_only", ["acme.example"]],
         ids=["number", "dotted_path", "host_list"],
     )
-    def test_an_unusable_rule_falls_back_to_auto(self, rule: object) -> None:
-        with site_settings(INDEXABLE=rule), override_settings(DEBUG=True):
-            assert site_indexable() is False
+    def test_an_unusable_rule_refuses_the_read(self, rule: object) -> None:
+        with (
+            site_settings(INDEXABLE=rule),
+            pytest.raises(ImproperlyConfigured, match=r"\['INDEXABLE'\] must be"),
+        ):
+            site_indexable()
 
     def test_a_callable_is_called_once_per_request(self) -> None:
         request = _get("testserver")

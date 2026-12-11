@@ -3,8 +3,14 @@
 import asyncio
 import logging
 import re
-import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass
 from typing import Final, TypeGuard, cast
 
@@ -13,9 +19,10 @@ from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.http.response import HttpResponseBase
 from django.utils.cache import patch_vary_headers
 
-from next.caches import FRAMEWORK, pure_cache
+from next.caches import FRAMEWORK, KeyedMemo, pure_cache
 from next.conf.compression import (
     OPT_OUT,
+    SCOPE,
     CodecEntry,
     CompressionSettings,
     StreamOwner,
@@ -29,12 +36,14 @@ from next.conf.imports import (
     import_target,
 )
 from next.conf.settings import fail_loudly
+from next.conf.shapes import require
+from next.errors import SettingShapeError
 from next.utils import middleware_installed
 
 from .backends import CompressionBackend, Compressor, Decoder
 from .errors import CompressionBackendError
 from .negotiation import negotiate
-from .signals import compression_backend_loaded
+from .signals import coding_negotiated, compression_backend_loaded, response_compressed
 from .streams import EVENT_STREAM, OFFLOAD_BYTES, StreamEncoding, media_type, padding
 
 
@@ -56,7 +65,13 @@ _ANY: Final = "*"
 _ANY_SUFFIXED: Final = "*+"
 _HTML: Final = "text/html"
 _GZIP: Final = "gzip"
+_ORDER: Final = "ORDER"
 _ACCEPTS_GZIP: Final = re.compile(r"\bgzip\b")
+_WRITES_ELEMENTS: Final = "next_writes_elements"
+"""Marks a framework stream left to the middleware, whose every write ends an element.
+
+Filler between two such writes lands outside any tag, comment or raw-text element.
+"""
 
 type Exclude = Callable[[HttpRequest, HttpResponseBase], object]
 
@@ -86,11 +101,7 @@ def _load_backend(entry: CodecEntry) -> CompressionBackend | None:
     if problem is not None:
         _refused("BACKENDS", dotted, problem)
         return None
-    backend = klass()
-    compression_backend_loaded.send(
-        sender=klass, config=dict(entry.config), instance=backend
-    )
-    return backend
+    return klass()
 
 
 def _load_exclude(dotted: str | None) -> Exclude | None:
@@ -108,25 +119,65 @@ def _load_exclude(dotted: str | None) -> Exclude | None:
     return target
 
 
-def in_range(value: object, bounds: tuple[int, int] | None) -> TypeGuard[int]:
-    """Whether `value` is an integer within the inclusive `bounds`."""
-    return (
-        isinstance(value, int)
-        and bounds is not None
-        and bounds[0] <= value <= bounds[1]
-    )
+def _within(bounds: tuple[int, int] | None) -> Callable[[object], TypeGuard[int]]:
+    """Return the predicate passing an integer within the inclusive `bounds`."""
+
+    def usable(value: object) -> TypeGuard[int]:
+        return (
+            isinstance(value, int)
+            and bounds is not None
+            and bounds[0] <= value <= bounds[1]
+        )
+
+    return usable
 
 
-def _level(backend: CompressionBackend, entry: CodecEntry) -> int:
-    """Return the `LEVEL` option of the entry, the codec default when out of range."""
+def _option(index: int, key: str) -> str:
+    """Return the path of the `key` option of the `index` entry of `BACKENDS`."""
+    return f"NEXT_FRAMEWORK[{SCOPE!r}]['BACKENDS'][{index}]['OPTIONS'][{key!r}]"
+
+
+def codec_level(index: int, entry: CodecEntry, backend: CompressionBackend) -> int:
+    """Return the `LEVEL` of the entry or the codec default, refusing a misfit."""
     level = entry.level
-    return level if in_range(level, backend.levels) else backend.level
+    if level is None:
+        return backend.level
+    low, high = backend.levels
+    expected = f"an integer from {low} to {high} for the {backend.coding!r} codec"
+    return require(_option(index, "LEVEL"), level, _within(backend.levels), expected)
 
 
-def _window(backend: CompressionBackend, entry: CodecEntry) -> int | None:
-    """Return the `WINDOW` option of the entry, the codec default when out of range."""
+def codec_window(
+    index: int, entry: CodecEntry, backend: CompressionBackend
+) -> int | None:
+    """Return the `WINDOW` of the entry or the codec default, refusing a misfit."""
     window = entry.window
-    return window if in_range(window, backend.windows) else backend.window
+    if window is None:
+        return backend.window
+    span = backend.windows
+    expected = (
+        f"left out for the {backend.coding!r} codec, whose window is fixed"
+        if span is None
+        else f"an integer from {span[0]} to {span[1]} for the {backend.coding!r} codec"
+    )
+    return require(_option(index, "WINDOW"), window, _within(span), expected)
+
+
+def unserved_codings(
+    settings: CompressionSettings, served: Collection[str], *, skipped: bool
+) -> list[str]:
+    """Return a sentence per coding a written `ORDER` names that no backend serves.
+
+    A skipped `BACKENDS` entry may serve any coding, so its logged warning stands alone.
+    """
+    if skipped or _ORDER not in settings.written:
+        return []
+    return [
+        f"NEXT_FRAMEWORK[{SCOPE!r}]['ORDER'] names the coding {coding!r}, which no "
+        "BACKENDS entry serves."
+        for coding in dict.fromkeys(settings.order)
+        if coding not in served
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +191,14 @@ class _State:
     levels: Mapping[str, int]
     windows: Mapping[str, int | None]
     exclude: Exclude | None
+    built: tuple[tuple[CodecEntry, CompressionBackend], ...] = ()
+
+    def announce(self) -> None:
+        """Send `compression_backend_loaded` for every backend the build made."""
+        for entry, backend in self.built:
+            compression_backend_loaded.send(
+                sender=type(backend), config=dict(entry.config), instance=backend
+            )
 
     def create(self, backend: CompressionBackend) -> Compressor:
         """Return a stream compressor of `backend` at its level, window and padding."""
@@ -154,12 +213,23 @@ def _build(settings: CompressionSettings) -> _State:
     loaded: dict[str, CompressionBackend] = {}
     levels: dict[str, int] = {}
     windows: dict[str, int | None] = {}
-    for entry in settings.backends:
+    built: list[tuple[CodecEntry, CompressionBackend]] = []
+    skipped = False
+    for index, entry in enumerate(settings.backends):
         backend = _load_backend(entry)
-        if backend is not None and backend.coding not in loaded:
+        if backend is None:
+            skipped = True
+            continue
+        built.append((entry, backend))
+        level = codec_level(index, entry, backend)
+        window = codec_window(index, entry, backend)
+        if backend.coding not in loaded:
             loaded[backend.coding] = backend
-            levels[backend.coding] = _level(backend, entry)
-            windows[backend.coding] = _window(backend, entry)
+            levels[backend.coding] = level
+            windows[backend.coding] = window
+    unserved = unserved_codings(settings, loaded, skipped=skipped)
+    if unserved:
+        raise SettingShapeError(unserved)
     chosen = (loaded.get(coding) for coding in dict.fromkeys(settings.order))
     usable = [b for b in chosen if b is not None and b.available()]
     return _State(
@@ -170,6 +240,7 @@ def _build(settings: CompressionSettings) -> _State:
         levels=levels,
         windows=windows,
         exclude=_load_exclude(settings.exclude),
+        built=tuple(built),
     )
 
 
@@ -263,13 +334,14 @@ def encodes_documents(settings: CompressionSettings) -> bool:
 class CompressionManager:
     """Hold the codec backends of the process, built on the first compressible response.
 
-    The backends follow the settings, built again once the `COMPRESSION` mapping moves.
+    A build runs outside any lock, so a backend or a receiver may read the manager back.
     """
 
     def __init__(self) -> None:
         """Hold no backend until the first use."""
-        self._lock = threading.Lock()
-        self._state: _State | None = None
+        self._states: KeyedMemo[CompressionSettings, _State] = KeyedMemo(
+            depends=(FRAMEWORK,)
+        )
 
     @property
     def settings(self) -> CompressionSettings:
@@ -277,15 +349,20 @@ class CompressionManager:
         return compression_settings()
 
     def _ensure_backends(self) -> _State:
-        """Build the backends once per settings, double-checked under the lock."""
-        settings = compression_settings()
-        state = self._state
-        if state is None or state.settings is not settings:
-            with self._lock:
-                state = self._state
-                if state is None or state.settings is not settings:
-                    state = _build(settings)
-                    self._state = state
+        """Return the backends of the current settings, built on the first read.
+
+        The loaded signals go out after the publish, so a receiver reads the held state.
+        """
+        fresh: list[_State] = []
+
+        def build(settings: CompressionSettings) -> _State:
+            state = _build(settings)
+            fresh.append(state)
+            return state
+
+        state = self._states.get(compression_settings(), build)
+        for built in fresh:
+            built.announce()
         return state
 
     def backend(self, coding: str) -> CompressionBackend | None:
@@ -328,6 +405,13 @@ class CompressionManager:
         coding = negotiate(request.META.get(_ACCEPT, ""), offered)
         if coding is None:
             return None
+        if coding_negotiated.has_listeners(CompressionManager):
+            coding_negotiated.send(
+                sender=CompressionManager,
+                request=request,
+                response=response,
+                coding=coding,
+            )
         return state, state.loaded[coding]
 
     def document_coding(self, request: HttpRequest) -> tuple[str | None, bool]:
@@ -346,16 +430,10 @@ class CompressionManager:
 
     def reset(self) -> None:
         """Drop the backends, so the next use reads the settings again."""
-        with self._lock:
-            self._state = None
+        self._states.forget()
 
 
 compression_manager = CompressionManager()
-
-
-def forget_compression(**kwargs: object) -> None:
-    """Reset the manager when the framework settings reload."""
-    compression_manager.reset()
 
 
 def _mark_encoded(response: HttpResponseBase, coding: str) -> None:
@@ -380,14 +458,21 @@ def _stream_through(
 ) -> None:
     """Replace the stream of `response` with its encoding, each sync chunk flushed.
 
-    An async stream coalesces writes within `COALESCE`, and HEAD keeps its body as is.
+    Only a framework stream is padded, since a foreign write may end inside a tag.
     """
     _mark_unsized(response, backend.coding)
     if request.method == _HEAD:
         return
-    encoding = StreamEncoding(backend.coding, state.create(backend))
+    content_type = response.get("Content-Type", "")
+    framed = getattr(response, _WRITES_ELEMENTS, False) is True
+    encoding = StreamEncoding(
+        backend.coding,
+        state.create(backend),
+        content_type=content_type,
+        pad=state.settings.padding if framed else 0,
+    )
     if response.is_async:
-        events = media_type(response.get("Content-Type", "")) == EVENT_STREAM
+        events = media_type(content_type) == EVENT_STREAM
         source = cast("AsyncIterator[bytes]", response.streaming_content)
         response.streaming_content = (
             encoding.awrap(source)
@@ -420,6 +505,14 @@ class _Buffered:
     def apply(self, compressed: bytes) -> HttpResponse:
         """Keep the compressed body only when it is smaller than the original."""
         response = self.response
+        if response_compressed.has_listeners(CompressionManager):
+            response_compressed.send(
+                sender=CompressionManager,
+                response=response,
+                coding=self.backend.coding,
+                size=self.size,
+                compressed_size=len(compressed),
+            )
         if len(compressed) < self.size:
             response.content = compressed
             response.headers["Content-Length"] = str(len(compressed))
@@ -500,6 +593,7 @@ def prepare_stream(
     content_type = response.get("Content-Type", "")
     events = media_type(content_type) == EVENT_STREAM
     if not events and settings.streams != StreamOwner.SELF:
+        setattr(response, _WRITES_ELEMENTS, True)
         return None
     mode = settings.sse_topics if topic else None
     found: tuple[_State, CompressionBackend] | None = None
@@ -549,9 +643,6 @@ def decode_response(response: HttpResponseBase) -> bytes:
     return b"".join(decode(part) for part in cast("Iterable[bytes]", response))
 
 
-FRAMEWORK.attach(forget_compression)
-
-
 __all__ = [
     "FLUSHING_GZIP",
     "GZIP_MIDDLEWARE",
@@ -559,14 +650,15 @@ __all__ = [
     "OPT_OUT",
     "CompressionManager",
     "acompress_response",
+    "codec_level",
+    "codec_window",
     "compress_response",
     "compressible",
     "compression_manager",
     "decode_response",
     "encodes_documents",
-    "forget_compression",
-    "in_range",
     "offloads",
     "prepare_stream",
     "response_decoder",
+    "unserved_codings",
 ]

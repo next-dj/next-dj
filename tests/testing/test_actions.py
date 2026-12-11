@@ -1,22 +1,18 @@
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpResponse
 from django.test import override_settings
-from django.urls import URLPattern
 
 from next.forms import (
     ActionRegistration,
-    FormActionBackend,
     FormActionNotFoundError,
     RegistryFormActionBackend,
 )
-from next.forms.backends import ActionMeta
-from next.forms.manager import form_action_manager
 from next.testing import build_form_for, override_form_action, resolve_action_url
 from tests.forms.actions import SimpleForm
 from tests.support import isolated_form_registries, routed, write_page
+from tests.support.forms import serve_form_backends
 
 
 class TestResolveActionUrl:
@@ -96,25 +92,6 @@ class TestResolveActionUrlByPage:
             assert "_next/form/" in resolve_action_url("twin")
 
 
-class _NamelessMetaBackend(FormActionBackend):
-    """Backend whose iter_actions yields a meta without an action name."""
-
-    def register_action(self, registration: ActionRegistration) -> None:
-        pass
-
-    def get_action_url(self, action_name: str, *, page_path: str | None = None) -> str:
-        return ""
-
-    def generate_urls(self) -> list[URLPattern]:
-        return []
-
-    def dispatch(self, request: HttpRequest, uid: str) -> HttpResponse:
-        return HttpResponse()
-
-    def iter_actions(self) -> Iterator[ActionMeta]:
-        yield {}
-
-
 class TestBuildFormFor:
     """build_form_for instantiates the form class stored for an action."""
 
@@ -138,23 +115,6 @@ class TestBuildFormFor:
         assert "simple_form" in excinfo.value.suggestions
         assert "Closest matches" in str(excinfo.value)
 
-    def test_nameless_metas_are_skipped_in_suggestions(self, monkeypatch) -> None:
-        registry = RegistryFormActionBackend()
-        registry.register_action(
-            ActionRegistration(
-                name="delete_note",
-                file_path="/fake/myapp/forms.py",
-                scope="shared",
-                handler=lambda: None,
-            )
-        )
-        monkeypatch.setattr(
-            form_action_manager, "_backends", [_NamelessMetaBackend(), registry]
-        )
-        with pytest.raises(FormActionNotFoundError) as excinfo:
-            build_form_for("delete_not")
-        assert excinfo.value.suggestions == ("delete_note",)
-
     def test_raises_when_action_has_no_form_class(self) -> None:
         with pytest.raises(LookupError, match="without a form_class") as excinfo:
             build_form_for("test_no_form")  # form-less action
@@ -171,8 +131,9 @@ class TestBuildFormFor:
                 file_path="/fake/myapp/page.py",
                 scope="page",
                 wizard_class=type("SignupWizardStub", (), {}),
+                public=True,
             )
         )
-        monkeypatch.setattr(form_action_manager, "_backends", [registry])
+        serve_form_backends(monkeypatch, registry)
         with pytest.raises(LookupError, match="without a form_class"):
             build_form_for("signup_wizard")

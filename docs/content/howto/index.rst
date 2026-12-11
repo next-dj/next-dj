@@ -8,6 +8,12 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 
 .. rubric:: Pages and routing
 
+:doc:`adopt-in-an-existing-project`
+   Move an existing Django project over one section at a time, with a rollback for each.
+
+:doc:`replace-a-react-screen-with-pages-and-zones`
+   Move one screen of a React or Vue client and its API endpoint to a page with a zone, with a rollback.
+
 :doc:`add-a-page`
    Add a new page to a running project.
 
@@ -20,17 +26,11 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`reload-routes-from-code`
    Trigger router reload at runtime.
 
-:doc:`write-a-page-backend`
-   Implement a page backend that reads URLs from a database.
-
 :doc:`read-query-parameters`
    Read query-string values with the ``DQuery`` marker.
 
 :doc:`page-a-list-by-cursor`
    Page an infinite list by an opaque cursor with ``KeysetPager``, and sign its tokens or write a pager of another scheme.
-
-:doc:`add-a-custom-template-loader`
-   Plug an extra ``TemplateLoader`` into ``TEMPLATE_LOADERS``.
 
 :doc:`require-login-on-pages`
    Gate routed pages behind authentication.
@@ -50,9 +50,6 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`group-pages-by-section`
    Scope layouts and access to a section of pages with a route group that leaves the URL alone.
 
-:doc:`add-a-page-declaration`
-   Add your own ``page.py`` call beside ``page.transaction()`` and ``page.router()``, with its parse, default, and inheritance.
-
 .. rubric:: SEO
 
 :doc:`/content/topics/seo/quickstart` covers titles, the head, the sitemap, and the robots file of a new site.
@@ -70,6 +67,9 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 
 :doc:`share-context-across-pages`
    Publish values once for an entire page tree.
+
+:doc:`call-an-injected-function-outside-a-request`
+   Call a function that takes injected parameters from a management command or a queue worker.
 
 :doc:`resolve-feature-flags-with-di`
    Resolve feature flags through a custom dependency provider.
@@ -97,9 +97,6 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`tune-router-prefetch-and-press`
    Tune or turn off the prefetch on hover, scroll, and press, for the project, a link, or a page.
 
-:doc:`replace-the-boundary-token-storage`
-   Keep the claims of a boundary token in a store of your own, or replace the token backend.
-
 :doc:`replay-request-state-on-a-pool-thread`
    Carry a tenant ``search_path`` or a thread-local to the pool thread of a deferred job with ``ConnectionState`` and ``ThreadState``.
 
@@ -109,28 +106,13 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`send-boundary-failures-to-sentry-and-tracing`
    Forward contained and uncontained boundary failures to Sentry, trace each job with OpenTelemetry, and count how streams end.
 
-.. rubric:: Static assets
+.. rubric:: Assets
 
 :doc:`ship-a-site-wide-stylesheet`
    Load one stylesheet on every page of the site.
 
 :doc:`use-a-compiled-stylesheet`
    Connect a bundler output that belongs to no page or component.
-
-:doc:`add-a-new-asset-kind`
-   Recognise a new file extension during static collection.
-
-:doc:`add-a-custom-stem`
-   Recognise additional filenames as page, layout, or component assets.
-
-:doc:`write-a-static-backend`
-   Customise the rendered link and script tags.
-
-:doc:`override-the-js-context-serializer`
-   Replace the default JSON serializer for the ``Next`` object.
-
-:doc:`build-a-custom-asset-backend`
-   Resolve asset URLs through a Vite manifest instead of staticfiles.
 
 .. rubric:: Forms
 
@@ -161,11 +143,8 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`integrate-django-allauth-forms`
    Drive the allauth login, signup, and reset forms through form actions.
 
-:doc:`write-a-form-action-backend`
-   Plug a new validation pipeline into the dispatcher.
-
-:doc:`extend-a-default-backend`
-   Patch one key of a default backend entry through ``extend_default_backend``.
+:doc:`rate-limit-form-actions`
+   Throttle form submissions per client in a backend and at the proxy.
 
 .. rubric:: Testing
 
@@ -192,12 +171,6 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`observe-framework-signals`
    Receive framework signals in production receivers.
 
-:doc:`declare-your-own-check-codes`
-   Give the system checks of an application stable ids with ``CheckCode`` and guard their numbering in a test.
-
-:doc:`write-a-vendor-adapter`
-   Load Plausible or GA4 under consent and count every partial navigation as a page view.
-
 :doc:`stream-live-updates-with-sse`
    Push live updates to the browser with server-sent events.
 
@@ -216,21 +189,70 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
 :doc:`fan-out-across-processes-with-redis`
    Share realtime publications across workers through Redis.
 
+:doc:`split-settings-per-environment`
+   Split settings into base, dev, and prod modules.
+
+.. rubric:: Extend the framework
+
+:doc:`/content/topics/extending` names the seam for each task, and the guides below write a backend, a provider, an adapter, a declaration, or a check code against it.
+
+:doc:`extend-a-default-backend`
+   Patch one key of a default backend entry through ``extend_default_backend``.
+
+:doc:`write-a-page-backend`
+   Implement a page backend that reads URLs from a database.
+
+:doc:`add-a-custom-template-loader`
+   Plug an extra ``TemplateLoader`` into ``TEMPLATE_LOADERS``.
+
+:doc:`add-a-page-declaration`
+   Add your own ``page.py`` call beside ``page.transaction()`` and ``page.router()``, with its parse, default, and inheritance.
+
+:doc:`write-a-component-backend`
+   Serve components from a source of your own, such as a database or a package.
+
+:doc:`write-an-asset-backend`
+   Customise the rendered link and script tags.
+
+:doc:`build-a-custom-asset-backend`
+   Resolve asset URLs through a Vite manifest instead of staticfiles.
+
+:doc:`add-a-new-asset-kind`
+   Recognise a new file extension during asset collection.
+
+:doc:`add-a-custom-stem`
+   Recognise additional filenames as page, layout, or component assets.
+
+:doc:`override-the-js-context-serializer`
+   Replace the default JSON serializer for the ``Next`` object.
+
+:doc:`write-a-form-action-backend`
+   Plug a new validation pipeline into the dispatcher.
+
+:doc:`replace-the-boundary-token-storage`
+   Keep the claims of a boundary token in a store of your own, or replace the token backend.
+
 :doc:`write-a-broker-backend`
    Carry topics through a custom broker with replay, or reach Redis through Sentinel.
 
-:doc:`split-settings-per-environment`
-   Split settings into base, dev, and prod modules.
+:doc:`write-a-vendor-adapter`
+   Load Plausible or GA4 under consent and count every partial navigation as a page view.
+
+:doc:`declare-your-own-check-codes`
+   Give the system checks of an application stable ids with ``CheckCode`` and guard their numbering in a test.
 
 .. toctree::
    :hidden:
    :maxdepth: 1
 
+   adopt-in-an-existing-project
+   replace-a-react-screen-with-pages-and-zones
    add-a-page
    reverse-urls
    serve-an-application-under-a-prefix
    reload-routes-from-code
    write-a-page-backend
+   write-a-component-backend
    read-query-parameters
    page-a-list-by-cursor
    add-a-custom-template-loader
@@ -245,6 +267,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    cache-pages-on-a-cdn
    move-and-remove-pages
    share-context-across-pages
+   call-an-injected-function-outside-a-request
    resolve-feature-flags-with-di
    build-a-composite-component
    share-components-across-projects
@@ -261,7 +284,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    use-a-compiled-stylesheet
    add-a-new-asset-kind
    add-a-custom-stem
-   write-a-static-backend
+   write-an-asset-backend
    override-the-js-context-serializer
    build-a-custom-asset-backend
    handle-file-uploads
@@ -274,6 +297,7 @@ Topic guides cover the underlying concepts, see :doc:`/content/topics/index`.
    drive-form-actions-with-htmx
    integrate-django-allauth-forms
    write-a-form-action-backend
+   rate-limit-form-actions
    extend-a-default-backend
    test-a-page-with-actions
    test-a-component-in-isolation

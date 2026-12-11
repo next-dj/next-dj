@@ -4,11 +4,11 @@ from unittest.mock import patch
 import pytest
 from django.core.signals import got_request_exception
 
+from next.assets import AssetCollector
 from next.boundaries import boundary_failed, contain
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, ErrorKind
 from next.diagnostics import QUIET_PERIOD
-from next.static import StaticCollector
 from next.testing import capture_signals
 from next.transactions import savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
@@ -117,7 +117,7 @@ class TestReporting:
         def receiver(**kwargs: object) -> None:
             raise KeyError(LOUD)
 
-        collector = StaticCollector()
+        collector = AssetCollector()
         boundary_failed.connect(receiver, sender=contain, weak=False)
         try:
             with caplog.at_level(logging.ERROR, "django.dispatch"):
@@ -130,5 +130,5 @@ class TestReporting:
             boundary_failed.disconnect(receiver, sender=contain)
         assert html.endswith("<p>sorry</p></div>")
         assert collector._journal is None
-        assert savepoints._local.session is None
+        assert savepoints._local.get().session is None
         assert any(r.exc_info and r.exc_info[0] is KeyError for r in caplog.records)

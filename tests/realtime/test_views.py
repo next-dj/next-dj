@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest
 from django.test import Client, override_settings
 from django.urls import include, path, reverse
@@ -166,19 +167,24 @@ def test_accepts_a_lowercase_scheme(ticket: SocketTicket) -> None:
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("token", [None, "", 42])
-def test_refuses_every_caller_without_a_configured_token(
-    ticket: SocketTicket, token: object
-) -> None:
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"GATEWAY_TOKEN": token}}):
+def test_refuses_every_caller_without_a_configured_token(ticket: SocketTicket) -> None:
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"GATEWAY_TOKEN": None}}):
         _assert_denied(_introspect(_body(ticket)))
 
 
-@pytest.mark.parametrize("token", [None, ""])
-def test_empty_bearer_never_matches_a_missing_token(
-    ticket: SocketTicket, token: str | None
+@pytest.mark.parametrize("token", ["", 42])
+def test_a_token_of_no_usable_shape_refuses_the_read(
+    ticket: SocketTicket, token: object
 ) -> None:
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"GATEWAY_TOKEN": token}}):
+    with (
+        override_settings(NEXT_FRAMEWORK={"REALTIME": {"GATEWAY_TOKEN": token}}),
+        pytest.raises(ImproperlyConfigured, match=r"\['GATEWAY_TOKEN'\] must be"),
+    ):
+        _introspect(_body(ticket))
+
+
+def test_empty_bearer_never_matches_a_missing_token(ticket: SocketTicket) -> None:
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"GATEWAY_TOKEN": None}}):
         _assert_denied(_introspect(_body(ticket), authorization="Bearer "))
 
 
@@ -263,8 +269,8 @@ def test_malformed_body_without_the_bearer_is_still_denied() -> None:
 
 
 @pytest.mark.parametrize("method", ["get", "head", "put", "options", "delete"])
-def test_only_post_is_allowed(method: str) -> None:
-    response = getattr(Client(), method)(reverse("next_realtime:ticket"))
+def test_only_post_is_allowed(method: str, client) -> None:
+    response = getattr(client, method)(reverse("next_realtime:ticket"))
     assert response.status_code == 405
     assert response["Allow"] == "POST"
 

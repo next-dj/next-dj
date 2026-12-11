@@ -9,11 +9,12 @@ import pytest
 from django.core.cache import cache
 from django.core.checks import run_checks
 from django.core.management import call_command
+from django.db import connection
 from shortener.cache import CLICK_PREFIX, increment_clicks, pending_clicks
-from shortener.models import Link
+from shortener.models import Link, LinkQuerySet
 
 from next.forms.codes import W_FORMS_ACTION_ACCESS_UNDECLARED
-from next.testing import assert_metadata, envelope_of, find_anchor
+from next.testing import assert_metadata, envelope_of, find_anchor, find_form
 
 
 pytestmark = pytest.mark.django_db
@@ -63,6 +64,7 @@ class TestShorten:
         assert response["Location"] == "/"
         assert Link.objects.count() == 1
 
+    @pytest.mark.django_db(transaction=True)
     def test_success_message_flashes_on_home(self, next_client) -> None:
         response = next_client.post_action(
             "create_link_form",
@@ -120,7 +122,9 @@ class TestAdminLinkDetail:
 class TestFlushClicks:
     """The management command persists cached counters."""
 
-    def test_flush_transfers_pending_clicks_to_db(self, make_link) -> None:
+    def test_flush_transfers_pending_clicks_to_db(
+        self, make_link, django_capture_on_commit_callbacks
+    ) -> None:
         make_link("abc123")
         make_link("def456")
         increment_clicks("abc123")
@@ -128,7 +132,8 @@ class TestFlushClicks:
         increment_clicks("def456")
 
         buf = io.StringIO()
-        call_command("flush_clicks", stdout=buf)
+        with django_capture_on_commit_callbacks(execute=True):
+            call_command("flush_clicks", stdout=buf)
 
         assert "flushed 3 clicks" in buf.getvalue()
         assert Link.objects.get(slug="abc123").clicks == 2
@@ -216,62 +221,62 @@ class TestAdminSurface:
         assert "/s/home1/" in body
 
 
-class TestAdminInlineEdit:
-    """Each admin row carries a per-link inline edit form keyed by slug."""
+class TestLinkEdit:
+    """The edit form lives on the link detail page and binds the row its URL names."""
 
-    def test_rows_render_edit_forms_keyed_by_slug(self, next_client, make_link) -> None:
-        alpha = make_link("alpha")
-        make_link("bravo")
+    def test_the_list_carries_no_edit_form(self, next_client, make_link) -> None:
+        make_link("alpha")
         body = next_client.get("/admin/").content.decode()
         assert 'data-next-key="alpha"' in body
-        assert 'data-next-key="bravo"' in body
-        assert f'value="{alpha.url}"' in body
+        assert next_client.get_action_url("edit_link_form") not in body
 
-    def test_inline_edit_saves_the_addressed_link(self, next_client, make_link) -> None:
+    def test_the_detail_page_renders_the_bound_destination(
+        self, next_client, make_link
+    ) -> None:
+        alpha = make_link("alpha")
+        body = next_client.get("/admin/links/alpha/").content.decode()
+        form = find_form(body, action=next_client.get_action_url("edit_link_form"))
+        assert f'value="{alpha.url}"' in form
+
+    def test_edit_saves_the_link_the_url_names(self, next_client, make_link) -> None:
         alpha = make_link("alpha")
         make_link("bravo")
         response = next_client.post_action(
             "edit_link_form",
-            {"slug": "bravo", "url": "https://example.com/updated"},
-            origin="/admin/",
+            {"url": "https://example.com/updated"},
+            origin="/admin/links/bravo/",
         )
         assert response.status_code == 302
+        assert response["Location"] == "/admin/links/bravo/"
         assert Link.objects.get(slug="bravo").url == "https://example.com/updated"
         assert Link.objects.get(slug="alpha").url == alpha.url
 
-    def test_inline_edit_invalid_keeps_the_link(self, next_client, make_link) -> None:
+    def test_an_invalid_edit_keeps_the_link(self, next_client, make_link) -> None:
         alpha = make_link("alpha")
         response = next_client.post_action(
-            "edit_link_form", {"slug": "alpha", "url": "not-a-url"}, origin="/admin/"
+            "edit_link_form", {"url": "not-a-url"}, origin="/admin/links/alpha/"
         )
         assert response.status_code == 200
         assert b"Enter a valid URL" in response.content
         assert Link.objects.get(slug="alpha").url == alpha.url
 
-    def test_invalid_partial_edit_morphs_the_keyed_row_form(
-        self, next_client, make_link
+    @pytest.mark.parametrize(
+        "origin",
+        ["/admin/links/nope/", "/admin/", "/"],
+        ids=["unknown", "list", "home"],
+    )
+    def test_an_origin_that_names_no_link_creates_nothing(
+        self, next_client, make_link, origin
     ) -> None:
         make_link("alpha")
-        bravo = make_link("bravo")
-        response = next_client.post_action(
-            "edit_link_form",
-            {"slug": "bravo", "url": "not-a-url"},
-            origin="/admin/",
-            partial=True,
-        )
-        assert response.status_code == 200
-        assert response["X-Next-Form"] == "invalid"
-        envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["morph"]
-        meta = envelope.form_meta()
-        assert meta is not None
-        assert response["X-Next-Action"] == meta["uid"]
-        assert envelope.targets() == [{"form": meta["uid"]}]
-        assert meta["valid"] is False
-        assert meta["errors"]["url"] == ["Enter a valid URL."]
-        html = envelope.ops[0]["html"]
-        assert 'data-next-key="bravo"' in html
-        assert Link.objects.get(slug="bravo").url == bravo.url
+        for _ in range(2):
+            response = next_client.post_action(
+                "edit_link_form",
+                {"slug": "nope", "url": "https://example.com/x"},
+                origin=origin,
+            )
+            assert response.status_code == 404
+        assert list(Link.objects.values_list("slug", flat=True)) == ["alpha"]
 
 
 class TestDeleteRemovesRow:
@@ -532,3 +537,83 @@ class TestOpenActions:
         assert W_FORMS_ACTION_ACCESS_UNDECLARED.id not in {
             message.id for message in run_checks()
         }
+
+
+def _statements_in_transaction(run) -> list[tuple[str, bool]]:
+    seen: list[tuple[str, bool]] = []
+
+    def probe(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        seen.append((sql, connection.in_atomic_block))
+        return result
+
+    with connection.execute_wrapper(probe):
+        run()
+    return seen
+
+
+@pytest.mark.django_db(transaction=True)
+class TestViewTransactions:
+    """The stats page opens its transaction at the first write, the redirect opens none."""
+
+    def test_stats_read_runs_in_autocommit(self, next_client, make_link) -> None:
+        make_link(clicks=3)
+
+        seen = _statements_in_transaction(lambda: next_client.get("/admin/stats/"))
+
+        assert seen
+        assert not any(in_atomic for _, in_atomic in seen)
+
+    def test_stats_sync_opens_the_transaction_before_the_first_write(
+        self, next_client, make_link
+    ) -> None:
+        make_link(slug="hot")
+        increment_clicks("hot")
+
+        seen = _statements_in_transaction(
+            lambda: next_client.get("/admin/stats/?sync=1")
+        )
+
+        assert not seen[0][1]
+        updates = [in_atomic for sql, in_atomic in seen if sql.startswith("UPDATE")]
+        assert updates
+        assert all(updates)
+        assert Link.objects.get(slug="hot").clicks == 1
+
+    def test_failure_after_the_first_write_rolls_it_back(
+        self, next_client, make_link, monkeypatch
+    ) -> None:
+        make_link(slug="hot")
+        increment_clicks("hot")
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError
+
+        monkeypatch.setattr(LinkQuerySet, "aggregate", explode)
+        next_client.raise_request_exception = False
+
+        response = next_client.get("/admin/stats/?sync=1")
+
+        assert response.status_code == 500
+        assert Link.objects.get(slug="hot").clicks == 0
+        assert pending_clicks() == {"hot": 1}
+
+    def test_redirect_view_skips_the_request_transaction(
+        self, next_client, make_link
+    ) -> None:
+        make_link(slug="go")
+
+        seen = _statements_in_transaction(lambda: next_client.get("/s/go/"))
+
+        assert seen
+        assert not any(in_atomic for _, in_atomic in seen)
+
+    def test_pages_without_a_declaration_follow_atomic_requests(
+        self, next_client, make_link
+    ) -> None:
+        make_link()
+
+        seen = _statements_in_transaction(lambda: next_client.get("/admin/"))
+
+        assert seen
+        assert all(in_atomic for sql, in_atomic in seen if sql != "BEGIN")

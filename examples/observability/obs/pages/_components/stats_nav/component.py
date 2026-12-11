@@ -1,16 +1,17 @@
 from next import component
+from next.urls import page_reverse
 
 
-NAV_ITEMS = (
-    ("/stats/", "Live"),
-    ("/stats/pages/", "Pages"),
-    ("/stats/components/", "Components"),
-    ("/stats/forms/", "Forms"),
-    ("/stats/static/", "Static"),
+NAV_PAGES = (
+    ("stats", "Live"),
+    ("stats/pages", "Pages"),
+    ("stats/components", "Components"),
+    ("stats/forms", "Forms"),
+    ("stats/assets", "Assets"),
 )
 
 
 @component.context("nav_items")
 def nav_items() -> tuple[tuple[str, str], ...]:
-    """Return the static nav-link table rendered by the stats layout."""
-    return NAV_ITEMS
+    """Return the address and label of each stats tab, reversed from its page."""
+    return tuple((page_reverse(page), label) for page, label in NAV_PAGES)

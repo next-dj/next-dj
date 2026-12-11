@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Applier } from "./apply";
 import type { HistoryAdapter } from "./apply";
 import { createLayers } from "./layers";
@@ -203,13 +203,9 @@ describe("the commit phase", () => {
     );
   });
 
-  it("a quiet url op writes the entry and announces no page view", () => {
-    applier.apply(
-      envelope([
-        { op: "url", href: "/feed/?page=2", quiet: true },
-        { op: "url", href: "/feed/?page=3", action: "replace", quiet: true },
-      ]),
-    );
+  it("an amended address writes the entry and announces no page view", () => {
+    navigation.amend("/feed/?page=2", "push");
+    navigation.amend("/feed/?page=3", "replace");
     expect(writes).toEqual([
       { action: "push", href: "/feed/?page=2", title: "Feed" },
       { action: "replace", href: "/feed/?page=3", title: "Feed" },
@@ -218,13 +214,20 @@ describe("the commit phase", () => {
     expect(navigated()).toEqual([]);
   });
 
-  it("a quiet url op beside a meta op announces the title change alone", () => {
-    applier.apply(
-      envelope([
-        { op: "meta", title: "Feed, page 2" },
-        { op: "url", href: "/feed/?page=2", action: "replace", quiet: true },
-      ]),
-    );
+  it("a pop from an amended address is measured from that address", () => {
+    navigation.amend("/feed/?page=2", "push");
+    window.history.replaceState(null, "", "/feed/");
+    navigation.popped(() => "/feed/");
+    expect(navigated()).toEqual([
+      { url: `${location.origin}/feed/`, path: "/feed/", title: "Feed", action: "pop" },
+    ]);
+  });
+
+  it("an address amended inside a commit leaves a title change to announce alone", () => {
+    const commit = navigation.begin();
+    navigation.amend("/feed/?page=2", "replace");
+    document.title = "Feed, page 2";
+    commit.end();
     expect(navigated()).toEqual([
       {
         url: `${location.origin}/feed/?page=2`,
@@ -235,13 +238,11 @@ describe("the commit phase", () => {
     ]);
   });
 
-  it("a quiet url op after a push leaves that push to announce", () => {
-    applier.apply(
-      envelope([
-        { op: "url", href: "/feed/?page=2" },
-        { op: "url", href: "/feed/?page=2&more=1", action: "replace", quiet: true },
-      ]),
-    );
+  it("an address amended after a push leaves that push to announce", () => {
+    const commit = navigation.begin();
+    commit.write({ href: "/feed/?page=2", action: "push" });
+    navigation.amend("/feed/?page=2&more=1", "replace");
+    commit.end();
     expect(navigated()).toEqual([
       {
         url: `${location.origin}/feed/?page=2&more=1`,
@@ -250,6 +251,22 @@ describe("the commit phase", () => {
         action: "push",
       },
     ]);
+  });
+
+  it("an address the browser refuses to write is reported and amends nothing", () => {
+    const refusing = createNavigation({
+      dispatch: (event, detail) => void dispatched.push({ event, detail }),
+      document,
+      history: {
+        push() {
+          throw new Error("rate limit");
+        },
+        replace: () => undefined,
+      },
+    });
+    refusing.amend("/feed/?page=2", "push");
+    expect(location.pathname + location.search).toBe("/feed/");
+    expect(dispatched.map((d) => d.event)).toEqual(["partial:error"]);
   });
 
   it("a title-only change is announced with no history action", () => {
@@ -592,7 +609,7 @@ describe("the history entries the navigation writes", () => {
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
       reload: () => (reloads += 1),
-      answer: () => answer,
+      answer: () => (answer === undefined ? undefined : [answer, () => undefined]),
     });
     navigation.asHistory().push("/a/");
     dispatched.length = 0;
@@ -617,13 +634,53 @@ describe("the history entries the navigation writes", () => {
     expect(reloads).toBe(1);
   });
 
+  it("runs the second step of an answer once the pop is recorded, a write of it announced", () => {
+    const { history } = written();
+    const dispatched: Dispatched[] = [];
+    const navigation = createNavigation({
+      dispatch: (event, detail) => dispatched.push({ event, detail }),
+      history,
+      answer: () => ["/x/", () => navigation.asHistory().replace("/x/?restored=1")],
+    });
+    navigation.asHistory().push("/a/");
+    dispatched.length = 0;
+    window.history.replaceState(null, "", "/x/");
+    navigation.popped(() => undefined);
+    expect(dispatched.map(({ detail }) => [detail.action, detail.path])).toEqual([
+      ["replace", "/x/?restored=1"],
+    ]);
+  });
+
+  it("runs no second step when a layer answers the pop or the answerer throws", () => {
+    const { history } = written();
+    const then = vi.fn();
+    const answers: (() => [string, () => void])[] = [
+      () => ["/x/", then],
+      () => {
+        throw new Error("no answer");
+      },
+    ];
+    const navigation = createNavigation({
+      dispatch: () => undefined,
+      history,
+      reload: () => undefined,
+      answer: () => answers.shift()!(),
+    });
+    window.history.replaceState(null, "", "/x/");
+    navigation.popped(() => "/x/");
+    navigation.popped(() => undefined);
+    expect(then).toHaveBeenCalledTimes(1);
+    expect(() => navigation.popped(() => undefined)).toThrow("no answer");
+    expect(then).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a taken pop that another move of the bar superseded", () => {
     const { history } = written();
     const dispatched: Dispatched[] = [];
     const navigation = createNavigation({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
-      answer: () => "/x/",
+      answer: () => ["/x/", () => undefined],
     });
     navigation.asHistory().push("/a/");
     window.history.replaceState(null, "", "/x/");

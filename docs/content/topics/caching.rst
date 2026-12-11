@@ -13,7 +13,7 @@ A page response carries headers beside its body, the ``Cache-Control`` a CDN obe
 cache
 -----
 
-``cache`` in a ``page.py`` sets the ``Cache-Control`` of that one page and takes four forms.
+``cache`` in a ``page.py`` sets the ``Cache-Control`` of that one page and takes the forms below.
 
 .. list-table::
    :header-rows: 1
@@ -78,6 +78,7 @@ Every page under ``/checkout/`` carries both headers, and a value is ASCII text 
 ``headers`` never names a caching header, ``Cache-Control``, ``CDN-Cache-Control``, ``Surrogate-Control``, ``Cloudflare-CDN-Cache-Control``, ``Expires``, ``Age``, or ``Vary``, because ``cache`` owns them and a header set here would remain on a response the framework makes private.
 The framework owns ``X-Robots-Tag``, ``Set-Cookie``, ``Content-Type``, ``Content-Length``, ``Transfer-Encoding``, and ``Connection`` as well.
 ``Content-Security-Policy`` and its ``-Report-Only`` form stay with the CSP middleware, since Django's middleware and django-csp skip a response that already carries one, so a page's own would replace the whole site policy and its nonce.
+``X-Frame-Options`` stays with ``XFrameOptionsMiddleware``, and a page another site may frame declares ``frame_ancestors``, see :ref:`topics-pages-framing`.
 ``manage.py check`` reports a forbidden name, pointing a caching one at ``cache``, an invalid header name, and a value with a line break, another control character, or a character outside ASCII, and the response leaves each of them out.
 
 What passes down the tree
@@ -95,6 +96,8 @@ Every name a ``page.py`` declares follows its own rule for the pages below it.
      - Nothing, since a public cache is a claim about one page's content, and a descendant that should be cached declares its own.
    * - ``headers``
      - Every header, merged by name with the nearest value winning and ``None`` removing one.
+   * - ``frame_ancestors``
+     - Nothing, since letting another site frame a page is a claim about that page, and a descendant that may be framed declares its own.
    * - ``metadata`` dict
      - Every key, merged deep with the nearest layer winning, see :doc:`seo/merge`.
    * - ``@page.metadata``
@@ -117,37 +120,46 @@ Going private
 -------------
 
 A response a CDN keeps must not carry anything of one visitor, and the framework enforces it at runtime.
-A shared page is sent with ``private`` in place of its shared directives, the other directives kept and a warning naming the file logged at most once every ten minutes per page, when its response does any of the following.
+A page never shares its own response.
+A gated page, one that requires a login or a permission, falls under the default login, or runs a guard step, answers each visitor by who they are, so it is always sent private and the shared form is never offered, which :checkcode:`next.pages.E059` reports for a shared ``cache`` on it.
+Its view stamps the declared cache in the private form, ``private`` in place of ``public`` and ``s-maxage`` with every other directive kept, and leaves the shared form as an offer on the request.
+``next.middleware.SharedCacheGuardMiddleware`` decides once, on the response that leaves the middleware stack, and grants the shared form only when nothing on that response follows the visitor, see `The shared cache guard`_.
+The response stays private, with a warning naming the file logged at most once every ten minutes per page, when any of the following holds.
 
-- It sets a cookie, from the view, from ``render()``, or from a middleware after the view, the session and CSRF middleware among them.
-- It reads the session, or needs the CSRF cookie refreshed during its render.
+- It sets a cookie, from the view, from ``render()``, or from a middleware after the view, the session and CSRF middleware among them, through ``response.cookies`` or a raw ``Set-Cookie`` header.
+- Its request read the session or a CSRF token.
 - It answers a request that carries an ``Authorization`` header, since a shared copy would reach everyone.
 - Its render minted a CSP nonce, through the framework tags or a template reading ``request.csp_nonce``, since a nonce belongs to one response.
 - Its HTML follows the consent cookie, which ``CONSENT["SERVER_RENDER"] = True`` forces on every page, the shared ones included.
 
-The response carries ``SharedCookies`` in place of Django's cookie jar, so the first cookie set on it makes the response private at whatever point it is set, and a ``TemplateResponse`` rendered after the view is settled once its content exists.
-A cookie written through ``update()`` or ``load()`` on the jar makes the response private as well.
-``public`` and ``Set-Cookie`` never leave the server together, provided ``ConditionalGetMiddleware`` sits above every middleware that sets a cookie.
-
-The 304 that middleware answers copies the cache headers of the page, so a cookie an outer middleware sets afterwards would reach a public response, and :checkcode:`next.pages.W020` reports that order.
-``next.middleware.SharedCacheGuardMiddleware`` closes that gap and any other one a third-party middleware opens, see `The shared cache guard`_.
+The decision is taken on the response object that leaves, so it holds whatever a middleware did on the way out.
+The 304 that ``ConditionalGetMiddleware`` builds copies the ``Cache-Control`` of the page and its cookies, and it is granted or kept private by the same rule as the 200, so ``public`` and ``Set-Cookie`` never leave the server together.
+A ``TemplateResponse`` rendered after the view is judged by what its render left behind.
 A layout that reads ``request.user`` accesses the session and makes every shared page under it private, which the warning makes visible.
-A response that is made private or ``no-store`` also loses its ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, and ``Surrogate-Control`` headers, since a CDN reads those ahead of ``Cache-Control``.
+A ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, or ``Surrogate-Control`` header a ``render()`` response set is held with the offer and returns only with the grant, since a CDN reads those ahead of ``Cache-Control``, and a response made ``no-store`` loses them.
+
+.. _topics-caching-shared-cache-guard:
 
 The shared cache guard
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``SharedCacheGuardMiddleware`` is opt-in and checks the finished response rather than the page.
+``SharedCacheGuardMiddleware`` is the one place that lets a shared cache store a page, so a project that declares a shared ``cache`` lists it.
+Without it every such page is sent with the private form of its cache, a warning naming the page says so, and :checkcode:`next.pages.E057` fails ``manage.py check``.
+
+The offer of a page holds only while the response still carries the ``Cache-Control`` the page stamped and answers a 2xx or a 304.
+A stream, a response sent ``private, no-store``, an error, or a response a middleware gave another ``Cache-Control`` is left as it is.
+
+The guard also judges every response no page offered, such as one of a Django view under ``cache_control(public=True)``.
 A response that sets a cookie while a shared cache may keep it loses ``public`` and ``s-maxage`` and gains ``private``, its ``CDN-Cache-Control``, ``Cloudflare-CDN-Cache-Control``, and ``Surrogate-Control`` headers are removed, and ``Vary`` gains ``Cookie``.
 A shared cache may keep a response whose ``Cache-Control`` carries ``public`` or ``s-maxage``, one with a CDN header, and one with a ``max-age`` or an ``Expires`` but neither ``private`` nor ``no-store``.
 Every other directive stays, and the rewrite is logged at the FailureLog rate per URL route name.
 
-List it first in ``MIDDLEWARE``, so it sees every cookie the stack sets.
-A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it, never above it, so the copy Django's cache stores is the private one.
-In either position :checkcode:`next.pages.W020` stays silent.
+List it first in ``MIDDLEWARE``, so it sees every cookie the stack sets and the response the stack sends.
+A project that uses ``UpdateCacheMiddleware`` lists the guard directly below it, never above it, so Django's cache stores the settled response.
+:checkcode:`next.pages.E058` reports any other middleware above the guard, and ``UpdateCacheMiddleware`` below it.
 
 .. code-block:: python
-   :caption: config/settings.py
+   :caption: config/settings.py, the MIDDLEWARE setting
 
    MIDDLEWARE = [
        "next.middleware.SharedCacheGuardMiddleware",
@@ -157,16 +169,32 @@ In either position :checkcode:`next.pages.W020` stays silent.
        # ...
    ]
 
-The middleware runs on a sync and an async stack alike.
+The middleware runs on a sync and an async stack alike, with no thread hop on either.
+A project replaces the default by listing a subclass, which every check accepts in place of the guard.
+The subclass overrides ``settle(request, response)``, marks what else follows the visitor through ``mark_personal_render(request)`` of ``next.pages.responses``, and returns ``super().settle(request, response)``.
 
-Two settings make every shared page private at once, and ``manage.py check`` warns about both.
+.. code-block:: python
+   :caption: config/middleware.py
+
+   from next.middleware import SharedCacheGuardMiddleware
+   from next.pages.responses import mark_personal_render
+
+   class TenantGuard(SharedCacheGuardMiddleware):
+       def settle(self, request, response):
+           if "X-Tenant" in request.headers:
+               mark_personal_render(request)
+           return super().settle(request, response)
+
+The guard reads the CSRF state Django keeps on the request, so it refuses to load on a Django whose ``get_token`` sets other state, which :checkcode:`next.apps.E003` reports at check time.
+
+The settings below make every shared page private at once, and ``manage.py check`` warns about each.
 ``CSRF_USE_SESSIONS = True`` keeps the CSRF token in the session, so every render reads it.
 An active CSP nonce, ``CSP_NONCE`` on beside the CSP middleware of Django or django-csp, stamps every render with a fresh one, and shared pages allow their scripts by hash or by source instead, see :doc:`/content/security/csp-and-nonce`.
 
 A shared campaign page
 ----------------------
 
-A campaign page is the typical shared page, and three practices keep it shared.
+A campaign page is the typical shared page, and the practices below keep it shared.
 Its layout reads no ``request.user``, and an account menu moves into a component deferred with ``load``, which the browser fetches with its own cookies, see :doc:`/content/howto/cache-pages-on-a-cdn`.
 A form on it posts through the runtime, which fetches the deferred token, and ``Meta.requires_runtime = True`` on the form records that choice, so the check that warns about forms needing JavaScript stays quiet for it.
 A paid-traffic variant of the page stays out of the index and points at the organic page, so the two never compete.
@@ -211,7 +239,7 @@ Every zone response therefore carries ``Cache-Control: private, no-store`` with 
 A denial by the access rule of the page itself is the response a plain GET of the URL gets.
 A ``render()`` response to a zone GET gets the same ``private, no-store`` unless it sets its own ``Cache-Control``, and a zone whose render contained a failure gets it whatever it sets.
 
-A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
+A zone response an intercepting route serves, and a refusal of the intercept, carry ``private, no-store``, ``Vary: X-Next-Request, X-Next-Zone, X-Next-Merge, X-Next-Version, X-Next-Boundary, X-Next-Navigate, X-Next-Layouts, X-Next-Prefetch``, and no ``ETag``, even when a custom ``handler403`` or ``handler404`` sets a ``Cache-Control``.
 The ``cache`` and ``headers`` of an intercept page never apply to it, and a check reports a page that declares them.
 
 A CDN in front of a shared page bypasses its cache for every request that carries ``X-Next-Request``, see :doc:`/content/howto/cache-pages-on-a-cdn`.

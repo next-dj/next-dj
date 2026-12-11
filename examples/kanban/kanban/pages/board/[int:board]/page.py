@@ -45,6 +45,6 @@ def moved_card(board: DObject[Board], request: HttpRequest) -> Card | None:
 
 
 @context("board", inherit_context=True, serialize=True)
-def board_payload(board: DObject[Board], request: HttpRequest) -> dict[str, object]:
+def board_payload(board: DObject[Board]) -> dict[str, object]:
     """Expose the board tree, its topic and action URLs to the React island."""
-    return board_snapshot(board, request)
+    return board_snapshot(board)

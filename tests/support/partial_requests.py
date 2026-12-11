@@ -60,4 +60,4 @@ def plain_get(path: str):
 def action_uid(action_name: str) -> str:
     """Return the registered uid of a form action by name."""
     meta = form_action_manager.require_action_meta(action_name)
-    return str(meta["uid"])
+    return str(meta.uid)

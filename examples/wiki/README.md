@@ -9,14 +9,14 @@ A wiki served from two stores at once. Some pages live as files in `wiki/pages/`
 | `/` | Index with a curated list of file documentation and every article in the database. |
 | `/docs/routing/` | File-backed page describing how the file router works. |
 | `/docs/components/` | File-backed page describing the composite component pattern and the block children channel. |
-| `/articles/new/` | Create form with a live Markdown preview pane. |
-| `/articles/edit/<slug>/` | Edit form for the given article with a live Markdown preview. |
+| `/articles/new/` | Create form with a Markdown preview pane the server refreshes when a field loses focus. |
+| `/articles/edit/<slug>/` | Edit form for the given article with the same preview pane. |
 | `/wiki/<slug>/` | Public article view rendered from the database row. |
 | `/search/?q=routing` | Mixed search across the file catalogue and article titles plus bodies. A click on an article result opens a preview modal over the results. |
 | `/sitemap.xml` | The three documentation routes plus one entry per article row with its save date as `lastmod`, paged by the database. |
 | `/robots.txt` | Rendered from `robots.py`, keeps crawlers off the search and two AI training crawlers off the wiki, names the sitemap. |
 
-Articles persist in SQLite. After every create, edit, or delete the router rebuilds itself in-process and the new URL is reachable on the next request.
+Articles persist in SQLite. An article is a row behind the one `wiki/[slug]/` route, so it is reachable the moment its row commits and nothing rebuilds the URL set.
 
 ## How to run
 
@@ -33,58 +33,51 @@ Open the index, click `New article`, write some Markdown, and submit. The new ar
 
 ## Walking the code
 
-### 1. Two URL sources, one router
+### 1. Two stores, one router
 
-`wiki.backends.HybridPageBackend.generate_urls` returns `super().generate_urls()` plus one named pattern per existing article. Each alias targets the catchall callback at `wiki/[slug]/` and binds a fixed `slug` kwarg so `DArticle` resolves the right row. The catchall file route `wiki/pages/wiki/[slug]/page.py` owns the rendering logic. The aliases give templates a per-slug `reverse()` name and keep the public URL space tidy at `/wiki/<slug>/`.
+The stock `next.urls.FilePageBackend` serves both stores. A file page is a directory with a `page.py`. An article is a row, and rows are addressed by a route parameter: the single file route [`wiki/pages/wiki/[slug]/page.py`](wiki/pages/wiki/[slug]/page.py) answers `/wiki/<slug>/` for every article and `Article.get_absolute_url` reverses that one name with the slug.
 
-The catchall view never has to know whether it was reached through the generic `<slug>` capture or through a hybrid alias. Both paths feed the same DI flow.
+The page never branches on where its content came from. The captured `slug` reaches DI as a URL kwarg and the provider of section 3 turns it into the row or a 404.
 
-### 2. Reloading after data changes
+### 2. Why no URL pattern per row
 
-`wiki/signals.py` listens to `post_save` and `post_delete` of `Article` and calls `route_manager.reload()`. The reload path is one public method that:
-
-1. Drops the cached backend list.
-2. Reinstantiates every backend from `PAGE_BACKENDS`.
-3. Clears Django's URL resolver caches.
-4. Sends the `routes_reloaded` signal.
-
-The next request observes the fresh URL tree without a process restart. Tests confirm the loop end-to-end through `SignalRecorder`.
+A pattern per row would put a database query into URLconf construction, grow the pattern list with the table, and need a rebuild on every save. `route_manager.reload()` rebuilds the routes of the process that calls it and of no other, so in a deployment with several workers a row saved in one of them would stay unroutable in the rest. It also runs wherever it is called, and a `post_save` receiver runs inside the transaction of the save, before the row is visible to anyone. The reload belongs to changes of the file tree. Data is addressed by a parameter, which every worker resolves against the same table.
 
 ### 3. DI provider for the slug
 
-`wiki.deps.ArticleProvider` claims any parameter annotated as `DArticle[Article]`. It reads `context.url_kwargs.get("slug")`, returns the matching row, raises `Http404` when no row carries that slug, and answers `None` when the call captured no slug at all. The catchall page and both contexts of the edit page use it, so the slug-to-row lookup lives in one place. `static_can_handle` settles the claim from the annotation, so the plan compiler picks the provider once per callable, and `compile_resolve` unpacks the model out of `DArticle[Article]` once per plan, leaving each request the query alone.
+The provider is shared kit code: [`next_dj_examples_shared.slugs`](../_shared/next_dj_examples_shared/slugs.py) declares the marker `DBySlug[T]` and `SlugRowProvider`, which claims any parameter annotated as `DBySlug[Article]`. It reads `context.url_kwargs["slug"]`, returns the matching row, and raises `Http404` when no row carries that slug. The article page, the search preview and the context of the edit page use it, so the slug-to-row lookup lives in one place. `static_can_handle` settles the claim from the annotation, so the plan compiler picks the provider once per callable, and `compile_resolve` unpacks the model out of `DBySlug[Article]` once per plan, leaving each request the query alone. The class registers itself when a page module imports the marker, so the app's [`deps.py`](wiki/deps.py) holds only the `scope` of the edit form below.
 
-The edit form does not go through the provider. A `ModelForm` names the URL kwarg that identifies its row with `Meta.instance_from_url = "slug"`, and the framework loads that row onto `self.instance` when it builds the form, which is what the object-level permission hook in section 8 reads.
+The edit form does not go through the provider. A `ModelForm` names the URL kwarg that identifies its row with `Meta.instance_from_url = "slug"`, and the framework loads that row onto `self.instance` when it builds the form, which is what the object-level permission hook in section 8 reads. The origin of a form post is client input and may be any page of the site, and an origin that captures no `slug` answers `404` like an unknown one, so the edit form never turns into a create form. `TestArticleEditOrigin` pins it. The row loads through `Article.objects.visible_to(scope)`, never unscoped: [`models.py`](wiki/models.py) gives `Article` an `ArticleQuerySet` whose `visible_to` returns every article, and [`deps.py`](wiki/deps.py) registers the visitor as the `scope` with `@current_resolver().dependency("scope")`. Nobody signs in to the wiki and any visitor may edit (section 8), so the lookup is open on purpose and the lock stays the rule. Without either half `manage.py check` reports `next.forms.E026`.
 
 ### 4. Form fields rendered by the shared kit
 
 Both forms declare their widgets as `ComponentWidget("input")` and `ComponentWidget("markdown_textarea", ...)`, so `{{ form.body_md }}` renders shared kit components instead of Django's stock widget HTML. Extra keyword arguments travel as component props: `rows=12` reaches the `textarea` the composite renders. Around each control the shared `field` component supplies the label, the `for_id`, and the error slot.
 
-### 5. Live preview nested inside the field widget
+### 5. A server-rendered preview nested inside the field widget
 
-Neither page registers a preview context and neither template mentions the pane. `ComponentWidget("markdown_textarea")` is the whole wiring: the shared composite renders the plain `textarea` primitive and calls `{% component "markdown_preview" source=value %}` right under it from inside the widget render, so the pane is filled server-side from the bound field value on first paint and on every re-render after a failed submission. The JavaScript layer then wires the textarea to the pane for keystroke updates without round-tripping the server.
+Neither page registers a preview context and neither template mentions the pane. `ComponentWidget("markdown_textarea")` is the whole wiring: the shared composite renders the plain `textarea` primitive and calls `{% component "markdown_preview" source=value %}` right under it from inside the widget render, so the pane is filled server-side from the bound field value on first paint and on every re-render of the form.
 
-`render_markdown` escapes the body before handing it to the Markdown renderer, so inline HTML in an article reaches the page as text while headings, lists, fenced code, and links still resolve. It then rewrites `href` values pointing at `javascript:`, `data:`, or `vbscript:`, which Markdown auto-link parsing otherwise accepts. The co-located `component.mjs` repeats both steps against `marked`, so the pane the browser paints matches the one the server would have sent.
+`render_markdown` is the one place Markdown becomes HTML. It renders the body and then passes the result through an allowlist sanitiser, `nh3`, that keeps a fixed set of tags and attributes and the `http`, `https` and `mailto` schemes, with relative links passing as they are. Everything else is dropped, whatever spelling it arrives in: a `<script>`, an event handler attribute, an `<iframe>`, a `javascript:` target split by a newline or prefixed with a control character, a `data:` image. A blocklist of bad schemes cannot do this, because a browser strips tabs, newlines and leading control characters from a URL before it reads the scheme, so the sanitiser parses the URL the way the browser will. The article page, the search preview and the pane all call this one function, and no second parser runs in the browser.
 
-`markdown_preview` lives in [`examples/_shared/_components/markdown_preview/`](../_shared/_components/markdown_preview/) and `markdown_textarea`, the composite that pairs it with the control, sits beside it. Its `component.py` renders the `source` prop, its co-located `component.mjs` ships the client behaviour, and its `component.css` styles code and pre blocks. A component rendered by a `ComponentWidget` gets the same render frame a page template gets, so the nested calls resolve and the framework auto-discovers their co-located assets and dedupes them into the page slots, `markdown_preview.css` included. This example never names a static path. The server-side render is shared too: `render_markdown` lives in [`examples/_shared/next_dj_examples_shared/markup.py`](../_shared/next_dj_examples_shared/markup.py) and the wiki article page calls it for the published body.
+`markdown_preview` lives in [`examples/_shared/_components/markdown_preview/`](../_shared/_components/markdown_preview/) and `markdown_textarea`, the composite that pairs it with the control, sits beside it. Its `component.py` renders the `source` prop and its `component.css` styles code and pre blocks. A component rendered by a `ComponentWidget` gets the same render frame a page template gets, so the nested calls resolve and the framework auto-discovers their co-located assets and dedupes them into the page slots, `markdown_preview.css` included. This example never names a static path. `render_markdown` lives in [`examples/_shared/next_dj_examples_shared/markup.py`](../_shared/next_dj_examples_shared/markup.py).
 
-The script registers its work through `Next.partial.onMount("[data-markdown-preview]", ...)` rather than a `document.querySelectorAll` scan at load. The runtime runs the callback over the initial DOM and over every subtree it later inserts, so a preview pane that re-renders inside a morphed form is rebound the same way the first render was, with no stale listener left behind by a swap. The callback binds to the control it sits next to, the `data-markdown-source` textarea the composite rendered it under, and remembers that pairing in a `WeakMap`, so a re-render rebinds nothing that is still wired and a form with two Markdown fields keeps two independent panes. The one shell powers both the wiki form and the near-identical multi-tenant note form without hardcoding a field name.
+The pane refreshes through the form's own round trip. Both templates wrap the form in `{% zone "article-form" %}` and declare `{% form "article_create_form" zone="article-form" validate="blur" %}`. When a field loses focus the runtime posts a validate-only request, the server binds the form to the typed values without running `on_valid`, re-renders the zone, and the morph swaps the pane for the HTML the published article will show while the typed text and the caret stay put. The same probe reports a taken or reserved slug before the submit. Without JavaScript the pane shows the first paint and a failed submit repaints it.
 
 ### 6. Slug reservations
 
-`Article.clean()` rejects slugs that collide with file-route prefixes (`docs`, `articles`, `search`, `wiki`). Both forms enforce the same rule plus a uniqueness check against `Article.slug`. A reserved slug re-renders the form with the error message and the live preview pane intact.
+`Article.clean()` rejects slugs that collide with file-route prefixes (`docs`, `articles`, `search`, `wiki`). Both forms enforce the same rule plus a uniqueness check against `Article.slug`. A reserved slug re-renders the form with the error message and the preview of the submitted body.
 
 ### 7. LIKE search across two stores
 
 `wiki/pages/search/page.py` runs two scans for each query. A literal substring match against a curated catalogue surfaces matching file pages. A `Q(title__icontains) | Q(body_md__icontains)` query against `Article` surfaces matching rows. The same template renders both lists side by side inside a `search-results` zone.
 
-The search form carries `data-next-target="search-results"`, `data-next-trigger="input"`, and `data-next-debounce="300"`, so the runtime debounces keystrokes, issues a GET for the `search-results` zone, and morphs the two result lists in place. `page.py` does not change: the same view answers the full page and the zone request, reading `?q=` from `request.GET` either way. The zone is declared `{% zone "search-results" reload="loading" %}`, and [`loading.search-results.djx`](wiki/pages/search/loading.search-results.djx) beside the template holds three skeleton rows. The first paint renders the results whole and ships the skeleton once in a `<template>` after the zone. When a zone GET is still pending 150 ms after it left, the runtime swaps the skeleton in, and the response morphs the real results over it, so a fast answer never flashes and a slow one never leaves stale results on screen. Without the runtime the form is a plain `<form method="get">` and the Search button reloads the page, so a bookmark of `/search/?q=routing` still reproduces the listing.
+The search form carries `data-next-target="search-results"`, `data-next-trigger="input"`, and `data-next-debounce="300"`, so the runtime debounces keystrokes, issues a GET for the `search-results` zone, and morphs the two result lists in place. `page.py` does not change: the same view answers the full page and the zone request, reading `?q=` from `request.GET` either way. The zone is declared `{% zone "search-results" reload="loading" %}`, and [`loading.search-results.djx`](wiki/pages/search/loading.search-results.djx) beside the template holds three skeleton rows. The first paint renders the results whole and ships the skeleton once in a `<template>` after the zone. When a zone GET is still pending 150 ms after it left, the runtime moves the live results into a hidden box that stays in the document and shows the skeleton in their place. Before the response applies, the runtime takes the skeleton out and puts the live results back, so the morph runs over the nodes the page already had and none of them leaves unannounced. A fast answer never flashes, and a slow one never leaves stale results on screen. Without the runtime the form is a plain `<form method="get">` and the Search button reloads the page, so a bookmark of `/search/?q=routing` still reproduces the listing.
 
 ### 8. Object-level edit permission
 
-`Article` carries a `locked` boolean. The edit form in `wiki/pages/articles/edit/[slug]/page.py` declares `has_object_permission(self)`, an object-level hook that the framework resolves like `on_valid` and runs after the form binds, so `self.instance` is the loaded target row. The override reads only what it needs from `self.instance` and returns `not self.instance.locked`. A locked article short-circuits to a bare 403 before validation runs, so there is no form re-render. The create form has no such hook and stays open. Both forms write through [`wiki/services.py`](wiki/services.py), `create_article` and `update_article`, which run `full_clean` before they save, and ask `slug_taken` for the uniqueness message.
+`Article` carries a `locked` boolean. The edit form in `wiki/pages/articles/edit/[slug]/page.py` declares `has_object_permission(self)`, an object-level hook that the framework resolves like `on_valid` and runs after the form binds, so `self.instance` is the loaded target row. The override reads only what it needs from `self.instance` and returns `not self.instance.locked`. A locked article short-circuits to a bare 403 before validation runs, so there is no form re-render. The create form has no such hook and stays open. Both forms write through [`wiki/services.py`](wiki/services.py), `create_article` and `update_article`, which run `full_clean` before they save, and ask `slug_taken` for the uniqueness message. The form's `__init__` also marks every field of a locked article `disabled`, so the editor opens read-only and sends no blur probe the hook would refuse. The disabled fields announce the rule and the hook enforces it.
 
-Nobody signs in to the wiki, so both form pages declare `page.public()`, which says anyone may post to them on purpose, and the lock stays the one rule on an edit. `manage.py check` reports `next.forms.W013` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
+Nobody signs in to the wiki, so both form pages declare `page.public()`, which says anyone may post to them on purpose, and the lock stays the one rule on an edit. `manage.py check` reports `next.forms.W018` for an action nothing guards only in a project that declares access, and the declaration itself is that guard.
 
 ### 9. Free children in the documentation figure
 
@@ -162,15 +155,14 @@ URL                 Name  File                                       Access  Int
 /wiki/<str:slug>/   -     wiki/pages/search/(..)wiki/[slug]/page.py  -       article-peek
 ```
 
-The intercept [`page.py`](wiki/pages/search/%28..%29wiki/%5Bslug%5D/page.py) reads the article through `DArticle[Article]`, the provider of section 3, since the zone request carries the `slug` of the target URL. Its metadata titles the tab `Preview · Routing internals · next.dj Wiki` and the client restores `Search · next.dj Wiki` when the modal closes. The [`template.djx`](wiki/pages/search/%28..%29wiki/%5Bslug%5D/template.djx) wraps the rendered Markdown in `{% zone "article-peek" %}` with no layout around it and ends in a plain link to the article.
+The intercept [`page.py`](wiki/pages/search/%28..%29wiki/%5Bslug%5D/page.py) reads the article through `DBySlug[Article]`, the provider of section 3, since the zone request carries the `slug` of the target URL. Its metadata titles the tab `Preview · Routing internals · next.dj Wiki` and the client restores `Search · next.dj Wiki` when the modal closes. The [`template.djx`](wiki/pages/search/%28..%29wiki/%5Bslug%5D/template.djx) wraps the rendered Markdown in `{% zone "article-peek" %}` with no layout around it and ends in a plain link to the article.
 
 `TestArticlePeek` pins the server side and [`tests/e2e/test_peek.py`](tests/e2e/test_peek.py) drives the modal in a browser, the URL and title on open and close, Back, Escape, reload, the link to the article and a file result that still navigates.
 
 ## Further reading
 
-- [next/urls/manager.py](../../next/urls/manager.py): `RouteManager.reload` emits the `routes_reloaded` signal.
-- [next/urls/backends.py](../../next/urls/backends.py): `FilePageBackend.generate_urls` is the public extension surface.
-- [next/deps/providers.py](../../next/deps/providers.py): DI provider contract used by `ArticleProvider`.
+- [next/urls/backends.py](../../next/urls/backends.py): `FilePageBackend`, the stock file router that serves both stores.
+- [next/deps/providers.py](../../next/deps/providers.py): DI provider contract used by `SlugRowProvider`.
 - [next/pages/metadata/](../../next/pages/metadata/): the metadata chain behind `@page.metadata` and `{% metadata %}`.
 - [next/seo/](../../next/seo/): `@sitemap.items`, `RobotsRule`, and the sitemap backend that lists the page tree.
 - [next/testing/](../../next/testing/): `assert_metadata` and `parse_sitemap`, which the integration tests read the head and the sitemap back through.

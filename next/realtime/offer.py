@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from next.assets.runtime import REALTIME_PAYLOAD_KEY, WS_CHUNK_KEY, payload_entry
 from next.caches import pure_cache
 from next.partial.headers import CONTENT_TYPE
 from next.partial.manager import partial_backend_manager
 from next.partial.stream import PROTOCOL
 from next.ports import ScriptShare
-from next.static.runtime import REALTIME_PAYLOAD_KEY, WS_CHUNK_KEY, payload_entry
 
 from .transports import active_transports
 

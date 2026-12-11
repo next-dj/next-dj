@@ -106,14 +106,13 @@ class TestCachingHeaders:
     """Every finish that writes `Cache-Control` adds to what an earlier one set."""
 
     @pytest.mark.parametrize("case", HEADER_CASES, ids=lambda case: case.id)
-    def test_the_final_headers(self, pages: Path, case: HeaderCase) -> None:
+    def test_the_final_headers(self, pages: Path, case: HeaderCase, client) -> None:
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
             override_next_settings(ROUTER={"ENABLED": True}),
             streaming(),
             boundary_errors("render"),
         ):
-            client = Client()
             response = client.get(f"/{case.page}/", headers=_headers(case, client))
             if response.streaming:
                 b"".join(response.streaming_content)
@@ -124,3 +123,90 @@ class TestCachingHeaders:
         assert response.status_code == case.status
         assert response["Cache-Control"] == case.cache_control
         assert varied == case.vary
+
+
+_GUARD_ANSWERS = """
+from django.http import HttpResponse
+
+from next.pages import context, page
+
+page.public()
+template = "page"
+cache = {"public": True, "max_age": 60}
+
+
+@context("gate", guard=True)
+def gate() -> object:
+    return HttpResponse("guard")
+"""
+_GATED_SHARED = """
+from next.pages import page
+
+page.permission_required("auth.view_user")
+template = "page"
+cache = {"public": True, "s_maxage": 600}
+"""
+
+
+_GUARD_PASSES = """
+from next.pages import context, page
+
+page.public()
+template = "page"
+cache = {"public": True, "max_age": 60}
+
+
+@context("gate", guard=True)
+def gate() -> str:
+    return "open"
+"""
+_OPEN_SHARED = """
+template = "page"
+cache = {"public": True, "max_age": 60}
+"""
+
+
+class TestRefusalCache:
+    """A refused full page is never stored, and a gated page is never shared."""
+
+    def test_a_guard_answer_on_a_full_page_is_never_stored(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _GUARD_ANSWERS)
+        with routed(root):
+            response = NextClient().get("/d/")
+        assert response.status_code == 200
+        assert response.content == b"guard"
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_a_login_refusal_on_a_full_page_is_never_stored(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _GATED_SHARED)
+        with routed(root):
+            response = NextClient().get("/d/")
+        assert response.status_code == 302
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_a_guarded_page_is_sent_private_for_all_its_shared_cache(
+        self, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _GUARD_PASSES)
+        with routed(root):
+            response = NextClient().get("/d/")
+        assert response.status_code == 200
+        assert _directives(response) == {"private", "max-age=60"}
+
+    def test_an_open_page_keeps_its_shared_cache(self, tmp_path: Path) -> None:
+        root = tmp_path / "pages"
+        write_page(root, "d", _OPEN_SHARED)
+        with routed(root):
+            response = NextClient().get("/d/")
+        assert _directives(response) == {"public", "max-age=60"}
+
+
+def _directives(response) -> set[str]:
+    return {part.strip() for part in response["Cache-Control"].split(",")}

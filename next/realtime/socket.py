@@ -17,8 +17,7 @@ from .access import Access, AccessCheck, SocketAccessCheck
 from .attendance import Attendance, Identifier, aattend, aattending
 from .backends import BrokerBackend
 from .binding import opaque_subject, ticket_binding
-from .delivery import atransformed
-from .errors import BrokerConnectionError, InvalidTicketError, PoolFullError
+from .errors import BrokerConnectionError, InvalidTicketError
 from .frames import (
     Close,
     FrameError,
@@ -35,9 +34,10 @@ from .lifecycle import StreamLifecycle, arejected
 from .limits import SocketLimits, TokenBucket, TunnelLimits, heartbeat_seconds
 from .manager import broker_manager
 from .messages import Message, Position
-from .pool import Lease, handler_pool, run_detached
+from .outbox import View, outbox
+from .pool import Lease, handler_pool, worker_pool
 from .replay import acatch_up
-from .roster import counted, subscriber_snapshot
+from .roster import subscriber_snapshot
 from .signals import UnsubscribeReason
 from .tickets import TicketClaims, resolve_claims, resolve_identify, verify_ticket
 from .tunnel import Tunnel
@@ -100,11 +100,11 @@ class Handshake:
     async def from_cookies(cls, cookies: Mapping[str, str]) -> Self | None:
         """Load the ticket binding's credential and live user, or None without one.
 
-        Both reads take one trip to the shared pool, none without a cookie at all.
+        Both reads take one trip to the worker pool, none without a cookie at all.
         """
         if not cookies:
             return None
-        return await run_detached(cls._from_cookies, cookies)
+        return await worker_pool.run(cls._from_cookies, cookies)
 
     @classmethod
     def _from_cookies(cls, cookies: Mapping[str, str]) -> Self | None:
@@ -132,6 +132,8 @@ class SocketClock:
 
 
 _SYSTEM_CLOCK: Final = SocketClock()
+_MIN_UPKEEP: Final = 0.1
+"""The shortest pause between rechecks, so a session read as expired cannot spin."""
 
 
 class _ClosedError(Exception):
@@ -210,6 +212,7 @@ class TopicSocket:
         self._monotonic = clock.monotonic
         self._transform: TopicTransform | None = None
         self._identify: Identifier | None = None
+        self._view: View | None = None
         self._limits = limits if limits is not None else SocketLimits.configured()
         self._tunnel = tunnel if self._limits.tunnel is not None else None
         upstream = self._limits.upstream
@@ -223,6 +226,9 @@ class TopicSocket:
         self._heard = False
         self._reports: set[asyncio.Task[None]] = set()
         self._ready = asyncio.Event()
+        self._leaving = asyncio.Event()
+        self._retry = 0
+        self._done = asyncio.Event()
         self._lifecycle = StreamLifecycle(self, "ws")
 
     async def serve(self, inbound: AsyncIterable[str | bytes]) -> None:
@@ -234,8 +240,20 @@ class TopicSocket:
         try:
             reason = await self._run(inbound)
         finally:
-            await asyncio.gather(*self._reports)
-            await self._lifecycle.aclose(reason)
+            try:
+                await asyncio.gather(*self._reports)
+                await self._lifecycle.aclose(reason)
+            finally:
+                self._done.set()
+
+    async def going_away(self, retry: int) -> None:
+        """Close with 1001 after telling the client to reconnect in `retry` ms.
+
+        Returns once the connection has unwound, its presence left and signals sent.
+        """
+        self._retry = retry
+        self._leaving.set()
+        await self._done.wait()
 
     async def _run(self, inbound: AsyncIterable[str | bytes]) -> UnsubscribeReason:
         """Serve the connection and return why its subscription, if any, ended."""
@@ -245,6 +263,7 @@ class TopicSocket:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._read(inbound, group))
                 group.create_task(self._watch(group))
+                group.create_task(self._stay())
         except* _ClosedError as closed:
             codes.extend(
                 error.code
@@ -285,7 +304,7 @@ class TopicSocket:
             if isinstance(cursor, Position)
         }
         for message in await acatch_up(self._broker, cursors, positions):
-            await self._grant()
+            await self._granted()
             await self._writer.send(await self._frame_for(message))
 
     async def tick(self) -> None:
@@ -311,7 +330,7 @@ class TopicSocket:
         frame = await self._parse(first)
         if not isinstance(frame, Subscribe):
             await self._fail(Close.PROTOCOL)
-        group.create_task(self._deliver(frame))
+        group.create_task(self._deliver(frame, group))
         async for item in stream:
             self._heard = True
             self._pinged_at = None
@@ -380,18 +399,14 @@ class TopicSocket:
     async def _up(self, frame: Up) -> None:
         """Hand an event to its handler within the connection's concurrency, then ack.
 
-        An event past `CONCURRENCY` or the pool threads is refused, never a 4429 strike.
+        Past `CONCURRENCY` it is refused, a sync handler queues within `TIMEOUT`.
         """
         if self._events >= self._limits.upstream.concurrency:
             await self._refuse_up(frame)
             return
         self._events += 1
         with Lease(self._threads, self._free_event):
-            try:
-                error = await self._deliver_up(frame)
-            except PoolFullError:
-                await self._refuse_up(frame)
-                return
+            error = await self._deliver_up(frame)
             if error is not None:
                 await self._rejected(frame, error)
             if frame.id is not None:
@@ -480,7 +495,7 @@ class TopicSocket:
             what=f"tunnel request to {frame.path}",
         )
 
-    async def _deliver(self, frame: Subscribe) -> None:
+    async def _deliver(self, frame: Subscribe, group: asyncio.TaskGroup) -> None:
         """Stream the granted topics in the subscribe, join, catch up, hello order.
 
         The join follows the positions, so its snapshot lands past the hello cursor.
@@ -499,7 +514,8 @@ class TopicSocket:
             )
             positions = await broker.apositions(claims.topics)
             attendance = await self.attend(broker, claims)
-            async with aattending(attendance, subscription) as stream:
+            async with aattending(attendance, subscription, refresh=False) as stream:
+                group.create_task(self._upkeep(attendance))
                 await self.catch_up(subscription, positions)
                 await self._writer.send(
                     frames.hello(
@@ -514,7 +530,7 @@ class TopicSocket:
                 if attendance is not None:
                     await self._snapshots(attendance, claims.topics)
                 async for item in stream:
-                    await self._grant()
+                    await self._granted()
                     if item is None:
                         if self._pinged_at is None:
                             self._pinged_at = self._monotonic()
@@ -571,7 +587,10 @@ class TopicSocket:
             message = subscriber_snapshot(
                 topic, snapshot, identified=identified, now=self._clock()
             )
-            await self._writer.send(await self._frame_for(message))
+            backend = partial_backend_manager.get()
+            await self._writer.send(
+                frames.patches(message, backend, server_time=self._now())
+            )
 
     async def _subscribe(self, frame: Subscribe) -> TicketClaims:
         """Verify the ticket for the handshake session and build its access check."""
@@ -584,6 +603,7 @@ class TopicSocket:
         self.cursor = frame.cursor
         self._transform = transform
         self._identify = None if identify is None else Identifier.of(identify)
+        self._view = None
         self._access = self.access_check(claims, authorizer)
         self._access.bind()
         self._topics = frozenset(claims.topics)
@@ -606,25 +626,48 @@ class TopicSocket:
         )
 
     async def _grant(self) -> None:
+        """Recheck access now if it is due, closing once it was revoked."""
         verdict = await self._access.acheck()
         if verdict is not Access.GRANTED:
             await self._fail(_CLOSE_CODES[verdict])
 
+    async def _granted(self) -> None:
+        """Close once access was revoked, rechecking here only when the timer is late.
+
+        The upkeep timer rechecks as access falls due, so a frame reads the verdict.
+        """
+        if self._access.due or self._access.verdict is not Access.GRANTED:
+            await self._grant()
+
     async def _frame_for(self, message: Message) -> str:
-        """Encode one message for this subscriber, a sync transform run off the loop.
+        """Return the frame of one message, shared with every subscriber of its view.
 
         A subscriber outside identify mode gets presence events without their members.
         """
-        if message.seq and self._transform is not None:
-            result = await atransformed(message, self._transform)
-            if result is None:
-                return frames.skip(message)
-            message = result
-        if self._identify is None:
-            message = counted(message)
-        return frames.patches(
-            message, partial_backend_manager.get(), server_time=self._now()
-        )
+        backend = partial_backend_manager.get()
+        view = self._view
+        if view is None or view.backend is not backend:
+            identified = self._identify is not None
+            view = self._view = View(backend, self._transform, identified)
+        frame = await outbox().frame(message, view, self._now)
+        return frame.text(self._now())
+
+    async def _upkeep(self, attendance: Attendance | None) -> None:
+        """Recheck access as it falls due and touch presence once a heartbeat.
+
+        Both run here, apart from delivery, so neither ever holds back a frame.
+        """
+        while True:
+            await asyncio.sleep(max(self._access.due_in(), _MIN_UPKEEP))
+            await self._grant()
+            if attendance is not None and attendance.due:
+                await attendance.atouch()
+
+    async def _stay(self) -> None:
+        """Wait for `going_away`, then send the reconnect hint and close with 1001."""
+        await self._leaving.wait()
+        await self._writer.send(frames.going_away(self._retry))
+        raise _ClosedError(Close.GOING_AWAY)
 
     async def _watch(self, group: asyncio.TaskGroup) -> None:
         """Drop a peer that stopped reading for a heartbeat or answering for two.
@@ -664,14 +707,12 @@ async def _bounded[T, E](
 ) -> T | E:
     """Await a handler within `limit` seconds, returning the outcome of a failure.
 
-    Only an expired deadline is a timeout, a `PoolFullError` reaches the caller.
+    Only an expired deadline is a timeout, a `TimeoutError` the handler raised fails.
     """
     deadline = asyncio.timeout(limit)
     try:
         async with deadline:
             return await call
-    except PoolFullError:
-        raise
     except TimeoutError:
         if not deadline.expired():
             logger.exception("Realtime %s failed", what)

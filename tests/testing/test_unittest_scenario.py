@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from django.dispatch import Signal
 
-from next.testing import SignalRecorder, clear_loaded_dirs, eager_load_pages
+from next.testing import SignalRecorder, eager_load_pages, reset_loaded_pages
 
 
 class SignalRecorderUnittestScenario(TestCase):
@@ -25,7 +25,7 @@ class EagerLoaderUnittestScenario(TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp_path = Path(self._tmp.name)
-        clear_loaded_dirs()
+        reset_loaded_pages()
 
     def test_loads_pages_from_tmp_dir(self) -> None:
         page = self.tmp_path / "page.py"

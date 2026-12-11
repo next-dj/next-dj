@@ -7,6 +7,9 @@ area first, and lifecycle participants open their blocks in this order.
 from types import ModuleType
 from typing import Final
 
+from django.core.signals import request_started
+
+from next.assets.manifest import manifest as assets
 from next.boundaries.manifest import manifest as boundaries
 from next.bridge.manifest import manifest as bridge
 from next.components.manifest import manifest as components
@@ -15,6 +18,7 @@ from next.conf.manifest import manifest as conf
 from next.consent.manifest import manifest as consent
 from next.defer.manifest import manifest as defer
 from next.deps.manifest import manifest as deps
+from next.diagnostics import watch_request
 from next.forms.manifest import manifest as forms
 from next.manifest import Manifest
 from next.pages.manifest import manifest as pages
@@ -26,23 +30,18 @@ from next.scripts.manifest import manifest as scripts
 from next.seo.manifest import manifest as seo
 from next.server.manifest import manifest as server
 from next.site.manifest import manifest as site
-from next.static.manifest import manifest as static
 from next.transactions.manifest import manifest as transactions
 from next.urls.manifest import manifest as urls
 from next.views.manifest import manifest as views
 
-from . import codes, staticfiles, templates
+from . import codes
 
 
-ROOT: Final = Manifest("next")
+ROOT: Final = Manifest("next", connects=((request_started, watch_request),))
 """The flat modules at the root of the package, whose memos attach to their sources."""
 
-APPS: Final = Manifest(
-    "apps",
-    setting_changed=(staticfiles.reinstall_finders, templates.reinstall_builtins),
-    codes=codes,
-)
-"""The hooks of the app itself, reinstalled last, and the codes of its checks."""
+APPS: Final = Manifest("apps", codes=codes)
+"""The codes of the checks of the app itself."""
 
 MANIFESTS: Final[tuple[Manifest, ...]] = (
     conf,
@@ -56,7 +55,7 @@ MANIFESTS: Final[tuple[Manifest, ...]] = (
     boundaries,
     components,
     pages,
-    static,
+    assets,
     forms,
     urls,
     partial,

@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 
 from django.utils.functional import Promise, lazy
 
+from next.conf.shapes import is_int
 from next.pages.errors import PageMetadataShapeError
-from next.utils import WEB_SCHEMES, is_int
+from next.utils import WEB_SCHEMES
 
 from .dicts import LinkDict, Text, Url
 from .ld import Node, iter_json, json_problem

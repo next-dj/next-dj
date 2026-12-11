@@ -77,11 +77,13 @@ class TestSitesFramework:
         assert request_origin(request) == Origin("http", "testserver")
 
     @override_settings(SITE_ID=1)
-    def test_the_sitemap_lists_on_the_site_domain(self, site_model, tmp_path) -> None:
+    def test_the_sitemap_lists_on_the_site_domain(
+        self, site_model, tmp_path, client
+    ) -> None:
         site_model.objects.create(id=1, domain="sites.example", name="Sites")
         root = write_tree(tmp_path / "pages", pages=("about",), sitemap="")
         with routed(root):
-            response = Client().get("/sitemap.xml")
+            response = client.get("/sitemap.xml")
         assert response.status_code == 200
         assert [url.loc for url in parse_sitemap(response)] == [
             "http://sites.example/about/"

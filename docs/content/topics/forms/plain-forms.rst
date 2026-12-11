@@ -29,12 +29,16 @@ See :doc:`actions` for the registration rules.
 .. code-block:: python
    :caption: obs/forms.py, auto-registered as ``window_filter_form`` (shared)
 
-   import next.forms
+   from next.forms import ChoiceField, Form
 
-   class WindowFilterForm(next.forms.Form):
-       window = next.forms.ChoiceField(choices=WINDOW_CHOICES)
+   class WindowFilterForm(Form):
+       window = ChoiceField(choices=WINDOW_CHOICES)
+
+       class Meta:
+           public = True
 
 A form declared in ``forms.py`` takes ``shared`` scope and is reachable from any template by its derived name.
+It answers no page rule, so its ``Meta.public = True`` states that anyone may post it, see :ref:`topics-forms-actions-guards`.
 See :doc:`actions` for the full scope rules.
 
 .. code-block:: jinja
@@ -59,10 +63,13 @@ A filter form, for example, redirects with the picked value on the query string.
 
    from django.http import HttpRequest, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import ChoiceField, Form
 
-   class WindowFilterForm(next.forms.Form):
-       window = next.forms.ChoiceField(choices=WINDOW_CHOICES)
+   class WindowFilterForm(Form):
+       window = ChoiceField(choices=WINDOW_CHOICES)
+
+       class Meta:
+           public = True
 
        def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
            chosen = self.cleaned_data["window"]
@@ -78,10 +85,10 @@ The bulk form below declares ``enabled_names`` with an empty choice list, so a `
 
    from django.http import HttpRequest, HttpResponseRedirect
 
-   import next.forms
+   from next.forms import Form, MultipleChoiceField
 
-   class BulkToggleForm(next.forms.Form):
-       enabled_names = next.forms.MultipleChoiceField(required=False)
+   class BulkToggleForm(Form):
+       enabled_names = MultipleChoiceField(required=False)
 
        def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
            enabled_names = set(self.cleaned_data["enabled_names"])
@@ -114,11 +121,14 @@ Without it the control resets to the first choice on every render and shows a fi
 .. code-block:: python
    :caption: obs/forms.py, pre-select the current window
 
-   import next.forms
+   from next.forms import ChoiceField, Form
    from next.urls import DQuery
 
-   class WindowFilterForm(next.forms.Form):
-       window = next.forms.ChoiceField(choices=WINDOW_CHOICES)
+   class WindowFilterForm(Form):
+       window = ChoiceField(choices=WINDOW_CHOICES)
+
+       class Meta:
+           public = True
 
        @classmethod
        def get_initial(cls, window: DQuery[str] = "7d") -> dict:
@@ -141,10 +151,10 @@ Call ``super().__init__`` first, then rewrite the field's ``choices`` or ``query
 .. code-block:: python
    :caption: flags/pages/admin/page.py, choices from current flag names
 
-   import next.forms
+   from next.forms import Form, MultipleChoiceField
 
-   class BulkToggleForm(next.forms.Form):
-       enabled_names = next.forms.MultipleChoiceField(required=False)
+   class BulkToggleForm(Form):
+       enabled_names = MultipleChoiceField(required=False)
 
        def __init__(self, *args, **kwargs):
            super().__init__(*args, **kwargs)
@@ -157,11 +167,14 @@ The same pattern narrows a ``ModelChoiceField`` queryset to the submitted parent
 .. code-block:: python
    :caption: polls/forms.py, narrow the queryset on binding
 
-   import next.forms
+   from next.forms import Form, ModelChoiceField
 
-   class VoteForm(next.forms.Form):
-       poll = next.forms.ModelChoiceField(queryset=Poll.objects.all())
-       choice = next.forms.ModelChoiceField(queryset=Choice.objects.none())
+   class VoteForm(Form):
+       poll = ModelChoiceField(queryset=Poll.objects.all())
+       choice = ModelChoiceField(queryset=Choice.objects.none())
+
+       class Meta:
+           public = True
 
        def __init__(self, *args, **kwargs):
            super().__init__(*args, **kwargs)

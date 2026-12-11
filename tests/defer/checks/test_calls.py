@@ -3,6 +3,7 @@ from unittest import mock
 
 import pytest
 
+from next import djx
 from next.defer.checks import calls
 from next.defer.checks.calls import (
     check_client_calls,
@@ -12,6 +13,7 @@ from next.defer.checks.calls import (
     deferred_components,
     mints_tokens,
 )
+from next.pages.checks.composed import component_templates
 from tests.support.access import COMPONENTS
 from tests.support.checks import run_check, write_files
 from tests.support.trees import routed
@@ -584,7 +586,7 @@ class TestPropTypes:
         )
 
 
-def test_every_component_template_compiles_once_a_run(
+def test_every_component_template_compiles_once_a_run_across_areas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _tree(
@@ -596,16 +598,17 @@ def test_every_component_template_compiles_once_a_run(
         },
     )
     compiled: list[str] = []
-    template = calls.Template
+    template = djx.Template
 
-    def counting(source: str) -> object:
+    def counting(source: str, *args: object, **kwargs: object) -> object:
         compiled.append(source)
-        return template(source)
+        return template(source, *args, **kwargs)
 
-    monkeypatch.setattr(calls, "Template", counting)
+    monkeypatch.setattr(djx, "Template", counting)
     with routed(root, COMPONENT_BACKENDS=COMPONENTS):
         for check in (check_client_calls, check_prop_types, check_declared_props):
             check(None)
         assert mints_tokens()
+        assert component_templates()
     assert compiled
     assert len(compiled) == len(set(compiled))

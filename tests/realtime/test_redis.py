@@ -15,11 +15,13 @@ import redis.asyncio
 from django.core.exceptions import ImproperlyConfigured
 from redis.crc import key_slot
 
+from next.caches import FORK
 from next.partial import Patches
 from next.realtime import BrokerConnectionError, Position, Presence, RedisBroker
-from next.realtime.redis import broker as broker_module, pubsub as pubsub_module
+from next.realtime.redis import pubsub as pubsub_module
 from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS
 from tests.support.realtime import message_payload, refresh_envelope, silent_schedule
+from tests.support.waits import until_loop
 
 
 class _Clients:
@@ -129,7 +131,7 @@ def test_redis_publish_uses_registered_script_with_counter_and_log_keys(
         "next:log:{poll:1}",
         "next:topic:poll:1",
     )
-    assert keys_and_args[-2:] == ("100", "300000")
+    assert keys_and_args[-3:] == ("100", "300000", "0")
 
 
 def test_redis_client_options_enable_health_checks_and_keepalive(clients) -> None:
@@ -260,21 +262,20 @@ def test_redis_sync_pool_exhaustion_logs_a_warning(clients, caplog) -> None:
     assert caplog.records[-1].levelname == "WARNING"
 
 
-def test_redis_async_pool_exhaustion_logs_a_warning(clients, caplog) -> None:
-    backend = _FakeServerBroker(
-        fakeredis.FakeServer(),
-        {"OPTIONS": {"CLIENT": {"max_connections": 1, "health_check_interval": 0}}},
-    )
+def test_redis_streams_of_one_loop_share_one_stream_connection(clients) -> None:
+    backend = _stream_pool_broker(SUBSCRIBE_MAX_CONNECTIONS=1)
 
     async def scenario() -> None:
-        async with backend.asubscribe(["poll:1"], timeout=0.05):
-            with pytest.raises(BrokerConnectionError):
-                async with backend.asubscribe(["poll:2"], timeout=0.05):
-                    pass
+        async with (
+            backend.asubscribe(["poll:1"], timeout=1) as first,
+            backend.asubscribe(["poll:1", "poll:2"], timeout=1) as second,
+        ):
+            message = await backend.apublish("poll:1", refresh_envelope())
+            assert await anext(first) is await anext(second)
+            assert message.seq == 1
         await backend.aclose()
 
     asyncio.run(scenario())
-    assert "subscription pool is exhausted" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -359,7 +360,7 @@ def test_redis_async_subscribe_failure_closes_pubsub(clients, error, expected) -
         with pytest.raises(expected):
             async with backend.asubscribe(["room"], timeout=0.01):
                 pytest.fail("A failed subscription cannot enter the context")
-        pubsub.aclose.assert_awaited_once_with()
+        await until_loop(lambda: pubsub.aclose.await_count == 1)
 
     asyncio.run(scenario())
 
@@ -435,12 +436,17 @@ def test_redis_confirm_without_ack_raises_connection_error(
         pubsub_module.confirm(_scripted_pubsub([]), ("next:topic:a",))
 
     async def scenario() -> None:
-        pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
-        pubsub.get_message.return_value = None
+        feed = _feed(RedisBroker(), AsyncMock(spec=redis.asyncio.client.PubSub))
         with pytest.raises(BrokerConnectionError, match="confirm"):
-            await pubsub_module.aconfirm(pubsub, ("next:topic:a",))
+            await feed.listen(("a",))
 
     asyncio.run(scenario())
+
+
+def _feed(backend: RedisBroker, pubsub: object, probe: float = 0.01):
+    return pubsub_module.RedisFeed(
+        pubsub, backend._channel, probe=probe, failures=backend._failures
+    )
 
 
 def test_redis_async_confirm_message_between_acks_is_yielded_first(clients) -> None:
@@ -455,13 +461,46 @@ def test_redis_async_confirm_message_between_acks_is_yielded_first(clients) -> N
     pubsub.ping = AsyncMock(spec=redis.asyncio.client.PubSub.ping)
 
     async def scenario() -> None:
-        buffered = await pubsub_module.aconfirm(
-            pubsub, ("next:topic:a", "next:topic:b")
-        )
-        assert [message.seq for message in buffered] == [7]
-        messages = pubsub_module.amessages(pubsub, buffered, 0.01, backend._failures)
-        assert (await anext(messages)).seq == 7
-        assert await anext(messages) is None
+        feed = _feed(backend, pubsub)
+        listening = asyncio.ensure_future(feed.listen(("a", "b")))
+        await asyncio.sleep(0)
+        [early] = await feed.receive()
+        assert early.seq == 7
+        assert await feed.receive() == ()
+        await listening
+        pubsub.subscribe.assert_awaited_once_with("next:topic:a", "next:topic:b")
+
+    asyncio.run(scenario())
+
+
+def test_redis_feed_reads_a_stray_acknowledgement_as_a_reconnect(clients) -> None:
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+    pubsub.get_message.return_value = {"type": "subscribe", "channel": "x"}
+
+    async def scenario() -> None:
+        feed = _feed(RedisBroker(), pubsub)
+        feed._started.set()
+        with pytest.raises(BrokerConnectionError, match="reconnected"):
+            await feed.receive()
+
+    asyncio.run(scenario())
+
+
+def test_redis_feed_close_fails_the_listens_still_waiting(clients) -> None:
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+
+    async def scenario() -> None:
+        pubsub.unsubscribe = AsyncMock()
+        feed = _feed(RedisBroker(), pubsub)
+        listening = asyncio.ensure_future(feed.listen(("a", "a")))
+        await asyncio.sleep(0)
+        feed._confirm("next:topic:a")
+        await feed.aclose()
+        with pytest.raises(BrokerConnectionError, match="closed"):
+            await listening
+        await feed.unlisten(("a",))
+        pubsub.unsubscribe.assert_awaited_once_with("next:topic:a")
+        pubsub.aclose.assert_awaited_once_with()
 
     asyncio.run(scenario())
 
@@ -478,6 +517,12 @@ def test_redis_sync_subscription_reconnect_raises_connection_error(
             next(messages)
 
 
+async def _drain(messages) -> None:
+    async with asyncio.timeout(5):
+        while True:
+            await anext(messages)
+
+
 def test_redis_async_subscription_reconnect_raises_connection_error(clients) -> None:
     backend = RedisBroker()
 
@@ -487,7 +532,7 @@ def test_redis_async_subscription_reconnect_raises_connection_error(clients) -> 
             _, subscriber = clients.created
             await subscriber.connection_pool.disconnect()
             with pytest.raises(BrokerConnectionError, match="reconnected"):
-                await anext(messages)
+                await _drain(messages)
 
     asyncio.run(scenario())
 
@@ -515,11 +560,12 @@ def test_redis_async_unanswered_liveness_probe_raises_connection_error(clients) 
     pubsub.ping = AsyncMock(spec=redis.asyncio.client.PubSub.ping)
 
     async def scenario() -> None:
-        messages = pubsub_module.amessages(pubsub, [], 0.01, backend._failures)
-        assert await anext(messages) is None
+        feed = _feed(backend, pubsub)
+        feed._started.set()
+        assert await feed.receive() == ()
         pubsub.ping.assert_awaited_once_with(pubsub_module._LIVENESS)
         with pytest.raises(BrokerConnectionError, match="stopped answering"):
-            await anext(messages)
+            await feed.receive()
 
     asyncio.run(scenario())
 
@@ -803,8 +849,10 @@ def test_async_loop_and_setup_wrap_redis_transport_errors(clients, failure) -> N
     async def scenario() -> None:
         pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
         pubsub.get_message.side_effect = failure
+        reading = _feed(backend, pubsub)
+        reading._started.set()
         with pytest.raises(BrokerConnectionError) as caught:
-            await anext(pubsub_module.amessages(pubsub, [], 0.01, backend._failures))
+            await reading.receive()
         assert caught.value.__cause__ is failure
 
         probing = AsyncMock(spec=redis.asyncio.client.PubSub)
@@ -812,14 +860,16 @@ def test_async_loop_and_setup_wrap_redis_transport_errors(clients, failure) -> N
         probing.ping = AsyncMock(
             spec=redis.asyncio.client.PubSub.ping, side_effect=failure
         )
+        probe = _feed(backend, probing, probe=0.0)
+        probe._started.set()
         with pytest.raises(BrokerConnectionError):
-            await anext(pubsub_module.amessages(probing, [], 0.0, backend._failures))
+            await probe.receive()
 
         clients.async_pubsub = pubsub
         with pytest.raises(BrokerConnectionError):
             async with backend.asubscribe(["poll:1"], timeout=0.01):
                 pytest.fail("A failed subscription cannot enter the context")
-        pubsub.aclose.assert_awaited_once_with()
+        await until_loop(lambda: pubsub.aclose.await_count == 1)
 
     asyncio.run(scenario())
 
@@ -885,10 +935,8 @@ def test_redis_forked_child_forgets_parent_async_clients(clients) -> None:
 
     loop = asyncio.new_event_loop()
     loop.run_until_complete(use())
-    parent_lock = backend._async_lock
     assert len(backend._async_clients) == 1
-    broker_module._forget_async_clients()
-    assert backend._async_lock is not parent_lock
+    FORK.move()
     assert len(backend._async_clients) == 0
     asyncio.run(use())
     assert len(clients.created) == 4
@@ -955,8 +1003,8 @@ def _stream_pool_broker(**options: object) -> _FakeServerBroker:
     )
 
 
-def test_redis_full_stream_pool_refuses_a_stream_and_keeps_publishing(caplog) -> None:
-    backend = _stream_pool_broker()
+def test_redis_hundreds_of_streams_hold_one_connection_and_keep_publishing() -> None:
+    backend = _stream_pool_broker(SUBSCRIBE_MAX_CONNECTIONS=1)
 
     async def scenario() -> None:
         async with AsyncExitStack() as stack:
@@ -964,26 +1012,17 @@ def test_redis_full_stream_pool_refuses_a_stream_and_keeps_publishing(caplog) ->
                 await stack.enter_async_context(
                     backend.asubscribe([f"poll:{index}"], timeout=0.05)
                 )
-                for index in range(100)
+                for index in range(150)
             ]
-            with pytest.raises(BrokerConnectionError) as caught:
-                async with backend.asubscribe(["poll:late"], timeout=0.05):
-                    pass
-            assert isinstance(
-                caught.value.__cause__, redis.exceptions.MaxConnectionsError
-            )
-            assert "SUBSCRIBE_MAX_CONNECTIONS" in str(caught.value)
+            assert len(backend.hubs.get().topics) == 150
             message = await backend.apublish("poll:0", refresh_envelope())
             assert await anext(streams[0]) == message
-            assert await backend.apositions(["poll:0"]) == {
-                "poll:0": Position(message.epoch, 1)
-            }
             replayed = await backend.areplay("poll:0", Position(message.epoch, 0))
             assert replayed.messages == (message,)
+        await until_loop(lambda: not backend.hubs.get().topics)
         await backend.aclose()
 
     asyncio.run(scenario())
-    assert "subscription pool is exhausted" in caplog.text
 
 
 def test_redis_full_sync_stream_pool_refuses_a_stream_and_keeps_publishing() -> None:
@@ -1042,5 +1081,23 @@ def test_redis_loop_client_closes_the_stream_pool_after_a_failed_close(clients) 
             await broken.aclose()
         closing.aclose.assert_awaited_once_with()
         await backend.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_redis_feed_skips_the_acknowledgement_of_a_listen_that_gave_up(
+    clients, monkeypatch
+) -> None:
+    monkeypatch.setattr(pubsub_module, "_SUBSCRIBE_TIMEOUT", 0.01)
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+
+    async def scenario() -> None:
+        feed = _feed(RedisBroker(), pubsub)
+        for _ in range(2):
+            with pytest.raises(BrokerConnectionError, match="confirm"):
+                await feed.listen(("a",))
+        feed._confirm("next:topic:a")
+        await feed.aclose()
+        assert feed._confirming == {}
 
     asyncio.run(scenario())

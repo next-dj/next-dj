@@ -24,7 +24,6 @@ from .manager import (
     components_manager,
     register_components_folder_from_router_walk,
 )
-from .modules import ModuleCache, ModuleLoader
 from .registry import ComponentRegistry, ComponentVisibilityResolver
 from .renderers import (
     CachedComponentTemplateLoader,
@@ -60,8 +59,6 @@ __all__ = [
     "CompositeComponentRenderer",
     "ContextFunction",
     "FileComponentsBackend",
-    "ModuleCache",
-    "ModuleLoader",
     "SimpleComponentRenderer",
     "checks",
     "collect_visible_components",

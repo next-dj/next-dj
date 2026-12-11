@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
 from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpResponse
 
 
 if TYPE_CHECKING:
@@ -18,13 +19,14 @@ if TYPE_CHECKING:
     from django.http import HttpRequest
     from django.http.response import HttpResponseBase
     from django.template import Context
+    from django.template.base import NodeList, Parser
     from django.urls import URLPattern
 
+    from next.assets import AssetCollector
     from next.boundaries.calls import DeferredCall
     from next.components.info import ComponentInfo
     from next.components.trip import TripInput
     from next.pages import Page
-    from next.static import StaticCollector
     from next.urls import PageBackend, RouteManager, URLPatternParser
     from next.utils import PageRoot
 
@@ -114,27 +116,27 @@ class PageViews(Protocol):
         """Return the view of the page at `file_path`, `None` when it has no body."""
 
 
-class StaticAssets(Protocol):
-    """The static-manager surface one page render calls.
+class Assets(Protocol):
+    """The asset-manager surface one page render calls.
 
-    `next.static` imports `next.pages`, so the render path reaches back through this.
+    `next.assets` imports `next.pages`, so the render path reaches back through this.
     """
 
-    def create_collector(self) -> StaticCollector:
+    def create_collector(self) -> AssetCollector:
         """Return a fresh sink for the assets one render references."""
 
-    def discover_page_assets(self, file_path: Path, collector: StaticCollector) -> None:
+    def discover_page_assets(self, file_path: Path, collector: AssetCollector) -> None:
         """Collect the assets co-located with one page."""
 
     def collect_component_assets(
-        self, info: ComponentInfo, collector: StaticCollector | None
+        self, info: ComponentInfo, collector: AssetCollector | None
     ) -> None:
         """Collect the assets co-located with one composite component."""
 
     def inject(
         self,
         html: str,
-        collector: StaticCollector,
+        collector: AssetCollector,
         *,
         page_path: Path,
         request: HttpRequest | None,
@@ -180,7 +182,7 @@ class ScriptRender(Protocol):
         """Return the `page.py` the render belongs to, `None` outside a page."""
 
     @property
-    def collector(self) -> StaticCollector:
+    def collector(self) -> AssetCollector:
         """Return the collector holding the assets and notes of the render."""
 
     @property
@@ -228,7 +230,7 @@ class ScriptShare:
 class PageScripts(Protocol):
     """One area's part in the head, init payload and bundles of every page render.
 
-    `next.static` sits below the features, so the injector reads them through this.
+    `next.assets` sits below the features, so the injector reads them through this.
     """
 
     @property
@@ -321,7 +323,7 @@ class DeferralSink(Protocol):
         self,
         render: Callable[[], str],
         *,
-        collector: StaticCollector | None,
+        collector: AssetCollector | None,
         request: HttpRequest | None,
         context: MutableMapping[str, object] | None = None,
     ) -> str:
@@ -356,43 +358,77 @@ class ZoneMarking(Protocol):
     `next.router` sits above `next.forms`, so the action dispatch reaches it here.
     """
 
-    def __call__(self, request: HttpRequest, /) -> AbstractContextManager[None]:
-        """Return the block whose zone HTML is marked for the page of the form."""
+    def __call__(
+        self, request: HttpRequest, path: str | None = None, /
+    ) -> AbstractContextManager[None]:
+        """Return the block marking zone HTML for `path`, else for the form's page."""
 
 
-class LayerLoading(Protocol):
-    """Stashes the loading UI of each layer zone the links of a rendered page open.
+class PendingAnswer(Protocol):
+    """Answers a submission whose first run under the same key is still under way.
 
-    `next.partial` sits above `next.static`, so the injector reaches it here.
+    `next.partial` sits above `next.forms`, so the action dispatch reaches it here.
     """
 
+    def __call__(self, request: HttpRequest, /) -> HttpResponse:
+        """Return the envelope that changes nothing, which the client applies as is."""
+
+
+class PagePass(Protocol):
+    """Rewrites the HTML of a page render before its collector is final.
+
+    `next.assets` sits below the features, so the injector runs them through this.
+    """
+
+    @property
+    def name(self) -> str:
+        """Return the name the list keys the pass by."""
+
+    @property
+    def priority(self) -> int:
+        """Return the rank the injector runs it by, the lowest first."""
+
     def __call__(
-        self, html: str, collector: StaticCollector, request: HttpRequest | None, /
+        self, html: str, collector: AssetCollector, request: HttpRequest | None, /
     ) -> str:
-        """Return `html` with the loading UI of each layer zone its links open."""
+        """Return `html` rewritten, the assets its additions need in `collector`."""
+
+
+class TemplatePass(Protocol):
+    """Rewrites the nodes of a held framework template while it compiles.
+
+    `next.views` sits above the kernel that compiles templates, so they run it here.
+    """
+
+    def __call__(self, nodelist: NodeList, parser: Parser, /) -> None:
+        """Rewrite `nodelist`, noting what it found under its key in `extra_data`."""
 
 
 action_owners_slot = PortSlot["ActionOwners"]("action owners port")
 deferrals_slot = PortSlot["DeferralSink"]("deferrals port")
 form_routes_slot = PortSlot["FormRoutes"]("form routes port")
-layer_loading_slot = PortSlot["LayerLoading"]("layer loading port")
 page_scan_slot = PortSlot["PageScan"]("page scan port")
 page_views_slot = PortSlot["PageViews"]("page views port")
 route_access_slot = PortSlot["RouteAccess"]("route access port")
 router_stamp_slot = PortSlot["RouterStamp"]("router stamp port")
 zone_marking_slot = PortSlot["ZoneMarking"]("zone marking port")
+pending_answer_slot = PortSlot["PendingAnswer"]("pending answer port")
 seo_routes_slot = PortSlot["SeoRoutes"]("seo routes port")
 server_load_slot = PortSlot["ServerLoad"]("server load port")
-static_assets_slot = PortSlot["StaticAssets"]("static assets port")
+assets_slot = PortSlot["Assets"]("assets port")
+template_pass_slot = PortSlot["TemplatePass"]("template pass port")
 
 page_scripts = PortList["PageScripts"]()
 """The providers of every page head and init payload, ranked."""
+
+page_passes = PortList["PagePass"]()
+"""The passes rewriting every page render before its collector is final, ranked."""
 
 
 def render_deferred(
     render: Callable[[], str],
     *,
-    collector: StaticCollector | None,
+    collector: AssetCollector | None,
     request: HttpRequest | None,
     context: MutableMapping[str, object] | None = None,
 ) -> str:
@@ -406,18 +442,16 @@ def render_deferred(
     return sink.assembled(render, collector=collector, request=request, context=context)
 
 
-def stash_layer_loading(
-    html: str, collector: StaticCollector, request: HttpRequest | None
-) -> str:
-    """Return `html` through the bound layer loading pass, unchanged when unbound."""
-    loading = layer_loading_slot.peek()
-    return html if loading is None else loading(html, collector, request)
-
-
 def stamp_router(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
     """Set the client router directives through the bound stamp, none when unbound."""
     stamp = router_stamp_slot.peek()
     return response if stamp is None else stamp(response, request)
+
+
+def pending_answer(request: HttpRequest) -> HttpResponse:
+    """Return the bound protocol's answer to a pending submission, empty unbound."""
+    answer = pending_answer_slot.peek()
+    return HttpResponse(b"") if answer is None else answer(request)
 
 
 def server_backlog() -> float | None:
@@ -426,20 +460,24 @@ def server_backlog() -> float | None:
     return None if load is None else load.backlog()
 
 
-def marked_zones(request: HttpRequest) -> AbstractContextManager[None]:
-    """Return the block the bound zone marking opens, a plain one when unbound."""
+def marked_zones(
+    request: HttpRequest, path: str | None = None
+) -> AbstractContextManager[None]:
+    """Return the block the bound zone marking opens for `path`, plain when unbound."""
     marking = zone_marking_slot.peek()
-    return nullcontext() if marking is None else marking(request)
+    return nullcontext() if marking is None else marking(request, path)
 
 
 __all__ = [
     "ActionOwners",
+    "Assets",
     "DeferralSink",
     "FormRoutes",
-    "LayerLoading",
+    "PagePass",
     "PageScan",
     "PageScripts",
     "PageViews",
+    "PendingAnswer",
     "PortList",
     "PortSlot",
     "Ranked",
@@ -449,16 +487,19 @@ __all__ = [
     "ScriptShare",
     "SeoRoutes",
     "ServerLoad",
-    "StaticAssets",
+    "TemplatePass",
     "ZoneMarking",
     "action_owners_slot",
+    "assets_slot",
     "deferrals_slot",
     "form_routes_slot",
-    "layer_loading_slot",
     "marked_zones",
+    "page_passes",
     "page_scan_slot",
     "page_scripts",
     "page_views_slot",
+    "pending_answer",
+    "pending_answer_slot",
     "render_deferred",
     "route_access_slot",
     "router_stamp_slot",
@@ -466,7 +507,6 @@ __all__ = [
     "server_backlog",
     "server_load_slot",
     "stamp_router",
-    "stash_layer_loading",
-    "static_assets_slot",
+    "template_pass_slot",
     "zone_marking_slot",
 ]

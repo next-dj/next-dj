@@ -1,6 +1,7 @@
 import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from myapp.models import Item
 from myapp.permissions import is_owner, is_signed_in
 from myapp.services import create_item, rename_item
@@ -13,14 +14,37 @@ from next.testing import capture_signals
 pytestmark = pytest.mark.django_db
 
 
+def _create_then_fail(user) -> None:
+    with transaction.atomic():
+        create_item(user, title="First")
+        raise RuntimeError
+
+
 class TestCreateItem:
     def test_the_item_belongs_to_the_user(self, alice) -> None:
         assert create_item(alice, title="First").owner == alice
 
-    def test_the_new_item_is_announced(self, alice) -> None:
+    def test_the_new_item_is_announced_once_it_commits(
+        self, alice, django_capture_on_commit_callbacks
+    ) -> None:
         with capture_signals(item_created) as recorder:
-            item = create_item(alice, title="First")
-        assert [event.kwargs["item"] for event in recorder] == [item]
+            with django_capture_on_commit_callbacks(execute=True):
+                item = create_item(alice, title="First")
+                assert list(recorder) == []
+            assert [event.kwargs["item"] for event in recorder] == [item]
+
+    def test_a_rolled_back_item_is_never_announced(
+        self, alice, django_capture_on_commit_callbacks
+    ) -> None:
+        with (
+            capture_signals(item_created) as recorder,
+            django_capture_on_commit_callbacks(execute=True) as callbacks,
+            pytest.raises(RuntimeError),
+        ):
+            _create_then_fail(alice)
+        assert callbacks == []
+        assert list(recorder) == []
+        assert not Item.objects.exists()
 
     def test_an_empty_title_is_refused(self, alice) -> None:
         with pytest.raises(ValidationError):

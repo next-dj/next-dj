@@ -223,7 +223,7 @@ class TestComposedTemplateCache:
         page_file = tmp_path / "page.py"
         page_file.write_text(
             "def render(request, module, body, template, start):\n"
-            "    return f'<p>{module} {body} {template} {start}</p>'\n"
+            "    return f'{module} {body} {template} {start}'\n"
         )
         view = unified_view(page_instance, page_file)
 
@@ -231,7 +231,7 @@ class TestComposedTemplateCache:
             build_page_request(), module="m", body="b", template="t", start="s"
         )
 
-        assert b"<p>m b t s</p>" in response.content
+        assert b"m b t s" in response.content
 
 
 class TestLayoutSkeletonCache:

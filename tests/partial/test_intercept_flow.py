@@ -16,11 +16,11 @@ from next.deps.objects import SCOPE_DEPENDENCY
 from next.diagnostics import reset_failure_logs
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.intercept import Intercept, intercepts
+from next.pages import access as pages_access
 from next.pages.errors import PageModuleImportError
 from next.partial import (
     ForeignPageNotAuthorizedError,
     Patches,
-    intercept as partial_intercept,
     patches as patches_module,
 )
 from next.partial.errors import UnknownZoneError
@@ -223,14 +223,14 @@ class TestAdmission:
         assert response.status_code == 403
         assert not response.has_header("ETag")
 
-    def test_a_target_403_on_a_zone_get_stays_bare(self, root: Path) -> None:
+    def test_a_target_403_on_a_zone_get_is_never_stored(self, root: Path) -> None:
         _site(root, target="view")
 
         with routed(root):
             response = _peek(_client("visitor"))
 
         assert response.status_code == 403
-        assert "no-store" not in response.get("Cache-Control", "")
+        assert _directives(response) >= _NO_STORE
         assert "X-Next-Zone" not in response.get("Vary", "")
 
     def test_the_denial_of_an_intercept_leaks_none_of_its_zone(
@@ -768,20 +768,22 @@ class TestForms:
     ) -> None:
         self._modal(root, intercept="add")
         served = root / "(.)photo" / "[int:pk]" / "page.py"
-        checked: list[Path] = []
-        original = partial_intercept.refusal
+        checked: list[object] = []
+        original = pages_access.enforce
 
-        def spy(page_path, *args, **kwargs):
-            checked.append(page_path)
-            return original(page_path, *args, **kwargs)
+        def spy(rule, *args, **kwargs):
+            checked.append(rule)
+            return original(rule, *args, **kwargs)
 
-        monkeypatch.setattr(partial_intercept, "refusal", spy)
+        monkeypatch.setattr(pages_access, "enforce", spy)
 
         with _mounted(root):
+            asked = pages_access.page_access(served).rule
             response = self._post(_client("adder"), note)
 
         assert envelope_of(response).zone_targets() == ["peek"]
-        assert checked.count(served) == 1
+        assert asked.requirements
+        assert checked.count(asked) == 1
 
     def test_a_visitor_without_the_intercept_rule_is_refused(self, root: Path) -> None:
         self._modal(root, intercept="add")

@@ -16,6 +16,8 @@ from django.http import HttpRequest
 from django.utils.html import escape
 from django.utils.translation import gettext
 
+from next.assets.collector import AssetCollector, require_bundle
+from next.assets.runtime import BOUNDARIES_CHUNK_KEY
 from next.boundaries.failures import ErrorKind
 from next.boundaries.ids import current_deferral, deferral, new_response_id, wire_id
 from next.boundaries.markup import note_retry
@@ -26,8 +28,6 @@ from next.pages.responses import mark_personal_render
 from next.partial.headers import partial_intent
 from next.partial.keys import NOSCRIPT_ATTR, NOSCRIPT_PARAM
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
-from next.static.collector import StaticCollector, require_bundle
-from next.static.runtime import BOUNDARIES_CHUNK_KEY
 
 from .ledger import ResponseJobs
 from .markers import Caps, Job, Rendered
@@ -221,10 +221,10 @@ def _ident() -> str:
     return wire_id(new_response_id(), 0)
 
 
-def _collector(context: Context) -> StaticCollector | None:
+def _collector(context: Context) -> AssetCollector | None:
     """Return the collector of a render, `None` for a render without one."""
     collector = context.get(COLLECTOR_KEY)
-    return collector if isinstance(collector, StaticCollector) else None
+    return collector if isinstance(collector, AssetCollector) else None
 
 
 def _request(context: Context) -> object:

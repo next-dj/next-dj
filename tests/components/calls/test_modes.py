@@ -1,9 +1,10 @@
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from django.template import Context
+from django.template import Context, Template
 from django.template.base import NodeList
 from django.test import override_settings
 
@@ -22,6 +23,12 @@ def _state_of(html: str) -> str | None:
     """Return the `data-next-state` a render carries, `None` for a bare one."""
     found = re.search(r'data-next-state="([a-z]+)"', html)
     return None if found is None else found.group(1)
+
+
+def _node(compiled: Template) -> ComponentNode:
+    """Return the one component call `compiled` holds."""
+    (node,) = compiled.nodelist.get_nodes_by_type(ComponentNode)
+    return node
 
 
 def _declaring(**modes: str):
@@ -105,15 +112,29 @@ class TestZeroCost:
 
 
 class TestHeldRoute:
-    """A call naming no mode reads its route off the component until a store moves."""
+    """A call naming no mode reads its route off the call site until a store moves."""
 
     def test_a_second_call_reuses_the_route(self, site: ComponentSite) -> None:
         info = site.add("card", "<c>C</c>")
-        site.render("{% component 'card' %}")
-        held = info.route
+        compiled = Template("{% component 'card' %}")
+        node = _node(compiled)
+        compiled.render(Context(site.context()))
+        held = node._known().route
         assert held is not None
-        assert site.render("{% component 'card' %}") == "<c>C</c>"
-        assert info.route is held
+        assert held.info is info
+        assert compiled.render(Context(site.context())) == "<c>C</c>"
+        assert node._known().route is held
+
+    def test_a_new_component_decides_again(self, site: ComponentSite) -> None:
+        info = site.add("card", "<c>C</c>")
+        compiled = Template("{% component 'card' %}")
+        node = _node(compiled)
+        compiled.render(Context(site.context()))
+        site.infos["card"] = again = replace(info)
+        assert compiled.render(Context(site.context())) == "<c>C</c>"
+        route = node._known().route
+        assert route is not None
+        assert route.info is again
 
     def test_a_new_declaration_decides_again(self, site: ComponentSite) -> None:
         site.add("card", "<c>C</c>", module=HEAD)
@@ -121,30 +142,36 @@ class TestHeldRoute:
         store = SimpleNamespace(
             options=lambda path: declared.get(path.parent.name), version=0
         )
+        compiled = Template("{% component 'card' %}")
         with patch("next.components.tags.defer_declarations", store):
-            assert site.render("{% component 'card' %}") == "<c>C</c>"
+            assert compiled.render(Context(site.context())) == "<c>C</c>"
             declared["card"] = BoundaryOptions.parse("stream")
             store.version = 1
             with deferring() as held:
-                html = site.render("{% component 'card' %}")
+                html = compiled.render(Context(site.context()))
         assert 'data-next-state="loading"' in html
         assert held.session is not None
 
     def test_a_new_access_rule_decides_again(self, site: ComponentSite) -> None:
-        info = site.add("card", "<c>C</c>", module=HEAD)
+        site.add("card", "<c>C</c>", module=HEAD)
         access = SimpleNamespace(version=0)
         rules = [False]
+        compiled = Template("{% component 'card' %}")
+        node = _node(compiled)
         with (
             patch("next.components.tags.declarations", access),
             patch("next.components.tags.ruled", lambda _info: rules[-1]),
         ):
-            site.render("{% component 'card' %}")
-            assert info.route is not None
-            assert not info.route.ruled
+            compiled.render(Context(site.context()))
+            route = node._known().route
+            assert route is not None
+            assert not route.ruled
             rules.append(True)
             access.version = 1
-            site.render("{% component 'card' %}")
-        assert info.route.ruled
+            compiled.render(Context(site.context()))
+        route = node._known().route
+        assert route is not None
+        assert route.ruled
 
 
 class TestSink:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Final
 
-from django.template.base import Lexer, Token, TokenType
+from django.template.base import Token, TokenType
+
+from next import djx
 
 
 if TYPE_CHECKING:
@@ -32,7 +34,7 @@ def _parsed(text: str) -> list[Token]:
     """Return the variable and tag tokens a parse of `text` reaches, past comments."""
     found: list[Token] = []
     commented = False
-    for token in Lexer(text).tokenize():
+    for token in djx.Lexer(text).tokenize():
         if token.token_type is TokenType.BLOCK:
             command = _command(token)
             if commented:

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Final
 
 from django.template import Origin, Template, TemplateDoesNotExist
 
+from next import djx
 from next.boundaries.failures import contained
 from next.boundaries.scope import render_boundaries
 from next.caches import SETTINGS, PageCache
@@ -139,7 +140,7 @@ def boundary_template(source: Path) -> Template:
     held = _COMPILED.get(source)
     if held is not None and held[0] is text:
         return held[1]
-    compiled = Template(text, origin=Origin(str(source)), name=str(source))
+    compiled = djx.Template(text, origin=Origin(str(source)), name=str(source))
     _COMPILED[source] = (text, compiled)
     return compiled
 

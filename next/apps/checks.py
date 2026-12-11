@@ -2,78 +2,125 @@
 
 from __future__ import annotations
 
-import pkgutil
-from importlib import import_module
+from typing import TYPE_CHECKING, Final
 
 from django.conf import settings
 from django.core.checks import CheckMessage, Tags
-from django.template import Library
+from django.core.exceptions import ImproperlyConfigured
 
-import next.templatetags
 from next.checks import NEXT, CheckCode, declared_codes, register
+from next.csrf import csrf_header_name, token_contract
+from next.djx import (
+    APP_DIRECTORIES_LOADER,
+    CACHED_LOADER,
+    FILESYSTEM_LOADER,
+    Backend,
+    DialectLoader,
+    backend,
+    backends,
+)
 
 from .areas import CODE_MODULES
 from .codes import (
-    W_APPS_BUILTIN_TAG_LIBRARY_UNLISTED,
-    W_APPS_DJANGO_TEMPLATES_MISSING,
+    E_APPS_CSRF_HEADER_UNSENDABLE,
+    E_APPS_CSRF_TOKEN_STATE_UNREADABLE,
+    E_APPS_TEMPLATES_BACKEND_MISSING,
+    E_APPS_TEMPLATES_BUILTIN_COLLISION,
+    E_APPS_TEMPLATES_LOADER_FOREIGN,
     W_APPS_SILENCED_CHECK_UNKNOWN,
 )
-from .templates import _BUILTIN_MODULES, _DJANGO_BACKEND
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from django.template import Library
+
+
+_LOADER_HINT: Final = (
+    f"List only {FILESYSTEM_LOADER}, {APP_DIRECTORIES_LOADER} and {CACHED_LOADER}, "
+    f"or drop the loaders option. {CACHED_LOADER} may wrap any other loader, as "
+    "Django's cached loader does."
+)
 
 
 @register(Tags.templates, NEXT)
-def check_django_templates_backend_present(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Warn when no DjangoTemplates engine carries the next-dj tags."""
-    engines = getattr(settings, "TEMPLATES", [])
-    if any(engine.get("BACKEND") == _DJANGO_BACKEND for engine in engines):
-        return []
+def check_templates_backend(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Require a `TEMPLATES` entry that names the next.dj template backend."""
+    try:
+        backend()
+    except ImproperlyConfigured as error:
+        return [E_APPS_TEMPLATES_BACKEND_MISSING.emit(str(error), obj=settings)]
+    return []
+
+
+def _foreign_loaders(configured: Backend) -> list[str]:
+    """Return the loaders of `configured` that compile outside the dialect."""
     return [
-        W_APPS_DJANGO_TEMPLATES_MISSING.emit(
-            "next-dj template tags require a DjangoTemplates backend. "
-            "None is configured, so the {% %} tags will be unavailable.",
-            obj=settings,
-        )
+        f"{type(loader).__module__}.{type(loader).__qualname__}"
+        for loader in configured.engine.template_loaders
+        if not isinstance(loader, DialectLoader)
     ]
 
 
-def _iter_tag_library_modules() -> list[str]:
-    """Return the dotted names of tag library modules under next.templatetags.
+@register(Tags.templates, NEXT)
+def check_templates_loaders(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Require every loader of a framework backend to compile in the dialect."""
+    return [
+        E_APPS_TEMPLATES_LOADER_FOREIGN.emit(
+            f"The TEMPLATES entry {configured.name!r} lists the loaders "
+            f"{', '.join(foreign)}, which compile outside the next.dj dialect, so a "
+            "framework tag they read stays on one line and a {% cache %} around a "
+            "deferred call goes unseen.",
+            hint=_LOADER_HINT,
+            obj=settings,
+        )
+        for configured in backends()
+        if (foreign := _foreign_loaders(configured))
+    ]
 
-    A module counts when its `register` attribute is a Django `Library`.
+
+def _registered(library: Library) -> Iterator[tuple[str, str]]:
+    """Yield the kind and the name of every tag and filter `library` registers."""
+    yield from (("tag", name) for name in library.tags)
+    yield from (("filter", name) for name in library.filters)
+
+
+def _collisions(configured: Backend) -> Iterator[tuple[str, str, str, str]]:
+    """Yield each name a project builtin of `configured` shares with the framework.
+
+    Each item is the kind, the name, the project library and the framework library.
     """
-    found: list[str] = []
-    package_path = next.templatetags.__path__
-    package_name = next.templatetags.__name__
-    for module_info in pkgutil.iter_modules(package_path):
-        if module_info.ispkg:
-            continue
-        dotted = f"{package_name}.{module_info.name}"
-        module = import_module(dotted)
-        if isinstance(getattr(module, "register", None), Library):
-            found.append(dotted)
-    return found
+    engine = configured.engine
+    framework = frozenset(configured.libraries())
+    defaults = frozenset(engine.default_builtins)
+    owners: dict[tuple[str, str], str] = {}
+    project: list[tuple[str, Library]] = []
+    for name, library in zip(engine.builtins, engine.template_builtins, strict=True):
+        if name in framework:
+            owners.update(dict.fromkeys(_registered(library), name))
+        elif name not in defaults:
+            project.append((name, library))
+    for name, library in project:
+        for kind, registered in _registered(library):
+            if (owner := owners.get((kind, registered))) is not None:
+                yield kind, registered, name, owner
 
 
 @register(Tags.templates, NEXT)
-def check_builtin_tag_libraries_complete(
-    *args: object, **kwargs: object
-) -> list[CheckMessage]:
-    """Warn when a tag library is not registered as a builtin (`next.apps.W002`).
-
-    A module left out of `_BUILTIN_MODULES` installs into no engine, so its tags fail.
-    """
-    builtins = set(_BUILTIN_MODULES)
+def check_templates_builtins(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Refuse a project builtin that registers a name a framework library registers."""
     return [
-        W_APPS_BUILTIN_TAG_LIBRARY_UNLISTED.emit(
-            f"Tag library {dotted!r} exposes a Library but is not listed in "
-            "next.apps.templates._BUILTIN_MODULES, so it never installs as a "
-            "template builtin. Add it to the tuple to register its tags.",
-            obj=dotted,
+        E_APPS_TEMPLATES_BUILTIN_COLLISION.emit(
+            f"The TEMPLATES entry {configured.name!r} lists the builtin {project!r}, "
+            f"whose {kind} {name!r} the next.dj library {owner!r} registers too, so "
+            f"it replaces the framework {kind} in every template the engine compiles.",
+            hint=f"Rename the {kind} of {project!r} or drop the library from the "
+            "builtins of the entry and load it where a template needs it.",
+            obj=settings,
         )
-        for dotted in _iter_tag_library_modules()
-        if dotted not in builtins
+        for configured in backends()
+        for kind, name, project, owner in _collisions(configured)
     ]
 
 
@@ -104,8 +151,40 @@ def check_silenced_checks_known(*args: object, **kwargs: object) -> list[CheckMe
     return [_silences_nothing(entry) for entry in unknown]
 
 
+@register(NEXT)
+def check_csrf_token_state(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Require `get_token` to set the request state a read token is told by.
+
+    The guard middleware refuses to load with the same text, where no check runs.
+    """
+    problem = token_contract()
+    if problem is None:
+        return []
+    return [E_APPS_CSRF_TOKEN_STATE_UNREADABLE.emit(problem, obj=settings)]
+
+
+@register(NEXT)
+def check_csrf_header_name(*args: object, **kwargs: object) -> list[CheckMessage]:
+    """Require `CSRF_HEADER_NAME` to be a `META` key a request header sets."""
+    if csrf_header_name() is not None:
+        return []
+    return [
+        E_APPS_CSRF_HEADER_UNSENDABLE.emit(
+            f"settings.CSRF_HEADER_NAME is {settings.CSRF_HEADER_NAME!r}, a META key "
+            "no request header sets, so no client can send the CSRF token in a "
+            "header and the runtime posts without one.",
+            hint="Name the key as META holds the header, with the HTTP_ prefix, as "
+            "in 'HTTP_X_CSRFTOKEN'.",
+            obj=settings,
+        )
+    ]
+
+
 __all__ = [
-    "check_builtin_tag_libraries_complete",
-    "check_django_templates_backend_present",
+    "check_csrf_header_name",
+    "check_csrf_token_state",
     "check_silenced_checks_known",
+    "check_templates_backend",
+    "check_templates_builtins",
+    "check_templates_loaders",
 ]

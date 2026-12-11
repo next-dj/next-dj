@@ -3,10 +3,11 @@
 It provides the mechanism, not compliance, and denies all but `necessary` by default.
 """
 
-from . import checks, providers, signals
+from . import checks, signals
 from .backends import ConsentBackend, CookieConsentBackend
 from .manager import consent_categories, get_consent
 from .markers import NECESSARY, UNDECIDED, Consent
+from .providers import ConsentProvider
 
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "UNDECIDED",
     "Consent",
     "ConsentBackend",
+    "ConsentProvider",
     "CookieConsentBackend",
     "checks",
     "consent_categories",

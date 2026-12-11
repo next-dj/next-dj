@@ -2,7 +2,7 @@
 
 A self-hosted dashboard that watches the framework from the inside. Signals from nine framework subsystems land in eighteen receivers, accumulate in an in-process counter store, and surface in a table, a Chart.js bar chart, or a React sparkline. Five more receivers turn the realtime signals into Prometheus series behind a `/metrics/` endpoint. Nothing here monkey-patches the framework, every hook is a documented extension point.
 
-The page tree is `obs/pages/`. The components live next to the pages that use them. The `JS_CONTEXT_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The static collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
+The page tree is `obs/pages/`. The components live next to the pages that use them. The `JS_CONTEXT_SERIALIZER` setting points at a custom class. Two pages declare their CDN dependencies through page-level `scripts = [...]` lists so the framework collects them, dedupes them, and emits them through `{% collect_scripts %}` ahead of every widget's co-located file. One of those lists also holds a staticfiles name beside a vendor URL, and an opt-in profile runs the project on `ManifestStaticFilesStorage` so the name picks up a content hash the hardcoded path never would. Two co-located widgets read `window.Next.context.<key>`, the sparkline through a per-decorator serializer override that wraps the payload in a versioned envelope, the bar chart flat through the global default. The entire frontend arrives from CDNs, so the dashboard runs without `npm`. The asset collector picks up `.css`, `.js`, and `.jsx` files, the last through a custom `BabelJsxBackend` that emits `<script type="text/babel">` tags.
 
 ## What you will see
 
@@ -13,7 +13,7 @@ The page tree is `obs/pages/`. The components live next to the pages that use th
 | `/stats/pages/` | Per-page render counts and mean render times, a page boundary whose table streams in under the stats tabs. |
 | `/stats/components/` | Per-component render counts. |
 | `/stats/forms/` | Action dispatch and validation-failure counts. |
-| `/stats/static/` | Asset, dedup, and HTML-injection totals. |
+| `/stats/assets/` | Asset, dedup, and HTML-injection totals. |
 | `/realtime/` | Live streams per transport, publications, upstream nudges, and unsubscribes by reason, read back from the Prometheus registry. The page holds its own topic stream, so opening it moves the numbers it shows. |
 | `/realtime/stream/` | The `TopicStream` of the `obs:pulse` topic the realtime page subscribes to, over a WebSocket under ASGI and over SSE otherwise. |
 | `/metrics/` | The Prometheus exposition. Open under `DEBUG`, a 404 otherwise, and a bearer token once `OBS_METRICS_TOKEN` is set. |
@@ -47,11 +47,11 @@ OBS_STATIC_MANIFEST=1 uv run python manage.py collectstatic --noinput
 OBS_STATIC_MANIFEST=1 uv run python manage.py runserver
 ```
 
-Runs the same project on `ManifestStaticFilesStorage`, the way a deployment serves it. Every asset URL then carries a content hash, and a render that asks for a file the manifest does not hold raises `StaticAssetNotFoundError` naming that file, so the profile is opt-in and `collectstatic` comes first. Section 4 walks what changes in the rendered HTML.
+Runs the same project on `ManifestStaticFilesStorage`, the way a deployment serves it. Every asset URL then carries a content hash, and a render that asks for a file the manifest does not hold raises `AssetNotFoundError` naming that file, so the profile is opt-in and `collectstatic` comes first. Section 4 walks what changes in the rendered HTML.
 
-Tailwind loads from a CDN in the shared `page_head` component pulled into `instrument/layout.djx`. Chart.js is loaded through the framework static collector. The URL is declared in the page-level `scripts` list of `obs/pages/stats/page.py` and reaches the page via `{% collect_scripts %}`. Page-level scripts land in the injection order before every widget's co-located file, so the chart widget's `component.js` always finds `window.Chart` defined. React, ReactDOM, and Babel-standalone follow the same path from the `scripts` list in `obs/pages/page.py`, which keeps them ahead of the sparkline's own `component.jsx`. There is no build step.
+Tailwind loads from a CDN in the shared `page_head` component pulled into `instrument/layout.djx`. Chart.js is loaded through the framework asset collector. The URL is declared in the page-level `scripts` list of `obs/pages/stats/page.py` and reaches the page via `{% collect_scripts %}`. Page-level scripts land in the injection order before every widget's co-located file, so the chart widget's `component.js` always finds `window.Chart` defined. React, ReactDOM, and Babel-standalone follow the same path from the `scripts` list in `obs/pages/page.py`, which keeps them ahead of the sparkline's own `component.jsx`. There is no build step.
 
-Browser-side Babel is a full-page technique, so the sparkline is the one widget that renders only on a full page load. It sits outside every zone and its `component.jsx` is never sent in a patch envelope. The framework says as much through `next.static.W004`, which `config/settings.py` silences on purpose with a comment. The silencing is honest only while that invariant holds, so `TestSparklineStaysOutsideEveryZone` in the e2e suite re-GETs every zone the dashboard declares and fails if the sparkline mount ever shows up in a zone body.
+Browser-side Babel is a full-page technique, so the sparkline is the one widget that renders only on a full page load. It sits outside every zone and its `component.jsx` is never sent in a patch envelope. `obs/apps.py` registers the `jsx` kind with `patchable=False`, which declares exactly that, so a partial render leaves its assets out of every envelope and `next.assets.W016` stays silent. The declaration holds only while the sparkline stays outside every zone, so `TestSparklineStaysOutsideEveryZone` in the integration suite re-GETs every zone the dashboard declares and fails if the sparkline mount ever shows up in a zone body.
 
 Both chart widgets mount through `Next.partial.onMount` with a WeakMap keyed by the host element, so a partial morph that reconciles the host in place never creates a second Chart.js instance or React root. A delegated `next:removed` listener walks the detached subtree and destroys the chart or unmounts the root when the host actually leaves the document.
 
@@ -70,7 +70,7 @@ obs/
 ├── forms.py                  <- WindowFilterForm, partial apply emits metric-pulse
 ├── metrics.py                <- LocMemCache counter API, bucketed and cumulative, mean render times
 ├── backends.py               <- CountingComponentsBackend, BabelJsxBackend
-├── static_policies.py        <- InstrumentedDedup
+├── asset_policies.py        <- InstrumentedDedup
 ├── serializers.py            <- PydanticJsContextSerializer + WrappedJsContextSerializer
 ├── signals.py                <- eighteen counter receivers, four Prometheus receivers
 ├── exporter.py               <- Prometheus series, topic families, the scrape guard
@@ -93,7 +93,7 @@ obs/
     │   ├── template.djx      <- totals zone, pulse form, Nudge button, data-next-stream
     │   ├── template.js       <- Nudge sends the upstream event, co-located
     │   └── stream/page.py    <- TopicStream on obs:pulse
-    ├── metrics/page.py       <- generate_latest behind check_scrape
+    ├── metrics/page.py       <- the `exposition` dependency behind check_scrape
     └── stats/
         ├── layout.djx        <- nested layout, tabs, filter form chrome
         ├── page.py           <- @context live_stats, live_zone, scripts=[chart.js cdn, chart_theme name]
@@ -103,10 +103,10 @@ obs/
         ├── pages/            <- page.defer(timeout="3s"), loading.djx and error.djx beside page.py, a page boundary
         ├── components/
         ├── forms/
-        └── static/
+        └── assets/
 ```
 
-The `_components/` directory sits directly under `pages/` so the overview page and every nested page see the same set. `stat_card`, `page_header`, `app_shell`, and `nav_link` come from the shared kit in [`../_shared/_components/`](../_shared/_components/) instead, wired through `COMPONENT_BACKENDS[0]["DIRS"]`. Co-located CSS, JS, and JSX files are picked up by the static collector automatically. The dedup policy filters duplicates so a CDN script referenced by four components still ships once.
+The `_components/` directory sits directly under `pages/` so the overview page and every nested page see the same set. `stat_card`, `page_header`, `app_shell`, and `nav_link` come from the shared kit in [`../_shared/_components/`](../_shared/_components/) instead, wired through `COMPONENT_BACKENDS[0]["DIRS"]`. Co-located CSS, JS, and JSX files are picked up by the asset collector automatically. The dedup policy filters duplicates so a CDN script referenced by four components still ships once.
 
 [obs/pages/](obs/pages/) is the page tree. The nested `stats/pages/` is an ordinary segment that serves `/stats/pages/`, because only the app-level `pages/` is a page root.
 
@@ -125,43 +125,54 @@ class CountingComponentsBackend(FileComponentsBackend):
 
 Wired through `COMPONENT_BACKENDS` in [config/settings.py](config/settings.py).
 
-### 3. The custom static backend and JSX kind
+### 3. The custom asset backend and JSX kind
 
 `BabelJsxBackend` extends `StaticFilesBackend`. The framework asset registry is type-agnostic, so `apps.py` registers a new `jsx` kind that points at the new renderer:
 
 ```python
 default_kinds.register(
-    "jsx", extension=".jsx", slot="scripts", renderer="render_babel_script_tag"
+    "jsx",
+    extension=".jsx",
+    slot="scripts",
+    renderer="render_babel_script_tag",
+    patchable=False,
 )
 ```
 
-`render_babel_script_tag` returns a `<script type="text/babel">` tag. Babel-standalone parses the tag in the browser and executes the JSX, no npm required. The custom backend installs through the same `STATIC_BACKENDS` slot the framework's default backend uses, and pairs with `InstrumentedDedup` through the `OPTIONS` block:
+`render_babel_script_tag` returns a `<script type="text/babel">` tag. Babel-standalone parses the tag in the browser and executes the JSX, no npm required. The custom backend installs through the same `ASSET_BACKENDS` slot the framework's default backend uses, and pairs with `InstrumentedDedup` through the `OPTIONS` block:
 
 ```python
-"STATIC_BACKENDS": [
+"ASSET_BACKENDS": [
     {
         "BACKEND": "obs.backends.BabelJsxBackend",
         "OPTIONS": {
-            "DEDUP_STRATEGY": "obs.static_policies.InstrumentedDedup",
+            "DEDUP_STRATEGY": "obs.asset_policies.InstrumentedDedup",
         },
     },
 ],
 ```
 
-[obs/backends.py](obs/backends.py) and [obs/static_policies.py](obs/static_policies.py).
+[obs/backends.py](obs/backends.py) and [obs/asset_policies.py](obs/asset_policies.py).
 
 ### 4. Staticfiles names, vendor URLs, and the hashed manifest
 
 The Chart.js page declares two scripts in one list in [`obs/pages/stats/page.py`](obs/pages/stats/page.py):
 
 ```python
-scripts = [
-    "https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js",
-    "dashboards/js/chart_theme.js",
-]
+scripts = [CHART_JS, "dashboards/js/chart_theme.js"]
 ```
 
+`CHART_JS` is `https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js`, one of four vendor URLs [`obs/cdn.py`](obs/cdn.py) names.
+
 The first entry carries a scheme and a host, so it is a URL and the pipeline emits it as written. The second has no scheme, no host, no query and no leading slash, so it is a staticfiles name and Django storage answers for it. Both are declared the same way, in the same list, and the shape of the value is what decides. [`static/dashboards/js/chart_theme.js`](static/dashboards/js/chart_theme.js) copies the design tokens onto `Chart.defaults`, and it sits after the vendor URL because page-level scripts keep their declared order and it needs `window.Chart`.
+
+A script from someone else's server runs with the rights of the page, so each vendor URL is pinned twice. [`obs/cdn.py`](obs/cdn.py) spells the exact version into the address, `react@18.3.1`, `react-dom@18.3.1`, `@babel/standalone@7.29.17` and `chart.js@4.4.4`, where a range such as `react@18` would follow whatever the CDN publishes next, and it keeps the SHA-384 digest of each file beside its URL. `BabelJsxBackend.render_script_tag` in [`obs/backends.py`](obs/backends.py) looks the URL up there and writes `integrity="sha384-…" crossorigin="anonymous"` on the tag, so a browser refuses the script the moment the bytes differ from the ones that were hashed. A digest is computed from the pinned file itself, and a version bump recomputes it:
+
+```bash
+curl -sSL https://unpkg.com/react@18.3.1/umd/react.production.min.js | openssl dgst -sha384 -binary | openssl base64 -A
+```
+
+The Chart.js address names `chart.umd.js`, a file the package ships. jsDelivr also answers `chart.umd.min.js`, but it builds that file on request, and a hash belongs to bytes a publisher released. The integrity attribute sits on the server-rendered tag, which covers these scripts because every one of them is declared on a page and arrives with the full render.
 
 Every other example serves its assets off disk, where a name and a hardcoded `/static/...` path render the same string and the difference looks academic. This one ships the production profile that makes the difference visible:
 
@@ -173,12 +184,12 @@ OBS_STATIC_MANIFEST=1 uv run python manage.py runserver
 The environment variable puts `STORAGES["staticfiles"]` on `ManifestStaticFilesStorage`, which is the shape a deployment uses and not one a dev server wants, since every URL then has to be in a manifest `collectstatic` has already written. The mapping itself lives in [`config/storages.py`](config/storages.py), so the settings branch and the test that exercises it read the same one. Under that profile the same page renders
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js" integrity="sha384-G436+Z2n…" crossorigin="anonymous"></script>
 <script src="/static/dashboards/js/chart_theme.<hash>.js"></script>
-<script src="/static/next/components/render_chart.<hash>.js"></script>
+<script src="/static/next/components/obs/pages/render_chart.<hash>.js"></script>
 ```
 
-The name picked up a content hash, the vendor URL did not, and the widget's co-located file picked one up too, because `next.static.NextStaticFilesFinder` exposes co-located assets to `collectstatic` under the same `next/` namespace the pipeline resolves them through. Writing `/static/dashboards/js/chart_theme.js` by hand in the same list produces that exact string instead. `collectstatic` copies the unhashed file next to the hashed one, so nothing breaks loudly. It is simply a URL that stays the same while the file behind it changes, which is the failure mode a long cache header turns into a support ticket. A name is what buys the hash, and the hash is what makes an asset URL safe to cache for a year.
+The name picked up a content hash, the vendor URL did not, and the widget's co-located file picked one up too, because `next.assets.NextStaticFilesFinder` exposes co-located assets to `collectstatic` under the same `next/` namespace the pipeline resolves them through. Writing `/static/dashboards/js/chart_theme.js` by hand in the same list produces that exact string instead. `collectstatic` copies the unhashed file next to the hashed one, so nothing breaks loudly. It is simply a URL that stays the same while the file behind it changes, which is the failure mode a long cache header turns into a support ticket. A name is what buys the hash, and the hash is what makes an asset URL safe to cache for a year.
 
 That manifest is also where the asset version of a partial response comes from, so this is the one example in the catalog that names no version anywhere. Under the profile the stamp follows the manifest hash and a `collectstatic` moves it, off the profile it falls back to a constant. The other examples serve their assets straight off disk with no manifest to read, so they name a release tag by hand.
 
@@ -214,9 +225,9 @@ The second sits on a `@component.context` in `_components/sparkline/component.py
 def totals_chart(totals: dict[str, int]) -> dict[str, Any]: ...
 ```
 
-The framework records each override at the static collector level. At inject time the rendered HTML carries `"live_stats":{"v":1,"data":{...}}` and `"totals_chart":{"v":1,"data":{...}}`, while the sibling `render_rates` key from `_components/render_chart/component.py` stays flat through the global default. Three demonstrations, one HTML response, no per-key code branching.
+The framework records each override at the asset collector level. At inject time the rendered HTML carries `"live_stats":{"v":1,"data":{...}}` and `"totals_chart":{"v":1,"data":{...}}`, while the sibling `render_rates` key from `_components/render_chart/component.py` stays flat through the global default. Three demonstrations, one HTML response, no per-key code branching.
 
-The same `Next._init(...)` payload carries the keys the framework owns outright. `$csrf` travels on every render, `$dev` only while `DEBUG` is on, and both are off limits to your own `@context` keys. A collision is reported as `next.static.W005` and the registered value never reaches `window.Next.context`. `TestDevFlagChannel` in the e2e suite pins both halves of the `$dev` contract.
+The same `Next._init(...)` payload carries the keys the framework owns outright. `$csrf` travels on every render, `$dev` only while `DEBUG` is on, and both are off limits to your own `@context` keys. A collision is reported as `next.assets.W005` and the registered value never reaches `window.Next.context`. `TestDevFlagChannel` in the e2e suite pins both halves of the `$dev` contract.
 
 ### 6. The receivers and the counter keys
 
@@ -233,16 +244,16 @@ A counter is addressed by a `kind` and a `key`. When the interesting part of an 
 | urls | `routes_reloaded` | `urls` | `routes_reloaded` |
 | components | `component_registered`, `components_registered`, `component_rendered` | `components.registered`, `components.rendered` | component name |
 | forms | `action_registered`, `action_dispatched`, `form_validation_failed` | `forms.action_registered`, `forms.action_dispatched`, `forms.validation_failed` | action name |
-| static | `asset_registered`, `collector_finalized`, `html_injected` | `static` | `asset_registered`, `collector_finalized`, `html_injected`, `injected_bytes_total` |
+| assets | `asset_registered`, `collector_finalized`, `html_injected` | `assets` | `asset_registered`, `collector_finalized`, `html_injected`, `injected_bytes_total` |
 | server | `watch_specs_ready` | `server` | `watch_specs_ready` |
 | boundaries | `boundary_failed` | `boundaries.failed` | boundary name |
-| backends | `component_backend_loaded`, `form_backend_loaded`, `partial_backend_loaded`, `page_backend_loaded`, `static_backend_loaded`, `wizard_backend_loaded` | `backends` | backend class name |
+| backends | `component_backend_loaded`, `form_backend_loaded`, `partial_backend_loaded`, `page_backend_loaded`, `asset_backend_loaded`, `wizard_backend_loaded` | `backends` | backend class name |
 
 The page signals carry an absolute path, so `page_key` in [obs/signals.py](obs/signals.py) rewrites it relative to `BASE_DIR` before it becomes a counter key. Without that step `/stats/pages/` would publish the machine's home directory in every row.
 
 `components_registered` is the bulk twin of `component_registered`, so its receiver loops over the payload and reuses the same kind. The framework imports `obs/signals.py` before it discovers components, so `components.registered` already counts every shared kit component when the process starts. `/stats/components/` reads `components.rendered` instead, so a fresh process shows its empty message there until a page renders. `page_rendered` feeds two counters: one render count and one accumulated `duration_ms_total`, floored to at least 1 so a sub-millisecond render still moves the total. The same receiver labels the render by purpose in Prometheus, as section 13 shows.
 
-The `backends` group is one receiver for six signals. Every settings-driven backend family (components, form actions, the form wizard, the file router, static assets, and partial rendering) announces a built backend through the same `config` and `instance` payload, so `on_backend_loaded` takes the tuple of all six and keys the counter by `type(instance).__name__`. Nothing in the handler knows which family sent it, which is the point: a new backend family joins the dashboard by being added to `BACKEND_LOADED_SIGNALS`.
+The `backends` group is one receiver for six signals. Every settings-driven backend family (components, form actions, the form wizard, the file router, assets, and partial rendering) announces a built backend through the same `config` and `instance` payload, so `on_backend_loaded` takes the tuple of all six and keys the counter by `type(instance).__name__`. Nothing in the handler knows which family sent it, which is the point: a new backend family joins the dashboard by being added to `BACKEND_LOADED_SIGNALS`.
 
 Every group has at least one receiver. `TestSignalGroupsCovered` proves it by walking the dashboard and asserting that every group in the table but `boundaries` increments at least once, since a healthy walk never fails a boundary and `TestLatencyWidget` provokes that one. Three signals never fire on a plain render, so the test provokes a settings reload, a provider definition, and a watch-spec resolution inside the recorder window. The settings reload is also what re-arms the `backends` group: a manager builds its backends once and caches them until the settings version moves.
 
@@ -250,7 +261,9 @@ Every group has at least one receiver. `TestSignalGroupsCovered` proves it by wa
 
 `WindowFilterForm` carries one `ChoiceField`. Subclassing `next.forms.Form` in [obs/forms.py](obs/forms.py) auto-registers the action as `window_filter_form`. Its `on_valid` reads `is_partial_request`. A non-partial apply returns a `HttpResponseRedirect` with `?window=...` so subsequent full renders inherit the new window through the `@context("window", inherit_context=True)` callable in `obs/pages/stats/page.py`. The `window` callable reads the posted value first, so a partial apply re-aggregates without a context override the provider chain would ignore.
 
-Behind the form, `metrics.incr` writes both a cumulative counter and a minute-floor bucket key. `metrics.read_window(kind, minutes)` sums every bucket whose timestamp is inside `[now - minutes, now]`. Bucket keys expire after `BUCKET_TTL_SECONDS = 3700`, just past the widest window the dashboard offers, so an hour-long view is always complete while the store stays bounded between flushes. The read path is otherwise side-effect free: it drops index entries whose bucket already expired but never evicts a live bucket, so a `read_window(kind, 5)` call cannot starve the next `read_window(kind, 60)`. The `live_stats` page-level context calls `read_window` so the chosen window narrows the aggregation in real time. The four cumulative sub-pages (`/stats/pages/`, `/stats/components/`, `/stats/forms/`, `/stats/static/`) keep using `read_kind` for the lifetime totals.
+Both forms in `obs/forms.py` sit outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused.
+
+Behind the form, `metrics.incr` writes both a cumulative counter and a minute-floor bucket key. `metrics.read_window(kind, minutes)` sums every bucket whose timestamp is inside `[now - minutes, now]`. Bucket keys expire after `BUCKET_TTL_SECONDS = 3700`, just past the widest window the dashboard offers, so an hour-long view is always complete while the store stays bounded between flushes. The read path is otherwise side-effect free: it drops index entries whose bucket already expired but never evicts a live bucket, so a `read_window(kind, 5)` call cannot starve the next `read_window(kind, 60)`. The `live_stats` page-level context calls `read_window` so the chosen window narrows the aggregation in real time. The four cumulative sub-pages (`/stats/pages/`, `/stats/components/`, `/stats/forms/`, `/stats/assets/`) keep using `read_kind` for the lifetime totals. The counters and the index of their keys live in `CacheCounters` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)), the store the shortener and the feature flags count through as well. Every index update takes one lock and re-reads the index inside it, so a read that prunes expired buckets subtracts those keys from the current index and never writes back a copy it read earlier, which would erase a counter bumped in between.
 
 The form component lives under [`_components/filter_window/`](obs/pages/_components/filter_window/). It uses `{% form "window_filter_form" %}` so submission goes through the framework dispatcher and `forms.action_dispatched` fires end to end, not only in tests. The template spells the block out twice behind an `{% if live_zone %}`, because the tag resolves `zone=` and writes the attribute either way, so an empty value would still stamp `data-next-target=""` on a page that declares no zone. Inside the block the template renders the bound field as `{{ form.window }}`, the styled `Select` widget declared on the form, and `WindowFilterForm.get_initial(request)` seeds it with the window currently on the query string, so the select always shows the active choice.
 
@@ -292,7 +305,7 @@ The command drains every counter (cumulative and bucketed) and clears the index 
 metadata: MetadataDict = {"robots": {"index": False}}
 ```
 
-A dict is inherited by every page below it, so the whole dashboard renders `<meta name="robots" content="noindex">` from that one line. Render counts, dispatch totals and asset statistics describe one running process, and none of it belongs in a search index. The overview renders the settings `default` because the root names no title, and each stats page adds its own with a one-line dict, `Live stats` on `/stats/` and `Page renders`, `Component renders`, `Form actions` and `Static pipeline` below it. One parametrized integration test pins all six titles and the robots tag.
+A dict is inherited by every page below it, so the whole dashboard renders `<meta name="robots" content="noindex">` from that one line. Render counts, dispatch totals and asset statistics describe one running process, and none of it belongs in a search index. The overview renders the settings `default` because the root names no title, and each stats page adds its own with a one-line dict, `Live stats` on `/stats/` and `Page renders`, `Component renders`, `Form actions` and `Asset pipeline` below it. One parametrized integration test pins all six titles and the robots tag.
 
 ### 11. Realtime streams in Prometheus
 
@@ -335,7 +348,7 @@ The `name` label of the upstream counter stays bounded for a different reason. `
 
 #### The `/metrics/` endpoint
 
-[`metrics/page.py`](obs/pages/metrics/page.py) answers with `generate_latest(REGISTRY)` and `CONTENT_TYPE_LATEST`, so the output also holds the process and garbage-collector series `prometheus_client` registers by default. `check_scrape` keeps it closed outside development.
+[`metrics/page.py`](obs/pages/metrics/page.py) answers with `generate_latest(REGISTRY)` and `CONTENT_TYPE_LATEST`, so the output also holds the process and garbage-collector series `prometheus_client` registers by default. The check that keeps it closed outside development is not in the body of `render()`. [`obs/deps.py`](obs/deps.py) registers the named dependency `exposition`, which runs `check_scrape` and then returns `generate_latest(REGISTRY)`, and `render(exposition=Depends("exposition"))` wraps what it is given, so a refused scrape never reaches the body. `render()` runs only when the page itself is visited, so an action or a morph that names `/metrics/` as its origin never calls it. Those entries meet the `@context("scrape_admitted", guard=True)` step of the page, which runs the same `check_scrape`.
 
 - Without `OBS_METRICS_TOKEN` the endpoint answers under `DEBUG` and is a 404 otherwise.
 - With `OBS_METRICS_TOKEN` set in the environment it answers only `Authorization: Bearer <token>`, the scheme matched without regard to case as RFC 9110 asks and the token compared in constant time, and refuses anything else with 403.
@@ -467,5 +480,5 @@ The dashboard renders every counter without pagination, so a long-lived process 
 
 - Aggregated signal catalogue at [docs/content/ref/signals.rst](../../docs/content/ref/signals.rst), with the stream lifecycle and `UnsubscribeReason`.
 - Realtime topics, WebSockets, and upstream events at [docs/content/topics/realtime.rst](../../docs/content/topics/realtime.rst).
-- JS context serialization and the per-decorator serializer override at [docs/content/topics/static-assets/js-context.rst](../../docs/content/topics/static-assets/js-context.rst).
+- JS context serialization and the per-decorator serializer override at [docs/content/topics/assets/js-context.rst](../../docs/content/topics/assets/js-context.rst).
 - The metadata chain that folds the dicts of section 10 at [next/pages/metadata/](../../next/pages/metadata/).

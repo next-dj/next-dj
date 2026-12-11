@@ -1,10 +1,10 @@
-.. _topics-robots:
+.. _topics-seo-robots:
 
 Robots
 ======
 
-``/robots.txt`` has two sources, a ``robots.py`` that declares its groups in Python and a static ``robots.txt`` served as written.
-Both sit at the top of a page root, beside the ``sitemap.py`` of :doc:`sitemaps`, and a site has one source.
+``/robots.txt`` comes from a ``robots.py`` that declares its groups in Python or from a static ``robots.txt`` served as written.
+Each sits at the top of a page root, beside the ``sitemap.py`` of :doc:`sitemaps`, and a site has one source.
 
 .. contents::
    :local:
@@ -76,7 +76,7 @@ The Sitemap lines
 -----------------
 
 The project's own ``Sitemap:`` line is written while the project serves a sitemap, and the ``sitemaps`` the file lists follow it.
-Its URL is absolute and built on ``site_origin(request)`` of :doc:`site`, the site URL, then the ``Site`` row, then the request host, followed by the path of the sitemap route.
+Its URL is absolute and built on ``site_origin(request)`` of :doc:`site`, followed by the path of the sitemap route.
 The path is reversed in the namespace the request reached the robots route through, so a robots served from ``include("next.seo.urls")`` names a sitemap under the same include.
 A listed URL is an absolute ``http`` or ``https`` URL on one line.
 

@@ -34,6 +34,8 @@ class PageTemplateCache:
         self.skeleton: PageCache[Path, str] = PageCache()
         self.composed_chains: PageCache[Path, BoundaryChain] = PageCache()
         self.skeleton_chains: PageCache[Path, BoundaryChain] = PageCache()
+        # Keyed by the source it compiled, so a rebuilt skeleton compiles again.
+        self.skeleton_compiled: PageCache[Path, tuple[str, Template]] = PageCache()
         # The skeleton keeps its own snapshot, or a composed refresh hides layout edits.
         self.composed_sources: SourceMtimes = PageCache()
         self.skeleton_sources: SourceMtimes = PageCache()
@@ -46,6 +48,7 @@ class PageTemplateCache:
         self.skeleton.clear()
         self.composed_chains.clear()
         self.skeleton_chains.clear()
+        self.skeleton_compiled.clear()
         self.composed_sources.clear()
         self.skeleton_sources.clear()
 

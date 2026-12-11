@@ -1,6 +1,6 @@
 """One-level merge of the user `NEXT_FRAMEWORK` mapping over framework defaults.
 
-A user value replaces the default whole, a mistyped one keeps it and requests refuse.
+A user value replaces the default whole, a mistyped one keeps it and page views refuse.
 """
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
-from .defaults import DEFAULTS
+from .defaults import DEFAULTS, USER_SETTING
 from .frozen import freeze
 from .sentinels import UNSET
 
@@ -21,7 +21,7 @@ LIST_KEYS: Final[frozenset[str]] = frozenset(
     {
         "PAGE_BACKENDS",
         "COMPONENT_BACKENDS",
-        "STATIC_BACKENDS",
+        "ASSET_BACKENDS",
         "FORM_ACTION_BACKENDS",
         "PARTIAL_BACKENDS",
         "TEMPLATE_LOADERS",
@@ -32,6 +32,7 @@ DICT_KEYS: Final[frozenset[str]] = frozenset(
     {
         "NEXT_JS_OPTIONS",
         "FORM_WIZARD_BACKEND",
+        "FORM_IDEMPOTENCY",
         "METADATA",
         "REALTIME",
         "SITE",
@@ -40,6 +41,7 @@ DICT_KEYS: Final[frozenset[str]] = frozenset(
         "TRANSACTIONS",
         "BOUNDARIES",
         "LOADER",
+        "BRIDGE",
         "DEFER",
         "COMPRESSION",
         "ROUTER",
@@ -51,12 +53,13 @@ STR_KEYS: Final[frozenset[str]] = frozenset(
         "CSRF_DELIVERY",
         "DEPENDENCY_RESOLVER",
         "DEV_SERVER",
+        "ROUTE_VISIBILITY",
         "URL_NAME_TEMPLATE",
         "URL_RESOLVER",
     }
 )
 OPTIONAL_STR_KEYS: Final[frozenset[str]] = frozenset(
-    {"JS_CONTEXT_SERIALIZER", "STATIC_VERSION"}
+    {"JS_CONTEXT_SERIALIZER", "ASSET_VERSION"}
 )
 WARNED_KEYS: Final[frozenset[str]] = frozenset({"JS_CONTEXT_SERIALIZER"})
 """Keys whose reader falls back to its default and logs, so a misfit only warns."""
@@ -68,7 +71,7 @@ BOOL_KEYS: Final[frozenset[str]] = frozenset(
         "LOGIN_REQUIRED",
         "LAZY_COMPONENT_MODULES",
         "FORM_AUTODISCOVER",
-        "STATIC_DISCOVERY_CACHE",
+        "ASSET_DISCOVERY_CACHE",
         "CSP_NONCE",
     }
 )
@@ -85,11 +88,11 @@ def accepted_value(key: str, raw: object) -> object:
     if key in STR_KEYS:
         return raw if isinstance(raw, str) else UNSET
     if key in LIST_KEYS:
-        return freeze(raw) if isinstance(raw, list) else UNSET
+        return freeze(list(raw)) if isinstance(raw, list | tuple) else UNSET
     if key in DICT_KEYS:
         return freeze(raw) if isinstance(raw, dict) else UNSET
     if key in BOOL_KEYS:
-        return bool(raw)
+        return raw if isinstance(raw, bool) else UNSET
     if key in OPTIONAL_STR_KEYS and (raw is None or isinstance(raw, str)):
         return raw
     return UNSET
@@ -98,9 +101,11 @@ def accepted_value(key: str, raw: object) -> object:
 def expected_type(key: str) -> str:
     """Return how a message names the type the merge takes for one top-level key."""
     if key in LIST_KEYS:
-        return "a list"
+        return "a list or a tuple"
     if key in DICT_KEYS:
         return "a dict"
+    if key in BOOL_KEYS:
+        return "a bool"
     return "a str or None" if key in OPTIONAL_STR_KEYS else "a str"
 
 
@@ -134,6 +139,13 @@ def merge_user_settings(
     return merged
 
 
+def not_a_mapping(raw: object) -> dict[str, str]:
+    """Return the sentence for a `NEXT_FRAMEWORK` that is set but is no dict."""
+    if raw is None:
+        return {}
+    return {USER_SETTING: f"{USER_SETTING} must be a dict, got {type(raw).__name__!r}."}
+
+
 def mistyped(
     defaults: Mapping[str, Any], user: Mapping[str, Any] | None
 ) -> dict[str, str]:
@@ -165,4 +177,5 @@ __all__ = [
     "expected_type",
     "merge_user_settings",
     "mistyped",
+    "not_a_mapping",
 ]

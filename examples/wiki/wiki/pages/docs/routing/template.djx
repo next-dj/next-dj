@@ -16,19 +16,16 @@
     </ul>
   {% /component %}
 
-  <h2>Hybrid sources</h2>
+  <h2>Two stores, one route</h2>
   <p>
-    The example registers a <code>HybridPageBackend</code> that subclasses the
-    built-in file router. After collecting file routes the backend appends one
-    named URL per row in the <code>Article</code> table. The aliases share the
-    catchall view at <code>wiki/[slug]/</code> and bind a fixed <code>slug</code> kwarg.
+    Articles live in the <code>Article</code> table and need no URL pattern of
+    their own. The one file route <code>wiki/[slug]/</code> serves every row,
+    and a DI provider turns the captured <code>slug</code> into the row or a 404.
   </p>
 
-  <h2>Reload triggers</h2>
+  <h2>No reload on a new row</h2>
   <p>
-    A <code>post_save</code> and a <code>post_delete</code> receiver call
-    <code>route_manager.reload()</code> whenever an article is created, edited,
-    or removed. The next request sees the fresh URL set without a process
-    restart.
+    The URL set changes only when the file tree does, so a new article is
+    reachable the moment its row commits, in every worker process at once.
   </p>
 </article>

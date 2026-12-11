@@ -2,7 +2,6 @@
 
 import atexit
 import functools
-import itertools
 import logging
 import threading
 import time
@@ -12,14 +11,26 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from contextlib import suppress
 from queue import Empty, SimpleQueue
-from typing import Any, override
+from typing import Any, Final, override
 
+from next.backends import SingleBackendManager
 from next.bridge.loop import background_loop
 from next.bridge.tasks import StealableTask, contextless
-from next.caches import FORK
-from next.conf.defer import backend_count, backend_seconds, entry_options
-from next.defer.errors import BoundaryShedError, ExecutorStoppedError
+from next.caches import FORK, SERIALS, PerThread, lock
+from next.conf.defer import (
+    SCOPE,
+    backend_count,
+    backend_seconds,
+    defer_option,
+    entry_options,
+)
+from next.defer.errors import (
+    BoundaryCancelledError,
+    BoundaryShedError,
+    ExecutorStoppedError,
+)
 from next.defer.markers import Capacity
+from next.defer.signals import defer_backend_loaded
 
 from .hygiene import (
     close_connections,
@@ -55,8 +66,12 @@ class BoundaryExecutor(ABC):
         """Run a still queued `task` on this thread, false when a worker has it."""
 
     @abstractmethod
+    def cancel(self, task: StealableTask[Any]) -> bool:
+        """Drop a still queued `task` without running it, false when a runner has it."""
+
+    @abstractmethod
     def capacity(self) -> Capacity:
-        """Return pool size, busy slots, queue depth and the oldest queue delay."""
+        """Return pool size, busy slots, queue depth, its bound and the oldest delay."""
 
     @abstractmethod
     def shutdown(self, timeout: float = 5.0) -> None:
@@ -77,8 +92,17 @@ class _Worker:
         )
 
 
-_numbers = itertools.count(1)
-_pool_thread = threading.local()
+class _Seat:
+    """The pool worker a thread runs as, if a pool owns the thread."""
+
+    __slots__ = ("worker",)
+
+    def __init__(self) -> None:
+        """Run as no worker on a new thread."""
+        self.worker: _Worker | None = None
+
+
+_pool_thread = PerThread(_Seat, depends=(FORK,))
 
 
 def retire_thread() -> None:
@@ -87,7 +111,7 @@ def retire_thread() -> None:
     A task whose thread-local state can no longer be trusted calls it, as the state dies
     with the thread. It does nothing on a thread no pool owns.
     """
-    worker: _Worker | None = getattr(_pool_thread, "worker", None)
+    worker = _pool_thread.get().worker
     if worker is not None:
         worker.retiring = True
 
@@ -109,13 +133,13 @@ class LaneExecutor(BoundaryExecutor):
         self.shutdown_timeout = backend_seconds(self.options, _KEY, "SHUTDOWN_TIMEOUT")
         self._stopped = False
         self._discarded: set[str] = set()
+        self._gate = lock()
+        self._staffing = lock()
         self.forget()
         _live.add(self)
 
     def forget(self) -> None:
         """Drop the workers and the queue, as a forked child inherits no thread."""
-        self._gate = threading.Lock()
-        self._staffing = threading.Lock()
         self._queue: SimpleQueue[StealableTask[Any] | None] = SimpleQueue()
         self._pending: dict[StealableTask[Any], float] = {}
         self._workers: tuple[_Worker, ...] = ()
@@ -142,6 +166,13 @@ class LaneExecutor(BoundaryExecutor):
         return task.run()
 
     @override
+    def cancel(self, task: StealableTask[Any]) -> bool:
+        """Fail a still queued `task`, so the worker that dequeues it skips it."""
+        if task not in self._pending:
+            return False
+        return task.reject(BoundaryCancelledError())
+
+    @override
     def capacity(self) -> Capacity:
         """Read the gauges without a lock, each worker publishing its own task."""
         busy = sum(worker.current is not None for worker in self._workers)
@@ -152,7 +183,7 @@ class LaneExecutor(BoundaryExecutor):
         except RuntimeError:
             oldest = next(iter(pending.copy().values()), None)
         delay = 0.0 if oldest is None else max(0.0, time.monotonic() - oldest)
-        return Capacity(self.max_workers, busy, queued, delay)
+        return Capacity(self.max_workers, busy, queued, delay, self.max_queue)
 
     @override
     def shutdown(self, timeout: float | None = None) -> None:
@@ -193,13 +224,13 @@ class LaneExecutor(BoundaryExecutor):
             workers = self._workers
             if self._stopped or not self._understaffed(workers):
                 return
-            worker = _Worker(self._serve, f"{_POOL_THREAD}-{next(_numbers)}")
+            worker = _Worker(self._serve, f"{_POOL_THREAD}-{SERIALS.draw()}")
             self._workers = (*workers, worker)
             contextless(worker.thread.start)
 
     def _serve(self, worker: _Worker) -> None:
         """Run queued tasks until a stop or a retirement, closing connections after."""
-        _pool_thread.worker = worker
+        _pool_thread.get().worker = worker
         try:
             self._work(worker)
         finally:
@@ -294,4 +325,13 @@ def _stop_at_exit() -> None:
 atexit.register(_stop_at_exit)
 
 
-__all__ = ["BoundaryExecutor", "LaneExecutor", "retire_thread"]
+boundary_executors: Final = SingleBackendManager(
+    SCOPE,
+    base=BoundaryExecutor,
+    signal=defer_backend_loaded,
+    config=functools.partial(defer_option, _KEY),
+)
+"""The pool executor of this process, below the manager the policy cannot import."""
+
+
+__all__ = ["BoundaryExecutor", "LaneExecutor", "boundary_executors", "retire_thread"]
