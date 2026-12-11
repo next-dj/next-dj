@@ -1,13 +1,13 @@
 """Zone template tag, its node, and the standalone zone-body renderable."""
 
-import functools
+import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, cast, override
 
 from django.template import Library, TemplateSyntaxError
-from django.template.base import Node, NodeList, Template
+from django.template.base import FilterExpression, Node, NodeList, Template, Variable
 from django.template.engine import Engine
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
@@ -17,7 +17,9 @@ from next import djx
 from next.assets.collector import require_bundle
 from next.assets.runtime import RELOAD_CHUNK_KEY
 from next.boundaries.stash import stash_markup, stashing
-from next.conf.durations import parse_duration
+from next.conf.durations import MAX_DURATION, parse_duration
+from next.conf.settings import fail_loudly
+from next.diagnostics import FailureLog
 from next.errors import DurationError
 from next.pages.layouts import ZONE, enclosed, request_response_id
 from next.pages.skeletons import render_skeleton, zone_skeleton
@@ -68,11 +70,14 @@ _POLL_KWARG = "poll"
 _RELOAD_KWARG = "reload"
 _DELAY_KWARG = "delay"
 _STASHED: Final = "next.zone.stashed"
-_KWARGS: Final = (_TAG_KWARG, _POLL_KWARG, _RELOAD_KWARG, _DELAY_KWARG)
-_MIN_POLL_MS = 1000
-_MAX_POLL_MS = 2_147_483_647
-_MS_PER_SECOND = 1000
-_POLL_DIGITS = re.compile(r"[0-9]+")
+_KWARGS: Final = (_TAG_KWARG, _RELOAD_KWARG, _DELAY_KWARG)
+_MS_PER_SECOND: Final = 1000
+MIN_POLL_MS: Final = 1000
+"""The shortest poll interval of a zone in milliseconds."""
+MAX_POLL_MS: Final = MAX_DURATION * _MS_PER_SECOND
+"""The longest poll interval of a zone in milliseconds, the longest duration."""
+
+_failures = FailureLog(logging.getLogger(__name__))
 _GLOBAL_ATTRS: Final = frozenset(
     {
         "accesskey",
@@ -162,21 +167,115 @@ class ZoneOptions:
     """
 
     tag: str = _DEFAULT_TAG
-    poll: int | None = None
+    poll: int | FilterExpression | None = None
+    """The poll interval in milliseconds, or the expression each render resolves."""
     reload: str = KEEP
     delay: int | None = None
     html: str = ""
     """The author's HTML attributes of the wrapper, escaped once at compile time."""
+    fixed: str = field(init=False, repr=False, compare=False)
+    """The wrapper attributes every render writes, the defaults left unwritten."""
 
-    @property
-    def attrs(self) -> str:
-        """Wrapper attributes of the zone, the defaults left unwritten."""
-        attrs = "" if self.poll is None else f' {POLL_ATTR}="{self.poll}"'
+    def __post_init__(self) -> None:
+        """Join the wrapper attributes known at compile time once."""
+        attrs = f' {POLL_ATTR}="{self.poll}"' if isinstance(self.poll, int) else ""
         if self.reload == LOADING:
             attrs += f' {RELOAD_ATTR}="{LOADING}"'
         if self.delay is not None:
             attrs += f' {DELAY_ATTR}="{self.delay}"'
-        return attrs + self.html
+        object.__setattr__(self, "fixed", attrs + self.html)
+
+    @property
+    def declared_attrs(self) -> str:
+        """Wrapper attributes a template analysis reads, a resolved poll left empty."""
+        if isinstance(self.poll, FilterExpression):
+            return f' {POLL_ATTR}=""{self.fixed}'
+        return self.fixed
+
+    def attrs_for(self, name: str, context: "Context") -> str:
+        """Return the wrapper attributes of zone `name` in one render."""
+        if not isinstance(self.poll, FilterExpression):
+            return self.fixed
+        ms = _resolved_poll(name, self.poll, context)
+        return self.fixed if ms is None else f' {POLL_ATTR}="{ms}"{self.fixed}'
+
+
+def _resolved_poll(
+    name: str, expression: FilterExpression, context: "Context"
+) -> int | None:
+    """Return the poll interval `poll=` of zone `name` resolves to, `None` for none.
+
+    A missing variable resolves to `None`, whatever `string_if_invalid` the engine sets.
+    """
+    value = expression.resolve(context, ignore_failures=True)
+    if value is None or value == "":
+        return None
+    try:
+        return _poll_ms(value)
+    except DurationError as error:
+        if fail_loudly():
+            msg = f'{{% zone "{name}" %}} poll= refuses its value, {error}.'
+            raise TemplateSyntaxError(msg) from error
+        _failures.warn(
+            ("poll", name),
+            '{%% zone "%s" %%} poll= refuses its value, %s. The zone renders unpolled.',
+            name,
+            error,
+        )
+        return None
+
+
+def _poll_ms(value: object) -> int:
+    """Return a poll interval in whole milliseconds, from seconds or a `"5s"` text."""
+    ms = round(parse_duration(value) * _MS_PER_SECOND)
+    if ms < MIN_POLL_MS:
+        msg = f"a poll interval is at least {MIN_POLL_MS}ms, got {ms}ms"
+        raise DurationError(msg)
+    return ms
+
+
+class _BodyRender:
+    """One render of a zone body, its wrapper attributes resolved first.
+
+    A boundary `around` the render contains a failing poll expression like the body.
+    """
+
+    __slots__ = ("attrs", "context", "name", "options", "page_template", "partial")
+
+    def __init__(
+        self,
+        partial: "ZonePartial",
+        name: str,
+        options: ZoneOptions,
+        context: "Context",
+        page_template: Template | None,
+    ) -> None:
+        """Hold one render, the fixed attributes standing until a call resolves them."""
+        self.partial = partial
+        self.name = name
+        self.options = options
+        self.context = context
+        self.page_template = page_template
+        self.attrs = options.fixed
+
+    def __call__(self) -> SafeString:
+        """Resolve the wrapper attributes, then render the body.
+
+        A lookup that fails silently reads `string_if_invalid` off the bound template.
+        """
+        context, options = self.context, self.options
+        if context.template is None and isinstance(options.poll, FilterExpression):
+            with context.bind_template(self._owner()):
+                self.attrs = options.attrs_for(self.name, context)
+        else:
+            self.attrs = options.attrs_for(self.name, context)
+        return self.partial.render(context, page_template=self.page_template)
+
+    def _owner(self) -> Template:
+        """Return the template a read binds, the page one or the body standing in."""
+        if self.page_template is None:
+            return cast("Template", self.partial)
+        return self.page_template
 
 
 def render_zone_body(
@@ -198,12 +297,9 @@ def render_zone_body(
         return _render_loading_body(
             partial, name, options, context, page_template, around, stashed=stashed
         )
-    if around is None:
-        body = partial.render(context, page_template=page_template)
-    else:
-        render = functools.partial(partial.render, context, page_template=page_template)
-        body = SafeString(around(render))
-    return body, _wrap_zone(options.tag, name, body, extra=options.attrs)
+    render = _BodyRender(partial, name, options, context, page_template)
+    body = render() if around is None else SafeString(around(render))
+    return body, _wrap_zone(options.tag, name, body, extra=render.attrs)
 
 
 def _render_loading_body(
@@ -220,12 +316,12 @@ def _render_loading_body(
 
     A `stashed` zone carries its own skeleton in its wrapper, which only a morph places.
     """
-    render = functools.partial(partial.render, context, page_template=page_template)
+    render = _BodyRender(partial, name, options, context, page_template)
     with stashing():
         body = render() if around is None else SafeString(around(render))
     require_bundle(context, RELOAD_CHUNK_KEY)
     inner = body + _skeleton_stash(name, context) if stashed else body
-    return body, _wrap_zone(options.tag, name, inner, extra=options.attrs)
+    return body, _wrap_zone(options.tag, name, inner, extra=render.attrs)
 
 
 def _skeleton_stash(name: str, context: "Context") -> str:
@@ -340,7 +436,7 @@ def zones_under(nodelist: NodeList, ancestor: "Ancestor") -> "Iterator[str]":
     return _zones_inside(nodelist, ancestor, inside=False)
 
 
-def _parse_options(token: "Token") -> tuple[str, ZoneOptions]:
+def _parse_options(parser: "Parser", token: "Token") -> tuple[str, ZoneOptions]:
     """Return the zone name and its parsed rendering options."""
     bits = token.split_contents()
     if len(bits) < _ZONE_NAME_INDEX + 1:
@@ -355,6 +451,7 @@ def _parse_options(token: "Token") -> tuple[str, ZoneOptions]:
         raise TemplateSyntaxError(msg)
     values: dict[str, str] = {}
     html: dict[str, str] = {}
+    poll: int | FilterExpression | None = None
     for part in bits[_ZONE_NAME_INDEX + 1 :]:
         key, sep, raw = part.partition("=")
         if not sep:
@@ -363,7 +460,9 @@ def _parse_options(token: "Token") -> tuple[str, ZoneOptions]:
                 'as key="value" with no spaces around =.'
             )
             raise TemplateSyntaxError(msg)
-        if key in _KWARGS:
+        if key == _POLL_KWARG:
+            poll = _poll_option(parser, raw)
+        elif key in _KWARGS:
             values[key] = _literal(raw, f"{key}=")
         else:
             html[_attribute_name(key)] = _attribute_value(key, raw)
@@ -374,10 +473,9 @@ def _parse_options(token: "Token") -> tuple[str, ZoneOptions]:
             msg = f'{{% zone %}} delay= applies to reload="{LOADING}" only.'
             raise TemplateSyntaxError(msg)
         delay = _validate_delay(values[_DELAY_KWARG])
-    poll = values.get(_POLL_KWARG)
     options = ZoneOptions(
         tag=values.get(_TAG_KWARG) or _DEFAULT_TAG,
-        poll=None if poll is None else _validate_poll(poll),
+        poll=poll,
         reload=reload,
         delay=delay,
         html="".join(format_html(' {}="{}"', key, raw) for key, raw in html.items()),
@@ -432,31 +530,24 @@ def _validate_delay(value: str) -> int | None:
     return None if ms == DEFAULT_DELAY_MS else ms
 
 
-def _validate_poll(value: str) -> int:
-    """Return the poll interval in ms parsed from a 5s or 1500ms literal.
+def _poll_option(parser: "Parser", raw: str) -> int | FilterExpression:
+    """Return a constant poll interval in ms, or the expression each render resolves.
 
-    A bare number is milliseconds in ASCII digits, out-of-range values fail to compile.
+    Django keeps an unquoted number as a `Variable` holding its literal, a constant too.
     """
-    if value.endswith("ms"):
-        digits, scale = value[:-2], 1
-    elif value.endswith("s"):
-        digits, scale = value[:-1], _MS_PER_SECOND
-    else:
-        digits, scale = value, 1
-    if _POLL_DIGITS.fullmatch(digits) is None:
-        msg = (
-            "{% zone %} poll must be a quoted literal duration like 5s or "
-            f"1500ms, got {value!r}. Template variables are not read."
-        )
-        raise TemplateSyntaxError(msg)
-    ms = int(digits) * scale
-    if ms < _MIN_POLL_MS:
-        msg = f"{{% zone %}} poll must be at least {_MIN_POLL_MS}ms, got {ms}ms."
-        raise TemplateSyntaxError(msg)
-    if ms > _MAX_POLL_MS:
-        msg = f"{{% zone %}} poll must be at most {_MAX_POLL_MS}ms, got {ms}ms."
-        raise TemplateSyntaxError(msg)
-    return ms
+    expression = parser.compile_filter(raw)
+    value = expression.var
+    if isinstance(value, Variable):
+        if value.lookups is not None:
+            return expression
+        value = value.literal
+    if expression.filters:
+        return expression
+    try:
+        return _poll_ms(value)
+    except DurationError as error:
+        msg = f"{{% zone %}} poll= refuses its value, {error}."
+        raise TemplateSyntaxError(msg) from error
 
 
 @register.tag(name="zone")
@@ -465,7 +556,7 @@ def do_zone(parser: "Parser", token: "Token") -> ZoneNode:
 
     Registers nothing with the zone registry, derived from the compiled page template.
     """
-    name, options = _parse_options(token)
+    name, options = _parse_options(parser, token)
     body = parser.parse(_END_ZONE)
     parser.delete_first_token()
     partial = ZonePartial(
@@ -479,6 +570,8 @@ __all__ = [
     "DELAY_ATTR",
     "KEEP",
     "LOADING",
+    "MAX_POLL_MS",
+    "MIN_POLL_MS",
     "POLL_ATTR",
     "RELOAD_ATTR",
     "ZONE_ATTR",

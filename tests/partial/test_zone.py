@@ -1,15 +1,21 @@
+import functools
+import logging
+import re
 from pathlib import Path
 
 import pytest
+from django.core.exceptions import ObjectDoesNotExist
 from django.template import Context, Engine, TemplateSyntaxError
-from django.template.base import Template
+from django.template.base import FilterExpression, Template
 from django.template.defaulttags import ForNode, IfNode
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 
 from next.assets import AssetCollector
 from next.assets.runtime import BUNDLE_NOTE
 from next.partial.zone import (
     DELAY_ATTR,
+    MAX_POLL_MS,
+    MIN_POLL_MS,
     POLL_ATTR,
     RELOAD_ATTR,
     ZONE_ATTR,
@@ -22,10 +28,24 @@ from next.partial.zone import (
 )
 from next.permissions.nodes import HasPermNode
 from next.seeding import COLLECTOR_KEY, TEMPLATE_PATH_KEY
+from next.testing import override_next_settings
 
 
 def _render(source: str, **ctx) -> str:
     return Template(source).render(Context(ctx))
+
+
+def _zone(template: Template) -> ZoneNode:
+    return template.nodelist.get_nodes_by_type(ZoneNode)[0]
+
+
+def _standalone(source: str, **ctx) -> str:
+    node = _zone(Template(source))
+    return render_zone_standalone(node.partial, node.name, node.options, Context(ctx))
+
+
+def _missing_row() -> str:
+    raise ObjectDoesNotExist
 
 
 class TestZoneTagFullRender:
@@ -81,18 +101,6 @@ class TestZoneTagFullRender:
     def test_poll_milliseconds_literal(self) -> None:
         out = _render('{% zone "t" poll="1500ms" %}body{% endzone %}')
         assert out == f'<div {ZONE_ATTR}="t" {POLL_ATTR}="1500">body</div>'
-
-    def test_poll_bare_number_reads_as_milliseconds(self) -> None:
-        out = _render('{% zone "t" poll="3000" %}body{% endzone %}')
-        assert out == f'<div {ZONE_ATTR}="t" {POLL_ATTR}="3000">body</div>'
-
-    def test_poll_at_the_ceiling_renders(self) -> None:
-        out = _render('{% zone "t" poll="2147483647" %}body{% endzone %}')
-        assert out == f'<div {ZONE_ATTR}="t" {POLL_ATTR}="2147483647">body</div>'
-
-    def test_poll_literal_outer_whitespace_is_stripped(self) -> None:
-        out = _render('{% zone "t" poll=" 5s " %}body{% endzone %}')
-        assert out == f'<div {ZONE_ATTR}="t" {POLL_ATTR}="5000">body</div>'
 
     def test_html_attributes_follow_the_framework_ones(self) -> None:
         out = _render(
@@ -168,29 +176,82 @@ class TestZoneTagSyntax:
         with pytest.raises(TemplateSyntaxError, match='reload="loading" only'):
             Template('{% zone "z" delay="300ms" %}b{% endzone %}')
 
-    def test_invalid_poll_literal_raises(self) -> None:
-        with pytest.raises(TemplateSyntaxError):
-            Template('{% zone "z" poll="soon" %}b{% endzone %}')
+    @pytest.mark.parametrize(
+        ("literal", "ms"),
+        [
+            pytest.param('"1s"', MIN_POLL_MS, id="floor"),
+            pytest.param('"1.5s"', 1500, id="fraction"),
+            pytest.param("'2s'", 2000, id="single-quoted"),
+            pytest.param('"86400s"', MAX_POLL_MS, id="ceiling"),
+            pytest.param("5", 5000, id="unquoted-seconds"),
+            pytest.param("1.5", 1500, id="unquoted-fraction"),
+        ],
+    )
+    def test_a_constant_poll_compiles_to_milliseconds(
+        self, literal: str, ms: int
+    ) -> None:
+        template = Template('{% zone "z" poll=' + literal + " %}b{% endzone %}")
+        assert _zone(template).options.poll == ms
 
-    # U+0665 is Arabic-Indic five, which int() accepts and the grammar must not.
-    @pytest.mark.parametrize("literal", ["1_000", "+5s", "5 s", "\u0665s"])
-    def test_malformed_poll_literal_raises_with_the_grammar_hint(
+    # U+0665 is Arabic-Indic five, which a \d pattern matches and the grammar must not.
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            pytest.param("3000", id="bare-digits"),
+            pytest.param("500ms", id="below-floor"),
+            pytest.param("86401s", id="above-ceiling"),
+            pytest.param("", id="empty"),
+            pytest.param("soon", id="word"),
+            pytest.param(" 5s ", id="outer-whitespace"),
+            pytest.param("1_000", id="underscore"),
+            pytest.param("+5s", id="signed"),
+            pytest.param("5 s", id="inner-space"),
+            pytest.param("\u0665s", id="non-ascii-digit"),
+        ],
+    )
+    def test_a_constant_poll_outside_the_grammar_fails_to_compile(
         self, literal: str
     ) -> None:
-        with pytest.raises(TemplateSyntaxError, match="5s or 1500ms"):
+        with pytest.raises(
+            TemplateSyntaxError, match=re.escape("{% zone %} poll= refuses its value, ")
+        ):
             Template('{% zone "z" poll="' + literal + '" %}b{% endzone %}')
 
-    def test_poll_below_floor_raises(self) -> None:
-        with pytest.raises(TemplateSyntaxError):
-            Template('{% zone "z" poll="100ms" %}b{% endzone %}')
+    @pytest.mark.parametrize(
+        "number",
+        [
+            pytest.param("0", id="zero"),
+            pytest.param("0.5", id="below-floor"),
+            pytest.param("86401", id="above-ceiling"),
+        ],
+    )
+    def test_an_unquoted_number_outside_the_bounds_fails_to_compile(
+        self, number: str
+    ) -> None:
+        with pytest.raises(
+            TemplateSyntaxError, match=re.escape("{% zone %} poll= refuses its value, ")
+        ):
+            Template('{% zone "z" poll=' + number + " %}b{% endzone %}")
 
-    def test_poll_above_ceiling_raises(self) -> None:
-        with pytest.raises(TemplateSyntaxError):
-            Template('{% zone "z" poll="2592000s" %}b{% endzone %}')
+    def test_an_unknown_filter_on_poll_fails_to_compile(self) -> None:
+        with pytest.raises(TemplateSyntaxError, match="Invalid filter: 'nofilter'"):
+            Template('{% zone "z" poll=interval|nofilter %}b{% endzone %}')
 
-    def test_empty_poll_raises(self) -> None:
-        with pytest.raises(TemplateSyntaxError):
-            Template('{% zone "z" poll="" %}b{% endzone %}')
+    @pytest.mark.parametrize(
+        "token",
+        [
+            pytest.param("interval", id="variable"),
+            pytest.param('"5s"|default:"9s"', id="filtered-string"),
+            pytest.param("5|add:1", id="filtered-number"),
+        ],
+    )
+    def test_a_variable_or_filtered_poll_compiles_to_an_expression(
+        self, token: str
+    ) -> None:
+        template = Template('{% zone "z" poll=' + token + " %}b{% endzone %}")
+        poll = _zone(template).options.poll
+        assert isinstance(poll, FilterExpression)
+        assert poll.token == token
 
     def test_stray_bit_without_equals_raises(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="'garbage' is missing '='"):
@@ -273,10 +334,6 @@ class TestZoneTagSyntax:
     def test_an_unquoted_html_attribute_is_refused(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="class= must be a quoted"):
             Template('{% zone "z" class=css %}b{% endzone %}')
-
-    def test_poll_grammar_error_says_literals_only(self) -> None:
-        with pytest.raises(TemplateSyntaxError, match="Template variables"):
-            Template('{% zone "z" poll=interval %}b{% endzone %}')
 
     def test_a_variable_name_is_refused_rather_than_read_as_a_zone(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="name must be a quoted literal"):
@@ -404,18 +461,30 @@ class TestZonePartialStandalone:
         assert node.partial.engine is not None
 
 
+_POLL_5S = f' {POLL_ATTR}="5000"'
+_REST = f' {RELOAD_ATTR}="loading" {DELAY_ATTR}="400" class="c"'
+
+
+def _options(poll: str) -> ZoneOptions:
+    source = (
+        '{% zone "p" poll=' + poll + ' reload="loading" delay="400ms" class="c" %}'
+        "b{% endzone %}"
+    )
+    return _zone(Template(source)).options
+
+
 class TestZoneOptions:
     """`ZoneOptions` derives the wrapper attributes from the mode options."""
 
     def test_plain_options_have_no_attrs(self) -> None:
-        assert ZoneOptions().attrs == ""
+        assert ZoneOptions().fixed == ""
 
     def test_poll_attr(self) -> None:
-        assert ZoneOptions(poll=5000).attrs == f' {POLL_ATTR}="5000"'
+        assert ZoneOptions(poll=5000).fixed == f' {POLL_ATTR}="5000"'
 
     def test_reload_and_delay_attrs(self) -> None:
         options = ZoneOptions(reload="loading", delay=400)
-        assert options.attrs == f' {RELOAD_ATTR}="loading" {DELAY_ATTR}="400"'
+        assert options.fixed == f' {RELOAD_ATTR}="loading" {DELAY_ATTR}="400"'
 
     def test_parsed_reload_options(self) -> None:
         template = Template('{% zone "p" reload="loading" delay="1s" %}b{% endzone %}')
@@ -424,7 +493,38 @@ class TestZoneOptions:
 
     def test_html_attributes_close_the_attrs(self) -> None:
         options = ZoneOptions(poll=5000, html=' class="c"')
-        assert options.attrs == f' {POLL_ATTR}="5000" class="c"'
+        assert options.fixed == f' {POLL_ATTR}="5000" class="c"'
+
+    @pytest.mark.parametrize(
+        ("poll", "fixed", "declared"),
+        [
+            pytest.param('"5s"', _POLL_5S + _REST, _POLL_5S + _REST, id="constant"),
+            pytest.param("interval", _REST, f' {POLL_ATTR}=""{_REST}', id="expression"),
+        ],
+    )
+    def test_an_analysis_reads_a_resolved_poll_as_declared(
+        self, poll: str, fixed: str, declared: str
+    ) -> None:
+        options = _options(poll)
+        assert (options.fixed, options.declared_attrs) == (fixed, declared)
+
+    @pytest.mark.parametrize(
+        ("poll", "context", "attrs"),
+        [
+            pytest.param('"5s"', {"interval": "2s"}, _POLL_5S + _REST, id="constant"),
+            pytest.param(
+                "interval",
+                {"interval": "2s"},
+                f' {POLL_ATTR}="2000"{_REST}',
+                id="expression",
+            ),
+            pytest.param("interval", {"interval": None}, _REST, id="expression-none"),
+        ],
+    )
+    def test_one_render_writes_the_poll_it_resolves_first(
+        self, poll: str, context: dict[str, object], attrs: str
+    ) -> None:
+        assert _options(poll).attrs_for("p", Context(context)) == attrs
 
     def test_parsed_html_attributes(self) -> None:
         template = Template('{% zone "p" class="a b" %}b{% endzone %}')
@@ -477,6 +577,96 @@ class TestRenderZoneStandalone:
         )
         assert out == f'<div {ZONE_ATTR}="p"><b>x</b></div>'
         assert POLL_ATTR not in out
+
+
+_ZONE_LOGGER = "next.partial.zone"
+_LOUD = (
+    pytest.param(functools.partial(override_settings, DEBUG=True), id="debug"),
+    pytest.param(
+        functools.partial(override_next_settings, STRICT_LOADING=True),
+        id="strict-loading",
+    ),
+)
+_REFUSED = (
+    pytest.param("soon", id="word"),
+    pytest.param("100ms", id="below-floor"),
+    pytest.param(0, id="zero"),
+    pytest.param(True, id="bool"),
+    pytest.param("3000", id="bare-digits"),
+    pytest.param(86401, id="above-ceiling"),
+)
+
+
+@pytest.mark.parametrize(
+    "render",
+    [pytest.param(_render, id="inline"), pytest.param(_standalone, id="standalone")],
+)
+class TestZonePollFromContext:
+    """A `poll=` expression resolves on each render, inline and standalone alike."""
+
+    @pytest.mark.parametrize(
+        ("poll", "context", "ms"),
+        [
+            pytest.param("interval", {"interval": "5s"}, "5000", id="seconds-text"),
+            pytest.param("interval", {"interval": "1500ms"}, "1500", id="ms-text"),
+            pytest.param("interval", {"interval": 5}, "5000", id="int-seconds"),
+            pytest.param("interval", {"interval": 1.5}, "1500", id="float-seconds"),
+            pytest.param('interval|default:"15s"', {}, "15000", id="default-filter"),
+        ],
+    )
+    def test_a_resolved_interval_is_written_in_milliseconds(
+        self, render, poll: str, context: dict[str, object], ms: str
+    ) -> None:
+        out = render('{% zone "t" poll=' + poll + " %}b{% endzone %}", **context)
+        assert out == f'<div {ZONE_ATTR}="t" {POLL_ATTR}="{ms}">b</div>'
+
+    @pytest.mark.parametrize(
+        "context",
+        [
+            pytest.param({"interval": None}, id="none"),
+            pytest.param({"interval": ""}, id="empty"),
+            pytest.param({}, id="missing"),
+            pytest.param({"interval": _missing_row}, id="silent-failure"),
+        ],
+    )
+    def test_no_interval_leaves_the_zone_unpolled(
+        self, render, context: dict[str, object]
+    ) -> None:
+        out = render('{% zone "t" poll=interval %}b{% endzone %}', **context)
+        assert out == f'<div {ZONE_ATTR}="t">b</div>'
+
+    def test_an_expression_renders_byte_for_byte_as_the_literal(self, render) -> None:
+        tail = ' reload="loading" class="c" %}b{% endzone %}'
+        literal = render('{% zone "t" poll="5s"' + tail)
+        resolved = render('{% zone "t" poll=interval' + tail, interval="5s")
+        assert resolved == literal
+
+    @pytest.mark.parametrize("loud", _LOUD)
+    @pytest.mark.parametrize("value", _REFUSED)
+    def test_a_refused_value_raises_when_loading_fails_loudly(
+        self, render, loud, value: object
+    ) -> None:
+        with (
+            loud(),
+            pytest.raises(
+                TemplateSyntaxError,
+                match=re.escape('{% zone "t" %} poll= refuses its value, '),
+            ),
+        ):
+            render('{% zone "t" poll=interval %}b{% endzone %}', interval=value)
+
+    @pytest.mark.parametrize("value", _REFUSED)
+    def test_a_refused_value_renders_unpolled_and_warns_once(
+        self, render, value: object, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        source = '{% zone "t" poll=interval %}b{% endzone %}'
+        with caplog.at_level(logging.WARNING, logger=_ZONE_LOGGER):
+            outs = {render(source, interval=value) for _ in range(2)}
+        warnings = [r.getMessage() for r in caplog.records if r.name == _ZONE_LOGGER]
+        assert outs == {f'<div {ZONE_ATTR}="t">b</div>'}
+        assert len(warnings) == 1
+        assert warnings[0].startswith('{% zone "t" %} poll= refuses its value, ')
+        assert warnings[0].endswith(". The zone renders unpolled.")
 
 
 class TestZoneDebugContract:

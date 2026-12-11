@@ -115,11 +115,64 @@ The body renders inline on the first paint, and the runtime re-GETs the zone on 
      {% component "stat_card" label="Pages" value=totals.pages %}
    {% endzone %}
 
-The interval reads ``5s``, ``1500ms``, or a bare number of milliseconds.
-An interval below one second or above the browser timer ceiling fails when the template compiles, the same failure as a malformed literal or an unknown option.
+The interval follows the duration grammar of the framework.
+A number counts seconds, as in ``poll=5``, and a string names its unit, ``"5s"``, ``"1.5s"`` or ``"1500ms"``.
+A string without a unit, such as ``"3000"``, is refused.
+The interval runs from one second up to one day.
 
-The wrapper carries ``data-next-poll`` with the resolved milliseconds on the full render.
-A partial response for the zone keeps the interval on its wrapper, so the live element stays the source of truth across morphs.
+A constant ``poll=`` is checked when the template compiles.
+A constant outside the grammar or the bounds raises ``TemplateSyntaxError``, which ``manage.py check`` reports as :checkcode:`next.partial.E007`.
+
+Any other value, a variable or a filter chain such as ``poll=job.poll_interval`` or ``poll=interval|default:"15s"``, resolves on every render of the zone, the full page and a zone render alike.
+A value of ``None`` or ``""`` renders the wrapper without ``data-next-poll``, and the next tick drops the zone without a request.
+A missing variable resolves to ``None`` as in any Django template, and ``|default:"15s"`` turns it into an interval.
+A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` naming the zone and the value under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]``.
+Otherwise the zone renders without polling, and the ``next.partial.zone`` logger writes a warning, rate-limited per zone.
+
+An interval from the context lets a zone stop polling once its work is done.
+
+.. code-block:: python
+   :caption: jobs/pages/export/page.py
+
+   from django.http import HttpRequest, HttpResponse
+   from jobs.models import ExportJob
+
+   from next import action, context
+   from next.partial import Patches
+
+   @context("job")
+   def job(request: HttpRequest) -> ExportJob | None:
+       """Return the latest export of the visitor."""
+       return ExportJob.objects.filter(owner=request.user).order_by("-created").first()
+
+
+   @action("start_export")
+   def start_export(request: HttpRequest) -> HttpResponse:
+       """Start an export and show its progress, polling from the first answer."""
+       ExportJob.start(owner=request.user)
+       return Patches(request).morph_zone("progress").response()
+
+.. code-block:: jinja
+   :caption: jobs/pages/export/template.djx
+
+   {% zone "progress" poll=job.poll_interval %}
+     {% if job %}{{ job.percent }}%{% endif %}
+   {% endzone %}
+
+``ExportJob.poll_interval`` stands for a model property that returns ``"5s"`` while the job runs and ``None`` once it ends.
+The first tick after the job ends answers a wrapper without ``data-next-poll``, and the polling stops.
+The action morphs the zone with the interval of the running job, and the runtime starts polling the morphed wrapper without a reload.
+A changed interval re-times the zone on the morph that carries it.
+
+The wrapper carries ``data-next-poll`` with the milliseconds of that render, and the live element stays the source of truth across morphs.
+A poll tick, ``Patches.morph_zone``, a ``refresh``, an action that re-renders the zone, and a navigation morph the zone wrapper, and only such a response changes the interval.
+An ``append`` or ``prepend`` merge grafts the body alone and leaves the wrapper attributes as they are.
+
+A ``@context(..., zone="other")`` value is absent from the render of this zone, so an interval bound to another zone stops the polling after the first tick.
+The interval belongs to a callable bound to the zone itself or to none.
+The expression resolves before the body and inside the boundaries around the zone, so an expression that raises renders the error UI of its boundary without ``data-next-poll``.
+Under the error UI of a boundary that caught the page context, the expression does not resolve, so an expression poll stops there and the retry control renders the zone again.
+
 Zones that share an interval batch into one zone request per owning page.
 A hidden tab holds no poll timers.
 On its return to the foreground each zone refetches only when its own interval elapsed while hidden, and otherwise the countdown resumes with the remaining time.
@@ -300,7 +353,7 @@ A standalone request answers 400 ``unknown zone`` and ``Patches.morph_zone`` rai
      - :checkcode:`next.partial.W007`
      - A file whose zone no partial request renders alone and that does not reload to its loading UI never renders.
 
-A zone name that is not an ASCII slug of letters, digits, hyphens, or underscores, an unknown option, or an invalid value of ``tag=``, ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.
+A zone name that is not an ASCII slug of letters, digits, hyphens, or underscores, an unknown option, or an invalid value of ``tag=``, a constant ``poll=``, ``reload=``, ``delay=`` or ``data-next-reserve`` never reaches a check, since it raises ``TemplateSyntaxError`` when the template compiles.
 The name travels in the comma-separated ``X-Next-Zone`` header, so ``{% zone "a,b" %}`` would otherwise read as two zones.
 See :doc:`/content/ref/system-checks` for the full list and the check codes.
 

@@ -18,7 +18,7 @@
 
   <section class="space-y-2">
     <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Linked audit rows, live</h3>
-    {% zone "audit-peek-entries" poll="5s" tag="ol" %}
+    {% zone "audit-peek-entries" poll=entries_poll tag="ol" %}
       {% for entry in entries %}
         <li data-next-key="{{ entry.pk }}" data-audit-peek-row
             class="flex items-center gap-2 border-b border-border py-1.5 text-sm last:border-0">

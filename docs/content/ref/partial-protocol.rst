@@ -895,9 +895,9 @@ The form-behaviour attributes are written by the ``{% form %}`` tag from its par
        A dev build warns about an unrecognised value in either place.
    * - ``data-next-poll``
      - Zone wrapper
-     - The poll interval in milliseconds, from the ``poll=`` literal, written on the full render and on the partial response wrapper.
-       The runtime re-GETs the zone on the interval while the tab is visible.
-       A hand-written value outside the whole-millisecond grammar, below the one-second floor, or above the browser timer ceiling is dropped, as is the attribute on an element without ``data-next-zone``, each with a console warning in dev.
+     - The poll interval in milliseconds that ``poll=`` resolves to on that render, written on the full render and on the partial response wrapper, and absent when the render resolves no interval.
+       The runtime re-GETs the zone on the interval while the tab is visible, re-times it when a morph changes the value, and drops it when a morph removes the attribute.
+       A hand-written value outside the whole-millisecond grammar, below the one-second floor, or above one day is dropped, as is the attribute on an element without ``data-next-zone``, each with a console warning in dev.
    * - ``data-next-reload``
      - Zone wrapper
      - ``loading``, written by ``reload="loading"`` and left out for the default ``keep``.

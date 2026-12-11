@@ -1624,17 +1624,23 @@ describe("zone polling", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("stops the poller when the poll attribute is removed between ticks", () => {
+  it("stops the poller when the poll attribute is removed, a restore re-arms it", () => {
     const clock = manualPollClock();
     document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
+    const el = document.querySelector("div")!;
     const { triggers, requests } = makeTriggers({ clock });
     detach = triggers.install(document);
     triggers.scan(document.body);
-    document.querySelector("div")!.removeAttribute("data-next-poll");
+    el.removeAttribute("data-next-poll");
     clock.tick();
     expect(requests).toHaveLength(0);
+    expect(clock.pending()).toBe(0);
+    el.setAttribute("data-next-poll", "5000");
+    triggers.scan(document.body);
+    expect(clock.pending()).toBe(1);
+    expect(clock.intervals).toEqual([5000, 5000]);
     clock.tick();
-    expect(requests).toHaveLength(0);
+    expect(requests.map((r) => r.zone)).toEqual(["t"]);
   });
 
   it("stops the poller when the zone attribute is removed between ticks", () => {
@@ -1661,8 +1667,60 @@ describe("zone polling", () => {
     clock.tick();
     expect(requests).toHaveLength(1);
     expect(clock.intervals).toEqual([5000, 9000]);
+    // The tick filed the element under its new group, so a re-scan arms nothing.
+    triggers.scan(document.body);
+    expect(clock.pending()).toBe(1);
     clock.tick();
     expect(requests).toHaveLength(2);
+  });
+
+  it("moves a re-scanned zone whose interval changed into its new group at once", () => {
+    const clock = manualPollClock();
+    document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
+    const { triggers, requests } = makeTriggers({ clock });
+    detach = triggers.install(document);
+    triggers.scan(document.body);
+    document.querySelector("div")!.setAttribute("data-next-poll", "9000");
+    triggers.scan(document.body);
+    expect(clock.pending()).toBe(1);
+    expect(clock.intervals).toEqual([5000, 9000]);
+    clock.tick();
+    expect(requests.map((r) => r.zone)).toEqual(["t"]);
+    expect(clock.intervals).toEqual([5000, 9000, 9000]);
+  });
+
+  it("a regroup keeps the old group ticking for its remaining zones", () => {
+    const clock = manualPollClock();
+    document.body.innerHTML =
+      '<div data-next-zone="a" data-next-poll="5000"></div>' +
+      '<div id="b" data-next-zone="b" data-next-poll="5000"></div>';
+    const { triggers, requests } = makeTriggers({ clock });
+    detach = triggers.install(document);
+    triggers.scan(document.body);
+    document.querySelector("#b")!.setAttribute("data-next-poll", "9000");
+    triggers.scan(document.body);
+    expect(clock.pending()).toBe(2);
+    expect(clock.intervals).toEqual([5000, 9000]);
+    clock.tick();
+    expect(requests.map((r) => r.zone)).toEqual(["a", "b"]);
+    expect(clock.intervals).toEqual([5000, 9000, 5000, 9000]);
+  });
+
+  it("a regroup on a hidden tab drops the sleeping group and wakes only the new one", () => {
+    const clock = manualPollClock();
+    const visibility = manualVisibility();
+    visibility.setHidden(true);
+    document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
+    const { triggers, requests } = makeTriggers({ clock, visibility });
+    detach = triggers.install(document);
+    triggers.scan(document.body);
+    document.querySelector("div")!.setAttribute("data-next-poll", "9000");
+    triggers.scan(document.body);
+    expect(clock.pending()).toBe(0);
+    clock.setNow(10000);
+    visibility.setHidden(false);
+    expect(requests.map((r) => r.zone)).toEqual(["t"]);
+    expect(clock.intervals).toEqual([9000]);
   });
 
   it("arms a poller when the scan root itself is the poll wrapper", () => {
@@ -1716,8 +1774,11 @@ describe("zone polling", () => {
     detach = triggers.install(document);
     triggers.scan(document.body);
     triggers.scan(document.body);
+    expect(clock.pending()).toBe(1);
+    expect(clock.intervals).toEqual([5000]);
     clock.tick();
     expect(requests).toHaveLength(1);
+    expect(clock.pending()).toBe(1);
   });
 
   it("_reset stops outstanding pollers", () => {
@@ -1797,10 +1858,10 @@ describe("zone polling", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("ignores an interval above the browser's signed-32-bit timer bound", () => {
+  it("ignores an interval above the one-day ceiling", () => {
     const clock = manualPollClock();
     document.body.innerHTML =
-      '<div data-next-zone="t" data-next-poll="2147483648"></div>';
+      '<div data-next-zone="t" data-next-poll="86400001"></div>';
     const { triggers, requests } = makeTriggers({ clock });
     detach = triggers.install(document);
     triggers.scan(document.body);
@@ -1871,16 +1932,16 @@ describe("dev attribute validation", () => {
     warn.mockRestore();
   });
 
-  it("warns on a poll interval above the timer bound in dev", () => {
+  it("warns on a poll interval above the one-day ceiling in dev", () => {
     document.body.innerHTML =
-      '<div data-next-zone="z" data-next-poll="2147483648"></div>';
+      '<div data-next-zone="z" data-next-poll="86400001"></div>';
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { triggers } = makeTriggers({ diagnostics: () => DEV });
     detach = triggers.install(document);
     triggers.scan(document.body);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]![0]).toContain('data-next-poll="2147483648"');
-    expect(warn.mock.calls[0]![0]).toContain("between 1000 and 2147483647");
+    expect(warn.mock.calls[0]![0]).toContain('data-next-poll="86400001"');
+    expect(warn.mock.calls[0]![0]).toContain("between 1000 and 86400000");
     warn.mockRestore();
   });
 
@@ -1892,7 +1953,7 @@ describe("dev attribute validation", () => {
     triggers.scan(document.body);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![0]).toContain('data-next-poll="500"');
-    expect(warn.mock.calls[0]![0]).toContain("between 1000 and 2147483647");
+    expect(warn.mock.calls[0]![0]).toContain("between 1000 and 86400000");
     warn.mockRestore();
   });
 

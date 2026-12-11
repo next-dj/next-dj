@@ -125,3 +125,11 @@ class AuditEntry(models.Model):
     def __str__(self) -> str:
         when = self.created_at.strftime("%Y-%m-%d %H:%M:%S")
         return f"{when} {self.source}/{self.kind} {self.action_name}"
+
+    def is_final_dispatch(self) -> bool:
+        """Return whether the backend wrote this row for the dispatch of a filing."""
+        return (
+            self.source == self.SOURCE_BACKEND
+            and self.kind == self.KIND_DISPATCHED
+            and self.request_id is not None
+        )

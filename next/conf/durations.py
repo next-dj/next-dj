@@ -35,7 +35,7 @@ def _literal_seconds(value: str) -> float:
 def parse_duration(value: object) -> float:
     """Return seconds from a number of seconds or a `"2s"` or `"500ms"` literal.
 
-    A bare numeric string is refused, since a template literal reads it as milliseconds.
+    A bare numeric string is refused, since it names no unit.
     """
     if isinstance(value, bool) or not isinstance(value, int | float | str):
         msg = f"a duration is a number of seconds or a '2s' literal, got {value!r}"
