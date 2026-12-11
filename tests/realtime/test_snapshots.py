@@ -4,6 +4,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import fields, replace
 from types import MappingProxyType
 
@@ -542,15 +543,21 @@ def memory(monkeypatch) -> Iterator[MemoryBroker]:
     broker.close()
 
 
-def _sync_stream(presence: object, **options: object) -> SseReader:
-    request = RequestFactory().get("/rooms/1/stream/")
-    request.user = AnonymousUser()
-    stream = TopicStream(
-        request, TOPIC, presence=presence, heartbeat_seconds=0.05, **options
-    )
-    events = SseReader(stream)
-    assert next(events).event == "next-hello"
-    return events
+@pytest.fixture()
+def sync_stream(memory) -> Iterator[Callable[..., SseReader]]:
+    with ExitStack() as opened:
+
+        def open_stream(presence: object, **options: object) -> SseReader:
+            request = RequestFactory().get("/rooms/1/stream/")
+            request.user = AnonymousUser()
+            stream = TopicStream(
+                request, TOPIC, presence=presence, heartbeat_seconds=0.05, **options
+            )
+            events = opened.enter_context(SseReader(stream))
+            assert next(events).event == "next-hello"
+            return events
+
+        yield open_stream
 
 
 def _detail(event: SseEvent) -> object:
@@ -560,8 +567,8 @@ def _detail(event: SseEvent) -> object:
 
 
 @pytest.mark.django_db()
-def test_sse_snapshot_after_hello_is_an_event_without_id_or_seq(memory) -> None:
-    event = next(_sync_stream(True))
+def test_sse_snapshot_after_hello_is_an_event_without_id_or_seq(sync_stream) -> None:
+    event = next(sync_stream(True))
 
     assert event.event == "next-patches"
     assert event.id is None
@@ -571,12 +578,12 @@ def test_sse_snapshot_after_hello_is_an_event_without_id_or_seq(memory) -> None:
 
 
 @pytest.mark.django_db()
-def test_sse_shows_members_only_to_an_identifying_stream(memory) -> None:
-    counting = _sync_stream(True)
+def test_sse_shows_members_only_to_an_identifying_stream(memory, sync_stream) -> None:
+    counting = sync_stream(True)
     assert _detail(next(counting)) == {"count": 1}
-    naming = _sync_stream(f"{_HERE}.identify")
+    naming = sync_stream(f"{_HERE}.identify")
     assert _detail(next(naming)) == {"count": 2, "members": [identify(None, TOPIC)]}
-    plain = _sync_stream(False)
+    plain = sync_stream(False)
     memory.presence_schedule.run_due(10)
 
     member = [identify(None, TOPIC)]
@@ -586,8 +593,8 @@ def test_sse_shows_members_only_to_an_identifying_stream(memory) -> None:
 
 
 @pytest.mark.django_db()
-def test_sse_snapshot_skips_the_subscriber_transform(memory) -> None:
-    iterator = _sync_stream(True, transform=skip_everything)
+def test_sse_snapshot_skips_the_subscriber_transform(sync_stream) -> None:
+    iterator = sync_stream(True, transform=skip_everything)
 
     assert _detail(next(iterator)) == {"count": 1}
 
@@ -821,9 +828,9 @@ def test_last_leave_under_a_live_window_announces_the_change_once(
 
 
 @pytest.mark.django_db()
-def test_sse_cuts_the_members_of_a_numbered_presence_event(memory) -> None:
-    counting = _sync_stream(False)
-    naming = _sync_stream(f"{_HERE}.identify")
+def test_sse_cuts_the_members_of_a_numbered_presence_event(memory, sync_stream) -> None:
+    counting = sync_stream(False)
+    naming = sync_stream(f"{_HERE}.identify")
     next(naming)
     envelope = presence_envelope(Presence(1, ({"id": 7},)))
     memory.publish(TOPIC, envelope)

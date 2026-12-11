@@ -492,7 +492,11 @@ class TestAsyncPartialStream:
             await asyncio.sleep(0)
             async with asyncio.timeout(5):
                 others = asyncio.all_tasks() - {asyncio.current_task()}
-                await asyncio.gather(*others, return_exceptions=True)
+                outcomes = await asyncio.gather(*others, return_exceptions=True)
+            failures = [error for error in outcomes if isinstance(error, Exception)]
+            if failures:
+                msg = "a task closing the stream failed"
+                raise ExceptionGroup(msg, failures)
             return during, source.closed
 
         with capture_signals(page_stream_closed) as recorder:
