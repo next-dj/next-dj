@@ -225,12 +225,14 @@ def test_a_grant_to_a_closed_loop_takes_the_thread_back() -> None:
     pool = HandlerPool()
     with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
         thread = asyncio.run(pool.claim())
-        other = asyncio.new_event_loop()
-        waiting = other.create_task(pool.claim())
-        other.run_until_complete(asyncio.sleep(0))
-        waiting.cancel()
-        other.close()
+        claim = pool.claim()
+
+        async def queue() -> None:
+            claim.send(None)
+
+        asyncio.run(queue())
         thread.give()
+        claim.close()
     assert pool.busy == 0
 
 

@@ -89,6 +89,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         self._version = SERIALS.draw()
         self._served: list[URLPattern] | None = None
         self._declared: dict[DeclarationKey, ActionRegistration] = {}
+        self._entries: list[dict[str, Any]] | None = None
         super().__init__(backends)
 
     @property
@@ -155,7 +156,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
 
         Every declared action registers again on the new first backend, in its order.
         """
-        configs = backend_entries("FORM_ACTION_BACKENDS")
+        configs = self._entries = backend_entries("FORM_ACTION_BACKENDS")
         self._bump()
         # No default, an entry without BACKEND is a `next.forms.E014` misconfiguration.
         backends = load_backends(
@@ -170,6 +171,25 @@ class FormActionManager(BackendListManager[FormActionBackend]):
         self._drop_moved_routes()
 
     def reset(self) -> None:
+        """Drop the backends once their `FORM_ACTION_BACKENDS` entries changed.
+
+        A rebuild replays every declared action and clears the URL caches.
+        """
+        if not (self._loaded and self._holds_entries()):
+            self._drop()
+
+    def _holds_entries(self) -> bool:
+        """Return whether the settings name the loaded entries, false when unreadable.
+
+        An unreadable config raises out of the next load, never out of a settings move.
+        """
+        try:
+            entries = backend_entries("FORM_ACTION_BACKENDS")
+        except ImproperlyConfigured:
+            return False
+        return entries == self._entries
+
+    def _drop(self) -> None:
         """Drop the backends, rebuilt from settings with every declared action later.
 
         A resolver built on the dropped routes would dispatch to the dropped backends.
@@ -240,7 +260,7 @@ class FormActionManager(BackendListManager[FormActionBackend]):
             for backend, state in snapshot.tokens:
                 backend.restore(state)
         else:
-            self.reset()
+            self._drop()
         self._changed()
 
     def _holds(self, tokens: tuple[tuple[FormActionBackend, object], ...]) -> bool:

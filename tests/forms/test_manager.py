@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django import forms as django_forms
+from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpRequest, HttpResponse
 from django.urls import URLPattern, path
 
@@ -259,10 +260,33 @@ class TestSettingsChange:
                 form_action_manager.default_backend.get_meta("cleared_action") is None
             )
 
-    def test_a_reset_drops_the_url_caches_a_resolver_built_on(self, cleared) -> None:
+    @pytest.mark.parametrize(
+        ("overrides", "drops"),
+        [
+            pytest.param({}, 0, id="same-entries"),
+            pytest.param(
+                {"FORM_ACTION_BACKENDS": _PROJECT_BACKENDS}, 1, id="new-entries"
+            ),
+        ],
+    )
+    def test_a_settings_change_drops_the_backends_only_for_new_entries(
+        self, cleared, overrides: dict[str, object], drops: int
+    ) -> None:
+        held = form_action_manager.backends
         list(form_action_manager)
-        form_action_manager.reset()
-        form_action_manager.reset()
+        with override_next_settings(**overrides):
+            kept = form_action_manager.backends == held
+        assert kept is (drops == 0)
+        assert cleared.call_count == drops
+
+    def test_unreadable_entries_drop_the_backends(self, cleared) -> None:
+        held = form_action_manager.backends
+        list(form_action_manager)
+        with patch(
+            "next.forms.manager.backend_entries", side_effect=ImproperlyConfigured
+        ):
+            form_action_manager.reset()
+        assert form_action_manager.backends != held
         cleared.assert_called_once_with()
 
     def test_a_restore_across_a_rebuild_replays_the_snapshot(self) -> None:
