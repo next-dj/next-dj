@@ -21,6 +21,7 @@ from django.contrib.auth import (
 from django.contrib.auth.models import Group
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.core.signing import TimestampSigner
 from django.db import connection, connections, transaction
 from django.http import (
     HttpRequest,
@@ -524,8 +525,10 @@ class TestPinDiscard:
     @pytest.mark.parametrize("engine", _ENGINES)
     @pytest.mark.parametrize("save_every_request", [False, True])
     def test_a_pinned_session_keeps_its_view_and_saves_no_tunneled_write(
-        self, engine: str, *, save_every_request: bool
+        self, monkeypatch: pytest.MonkeyPatch, engine: str, *, save_every_request: bool
     ) -> None:
+        stamp = TimestampSigner().timestamp()
+        monkeypatch.setattr(TimestampSigner, "timestamp", lambda _signer: stamp)
         store = import_module(engine).SessionStore
         session = store()
         session["seed"] = "kept"

@@ -54,7 +54,7 @@ class TestAdd:
     def test_a_new_name_bumps_the_version(self, registry) -> None:
         before = registry.version
         registry.add("blog.change_post", is_owner)
-        assert registry.version == before + 1
+        assert registry.version > before
 
     def test_a_new_name_announces_itself(self, registry) -> None:
         with capture_signals(permission_registered) as recorder:

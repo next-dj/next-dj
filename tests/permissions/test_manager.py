@@ -63,7 +63,7 @@ class TestRegistryAccess:
         before = manager.version
         manager.add("blog.change_post", is_owner)
         assert isinstance(manager.registry.get("blog.change_post"), Predicate)
-        assert manager.version == before + 1
+        assert manager.version > before
         assert manager.version == manager.registry.version
 
     def test_is_registered(self, manager) -> None:

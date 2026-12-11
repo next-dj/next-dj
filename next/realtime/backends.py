@@ -565,13 +565,20 @@ class MemoryBroker(BrokerBackend, PresenceWindow):
 
         A loop's hub is one subscriber, its own streams' drops it reports itself.
         """
-        subscribers = tuple(self._subscribers.get(topic, ()))
-        queued = [subscriber.enqueue(message) for subscriber in subscribers]
-        if _Queued.GONE in queued:
-            for subscriber, outcome in zip(subscribers, queued, strict=True):
-                if outcome is _Queued.GONE:
-                    self.detach(subscriber)
-        return queued.count(_Queued.DROPPED)
+        subscribers = self._subscribers.get(topic)
+        if not subscribers:
+            return 0
+        dropped = 0
+        gone: list[_Subscriber] = []
+        for subscriber in tuple(subscribers):
+            outcome = subscriber.enqueue(message)
+            if outcome is _Queued.DROPPED:
+                dropped += 1
+            elif outcome is _Queued.GONE:
+                gone.append(subscriber)
+        for subscriber in gone:
+            self.detach(subscriber)
+        return dropped
 
     def _position(self, topic: str, now: float) -> Position:
         """Return the position of a topic, never published once a TTL passed idle."""

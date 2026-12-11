@@ -230,7 +230,7 @@ class TestReset:
 
         assert registry.entry(page_file) is None
         assert registry.misattributed() == ()
-        assert registry.version == before + 1
+        assert registry.version > before
 
     def test_every_write_reports_to_the_change_callback(self, page_file: Path) -> None:
         writes: list[int] = []

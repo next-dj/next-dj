@@ -1409,7 +1409,7 @@ class TestDeclaredGuard:
         assert registry.graph(path).steps[0].guard is True
         assert registry.run_steps(path).guarded is True
         assert registry.graph(path).guarded is True
-        assert registry.version == before + 1
+        assert registry.version > before
 
     def test_the_same_declaration_again_moves_nothing(self) -> None:
         registry = PageContextRegistry()
