@@ -12,7 +12,7 @@ import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final, cast, override
@@ -20,7 +20,12 @@ from typing import Any, ClassVar, Final, cast, override
 import asgiref
 from asgiref.current_thread_executor import CurrentThreadExecutor
 from asgiref.local import Local
-from asgiref.sync import AsyncToSync, SyncToAsync, ThreadSensitiveContext
+from asgiref.sync import (
+    AsyncSingleThreadContext,
+    AsyncToSync,
+    SyncToAsync,
+    ThreadSensitiveContext,
+)
 from django.core.exceptions import ImproperlyConfigured
 
 from next.caches import pure_cache
@@ -207,13 +212,20 @@ async def _written() -> frozenset[str]:
     return marks | ({"current"} if routed else frozenset())
 
 
+def _read(found: list[frozenset[str]]) -> None:
+    """Run `_written` in a loop thread the call joins before it returns."""
+    single = cast("type[AbstractContextManager[object]]", AsyncSingleThreadContext)
+    with single():
+        found.append(AsyncToSync(_written)())
+
+
 def _probe() -> frozenset[str]:
     """Return what `_written` reads on a thread and loop of its own, empty if it fails.
 
     The hops lean on names asgiref writes only mid-call, so only a real call shows them.
     """
     found: list[frozenset[str]] = []
-    thread = threading.Thread(target=lambda: found.append(AsyncToSync(_written)()))
+    thread = threading.Thread(target=_read, args=(found,))
     thread.start()
     thread.join()
     return found[0] if found else frozenset()

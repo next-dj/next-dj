@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import time
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -27,6 +26,7 @@ from next.caches import FORK
 from next.pages.responses import mark_personal_render
 from next.partial.headers import partial_intent
 from next.partial.keys import NOSCRIPT_ATTR, NOSCRIPT_PARAM
+from next.ports import current_clock
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 
 from .ledger import ResponseJobs
@@ -298,7 +298,7 @@ def _job(
     """Return the job of `call`, its input captured from `context` now."""
     taken = capture(context)
     ident = session.next_id()
-    at = session.deadline_for(call.options, time.monotonic())
+    at = session.deadline_for(call.options, current_clock().now())
     depth = 0 if parent is None else parent.depth + 1
     return Job(
         id=ident,

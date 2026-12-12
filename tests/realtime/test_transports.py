@@ -7,6 +7,7 @@ from django.test import override_settings
 from next.conf import next_framework_settings
 from next.realtime import transports
 from next.testing import override_next_settings, override_websocket_mount
+from tests.support.logs import logged
 
 
 @pytest.fixture(autouse=True)
@@ -114,8 +115,7 @@ def test_an_offered_ws_without_a_mounted_socket_warns_once(
     with caplog.at_level("WARNING", "next.realtime.transports"):
         transports.warn_unmounted_websocket()
         transports.warn_unmounted_websocket()
-    (record,) = caplog.records
-    assert record.name == "next.realtime.transports"
+    (record,) = logged(caplog, "next.realtime.transports")
     assert "lists 'ws' but this process mounts no WebSocket" in record.getMessage()
 
 
@@ -126,7 +126,7 @@ def test_an_offered_ws_with_a_mounted_socket_stays_quiet(
     transports.announce_websocket()
     with caplog.at_level("WARNING", "next.realtime.transports"):
         transports.warn_unmounted_websocket()
-    assert caplog.records == []
+    assert logged(caplog, "next.realtime.transports") == []
     assert not transports._unmounted_warned.is_set()
 
 
@@ -138,4 +138,4 @@ def test_a_second_thread_that_lost_the_race_stays_quiet(
         transports._unmounted_warned.set()
     with caplog.at_level("WARNING", "next.realtime.transports"):
         transports.warn_unmounted_websocket()
-    assert caplog.records == []
+    assert logged(caplog, "next.realtime.transports") == []

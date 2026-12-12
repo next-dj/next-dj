@@ -319,11 +319,20 @@ class StreamedPage:
         raise LookupError(msg)
 
 
-def names_of(recorder: SignalRecorder) -> dict[str, str]:
-    """Return the boundary name of each wire id the `boundary_settled` events hold."""
+def served(response: HttpResponseBase) -> object:
+    """Return the request a test client answered with `response`, `None` for others."""
+    return getattr(response, "wsgi_request", None) or getattr(
+        response, "asgi_request", None
+    )
+
+
+def names_of(recorder: SignalRecorder, response: HttpResponseBase) -> dict[str, str]:
+    """Return the boundary name of each wire id the request of `response` settled."""
+    request = served(response)
     return {
         event.kwargs["id"]: event.kwargs["name"]
         for event in recorder.events_for(boundary_settled)
+        if event.kwargs.get("request") is request
     }
 
 
@@ -366,7 +375,7 @@ def read_stream(client: Client, url: str, **extra: object) -> StreamedPage:
             writes.append(part)
             if len(writes) == 1:
                 release_gates()
-        page = StreamedPage(writes, stream, names=names_of(rendered))
+        page = StreamedPage(writes, stream, names=names_of(rendered, response))
     held.settle(b"".join(page.writes))
     return page
 
@@ -386,7 +395,7 @@ async def aread_stream(client: AsyncClient, url: str, **extra: object) -> Stream
             writes.append(part)
             if len(writes) == 1:
                 release_gates()
-        page = StreamedPage(writes, stream, names=names_of(rendered))
+        page = StreamedPage(writes, stream, names=names_of(rendered, response))
     held.settle(b"".join(page.writes))
     return page
 

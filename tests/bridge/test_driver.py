@@ -1,8 +1,9 @@
 import asyncio
 import contextlib
 import contextvars
+import gc
+import inspect
 import threading
-import time
 import traceback
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
@@ -34,6 +35,8 @@ from next.deps import Loader
 from next.deps.cache import RequestMemo, request_memo
 from next.deps.loader import open_loaders
 from next.deps.scope import RequestScope
+from next.ports import current_clock
+from next.testing import ManualClock
 from tests.support.errors import fail_hop
 from tests.support.waits import QUIET, WAIT
 
@@ -49,6 +52,10 @@ def _interrupt() -> None:
 
 async def _answer() -> int:
     return 42
+
+
+async def _loop_thread() -> threading.Thread:
+    return threading.current_thread()
 
 
 async def _hop_ident() -> int:
@@ -153,11 +160,13 @@ class TestDriveBasics:
         assert frames[-1] == "_raise_value"
 
     def test_starts_one_daemon_thread_on_first_use(self) -> None:
-        before = set(threading.enumerate())
         assert background_loop.current() is None
-        drive(_answer)
-        started = set(threading.enumerate()) - before
-        assert [thread.name for thread in started] == ["next-background-loop"]
+        thread = drive(_loop_thread)
+        loop = background_loop.current()
+        assert loop is not None
+        on_loop = asyncio.run_coroutine_threadsafe(_loop_thread(), loop).result(WAIT)
+        assert on_loop is thread
+        assert (thread.name, thread.daemon) == ("next-background-loop", True)
 
     def test_an_interrupt_raised_by_the_coroutine_keeps_the_loop(self) -> None:
         async def leave() -> None:
@@ -335,9 +344,7 @@ class TestDriveHops:
         assert not any(thread.is_alive() for thread in threads)
         assert len(outcomes) == 6
         assert all(idents == {ident} for ident, (idents, _) in outcomes.items())
-        assert len({loop for _, loop in outcomes.values()}) == 1
-        loops = [t for t in threading.enumerate() if t.name == "next-background-loop"]
-        assert len(loops) == 1
+        assert {loop for _, loop in outcomes.values()} == {background_loop.current()}
 
     def test_a_hop_that_drives_again_shares_the_calling_thread(self) -> None:
         def nested() -> int:
@@ -413,22 +420,6 @@ class TestDriveHops:
         assert errors == ["The request thread no longer serves this coroutine."]
 
 
-@pytest.fixture()
-def begun(monkeypatch: pytest.MonkeyPatch) -> Future[None]:
-    started: Future[None] = Future()
-
-    def from_start(
-        future: Future[object], /, *, until: float | None, **options: object
-    ) -> None:
-        if not started.done():
-            wait(started, until=None)
-            until = time.monotonic() + QUIET
-        wait(future, until=until, **options)
-
-    monkeypatch.setattr(driver, "wait", from_start)
-    return started
-
-
 class TestDriveCancellation:
     """Tests for ``drive`` cancelling the coroutine when the caller fails."""
 
@@ -454,45 +445,71 @@ class TestDriveCancellation:
         assert finished == []
         assert cleanup == [threading.get_ident()]
 
-    def test_a_run_past_the_deadline_is_cancelled_and_raises(
-        self, begun: Future[None]
-    ) -> None:
+    def test_a_run_past_the_deadline_is_cancelled_and_raises(self) -> None:
         cancelled = threading.Event()
 
         async def slow() -> None:
-            begun.set_result(None)
             try:
+                # The hop runs on the waiting thread, which finds the deadline passed.
+                await sync_to_async(clock.advance)(2.0)
                 await asyncio.sleep(WAIT)
             except asyncio.CancelledError:
                 cancelled.set()
                 raise
 
-        with deadline(time.monotonic() + QUIET), pytest.raises(TimeoutError):
+        with (
+            ManualClock() as clock,
+            deadline(1.0),
+            pytest.raises(TimeoutError, match="did not finish"),
+        ):
             drive(slow)
         assert cancelled.wait(WAIT)
 
-    def test_a_run_swallowing_the_cancel_leaves_the_wait_at_its_deadline(
-        self, begun: Future[None]
-    ) -> None:
+    def test_a_run_swallowing_the_cancel_leaves_the_wait_at_its_deadline(self) -> None:
         swallowed = threading.Event()
         release = threading.Event()
+        finished = threading.Event()
 
         async def stubborn() -> None:
-            begun.set_result(None)
             try:
+                clock.advance(2.0)
                 await asyncio.sleep(WAIT)
             except asyncio.CancelledError:
                 swallowed.set()
                 await asyncio.to_thread(release.wait, WAIT)
+                finished.set()
 
-        started = time.monotonic()
         try:
-            with deadline(time.monotonic() + QUIET), pytest.raises(TimeoutError):
+            with ManualClock() as clock, deadline(1.0), pytest.raises(TimeoutError):
                 drive(stubborn)
-            assert time.monotonic() - started < WAIT
-            assert swallowed.wait(WAIT)
+            running = not finished.is_set()
         finally:
             release.set()
+        assert running
+        assert swallowed.wait(WAIT)
+        assert finished.wait(WAIT)
+
+    @pytest.mark.parametrize(
+        ("given", "state"),
+        [
+            pytest.param(lambda work: work, inspect.CORO_CLOSED, id="coroutine"),
+            pytest.param(lambda work: lambda: work, inspect.CORO_CREATED, id="factory"),
+        ],
+    )
+    def test_a_deadline_already_due_refuses_before_the_work_starts(
+        self, given: Callable[[object], object], state: str
+    ) -> None:
+        coroutine = _answer()
+        try:
+            with (
+                deadline(current_clock().now()),
+                pytest.raises(TimeoutError, match="before the work started"),
+            ):
+                drive(given(coroutine))
+            assert inspect.getcoroutinestate(coroutine) == state
+        finally:
+            coroutine.close()
+        assert background_loop.current() is None
 
 
 class TestDriveCarry:
@@ -737,10 +754,18 @@ class TestDriveUnderServerLoop:
                 with pytest.raises(asyncio.CancelledError):
                     await request
 
-        asyncio.run(server())
+        reported: list[BaseException] = []
+        with asyncio.Runner() as runner:
+            runner.get_loop().set_exception_handler(
+                lambda _loop, context: reported.append(context["exception"])
+            )
+            runner.run(server())
+        # asgiref re-raises the cancel unread, so the loop reports the view's at collection.
+        gc.collect()
         view_ident, *rest = outcome
         assert rest == ["cancelled"]
         assert cleanup == [view_ident]
+        assert [type(error) for error in reported] == [asyncio.CancelledError]
 
 
 class TestDriveUnderDjangoHandlers:

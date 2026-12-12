@@ -1,5 +1,6 @@
 """Presence contract a broker implements and the window it announces snapshots on."""
 
+import asyncio
 import heapq
 import json
 import logging
@@ -24,6 +25,7 @@ from next.partial.manager import asset_version
 
 from .errors import InvalidMemberError
 from .lifecycle import published
+from .limits import CLOSE_TIMEOUT
 from .messages import Message
 
 
@@ -399,23 +401,29 @@ class PresenceSchedule:
         heapq.heappush(self._due, (due, topic))
 
     def close(self) -> None:
-        """Publish what is pending right away and let the thread exit at its wakeup."""
-        for topic in self._drain():
+        """Publish what is pending right away and join the thread it woke to exit."""
+        ripe, thread = self._drain()
+        for topic in ripe:
             try:
                 self._publish(topic)
             except Exception:
                 logger.exception("Could not publish the presence of %r.", topic)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(CLOSE_TIMEOUT)
 
     async def aclose(self, publish: Callable[[str], Awaitable[object]]) -> None:
         """Close from an event loop, awaiting `publish` for each pending topic."""
-        for topic in self._drain():
+        ripe, thread = self._drain()
+        for topic in ripe:
             try:
                 await publish(topic)
             except Exception:
                 logger.exception("Could not publish the presence of %r.", topic)
+        if thread is not None:
+            await asyncio.to_thread(thread.join, CLOSE_TIMEOUT)
 
-    def _drain(self) -> tuple[str, ...]:
-        """Refuse new topics, wake the thread to exit and hand back the pending ones."""
+    def _drain(self) -> tuple[tuple[str, ...], threading.Thread | None]:
+        """Refuse new topics, wake the thread and return it with the pending topics."""
         with self._condition:
             self._closed = True
             ripe = tuple(
@@ -426,7 +434,7 @@ class PresenceSchedule:
             self._due.clear()
             self._queued.clear()
             self._condition.notify_all()
-        return ripe
+            return ripe, self._thread
 
     def _run(self) -> None:
         """Sleep until the soonest window closes, publish, and exit once idle."""

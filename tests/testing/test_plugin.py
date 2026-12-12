@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from next.testing import NextClient, plugin
+from next.ports import current_clock
+from next.testing import ManualClock, NextClient, plugin
 from next.testing.plugin import CACHE_INI, COMPONENTS_INI, PAGES_INI
 
 
@@ -87,3 +88,14 @@ class TestNextClient:
     def test_builds_a_fresh_client_per_test(self) -> None:
         """Two resolutions never share cookies or a login."""
         assert plugin.next_client.__wrapped__() is not plugin.next_client.__wrapped__()
+
+
+def test_the_manual_clock_fixture_binds_its_clock_for_the_test() -> None:
+    before = current_clock()
+    fixture = plugin.manual_clock.__wrapped__()
+    clock = next(fixture)
+    bound = current_clock()
+    fixture.close()
+    assert isinstance(clock, ManualClock)
+    assert bound is clock
+    assert current_clock() is before

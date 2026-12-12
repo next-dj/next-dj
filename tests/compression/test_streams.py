@@ -3,6 +3,7 @@ import contextvars
 import json
 import re
 import zlib
+from collections.abc import Callable
 
 import pytest
 
@@ -354,7 +355,16 @@ class TestCoalesce:
         asyncio.run(run())
         assert closed == [True]
 
-    def test_a_context_variable_set_across_a_quiet_flush_resets(self) -> None:
+    @pytest.mark.parametrize(
+        "factory",
+        [
+            pytest.param(None, id="lazy"),
+            pytest.param(asyncio.eager_task_factory, id="eager"),
+        ],
+    )
+    def test_a_context_variable_set_across_a_quiet_flush_resets(
+        self, factory: Callable[..., asyncio.Task[object]] | None
+    ) -> None:
         var: contextvars.ContextVar[str] = contextvars.ContextVar("var", default="")
         seen = []
 
@@ -376,5 +386,7 @@ class TestCoalesce:
             parts.extend([part async for part in stream])
             return b"".join(parts)
 
-        assert zlib.decompress(asyncio.run(run()), 31) == b"onetwothree"
+        with asyncio.Runner() as runner:
+            runner.get_loop().set_task_factory(factory)
+            assert zlib.decompress(runner.run(run()), 31) == b"onetwothree"
         assert seen == ["inside"]

@@ -7,7 +7,7 @@ import contextvars
 import inspect
 import logging
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -257,27 +257,34 @@ class Lifetime:
         self.loop = asyncio.get_running_loop()
         self.context = contextvars.copy_context()
 
-    def close_later(self, body: AsyncGenerator[bytes, None]) -> None:
-        """Ask the loop to close a suspended body, in the context the body runs in.
+    def close_later(self, body: AsyncGenerator[bytes, None]) -> bool:
+        """Ask the loop to close a suspended body in its own context, true if it will.
 
         The closing thread's context marks its hop in progress, which refuses a new one.
         """
         loop = self.loop
         if loop is None or inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
-            return
-        loop.call_soon_threadsafe(self.spawn, body, context=self.context)
+            return False
+        try:
+            loop.call_soon_threadsafe(self.spawn, body, context=self.context)
+        except RuntimeError:
+            # A closed loop takes no callback, so the caller ends the stream itself.
+            return False
+        return True
 
     def spawn(self, body: AsyncGenerator[bytes, None]) -> asyncio.Task[None]:
         """Close `body` in a task the loop keeps until it finishes."""
-        task = asyncio.ensure_future(_aclosed(body))
+        task = asyncio.ensure_future(self._aclosed(body))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return task
 
-
-async def _aclosed(body: AsyncGenerator[bytes, None]) -> None:
-    with suppress(RuntimeError):
-        await body.aclose()
+    async def _aclosed(self, body: AsyncGenerator[bytes, None]) -> None:
+        """Close `body` unless its reader resumed or closed it since the ask."""
+        if inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
+            return
+        with self.guard():
+            await body.aclose()
 
 
 __all__ = ["Announced", "Batches", "Lifetime", "StreamGrant", "release_connections"]

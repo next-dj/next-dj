@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+import time
+from concurrent import futures
 from contextlib import nullcontext
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol, override
 
 from django.core.exceptions import ImproperlyConfigured
 from django.http import HttpResponse
 
 
 if TYPE_CHECKING:
+    from asyncio import AbstractEventLoop
     from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
+    from concurrent.futures import Future
     from contextlib import AbstractContextManager
     from pathlib import Path
+    from queue import SimpleQueue
 
     from django.http import HttpRequest
     from django.http.response import HttpResponseBase
@@ -404,7 +409,85 @@ class TemplatePass(Protocol):
         """Rewrite `nodelist`, noting what it found under its key in `extra_data`."""
 
 
+class Timer(Protocol):
+    """A call a clock holds until its instant comes, dropped by `cancel`."""
+
+    def cancel(self) -> None:
+        """Drop the call unless it already ran."""
+
+
+class Clock(Protocol):
+    """The time every deadline, timer and elapsed span of the framework reads.
+
+    Instants are seconds on one scale, so a deadline stamped anywhere compares anywhere.
+    """
+
+    def now(self) -> float:
+        """Return the current instant."""
+
+    def wait(self, future: Future[Any], until: float | None) -> None:
+        """Block until `future` is done or the instant `until` passes, `None` never."""
+
+    def take[T](
+        self, queue: SimpleQueue[T], until: float | None, wake: Callable[[], object]
+    ) -> T:
+        """Return the next item of `queue`, raising `Empty` once `until` passed.
+
+        `wake` puts an item on `queue`, which a clock with no OS timeout calls then.
+        """
+
+    def call_at[*Ts](
+        self,
+        loop: AbstractEventLoop,
+        at: float,
+        callback: Callable[[*Ts], object],
+        *args: *Ts,
+    ) -> Timer:
+        """Run `callback(*args)` on `loop` once the instant `at` comes."""
+
+
+class SystemClock(Clock):
+    """The monotonic clock, its waits bounded by OS timeouts.
+
+    The asyncio loops read the same clock, though each may count from its own epoch.
+    """
+
+    __slots__ = ()
+
+    now = staticmethod(time.monotonic)
+
+    @override
+    def wait(self, future: Future[Any], until: float | None) -> None:
+        """Block until `future` is done or the instant `until` passes, `None` never."""
+        timeout = None if until is None else max(0.0, until - time.monotonic())
+        futures.wait((future,), timeout)
+
+    @override
+    def take[T](
+        self, queue: SimpleQueue[T], until: float | None, wake: Callable[[], object]
+    ) -> T:
+        """Return the next item of `queue`, raising `Empty` once `until` passed.
+
+        The OS timeout ends the wait, so `wake` stays uncalled.
+        """
+        if until is None:
+            return queue.get()
+        return queue.get(timeout=max(0.0, until - time.monotonic()))
+
+    @override
+    def call_at[*Ts](
+        self,
+        loop: AbstractEventLoop,
+        at: float,
+        callback: Callable[[*Ts], object],
+        *args: *Ts,
+    ) -> Timer:
+        """Run `callback(*args)` on `loop` once the instant `at` comes."""
+        return loop.call_at(loop.time() + at - time.monotonic(), callback, *args)
+
+
 action_owners_slot = PortSlot["ActionOwners"]("action owners port")
+clock_slot = PortSlot["Clock"]("clock port")
 deferrals_slot = PortSlot["DeferralSink"]("deferrals port")
 form_routes_slot = PortSlot["FormRoutes"]("form routes port")
 page_scan_slot = PortSlot["PageScan"]("page scan port")
@@ -442,6 +525,18 @@ def render_deferred(
     return sink.assembled(render, collector=collector, request=request, context=context)
 
 
+_SYSTEM_CLOCK: Final = SystemClock()
+
+
+def current_clock() -> Clock:
+    """Return the bound clock, the system clock before the app is ready.
+
+    The kernel drives coroutines before `ready()`, so its deadlines read this then.
+    """
+    bound = clock_slot.peek()
+    return _SYSTEM_CLOCK if bound is None else bound
+
+
 def stamp_router(response: HttpResponseBase, request: HttpRequest) -> HttpResponseBase:
     """Set the client router directives through the bound stamp, none when unbound."""
     stamp = router_stamp_slot.peek()
@@ -471,6 +566,7 @@ def marked_zones(
 __all__ = [
     "ActionOwners",
     "Assets",
+    "Clock",
     "DeferralSink",
     "FormRoutes",
     "PagePass",
@@ -487,10 +583,14 @@ __all__ = [
     "ScriptShare",
     "SeoRoutes",
     "ServerLoad",
+    "SystemClock",
     "TemplatePass",
+    "Timer",
     "ZoneMarking",
     "action_owners_slot",
     "assets_slot",
+    "clock_slot",
+    "current_clock",
     "deferrals_slot",
     "form_routes_slot",
     "marked_zones",

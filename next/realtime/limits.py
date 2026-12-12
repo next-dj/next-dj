@@ -35,6 +35,8 @@ MAX_POOL_SIZE: Final = 1024
 MAX_CONNECTIONS: Final = 10_000_000
 MAX_HANDSHAKE_RATE: Final = 100_000
 MAX_RECONNECT: Final = 3600
+CLOSE_TIMEOUT: Final = 5.0
+"""The seconds a close waits for the threads and loops it stops, so none hangs it."""
 
 
 def valid_heartbeat(value: object) -> TypeGuard[float]:
@@ -299,6 +301,7 @@ class TokenBucket:
 
 
 __all__ = [
+    "CLOSE_TIMEOUT",
     "CONNECTIONS_KEYS",
     "HANDLER_POOL_KEYS",
     "MAX_BURST",

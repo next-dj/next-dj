@@ -59,9 +59,10 @@ from next.router.navigation import (
     zone_marking,
 )
 from next.router.render import router_render
-from next.testing import capture_signals, override_next_settings
+from next.testing import capture_signals, of_request, override_next_settings
 from tests.support import unified_view
 from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
+from tests.support.logs import logged, messages
 from tests.support.navigation import NAVIGATION, declared_by, get_page, navigate, ops
 
 
@@ -222,7 +223,7 @@ class TestDivergenceLog:
         ):
             for cut in cuts:
                 announce(HttpRequest(), page_file, cut, streamed=False)
-        return [record.getMessage() for record in caplog.records]
+        return messages(caplog, "next.router")
 
     def test_a_digest_divergence_names_the_layout_once(
         self, page_file: Path, caplog: pytest.LogCaptureFixture
@@ -275,7 +276,7 @@ class TestDivergenceLog:
                 streamed=False,
             )
 
-        assert caplog.records == []
+        assert logged(caplog, "next.router") == []
 
 
 @pytest.mark.usefixtures("router_settings")
@@ -790,7 +791,7 @@ class TestDirectives:
 
     def test_router_clear_marks_once(self) -> None:
         request = HttpRequest()
-        with capture_signals(router_cleared) as recorder:
+        with capture_signals(router_cleared, where=of_request(request)) as recorder:
             router_clear(request)
             router_clear(request, "login")
         assert [event.kwargs["reason"] for event in recorder.events] == ["policy"]
@@ -812,9 +813,10 @@ class TestDirectives:
         request = rf.get("/")
         request.COOKIES["sessionid"] = "old"
         request.session = mock.Mock(session_key="new")
-        with capture_signals(router_cleared) as recorder:
+        with capture_signals(router_cleared, where=of_request(request)) as recorder:
             assert directives(request) == (CLEAR,)
-        assert recorder.events[0].kwargs["reason"] == "session"
+        (event,) = recorder
+        assert event.kwargs["reason"] == "session"
 
     @pytest.mark.parametrize(
         "session",

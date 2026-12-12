@@ -8,14 +8,15 @@ import logging
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Sequence
+from concurrent.futures import Future, wait
 from contextlib import asynccontextmanager, suppress
 from functools import partial
-from typing import Final, NamedTuple, NoReturn
-from weakref import WeakKeyDictionary
+from typing import Final, NamedTuple, NoReturn, Protocol
 
 from next.caches import FORK, lock
 
 from .errors import BrokerConnectionError
+from .limits import CLOSE_TIMEOUT
 from .messages import Message, validate_topics
 
 
@@ -267,8 +268,7 @@ class Hub:
         live = self._live
         if live is not None:
             self._fail(live.feed, BrokerConnectionError(_CLOSED))
-            with suppress(asyncio.CancelledError):
-                await live.reader
+            await asyncio.wait((live.reader,))
         if self._chores:
             await asyncio.gather(*self._chores, return_exceptions=True)
 
@@ -297,60 +297,180 @@ async def _closed(feed: BrokerFeed) -> None:
         logger.warning("Could not close a realtime broker feed", exc_info=True)
 
 
-class Hubs:
-    """The hub of each event loop one broker serves, dropped with its loop or a fork."""
+_LOST: Final = (
+    "The realtime resources of %r were dropped unclosed, as the loop closed without "
+    "shutting its async generators down."
+)
 
-    __slots__ = ("__weakref__", "_dropped", "_hubs", "_lock", "_open_feed", "_size")
 
-    def __init__(
-        self, open_feed: Callable[[float], BrokerFeed], *, size: int, dropped: Dropped
-    ) -> None:
-        """Build hubs on demand that open feeds with `open_feed`."""
-        self._open_feed = open_feed
-        self._size = size
-        self._dropped = dropped
-        self._lock = lock()
-        self._hubs: WeakKeyDictionary[asyncio.AbstractEventLoop, Hub] = (
-            WeakKeyDictionary()
-        )
-        FORK.attach(self.forget)
-
-    def get(self) -> Hub:
-        """Return the hub of the running event loop, built on first use."""
-        loop = asyncio.get_running_loop()
-        with self._lock:
-            hub = self._hubs.get(loop)
-            if hub is None:
-                hub = self._hubs[loop] = Hub(
-                    self._open_feed, size=self._size, dropped=self._dropped
-                )
-        return hub
-
-    def forget(self) -> None:
-        """Drop the hubs a forked child inherits from its parent's loops."""
-        self._lock = lock()
-        self._hubs = WeakKeyDictionary()
-
-    def _take(self) -> list[tuple[asyncio.AbstractEventLoop, Hub]]:
-        with self._lock:
-            hubs = list(self._hubs.items())
-            self._hubs.clear()
-        return hubs
+class Closable(Protocol):
+    """A resource of one event loop, released by awaiting `aclose` on that loop."""
 
     async def aclose(self) -> None:
-        """Close the running loop's hub here and the others on their own loops."""
+        """Release the resource on its loop."""
+
+
+class _Held[V: Closable](NamedTuple):
+    """A resource and the async generator whose end closes it on its loop."""
+
+    value: V
+    keeper: AsyncGenerator[None]
+
+
+class PerLoop[V: Closable]:
+    """The resource of each event loop, built on first use and closed on its own loop.
+
+    A loop that shuts its async generators down, as `asyncio.run` does, closes it too.
+    """
+
+    __slots__ = ("__weakref__", "_build", "_held", "_lock")
+
+    def __init__(self, build: Callable[[], V]) -> None:
+        """Build each loop's resource with `build`, on that loop."""
+        self._build = build
+        self.forget()
+        FORK.attach(self.forget)
+
+    def get(self) -> V:
+        """Return the running loop's resource, building it on first use.
+
+        A build drops the resources of loops closed without a shutdown, as a warning.
+        """
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            held = self._held.get(loop)
+            if held is None:
+                for gone in [known for known in self._held if known.is_closed()]:
+                    logger.warning(_LOST, gone)
+                    del self._held[gone]
+                value = self._build()
+                held = self._held[loop] = _Held(value, self._keep(value))
+                _start(held.keeper)
+        return held.value
+
+    def loops(self) -> tuple[asyncio.AbstractEventLoop, ...]:
+        """Return the loops that hold a resource now."""
+        with self._lock:
+            return tuple(self._held)
+
+    def forget(self) -> None:
+        """Drop the resources a forked child inherits from its parent's loops."""
+        self._lock = lock()
+        self._held: dict[asyncio.AbstractEventLoop, _Held[V]] = {}
+
+    async def aclose(self) -> None:
+        """Close the running loop's resource here and wait for the others on theirs."""
         running = asyncio.get_running_loop()
-        for loop, hub in self._take():
+        own: AsyncGenerator[None] | None = None
+        pending: list[Future[None]] = []
+        for loop, keeper in self._take():
             if loop is running:
-                await hub.aclose()
-            elif loop.is_running():
-                asyncio.run_coroutine_threadsafe(hub.aclose(), loop)
+                own = keeper
+            elif (closing := _close_on(loop, keeper)) is not None:
+                pending.append(closing)
+        if own is not None:
+            await _finish(own)
+        if pending:
+            await asyncio.to_thread(_settle, pending)
 
     def close(self) -> None:
-        """Close every hub on its own loop, from any thread."""
-        for loop, hub in self._take():
-            if loop.is_running():
-                asyncio.run_coroutine_threadsafe(hub.aclose(), loop)
+        """Close every resource on its loop, waiting unless this thread runs a loop.
+
+        A loop of this thread runs the close only once the caller returns to it.
+        """
+        pending = [
+            closing
+            for loop, keeper in self._take()
+            if (closing := _close_on(loop, keeper)) is not None
+        ]
+        if pending and not _in_loop():
+            _settle(pending)
+
+    def _take(self) -> list[tuple[asyncio.AbstractEventLoop, AsyncGenerator[None]]]:
+        """Forget every loop's resource, returning the keepers that close them."""
+        with self._lock:
+            taken = [(loop, held.keeper) for loop, held in self._held.items()]
+            self._held.clear()
+        return taken
+
+    async def _keep(self, value: V) -> AsyncGenerator[None]:
+        """Hold `value` until a close or its loop's shutdown ends the generator."""
+        try:
+            yield
+        finally:
+            loop = asyncio.get_running_loop()
+            with self._lock:
+                held = self._held.get(loop)
+                if held is not None and held.value is value:
+                    del self._held[loop]
+            await _released(value)
 
 
-__all__ = ["BrokerFeed", "Dropped", "Hub", "Hubs", "Inbox"]
+def _start(keeper: AsyncGenerator[None]) -> None:
+    """Run `keeper` to its first yield now, so the running loop owns and closes it."""
+    step = keeper.asend(None)
+    with suppress(StopIteration):
+        step.send(None)
+
+
+async def _finish(keeper: AsyncGenerator[None]) -> None:
+    """End `keeper`, which closes its resource, on the loop the call runs on."""
+    await keeper.aclose()
+
+
+async def _released(value: Closable) -> None:
+    """Close one resource, logging a failure that nothing waits for."""
+    try:
+        await value.aclose()
+    except Exception:
+        logger.warning("Could not close a realtime resource of a loop", exc_info=True)
+
+
+def _close_on(
+    loop: asyncio.AbstractEventLoop, keeper: AsyncGenerator[None]
+) -> Future[None] | None:
+    """Start ending `keeper` on its running loop and return the future of that close.
+
+    An idle loop belongs to the thread that runs it, so its shutdown ends the keeper.
+    """
+    if loop.is_closed():
+        logger.warning(_LOST, loop)
+        return None
+    if not loop.is_running():
+        return None
+    closing = _finish(keeper)
+    try:
+        return asyncio.run_coroutine_threadsafe(closing, loop)
+    except RuntimeError:
+        closing.close()
+        logger.warning(_LOST, loop)
+        return None
+
+
+def _settle(pending: list[Future[None]]) -> None:
+    """Wait up to `CLOSE_TIMEOUT` for the closes, logging each that failed or lags."""
+    finished, late = wait(pending, timeout=CLOSE_TIMEOUT)
+    for future in finished:
+        error = asyncio.CancelledError() if future.cancelled() else future.exception()
+        if error is not None:
+            logger.warning(
+                "Could not close a realtime resource of a loop", exc_info=error
+            )
+    if late:
+        logger.warning(
+            "%d realtime loop resources did not close within %s seconds.",
+            len(late),
+            CLOSE_TIMEOUT,
+        )
+
+
+def _in_loop() -> bool:
+    """Whether this thread runs an event loop now."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+__all__ = ["BrokerFeed", "Closable", "Dropped", "Hub", "Inbox", "PerLoop"]

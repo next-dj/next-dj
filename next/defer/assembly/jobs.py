@@ -107,7 +107,8 @@ def _close_on(scope: RequestScope, loop: asyncio.AbstractEventLoop) -> Future[No
         task.add_done_callback(partial(_settle_close, closed))
         closed.add_done_callback(partial(_cancel_close, loop, task))
 
-    loop.call_soon_threadsafe(begin)
+    # The calling thread's context may refuse a thread-sensitive hop the close takes.
+    loop.call_soon_threadsafe(begin, context=contextvars.Context())
     return closed
 
 

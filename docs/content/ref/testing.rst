@@ -32,8 +32,8 @@ Every helper in the table is importable from the ``next.testing`` package as wel
      - ``find_anchor``, ``find_form``, ``form_action``, ``form_fields``, ``hidden_fields``, ``init_payload``, ``assert_has_class``, ``assert_missing_class``
      - Asserting on rendered markup, on a form's target and fields, and on the bootstrap payload.
    * - ``capture``
-     - ``SignalRecorder``, ``capture_signals``, ``capture_framework_signals``, ``SignalEvent``
-     - Recording signal emissions and reading their payloads.
+     - ``SignalRecorder``, ``capture_signals``, ``capture_framework_signals``, ``SignalEvent``, ``of_request``, ``of_connection``
+     - Recording signal emissions, scoped to the request or stream a test owns, and reading their payloads.
    * - ``actions``
      - ``build_form_for``, ``resolve_action_url``
      - Validating a form or resolving a dispatch URL without posting.
@@ -43,6 +43,9 @@ Every helper in the table is importable from the ``next.testing`` package as wel
    * - ``deps``
      - ``resolve_call``, ``make_resolution_context``
      - Unit-testing a custom provider or resolver path.
+   * - ``clock``
+     - ``ManualClock``
+     - Moving the clock every deadline and timer reads by hand, so no test waits on real time, see `Clock`_.
    * - ``loaders``
      - ``eager_load_pages``, ``eager_load_components``, ``reset_loaded_pages``, ``loaded_module``
      - Force-importing pages and components in a suite that skips the request cycle, and reading the module a page or component runs as.
@@ -68,8 +71,8 @@ Every helper in the table is importable from the ``next.testing`` package as wel
      - ``code_problems``
      - Asserting that the check codes an application declares are numbered and named by the rules of its label.
    * - ``plugin``
-     - ``next_pages``, ``next_components``, ``next_clear_cache``, ``next_client``, ``rendered_boundary_errors``
-     - The pytest ini options, the client fixture, and the fixture that renders the error UI of a failed boundary, once the plugin is loaded.
+     - ``next_pages``, ``next_components``, ``next_clear_cache``, ``next_client``, ``manual_clock``, ``rendered_boundary_errors``
+     - The pytest ini options, the client fixture, the fixture that binds a ``ManualClock``, and the fixture that renders the error UI of a failed boundary, once the plugin is loaded.
 
 Public API
 ----------
@@ -81,7 +84,7 @@ Public API
 Pytest plugin
 ~~~~~~~~~~~~~
 
-``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client`` and ``rendered_boundary_errors`` fixtures, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
+``next.testing.plugin`` registers the ``next_pages``, ``next_components``, and ``next_clear_cache`` ini options, the autouse ``next_pages`` and ``next_cache_isolation`` fixtures, and the ``next_client``, ``manual_clock`` and ``rendered_boundary_errors`` fixtures, once a project adds ``-p next.testing.plugin`` to its pytest ``addopts``.
 
 .. automodule:: next.testing.plugin
    :members:
@@ -179,6 +182,35 @@ Signal capture
 They live in ``next.testing.capture``, which leaves the name ``signals`` to the framework signal modules the recorder connects to.
 
 .. automodule:: next.testing.capture
+   :members:
+
+.. _ref-testing-clock:
+
+Clock
+~~~~~
+
+``ManualClock(start=0.0)`` is a ``Clock`` that stands at ``start`` until ``advance(seconds)`` moves it, so nothing expires before the test says so, see :ref:`ref-ports-clock`.
+Entering it binds it to ``clock_slot``, and leaving it binds the clock it replaced, so ``with ManualClock() as clock:`` scopes it to one block.
+The ``manual_clock`` fixture of the plugin does the same for one test.
+
+An advance fires every wait and timer that fell due, earliest first.
+A thread blocked in ``wait`` or ``take`` returns, and a loop timer is handed to its loop with ``call_soon_threadsafe``, so it runs on the next turn of that loop and never inside ``advance``.
+A wait or timer armed at an instant already past fires at once, so a test may advance before or after the code under test starts waiting.
+``armed`` answers the instants of the waits and timers still owed, which a test polls to advance only once the code under test waits.
+A driver of one response keeps the clock it read when the response started, so a test binds the clock before it opens the response.
+
+.. code-block:: python
+   :caption: tests/test_deadline.py
+
+   from next.bridge.deadline import deadline, remaining
+   from next.testing import ManualClock
+
+   def test_the_job_sees_the_time_left() -> None:
+       with ManualClock() as clock, deadline(30.0):
+           clock.advance(10.0)
+           assert remaining() == 20.0
+
+.. automodule:: next.testing.clock
    :members:
 
 Isolation

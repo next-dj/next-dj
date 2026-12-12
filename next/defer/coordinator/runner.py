@@ -16,6 +16,7 @@ from next.defer.signals import boundary_job_finished, boundary_job_started
 from next.deps.loader import CountedJob
 from next.deps.scope import RequestScope
 from next.diagnostics import Capture
+from next.ports import Clock
 
 from .machine import Task
 
@@ -32,6 +33,7 @@ class Runtime:
     states: Replayable
     facts: LaneFacts
     executor: BoundaryExecutor
+    clock: Clock
     scope: RequestScope | None = None
 
 
@@ -39,7 +41,7 @@ class Runtime:
 class Report:
     """How one task of a unit ended, with what its job returned or raised.
 
-    `ended` is the monotonic instant the job returned, `None` for one that never ran.
+    `ended` is the instant the job returned, `None` for one that never ran.
     """
 
     unit: str
@@ -70,7 +72,7 @@ def run(
 
     The deadline reaches PostgreSQL on both lanes, only a pool thread replays states.
     """
-    started = time.monotonic()
+    started = runtime.clock.now()
     if started >= task.deadline:
         return skipped(unit, task, placement)
     timing = Timing(lane, placement, started - queued)
@@ -106,7 +108,8 @@ def _run(
         rendered = _observed(job, timing, job.run)
     ran = (time.perf_counter_ns() - wall) / _NS
     result = rendered if capture.error is None else capture.error
-    return Report(unit, job.id, result, replace(timing, ran=ran), time.monotonic())
+    ended = runtime.clock.now()
+    return Report(unit, job.id, result, replace(timing, ran=ran), ended)
 
 
 def _observed(job: Job, timing: Timing, body: Callable[[], Rendered]) -> Rendered:

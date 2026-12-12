@@ -41,6 +41,7 @@ from next.caches import (
     sources,
 )
 from next.conf import next_framework_settings
+from tests.support.logs import count_logged
 from tests.support.waits import QUIET, WAIT, until
 
 
@@ -407,7 +408,7 @@ class TestSource:
         assert ran == ["first", "second", "third"]
         assert [str(error) for error in info.value.exceptions] == ["first", "third"]
         assert source.version == 1
-        assert caplog.text.count("a reset of the test source failed") == 2
+        assert count_logged(caplog, "next.caches", "a reset of the test source") == 2
 
     def test_a_platform_that_forks_hears_of_every_child(self) -> None:
         with patch.object(os, "register_at_fork", create=True) as register:

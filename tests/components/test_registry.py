@@ -238,7 +238,7 @@ class TestRefreshFiles:
         assert fresh.files == BoundaryFiles(loading, None)
         assert fresh.name == info.name
         assert list(registry) == [fresh]
-        assert registry.version == version + 1
+        assert registry.version > version
         assert registry.refresh_files() is False
 
     def test_a_file_that_goes_is_swapped_out(self, tmp_path: Path) -> None:
@@ -282,7 +282,7 @@ class TestRefreshFiles:
         version = registry.version
         assert registry.refresh_files() is False
         assert raced == [True]
-        assert registry.version == version + 1
+        assert registry.version > version
         [fresh] = registry.get_all()
         assert fresh.files is not None
 

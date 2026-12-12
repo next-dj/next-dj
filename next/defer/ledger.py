@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING, Final, Self
 
 from next.boundaries.ids import new_response_id, wire_id
 from next.caches import lock
 from next.diagnostics import FailureLog
+from next.ports import current_clock
 
 from .markers import Group, JobPlan
 
@@ -59,7 +59,7 @@ class ResponseJobs:
     )
 
     def __init__(self, caps: Caps, *, response_id: str, deadline: float) -> None:
-        """Hold no job yet, `deadline` being the monotonic instant `DEADLINE` ends."""
+        """Hold no job yet, `deadline` being the instant `DEADLINE` ends."""
         self.caps = caps
         self.response_id = response_id
         self.deadline = deadline
@@ -84,7 +84,7 @@ class ResponseJobs:
         return cls(
             caps,
             response_id=new_response_id(),
-            deadline=time.monotonic() + caps.deadline,
+            deadline=current_clock().now() + caps.deadline,
         )
 
     @property

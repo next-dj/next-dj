@@ -14,7 +14,7 @@ from next import signals as framework_signals
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from types import TracebackType
 
 
@@ -30,15 +30,18 @@ class SignalEvent:
 class SignalRecorder:
     """Record every emission of the given signals until `stop` is called.
 
-    Use as a context manager, or call `start` and `stop` across helpers.
+    A `where` filter keeps only the events a test owns, as a signal fires process-wide.
     """
 
-    def __init__(self, *signals: Signal) -> None:
-        """Accept one or more Django signals to record."""
+    def __init__(
+        self, *signals: Signal, where: Callable[[SignalEvent], bool] | None = None
+    ) -> None:
+        """Accept one or more Django signals to record and an optional event filter."""
         if not signals:
             msg = "SignalRecorder requires at least one signal"
             raise ValueError(msg)
         self.signals: tuple[Signal, ...] = signals
+        self.where = where
         self.events: list[SignalEvent] = []
         self._started: bool = False
 
@@ -60,9 +63,9 @@ class SignalRecorder:
         self._started = False
 
     def _receiver(self, sender: object, signal: Signal, **kwargs: object) -> None:
-        self.events.append(
-            SignalEvent(signal=signal, sender=sender, kwargs=dict(kwargs))
-        )
+        event = SignalEvent(signal=signal, sender=sender, kwargs=dict(kwargs))
+        if self.where is None or self.where(event):
+            self.events.append(event)
 
     def __enter__(self) -> Self:
         """Start recording on context entry."""
@@ -110,12 +113,33 @@ class SignalRecorder:
         self.events.clear()
 
 
-def capture_signals(*signals: Signal) -> SignalRecorder:
+def capture_signals(
+    *signals: Signal, where: Callable[[SignalEvent], bool] | None = None
+) -> SignalRecorder:
     """Return a started `SignalRecorder` for use as a context manager.
 
-    Equivalent to `SignalRecorder(*signals).start()`, spelled as a verb.
+    Equivalent to `SignalRecorder(*signals, where=where).start()`, spelled as a verb.
     """
-    return SignalRecorder(*signals).start()
+    return SignalRecorder(*signals, where=where).start()
+
+
+def of_request(request: object) -> Callable[[SignalEvent], bool]:
+    """Return a `where` filter keeping the events sent for `request`."""
+    return _carrying("request", request)
+
+
+def of_connection(stream: object) -> Callable[[SignalEvent], bool]:
+    """Return a `where` filter keeping the events a realtime `stream` announced."""
+    return _carrying("connection", stream)
+
+
+def _carrying(name: str, value: object) -> Callable[[SignalEvent], bool]:
+    """Return a filter keeping the events whose `name` argument is `value` itself."""
+
+    def where(event: SignalEvent) -> bool:
+        return event.kwargs.get(name) is value
+
+    return where
 
 
 def capture_framework_signals() -> SignalRecorder:
@@ -133,4 +157,6 @@ __all__ = [
     "SignalRecorder",
     "capture_framework_signals",
     "capture_signals",
+    "of_connection",
+    "of_request",
 ]

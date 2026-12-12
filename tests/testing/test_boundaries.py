@@ -561,7 +561,7 @@ class TestDeferredHelpers:
         with boundary_gate(component="widget") as gate:
             assert gate.name == "widget"
             assert gate.wait(0) is False
-        assert gate.released.is_set()
+        assert gate.released.done()
 
 
 _END = b"<script>(self.$nx||=[]).push(0)</script>"

@@ -209,7 +209,7 @@ class Job:
         return self.site.addressing
 
     def remaining(self, now: float) -> float:
-        """Return the seconds left at the monotonic instant `now`, at least zero."""
+        """Return the seconds left at the instant `now`, at least zero."""
         return max(0.0, self.deadline - now)
 
 

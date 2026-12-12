@@ -37,6 +37,7 @@ from tests.support import (
     partial_request,
     write_page_chain,
 )
+from tests.support.logs import logged
 
 
 INHERITING_ROOT = """
@@ -774,8 +775,8 @@ class TestMeta:
             second = _builder_for(tmp_path, leaf).meta("Post")
         assert [op.op for op in first.envelope().ops] == ["event"]
         assert second.envelope().ops == ()
-        assert len(caplog.records) == 1
-        assert "raised LookupError" in caplog.text
+        (record,) = logged(caplog, "next.partial.patches")
+        assert "raised LookupError" in record.getMessage()
 
     def test_a_raising_inherited_callable_is_loud_under_debug(
         self, tmp_path: Path

@@ -26,7 +26,7 @@ from next.caches import FRAMEWORK, SETTINGS
 from next.conf import next_framework_settings
 from next.errors import InvalidDirsError
 from next.grammar import InterceptPage
-from next.testing import capture_signals
+from next.testing import capture_signals, of_request
 from next.urls.dispatcher import scan_pages_tree
 from next.utils import (
     PageRoot,
@@ -1070,15 +1070,21 @@ class TestExceptionResponse:
     def test_a_suspicious_request_is_logged_on_the_security_logger(
         self, rf, caplog
     ) -> None:
+        request = rf.get("/x/")
         with caplog.at_level("ERROR", logger="django.security"):
-            exception_response(rf.get("/x/"), SuspiciousOperation("odd"))
-        assert [record.name for record in caplog.records] == [
-            "django.security.SuspiciousOperation"
-        ]
+            exception_response(request, SuspiciousOperation("odd"))
+        assert [
+            record.name
+            for record in caplog.records
+            if getattr(record, "request", None) is request
+        ] == ["django.security.SuspiciousOperation"]
 
     def test_an_uncaught_exception_announces_itself(self, rf) -> None:
-        with capture_signals(got_request_exception) as recorder:
-            exception_response(rf.get("/x/"), ValueError("boom"))
+        request = rf.get("/x/")
+        with capture_signals(
+            got_request_exception, where=of_request(request)
+        ) as recorder:
+            exception_response(request, ValueError("boom"))
         assert len(recorder) == 1
 
     @override_settings(DEBUG=True)

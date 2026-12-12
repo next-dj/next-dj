@@ -42,6 +42,7 @@ from next.compression.signals import coding_negotiated, response_compressed
 from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from tests.support.compressors import fake_brotli, fake_stdlib_zstd, inflate, install
+from tests.support.logs import logged
 
 
 BODY = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"
@@ -253,7 +254,7 @@ class TestManager:
             ),
         ):
             compression_manager.offered()
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.compression.manager")
         assert record.exc_info is not None
         assert isinstance(record.exc_info[1], ImportError)
 
@@ -539,7 +540,7 @@ class TestEligibility:
             _compression(EXCLUDE="tests.support.broken.exclude"),
         ):
             compress_response(_request(), HttpResponse(BODY))
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.compression.manager")
         assert record.exc_info is not None
 
     def test_a_response_of_its_own_kind_is_left_alone(self) -> None:

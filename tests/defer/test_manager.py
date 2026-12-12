@@ -1,4 +1,3 @@
-import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from typing import Any
@@ -24,6 +23,7 @@ from next.defer.tokens import StackedTokenBackend
 from next.defer.tokens.carrier import QueryCarrier
 from next.errors import BackendImportError
 from next.testing import capture_signals, override_next_settings
+from tests.support.starts import started_here
 from tests.support.waits import WAIT
 
 
@@ -68,14 +68,14 @@ class TestDeferManager:
     """``DeferManager`` builds both backends once, lazily, from the settings."""
 
     def test_the_backends_are_built_once_without_a_thread(
-        self, manager: DeferManager
+        self, manager: DeferManager, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        before = set(threading.enumerate())
+        started = started_here(monkeypatch)
         executor = manager.executor()
         assert isinstance(executor, LaneExecutor)
         assert isinstance(manager.admission(), QueueDelay)
         assert manager.executor() is executor
-        assert set(threading.enumerate()) <= before
+        assert started == []
 
     def test_capacity_reads_only_a_built_pool(self, manager: DeferManager) -> None:
         assert manager.capacity() is None

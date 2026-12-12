@@ -4,7 +4,6 @@ import asyncio
 import contextvars
 import logging
 import threading
-import time
 from abc import ABC, abstractmethod
 from collections import deque
 from concurrent.futures import Future
@@ -40,6 +39,7 @@ from next.defer.policy import InlineNotice
 from next.defer.signals import boundary_jobs_cut
 from next.deps.loader import CountedJob, count_job
 from next.deps.scope import RequestScope
+from next.ports import current_clock
 
 
 logger = logging.getLogger("next.defer")
@@ -148,7 +148,7 @@ class Run:
     def __init__(
         self, unit: Unit, lane: Lane, queued: float, scope: RequestScope | None
     ) -> None:
-        """Hold `unit` dispatched on `lane` at the monotonic instant `queued`."""
+        """Hold `unit` dispatched on `lane` at the instant `queued`."""
         self.unit = unit
         self.lane = lane
         self.queued = queued
@@ -212,7 +212,16 @@ class Tick:
 
 TICK: Final = Tick()
 
-type Message = Report | Closed | Refused | Tick
+
+class Check:
+    """The wake a driver feeds itself to read the pool again, the machine untold."""
+
+    __slots__ = ()
+
+
+CHECK: Final = Check()
+
+type Message = Report | Closed | Refused | Tick | Check
 
 
 def error_of(future: Future[Any] | asyncio.Future[Any]) -> BaseException | None:
@@ -252,6 +261,7 @@ class Driver(ABC):
         self._owner = owner
         self._session = session
         self._server = server
+        self._clock = current_clock()
         self._buffered = buffered
         self._runs: dict[str, Run] = {}
         self._running: set[Run] = set()
@@ -275,7 +285,9 @@ class Driver(ABC):
             snapshot = ContextSnapshot(contextvars.copy_context())
         note_serial(facts, len(session.jobs))
         self._executor = defer_manager.executor()
-        self._runtime = Runtime(snapshot, session, facts, self._executor, session.scope)
+        self._runtime = Runtime(
+            snapshot, session, facts, self._executor, self._clock, session.scope
+        )
         self._machine = Machine(
             session.plan(),
             session.caps,
@@ -286,7 +298,7 @@ class Driver(ABC):
             buffered=self._buffered,
         )
         self._opened = True
-        self._take(self._machine.start(self._executor.capacity(), time.monotonic()))
+        self._take(self._machine.start(self._executor.capacity(), self._clock.now()))
 
     def _take(self, commands: list[Command]) -> None:
         """Run `commands` in order, queueing those a command produces behind them."""
@@ -334,7 +346,7 @@ class Driver(ABC):
                 assert_never(command)
 
     def _register(self, unit: Unit, lane: Lane) -> Run:
-        run = Run(unit, lane, time.monotonic(), self._session.scope)
+        run = Run(unit, lane, self._clock.now(), self._session.scope)
         self._runs[unit.id] = run
         self._running.add(run)
         return run
@@ -358,7 +370,7 @@ class Driver(ABC):
         except BoundaryShedError:
             run.counted.end()
             self._shut(run)
-            self._take(self._machine.full(unit.id, time.monotonic()))
+            self._take(self._machine.full(unit.id, self._clock.now()))
             return
         except BoundaryRefusedError as error:
             run.counted.end()
@@ -406,16 +418,18 @@ class Driver(ABC):
             case Closed(run=run, error=error):
                 self._closed(run, error)
             case Refused(unit=unit):
-                self._take(self._machine.refused(unit, time.monotonic()))
+                self._take(self._machine.refused(unit, self._clock.now()))
             case Tick():
                 self._tick()
+            case Check():
+                return
             case _:
                 assert_never(message)
 
     def _report(self, report: Report) -> None:
         """Hand one job's result to the machine, which drops it once the job settled."""
         self._runs[report.unit].reported.add(report.job)
-        now = time.monotonic()
+        now = self._clock.now()
         self._take(
             self._machine.finished(
                 report.job, report.result, report.timing, now, ended=report.ended
@@ -443,10 +457,10 @@ class Driver(ABC):
             self._executor.cancel(work)
 
     def _acknowledge(self) -> None:
-        self._take(self._machine.written(time.monotonic()))
+        self._take(self._machine.written(self._clock.now()))
 
     def _tick(self) -> None:
-        self._take(self._machine.tick(time.monotonic()))
+        self._take(self._machine.tick(self._clock.now()))
 
     def _close(self) -> None:
         """Cancel what still runs, never waiting, and publish the accounting."""
@@ -482,7 +496,7 @@ class Driver(ABC):
 
     def _cancel_machine(self) -> list[Command]:
         try:
-            return self._machine.cancel(time.monotonic())
+            return self._machine.cancel(self._clock.now())
         except ProtocolError:
             if not self._logged:
                 self._logged = True
@@ -507,7 +521,7 @@ class Driver(ABC):
 
     @abstractmethod
     def _wake(self, at: float) -> None:
-        """Feed a tick at the monotonic instant `at`, replacing an earlier one."""
+        """Feed a tick at the instant `at`, replacing an earlier one."""
 
     @abstractmethod
     def _release(self) -> None:
@@ -515,10 +529,12 @@ class Driver(ABC):
 
 
 __all__ = [
+    "CHECK",
     "COALESCE",
     "FAILED",
     "IDLE",
     "TICK",
+    "Check",
     "Closed",
     "Counted",
     "Driver",

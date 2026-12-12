@@ -50,6 +50,7 @@ from tests.support.realtime import (
     refresh_envelope,
     silent_schedule,
 )
+from tests.support.waits import WAIT
 
 
 TOPIC = "room:42"
@@ -197,9 +198,7 @@ def test_redis_async_scripts_are_bound_once_per_loop(server, clock) -> None:
         first = broker._loop_client().scripts
         await broker.ajoin(TOPIC, "a", None, 30)
         assert broker._loop_client().scripts is first
-        entry, *_ = broker._async_clients.values()
-        scripts = entry.scripts
-        bound = [getattr(scripts, field.name) for field in fields(scripts)]
+        bound = [getattr(first, field.name) for field in fields(first)]
         assert len(bound) == 7
         assert len({id(script) for script in bound}) == 7
         await broker.aclose()
@@ -249,9 +248,8 @@ def test_redis_reports_an_unavailable_server_as_a_broker_failure(
 
     async def scenario() -> None:
         entry = broker._loop_client()
-        broker._async_clients[asyncio.get_running_loop()] = entry._replace(
-            scripts=replace(entry.scripts, **{script: arefuse})
-        )
+        refusing = entry._replace(scripts=replace(entry.scripts, **{script: arefuse}))
+        monkeypatch.setattr(broker, "_loop_client", lambda: refusing)
         with pytest.raises(BrokerConnectionError) as caught:
             await getattr(broker, f"a{method}")(TOPIC, *args)
         assert caught.value.__cause__ is failure
@@ -381,16 +379,24 @@ def test_fork_hook_resets_every_broker_schedule(server, clock) -> None:
     remote = FakeServerBroker(server)
     memory.presence_schedule.schedule(TOPIC, 60)
     remote.presence_schedule.schedule(TOPIC, 60)
-    lock = memory.presence_schedule._condition
+    schedules = (memory.presence_schedule, remote.presence_schedule)
+    held = [(schedule._condition, schedule._thread) for schedule in schedules]
 
     FORK.move()
 
-    for schedule in (memory.presence_schedule, remote.presence_schedule):
+    for schedule in schedules:
         assert schedule._thread is None
         assert schedule.pending() == ()
-    assert memory.presence_schedule._condition is not lock
+    assert memory.presence_schedule._condition is not held[0][0]
     memory.close()
     remote.close()
+    # A forked child has no parent threads, so the ones the move orphaned are woken here.
+    for condition, thread in held:
+        with condition:
+            condition.notify_all()
+        assert thread is not None
+        thread.join(WAIT)
+        assert not thread.is_alive()
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the platform cannot fork")
@@ -691,6 +697,28 @@ def test_redis_snapshot_skips_a_malformed_member_and_keeps_the_others(
 
     assert broker.presence(TOPIC) == Presence(2, ({"id": 1},))
     assert "Skipped a malformed presence member" in caplog.text
+    broker.close()
+
+
+@pytest.mark.parametrize(
+    ("steps", "order"),
+    [
+        pytest.param([("a", 2), ("b", 1)], [2, 1], id="one-millisecond"),
+        pytest.param([("a", 2), ("b", 1), ("a", None), ("a", 2)], [1, 2], id="rejoin"),
+        pytest.param([("a", 2), ("b", 1), ("c", 2)], [2, 1], id="second-connection"),
+    ],
+)
+def test_redis_presence_lists_members_in_arrival_order_on_a_frozen_clock(
+    server, clock, steps: list[tuple[str, int | None]], order: list[int]
+) -> None:
+    broker = _redis(server, clock)
+    for connection, member in steps:
+        if member is None:
+            broker.leave(TOPIC, connection)
+        else:
+            broker.join(TOPIC, connection, {"id": member}, 30)
+
+    assert [member["id"] for member in broker.presence(TOPIC).members] == order
     broker.close()
 
 

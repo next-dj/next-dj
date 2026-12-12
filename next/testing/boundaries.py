@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 import threading
-from contextlib import contextmanager
+from concurrent.futures import Future, InvalidStateError
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from next.defer.connections import forcing_pool
 from next.defer.markers import Job
 from next.defer.signals import boundary_job_started
 from next.pages.loaders import LOADING_TEMPLATE
+from next.ports import current_clock
 from next.utils import resolve_base_dir
 
 
@@ -208,7 +210,7 @@ class ComponentGate:
         """Hold the jobs of the component `name`, none of them entered yet."""
         self.name = name
         self.entered = threading.Event()
-        self.released = threading.Event()
+        self.released: Future[None] = Future()
 
     def hold(self, name: str, **_signal: object) -> None:
         """Hold a starting job of the component until released, at most to its deadline.
@@ -218,7 +220,9 @@ class ComponentGate:
         if name != self.name:
             return
         self.entered.set()
-        self.released.wait(remaining())
+        clock = current_clock()
+        left = remaining()
+        clock.wait(self.released, None if left is None else clock.now() + left)
 
     def wait(self, timeout: float | None = None) -> bool:
         """Block until a job of the component is held, false once `timeout` passed."""
@@ -226,7 +230,8 @@ class ComponentGate:
 
     def release(self) -> None:
         """Let every held job of the component and every later one run."""
-        self.released.set()
+        with suppress(InvalidStateError):
+            self.released.set_result(None)
 
 
 @contextmanager

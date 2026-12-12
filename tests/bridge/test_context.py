@@ -1,7 +1,6 @@
 import asyncio
 import contextvars
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
@@ -13,6 +12,8 @@ from next.bridge import context, request
 from next.bridge.context import ContextSnapshot
 from next.bridge.deadline import deadline
 from next.bridge.loop import background_loop
+from next.testing import ManualClock
+from tests.support.clocks import advancing
 from tests.support.hops import stale_marks
 from tests.support.waits import WAIT
 
@@ -177,7 +178,12 @@ class TestRestore:
         release = threading.Event()
         background_loop.call_soon(release.wait, WAIT)
         try:
-            with deadline(time.monotonic() + 0.05), pytest.raises(TimeoutError):
+            with (
+                ManualClock() as clock,
+                advancing(clock, 1.0),
+                deadline(1.0),
+                pytest.raises(TimeoutError),
+            ):
                 captured.restore()
         finally:
             release.set()

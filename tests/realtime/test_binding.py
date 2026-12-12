@@ -565,19 +565,20 @@ def test_reply_to_a_request_issue_never_saw_sets_no_visitor_cookie() -> None:
 def test_planted_visitor_cookie_ends_with_the_first_signed_in_negotiation(
     engine: str, user: AbstractBaseUser
 ) -> None:
+    binding = SignedCookieBinding()
     attacker = Browser()
     attacker.ticket()
     planted = attacker.cookies["next_visitor"]
     victim = Browser()
     victim.cookies["next_visitor"] = planted
     victim.ticket()
-    assert victim.cookies["next_visitor"] == planted
+    assert binding._visitor(planted) is not None
+    assert binding._visitor(victim.cookies["next_visitor"]) == binding._visitor(planted)
     victim.sign_in(user)
     victim.ticket()
     assert "next_visitor" not in victim.cookies
     victim.sign_out()
     victim.ticket()
-    binding = SignedCookieBinding()
     fresh = binding._visitor(victim.cookies["next_visitor"])
     assert fresh is not None
     assert fresh != binding._visitor(planted)

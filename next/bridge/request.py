@@ -3,9 +3,7 @@
 import contextvars
 import functools
 import threading
-import time
 from collections.abc import Callable, Generator
-from concurrent import futures
 from concurrent.futures import Future, InvalidStateError
 from contextlib import contextmanager, suppress
 from queue import Empty, SimpleQueue
@@ -14,6 +12,7 @@ from typing import Any, override
 from asgiref.sync import SyncToAsync
 
 from next.caches import FORK, PerThread
+from next.ports import current_clock
 
 from .hops import QuitParentExecutor, route_to, unmarked
 from .tasks import StealableTask
@@ -60,29 +59,25 @@ class RequestThreadExecutor(QuitParentExecutor):
         """Unblock the serving thread so it rechecks what it waits for."""
         self._queue.put(None)
 
-    def serve(self, future: Future[Any], timeout: float | None = None) -> None:
-        """Run queued hops on the calling thread until `future` is done or time is up.
+    def serve(self, future: Future[Any], until: float | None = None) -> None:
+        """Run queued hops on this thread until `future` is done or `until` passed.
 
-        A zero `timeout` runs the hops already queued and returns without waiting.
+        An `until` already past runs the hops queued by then and returns at once.
         """
-        until = None if timeout is None else time.monotonic() + timeout
+        clock = current_clock()
+        queue = self._queue
+        wake = self.wake
         while not future.done():
             try:
-                hop = self._next(until)
+                hop = clock.take(queue, until, wake)
             except Empty:
                 return
             if hop is None:
                 continue
             if future.done():
-                self._queue.put(hop)
+                queue.put(hop)
                 return
             unmarked(hop.run)
-
-    def _next(self, until: float | None) -> StealableTask[Any] | None:
-        """Take the next hop, raising `Empty` once the instant `until` has passed."""
-        if until is None:
-            return self._queue.get()
-        return self._queue.get(timeout=max(0.0, until - time.monotonic()))
 
     def close(self) -> None:
         """Reject queued and later hops, since the coroutine has finished by now."""
@@ -138,18 +133,17 @@ def wait(
     cancel: Callable[[], object] | None = None,
     serve: bool = True,
 ) -> None:
-    """Block until `future` is done or the `time.monotonic()` instant `until` passes.
+    """Block until `future` is done or the instant `until` of the bound clock passes.
 
     The thread runs its queued hops meanwhile unless `serve` is false, and a wait that
     runs out calls `cancel` to stop the work, then raises `TimeoutError`.
     """
-    timeout = None if until is None else max(0.0, until - time.monotonic())
     executor = _serving.get().executor if serve else None
     if executor is None or executor.closed:
-        futures.wait((future,), timeout)
+        current_clock().wait(future, until)
     else:
         future.add_done_callback(lambda _: executor.wake())
-        executor.serve(future, timeout)
+        executor.serve(future, until)
     if future.done():
         return
     if cancel is not None:

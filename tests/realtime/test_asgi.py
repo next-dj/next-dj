@@ -21,11 +21,13 @@ from next.testing.realtime import (
     issue_socket_ticket,
     override_websocket_mount,
 )
+from tests.support.logs import messages
 from tests.support.realtime import (
     ROOM_AUTHORIZER_REF,
     signed_in_session,
     websocket_scope,
 )
+from tests.support.waits import QUIET
 
 
 _ORIGIN = (b"origin", b"http://testserver")
@@ -71,12 +73,12 @@ def test_creating_the_app_logs_deployment_warnings(
         caplog.at_level(logging.WARNING, logger="next.realtime"),
     ):
         WebSocketApp()
-    messages = [record.getMessage() for record in caplog.records]
-    assert messages[0].startswith("(next.realtime.W001) WebSocket tickets require")
-    assert messages[1].startswith(
+    warned = messages(caplog, "next.realtime.asgi")
+    assert warned[0].startswith("(next.realtime.W001) WebSocket tickets require")
+    assert warned[1].startswith(
         "(next.realtime.W002) WebSocket tickets are bound to the"
     )
-    assert "next.realtime.SignedCookieBinding" in messages[1]
+    assert "next.realtime.SignedCookieBinding" in warned[1]
 
 
 @pytest.mark.parametrize(
@@ -449,7 +451,7 @@ def test_app_logs_a_failed_authentication_and_closes_1011(
 
     with caplog.at_level(logging.ERROR, logger="next.realtime"):
         asyncio.run(scenario())
-    assert [record.getMessage() for record in caplog.records] == [
+    assert messages(caplog, "next.realtime.asgi") == [
         "Realtime WebSocket authentication failed"
     ]
 
@@ -889,8 +891,8 @@ def test_application_reports_a_broker_that_fails_to_close(
         "broker",
         "lifespan.shutdown.failed",
     ]
-    assert (
-        caplog.records[0].getMessage() == "Realtime broker failed to close on shutdown"
+    assert messages(caplog, "next.realtime.asgi")[0] == (
+        "Realtime broker failed to close on shutdown"
     )
 
 
@@ -960,18 +962,87 @@ def test_shutdown_sends_every_live_socket_away_and_refuses_new_ones(
     asyncio.run(scenario())
 
 
-def test_shutdown_stops_waiting_for_a_socket_that_never_unwinds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _Stuck:
-        async def going_away(self, retry: int) -> None:
+class _Deaf:
+    """A socket that ignores the request to go away."""
+
+    def going_away(self, retry: int) -> None:
+        del retry
+
+
+async def _serving(unwound: list[str], *, stubborn: bool) -> None:
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.sleep(0)
+        unwound.append("left")
+        if stubborn:
             await asyncio.Event().wait()
 
-    monkeypatch.setattr(asgi, "heartbeat_seconds", lambda: 0.01)
+
+@pytest.mark.parametrize(("stubborn", "done"), [(False, True), (True, False)])
+def test_shutdown_cancels_a_socket_past_its_grace_and_awaits_its_unwinding(
+    monkeypatch: pytest.MonkeyPatch, *, stubborn: bool, done: bool
+) -> None:
+    monkeypatch.setattr(asgi, "heartbeat_seconds", lambda: QUIET)
 
     async def scenario() -> None:
         app = WebSocketApp()
-        app._live.add(_Stuck())
+        unwound: list[str] = []
+        serving = asyncio.ensure_future(_serving(unwound, stubborn=stubborn))
+        app._live[_Deaf()] = serving
         await app.shutdown()
+        assert unwound == ["left"]
+        assert serving.done() is done
+        serving.cancel()
+        await asyncio.wait((serving,))
+
+    asyncio.run(scenario())
+
+
+class _DeafSocket(TopicSocket):
+    def going_away(self, retry: int) -> None:
+        del retry
+
+
+class _DeafApp(WebSocketApp):
+    def topic_socket(
+        self, port: object, handshake: Handshake, scope: object
+    ) -> TopicSocket:
+        return _DeafSocket(port, handshake, limits=self.limits)
+
+
+def test_a_connection_whose_socket_shutdown_cancelled_ends_without_an_error(
+    monkeypatch: pytest.MonkeyPatch, ticket: SocketTicket
+) -> None:
+    monkeypatch.setattr(asgi, "heartbeat_seconds", lambda: QUIET)
+
+    async def scenario() -> None:
+        app = _DeafApp()
+        communicator = _communicator(app, [_ORIGIN, ticket.cookie])
+        await communicator.connect()
+        await communicator.send_json_to(ticket.subscribe_frame())
+        assert (await communicator.receive_json_from())["type"] == "hello"
+        await app.shutdown()
+        assert await communicator.future is None
+        assert app.live == 0
+
+    asyncio.run(scenario())
+
+
+def test_a_connection_cancelled_by_its_server_cancels_its_socket(
+    ticket: SocketTicket,
+) -> None:
+    async def scenario() -> None:
+        app = WebSocketApp()
+        communicator = _communicator(app, [_ORIGIN, ticket.cookie])
+        await communicator.connect()
+        await communicator.send_json_to(ticket.subscribe_frame())
+        assert (await communicator.receive_json_from())["type"] == "hello"
+        [serving] = app._live.values()
+        communicator.future.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await communicator.future
+        assert serving.cancelled()
+        assert app.live == 0
 
     asyncio.run(scenario())

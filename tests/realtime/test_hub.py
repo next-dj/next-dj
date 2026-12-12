@@ -2,15 +2,17 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 
 import pytest
 
+from next.realtime import hub as hub_module
 from next.realtime.errors import BrokerConnectionError
-from next.realtime.hub import BrokerFeed, Hub, Hubs, Inbox
+from next.realtime.hub import BrokerFeed, Hub, Inbox, PerLoop
 from next.realtime.messages import Message
+from tests.support.logs import count_logged
 from tests.support.realtime import refresh_envelope
-from tests.support.waits import QUIET, until, until_loop
+from tests.support.waits import QUIET, WAIT, until_loop
 
 
 def _message(topic: str = "poll:1", seq: int = 1) -> Message:
@@ -247,62 +249,246 @@ def test_a_closed_hub_ends_its_streams_with_a_broker_error() -> None:
     asyncio.run(scenario())
 
 
-def test_hubs_build_one_hub_per_loop_and_close_each_on_its_loop() -> None:
+def test_a_closed_hub_waits_for_its_reader_without_swallowing_its_own_cancel() -> None:
     opened = _Opened()
-    hubs = Hubs(opened, size=4, dropped=opened.drop)
-    started = threading.Event()
-    stop: list[asyncio.AbstractEventLoop] = []
-    other_hubs: list[Hub] = []
-
-    def serve() -> None:
-        loop = asyncio.new_event_loop()
-        stop.append(loop)
-
-        async def hold() -> None:
-            other_hubs.append(hubs.get())
-            started.set()
-            await asyncio.Event().wait()
-
-        holding = loop.create_task(hold())
-        loop.run_forever()
-        holding.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            loop.run_until_complete(holding)
-        loop.close()
-
-    thread = threading.Thread(target=serve)
-    thread.start()
-    assert started.wait(5)
 
     async def scenario() -> None:
-        hub = hubs.get()
-        assert hubs.get() is hub
-        assert hub is not other_hubs[0]
-        await hubs.aclose()
-        assert hubs.get() is not hub
-        hubs.close()
+        hub = opened.hub()
+        hub._ensure(1)
+        hub._live = hub._live._replace(reader=asyncio.ensure_future(_unyielding()))
+        closing = asyncio.ensure_future(hub.aclose())
+        await asyncio.sleep(0)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
 
     asyncio.run(scenario())
-    [hub] = other_hubs
-    until(lambda: not hubs._hubs)
-    hubs.forget()
-    stop[0].call_soon_threadsafe(stop[0].stop)
-    thread.join(5)
-    del hub
 
 
-def test_hubs_skip_a_loop_that_stopped() -> None:
-    opened = _Opened()
-    hubs = Hubs(opened, size=4, dropped=opened.drop)
+async def _unyielding() -> None:
+    with contextlib.suppress(asyncio.CancelledError):
+        await asyncio.Event().wait()
+    await asyncio.Event().wait()
+
+
+class _Resource:
+    """A loop resource that records the loops closing it, failing if told to."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.closed_on: list[asyncio.AbstractEventLoop] = []
+        self.gate: asyncio.Event | None = None
+        self.finished = threading.Event()
+
+    async def aclose(self) -> None:
+        self.closed_on.append(asyncio.get_running_loop())
+        try:
+            if self.gate is not None:
+                await self.gate.wait()
+            if self.error is not None:
+                raise self.error
+        finally:
+            self.finished.set()
+
+
+class _Resources:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.built: list[tuple[asyncio.AbstractEventLoop, _Resource]] = []
+
+    def __call__(self) -> _Resource:
+        resource = _Resource(self.error)
+        self.built.append((asyncio.get_running_loop(), resource))
+        return resource
+
+    def closed(self) -> list[bool]:
+        return [resource.closed_on == [loop] for loop, resource in self.built]
+
+
+class _Serving:
+    """An event loop running in a thread of its own until the test stops it."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run, name="test-serving-loop")
+        self.thread.start()
+
+    def _run(self) -> None:
+        self.loop.run_forever()
+        self.loop.run_until_complete(self.loop.shutdown_asyncgens())
+        self.loop.close()
+
+    def run[T](self, work: Coroutine[object, object, T]) -> T:
+        return asyncio.run_coroutine_threadsafe(work, self.loop).result(WAIT)
+
+    def stop(self) -> None:
+        if self.thread.is_alive():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join(WAIT)
+
+
+@pytest.fixture()
+def serving() -> Iterator[_Serving]:
+    held = _Serving()
+    yield held
+    held.stop()
+
+
+def _idle(per_loop: PerLoop[_Resource]) -> asyncio.AbstractEventLoop:
     loop = asyncio.new_event_loop()
 
-    async def build() -> Hub:
-        return hubs.get()
+    async def build() -> None:
+        per_loop.get()
 
-    held = loop.run_until_complete(build())
-    hubs.close()
-    assert not hubs._hubs
-    hubs._hubs[loop] = held
-    asyncio.run(hubs.aclose())
-    assert not hubs._hubs
+    loop.run_until_complete(build())
+    return loop
+
+
+def _shut(loop: asyncio.AbstractEventLoop) -> None:
+    loop.run_until_complete(loop.shutdown_asyncgens())
     loop.close()
+
+
+def test_a_loop_closes_its_resource_once_as_asyncio_run_ends() -> None:
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+
+    async def scenario() -> None:
+        assert per_loop.get() is per_loop.get()
+
+    asyncio.run(scenario())
+    assert resources.closed() == [True]
+    assert per_loop.loops() == ()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_close_waits_for_a_running_loop_and_leaves_an_idle_one_to_its_shutdown(
+    serving: _Serving, *, asynchronous: bool
+) -> None:
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+    serving.run(_built(per_loop))
+    idle = _idle(per_loop)
+    if asynchronous:
+        asyncio.run(per_loop.aclose())
+    else:
+        per_loop.close()
+    assert resources.closed() == [True, False]
+    assert per_loop.loops() == ()
+    serving.stop()
+    _shut(idle)
+    assert resources.closed() == [True, True]
+
+
+async def _built(per_loop: PerLoop[_Resource]) -> None:
+    per_loop.get()
+
+
+def test_a_close_on_the_loop_itself_runs_once_the_caller_yields() -> None:
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+
+    async def scenario() -> None:
+        per_loop.get()
+        per_loop.close()
+        assert resources.closed() == [False]
+        await until_loop(lambda: resources.closed() == [True])
+
+    asyncio.run(scenario())
+
+
+def test_an_aclose_closes_the_running_loop_resource_before_it_returns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    resources = _Resources(OSError("stuck"))
+    per_loop = PerLoop(resources)
+
+    async def scenario() -> None:
+        first = per_loop.get()
+        await per_loop.aclose()
+        assert resources.closed() == [True]
+        assert per_loop.get() is not first
+
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
+        asyncio.run(scenario())
+    assert resources.closed() == [True, True]
+    assert count_logged(caplog, "next.realtime.hub", "Could not close a realtime") == 2
+
+
+@pytest.mark.parametrize("trigger", ["close", "aclose", "get"])
+def test_a_loop_closed_without_its_shutdown_drops_its_resource_with_a_warning(
+    caplog: pytest.LogCaptureFixture, trigger: str
+) -> None:
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+    idle = _idle(per_loop)
+    idle.close()
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
+        if trigger == "close":
+            per_loop.close()
+        elif trigger == "aclose":
+            asyncio.run(per_loop.aclose())
+        else:
+            asyncio.run(_built(per_loop))
+    assert "dropped unclosed" in caplog.text
+    assert idle not in per_loop.loops()
+    assert resources.closed()[0] is False
+
+
+def test_a_close_logs_a_loop_that_closed_before_it_took_the_close(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, serving: _Serving
+) -> None:
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+    serving.run(_built(per_loop))
+
+    scheduled = serving.loop.call_soon_threadsafe
+
+    def refuse(callback: Callable[..., object], *args: object) -> object:
+        if args:
+            return scheduled(callback, *args)
+        msg = "Event loop is closed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(serving.loop, "call_soon_threadsafe", refuse)
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
+        per_loop.close()
+    monkeypatch.undo()
+    serving.stop()
+    assert "dropped unclosed" in caplog.text
+    assert resources.closed() == [True]
+
+
+def test_a_close_logs_a_cancelled_close_of_another_loop(
+    caplog: pytest.LogCaptureFixture, serving: _Serving
+) -> None:
+    resources = _Resources(asyncio.CancelledError())
+    per_loop = PerLoop(resources)
+    serving.run(_built(per_loop))
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
+        per_loop.close()
+    assert "Could not close a realtime resource" in caplog.text
+    assert resources.closed() == [True]
+
+
+def test_a_close_logs_the_resources_still_closing_past_its_bound(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, serving: _Serving
+) -> None:
+    monkeypatch.setattr(hub_module, "CLOSE_TIMEOUT", QUIET)
+    resources = _Resources()
+    per_loop = PerLoop(resources)
+    serving.run(_built(per_loop))
+    [(_, resource)] = resources.built
+    gate = serving.run(_gate())
+    resource.gate = gate
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
+        per_loop.close()
+    assert "did not close within" in caplog.text
+    serving.loop.call_soon_threadsafe(gate.set)
+    assert resource.finished.wait(WAIT)
+    serving.stop()
+    assert resources.closed() == [True]
+
+
+async def _gate() -> asyncio.Event:
+    return asyncio.Event()

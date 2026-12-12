@@ -1,8 +1,29 @@
 import asyncio
-from collections.abc import MutableMapping
+from collections.abc import Callable, MutableMapping
 
 from django.core.handlers.asgi import ASGIHandler
 from django.http import StreamingHttpResponse
+from django.http.response import HttpResponseBase
+
+from next.testing import SignalEvent
+
+
+def of_response(
+    response: HttpResponseBase, request: object = None
+) -> Callable[[SignalEvent], bool]:
+    """Return a `where` filter keeping the events of `response` and of its `request`.
+
+    `request_finished` names only a handler class, so each response gets its own.
+    """
+    handler = type("OwnedHandler", (ASGIHandler,), {})
+    response._handler_class = handler
+
+    def where(event: SignalEvent) -> bool:
+        return event.sender is handler or (
+            request is not None and event.kwargs.get("request") is request
+        )
+
+    return where
 
 
 class StalledSend:

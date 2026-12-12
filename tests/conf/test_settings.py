@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import threading
 from http import HTTPStatus
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import got_request_exception, request_finished
 from django.test import Client, override_settings
+from django.test.client import ClientHandler
 
 from next.components.checks import check_next_components_configuration
 from next.conf import NextFrameworkSettings, next_framework_settings
@@ -20,6 +21,21 @@ from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from next.urls.checks import check_next_pages_configuration
 from tests.support.checks import written
+from tests.support.streams import Tag
+
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest
+    from django.http.response import HttpResponseBase
+
+
+class _OwnedHandler(ClientHandler):
+    """Name itself as the sender of the `request_finished` its responses send."""
+
+    def get_response(self, request: HttpRequest) -> HttpResponseBase:
+        response = super().get_response(request)
+        response._handler_class = type(self)
+        return response
 
 
 class TestNextFrameworkSettingsDjangoIntegration:
@@ -119,11 +135,17 @@ class TestNextFrameworkSettingsDjangoIntegration:
         self, client: Client
     ) -> None:
         client.raise_request_exception = False
+        client.handler = _OwnedHandler(enforce_csrf_checks=False)
+        tag = Tag()
         with (
             override_next_settings(ASSET_VERSION=5),
-            capture_signals(got_request_exception, request_finished) as recorder,
+            capture_signals(
+                got_request_exception,
+                request_finished,
+                where=lambda event: event.sender is _OwnedHandler or tag(event),
+            ) as recorder,
         ):
-            response = client.get("/counted/")
+            response = client.get("/counted/", headers=tag.headers)
         assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
         assert [event.signal for event in recorder.events] == [
             got_request_exception,

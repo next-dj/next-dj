@@ -3,12 +3,11 @@
 import asyncio
 import contextvars
 import threading
-import time
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Coroutine, Iterable
 from contextlib import suppress
 from functools import partial
-from typing import Any, cast, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 from asgiref.sync import sync_to_async
 from django.dispatch import Signal
@@ -24,8 +23,10 @@ from next.defer.ledger import ResponseJobs
 from next.defer.markers import Lane, ServerKind
 from next.defer.signals import boundary_jobs_cut, boundary_jobs_hung
 from next.deps.loader import drain_loaders
+from next.transactions.connections import close_connections
 
 from .base import (
+    CHECK,
     COALESCE,
     FAILED,
     TICK,
@@ -39,6 +40,10 @@ from .base import (
     logger,
 )
 from .permits import RequestPermits, request_permits
+
+
+if TYPE_CHECKING:
+    from next.ports import Timer
 
 
 async def _outlast(tasks: Iterable[asyncio.Future[Any]]) -> bool:
@@ -68,7 +73,7 @@ class AsyncDriver(Driver):
         super().__init__(owner, session, ServerKind.ASGI)
         self._queue: asyncio.Queue[Message] = asyncio.Queue()
         self._loop_thread: int | None = None
-        self._timer: asyncio.TimerHandle | None = None
+        self._timer: Timer | None = None
         self._wake_at = float("-inf")
         self._batches: set[asyncio.Task[None]] = set()
         self._hopping: dict[asyncio.Task[None], tuple[Run, ...]] = {}
@@ -161,27 +166,27 @@ class AsyncDriver(Driver):
 
     async def _next_event(self) -> None:
         capacity = self._executor.capacity()
-        self._take(self._machine.capacity(capacity, time.monotonic()))
+        self._take(self._machine.capacity(capacity, self._clock.now()))
         if self._emits or self._finish is not None:
             return
-        overdue = self._steal_overdue()
-        if overdue is None:
+        check = self._steal_overdue()
+        if check is None:
             self._receive(await self._queue.get())
             return
+        timer = self._clock.call_at(self._loop, check, self._post, CHECK)
         try:
-            async with asyncio.timeout(overdue):
-                message = await self._queue.get()
-        except TimeoutError:
-            return
+            message = await self._queue.get()
+        finally:
+            timer.cancel()
         self._receive(message)
 
     def _steal_overdue(self) -> float | None:
         """Take own pool units queued past `QUEUE_TIMEOUT` onto the request thread.
 
         Each needs a free request permit, asked for again a `QUEUE_TIMEOUT` later
-        when none is free. It returns the seconds to the next check, `None` for none.
+        when none is free. It returns the instant of the next check, `None` for none.
         """
-        now = time.monotonic()
+        now = self._clock.now()
         timeout = self._queue_timeout
         queued = self._queued
         checks: list[float] = []
@@ -192,13 +197,13 @@ class AsyncDriver(Driver):
                 continue
             due = run.queued + timeout
             if now < due:
-                checks.append(due - now)
+                checks.append(due)
             elif self._permits.take():
                 stealing = self._hop_task(self._steal_hop(run, work))
                 stealing.add_done_callback(self._unpermit)
                 continue
             else:
-                checks.append(max(timeout, COALESCE))
+                checks.append(now + max(timeout, COALESCE))
             queued.append(run)
         return min(checks, default=None)
 
@@ -367,14 +372,12 @@ class AsyncDriver(Driver):
         if self._timer is not None:
             self._timer.cancel()
         self._wake_at = at
-        loop = self._loop
-        when = loop.time() + max(0.0, at - time.monotonic())
-        self._timer = loop.call_at(when, self._post, TICK)
+        self._timer = self._clock.call_at(self._loop, at, self._post, TICK)
 
     @override
     def _tick(self) -> None:
         """Tick past the wake instant, arming again a timer the loop ran early."""
-        if time.monotonic() < self._wake_at:
+        if self._clock.now() < self._wake_at:
             self._wake(self._wake_at)
             return
         super()._tick()
@@ -392,7 +395,18 @@ class AsyncDriver(Driver):
 
 async def _announce(signal: Signal, announced: dict[str, object]) -> None:
     """Send `signal` from a worker thread, as a hung job may hold the request thread."""
-    await asyncio.to_thread(partial(signal.send_robust, sender=Machine, **announced))
+    await asyncio.to_thread(_send, signal, announced)
+
+
+def _send(signal: Signal, announced: dict[str, object]) -> None:
+    """Send `signal` to its receivers, then close the connections they opened here.
+
+    The worker thread outlives the send, so no connection of a receiver is left on it.
+    """
+    try:
+        signal.send_robust(sender=Machine, **announced)
+    finally:
+        close_connections()
 
 
 def _busy(runs: tuple[Run, ...]) -> bool:

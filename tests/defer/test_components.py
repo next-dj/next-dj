@@ -27,6 +27,7 @@ from next.partial.keys import NOSCRIPT_PARAM
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 from next.testing import override_next_settings
 from tests.support.boundaries import make_call, make_site, open_session
+from tests.support.logs import count_logged
 
 
 def _call(name: str = "card") -> DeferredCall:
@@ -203,7 +204,7 @@ class TestSink:
         ):
             ComponentDeferrals().queue(Context(), _call("deep"))
             ComponentDeferrals().queue(Context(), _call("deep"))
-        assert caplog.text.count("its loading UI is skipped") == 1
+        assert count_logged(caplog, "next.defer", "its loading UI is skipped") == 1
 
 
 _TRIP = SimpleNamespace(mode=DeferMode.LOAD)

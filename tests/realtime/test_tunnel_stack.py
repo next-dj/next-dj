@@ -43,6 +43,7 @@ from next.testing.realtime import (
     issue_socket_ticket,
     override_websocket_mount,
 )
+from tests.support.logs import logged
 from tests.support.realtime import (
     ROOM_AUTHORIZER_REF,
     issue_session_ticket,
@@ -401,7 +402,7 @@ def test_cookie_guard_logs_the_dropped_names(
         async_to_sync(_tunnel)(
             app, ticket, _frame(_url("tunnel_cookie"), data), secret=secret
         )
-    assert "['theme']" in caplog.records[-1].getMessage()
+    assert "['theme']" in logged(caplog, "next.realtime.tunnel")[-1].getMessage()
 
 
 @pytest.mark.parametrize(

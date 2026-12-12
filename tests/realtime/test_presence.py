@@ -15,6 +15,7 @@ from next.realtime import (
 from next.realtime.roster import EVENT, Member, PresenceSchedule, PresenceWindow
 from next.realtime.signals import message_published
 from next.testing import SignalRecorder, capture_signals
+from tests.support.logs import messages
 from tests.support.realtime import (
     FakeServerBroker,
     ServerClock,
@@ -660,8 +661,8 @@ def test_aclose_logs_a_snapshot_that_fails_and_goes_on(
 
     asyncio.run(schedule.aclose(publish))
     assert published == ["room:b"]
-    assert (
-        caplog.records[0].getMessage() == "Could not publish the presence of 'room:a'."
+    assert messages(caplog, "next.realtime.roster")[0] == (
+        "Could not publish the presence of 'room:a'."
     )
     schedule.schedule("room:c", 1)
     assert schedule.pending() == ()

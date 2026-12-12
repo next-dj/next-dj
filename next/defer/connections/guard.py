@@ -1,7 +1,6 @@
 """Replay captured state around a job on a pool thread and carry its deadline."""
 
 import math
-import time
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from types import TracebackType
@@ -12,6 +11,7 @@ from django.db.backends.base.base import BaseDatabaseWrapper
 
 from next.defer.executors import retire_thread
 from next.defer.markers import Captured
+from next.ports import current_clock
 from next.transactions.savepoints import awaits_write
 from next.transactions.statements import (
     SavepointAction,
@@ -150,7 +150,7 @@ class _Replay:
             self.lapsed = True
 
     def _remaining(self) -> int:
-        return timeout_ms(self.deadline - time.monotonic(), TIMEOUT_FLOOR)
+        return timeout_ms(self.deadline - current_clock().now(), TIMEOUT_FLOOR)
 
     def _doomed(self) -> bool:
         """Whether the job's block waits for a rollback, so no statement reaches it."""
@@ -305,7 +305,7 @@ def _wrap(
 def job_guard(states: Replayable, *, deadline: float) -> Generator[None]:
     """Run a pool job with the view's thread state and lazy connection state replayed.
 
-    `deadline` is the job's monotonic settle instant, and every replay unwinds on exit.
+    `deadline` is the job's settle instant, and every replay unwinds on exit.
     """
     carrier = deadline_carriers.get()
     entries = _entries(states.connections, carrier)

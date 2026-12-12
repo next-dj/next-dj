@@ -20,8 +20,9 @@ from next.partial import Patches
 from next.realtime import BrokerConnectionError, Position, Presence, RedisBroker
 from next.realtime.redis import pubsub as pubsub_module
 from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS
+from tests.support.logs import count_logged, logged
 from tests.support.realtime import message_payload, refresh_envelope, silent_schedule
-from tests.support.waits import until_loop
+from tests.support.waits import WAIT, until_loop
 
 
 class _Clients:
@@ -259,7 +260,7 @@ def test_redis_sync_pool_exhaustion_logs_a_warning(clients, caplog) -> None:
         pass
     assert isinstance(caught.value.__cause__, redis.exceptions.MaxConnectionsError)
     assert "subscription pool is exhausted" in caplog.text
-    assert caplog.records[-1].levelname == "WARNING"
+    assert logged(caplog, "next.realtime.redis.broker")[-1].levelname == "WARNING"
 
 
 def test_redis_streams_of_one_loop_share_one_stream_connection(clients) -> None:
@@ -577,7 +578,9 @@ def test_redis_malformed_payload_is_skipped_and_logged(clients, caplog) -> None:
         clients.sync.publish(backend._channel("poll:1"), json.dumps({"seq": "x"}))
         published = backend.publish("poll:1", refresh_envelope())
         assert next(messages) == published
-    assert caplog.text.count("Skipped a malformed realtime message") == 2
+    assert (
+        count_logged(caplog, "next.realtime.redis.pubsub", "Skipped a malformed") == 2
+    )
 
 
 def test_redis_async_publish_and_subscribe_share_sequence(clients) -> None:
@@ -610,26 +613,30 @@ def test_redis_async_client_per_event_loop_is_not_reused(clients) -> None:
 
     assert len(clients.created) == 4
     assert clients.created[0] is not clients.created[2]
-    assert clients.created[0] not in [
-        entry.client for entry in backend._async_clients.values()
-    ]
+    assert backend._async_clients.loops() == ()
     assert backend.positions(["poll:1"])["poll:1"].seq == 4
 
 
-def test_redis_async_client_drops_the_entry_of_a_closed_loop(clients) -> None:
+def test_redis_async_clients_close_on_their_loop_as_it_ends(clients) -> None:
     backend = RedisBroker()
-    closed = asyncio.new_event_loop()
-    closed.run_until_complete(backend.apublish("poll:1", refresh_envelope()))
-    closed.close()
-    assert closed in backend._async_clients
-    running = asyncio.new_event_loop()
-    try:
-        running.run_until_complete(backend.apublish("poll:1", refresh_envelope()))
-    finally:
-        running.close()
-    assert closed not in backend._async_clients
-    assert running in backend._async_clients
-    assert len(clients.created) == 4
+    closed: list[asyncio.AbstractEventLoop] = []
+
+    async def publish() -> asyncio.AbstractEventLoop:
+        await backend.apublish("poll:1", refresh_envelope())
+        for client in clients.created:
+            client.aclose = _recording(client.aclose, closed)
+        return asyncio.get_running_loop()
+
+    loop = asyncio.run(publish())
+    assert closed == [loop, loop]
+
+
+def _recording(aclose, closed: list[asyncio.AbstractEventLoop]):
+    async def recorded() -> None:
+        closed.append(asyncio.get_running_loop())
+        await aclose()
+
+    return recorded
 
 
 def test_redis_aclose_releases_sync_and_async_clients(clients, monkeypatch) -> None:
@@ -647,52 +654,30 @@ def test_redis_aclose_releases_sync_and_async_clients(clients, monkeypatch) -> N
             aclose.assert_awaited_once_with()
 
     asyncio.run(use_and_close())
-    assert backend._async_clients == {}
+    assert backend._async_clients.loops() == ()
     closed.assert_has_calls([call(), call()])
 
 
-def test_redis_close_with_running_loop_schedules_async_close(
-    clients, monkeypatch
-) -> None:
+def test_redis_close_waits_for_the_clients_of_a_loop_in_another_thread(clients) -> None:
     backend = RedisBroker()
-    ready = threading.Event()
-    done = threading.Event()
+    closed: list[asyncio.AbstractEventLoop] = []
     loop = asyncio.new_event_loop()
-    worker = threading.Thread(target=loop.run_forever, daemon=True)
+    worker = threading.Thread(target=loop.run_forever)
     worker.start()
 
     async def register() -> None:
         backend._loop_client()
-        ready.set()
+        for client in clients.created:
+            client.aclose = _recording(client.aclose, closed)
 
-    asyncio.run_coroutine_threadsafe(register(), loop).result(5)
-    assert ready.is_set()
-    client, subscriber = clients.created
-
-    async def aclose() -> None:
-        done.set()
-
-    monkeypatch.setattr(client, "aclose", AsyncMock())
-    monkeypatch.setattr(subscriber, "aclose", aclose)
+    asyncio.run_coroutine_threadsafe(register(), loop).result(WAIT)
     backend.close()
-    assert done.wait(5)
+    assert closed == [loop, loop]
     loop.call_soon_threadsafe(loop.stop)
-    worker.join(5)
+    worker.join(WAIT)
+    loop.run_until_complete(loop.shutdown_asyncgens())
     loop.close()
-    assert backend._async_clients == {}
-
-
-def test_redis_close_with_stopped_loop_drops_its_client(clients) -> None:
-    backend = RedisBroker()
-    loop = asyncio.new_event_loop()
-
-    async def register() -> None:
-        backend._loop_client()
-
-    loop.run_until_complete(register())
-    backend.close()
-    loop.close()
-    assert backend._async_clients == {}
+    assert closed == [loop, loop]
 
 
 def test_redis_subscribe_empty_topics_raises(clients) -> None:
@@ -903,9 +888,8 @@ def test_publish_and_positions_wrap_redis_transport_errors(
         entry = backend._loop_client()
         client, scripts, _ = entry
         failing = AsyncMock(spec=scripts.publish, side_effect=failure)
-        backend._async_clients[asyncio.get_running_loop()] = entry._replace(
-            scripts=replace(scripts, publish=failing)
-        )
+        refusing = entry._replace(scripts=replace(scripts, publish=failing))
+        monkeypatch.setattr(backend, "_loop_client", lambda: refusing)
         monkeypatch.setattr(
             client, "pipeline", create_autospec(client.pipeline, side_effect=failure)
         )
@@ -935,11 +919,12 @@ def test_redis_forked_child_forgets_parent_async_clients(clients) -> None:
 
     loop = asyncio.new_event_loop()
     loop.run_until_complete(use())
-    assert len(backend._async_clients) == 1
+    assert backend._async_clients.loops() == (loop,)
     FORK.move()
-    assert len(backend._async_clients) == 0
+    assert backend._async_clients.loops() == ()
     asyncio.run(use())
     assert len(clients.created) == 4
+    loop.run_until_complete(loop.shutdown_asyncgens())
     loop.close()
 
 

@@ -23,8 +23,9 @@ from next.pages.metadata.scope import (
     site_segment,
     site_tier,
 )
-from next.testing import reset_framework
+from next.testing import ManualClock, reset_framework
 from tests.support import next_framework_settings_stand_in
+from tests.support.logs import logged
 
 
 def _live_only(request: HttpRequest | None) -> bool:
@@ -133,12 +134,11 @@ class TestSiteSegment:
         assert isinstance(first.refusal, PageMetadataShapeError)
 
     def test_every_contained_read_of_a_refused_scope_degrades(
-        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        clock = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: clock[0])
         defaults = {"canonical": "javascript:x"}
         with (
+            ManualClock() as clock,
             override_settings(NEXT_FRAMEWORK={"METADATA": {"DEFAULTS": defaults}}),
             caplog.at_level("WARNING", logger="next.pages.metadata.scope"),
         ):
@@ -147,11 +147,12 @@ class TestSiteSegment:
                 watch_degraded()
                 contain_site_refusal()
                 marks.append(degraded())
-            clock[0] += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             contain_site_refusal()
         assert marks == [True, True]
-        assert [record.suppressed for record in caplog.records] == [0, 1]
-        assert "renders under noindex" in caplog.records[0].message
+        records = logged(caplog, "next.pages.metadata.scope")
+        assert [record.suppressed for record in records] == [0, 1]
+        assert "renders under noindex" in records[0].getMessage()
 
     def test_an_accepted_scope_leaves_the_render_alone(self) -> None:
         watch_degraded()

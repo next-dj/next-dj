@@ -30,9 +30,10 @@ from next.deps.objects import visible_rows
 from next.deps.runner import run_isolated, segment_runner
 from next.deps.scope import RequestScope
 from next.deps.signals import batch_finished, batch_started
-from next.testing import make_resolution_context
+from next.testing import ManualClock, make_resolution_context
 from tests.support.deps import counted
 from tests.support.errors import BackendDownError, HaltError
+from tests.support.waits import until_loop
 
 
 CLOSED = "scope is closed"
@@ -487,21 +488,25 @@ class TestCountedJobs:
             stuck = asyncio.Event()
 
             async def blocked() -> None:
-                with counted(scope, time.monotonic() + 0.05):
+                with counted(scope, 1.0):
                     await stuck.wait()
 
             async def loading() -> object:
-                with counted(scope, time.monotonic() + WAIT):
+                with counted(scope, 2.0):
                     return await loader.load(1)
 
             held = asyncio.create_task(blocked())
-            value = await asyncio.wait_for(loading(), WAIT)
+            pending = asyncio.ensure_future(loading())
+            await until_loop(lambda: clock.armed == (1.0, 2.0))
+            clock.advance(1.0)
+            value = await asyncio.wait_for(pending, WAIT)
             assert not held.done()
             stuck.set()
             await held
             return value
 
-        assert run_request(scenario, runner=inline) == 10
+        with ManualClock() as clock:
+            assert run_request(scenario, runner=inline) == 10
         assert calls == [[1]]
 
     def test_a_waiting_job_past_its_deadline_holds_no_batch_open(self) -> None:
@@ -510,26 +515,27 @@ class TestCountedJobs:
 
         async def scenario():
             scope = request_memo.get().scope
-            go = asyncio.Event()
+            hold = asyncio.Event()
 
+            # Past its deadline, the job leaves the count as it waits and holds no batch.
             async def late() -> object:
-                with counted(scope, time.monotonic() + 0.05):
-                    return await loader.load(1)
+                with counted(scope, time.monotonic() - 1):
+                    value = await loader.load(1)
+                    await hold.wait()
+                    return value
 
-            async def other() -> None:
+            async def other() -> tuple[object, object]:
                 with counted(scope, time.monotonic() + WAIT):
-                    await go.wait()
+                    return await loader.load(1), await loader.load(2)
 
             waiting = asyncio.create_task(late())
-            running = asyncio.create_task(other())
-            await asyncio.sleep(0.1)
-            held = list(calls)
-            go.set()
-            await running
-            return held, await waiting
+            loaded = await asyncio.wait_for(other(), WAIT)
+            held = not waiting.done()
+            hold.set()
+            return loaded, held, await waiting
 
-        assert run_request(scenario, runner=inline) == ([], 10)
-        assert calls == [[1]]
+        assert run_request(scenario, runner=inline) == ((10, 20), True, 10)
+        assert calls == [[1], [2]]
 
     def test_a_load_after_the_deadline_waits_for_the_window(self) -> None:
         calls: list[list[object]] = []

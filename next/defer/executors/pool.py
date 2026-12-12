@@ -31,9 +31,10 @@ from next.defer.errors import (
 )
 from next.defer.markers import Capacity
 from next.defer.signals import defer_backend_loaded
+from next.ports import current_clock
+from next.transactions.connections import close_connections
 
 from .hygiene import (
-    close_connections,
     refresh_connections,
     release_connections,
     restore_wrappers,
@@ -152,7 +153,7 @@ class LaneExecutor(BoundaryExecutor):
                 raise ExecutorStoppedError
             if len(self._pending) >= self.max_queue:
                 raise BoundaryShedError
-            self._pending[task] = time.monotonic()
+            self._pending[task] = current_clock().now()
         task.when_claimed(functools.partial(self._pending.pop, task, None))
         self._queue.put(task)
         self._staff()
@@ -182,7 +183,7 @@ class LaneExecutor(BoundaryExecutor):
             oldest = next(iter(pending.values()), None)
         except RuntimeError:
             oldest = next(iter(pending.copy().values()), None)
-        delay = 0.0 if oldest is None else max(0.0, time.monotonic() - oldest)
+        delay = 0.0 if oldest is None else max(0.0, current_clock().now() - oldest)
         return Capacity(self.max_workers, busy, queued, delay, self.max_queue)
 
     @override

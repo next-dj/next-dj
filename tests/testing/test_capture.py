@@ -7,7 +7,7 @@ from next.forms.signals import (
     wizard_completed,
     wizard_step_submitted,
 )
-from next.testing import SignalEvent, SignalRecorder
+from next.testing import SignalEvent, SignalRecorder, of_connection, of_request
 from next.testing.capture import capture_framework_signals, capture_signals
 from tests.support import SignalSender
 
@@ -123,6 +123,53 @@ class TestCaptureSignals:
         with capture_signals(sig) as rec:
             sig.send(sender="s", n=1)
         assert len(rec) == 1
+
+
+_OWNED = object()
+_FOREIGN = object()
+
+
+class TestWhere:
+    """A `where` filter keeps only the events the test owns, for every reader."""
+
+    @pytest.mark.parametrize(
+        ("where", "name"),
+        [
+            pytest.param(of_request(_OWNED), "request", id="of-request"),
+            pytest.param(of_connection(_OWNED), "connection", id="of-connection"),
+            pytest.param(
+                lambda event: event.kwargs.get("request") is _OWNED,
+                "request",
+                id="callable",
+            ),
+        ],
+    )
+    def test_drops_events_of_other_owners(self, where, name) -> None:
+        sig, other = Signal(), Signal()
+        with capture_signals(sig, other, where=where) as rec:
+            sig.send(sender="s", n=1, **{name: _FOREIGN})
+            sig.send(sender="s", n=2, **{name: _OWNED})
+            sig.send(sender="s", n=3)
+            other.send(sender="s", n=4, **{name: _FOREIGN})
+            sig.send(sender="s", n=5, **{name: _OWNED})
+        assert [event.kwargs["n"] for event in rec] == [2, 5]
+        assert len(rec) == 2
+        assert rec.first_for(sig).kwargs["n"] == 2
+        assert rec.last_for(sig).kwargs["n"] == 5
+        assert rec.events_for(other) == []
+
+    @pytest.mark.parametrize(
+        ("scope", "name"),
+        [
+            pytest.param(of_request, "request", id="of-request"),
+            pytest.param(of_connection, "connection", id="of-connection"),
+        ],
+    )
+    def test_an_equal_but_distinct_owner_is_dropped(self, scope, name) -> None:
+        sig = Signal()
+        with SignalRecorder(sig, where=scope([])) as rec:
+            sig.send(sender="s", **{name: []})
+        assert len(rec) == 0
 
 
 class TestCaptureFrameworkSignals:

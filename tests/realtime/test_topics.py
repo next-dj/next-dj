@@ -47,7 +47,7 @@ from next.realtime.errors import BrokerConnectionError, InvalidTicketError
 from next.realtime.messages import Position
 from next.realtime.signals import stream_subscribed, stream_unsubscribed
 from next.realtime.tickets import verify_ticket
-from next.testing import SseEvent, SseReader, capture_signals
+from next.testing import SseEvent, SseReader, capture_signals, of_connection
 from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
 from tests.support.realtime import (
     LiveStreams,
@@ -114,7 +114,7 @@ def test_sync_topic_stream_published_message_follows_retry_and_hello(
     assert frame.json()["seq"] == 1
     assert frame.json()["epoch"] == epoch
     assert frame.json()["server_time"] == 12345
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 def test_sync_topic_stream_idle_emits_heartbeats_after_hello(
@@ -127,7 +127,7 @@ def test_sync_topic_stream_idle_emits_heartbeats_after_hello(
         assert next(iterator).startswith(b"event: next-hello")
         assert next(iterator) == _HEARTBEAT
         assert next(iterator) == _HEARTBEAT
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.usefixtures("ws_available")
@@ -362,7 +362,7 @@ def test_sync_topic_stream_transform_can_suppress_message(
     assert _SKIP_ID.match(str(skipped.id))
     assert skipped.json()["topic"] == "poll:1"
     assert skipped.json()["seq"] == 1
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 def test_sync_topic_stream_transform_emits_envelope(
@@ -387,7 +387,7 @@ def test_async_topic_stream_uses_async_subscription_and_transform(
     def transform(message):
         return Patches(None).event("poll:update", {"seq": message.seq})
 
-    async def scenario() -> None:
+    async def scenario() -> TopicStream:
         request = AsyncRequestFactory().get("/polls/1/stream/")
         stream = TopicStream(
             request, "poll:1", transform=transform, heartbeat_seconds=0.01
@@ -396,10 +396,10 @@ def test_async_topic_stream_uses_async_subscription_and_transform(
             assert (await anext(events)).event == "next-hello"
             pending = asyncio.ensure_future(anext(events))
             for _ in range(10):
-                if streams.live("poll:1"):
+                if streams.live("poll:1", of=stream):
                     break
                 await asyncio.sleep(0)
-            assert streams.live("poll:1")
+            assert streams.live("poll:1", of=stream) == 1
             await apublish("poll:1", Patches(None).refresh(zone="results"))
             frame = await pending
         assert frame.id is not None
@@ -407,15 +407,16 @@ def test_async_topic_stream_uses_async_subscription_and_transform(
         assert '"name":"poll:update"' in frame.data
         assert frame.json()["topic"] == "poll:1"
         assert frame.json()["seq"] == 1
+        return stream
 
-    asyncio.run(scenario())
-    assert streams.live() == 0
+    stream = asyncio.run(scenario())
+    assert streams.live(of=stream) == 0
 
 
 def test_async_topic_stream_idle_without_transform_emits_heartbeat(
     memory_broker: MemoryBroker, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
+    async def scenario() -> TopicStream:
         request = AsyncRequestFactory().get("/polls/1/stream/")
         stream = TopicStream(request, "poll:1", heartbeat_seconds=0.001)
         iterator = stream.streaming_content.__aiter__()
@@ -425,15 +426,16 @@ def test_async_topic_stream_idle_without_transform_emits_heartbeat(
         assert chunk.startswith(b"event: next-hello")
         assert await anext(iterator) == _HEARTBEAT
         await stream._iterator.aclose()
+        return stream
 
-    asyncio.run(scenario())
-    assert streams.live() == 0
+    stream = asyncio.run(scenario())
+    assert streams.live(of=stream) == 0
 
 
 def test_async_message_source_passes_timeout_and_untransformed_messages(
     memory_broker: MemoryBroker, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
+    async def scenario() -> TopicStream:
         request = AsyncRequestFactory().get("/polls/1/stream/")
         stream = TopicStream(request, "poll:1", heartbeat_seconds=0.001)
         source = stream._async_messages(memory_broker)
@@ -447,26 +449,30 @@ def test_async_message_source_passes_timeout_and_untransformed_messages(
         assert message.topic == "poll:1"
         assert await anext(source) is None
         await source.aclose()
+        return stream
 
-    asyncio.run(scenario())
-    assert streams.live() == 0
+    stream = asyncio.run(scenario())
+    assert streams.live(of=stream) == 0
 
 
 def test_async_topic_stream_drops_a_client_that_stopped_reading(
-    memory_broker: MemoryBroker, streams: LiveStreams
+    memory_broker: MemoryBroker,
 ) -> None:
     async def scenario() -> None:
         request = AsyncRequestFactory().get("/polls/1/stream/")
         stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
         send = StalledSend(delivered=1)
-        task = await serve_stream(stream, send)
+        with capture_signals(
+            stream_subscribed, stream_unsubscribed, where=of_connection(stream)
+        ) as recorder:
+            task = await serve_stream(stream, send)
         assert task.cancelled()
         assert send.bodies == [b"retry: 3000\n\n"]
-        assert [event.signal for event in streams.events] == [
+        assert [event.signal for event in recorder] == [
             stream_subscribed,
             stream_unsubscribed,
         ]
-        assert streams.events[-1].kwargs["reason"] == "client"
+        assert recorder.events[-1].kwargs["reason"] == "client"
 
     asyncio.run(scenario())
 
@@ -500,7 +506,7 @@ def test_topic_stream_subscription_precedes_the_position_snapshot(
 
     def publish_during_snapshot(topics):
         calls.append(tuple(topics))
-        assert streams.live("poll:1")
+        assert streams.live("poll:1", of=stream) == 1
         memory_broker.publish(
             "poll:1", Patches(None).refresh(zone="results").envelope()
         )
@@ -515,7 +521,7 @@ def test_topic_stream_subscription_precedes_the_position_snapshot(
     assert hello.topics["poll:1"][1] == 1
     assert hello.topics["poll:1"][0] == message.epoch
     assert message.seq == 1
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 class _TaggedStream(TopicStream):
@@ -693,7 +699,7 @@ def test_topic_stream_without_heartbeat_uses_the_sse_option(
 def test_async_topic_stream_transform_can_suppress_message(
     memory_broker: MemoryBroker, streams: LiveStreams, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def scenario() -> None:
+    async def scenario() -> TopicStream:
         subscribed = asyncio.Event()
         original_asubscribe = memory_broker.asubscribe
 
@@ -716,9 +722,10 @@ def test_async_topic_stream_transform_can_suppress_message(
             skipped = await pending
         assert skipped.event == "next-skip"
         assert _SKIP_ID.match(str(skipped.id))
+        return stream
 
-    asyncio.run(scenario())
-    assert streams.live() == 0
+    stream = asyncio.run(scenario())
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.parametrize("seconds", [0, -1, math.inf, math.nan, True, "fast"])
@@ -750,7 +757,7 @@ def test_sync_topic_stream_closes_before_subscribing_when_access_is_denied(
     assert len(chunks) == 2
     assert chunks[0].startswith(b"retry: ")
     assert chunks[1] == _END_FRAME
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 def test_sync_topic_stream_closes_once_the_authorizer_revokes_access(
@@ -774,7 +781,7 @@ def test_sync_topic_stream_closes_once_the_authorizer_revokes_access(
     assert rest == [SseEvent("next-end", '{"code":"auth"}')]
     assert calls[-1] == "poll:1"
     assert len(calls) >= 2
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 def test_topic_stream_rechecks_access_at_most_once_per_heartbeat(
@@ -794,7 +801,7 @@ def test_topic_stream_rechecks_access_at_most_once_per_heartbeat(
             publish("poll:1", Patches(None).refresh(zone="results"), on_commit=False)
             assert next(events).event == "next-patches"
     assert calls == ["poll:1"]
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.django_db(transaction=True)
@@ -819,7 +826,7 @@ def test_async_topic_stream_closes_after_logout(
         assert (await anext(events)).event == "next-hello"
         await sync_to_async(store.flush, thread_sensitive=False)()
         assert [event async for event in events] == []
-        assert streams.live() == 0
+        assert streams.live(of=stream) == 0
         await until_loop(lambda: asyncio.all_tasks() == {asyncio.current_task()})
 
     asyncio.run(scenario())
@@ -834,14 +841,16 @@ def test_async_topic_stream_denial_closes_before_subscribing(
             request, "poll:1", authorize=lambda _u, _t: False, heartbeat_seconds=1
         )
         # The verdict runs on the thread pool, so a slow one is bridged by heartbeats.
-        with capture_signals(stream_subscribed) as subscribed:
+        with capture_signals(
+            stream_subscribed, where=of_connection(stream)
+        ) as subscribed:
             chunks = [
                 chunk async for chunk in stream.streaming_content if chunk != _HEARTBEAT
             ]
         assert chunks[0].startswith(b"retry: ")
         assert chunks[1:] == [_END_FRAME]
         assert subscribed.events == []
-        assert streams.live() == 0
+        assert streams.live(of=stream) == 0
 
     asyncio.run(scenario())
 
@@ -880,7 +889,7 @@ def test_async_topic_stream_revokes_on_a_message_and_runs_transform_off_loop(
         rest = [item async for item in source]
         assert rest[-1] == StreamEnd("auth")
         assert set(rest[:-1]) <= {None}
-        assert streams.live() == 0
+        assert streams.live(of=stream) == 0
 
     asyncio.run(scenario())
     assert threads == [False]
@@ -895,7 +904,7 @@ def test_async_topic_stream_awaits_an_async_transform_on_the_loop(
         threads.append(threading.current_thread() is threading.main_thread())
         return Patches(None).event("poll:update", {"seq": message.seq})
 
-    async def scenario() -> None:
+    async def scenario() -> TopicStream:
         request = AsyncRequestFactory().get("/polls/1/stream/")
         stream = TopicStream(
             request, "poll:1", transform=transform, heartbeat_seconds=0.001
@@ -906,10 +915,11 @@ def test_async_topic_stream_awaits_an_async_transform_on_the_loop(
         item = await anext_item(source)
         assert item.envelope.ops[0].extras["name"] == "poll:update"
         await source.aclose()
+        return stream
 
-    asyncio.run(scenario())
+    stream = asyncio.run(scenario())
     assert threads == [True]
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 class _DroppingBroker(MemoryBroker):
@@ -970,7 +980,7 @@ def test_sync_anonymous_session_rotation_ends_without_an_end_frame(
     assert next(events).event == "next-hello"
     SessionStore(session_key=request.session.session_key).cycle_key()
     assert list(events) == []
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.django_db(transaction=True)
@@ -986,7 +996,7 @@ def test_async_anonymous_session_rotation_ends_without_an_end_frame(
         store = SessionStore(session_key=request.session.session_key)
         await sync_to_async(store.cycle_key, thread_sensitive=False)()
         assert [event async for event in events] == []
-        assert streams.live() == 0
+        assert streams.live(of=stream) == 0
 
     asyncio.run(scenario())
 
@@ -1009,7 +1019,7 @@ def test_sync_stale_anonymous_cookie_at_open_still_streams(
         assert next(events).event == "next-hello"
         publish("poll:1", Patches(None).refresh(zone="results"), on_commit=False)
         assert next(events).event == "next-patches"
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1026,7 +1036,7 @@ def test_async_stale_anonymous_cookie_at_open_still_streams(
             assert (await anext(events)).event == "next-hello"
             await apublish("poll:1", Patches(None).refresh(zone="results"))
             assert (await anext(events)).event == "next-patches"
-        assert streams.live() == 0
+        assert streams.live(of=stream) == 0
 
     asyncio.run(scenario())
 
@@ -1042,7 +1052,7 @@ def test_stale_cookie_of_an_authenticated_user_is_a_revocation(
     chunks = list(stream.streaming_content)
     assert len(chunks) == 1
     assert chunks[0].startswith(b"retry: ")
-    assert streams.live() == 0
+    assert streams.live(of=stream) == 0
 
 
 @pytest.mark.django_db(transaction=True)

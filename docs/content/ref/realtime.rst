@@ -1219,6 +1219,7 @@ Django's ASGI handler does not speak lifespan, so for an ``http_app`` of exactly
 Any other HTTP application gets the lifespan events, a subclass of the handler that speaks lifespan included, and the broker closes before its shutdown complete goes out.
 An application that fails or returns before sending a lifespan event, such as a middleware around Django's handler, leaves the answer to ``application``.
 Shutdown first sends every live socket away through ``WebSocketApp.shutdown()``, with ``going_away`` and ``1001``, refuses new handshakes, and gives each socket two heartbeats to unwind.
+A socket still serving after that is cancelled, and shutdown waits up to two more heartbeats for its cleanup, its presence leave and its unsubscribe, before the broker closes under it.
 It then waits for the tunneled requests that closed sockets left running, for up to the ``TUNNEL`` timeout, and closes the broker.
 A broker that fails to close is logged and reported as ``lifespan.shutdown.failed``.
 Creating a ``WebSocketApp`` marks the process as serving ``ws``, which switches the default ``TRANSPORTS`` to ``["ws", "sse"]``.

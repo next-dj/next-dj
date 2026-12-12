@@ -21,7 +21,11 @@ def build_test_settings() -> dict[str, object]:
     return {
         "DEBUG": False,
         "DATABASES": {
-            "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+            "default": {
+                "ENGINE": "tests.database",
+                "NAME": ":memory:",
+                "TEST": {"NAME": ":memory:"},
+            }
         },
         "TEMPLATES": [
             {

@@ -233,7 +233,7 @@ class WebSocketApp:
         self.connections = ConnectionLimits.configured()
         self._handshakes = TokenBucket(self.connections.rate, self.connections.burst)
         self._admitted = 0
-        self._live: set[TopicSocket] = set()
+        self._live: dict[TopicSocket, asyncio.Task[None]] = {}
         self._closing = False
         announce_websocket()
         messages = websocket_deployment_messages()
@@ -348,28 +348,45 @@ class WebSocketApp:
             await port.close(Close.SESSION)
             return
         socket = self.topic_socket(port, handshake, scope)
-        self._live.add(socket)
+        serving = asyncio.ensure_future(socket.serve(_Inbound(receive)))
+        self._live[socket] = serving
         try:
-            await socket.serve(_Inbound(receive))
+            await _settled(serving)
         finally:
-            self._live.discard(socket)
+            del self._live[socket]
 
     async def shutdown(self) -> None:
         """Send every live socket away with 1001 and its own random reconnect delay.
 
-        New handshakes are turned away too, each socket gets two heartbeats to unwind.
+        Handshakes are refused, a socket past two heartbeats is cancelled and awaited.
         """
         self._closing = True
-        leaving = [
-            asyncio.ensure_future(socket.going_away(self._retry()))
-            for socket in tuple(self._live)
-        ]
-        if leaving:
-            _done, pending = await asyncio.wait(
-                leaving, timeout=2 * heartbeat_seconds()
-            )
-            for task in pending:
-                task.cancel()
+        serving = dict(self._live)
+        if not serving:
+            return
+        for socket in serving:
+            socket.going_away(self._retry())
+        grace = 2 * heartbeat_seconds()
+        _done, stuck = await asyncio.wait(serving.values(), timeout=grace)
+        for task in stuck:
+            task.cancel()
+        if stuck:
+            await asyncio.wait(stuck, timeout=grace)
+
+
+async def _settled(serving: "asyncio.Task[None]") -> None:
+    """Wait for a socket's task, cancelling it with the caller, and re-raise its error.
+
+    A task the shutdown cancelled ends its connection without an error.
+    """
+    try:
+        await asyncio.wait((serving,))
+    except asyncio.CancelledError:
+        serving.cancel()
+        await asyncio.wait((serving,))
+        raise
+    if not serving.cancelled():
+        serving.result()
 
 
 class _Application:

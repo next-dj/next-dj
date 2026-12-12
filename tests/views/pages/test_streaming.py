@@ -38,7 +38,8 @@ from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
 from tests.support.components import write_component
 from tests.support.hosts import DOWN, NONCE_VALUE
-from tests.support.streams import after_opening, read_releasing, streaming
+from tests.support.logs import count_logged
+from tests.support.streams import Tag, after_opening, read_releasing, streaming
 
 
 pytestmark = pytest.mark.django_db()
@@ -159,13 +160,14 @@ class TestStreamedPage:
 
     @pytest.mark.usefixtures("one_page")
     def test_the_shell_arrives_before_any_job_finished(self, pages: Path) -> None:
+        tag = Tag()
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
-            capture_signals(boundary_settled) as recorder,
+            capture_signals(boundary_settled, where=tag) as recorder,
             boundary_gate(component="slow") as gate,
             streaming(),
         ):
-            response = NextClient().get("/one/")
+            response = NextClient().get("/one/", headers=tag.headers)
             writes = iter(response.streaming_content)
             shell = next(writes)
             settled_before = len(recorder.events)
@@ -394,18 +396,21 @@ class TestStreamedPage:
             page = _stream(pages, "/one/")
         assert page.ended is True
         assert page.tail.strip() == "</body></html>"
-        assert caplog.text.count("A frame of a stream failed to build") == 1
+        assert count_logged(caplog, "next.defer", "A frame of a stream failed") == 1
 
     @pytest.mark.usefixtures("one_page")
     def test_closing_mid_stream_cancels_the_jobs_and_frees_the_slot(
         self, pages: Path, slots: StreamSlots
     ) -> None:
+        tag = Tag()
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
-            capture_signals(page_stream_closed, boundary_settled) as recorder,
+            capture_signals(
+                page_stream_closed, boundary_settled, where=tag
+            ) as recorder,
             streaming(),
         ):
-            response = NextClient().get("/one/")
+            response = NextClient().get("/one/", headers=tag.headers)
             assert slots.open == 1
             next(iter(response.streaming_content))
             assert slots.open == 1
@@ -436,16 +441,17 @@ class TestStreamedPage:
         source = "from next.pages import page\n\npage.transaction(atomic=True)\n"
         write_page(pages, "one", source, body="<main>{% component 'slow' %}</main>")
         commit = _FailingCommit(slots)
+        tag = Tag()
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
             streaming(),
             mock.patch(
                 "next.transactions.lifecycle.request_atomic", return_value=commit
             ),
-            capture_signals(boundary_settled) as recorder,
+            capture_signals(boundary_settled, where=tag) as recorder,
             pytest.raises(RuntimeError, match=DOWN) as raised,
         ):
-            NextClient().get("/one/")
+            NextClient().get("/one/", headers=tag.headers)
         assert raised.tb is not None
         assert commit.seen == [1]
         assert slots.open == 0
@@ -570,8 +576,11 @@ class TestStreamedPage:
 
     @pytest.mark.usefixtures("one_page")
     def test_the_stream_is_announced_open_and_closed(self, pages: Path) -> None:
-        with capture_signals(page_stream_opened, page_stream_closed) as recorder:
-            _stream(pages, "/one/")
+        tag = Tag()
+        with capture_signals(
+            page_stream_opened, page_stream_closed, where=tag
+        ) as recorder:
+            _stream(pages, "/one/", headers=tag.headers)
         opened, closed = recorder.events
         assert opened.kwargs["reason"] == "stream"
         assert opened.kwargs["boundaries"] == (("slow", "stream"),)
@@ -617,12 +626,15 @@ class TestStreamedPage:
             _PUBLIC,
             body="<main>{% component 'slow' %}{% component 'broken' %}</main>",
         )
+        tag = Tag()
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
             boundary_errors("render"),
-            capture_signals(boundary_settled) as recorder,
+            capture_signals(boundary_settled, where=tag) as recorder,
         ):
-            page = asyncio.run(aread_stream(AsyncClient(), "/both/"))
+            page = asyncio.run(
+                aread_stream(AsyncClient(), "/both/", headers=tag.headers)
+            )
         assert page.response.is_async is True
         assert sorted(chunk.state for chunk in page.chunks) == ["error", "ready"]
         assert page.ended is True

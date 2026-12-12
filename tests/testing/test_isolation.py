@@ -24,6 +24,7 @@ from next.forms.manager import form_action_manager
 from next.pages.manager import page
 from next.testing import reset_framework
 from tests.scripts.trees import get, write_tree
+from tests.support.logs import count_logged
 
 
 class TestFormActionRegistries:
@@ -134,7 +135,7 @@ class TestResetFramework:
             reset_framework()
             failures.warn("key", "missing x.js")
 
-        assert caplog.text.count("missing x.js") == 2
+        assert count_logged(caplog, "next.tests.isolation", "missing x.js") == 2
 
     def test_the_asset_registries_hold_their_built_ins_alone(self) -> None:
         default_kinds.register(

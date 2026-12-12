@@ -9,6 +9,8 @@ from contextlib import suppress
 from functools import partial
 from typing import Any
 
+from next.ports import current_clock
+
 from .context import ContextSnapshot
 from .deadline import due
 from .hops import check_asgiref, current_executor, route_to
@@ -22,6 +24,14 @@ _ON_LOOP = (
     "You cannot drive a coroutine from a thread running an event loop - "
     "await it directly."
 )
+_DUE = "The deadline passed before the work started."
+
+
+def _refused(work: Work[Any], error: Exception) -> Exception:
+    """Return `error` once a coroutine `work` is closed, so none is left unawaited."""
+    if inspect.iscoroutine(work):
+        work.close()
+    return error
 
 
 def _carry(source: contextvars.Context) -> None:
@@ -117,16 +127,16 @@ def _handed(
 def drive[T](work: Work[T]) -> T:
     """Run `work`, a coroutine or a factory of one, to its result from sync code.
 
-    Thread-sensitive hops run on the calling thread, also while it waits in a hop, and a
-    run past the deadline of `due` is cancelled and raises `TimeoutError`.
+    Thread-sensitive hops run on the calling thread, also while it waits in a hop. Work
+    past the deadline of `due` raises `TimeoutError`, cancelled or never started at all.
     """
     if running_loop() is not None:
-        if inspect.iscoroutine(work):
-            work.close()
-        raise RuntimeError(_ON_LOOP)
+        raise _refused(work, RuntimeError(_ON_LOOP))
     check_asgiref()
-    previous = current_executor()
     until = due()
+    if until is not None and current_clock().now() >= until:
+        raise _refused(work, TimeoutError(_DUE))
+    previous = current_executor()
     with request_executor() as executor:
         run = _Run(work, executor)
         loop = launch(run.start)

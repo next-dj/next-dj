@@ -30,6 +30,7 @@ from tests.support.access import COMPONENTS
 from tests.support.components import write_component
 from tests.support.hosts import DOWN
 from tests.support.streams import (
+    Tag,
     after_opening,
     aread_releasing,
     at_heartbeat,
@@ -355,8 +356,11 @@ class TestZoneStream:
         assert page.end == "complete"
 
     def test_the_stream_is_announced_as_partial(self, pages: Path) -> None:
-        with capture_signals(page_stream_opened, page_stream_closed) as recorder:
-            _stream(pages, "a")
+        tag = Tag()
+        with capture_signals(
+            page_stream_opened, page_stream_closed, where=tag
+        ) as recorder:
+            _stream(pages, "a", **tag.meta)
         opened, closed = recorder.events
         assert opened.kwargs["partial"] is True
         assert opened.kwargs["reason"] == "stream"
@@ -385,14 +389,15 @@ class TestZoneStream:
     def test_a_reader_leaving_frees_the_slot_once(
         self, pages: Path, slots: StreamSlots
     ) -> None:
+        tag = Tag()
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS),
             boundary_gate(component="slow"),
             streaming(),
-            capture_signals(page_stream_closed) as recorder,
+            capture_signals(page_stream_closed, where=tag) as recorder,
         ):
             response = NextClient().get_zones(
-                _ZONES, "b", headers={"Accept": STREAM_ACCEPT}
+                _ZONES, "b", headers={"Accept": STREAM_ACCEPT, **tag.headers}
             )
             writes = iter(response.streaming_content)
             first = next(writes)

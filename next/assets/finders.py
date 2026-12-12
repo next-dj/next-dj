@@ -7,7 +7,6 @@ import os
 from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
-from time import monotonic
 from typing import TYPE_CHECKING, Final, NamedTuple, override
 
 from django.conf import settings
@@ -24,6 +23,7 @@ from next.discovery import (
     get_page_root_keys_for_watch,
     get_template_djx_paths_for_watch,
 )
+from next.ports import current_clock
 from next.stamps import all_fresh, stamp_of
 from next.utils import template_edits_watched
 
@@ -315,7 +315,7 @@ class NextStaticFilesFinder(BaseFinder):
         """
         roots = _scan_roots()
         scan = self._scan
-        now = monotonic()
+        now = current_clock().now()
         walk = now - self._walked >= SCAN_SETTLE_SECONDS
         if walk:
             self._walked = now

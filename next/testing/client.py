@@ -48,7 +48,14 @@ from next.router.signals import navigation_rendered
 from .actions import resolve_action_url
 from .boundaries import HeldFailures, RecordedFailure, raise_first
 from .capture import SignalRecorder, capture_signals
-from .streaming import StreamedPage, aread_stream, decoded, names_of, read_stream
+from .streaming import (
+    StreamedPage,
+    aread_stream,
+    decoded,
+    names_of,
+    read_stream,
+    served,
+)
 
 
 if TYPE_CHECKING:
@@ -363,7 +370,7 @@ def _read_envelope(
     """Return the envelope of a navigation response and the stream it opened, if any."""
     if isinstance(response, StreamingHttpResponse):
         writes = _drained((yield _Drain(response)))
-        stream = StreamedPage(writes, response, names=names_of(recorder))
+        stream = StreamedPage(writes, response, names=names_of(recorder, response))
         parsed = stream.envelope
         envelope = (
             None if parsed is None else PartialEnvelope.from_envelope(parsed, response)
@@ -382,7 +389,12 @@ def _navigation(
     stream: StreamedPage | None,
 ) -> Navigation:
     """Return the navigation `response` answers, its cut read from the signal sent."""
-    events = recorder.events_for(navigation_rendered)
+    request = served(response)
+    events = [
+        event
+        for event in recorder.events_for(navigation_rendered)
+        if event.kwargs["request"] is request
+    ]
     if events:
         sent = events[-1].kwargs
         return Navigation(

@@ -21,6 +21,7 @@ from next.partial.stream import (
     StreamHello,
     StreamPatch,
 )
+from next.ports import current_clock
 
 from .lifetime import Lifetime, StreamGrant
 from .pump import aend, apump, astart, end, on_request_thread, pump, start, watched
@@ -98,7 +99,7 @@ class _Events(Writer):
         life = self.life
         if life.broken:
             code = FAILED
-        elif life.timed_out and time.monotonic() >= self.deadline:
+        elif life.timed_out and current_clock().now() >= self.deadline:
             code = DEADLINE
         else:
             code = COMPLETE
@@ -163,13 +164,13 @@ class PartialStream(EventWriter[bytes]):
         if self._finished:
             return
         life = self._events.life
+        body = self._body
+        handed = isinstance(body, AsyncGenerator) and life.close_later(body)
         try:
-            body = self._body
-            if isinstance(body, AsyncGenerator):
-                life.close_later(body)
             super().close()
         finally:
-            end(life, aborted=True)
+            if not handed:
+                end(life, aborted=True)
 
     def discard(self) -> None:
         """End a stream its view never returned, with no `request_finished` fired."""

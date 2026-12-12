@@ -56,7 +56,7 @@ from next.pages.responses import (
     zone_policy,
 )
 from next.partial.headers import VARY_HEADERS
-from next.testing import NextClient, override_next_settings
+from next.testing import ManualClock, NextClient, override_next_settings
 from tests.support import (
     CLOSED_SITE,
     bound_dependency,
@@ -68,6 +68,7 @@ from tests.support import (
     write_page,
     write_page_chain,
 )
+from tests.support.logs import count_logged
 
 
 UNSENDABLE = "must be ASCII text on one line, with no control character"
@@ -697,7 +698,12 @@ class TestSharedDowngrade:
         ):
             Client().get("/")
             Client().get("/")
-        assert caplog.text.count("is sent with Cache-Control: private") == 1
+        assert (
+            count_logged(
+                caplog, "next.pages.responses", "is sent with Cache-Control: private"
+            )
+            == 1
+        )
 
     def test_a_request_with_credentials_goes_private(self, tmp_path) -> None:
         root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"))
@@ -1099,15 +1105,12 @@ class TestCookieUnderASharedCache:
             settle_shared_cache(RequestFactory().get("/a/"), _foreign("public"))
         assert len(_taken_back(caplog)) == 2
 
-    def test_a_route_is_reported_again_after_the_quiet_period(
-        self, caplog, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        now = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: now[0])
-        for _ in range(3):
+    def test_a_route_is_reported_again_after_the_quiet_period(self, caplog) -> None:
+        with ManualClock() as clock:
+            for _ in range(3):
+                settle_shared_cache(RequestFactory().get("/a/"), _foreign("public"))
+            clock.advance(QUIET_PERIOD)
             settle_shared_cache(RequestFactory().get("/a/"), _foreign("public"))
-        now[0] += QUIET_PERIOD
-        settle_shared_cache(RequestFactory().get("/a/"), _foreign("public"))
         assert [record.suppressed for record in _taken_back(caplog)] == [0, 2]
 
 
@@ -2007,19 +2010,16 @@ A_DAY = 86400.0
 class TestPrivateWarningRate:
     """A page made private on every request is logged again after each quiet period."""
 
-    def test_the_warning_returns_with_the_count(
-        self, tmp_path, caplog, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        now = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: now[0])
+    def test_the_warning_returns_with_the_count(self, tmp_path, caplog) -> None:
         root = _tree(tmp_path, ("", "template = 'x'\ncache = 60\n"), layout=RUNTIME)
         with (
+            ManualClock() as clock,
             routed(root, CSRF_DELIVERY="eager"),
             caplog.at_level(logging.WARNING, logger="next.pages.responses"),
         ):
             Client().get("/")
             Client().get("/")
-            now[0] += A_DAY
+            clock.advance(A_DAY)
             Client().get("/")
         records = [r for r in caplog.records if "Cache-Control: private" in r.message]
         assert [record.suppressed for record in records] == [0, 1]

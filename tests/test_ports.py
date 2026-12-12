@@ -1,4 +1,8 @@
+import asyncio
+import time
+from concurrent.futures import Future
 from contextlib import nullcontext
+from queue import Empty, SimpleQueue
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -17,8 +21,11 @@ from next.partial.layers import LayerPass
 from next.ports import (
     PortList,
     PortSlot,
+    SystemClock,
     action_owners_slot,
     assets_slot,
+    clock_slot,
+    current_clock,
     deferrals_slot,
     form_routes_slot,
     marked_zones,
@@ -38,6 +45,7 @@ from next.ports import (
 )
 from next.router.navigation import action_marking, stamp
 from next.seo.ports import SeoRoutesImpl
+from next.testing import ManualClock
 from next.urls.manager import _LazyUrlPatterns
 from next.urls.ports import RouteAccessImpl
 from next.views import page_view
@@ -50,6 +58,7 @@ PROCESS_SLOTS = [
     pytest.param(route_access_slot, RouteAccessImpl, id="route_access"),
     pytest.param(seo_routes_slot, SeoRoutesImpl, id="seo_routes"),
     pytest.param(assets_slot, AssetsImpl, id="assets"),
+    pytest.param(clock_slot, SystemClock, id="clock"),
 ]
 
 SLOT_SUBJECTS = [
@@ -63,6 +72,7 @@ SLOT_SUBJECTS = [
     "server load port",
     "assets port",
     "zone marking port",
+    "clock port",
 ]
 
 
@@ -310,3 +320,71 @@ class TestPendingAnswer:
         slot: PortSlot[object] = PortSlot("pending answer port")
         with patch("next.ports.pending_answer_slot", slot):
             assert pending_answer(rf.post("/")).content == b""
+
+
+class TestCurrentClock:
+    """`current_clock` reads the bound clock, and the system clock before `ready()`."""
+
+    def test_the_bound_clock_answers(self) -> None:
+        with ManualClock() as clock:
+            assert current_clock() is clock
+
+    def test_an_unbound_slot_answers_the_system_clock(self) -> None:
+        slot: PortSlot[object] = PortSlot("clock port")
+        with patch("next.ports.clock_slot", slot):
+            assert isinstance(current_clock(), SystemClock)
+
+
+class TestSystemClock:
+    """The system clock reads `time.monotonic` and bounds each wait by an OS timeout."""
+
+    def test_now_reads_the_monotonic_clock(self) -> None:
+        before = time.monotonic()
+        read = SystemClock().now()
+        assert before <= read <= time.monotonic()
+
+    @pytest.mark.parametrize(
+        ("settled", "until"),
+        [
+            pytest.param(True, None, id="done_without_a_bound"),
+            pytest.param(False, -1.0, id="pending_past_its_instant"),
+        ],
+    )
+    def test_wait_returns_once_the_future_is_done_or_the_instant_passed(
+        self, *, settled: bool, until: float | None
+    ) -> None:
+        future: Future[int] = Future()
+        if settled:
+            future.set_result(1)
+        bound = None if until is None else time.monotonic() + until
+        SystemClock().wait(future, bound)
+        assert future.done() is settled
+
+    @pytest.mark.parametrize(
+        "until", [pytest.param(None, id="unbounded"), pytest.param(-1.0, id="past")]
+    )
+    def test_take_returns_an_item_already_queued(self, until: float | None) -> None:
+        queue: SimpleQueue[int] = SimpleQueue()
+        queue.put(7)
+        bound = None if until is None else time.monotonic() + until
+        assert SystemClock().take(queue, bound, Mock()) == 7
+
+    def test_take_past_its_instant_raises_empty_and_leaves_wake_alone(self) -> None:
+        wake = Mock()
+        with pytest.raises(Empty):
+            SystemClock().take(SimpleQueue(), time.monotonic() - 1, wake)
+        wake.assert_not_called()
+
+    def test_call_at_runs_on_the_loop_and_a_cancel_drops_it(self) -> None:
+        clock = SystemClock()
+        ran: list[str] = []
+
+        async def scenario() -> None:
+            loop = asyncio.get_running_loop()
+            clock.call_at(loop, clock.now(), ran.append, "due").cancel()
+            done = loop.create_future()
+            clock.call_at(loop, clock.now() - 1, done.set_result, "past")
+            ran.append(await done)
+
+        asyncio.run(scenario())
+        assert ran == ["past"]

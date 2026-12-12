@@ -19,6 +19,7 @@ from next.testing import capture_signals, parallel_boundaries
 from tests.support import hosts as host, routed, write_page
 from tests.support.access import COMPONENTS
 from tests.support.components import write_component
+from tests.support.starts import started_here
 
 
 pytestmark = pytest.mark.django_db()
@@ -211,12 +212,15 @@ class TestZeroCost:
     """A project without a deferred component never reaches the deferred machinery."""
 
     def test_a_plain_page_opens_no_block_and_no_thread(
-        self, tmp_path: Path, fresh_deferred_components: DeferredComponents
+        self,
+        tmp_path: Path,
+        fresh_deferred_components: DeferredComponents,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         root = tmp_path / "pages"
         write_page(root, "plain", _PUBLIC, body="<p>plain</p>")
         _get(root, "/plain/")
-        before = set(threading.enumerate())
+        started = started_here(monkeypatch)
         with (
             mock.patch.object(
                 defer_lifecycle, "page_deferring", side_effect=AssertionError
@@ -228,7 +232,7 @@ class TestZeroCost:
             response = _get(root, "/plain/")
         assert response.status_code == 200
         assert fresh_deferred_components.held is False
-        assert set(threading.enumerate()) <= before
+        assert started == []
 
 
 _SECTION = """

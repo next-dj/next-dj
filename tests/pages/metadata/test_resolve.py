@@ -82,6 +82,7 @@ from tests.support import (
     write_app,
     write_urlconf,
 )
+from tests.support.logs import logged
 
 
 QUERY = {"METADATA": {"CANONICAL_QUERY": ("q", "page")}}
@@ -875,8 +876,8 @@ class TestLazyUrls:
             second = HtmlMetadataRenderer().render(_resolved_raw(rf, raw))
         assert "javascript" not in first
         assert first == second
-        assert len(caplog.records) == 1
-        assert "so its tag is left out" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.resolve")
+        assert "so its tag is left out" in record.getMessage()
 
     @override_settings(DEBUG=True)
     def test_a_foreign_scheme_fails_loudly_under_debug(
@@ -921,10 +922,13 @@ class TestGraph:
             first = resolve_metadata(meta, request=_request(rf)).jsonld
             second = resolve_metadata(meta, request=_request(rf)).jsonld
         assert first == second == ({"@type": "Thing", "@id": f"{BASE}/#ok"},)
-        messages = [record.getMessage() for record in caplog.records]
-        assert len(messages) == 2
-        assert "The JSON-LD Offer node holds a value JSON cannot write" in messages[0]
-        assert "The JSON-LD Thing node" in messages[1]
+        written = [
+            record.getMessage()
+            for record in logged(caplog, "next.pages.metadata.resolve")
+        ]
+        assert len(written) == 2
+        assert "The JSON-LD Offer node holds a value JSON cannot write" in written[0]
+        assert "The JSON-LD Thing node" in written[1]
 
     @override_settings(DEBUG=True)
     def test_a_node_json_cannot_hold_fails_loudly_under_debug(

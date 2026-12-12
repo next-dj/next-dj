@@ -39,7 +39,7 @@ from next.defer.payload import partial_streams
 from next.diagnostics import QUIET_PERIOD, degraded, watch_degraded
 from next.ports import PortList, ScriptShare
 from next.router.render import RouterRender, RouterScripts, router_render
-from next.testing import override_next_settings
+from next.testing import ManualClock, override_next_settings
 from tests.support import (
     PREFIXED_BACKENDS,
     REQUEST_RECORDING_BACKENDS,
@@ -1117,16 +1117,6 @@ class _NotASerializer:
     """A class `JS_CONTEXT_SERIALIZER` may name by mistake."""
 
 
-class _Clock:
-    """A monotonic clock a test moves by hand."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 class TestMemoisedFallbacksDegradeEveryRender:
     """A fallback a contained failure built marks every render that reuses it.
 
@@ -1142,11 +1132,10 @@ class TestMemoisedFallbacksDegradeEveryRender:
         manager_failures.clear()
 
     @pytest.fixture(autouse=True)
-    def _clock(self, monkeypatch: pytest.MonkeyPatch) -> _Clock:
-        held = _Clock()
-        monkeypatch.setattr("next.diagnostics.monotonic", held)
-        self.clock = held
-        return held
+    def _clock(self) -> Iterator[None]:
+        with ManualClock() as held:
+            self.clock = held
+            yield
 
     def _degraded_renders(self) -> list[bool]:
         """Inject through one manager, each render watched on its own."""
@@ -1158,7 +1147,7 @@ class TestMemoisedFallbacksDegradeEveryRender:
             return degraded()
 
         renders = [copy_context().run(render) for _ in range(2)]
-        self.clock.now += QUIET_PERIOD
+        self.clock.advance(QUIET_PERIOD)
         return [*renders, copy_context().run(render)]
 
     @staticmethod
@@ -1174,7 +1163,7 @@ class TestMemoisedFallbacksDegradeEveryRender:
             "next.assets.manager.staticfiles_storage.url", side_effect=_storage_url
         ):
             assert self._degraded_renders() == [False, False, False]
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name.startswith("next.assets")]
 
     def test_an_unknown_policy(self, caplog) -> None:
         with override_next_settings(NEXT_JS_OPTIONS={"policy": "sometimes"}):

@@ -14,6 +14,7 @@ from next.caches import SETTINGS
 from next.defer.connections import detection
 from next.defer.ledger import ResponseJobs
 from next.defer.render import Frame, _frame
+from next.testing import ManualClock
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +38,12 @@ def _closed_as_the_test_client_closes() -> Iterator[None]:
         yield
     finally:
         request_finished.connect(close_old_connections)
+
+
+@pytest.fixture()
+def clock() -> Iterator[ManualClock]:
+    with ManualClock() as held:
+        yield held
 
 
 @pytest.fixture()

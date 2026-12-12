@@ -7,6 +7,8 @@ from contextlib import suppress
 from django.db import DatabaseError, InterfaceError, connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 
+from next.transactions.connections import close
+
 
 logger = logging.getLogger("next.defer")
 
@@ -26,18 +28,6 @@ def restore_wrappers(saved: Wrappers) -> None:
     """Put back the execute wrappers each connection had before a task, none if new."""
     for conn in connections.all(initialized_only=True):
         conn.execute_wrappers = list(saved.get(conn.alias, ()))
-
-
-def close(conn: BaseDatabaseWrapper) -> None:
-    """Close one connection, a failing close leaving it closed all the same."""
-    with suppress(DatabaseError, InterfaceError):
-        conn.close()
-
-
-def close_connections() -> None:
-    """Close every connection this thread opened, as an idle worker holds none."""
-    for conn in connections.all(initialized_only=True):
-        close(conn)
 
 
 def refresh(conn: BaseDatabaseWrapper) -> None:
@@ -85,8 +75,6 @@ def _discard(conn: BaseDatabaseWrapper, discarded: set[str]) -> None:
 
 __all__ = [
     "Wrappers",
-    "close",
-    "close_connections",
     "refresh",
     "refresh_connections",
     "release_connections",

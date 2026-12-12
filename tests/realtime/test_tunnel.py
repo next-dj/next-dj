@@ -26,6 +26,7 @@ from next.realtime.limits import SocketLimits, TunnelLimits
 from next.realtime.socket import Handshake, TopicSocket
 from next.realtime.tunnel import DjangoTunnel, TunnelHints, drain
 from next.testing.realtime import MemoryPort, SocketTicket, override_websocket_mount
+from tests.support.logs import logged, messages
 from tests.support.realtime import issue_session_ticket, websocket_scope
 
 
@@ -516,7 +517,9 @@ def test_marked_421_is_a_plain_reply() -> None:
 def test_failing_app_is_internal(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.ERROR, logger="next.realtime.tunnel"):
         assert _run(_App(fail=True), _request()) is Refusal.INTERNAL
-    assert caplog.records[0].getMessage() == f"Realtime tunnel app failed on {_ACTION}"
+    assert messages(caplog, "next.realtime.tunnel")[0] == (
+        f"Realtime tunnel app failed on {_ACTION}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -544,13 +547,14 @@ def test_set_cookie_passes_only_when_it_repeats_the_cookie(
     app = _App(_start(200, (b"set-cookie", cookie)), _body(b"ok"))
     with caplog.at_level(logging.DEBUG, logger="next.realtime.tunnel"):
         answer = _run(app, _request())
+    last = logged(caplog, "next.realtime.tunnel")[-1]
     if harmless:
         assert answer == Reply(200, _MARKED, "ok")
-        assert caplog.records[-1].levelno == logging.DEBUG
+        assert last.levelno == logging.DEBUG
     else:
         assert answer is Refusal.HTTP_ONLY
         assert Refusal.HTTP_ONLY.retry is False
-        warning = caplog.records[-1]
+        warning = last
         assert warning.levelno == logging.WARNING
         assert b"secret" not in warning.getMessage().encode()
 
@@ -568,7 +572,7 @@ def test_cookie_warning_names_cookies_never_values(
     )
     with caplog.at_level(logging.WARNING, logger="next.realtime.tunnel"):
         assert _run(app, _request()) is Refusal.HTTP_ONLY
-    assert caplog.records[0].getMessage() == (
+    assert messages(caplog, "next.realtime.tunnel")[0] == (
         "Realtime tunnel dropped a reply that sets cookies ['messages', 'sessionid'] "
         f"on POST {_ACTION}, status 200"
     )

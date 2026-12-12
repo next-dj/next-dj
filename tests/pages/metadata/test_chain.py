@@ -50,6 +50,7 @@ from tests.support import (
     touch_later,
     write_page_chain,
 )
+from tests.support.logs import logged
 
 
 ROOT = 'metadata = {"title": {"template": "{title} | Root"}, "description": "Root"}\n'
@@ -537,8 +538,8 @@ class TestContainedFailures:
             second = _fold(registry, leaf)
         assert first == second
         assert first.description == "Root"
-        assert len(caplog.records) == 1
-        assert f"broken in {leaf} raised KeyError" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.chain")
+        assert f"broken in {leaf} raised KeyError" in record.getMessage()
 
     def test_a_refused_shape_is_left_out(
         self, registry: PageMetadataRegistry, tmp_path: Path
@@ -569,8 +570,8 @@ class TestContainedFailures:
         assert first is not None
         assert first.title is None
         assert first.noindex
-        assert len(caplog.records) == 1
-        assert "renders the site defaults under noindex" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.chain")
+        assert "renders the site defaults under noindex" in record.getMessage()
 
     def test_a_refusal_is_memoised_and_degrades_every_read(
         self, registry: PageMetadataRegistry, tmp_path: Path

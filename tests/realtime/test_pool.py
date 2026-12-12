@@ -2,16 +2,20 @@ import asyncio
 import contextlib
 import contextvars
 import os
+import sys
 import threading
+from concurrent.futures import Executor
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
+from django.db import DatabaseError, InterfaceError
 
 from next.realtime.limits import PoolLimits
 from next.realtime.pool import HandlerPool, Lease, PooledSignal, WorkerPool
 from next.testing import capture_signals, override_next_settings
+from next.transactions import connections as thread_connections
 from tests.support.starts import Request, held, spied_starts
-from tests.support.waits import QUIET, until_loop
+from tests.support.waits import QUIET, WAIT, until_loop
 
 
 class _Slotted:
@@ -289,3 +293,108 @@ def test_a_thread_returned_after_a_reset_frees_its_share() -> None:
         assert pool.busy == 0
 
     asyncio.run(scenario(HandlerPool()))
+
+
+class _Connection:
+    """A database connection that records the thread closing it, failing if told to."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.closed_on: threading.Thread | None = None
+
+    def close(self) -> None:
+        self.closed_on = threading.current_thread()
+        if self.error is not None:
+            raise self.error
+
+
+class _Connections:
+    """Stand-in for `django.db.connections`, holding connections per thread."""
+
+    def __init__(self) -> None:
+        self._held = threading.local()
+
+    def hold(self, *held: _Connection) -> threading.Thread:
+        self._held.connections = list(held)
+        return threading.current_thread()
+
+    def all(self, *, initialized_only: bool = False) -> list[_Connection]:
+        return getattr(self._held, "connections", [])
+
+
+def _single(kind: type[WorkerPool | HandlerPool]) -> WorkerPool | HandlerPool:
+    with override_next_settings(
+        REALTIME={"WORKER_POOL": {"SIZE": 1}, "HANDLER_POOL": {"SIZE": 1}}
+    ):
+        built = kind()
+        assert built.executor is not None
+    return built
+
+
+@pytest.mark.parametrize("kind", [WorkerPool, HandlerPool])
+@pytest.mark.parametrize("error", [DatabaseError, InterfaceError])
+def test_a_reset_joins_each_thread_once_it_closed_every_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: type[WorkerPool | HandlerPool],
+    error: type[Exception],
+) -> None:
+    connections = _Connections()
+    monkeypatch.setattr(thread_connections, "connections", connections)
+    failing, closing = _Connection(error("gone")), _Connection()
+    pool = _single(kind)
+    thread = pool.executor.submit(connections.hold, failing, closing).result(WAIT)
+    pool.reset()
+    assert not thread.is_alive()
+    assert (failing.closed_on, closing.closed_on) == (thread, thread)
+
+
+@pytest.mark.parametrize("kind", [WorkerPool, HandlerPool])
+def test_a_reset_from_a_pool_thread_retires_it_without_joining_itself(
+    kind: type[WorkerPool | HandlerPool],
+) -> None:
+    pool = _single(kind)
+
+    def retire() -> threading.Thread:
+        pool.reset()
+        return threading.current_thread()
+
+    thread = pool.executor.submit(retire).result(WAIT)
+    thread.join(WAIT)
+    assert not thread.is_alive()
+
+
+def _blocked(executor: Executor, gate: threading.Event) -> None:
+    started = threading.Event()
+
+    def block() -> bool:
+        started.set()
+        return gate.wait(WAIT)
+
+    executor.submit(block)
+    assert started.wait(WAIT)
+
+
+def test_a_shut_down_pool_cancels_the_queued_calls_and_refuses_new_ones() -> None:
+    executor = _single(WorkerPool).executor
+    gate = threading.Event()
+    _blocked(executor, gate)
+    queued = executor.submit(int, "1")
+    executor.shutdown(wait=False)
+    executor.shutdown(wait=False, cancel_futures=True)
+    with pytest.raises(RuntimeError, match="shut down"):
+        executor.submit(int, "2")
+    gate.set()
+    executor.shutdown()
+    assert queued.cancelled()
+
+
+def test_a_thread_whose_call_raised_an_interrupt_serves_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    executor = _single(WorkerPool).executor
+    exiting = executor.submit(sys.exit)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        exiting.result(WAIT)
+    assert executor.submit(threading.current_thread).result(WAIT).is_alive()
+    executor.shutdown()
+    assert "raised an interrupt" in caplog.text

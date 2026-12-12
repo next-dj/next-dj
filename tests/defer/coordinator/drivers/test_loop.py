@@ -9,12 +9,14 @@ from typing import Any
 import pytest
 from asgiref.local import Local
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
+from django.dispatch import Signal
 
 from next.boundaries.failures import ErrorKind
 from next.bridge import context, drive
 from next.defer import Admit
 from next.defer.coordinator import Coordinator, Emit, RequestPermits
 from next.defer.coordinator.drivers import base, loop
+from next.defer.coordinator.machine import Machine
 from next.defer.coordinator.orphans import orphans
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Lane, LaneChoice, LaneFacts, PoolVerdict, Rendered
@@ -22,6 +24,9 @@ from next.defer.signals import boundary_jobs_cut, boundary_jobs_hung
 from next.deps import Loader
 from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
+from next.ports import Timer
+from next.testing import ManualClock
+from next.transactions import connections as thread_connections
 from tests.defer.coordinator.drivers.doubles import (
     ASGI,
     ATOMIC_ASGI,
@@ -35,6 +40,8 @@ from tests.defer.coordinator.drivers.doubles import (
     LingeringPermits,
     RefusingPermits,
     ScriptedAdmission,
+    advancing_body,
+    batches_of,
     consume_stream,
     coordinator_over,
     gated_body,
@@ -55,6 +62,8 @@ from tests.defer.coordinator.drivers.doubles import (
     view_session,
     waking_body,
 )
+from tests.defer.executors.shared import Connection, Connections
+from tests.support.logs import messages
 from tests.support.waits import until_loop
 
 
@@ -66,6 +75,25 @@ def local_body() -> Rendered:
 
 
 EARLY = 0.2
+
+
+class EarlyClock(ManualClock):
+    """A clock running its first loop timer `EARLY` ahead, as a loop may."""
+
+    def __init__(self) -> None:
+        """Stand at zero, the first timer still to run early."""
+        super().__init__()
+        self.early = True
+
+    def call_at[*Ts](
+        self,
+        loop: asyncio.AbstractEventLoop,
+        at: float,
+        callback: Callable[[*Ts], object],
+        *args: *Ts,
+    ) -> Timer:
+        shift, self.early = (EARLY if self.early else 0.0), False
+        return super().call_at(loop, at - shift, callback, *args)
 
 
 class TestAsyncDriver:
@@ -198,10 +226,8 @@ class TestAsyncDriver:
 
     @pytest.mark.parametrize("permits_class", [LingeringPermits, ExpiringPermits])
     def test_a_forced_unit_waits_for_a_permit_until_its_deadline(
-        self, pools, hold_clock, permits_class: type[RequestPermits]
+        self, pools, clock, permits_class: type[AwaitedPermits]
     ) -> None:
-        moving = threading.Event()
-        hold_clock(moving)
         permits = permits_class(1)
         assert permits.take()
         coordinator = coordinator_over(pools(), permits=permits)
@@ -211,8 +237,10 @@ class TestAsyncDriver:
                 session, _ = await sync_to_async(view_session, thread_sensitive=True)(
                     ATOMIC_ASGI, ident_body, deadline=0.2, grace=3600.0
                 )
-                moving.set()
-                batches = [batch async for batch in coordinator.arun(session)]
+                consuming = asyncio.ensure_future(batches_of(coordinator.arun(session)))
+                assert await asyncio.to_thread(permits.waiting.wait, WAIT)
+                clock.advance(0.2)
+                batches = await consuming
             assert await left_tasks() == []
             return batches
 
@@ -308,9 +336,7 @@ class TestAsyncDriver:
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
 
-    def test_a_wake_the_loop_fires_early_is_armed_again(
-        self, pools, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_wake_the_loop_fires_early_is_armed_again(self, pools) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
         gated = gated_body(started, release)
 
@@ -322,14 +348,6 @@ class TestAsyncDriver:
         coordinator = coordinator_over(pools())
 
         async def server() -> tuple[Emit, bool]:
-            running = asyncio.get_running_loop()
-            on_time = running.call_at
-            # A loop may run a timer before the instant the driver asked it for.
-            monkeypatch.setattr(
-                running,
-                "call_at",
-                lambda when, *args, **kwargs: on_time(when - EARLY, *args, **kwargs),
-            )
             async with ThreadSensitiveContext():
                 session, _ = await sync_to_async(view_session, thread_sensitive=True)(
                     ATOMIC_ASGI
@@ -337,23 +355,28 @@ class TestAsyncDriver:
                 queue_job(session, body, timeout=RUNNING_TIMEOUT)
                 stream = coordinator.arun(session)
                 try:
-                    settled = await anext(stream)
+                    settling = asyncio.ensure_future(anext(stream))
+                    await until_loop(lambda: clock.armed == (RUNNING_TIMEOUT - EARLY,))
+                    clock.advance(RUNNING_TIMEOUT - EARLY)
+                    await until_loop(lambda: clock.armed == (RUNNING_TIMEOUT,))
+                    clock.advance(EARLY)
+                    settled = await settling
                     return settled, done.is_set()
                 finally:
                     release.set()
                     await stream.aclose()
 
-        settled, returned = asyncio.run(server())
+        with EarlyClock() as clock:
+            settled, returned = asyncio.run(server())
         (item,) = settled.items
         assert item.kind is ErrorKind.TIMEOUT
         assert not returned
 
     def test_a_cut_hands_a_hung_request_job_to_the_orphans_and_ends(
-        self, pools, hold_clock
+        self, pools, clock
     ) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
-        hold_clock(started, jump=3600.0)
-        gated = gated_body(started, release)
+        gated = advancing_body(clock, 3600.0, started, release)
         coordinator = coordinator_over(pools())
         cut: list[dict[str, object]] = []
         hung: list[dict[str, object]] = []
@@ -393,16 +416,16 @@ class TestAsyncDriver:
 
     @pytest.mark.parametrize("cancelled", [False, True])
     def test_the_stream_ends_only_once_a_sync_batch_call_of_a_job_returns(
-        self, pools, hold_clock, *, cancelled: bool
+        self, pools, clock, *, cancelled: bool
     ) -> None:
         started = threading.Event()
         release = threading.Event()
-        hold_clock(started)
         calls: list[list[object]] = []
 
         def fetch(keys: Sequence[int]) -> dict[int, int]:
             calls.append(list(keys))
             started.set()
+            clock.advance(RUNNING_TIMEOUT)
             release.wait(WAIT)
             return {key: key for key in keys}
 
@@ -556,9 +579,7 @@ class TestAsyncDriver:
         assert coordinator.finish is not None
         assert coordinator.finish.totals.abandoned == 1
 
-    def test_a_capacity_reading_sheds_queued_units(self, hold_clock) -> None:
-        moving = threading.Event()
-        hold_clock(moving)
+    def test_a_capacity_reading_sheds_queued_units(self, clock) -> None:
         executor = HeldPool(stealable=False)
         coordinator = coordinator_over(
             executor, admission=ScriptedAdmission(Admit.POOL, Admit.SHED)
@@ -568,8 +589,10 @@ class TestAsyncDriver:
             session = new_session(facts=ASGI, deadline=0.2, grace=3600.0, per_request=1)
             queue_job(session, ready_body("held"))
             queue_job(session, ready_body("shed"))
-            moving.set()
-            return [batch async for batch in coordinator.arun(session)]
+            consuming = asyncio.ensure_future(batches_of(coordinator.arun(session)))
+            await until_loop(lambda: bool(clock.armed))
+            clock.advance(0.2)
+            return await consuming
 
         batches = asyncio.run(server())
         kinds = [item.kind for batch in batches for item in batch.items]
@@ -609,7 +632,7 @@ class TestAsyncDriver:
 
         with caplog.at_level(logging.ERROR, logger="next.defer"):
             assert asyncio.run(server()) == []
-        assert [r.getMessage() for r in caplog.records] == [base.FAILED]
+        assert messages(caplog, "next.defer") == [base.FAILED]
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
         assert coordinator.failed is True
@@ -629,3 +652,32 @@ class TestAsyncDriver:
             asyncio.run(server())
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        pytest.param(boundary_jobs_cut, id="cut"),
+        pytest.param(boundary_jobs_hung, id="hung"),
+    ],
+)
+def test_an_announce_closes_the_connections_its_receivers_opened(
+    signal: Signal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = Connections()
+    monkeypatch.setattr(thread_connections, "connections", held)
+    opened: list[Connection] = []
+
+    def receiver(sender: object, **kwargs: object) -> None:
+        conn = Connection()
+        held.hold(conn)
+        opened.append(conn)
+
+    # A recorder only records, and this receiver opens a connection on its own thread.
+    signal.connect(receiver, sender=Machine)
+    try:
+        asyncio.run(loop._announce(signal, {}))
+    finally:
+        signal.disconnect(receiver, sender=Machine)
+    [conn] = opened
+    assert conn.closed.is_set()

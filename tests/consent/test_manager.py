@@ -24,8 +24,9 @@ from next.consent.manager import (
 from next.diagnostics import QUIET_PERIOD, degraded, watch_degraded
 from next.pages.responses import mark_shared_render, shared_render
 from next.requests import next_of
-from next.testing import override_next_settings
+from next.testing import ManualClock, override_next_settings
 from tests.support import consent_request
+from tests.support.logs import count_logged, logged
 
 
 class HeaderConsentBackend(ConsentBackend):
@@ -291,9 +292,9 @@ class TestFailingBackend:
     ) -> None:
         with caplog.at_level(logging.WARNING, LOGGER):
             assert _consent_of(backend) == [UNDECIDED, UNDECIDED]
-        assert len(caplog.records) == 1
-        assert fragment in caplog.text
-        assert "NEXT_FRAMEWORK['CONSENT']['BACKEND']" in caplog.text
+        (record,) = logged(caplog, LOGGER)
+        assert fragment in record.getMessage()
+        assert "NEXT_FRAMEWORK['CONSENT']['BACKEND']" in record.getMessage()
 
     def test_an_unimportable_path_reads_undecided(
         self, caplog: pytest.LogCaptureFixture
@@ -304,7 +305,7 @@ class TestFailingBackend:
         ):
             assert get_consent(consent_request("2::1")) == UNDECIDED
             assert "cookie" not in consent_payload(UNDECIDED)
-        assert caplog.text.count("failed to load") == 1
+        assert count_logged(caplog, LOGGER, "failed to load") == 1
 
     @pytest.mark.parametrize(
         ("backend", "error"),
@@ -372,8 +373,8 @@ class TestClientConfig:
         assert all(
             set(payload) == {"categories", "decided", "granted"} for payload in payloads
         )
-        assert len(caplog.records) == 1
-        assert fragment in caplog.text
+        (record,) = logged(caplog, LOGGER)
+        assert fragment in record.getMessage()
 
     def test_the_entries_are_read_once_per_backend(self) -> None:
         CountingConfigBackend.reads = 0
@@ -400,16 +401,11 @@ class TestMemoisedFailure:
         ids=["load", "client_config"],
     )
     def test_every_render_is_degraded_and_the_failure_is_logged_again(
-        self,
-        backend: type,
-        read,
-        caplog: pytest.LogCaptureFixture,
-        monkeypatch: pytest.MonkeyPatch,
+        self, backend: type, read, caplog: pytest.LogCaptureFixture
     ) -> None:
-        now = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: now[0])
         marks = []
         with (
+            ManualClock() as clock,
             override_next_settings(
                 CONSENT={"BACKEND": f"{__name__}.{backend.__name__}"}
             ),
@@ -419,13 +415,14 @@ class TestMemoisedFailure:
                 watch_degraded()
                 read()
                 marks.append(degraded())
-            now[0] += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             read()
         watch_degraded()
         assert marks == [True, True, True]
-        assert len(caplog.records) == 2
-        assert "still" in caplog.records[1].getMessage()
-        assert caplog.records[1].suppressed == 3
+        records = logged(caplog, LOGGER)
+        assert len(records) == 2
+        assert "still" in records[1].getMessage()
+        assert records[1].suppressed == 3
 
 
 class TestRenderMode:

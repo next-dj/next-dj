@@ -517,6 +517,27 @@ The convenience wrappers below cover the common multi-signal cases.
        dispatch = recorder.first_for(action_dispatched)
        assert dispatch.kwargs["action_name"] == "create_note"
 
+A signal fires for every request and stream in the process, so a count can pick up emissions of work the test does not own, such as a thread it started or a response finalized late.
+``where=`` takes a callable on each ``SignalEvent`` and records only the events it accepts, so ``events``, ``len()``, ``first_for``, and ``last_for`` all see the scoped list.
+``of_request(request)`` keeps the events whose ``request`` argument is that request, which covers the SSE, page stream, and boundary signals.
+``of_connection(stream)`` keeps the ``stream_subscribed`` and ``stream_unsubscribed`` events whose ``connection`` argument is that stream.
+``SignalRecorder`` accepts the same ``where=`` keyword.
+
+.. code-block:: python
+   :caption: tests/test_signals.py
+
+   from django.test import RequestFactory
+
+   from next.partial import PatchEventStream
+   from next.signals import sse_stream_closed
+   from next.testing.capture import capture_signals, of_request
+
+   def test_closes_once() -> None:
+       request = RequestFactory().get("/")
+       with capture_signals(sse_stream_closed, where=of_request(request)) as recorder:
+           list(PatchEventStream(request, []).streaming_content)
+       assert len(recorder) == 1
+
 ``capture_framework_signals()`` attaches to every name in ``next.signals.__all__``, which helps integration tests assert ordering without listing signals by hand.
 It returns an already started recorder.
 

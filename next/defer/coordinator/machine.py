@@ -95,7 +95,7 @@ class Emit:
 
 @dataclass(frozen=True, slots=True)
 class Wake:
-    """Feed a `tick` at the monotonic instant `at`, replacing any earlier request."""
+    """Feed a `tick` at the instant `at`, replacing any earlier request."""
 
     at: float
 
@@ -177,7 +177,7 @@ type _Queue = list[tuple[tuple[int, ...], str]]
 class Machine:
     """Schedules the jobs of one response and never touches a thread, loop or clock.
 
-    Each event takes the driver's monotonic `now` and returns the commands to run.
+    Each event takes the `now` of the driver's clock and returns the commands to run.
     """
 
     __slots__ = (
@@ -221,7 +221,7 @@ class Machine:
         coalesce: float,
         buffered: bool = False,
     ) -> None:
-        """Hold the plan, `deadline` being the monotonic instant `DEADLINE` ends.
+        """Hold the plan, `deadline` being the instant `DEADLINE` ends.
 
         A `buffered` consumer writes nothing before the last batch, so no grace cuts it.
         """

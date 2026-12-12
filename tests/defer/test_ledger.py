@@ -1,7 +1,6 @@
 import math
 import re
 import threading
-import time
 
 import pytest
 
@@ -17,7 +16,9 @@ from next.defer.markers import (
     Group,
     LaneFacts,
 )
+from next.testing import ManualClock
 from tests.support.jobs import plain_job
+from tests.support.logs import logged
 from tests.support.waits import WAIT
 
 
@@ -56,13 +57,14 @@ def _queue(session: ResponseJobs, sites: list[BoundarySite]) -> list[Job]:
 class TestOpening:
     """Tests for ``ResponseJobs.open`` and the state a view fills in."""
 
-    def test_open_mints_a_response_id_and_counts_the_deadline_from_now(self) -> None:
+    def test_open_mints_a_response_id_and_counts_the_deadline_from_now(
+        self, clock: ManualClock
+    ) -> None:
         caps = _caps()
-        before = time.monotonic()
+        clock.advance(7.0)
         session = ResponseJobs.open(caps)
-        after = time.monotonic()
         assert re.fullmatch(r"[0-9a-f]{8}", session.response_id)
-        assert before + caps.deadline <= session.deadline <= after + caps.deadline
+        assert session.deadline == 7.0 + caps.deadline
         assert session.caps is caps
 
     def test_two_ledgers_carry_different_response_ids(self) -> None:
@@ -204,7 +206,7 @@ class TestQueue:
         with caplog.at_level("WARNING", logger="next.defer"):
             assert session.take_instance() is False
             assert session.take_instance() is False
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer")
         assert "['MAX_INSTANCES'] of 1 allows" in record.getMessage()
 
     def test_the_plan_is_a_snapshot(self) -> None:

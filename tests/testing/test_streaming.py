@@ -9,6 +9,8 @@ from django.test import AsyncClient, Client, override_settings
 
 from next.boundaries.failures import ErrorKind
 from next.compression import GzipBackend
+from next.defer.markers import Job
+from next.defer.signals import boundary_settled
 from next.partial.headers import STREAM_ACCEPT
 from next.testing import (
     AsyncNextClient,
@@ -17,10 +19,11 @@ from next.testing import (
     StreamedPage,
     boundary_errors,
     boundary_gate,
+    capture_signals,
     sse_events,
 )
 from next.testing.boundaries import recorded_failures
-from next.testing.streaming import _accepting, aread_stream, read_stream
+from next.testing.streaming import _accepting, aread_stream, names_of, read_stream
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
 
@@ -357,6 +360,22 @@ class TestEvents:
     def test_a_body_that_stops_inside_an_event_is_cut(self, tail: str, cut) -> None:
         events, stopped = sse_events("data: a\n\n" + tail)
         assert (events, stopped) == ([SseEvent("message", "a")], cut)
+
+
+class TestNamesOf:
+    """The names a stream reads come only from the request its response answered."""
+
+    @pytest.mark.parametrize("attribute", ["wsgi_request", "asgi_request"])
+    def test_a_boundary_another_request_settled_is_not_read(
+        self, attribute: str
+    ) -> None:
+        own, other = object(), object()
+        response = HttpResponse()
+        setattr(response, attribute, own)
+        with capture_signals(boundary_settled) as recorder:
+            for request, name in ((own, "mine"), (other, "theirs")):
+                boundary_settled.send(sender=Job, id=name, name=name, request=request)
+        assert names_of(recorder, response) == {"mine": "mine"}
 
 
 class TestAccepting:

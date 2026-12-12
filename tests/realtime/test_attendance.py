@@ -39,6 +39,7 @@ from tests.support.realtime import (
     silent_schedule,
 )
 from tests.support.starts import Request, held, spied_starts
+from tests.support.waits import WAIT
 
 
 def _identify(user: object, topic: str) -> dict[str, object]:
@@ -192,6 +193,46 @@ def test_the_schedule_thread_starts_outside_the_context_of_the_caller(
     assert published.wait(5)
     schedule.close()
     assert seen == [None]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_closed_schedule_publishes_the_pending_topics_and_joins_its_thread(
+    *, asynchronous: bool
+) -> None:
+    published: list[str] = []
+    schedule = PresenceSchedule(published.append)
+    schedule.schedule("room:1", 60)
+    thread = schedule._thread
+    assert thread is not None
+
+    async def publish(topic: str) -> None:
+        published.append(topic)
+
+    if asynchronous:
+        asyncio.run(schedule.aclose(publish))
+    else:
+        schedule.close()
+    assert published == ["room:1"]
+    assert not thread.is_alive()
+
+
+def test_a_schedule_closed_from_its_own_thread_exits_without_joining_itself(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    published = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def publish(topic: str) -> None:
+        threads.append(threading.current_thread())
+        schedule.close()
+        published.set()
+
+    schedule = PresenceSchedule(publish)
+    schedule.schedule("room:1", 0)
+    assert published.wait(WAIT)
+    threads[0].join(WAIT)
+    assert not threads[0].is_alive()
+    assert "Could not publish the presence" not in caplog.text
 
 
 def test_schedule_logs_a_failed_publication_and_keeps_going(caplog) -> None:

@@ -532,7 +532,7 @@ def test_presence_on_a_broker_without_it_closes_internal(
         await _finish(asyncio.create_task(socket.serve(port.inbound())))
         assert port.sent == []
         assert port.close_code == Close.INTERNAL
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
     assert "keeps no presence" in caplog.text

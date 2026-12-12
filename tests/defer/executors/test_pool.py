@@ -21,9 +21,10 @@ from next.defer.errors import (
 )
 from next.defer.executors import LaneExecutor, pool, retire_thread
 from next.defer.executors.pool import _forget_pools, _stop_at_exit, _Worker
+from next.ports import current_clock
 from next.testing import override_next_settings
 from tests.bridge.shared import interrupt
-from tests.defer.executors.shared import Clock, blocked, holding, pool_threads
+from tests.defer.executors.shared import blocked, holding, pool_threads
 from tests.django_setup import PROJECT_ROOT
 from tests.support.errors import fail_hop
 from tests.support.starts import Request, held, spied_starts
@@ -34,14 +35,12 @@ class TestLaneExecutorThreads:
     """``LaneExecutor`` starts threads on demand, up to its cap."""
 
     def test_no_thread_exists_before_the_first_submit(self, pools) -> None:
-        before = set(threading.enumerate())
         executor = pools()
-        assert set(threading.enumerate()) <= before
-        assert executor.submit(StealableTask(lambda: 42)).result(WAIT) == 42
-        started = set(threading.enumerate()) - before
-        assert len(started) == 1
-        assert all(thread.name.startswith("next-pool-") for thread in started)
-        assert all(thread.daemon for thread in started)
+        assert pool_threads(executor) == set()
+        thread = executor.submit(StealableTask(threading.current_thread)).result(WAIT)
+        assert pool_threads(executor) == {thread}
+        assert thread.name.startswith("next-pool-")
+        assert thread.daemon
 
     def test_a_worker_starts_outside_the_context_of_the_submitter(
         self, pools, monkeypatch: pytest.MonkeyPatch
@@ -59,15 +58,14 @@ class TestLaneExecutorThreads:
     def test_an_idle_worker_takes_the_next_task_without_a_new_thread(
         self, pools
     ) -> None:
-        before = pool_threads()
         executor = pools()
-        executor.submit(StealableTask(lambda: 1)).result(WAIT)
+        first = executor.submit(StealableTask(threading.current_thread)).result(WAIT)
         until(lambda: executor.capacity().busy == 0)
-        executor.submit(StealableTask(lambda: 2)).result(WAIT)
-        assert len(pool_threads() - before) == 1
+        second = executor.submit(StealableTask(threading.current_thread)).result(WAIT)
+        assert second is first
+        assert pool_threads(executor) == {first}
 
     def test_workers_stop_at_the_cap(self, pools) -> None:
-        before = pool_threads()
         executor = pools(max_workers=2)
         gate = threading.Event()
         futures = [executor.submit(blocked(gate)) for _ in range(4)]
@@ -75,7 +73,7 @@ class TestLaneExecutorThreads:
         capacity = executor.capacity()
         assert (capacity.workers, capacity.busy, capacity.queued) == (2, 2, 2)
         assert capacity.idle == 0
-        assert len(pool_threads() - before) == 2
+        assert len(pool_threads(executor)) == 2
         gate.set()
         assert all(future.result(WAIT) for future in futures)
 
@@ -114,7 +112,6 @@ class TestLaneExecutorOutcomes:
     def test_an_interrupt_reaches_the_future_and_spares_the_worker(
         self, pools, caplog: pytest.LogCaptureFixture
     ) -> None:
-        before = pool_threads()
         executor = pools(max_workers=1)
         with caplog.at_level(logging.ERROR, logger="next.defer"):
             error = executor.submit(StealableTask(interrupt)).exception(5)
@@ -123,17 +120,15 @@ class TestLaneExecutorOutcomes:
         assert isinstance(error.__cause__, KeyboardInterrupt)
         assert "raised an interrupt" in caplog.text
         assert executor.submit(StealableTask(lambda: "alive")).result(WAIT) == "alive"
-        assert len(pool_threads() - before) == 1
+        assert len(pool_threads(executor)) == 1
 
 
 class TestLaneExecutorSteal:
     """A waiter runs a queued task itself, and the worker skips it."""
 
     def test_a_waiter_runs_a_queued_task_and_the_gauges_follow(
-        self, pools, monkeypatch: pytest.MonkeyPatch
+        self, pools, clock
     ) -> None:
-        clock = Clock()
-        monkeypatch.setattr(pool, "time", clock)
         executor = pools(max_workers=1)
         gate = threading.Event()
         executor.submit(blocked(gate))
@@ -149,13 +144,13 @@ class TestLaneExecutorSteal:
 
         first, middle, last = recorded("a"), recorded("b"), recorded("c")
         executor.submit(first)
-        clock.now += 3.0
+        clock.advance(3.0)
         executor.submit(middle)
         executor.submit(last)
         assert executor.steal(middle) is True
         assert executor.steal(middle) is False
         assert ran["b"] is threading.current_thread()
-        clock.now += 1.0
+        clock.advance(1.0)
         capacity = executor.capacity()
         assert capacity.queued == 2
         assert capacity.delay == 4.0
@@ -269,7 +264,7 @@ class TestLaneExecutorSteal:
                 return super().values()
 
         executor = pools()
-        executor._pending = Shifting({StealableTask(lambda: 1): time.monotonic()})
+        executor._pending = Shifting({StealableTask(lambda: 1): current_clock().now()})
         capacity = executor.capacity()
         assert capacity.queued == 1
         assert capacity.delay >= 0.0
@@ -301,7 +296,6 @@ class TestLaneExecutorStop:
     def test_shutdown_fails_queued_tasks_and_lets_running_ones_finish(
         self, pools
     ) -> None:
-        before = pool_threads()
         executor = pools(max_workers=1)
         gate = threading.Event()
         running = executor.submit(StealableTask(lambda: gate.wait(WAIT) and "finished"))
@@ -311,7 +305,7 @@ class TestLaneExecutorStop:
         executor.shutdown(5)
         assert running.result(0) == "finished"
         assert isinstance(queued.exception(0), ExecutorStoppedError)
-        assert not pool_threads() - before
+        assert pool_threads(executor) == set()
         with pytest.raises(ExecutorStoppedError):
             executor.submit(StealableTask(lambda: 0))
 
@@ -327,25 +321,33 @@ class TestLaneExecutorStop:
         gate.set()
         assert running.result(WAIT)
 
-    @pytest.mark.parametrize(("grace", "left"), [("5", ["finished"]), ("0", [])])
+    @pytest.mark.parametrize(
+        ("grace", "hold", "left"),
+        [
+            pytest.param("5", "0.3", ["finished"], id="grace=5"),
+            pytest.param("0", "", [], id="grace=0"),
+        ],
+    )
     def test_an_exiting_process_gives_a_late_job_its_shutdown_timeout(
-        self, tmp_path: Path, grace: str, left: list[str]
+        self, tmp_path: Path, grace: str, hold: str, left: list[str]
     ) -> None:
+        # An empty hold waits on an event nobody sets, so only the exit ends the job.
         completed = subprocess.run(
             [
                 sys.executable,
                 "-c",
                 (
-                    "import os, threading, time\n"
+                    "import os, threading\n"
                     "from pathlib import Path\n"
                     "from django.conf import settings\n"
                     "settings.configure()\n"
                     "from next.defer.executors import LaneExecutor\n"
                     "from next.bridge.tasks import StealableTask\n"
                     "started = threading.Event()\n"
+                    "hold = os.environ['EXIT_HOLD']\n"
                     "def late():\n"
                     "    started.set()\n"
-                    "    time.sleep(0.3)\n"
+                    "    threading.Event().wait(float(hold) if hold else None)\n"
                     "    Path(os.environ['EXIT_MARKER']).write_text('finished')\n"
                     "grace = float(os.environ['EXIT_GRACE'])\n"
                     "pool = LaneExecutor({'OPTIONS': {'SHUTDOWN_TIMEOUT': grace}})\n"
@@ -358,7 +360,12 @@ class TestLaneExecutorStop:
             text=True,
             timeout=60,
             check=False,
-            env={**os.environ, "EXIT_MARKER": str(tmp_path / "m"), "EXIT_GRACE": grace},
+            env={
+                **os.environ,
+                "EXIT_MARKER": str(tmp_path / "m"),
+                "EXIT_GRACE": grace,
+                "EXIT_HOLD": hold,
+            },
         )
         assert completed.returncode == 0, completed.stderr
         assert [found.read_text() for found in tmp_path.iterdir()] == left
@@ -388,22 +395,19 @@ class TestLaneExecutorStop:
             executor.submit(StealableTask(lambda: 0))
 
     def test_an_idle_worker_retires_and_a_later_submit_starts_one(self, pools) -> None:
-        before = pool_threads()
         executor = pools(max_workers=1, conn_idle=0.01)
         executor.linger = 0.02
-        executor.submit(StealableTask(lambda: 1)).result(WAIT)
-        started = pool_threads() - before
-        for thread in started:
-            thread.join(WAIT)
-        assert not any(thread.is_alive() for thread in started)
-        assert not pool_threads() - before
+        worker = executor.submit(StealableTask(threading.current_thread)).result(WAIT)
+        worker.join(WAIT)
+        assert not worker.is_alive()
+        assert pool_threads(executor) == set()
         assert executor.submit(StealableTask(lambda: 2)).result(WAIT) == 2
 
     def test_a_worker_stays_while_queued_tasks_need_it(self, pools) -> None:
         executor = pools(max_workers=1)
         worker = _Worker(lambda _: None, "next-pool-test")
         executor._workers = (worker,)
-        executor._pending[StealableTask(lambda: 1)] = time.monotonic()
+        executor._pending[StealableTask(lambda: 1)] = current_clock().now()
         assert executor._retire(worker) is False
         assert executor._workers == (worker,)
         executor._pending.clear()
@@ -412,7 +416,7 @@ class TestLaneExecutorStop:
 
     def test_a_stopped_pool_starts_no_worker(self, pools) -> None:
         executor = pools(max_workers=1)
-        executor._pending[StealableTask(lambda: 1)] = time.monotonic()
+        executor._pending[StealableTask(lambda: 1)] = current_clock().now()
         executor._stopped = True
         executor._staff()
         assert executor._workers == ()
@@ -420,7 +424,6 @@ class TestLaneExecutorStop:
     def test_the_fork_hook_drops_inherited_workers_and_queue(
         self, pools, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        before = pool_threads()
         executor = pools(max_workers=1, conn_idle=0.01)
         executor.linger = 0.01
         monkeypatch.setattr(pool, "_live", weakref.WeakSet([executor]))
@@ -428,7 +431,8 @@ class TestLaneExecutorStop:
         executor.submit(blocked(gate))
         executor.submit(StealableTask(lambda: 1))
         holding(executor, 1, 1)
-        inherited = list(pool_threads() - before)
+        inherited = list(pool_threads(executor))
+        assert len(inherited) == 1
         _forget_pools()
         assert executor.capacity() == Capacity(1, 0, 0, 0.0, executor.max_queue)
         assert executor.submit(StealableTask(lambda: "fresh")).result(WAIT) == "fresh"

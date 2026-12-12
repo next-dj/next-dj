@@ -12,6 +12,7 @@ from django.core.cache import cache
 
 from .boundaries import boundary_errors
 from .client import NextClient
+from .clock import ManualClock
 from .loaders import eager_load_components, eager_load_pages
 
 
@@ -70,6 +71,13 @@ def next_cache_isolation(pytestconfig: pytest.Config) -> None:
 def next_client() -> NextClient:
     """Return a fresh `NextClient` for one test."""
     return NextClient()
+
+
+@pytest.fixture()
+def manual_clock() -> Iterator[ManualClock]:
+    """Bind a `ManualClock` for one test, the clock it replaced bound again after."""
+    with ManualClock() as clock:
+        yield clock
 
 
 @pytest.fixture()

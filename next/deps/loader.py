@@ -37,6 +37,7 @@ from next.introspect import (
     is_async_callable,
     is_coroutine_callable,
 )
+from next.ports import current_clock
 
 from .cache import request_memo
 from .errors import DependencyCycleError, MissingKeyError
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Generator
 
     from django.db.models import Model
+
+    from next.ports import Timer
 
     from .scope import RequestScope
 
@@ -246,14 +249,14 @@ class CountedJob:
     __slots__ = ("deadline", "hub", "joined", "left", "loaders", "timer", "waits")
 
     def __init__(self, loaders: _Loaders, deadline: float) -> None:
-        """Count the job in `loaders` until the monotonic instant `deadline` at most."""
+        """Count the job in `loaders` until the instant `deadline` at most."""
         self.loaders = loaders
         self.deadline = deadline
         self.hub: _Hub | None = None
         self.joined = False
         self.waits = 0
         self.left = False
-        self.timer: asyncio.TimerHandle | None = None
+        self.timer: Timer | None = None
         loaders.start(self)
 
     @contextmanager
@@ -313,8 +316,7 @@ class _JobCount:
         self._jobs += 1
         if job.waits:
             self._parked += 1
-        delay = max(0.0, job.deadline - time.monotonic())
-        job.timer = self.loop.call_later(delay, self.leave, job)
+        job.timer = current_clock().call_at(self.loop, job.deadline, self.leave, job)
 
     def park(self, job: CountedJob | None) -> None:
         """Mark `job` waiting on a key, checking after any wait, uncounted ones too."""
@@ -337,7 +339,7 @@ class _JobCount:
         if job.left:
             return
         job.left = True
-        cast("asyncio.TimerHandle", job.timer).cancel()
+        cast("Timer", job.timer).cancel()
         self._jobs -= 1
         if job.waits:
             self._parked -= 1

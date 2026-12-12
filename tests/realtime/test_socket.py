@@ -308,7 +308,7 @@ def test_hello_carries_positions_heartbeat_and_the_clock(streams: LiveStreams) -
         port.disconnect()
         await _finish(task)
         assert port.close_code is None
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -354,7 +354,7 @@ def test_default_broker_and_heartbeat_come_from_settings(
         assert (await _frame(port))["type"] == "patches"
         port.disconnect()
         await _finish(task)
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": 7.5}}):
         asyncio.run(scenario())
@@ -526,7 +526,8 @@ def test_failing_transform_skips_the_message_and_keeps_the_socket(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
+        socket = _socket(port, ticket, broker)
+        task, _ = await _open(socket, port, ticket)
         published = await broker.apublish("room:42", _envelope())
         assert await _frame(port) == {
             "type": "skip",
@@ -537,7 +538,7 @@ def test_failing_transform_skips_the_message_and_keeps_the_socket(
         port.disconnect()
         await _finish(task)
         assert port.close_code is None
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
     assert "Realtime transform failed on room:42 seq 1, skipping it" in caplog.text
@@ -556,9 +557,13 @@ def test_subscribers_sharing_a_transform_run_it_once_per_message(
     async def scenario() -> None:
         broker = MemoryBroker()
         ports = [MemoryPort(), MemoryPort()]
-        tasks = [
-            (await _open(_socket(port, ticket, broker), port, ticket))[0]
+        sockets = [
+            _socket(port, ticket, broker)
             for port, ticket in zip(ports, tickets, strict=True)
+        ]
+        tasks = [
+            (await _open(socket, port, ticket))[0]
+            for socket, port, ticket in zip(sockets, ports, tickets, strict=True)
         ]
         await broker.apublish("room:42", _envelope())
         frames = [await _frame(port) for port in ports]
@@ -568,7 +573,7 @@ def test_subscribers_sharing_a_transform_run_it_once_per_message(
             port.disconnect()
         for task in tasks:
             await _finish(task)
-        assert streams.live() == 0
+        assert [streams.live(of=socket) for socket in sockets] == [0, 0]
 
     asyncio.run(scenario())
     assert _TRANSFORMED == [1]
@@ -655,14 +660,15 @@ def test_topic_revoked_while_subscribed_closes_topic_denied(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
+        socket = _socket(port, ticket, broker)
+        task, _ = await _open(socket, port, ticket)
         _GRANTS["topic"] = False
         access_clock.now = 60
         await broker.apublish("room:42", _envelope())
         assert await _frame(port) == {"type": "error", "code": "auth"}
         await _finish(task)
         assert port.close_code == Close.TOPIC_DENIED
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -683,7 +689,7 @@ def test_heartbeat_rechecks_access_before_its_ping(
         await _finish(task)
         assert socket.ticks == 0
         assert port.close_code == Close.SESSION
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -732,7 +738,7 @@ def test_user_revoked_while_subscribed_closes_before_delivery(
         assert await _frame(port) == {"type": "error", "code": "auth"}
         await _finish(task)
         assert port.close_code == code
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -908,12 +914,13 @@ def test_malformed_frame_after_subscribing_stops_the_stream(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
+        socket = _socket(port, session_ticket, broker)
+        task, _ = await _open(socket, port, session_ticket)
         port.push("{")
         assert await _frame(port) == {"type": "error", "code": "protocol"}
         await _finish(task)
         assert port.close_code == Close.PROTOCOL
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -974,7 +981,7 @@ def test_broker_failure_closes_with_its_code_without_a_leak(
         )
         assert frames_sent == []
         assert port.close_code == code
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
     assert log in caplog.text
@@ -987,12 +994,13 @@ def test_cancelling_serve_propagates_and_releases_the_subscription(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        assert streams.live() == 1
+        socket = _socket(port, session_ticket, broker)
+        task, _ = await _open(socket, port, session_ticket)
+        assert streams.live(of=socket) == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
         assert port.close_code is None
 
     asyncio.run(scenario())
@@ -1005,11 +1013,12 @@ def test_disconnect_while_waiting_releases_the_subscription(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        assert streams.live("room:42") == 1
+        socket = _socket(port, session_ticket, broker)
+        task, _ = await _open(socket, port, session_ticket)
+        assert streams.live("room:42", of=socket) == 1
         port.disconnect()
         await _finish(task)
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
         assert port.close_code is None
 
     asyncio.run(scenario())
@@ -1024,13 +1033,14 @@ def test_disconnect_during_a_sync_transform_releases_the_subscription(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
+        socket = _socket(port, ticket, broker)
+        task, _ = await _open(socket, port, ticket)
         await broker.apublish("room:42", _envelope())
         assert await asyncio.to_thread(_TRANSFORM_ENTERED.wait, 5)
         port.disconnect()
         _TRANSFORM_RELEASE.set()
         await _finish(task)
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
         assert port.close_code is None
         assert len(port.sent) == 1
 
@@ -1044,12 +1054,13 @@ def test_peer_gone_mid_send_drops_without_close(
     async def scenario() -> None:
         broker = MemoryBroker()
         port = LeavingPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
+        socket = _socket(port, session_ticket, broker)
+        task, _ = await _open(socket, port, session_ticket)
         port.gone = True
         await broker.apublish("room:42", _envelope())
         await _finish(task)
         assert port.close_code is None
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
 
@@ -1086,7 +1097,7 @@ def test_watchdog_drops_a_client_that_stopped_reading(
         assert port.entered.is_set()
         assert port.sent == []
         assert port.close_code is None
-        assert streams.live() == 0
+        assert streams.live(of=socket) == 0
 
     asyncio.run(scenario())
     assert "dropped a client that stopped reading" in caplog.text

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final, cast, override
 
-from django.http import StreamingHttpResponse
 from django.utils.cache import patch_cache_control, patch_vary_headers
 
 from next.compression.manager import prepare_stream
 from next.pages.responses import unshare
+from next.streams import OwnedStreamingResponse
 
 from .lifetime import Lifetime, StreamGrant
 from .pump import aend, apump, astart, end, on_request_thread, pump, start, watched
@@ -147,7 +147,7 @@ class PageWriter(Writer):
             await aend(life, aborted=True)
 
 
-class StreamingPageResponse(StreamingHttpResponse):
+class StreamingPageResponse(OwnedStreamingResponse):
     """A page sent as its shell, a chunk per settled boundary, then its closing tags.
 
     The body is produced while it is read, and the response owns its stream slot.
@@ -199,17 +199,22 @@ class StreamingPageResponse(StreamingHttpResponse):
 
     @override
     def close(self) -> None:
-        """Close once, ending a stream its reader left as aborted."""
+        """Close once, ending a stream its reader left as aborted.
+
+        A body still suspended on the loop ends there, so its close counts the jobs.
+        """
         if self._closing:
             return
         self._closing = True
         life = self._writer.life
+        handed = life.asynchronous and life.close_later(
+            cast("AsyncGenerator[bytes, None]", self._content)
+        )
         try:
-            if life.asynchronous:
-                life.close_later(cast("AsyncGenerator[bytes, None]", self._content))
             super().close()
         finally:
-            end(life, aborted=True)
+            if not handed:
+                end(life, aborted=True)
 
     def discard(self) -> None:
         """End a stream its view never returned, with no `request_finished` fired."""
