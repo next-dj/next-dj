@@ -1,8 +1,10 @@
 import asyncio
+import contextlib
 import json
 import time
 import zlib
 from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import AbstractContextManager
 from typing import override
 from unittest import mock
 
@@ -20,14 +22,16 @@ from next.defer.ledger import ResponseJobs
 from next.defer.markers import Delta, Job, Piece, Rendered
 from next.defer.policy import StreamSlot, StreamSlots, open_streams
 from next.defer.response import Payloads, StreamGrant, errored, shell, wrappers
+from next.defer.response.lifetime import Lifetime
 from next.defer.response.partial import CACHE_CONTROL, CONTENT_TYPE, frame
+from next.defer.response.pump import end
 from next.diagnostics import reset_failure_logs
 from next.partial.backends import JsonPartialProtocolBackend
 from next.partial.envelope import Envelope, Patch
 from next.partial.sse import sse_heartbeat_seconds
 from next.testing import SseEvent, capture_signals, override_next_settings, sse_events
 from tests.support.boundaries import make_call, make_job, open_session
-from tests.support.waits import until_loop
+from tests.support.waits import until, until_loop
 
 
 _MACHINERY = "machinery"
@@ -108,6 +112,19 @@ def _piece(kind: ErrorKind | None = None) -> tuple[Piece, _Held]:
     html = shell(job.id, make_call("div", "k"), "<p>wait</p>")
     rendered = Rendered("<p>ok</p>" if kind is None else "", Delta(), kind=kind)
     return Piece(job, rendered), wrappers(html, session.response_id)
+
+
+@contextlib.contextmanager
+def _loop_ends_first() -> Generator[None]:
+    """Hold the closing thread before its end until the loop gave the slot back."""
+    held = open_streams.open
+
+    def end_after_the_loop(life: Lifetime, *, aborted: bool) -> None:
+        until(lambda: open_streams.open == held)
+        end(life, aborted=aborted)
+
+    with mock.patch("next.defer.response.partial.end", end_after_the_loop):
+        yield
 
 
 class _Flaky(Payloads):
@@ -469,8 +486,19 @@ class TestAsyncPartialStream:
             "end",
         ]
 
+    @pytest.mark.parametrize(
+        "closing",
+        [
+            pytest.param(contextlib.nullcontext, id="either-first"),
+            pytest.param(_loop_ends_first, id="loop-first"),
+        ],
+    )
     def test_a_suspended_body_closes_on_the_loop(
-        self, async_rf, make_stream, rf
+        self,
+        async_rf,
+        make_stream,
+        rf,
+        closing: Callable[[], AbstractContextManager[object]],
     ) -> None:
         piece, held = _piece()
         before = open_streams.open
@@ -499,7 +527,7 @@ class TestAsyncPartialStream:
                 raise ExceptionGroup(msg, failures)
             return during, source.closed
 
-        with capture_signals(page_stream_closed) as recorder:
+        with closing(), capture_signals(page_stream_closed) as recorder:
             during, closed = asyncio.run(abandon())
         assert closed is True
         assert during == before + 1

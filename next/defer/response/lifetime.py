@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import logging
 import time
@@ -133,6 +134,7 @@ class Lifetime:
         self.failed = 0
         self.timed_out = False
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.context: contextvars.Context | None = None
         self.tasks: set[asyncio.Task[None]] = set()
         self.asynchronous = isinstance(request, ASGIRequest)
 
@@ -250,12 +252,20 @@ class Lifetime:
         )
         return self.spawn(body)
 
+    def bind(self) -> None:
+        """Hold the running loop and the context the body runs in, for a later close."""
+        self.loop = asyncio.get_running_loop()
+        self.context = contextvars.copy_context()
+
     def close_later(self, body: AsyncGenerator[bytes, None]) -> None:
-        """Ask the loop to close a body its reader left suspended, without waiting."""
+        """Ask the loop to close a suspended body, in the context the body runs in.
+
+        The closing thread's context marks its hop in progress, which refuses a new one.
+        """
         loop = self.loop
         if loop is None or inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
             return
-        loop.call_soon_threadsafe(self.spawn, body)
+        loop.call_soon_threadsafe(self.spawn, body, context=self.context)
 
     def spawn(self, body: AsyncGenerator[bytes, None]) -> asyncio.Task[None]:
         """Close `body` in a task the loop keeps until it finishes."""

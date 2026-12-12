@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import threading
 from collections.abc import Sequence
@@ -265,6 +266,8 @@ def test_hubs_build_one_hub_per_loop_and_close_each_on_its_loop() -> None:
         holding = loop.create_task(hold())
         loop.run_forever()
         holding.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            loop.run_until_complete(holding)
         loop.close()
 
     thread = threading.Thread(target=serve)
