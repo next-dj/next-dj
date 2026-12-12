@@ -64,6 +64,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "pytest-django==4.14.0",
+    "pytest-asyncio==1.5.0",
     "django-stubs[compatible-mypy]==6.1.2",
     "ruff==0.17.6",
     "mypy==2.4.1",
@@ -191,6 +192,9 @@ exclude = [
 [tool.pytest.ini_options]
 python_files = ["test_*.py", "*_test.py", "tests.py"]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "integration: marks tests as integration tests",
@@ -240,6 +244,7 @@ extend-exclude = ["tests/**/golden/"]
 extend-ignore-re = ["gAAAAA[A-Za-z0-9_=-]+"]
 
 [tool.typos.default.extend-words]
+aadd = "aadd"
 acount = "acount"
 asend = "asend"
 

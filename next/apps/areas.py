@@ -20,10 +20,11 @@ from next.defer.manifest import manifest as defer
 from next.deps.manifest import manifest as deps
 from next.diagnostics import watch_request
 from next.forms.manifest import manifest as forms
-from next.manifest import Manifest
+from next.manifest import Bind, Manifest
 from next.pages.manifest import manifest as pages
 from next.partial.manifest import manifest as partial
 from next.permissions.manifest import manifest as permissions
+from next.ports import SystemClock, clock_slot
 from next.realtime.manifest import manifest as realtime
 from next.router.manifest import manifest as router
 from next.scripts.manifest import manifest as scripts
@@ -37,7 +38,11 @@ from next.views.manifest import manifest as views
 from . import codes
 
 
-ROOT: Final = Manifest("next", connects=((request_started, watch_request),))
+ROOT: Final = Manifest(
+    "next",
+    connects=((request_started, watch_request),),
+    ports=(Bind(clock_slot, SystemClock()),),
+)
 """The flat modules at the root of the package, whose memos attach to their sources."""
 
 APPS: Final = Manifest("apps", codes=codes)

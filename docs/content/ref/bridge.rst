@@ -30,7 +30,8 @@ The submodules are imported by their full path, by the framework areas that need
 ``next.bridge.loop``
    ``BackgroundLoop``, the daemon thread with one event loop that a caller outside a server loop runs coroutines on, started by the first caller, forgotten in a forked child, and stopped as the interpreter exits, and ``server_loop()``, which answers the server loop running the calling thread.
 ``next.bridge.request``
-   ``RequestThreadExecutor``, the executor the waiting request thread serves, and ``wait(future, *, until, cancel=None, serve=True)``, which blocks until the future is done or the ``time.monotonic()`` instant ``until`` passes.
+   ``RequestThreadExecutor``, the executor the waiting request thread serves, and ``wait(future, *, until, cancel=None, serve=True)``, which blocks until the future is done or the instant ``until`` of the bound clock passes, see :ref:`ref-ports-clock`.
+   ``RequestThreadExecutor.serve(future, until=None)`` runs the queued hops until the future is done or ``until`` passes, and an ``until`` already past runs only the hops queued by then.
    The thread runs the hops queued for it meanwhile unless ``serve`` is false, a plain wait on a thread no driver serves.
    A wait that runs out calls ``cancel`` to stop the work and raises ``TimeoutError``.
 ``next.bridge.context``
@@ -48,7 +49,7 @@ Deadlines
 ---------
 
 A deferred job runs under the deadline of its boundary, and code inside it reads the time left through ``remaining()``, ``None`` outside a job or for a boundary without a ``timeout``.
-``due()`` answers the ``time.monotonic()`` instant every blocking wait of the framework ends by, the deadline of the current job inside one and ``BRIDGE["DEADLINE"]`` seconds from now otherwise, ``None`` when the setting is ``None``.
+``due()`` answers the instant of the bound clock every blocking wait of the framework ends by, the deadline of the current job inside one and ``BRIDGE["DEADLINE"]`` seconds from now otherwise, ``None`` when the setting is ``None``.
 
 .. autofunction:: next.bridge.deadline.remaining
 

@@ -1,7 +1,9 @@
-from django import forms as django_forms
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from typing import cast
 
-from next.forms import Form
+from django import forms as django_forms
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
+
+from next.forms import Form, OriginMatch, resolve_origin
 from next.partial import Patches, zone_requested
 from next.realtime import publish
 from next.urls import page_reverse, with_query
@@ -16,6 +18,23 @@ LIVE_TOTALS_ZONE = "live-totals"
 WINDOW_LABEL_ZONE = "stats-window"
 STATS_PAGE = "stats"
 REALTIME_PAGE = "realtime"
+REFRESH_OFF = "off"
+REFRESH_CHOICES = ((REFRESH_OFF, "Off"), ("5s", "5s"), ("30s", "30s"))
+REFRESH_VALUES = frozenset(value for value, _ in REFRESH_CHOICES)
+DEFAULT_REFRESH = "5s"
+OVERVIEW_TOTALS_ZONE = "overview-totals"
+OVERVIEW_REFRESH_ZONE = "overview-refresh"
+
+
+def refresh_from_query(query: QueryDict) -> str:
+    """Return the choice `?refresh=` names, five seconds for none or an unknown one."""
+    value = query.get("refresh", DEFAULT_REFRESH)
+    return value if value in REFRESH_VALUES else DEFAULT_REFRESH
+
+
+def poll_for(refresh: str) -> str | None:
+    """Return the zone poll interval of an auto-refresh choice, `None` for off."""
+    return None if refresh == REFRESH_OFF else refresh
 
 
 class WindowFilterForm(Form):
@@ -60,6 +79,33 @@ class WindowFilterForm(Form):
             .morph(zone=WINDOW_LABEL_ZONE)
             .op(METRIC_PULSE_OP, window=chosen, selector="[data-metric-pulse-target]")
             .response()
+        )
+
+
+class AutoRefreshForm(Form):
+    """Pick how often the overview totals poll, or turn the polling off."""
+
+    refresh = django_forms.ChoiceField(choices=REFRESH_CHOICES)
+
+    class Meta:
+        public = True
+
+    def on_valid(self, request: HttpRequest) -> HttpResponse:
+        """Morph the totals and the picker under the choice, then put it in the URL.
+
+        The action URL carries no `?refresh=`, so the overrides hand the choice over.
+        """
+        chosen = self.cleaned_data["refresh"]
+        origin = cast("OriginMatch", resolve_origin(request))
+        href = with_query(origin.origin, refresh=chosen)
+        return (
+            Patches(request)
+            .morph_zone(
+                OVERVIEW_TOTALS_ZONE, overrides={"refresh_interval": poll_for(chosen)}
+            )
+            .morph_zone(OVERVIEW_REFRESH_ZONE, overrides={"refresh": chosen})
+            .replace_url(href)
+            .response(fallback=href)
         )
 
 

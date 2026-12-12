@@ -13,6 +13,7 @@ from next.permissions.manager import PermissionManager, permission_manager
 from next.permissions.markers import Predicate, predicate
 from next.permissions.registry import PermissionRegistry
 from tests.support import MODEL_BACKEND, is_owner, is_staff
+from tests.support.logs import logged
 
 
 _RULES_BACKEND = "rules.permissions.ObjectPermissionBackend"
@@ -165,8 +166,9 @@ class TestObjectlessQuestions:
             manager.reset()
             manager.add("blog.edit_post", _row_only)
             manager.has_perm(user, "blog.edit_post")
-        assert len(caplog.records) == 2
-        assert "blog.edit_post" in caplog.records[0].getMessage()
+        records = logged(caplog, manager_module.__name__)
+        assert len(records) == 2
+        assert "blog.edit_post" in records[0].getMessage()
 
     def test_a_row_question_still_reads_the_row(self, manager) -> None:
         manager.add("blog.edit_post", _row_only)

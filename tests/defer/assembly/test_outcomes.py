@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -23,8 +24,15 @@ from next.defer.assembly.outcomes import Outcomes
 from next.defer.errors import BoundaryDeadlineError, BoundaryShedError
 from next.defer.markers import Caps, Delta, Effects, Job, Outcome, Rendered
 from next.defer.signals import boundary_settled, boundary_state_written
-from next.testing import capture_signals
+from next.testing import SignalEvent, capture_signals
 from tests.support.boundaries import make_job, open_session
+from tests.support.logs import logged
+
+
+def _of_jobs(*jobs: Job) -> Callable[[SignalEvent], bool]:
+    """Keep the boundary events of `jobs` alone."""
+    ids = {job.id for job in jobs}
+    return lambda event: event.kwargs.get("id") in ids
 
 
 class TestOutcomes:
@@ -57,7 +65,7 @@ class TestOutcomes:
         job = make_job(session)
         session.queue(job)
         error = RuntimeError("lane")
-        with capture_signals(boundary_failed) as recorder:
+        with capture_signals(boundary_failed, where=_of_jobs(job)) as recorder:
             Outcomes(session, None).take(
                 Outcome(job, settled=ErrorKind.ERROR, error=error)
             )
@@ -80,7 +88,8 @@ class TestOutcomes:
         handled: list[BaseException | None] = []
 
         def receiver(**kwargs: object) -> None:
-            handled.append(sys.exception())
+            if kwargs["request"] is request:
+                handled.append(sys.exception())
 
         errors = [RuntimeError("first"), RuntimeError("second")]
         got_request_exception.connect(receiver, weak=False)
@@ -91,18 +100,21 @@ class TestOutcomes:
         finally:
             got_request_exception.disconnect(receiver)
         assert handled == errors
-        levels = [r.levelname for r in caplog.records if r.name == "django.request"]
+        levels = [
+            r.levelname for r in logged(caplog, "django.request", request=request)
+        ]
         assert levels == ["ERROR", "DEBUG"]
 
     def test_a_failure_without_an_error_ui_gets_a_fresh_digest(self) -> None:
         session = open_session()
         job = make_job(session, error_ui=lambda kind: Rendered("", Delta(), kind=kind))
         session.queue(job)
-        with capture_signals(boundary_failed) as recorder:
+        with capture_signals(boundary_failed, where=_of_jobs(job)) as recorder:
             Outcomes(session, None).take(
                 Outcome(job, settled=ErrorKind.ERROR, error=KeyError())
             )
-        assert len(recorder.events_for(boundary_failed)[0].kwargs["digest"]) == 12
+        (event,) = recorder
+        assert len(event.kwargs["digest"]) == 12
 
     @pytest.mark.parametrize(
         ("error", "kind", "said"),
@@ -124,11 +136,12 @@ class TestOutcomes:
         session = open_session()
         job = make_job(session)
         session.queue(job)
-        outcomes = Outcomes(session, rf.get("/shop/"))
+        request = rf.get("/shop/")
+        outcomes = Outcomes(session, request)
         with caplog.at_level("WARNING", logger="next.defer"):
             for _ in range(3):
                 outcomes.take(Outcome(job, settled=kind, error=error))
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer", request=request)
         message = record.getMessage()
         assert message.startswith(
             f"The deferred job of component 'card' in page.html on /shop/ settled as "
@@ -146,7 +159,7 @@ class TestOutcomes:
         assert session.expired == (second,)
         with caplog.at_level("WARNING", logger="next.defer"):
             Outcomes(session, None).take(Outcome(second, settled=ErrorKind.TIMEOUT))
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer")
         assert "NEXT_FRAMEWORK['DEFER']['MAX_INSTANCES'] allows" in record.getMessage()
 
     @pytest.mark.parametrize("error", [BoundaryShedError(), KeyboardInterrupt(), None])
@@ -156,7 +169,7 @@ class TestOutcomes:
         session = open_session()
         job = make_job(session)
         session.queue(job)
-        with capture_signals(boundary_failed) as recorder:
+        with capture_signals(boundary_failed, where=_of_jobs(job)) as recorder:
             Outcomes(session, None).take(
                 Outcome(job, settled=ErrorKind.ERROR, error=error)
             )
@@ -197,7 +210,12 @@ def test_a_failing_receiver_never_fails_the_page(
     finally:
         boundary_settled.disconnect(_raising, sender=Job)
         boundary_state_written.disconnect(_raising, sender=Job)
-    assert caplog.text.count("Signal.send_robust()") == 2
+    raised = [
+        record.exc_info[1].args
+        for record in logged(caplog, "django.dispatch")
+        if record.exc_info is not None
+    ]
+    assert raised.count((job.id,)) == 2
 
 
 @async_unsafe
@@ -211,7 +229,7 @@ class TestAnnouncedThread:
     @pytest.mark.parametrize(
         "signal", [boundary_settled, boundary_state_written], ids=["settled", "written"]
     )
-    def test_a_receiver_runs_on_the_request_thread_of_an_async_stream(
+    async def test_a_receiver_runs_on_the_request_thread_of_an_async_stream(
         self, signal: Signal
     ) -> None:
         session = open_session()
@@ -229,29 +247,24 @@ class TestAnnouncedThread:
             seen.append((threading.get_ident(), read))
 
         ident = sync_to_async(threading.get_ident, thread_sensitive=True)
-
-        async def stream() -> tuple[int, int]:
+        signal.connect(receiver, sender=Job)
+        try:
             shared = await ident()
             async with ThreadSensitiveContext():
                 thread = await ident()
                 await outcomes.atake(Outcome(job, written))
-            return shared, thread
-
-        signal.connect(receiver, sender=Job)
-        try:
-            shared, thread = asyncio.run(stream())
         finally:
             signal.disconnect(receiver, sender=Job)
         assert thread != shared
         assert seen == [(thread, "read")]
 
-    def test_an_unheard_outcome_stays_on_the_loop(self) -> None:
+    async def test_an_unheard_outcome_stays_on_the_loop(self) -> None:
         session = open_session()
         job = make_job(session)
         session.queue(job)
         outcomes = Outcomes(session, None, streamed=True)
         with patch.object(assembly_outcomes, "on_request_thread") as hop:
-            piece = asyncio.run(outcomes.atake(Outcome(job, Rendered("R", Delta()))))
+            piece = await outcomes.atake(Outcome(job, Rendered("R", Delta())))
         hop.assert_not_called()
         assert piece.rendered.html == "R"
 
@@ -275,7 +288,7 @@ def test_the_written_states_follow_the_writes(
     job = make_job(session)
     session.queue(job)
     outcome = Outcome(job, Rendered("R", Delta(), effects=effects))
-    with capture_signals(boundary_state_written) as recorder:
+    with capture_signals(boundary_state_written, where=_of_jobs(job)) as recorder:
         Outcomes(session, None).take(outcome)
     assert [event.kwargs["written"] for event in recorder] == written
 
@@ -309,7 +322,7 @@ class TestStreamedOutcomes:
             outcomes = [self._taken(error) for _ in range(2)]
         assert {outcome.kind for outcome in outcomes} == {kind}
         assert outcomes[0].rendered.html == f"F:{kind}"
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer")
         assert record.levelname == "WARNING"
         assert record.status_code == status
         message = record.getMessage()
@@ -319,12 +332,15 @@ class TestStreamedOutcomes:
     def test_a_suspicious_request_is_logged_where_django_logs_it(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
+        error = SuspiciousOperation("tampered")
         with caplog.at_level("ERROR"):
-            outcome = self._taken(SuspiciousOperation("tampered"))
+            outcome = self._taken(error)
         assert outcome.kind is ErrorKind.BAD_REQUEST
-        assert [r.name for r in caplog.records] == [
-            "django.security.SuspiciousOperation"
-        ]
+        assert [
+            r.name
+            for r in caplog.records
+            if r.exc_info is not None and r.exc_info[1] is error
+        ] == ["django.security.SuspiciousOperation"]
 
     def test_an_unexpected_error_is_logged_and_announced(
         self, caplog: pytest.LogCaptureFixture
@@ -336,7 +352,7 @@ class TestStreamedOutcomes:
             outcome = self._taken(ValueError("down"))
         assert outcome.kind is ErrorKind.ERROR
         assert "raised outside its error boundary" in caplog.text
-        (event,) = recorder.events
+        (event,) = [event for event in recorder if event.kwargs["id"] == outcome.id]
         assert event.kwargs["kind"] is ErrorKind.ERROR
 
     def test_an_unexpected_error_nobody_listens_for_is_still_logged(
@@ -378,21 +394,18 @@ class TestStreamedOutcomes:
         assert "wrote the session, which a job cannot do" in caplog.text
         assert "defer='inline' at the call site" in caplog.text
 
-    def test_the_loop_announces_an_outcome_and_hops_for_an_error_ui(self) -> None:
+    async def test_the_loop_announces_an_outcome_and_hops_for_an_error_ui(self) -> None:
         session = open_session()
         first, second = make_job(session), make_job(session)
         session.queue(first)
         session.queue(second)
         outcomes = Outcomes(session, None, streamed=True)
         written = Rendered("R", Delta(), effects=Effects(session_modified=True))
-
-        async def take() -> tuple[object, object]:
+        with capture_signals(
+            boundary_settled, boundary_state_written, where=_of_jobs(first, second)
+        ) as recorder:
             one = await outcomes.atake(Outcome(first, written))
             two = await outcomes.atake(Outcome(second, settled=ErrorKind.TIMEOUT))
-            return one, two
-
-        with capture_signals(boundary_settled, boundary_state_written) as recorder:
-            one, two = asyncio.run(take())
         assert one.rendered.html == "R"
         assert two.rendered.html == "F:timeout"
         names = [event.signal for event in recorder.events]

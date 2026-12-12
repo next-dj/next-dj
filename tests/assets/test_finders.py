@@ -27,7 +27,7 @@ from next.assets.signals import asset_unresolved
 from next.components import ComponentInfo
 from next.conf import next_framework_settings
 from next.stamps import RACY_MTIME_WINDOW_NS, trusted
-from next.testing import capture_signals
+from next.testing import ManualClock, capture_signals
 from tests.support import (
     NESTED_ROOT_CASES,
     TEMPLATE_AND_COMPONENT_SOURCES,
@@ -42,12 +42,14 @@ from tests.support import (
     restored_asset_registries,
     rewrite_in_tick,
 )
+from tests.support.logs import logged
 
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
     from next.assets import AssetBackend
+    from next.testing import SignalEvent
 
 
 _TEMPLATE_AND_LAYOUT = WatchSourcesCase(
@@ -60,14 +62,6 @@ _UNROOTED_TEMPLATE = WatchSourcesCase(rooted=False, templates=("about/template.d
 _ONE_COMPONENT_FOLDER_TWICE = WatchSourcesCase(
     components=("_components/widget/component.py", "_components/widget/component.djx")
 )
-
-
-@contextmanager
-def _settling_clock() -> Iterator[list[float]]:
-    """Patch the finder clock to the sum of the steps the test appends to it."""
-    steps: list[float] = [0.0]
-    with mock.patch("next.assets.finders.monotonic", side_effect=lambda: sum(steps)):
-        yield steps
 
 
 @pytest.fixture()
@@ -324,13 +318,13 @@ class TestFinderFreshness:
     def test_an_asset_that_appeared_is_found(self, watched_tree: Path) -> None:
         asset = watched_tree / "about" / "template.js"
         asset.unlink()
-        with override_settings(DEBUG=True), _settling_clock() as clock:
+        with override_settings(DEBUG=True), ManualClock() as clock:
             finder = NextStaticFilesFinder()
             assert finder.find("next/site/about.js") == []
 
             asset.write_text("//")
             self._move_mtime(asset.parent)
-            clock.append(SCAN_SETTLE_SECONDS)
+            clock.advance(SCAN_SETTLE_SECONDS)
 
             assert finder.find("next/site/about.js") == str(asset.resolve())
 
@@ -340,13 +334,13 @@ class TestFinderFreshness:
         """A burst of lookups trusts the walk it started with, so an edit waits."""
         asset = watched_tree / "about" / "template.js"
         asset.unlink()
-        with override_settings(DEBUG=True), _settling_clock() as clock:
+        with override_settings(DEBUG=True), ManualClock() as clock:
             finder = NextStaticFilesFinder()
             assert finder.find("next/site/about.js") == []
 
             asset.write_text("//")
             self._move_mtime(asset.parent)
-            clock.append(SCAN_SETTLE_SECONDS / 2)
+            clock.advance(SCAN_SETTLE_SECONDS / 2)
 
             assert finder.find("next/site/about.js") == []
 
@@ -677,8 +671,9 @@ class TestScanPageTreeAssets:
         assert scan.mapping == {name: kept}
         assert scan.collisions == ((name, kept, lost),)
         assert mapping == {name: kept}
-        warning = caplog.records[0].getMessage()
-        assert [record.levelno for record in caplog.records] == [logging.WARNING] * 2
+        records = logged(caplog, "next.assets.finders")
+        warning = records[0].getMessage()
+        assert [record.levelno for record in records] == [logging.WARNING] * 2
         assert str(kept) in warning
         assert str(lost) in warning
         assert name in warning
@@ -697,7 +692,7 @@ class TestScanPageTreeAssets:
 
         assert set(scan.mapping) == {"next/site/about.css", "next/site/blog.css"}
         assert scan.collisions == ()
-        assert caplog.records == []
+        assert logged(caplog, "next.assets.finders") == []
 
     def test_a_keyless_root_serves_neither_layout_nor_template(
         self, tmp_path: Path
@@ -850,20 +845,31 @@ class TestScopedComponentNames:
             assert scan_colocated_assets().mapping == {}
 
 
+_MISSING = "next/site/missing.css"
+
+
+def _of_reference(reference: str) -> Callable[[SignalEvent], bool]:
+    """Keep the misses of `reference` alone."""
+    return lambda event: event.kwargs["reference"] == reference
+
+
 class TestFinderMissSignal:
     """A lookup in the framework namespace that finds nothing is announced."""
 
     def test_a_miss_under_the_namespace_is_announced(self, watched_tree: Path) -> None:
-        with capture_signals(asset_unresolved) as recorder:
-            assert NextStaticFilesFinder().find("next/site/missing.css") == []
-        event = recorder.first_for(asset_unresolved)
+        with capture_signals(
+            asset_unresolved, where=_of_reference(_MISSING)
+        ) as recorder:
+            assert NextStaticFilesFinder().find(_MISSING) == []
+        (event,) = recorder
         assert event.sender is NextStaticFilesFinder
-        assert event.kwargs["reference"] == "next/site/missing.css"
         assert event.kwargs["error"] is None
 
     def test_a_path_outside_the_namespace_is_not_announced(
         self, watched_tree: Path
     ) -> None:
-        with capture_signals(asset_unresolved) as recorder:
+        with capture_signals(
+            asset_unresolved, where=_of_reference("admin/base.css")
+        ) as recorder:
             assert NextStaticFilesFinder().find("admin/base.css") == []
-        assert recorder.events_for(asset_unresolved) == []
+        assert recorder.events == []

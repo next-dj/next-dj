@@ -169,7 +169,7 @@ A batch is a tuple of outcomes that settled within ``COMPRESSION["COALESCE"]`` o
 Asking for the next batch acknowledges the last as written, so a consumer that stops early cancels what still runs.
 
 The scheduling lives in ``Machine`` of ``coordinator/machine.py``, which owns no thread, loop, or clock.
-It takes events with the driver's monotonic ``now`` and answers with commands.
+It takes events with the ``now`` the driver reads from the bound clock and answers with commands.
 
 ``start``, ``capacity``, ``tick``, ``finished``, ``written``, ``refused``, ``full``, ``cancel``
    The events a driver feeds it.
@@ -226,7 +226,7 @@ The reason is the shape of the failures.
 A boundary bug appears in a rare order of events, a result that lands after its timeout, a client that leaves between two batches, a shed job next to a group that ran, a late write after the cut.
 A machine fed events by a test reaches any of those orders at once, with no thread to race and no sleep to tune.
 The machine's tests assert on commands for arbitrary orders of events, and the driver tests then only prove that a driver executes commands as it was told.
-A change that makes the machine read ``time.monotonic()`` or the writer touch the response breaks that split, so keep the new input in an event or a parameter.
+A change that makes the machine read a clock or the writer touch the response breaks that split, so keep the new input in an event or a parameter.
 
 The machine also fails loudly on a broken protocol.
 A driver that feeds an event out of protocol raises ``ProtocolError`` of ``next/defer/errors.py``.

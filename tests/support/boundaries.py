@@ -1,4 +1,3 @@
-import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
 from unittest.mock import Mock
@@ -8,6 +7,7 @@ from next.boundaries.failures import BoundaryFailure, ErrorKind
 from next.boundaries.options import BoundaryOptions, DeferMode
 from next.defer.ledger import ResponseJobs
 from next.defer.markers import Caps, Delta, Job, Piece, Rendered
+from next.ports import current_clock
 from next.testing import override_next_settings
 
 
@@ -163,7 +163,7 @@ def piece_at(ident: str, rendered: Rendered, *, parent: str | None = None) -> Pi
 
 def _run_inline(job: Job, expired: frozenset[str]) -> Iterator[Piece]:
     """Run `job` here, then its nested jobs, a job out of time settling as `timeout`."""
-    if job.id in expired or time.monotonic() >= job.deadline:
+    if job.id in expired or current_clock().now() >= job.deadline:
         yield Piece(job, job.error_ui(ErrorKind.TIMEOUT))
         return
     rendered = job.run()

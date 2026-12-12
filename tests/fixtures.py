@@ -1,8 +1,10 @@
+import threading
 import time
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 
 import pytest
+from asgiref.sync import SyncToAsync
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import DisallowedRedirect
@@ -55,7 +57,7 @@ from tests.support import (
     tick_scenario,
 )
 from tests.support.access import restored_declarations
-from tests.support.leaks import Snapshot, leaked, snapshot
+from tests.support.leaks import Snapshot, collected, leaked, outliving, snapshot
 from tests.support.navigation import layout_tree
 
 
@@ -126,6 +128,12 @@ _SETTLED_LEAD_NS = 3600 * 10**9
 _BEFORE = pytest.StashKey[Snapshot]()
 _WIDER = pytest.StashKey[bool]()
 _SHIFTING = pytest.StashKey[set[int]]()
+_THREADS = pytest.StashKey[frozenset[threading.Thread]]()
+
+
+def pytest_configure() -> None:
+    """Start the thread asgiref keeps for the whole process, so no test counts it."""
+    SyncToAsync.single_thread_executor.submit(int).result()
 
 
 @pytest.hookimpl(wrapper=True)
@@ -155,6 +163,7 @@ def pytest_fixture_post_finalizer(
 def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
     """Record the process state before the first fixture of the test sets up."""
     item.config.stash[_WIDER] = False
+    item.stash[_THREADS] = frozenset(threading.enumerate())
     before = snapshot()
     result = yield
     if not item.config.stash[_WIDER]:
@@ -162,14 +171,21 @@ def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
     return result
 
 
-@pytest.hookimpl(wrapper=True)
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
-    """Fail the test that leaves a Django setting or a port binding changed behind it.
+    """Fail the test that leaves a setting, a thread or an open stream behind it.
 
-    Under xdist the leak breaks an unrelated later test, so it is named at its source.
+    It runs once the captured logs are dropped, as the collection freezes what is held.
     """
     item.config.stash[_WIDER] = False
     result = yield
+    # The fixture values are spent, and holding them would freeze them for good.
+    funcargs = getattr(item, "funcargs", None)
+    if funcargs:
+        funcargs.clear()
+    left = collected() + outliving(item.stash.get(_THREADS, frozenset()))
+    if left:
+        pytest.fail(f"The test left behind: {'; '.join(left)}.")
     before = item.stash.get(_BEFORE, None)
     if before is not None and not item.config.stash[_WIDER]:
         found = leaked(before, snapshot())

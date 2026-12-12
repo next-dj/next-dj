@@ -30,7 +30,7 @@ from next.realtime.pool import HandlerPool, Lease, PoolThread
 from next.realtime.signals import upstream_received
 from next.testing import capture_signals
 from tests.support import check_ids
-from tests.support.waits import QUIET, until, until_loop
+from tests.support.waits import QUIET, until_loop
 
 
 @pytest.fixture()
@@ -44,8 +44,8 @@ def registry() -> Iterator[HandlerRegistry]:
         yield fresh
 
 
-def _send(topic: str, name: str, data: object = None) -> bool:
-    return asyncio.run(dispatch(Upstream(topic, name, data, "alice", "subject", "c1")))
+async def _send(topic: str, name: str, data: object = None) -> bool:
+    return await dispatch(Upstream(topic, name, data, "alice", "subject", "c1"))
 
 
 def _first(upstream: Upstream) -> None:
@@ -355,10 +355,10 @@ class TestRegistry:
 class TestDispatch:
     """`dispatch` runs the handler of one event, sync or async."""
 
-    def test_no_handler_answers_false(self, registry: HandlerRegistry) -> None:
-        assert _send("room:a", "typing") is False
+    async def test_no_handler_answers_false(self, registry: HandlerRegistry) -> None:
+        assert await _send("room:a", "typing") is False
 
-    def test_an_async_handler_gets_the_upstream(
+    async def test_an_async_handler_gets_the_upstream(
         self, registry: HandlerRegistry
     ) -> None:
         seen: list[Upstream] = []
@@ -367,7 +367,7 @@ class TestDispatch:
         async def typing(event: Upstream) -> None:
             seen.append(event)
 
-        assert _send("room:abc", "typing", {"on": True}) is True
+        assert await _send("room:abc", "typing", {"on": True}) is True
         assert seen == [
             Upstream(
                 topic="room:abc",
@@ -380,7 +380,7 @@ class TestDispatch:
             )
         ]
 
-    def test_a_sync_handler_runs_off_the_event_loop(
+    async def test_a_sync_handler_runs_off_the_event_loop(
         self, registry: HandlerRegistry
     ) -> None:
         threads: list[threading.Thread] = []
@@ -389,12 +389,12 @@ class TestDispatch:
         def cursor(event: Upstream) -> None:
             threads.append(threading.current_thread())
 
-        assert _send("lobby", "cursor") is True
+        assert await _send("lobby", "cursor") is True
         assert threads
         assert threads[0] is not threading.main_thread()
         assert threads[0].name.startswith("next-handler")
 
-    def test_a_sync_wrapper_over_a_coroutine_is_awaited(
+    async def test_a_sync_wrapper_over_a_coroutine_is_awaited(
         self, registry: HandlerRegistry
     ) -> None:
         done: list[str] = []
@@ -404,15 +404,15 @@ class TestDispatch:
             done.append(event.name)
 
         realtime.on("lobby", "typing")(_shared(typing))
-        assert _send("lobby", "typing") is True
+        assert await _send("lobby", "typing") is True
         assert done == ["typing"]
 
-    def test_an_object_with_an_async_call_runs_on_the_loop(
+    async def test_an_object_with_an_async_call_runs_on_the_loop(
         self, registry: HandlerRegistry
     ) -> None:
         handler = _Calling()
         realtime.on("lobby", "typing")(handler)
-        assert _send("lobby", "typing") is True
+        assert await _send("lobby", "typing") is True
         assert handler.threads == [threading.main_thread()]
 
     def test_the_decorator_returns_the_function(
@@ -421,27 +421,27 @@ class TestDispatch:
         assert realtime.on("lobby", "x")(_first) is _first
         assert [entry.handler for entry in registry] == [_first]
 
-    def test_the_signal_names_the_handler_and_the_upstream(
+    async def test_the_signal_names_the_handler_and_the_upstream(
         self, registry: HandlerRegistry
     ) -> None:
         realtime.on("lobby", "cursor")(_first)
         with capture_signals(upstream_received) as recorder:
-            _send("lobby", "cursor", 1)
+            await _send("lobby", "cursor", 1)
         [event] = recorder.events
         assert event.sender is _first
         assert event.kwargs["upstream"].data == 1
 
-    def test_the_signal_names_a_handler_without_weak_references(
+    async def test_the_signal_names_a_handler_without_weak_references(
         self, registry: HandlerRegistry
     ) -> None:
         handler = _Slotted()
         realtime.on("lobby", "cursor")(handler)
         with capture_signals(upstream_received) as recorder:
-            assert _send("lobby", "cursor") is True
+            assert await _send("lobby", "cursor") is True
         [event] = recorder.events
         assert event.sender is handler
 
-    def test_a_handler_error_reaches_the_caller(
+    async def test_a_handler_error_reaches_the_caller(
         self, registry: HandlerRegistry
     ) -> None:
         @realtime.on("lobby", "boom")
@@ -449,7 +449,7 @@ class TestDispatch:
             raise LookupError(event.name)
 
         with pytest.raises(LookupError, match="boom"):
-            _send("lobby", "boom")
+            await _send("lobby", "boom")
 
 
 async def _quiet(upstream: Upstream) -> None:
@@ -469,7 +469,7 @@ async def _held(pool: HandlerPool) -> PoolThread:
 class TestPoolThreads:
     """A sync handler holds a handler pool thread until it returns."""
 
-    def test_a_sync_route_claims_a_thread_when_called_without_one(
+    async def test_a_sync_route_claims_a_thread_when_called_without_one(
         self, one_thread: HandlerPool
     ) -> None:
         threads: list[str] = []
@@ -477,66 +477,54 @@ class TestPoolThreads:
         def typing(event: Upstream) -> None:
             threads.append(threading.current_thread().name)
 
-        asyncio.run(EventRoute.bind("lobby", "typing", typing)(_upstream()))
+        await EventRoute.bind("lobby", "typing", typing)(_upstream())
         assert threads[0].startswith("next-handler")
-        until(lambda: one_thread.busy == 0)
+        await until_loop(lambda: one_thread.busy == 0)
 
-    def test_a_full_pool_queues_the_event_before_its_signal(
+    async def test_a_full_pool_queues_the_event_before_its_signal(
         self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         realtime.on("lobby", "typing")(_first)
+        held = await _held(one_thread)
+        with capture_signals(upstream_received) as recorder:
+            task = asyncio.create_task(dispatch(_upstream()))
+            await asyncio.sleep(QUIET)
+            assert len(recorder) == 0
+            held.give()
+            assert await task is True
+        assert len(recorder) == 1
+        await until_loop(lambda: one_thread.busy == 0)
 
-        async def scenario() -> list[object]:
-            held = await _held(one_thread)
-            with capture_signals(upstream_received) as recorder:
-                task = asyncio.create_task(dispatch(_upstream()))
-                await asyncio.sleep(QUIET)
-                assert len(recorder) == 0
-                held.give()
-                assert await task is True
-            return list(recorder)
-
-        assert len(asyncio.run(scenario())) == 1
-        until(lambda: one_thread.busy == 0)
-
-    def test_an_async_handler_takes_no_thread(
+    async def test_an_async_handler_takes_no_thread(
         self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         realtime.on("lobby", "typing")(_quiet)
-
-        async def scenario() -> bool:
-            held = await _held(one_thread)
-            try:
-                return await dispatch(_upstream())
-            finally:
-                held.give()
-
-        assert asyncio.run(scenario()) is True
+        held = await _held(one_thread)
+        try:
+            assert await dispatch(_upstream()) is True
+        finally:
+            held.give()
 
     @pytest.mark.parametrize("handler", [_first, _quiet], ids=["sync", "async"])
-    def test_a_cancel_during_the_signal_gives_the_thread_back(
+    async def test_a_cancel_during_the_signal_gives_the_thread_back(
         self, registry: HandlerRegistry, one_thread: HandlerPool, handler: Handler
     ) -> None:
         realtime.on("lobby", "typing")(handler)
+        heard = asyncio.Event()
 
-        async def scenario() -> None:
-            heard = asyncio.Event()
+        async def stall(**kwargs: object) -> None:
+            heard.set()
+            await asyncio.Event().wait()
 
-            async def stall(**kwargs: object) -> None:
-                heard.set()
-                await asyncio.Event().wait()
-
-            upstream_received.connect(stall, sender=handler, weak=False)
-            try:
-                task = asyncio.create_task(dispatch(_upstream()))
-                await heard.wait()
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            finally:
-                upstream_received.disconnect(stall, sender=handler)
-
-        asyncio.run(scenario())
+        upstream_received.connect(stall, sender=handler, weak=False)
+        try:
+            task = asyncio.create_task(dispatch(_upstream()))
+            await heard.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            upstream_received.disconnect(stall, sender=handler)
         assert one_thread.busy == 0
 
     @pytest.mark.parametrize(
@@ -549,7 +537,7 @@ class TestPoolThreads:
     ) -> None:
         assert EventRoute.bind("lobby", "typing", handler).pooled is False
 
-    def test_a_sync_handler_returning_a_coroutine_is_awaited(
+    async def test_a_sync_handler_returning_a_coroutine_is_awaited(
         self, one_thread: HandlerPool
     ) -> None:
         done: list[str] = []
@@ -561,12 +549,12 @@ class TestPoolThreads:
             return finish(event)
 
         route = EventRoute.bind("lobby", "typing", typing)
-        asyncio.run(route(_upstream()))
+        await route(_upstream())
         assert route.pooled is True
         assert done == ["typing"]
-        until(lambda: one_thread.busy == 0)
+        await until_loop(lambda: one_thread.busy == 0)
 
-    def test_a_cancelled_handler_keeps_its_thread_until_it_returns(
+    async def test_a_cancelled_handler_keeps_its_thread_until_it_returns(
         self, registry: HandlerRegistry, one_thread: HandlerPool
     ) -> None:
         entered = threading.Event()
@@ -578,17 +566,14 @@ class TestPoolThreads:
             release.wait(5)
             raise LookupError(event.name)
 
-        async def scenario() -> None:
-            task = asyncio.create_task(dispatch(_upstream()))
-            assert await asyncio.to_thread(entered.wait, 5)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert one_thread.busy == 1
-            release.set()
-            await until_loop(lambda: one_thread.busy == 0)
-
-        asyncio.run(scenario())
+        task = asyncio.create_task(dispatch(_upstream()))
+        assert await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert one_thread.busy == 1
+        release.set()
+        await until_loop(lambda: one_thread.busy == 0)
 
 
 class TestModules:

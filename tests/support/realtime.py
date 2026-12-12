@@ -129,11 +129,13 @@ class LiveStreams(SignalRecorder):
         """Record both stream signals."""
         super().__init__(stream_subscribed, stream_unsubscribed)
 
-    def live(self, topic: str | None = None) -> int:
-        """Return how many streams, on `topic` when given, are still subscribed."""
+    def live(self, topic: str | None = None, *, of: object = None) -> int:
+        """Return how many streams, on `topic` and being `of` when given, stay live."""
         count = 0
         for event in self.events:
-            if topic is None or topic in event.kwargs["topics"]:
+            if (topic is None or topic in event.kwargs["topics"]) and (
+                of is None or event.kwargs["connection"] is of
+            ):
                 count += 1 if event.signal is stream_subscribed else -1
         return count
 

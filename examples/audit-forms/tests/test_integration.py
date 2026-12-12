@@ -11,6 +11,7 @@ from access.models import (
     AuditEntry,
     AuditEntryQuerySet,
 )
+from access.services import create_access_request
 from django.core.cache import caches
 from django.core.checks import run_checks
 from django.core.management import call_command
@@ -97,6 +98,23 @@ def submitted_request(next_client) -> AccessRequest:
     return AccessRequest.objects.get()
 
 
+@pytest.fixture()
+def unfiled_request() -> AccessRequest:
+    return _unfiled_request()
+
+
+@pytest.fixture()
+def service_filed_request() -> AccessRequest:
+    return create_access_request(
+        full_name="Grace Hopper",
+        email="grace@example.com",
+        team="Compilers",
+        project_slug="compilers",
+        reason="docs",
+        expires_in_days=3,
+    )
+
+
 LOG_URL = "/admin/audit/"
 LOG_ZONES = "audit-rows,audit-rows-more,audit-rows-less,audit-totals"
 OLDER = "Show older rows"
@@ -104,6 +122,7 @@ NEWER = "Show newer rows"
 
 _ROW_KEY = re.compile(r'<tr data-audit-row data-next-key="(\d+)"')
 _HREF = re.compile(r'href="([^"]*)"')
+_POLL = re.compile(r'data-next-poll="([^"]*)"')
 _LOG_ZONE = r'<div data-next-zone="audit-rows-{}"[^>]*>([\s\S]*?)</div>'
 
 
@@ -1288,7 +1307,6 @@ class TestAuditPeek:
         html = envelope.html_for_zone("audit-peek")
         assert "data-audit-peek" in html
         assert "Ada Lovelace" in html
-        assert 'data-next-poll="5000"' in html
         assert "data-audit-table" not in html
         assert [op["title"] for op in _meta_ops(response)] == [
             f"Audit peek · Request #{pk} · next.dj audit"
@@ -1342,6 +1360,23 @@ class TestAuditPeek:
         )
         html = envelope_of(response).html_for_zone("audit-peek-entries")
         assert "No rows linked yet" in html
+
+    @pytest.mark.parametrize("zone", ["audit-peek", "audit-peek-entries"])
+    @pytest.mark.parametrize(
+        ("trail", "intervals"),
+        [
+            pytest.param("unfiled_request", ["5000"], id="empty"),
+            pytest.param("service_filed_request", ["5000"], id="receipt"),
+            pytest.param("submitted_request", [], id="final-dispatch"),
+        ],
+    )
+    def test_the_entries_poll_until_the_final_dispatch_is_linked(
+        self, next_client, request, zone: str, trail: str, intervals: list[str]
+    ) -> None:
+        access_request = request.getfixturevalue(trail)
+        response = next_client.get_zones(f"/request/{access_request.pk}/audit/", zone)
+        html = envelope_of(response).html_for_zone(zone)
+        assert _POLL.findall(html) == intervals
 
     def test_an_unknown_zone_is_a_400(
         self, next_client, submitted_request: AccessRequest

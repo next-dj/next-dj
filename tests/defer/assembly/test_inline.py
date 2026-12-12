@@ -15,6 +15,7 @@ from next.diagnostics import (
     watch_degraded,
 )
 from tests.support.boundaries import make_call, make_job, open_session, piece_at
+from tests.support.logs import logged
 
 
 def _ready(html: str, **kwargs: object) -> Rendered:
@@ -147,7 +148,7 @@ class TestAssemble:
             html = assemble(stale, [], None, response_id="1111beef")
             assemble(_wrapper("b-1111beef-0"), [], None, response_id="1111beef")
         assert html == stale
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer")
         assert "{% cache %}, captured it" in record.getMessage()
 
     def test_a_failure_degrades(self) -> None:

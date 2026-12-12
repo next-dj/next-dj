@@ -28,8 +28,9 @@ from next.diagnostics import (
     watch_degraded,
     watch_request,
 )
-from next.testing import override_next_settings
+from next.testing import ManualClock, override_next_settings
 from next.utils import exception_response
+from tests.support.logs import logged
 
 
 class _Backend:
@@ -43,27 +44,25 @@ def _raise(error: Exception = _BOOM) -> list[int]:
     raise error
 
 
-class _Clock:
-    """A monotonic clock a test moves by hand."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 @pytest.fixture()
-def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
-    """Replace the clock the failure logs read with one the test moves."""
-    held = _Clock()
-    monkeypatch.setattr("next.diagnostics.monotonic", held)
-    return held
+def clock() -> Iterator[ManualClock]:
+    with ManualClock() as held:
+        yield held
 
 
 @pytest.fixture()
 def log() -> BackendReadLog:
     return BackendReadLog(logging.getLogger("next.tests.diagnostics"))
+
+
+def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """Return the records of the logger the logs under test write to."""
+    return logged(caplog, "next.tests.diagnostics")
+
+
+def _count(caplog: pytest.LogCaptureFixture, text: str) -> int:
+    """Count the messages of that logger holding `text`."""
+    return sum(text in record.getMessage() for record in _records(caplog))
 
 
 class TestBackendReadLog:
@@ -102,7 +101,7 @@ class TestBackendReadLog:
 
         assert answer == []
         assert "reported watched trees of the wrong type" in caplog.text
-        assert caplog.records[0].exc_info is None
+        assert _records(caplog)[0].exc_info is None
 
     def test_a_raising_check_counts_as_a_failing_read(
         self, log: BackendReadLog, caplog: pytest.LogCaptureFixture
@@ -123,7 +122,7 @@ class TestBackendReadLog:
             for _ in range(3):
                 log.read(_Backend(), "watched trees", _raise, valid=bool, default=[])
 
-        assert caplog.text.count("failed to report its watched trees") == 1
+        assert _count(caplog, "failed to report its watched trees") == 1
 
     def test_the_same_malformed_answer_is_reported_once(
         self, log: BackendReadLog, caplog: pytest.LogCaptureFixture
@@ -139,7 +138,7 @@ class TestBackendReadLog:
                 )
 
         assert answer == []
-        assert caplog.text.count("reported watched trees of the wrong type") == 1
+        assert _count(caplog, "reported watched trees of the wrong type") == 1
 
     def test_another_subject_of_one_source_reports_again(
         self, log: BackendReadLog, caplog: pytest.LogCaptureFixture
@@ -148,7 +147,7 @@ class TestBackendReadLog:
             log.read(_Backend(), "watched trees", _raise, valid=bool, default=[])
             log.read(_Backend(), "page roots", _raise, valid=bool, default=[])
 
-        assert caplog.text.count("failed to report its") == 2
+        assert _count(caplog, "failed to report its") == 2
 
     def test_a_reconfigure_re_arms_the_diagnostic(
         self, log: BackendReadLog, caplog: pytest.LogCaptureFixture
@@ -158,20 +157,21 @@ class TestBackendReadLog:
             next_framework_settings.reload()
             log.read(_Backend(), "watched trees", _raise, valid=bool, default=[])
 
-        assert caplog.text.count("failed to report its watched trees") == 2
+        assert _count(caplog, "failed to report its watched trees") == 2
 
     def test_a_failure_that_keeps_failing_is_reported_after_the_quiet_period(
-        self, log: BackendReadLog, clock: _Clock, caplog: pytest.LogCaptureFixture
+        self, log: BackendReadLog, clock: ManualClock, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.ERROR, logger="next.tests.diagnostics"):
             for _ in range(3):
                 log.read(_Backend(), "watched trees", _raise, valid=bool, default=[])
-            clock.now += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             log.read(_Backend(), "watched trees", _raise, valid=bool, default=[])
 
-        assert [record.suppressed for record in caplog.records] == [0, 2]
-        assert "occurred 2 more times" in caplog.records[1].getMessage()
-        assert caplog.records[1].exc_info is not None
+        records = _records(caplog)
+        assert [record.suppressed for record in records] == [0, 2]
+        assert "occurred 2 more times" in records[1].getMessage()
+        assert records[1].exc_info is not None
 
 
 @pytest.fixture()
@@ -198,8 +198,8 @@ class TestFailureLog:
             second = _contained(failures, "items")
 
         assert first == second == "fallback"
-        assert caplog.text.count("items() in sitemap.py raised") == 1
-        assert caplog.records[0].exc_info is not None
+        assert _count(caplog, "items() in sitemap.py raised") == 1
+        assert _records(caplog)[0].exc_info is not None
 
     def test_debug_reraises_with_the_source_as_a_note(
         self, failures: FailureLog, settings
@@ -233,7 +233,7 @@ class TestFailureLog:
             next_framework_settings.reload()
             _contained(failures, "items")
 
-        assert caplog.text.count("items() in sitemap.py raised") == 2
+        assert _count(caplog, "items() in sitemap.py raised") == 2
 
     def test_warn_reports_once_per_key(
         self, failures: FailureLog, caplog: pytest.LogCaptureFixture
@@ -243,7 +243,7 @@ class TestFailureLog:
             failures.warn("a", "missing %s", "x.js")
             failures.warn("b", "missing %s", "y.js")
 
-        assert caplog.text.count("missing x.js") == 1
+        assert _count(caplog, "missing x.js") == 1
         assert "missing y.js" in caplog.text
 
     def test_an_intended_exception_propagates_in_production(
@@ -258,7 +258,7 @@ class TestFailureLog:
         ):
             _contained(failures, "items", Http404())
 
-        assert caplog.records == []
+        assert _records(caplog) == []
         assert degraded() is False
 
     def test_a_malformed_multipart_body_keeps_the_django_400(
@@ -277,7 +277,7 @@ class TestFailureLog:
         ):
             request.POST.get("name")
 
-        assert caplog.records == []
+        assert _records(caplog) == []
         assert degraded() is False
         assert exception_response(request, info.value).status_code == 400
 
@@ -293,7 +293,9 @@ class TestFailureLog:
         ):
             _raise(Http404())
 
-        assert [record.getMessage() for record in caplog.records] == ["items() raised"]
+        assert [record.getMessage() for record in _records(caplog)] == [
+            "items() raised"
+        ]
         assert degraded() is True
         watch_degraded()
 
@@ -333,7 +335,7 @@ class TestFailureLog:
         ):
             _raise()
 
-        assert caplog.records == []
+        assert _records(caplog) == []
 
     def test_a_base_exception_always_propagates(
         self, failures: FailureLog, settings
@@ -357,7 +359,7 @@ class TestFailureLog:
                     _raise(error)
         watch_degraded()
 
-        assert [record.getMessage() for record in caplog.records] == [
+        assert [record.getMessage() for record in _records(caplog)] == [
             "items() raised boom"
         ]
 
@@ -394,23 +396,23 @@ class TestQuietPeriod:
     def test_repeats_within_the_period_stay_quiet(
         self,
         failures: FailureLog,
-        clock: _Clock,
+        clock: ManualClock,
         caplog: pytest.LogCaptureFixture,
         settings,
     ) -> None:
         settings.DEBUG = False
         with caplog.at_level(logging.ERROR, logger="next.tests.diagnostics"):
             _contained(failures, "items")
-            clock.now += QUIET_PERIOD - 1
+            clock.advance(QUIET_PERIOD - 1)
             _contained(failures, "items")
 
-        assert len(caplog.records) == 1
-        assert caplog.records[0].suppressed == 0
+        (record,) = _records(caplog)
+        assert record.suppressed == 0
 
     def test_the_first_repeat_after_the_period_carries_the_count(
         self,
         failures: FailureLog,
-        clock: _Clock,
+        clock: ManualClock,
         caplog: pytest.LogCaptureFixture,
         settings,
     ) -> None:
@@ -418,40 +420,41 @@ class TestQuietPeriod:
         with caplog.at_level(logging.ERROR, logger="next.tests.diagnostics"):
             for _ in range(4):
                 _contained(failures, "items")
-            clock.now += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             _contained(failures, "items")
             _contained(failures, "items")
 
-        assert [record.suppressed for record in caplog.records] == [0, 3]
-        assert caplog.records[1].getMessage() == (
+        records = _records(caplog)
+        assert [record.suppressed for record in records] == [0, 3]
+        assert records[1].getMessage() == (
             "items() in sitemap.py raised The same failure occurred 3 more times "
             "since it was last logged."
         )
-        assert caplog.records[1].exc_info is not None
+        assert records[1].exc_info is not None
 
     def test_a_repeat_after_a_silent_period_carries_no_count(
-        self, failures: FailureLog, clock: _Clock, caplog: pytest.LogCaptureFixture
+        self, failures: FailureLog, clock: ManualClock, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING, logger="next.tests.diagnostics"):
             failures.warn("a", "missing %s", "x.js")
-            clock.now += QUIET_PERIOD * 3
+            clock.advance(QUIET_PERIOD * 3)
             failures.warn("a", "missing %s", "x.js")
 
-        assert [record.getMessage() for record in caplog.records] == [
+        assert [record.getMessage() for record in _records(caplog)] == [
             "missing x.js",
             "missing x.js",
         ]
 
     def test_a_message_without_arguments_keeps_its_percent_sign(
-        self, failures: FailureLog, clock: _Clock, caplog: pytest.LogCaptureFixture
+        self, failures: FailureLog, clock: ManualClock, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING, logger="next.tests.diagnostics"):
             failures.warn("a", "100% of x.js is missing")
             failures.warn("a", "100% of x.js is missing")
-            clock.now += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             failures.warn("a", "100% of x.js is missing")
 
-        assert caplog.records[1].getMessage() == (
+        assert _records(caplog)[1].getMessage() == (
             "100% of x.js is missing The same failure occurred 1 more times since it "
             "was last logged."
         )
@@ -462,12 +465,12 @@ class TestQuietPeriod:
         with caplog.at_level(logging.ERROR, logger="next.tests.diagnostics"):
             failures.emit(logging.ERROR, "a", "failed %s", ("x",), extra={"tag": 1})
 
-        (record,) = caplog.records
+        (record,) = _records(caplog)
         assert record.tag == 1
         assert record.suppressed == 0
 
     def test_a_quiet_level_logs_each_left_out_occurrence(
-        self, failures: FailureLog, clock: _Clock, caplog: pytest.LogCaptureFixture
+        self, failures: FailureLog, clock: ManualClock, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.DEBUG, logger="next.tests.diagnostics"):
             for tag in (1, 2, 3):
@@ -480,20 +483,21 @@ class TestQuietPeriod:
                     extra={"tag": tag},
                     quiet=logging.DEBUG,
                 )
-            clock.now += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             failures.emit(
                 logging.ERROR, "a", "failed %s", ("x",), extra={"tag": 4}, quiet=10
             )
 
-        assert [(r.levelno, r.tag) for r in caplog.records] == [
+        records = _records(caplog)
+        assert [(r.levelno, r.tag) for r in records] == [
             (logging.ERROR, 1),
             (logging.DEBUG, 2),
             (logging.DEBUG, 3),
             (logging.ERROR, 4),
         ]
-        assert caplog.records[1].getMessage() == "failed x"
-        assert caplog.records[1].exc_info is not None
-        assert caplog.records[3].getMessage() == (
+        assert records[1].getMessage() == "failed x"
+        assert records[1].exc_info is not None
+        assert records[3].getMessage() == (
             "failed x The same failure occurred 2 more times since it was last logged."
         )
 
@@ -504,14 +508,14 @@ class TestQuietPeriod:
             failures.emit(logging.ERROR, "a", "failed", ())
             failures.emit(logging.ERROR, "a", "failed", ())
 
-        assert len(caplog.records) == 1
+        assert len(_records(caplog)) == 1
 
     def test_first_failure_answers_at_the_same_rate(
-        self, failures: FailureLog, clock: _Clock
+        self, failures: FailureLog, clock: ManualClock
     ) -> None:
         answers = [failures.first_failure("a", "serves")]
         answers.append(failures.first_failure("a", "serves"))
-        clock.now += QUIET_PERIOD
+        clock.advance(QUIET_PERIOD)
         answers.append(failures.first_failure("a", "serves"))
         answers.append(failures.first_failure("a", "serves"))
 
@@ -539,8 +543,8 @@ class TestResetFailureLogs:
             first.warn("a", "missing %s", "x.js")
             second.warn("a", "missing %s", "y.js")
 
-        assert caplog.text.count("missing x.js") == 2
-        assert caplog.text.count("missing y.js") == 2
+        assert _count(caplog, "missing x.js") == 2
+        assert _count(caplog, "missing y.js") == 2
 
 
 class TestDegraded:

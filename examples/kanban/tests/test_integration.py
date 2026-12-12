@@ -1,6 +1,6 @@
-import asyncio
 import base64
 import re
+from collections.abc import Iterator
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -30,13 +30,13 @@ from next.testing import (
     NextClient,
     SseReader,
     WebSocketCommunicator,
+    aissue_socket_ticket,
     assert_metadata,
     capture_published,
     envelope_of,
     find_anchor,
     find_form,
     init_payload,
-    issue_socket_ticket,
     memory_broker,
     override_websocket_mount,
 )
@@ -1090,20 +1090,32 @@ class TestReleasedSocket:
         assert (op["name"], op["detail"]) == ("board:released", {"from": "gone"})
 
 
-@pytest.mark.django_db(transaction=True)
-def test_a_dragging_event_over_the_socket_reaches_the_board(demo_data: None) -> None:
+@pytest.fixture()
+def dragged(demo_data: None) -> tuple[Card, str]:
     board = Board.objects.get(slug="engineering-roadmap")
-    card = Card.objects.filter(column__board=board).first()
-    topic = board_topic(board.pk)
-    ticket = issue_socket_ticket(
+    return Card.objects.filter(column__board=board).first(), board_topic(board.pk)
+
+
+@pytest.fixture()
+def mounted() -> Iterator[None]:
+    with override_websocket_mount(), memory_broker():
+        yield
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("mounted")
+async def test_a_dragging_event_over_the_socket_reaches_the_board(
+    dragged: tuple[Card, str],
+) -> None:
+    card, topic = dragged
+    ticket = await aissue_socket_ticket(
         (topic,), authorizer_ref="kanban.realtime.can_watch_board"
     )
     headers = [(b"origin", b"http://testserver"), (b"host", b"testserver")]
     headers.append(ticket.cookie)
-
-    async def scenario() -> tuple[object, str]:
-        app = realtime.application(get_asgi_application())
-        communicator = WebSocketCommunicator(app, "/_next/ws/", headers, timeout=5)
+    app = realtime.application(get_asgi_application())
+    communicator = WebSocketCommunicator(app, "/_next/ws/", headers, timeout=5)
+    with capture_published(topic) as published:
         connected, _ = await communicator.connect()
         assert connected
         hello = await communicator.subscribe(ticket)
@@ -1111,14 +1123,7 @@ def test_a_dragging_event_over_the_socket_reaches_the_board(demo_data: None) -> 
             topic, "dragging", {"card": card.pk, "active": True}
         )
         await communicator.disconnect()
-        return ack, hello["connection"]
-
-    with (
-        override_websocket_mount(),
-        memory_broker(),
-        capture_published(topic) as published,
-    ):
-        ack, connection = asyncio.run(scenario())
+    connection = hello["connection"]
     assert ack is None
     drag, release = (m.envelope.as_dict()["ops"][0] for m in published.messages)
     assert drag["detail"]["from"] == connection

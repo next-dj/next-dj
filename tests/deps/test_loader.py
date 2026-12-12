@@ -2,7 +2,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import Context, ContextVar, copy_context
@@ -30,9 +30,11 @@ from next.deps.objects import visible_rows
 from next.deps.runner import run_isolated, segment_runner
 from next.deps.scope import RequestScope
 from next.deps.signals import batch_finished, batch_started
-from next.testing import make_resolution_context
+from next.testing import ManualClock, make_resolution_context
+from next.transactions.connections import close_connections
 from tests.support.deps import counted
 from tests.support.errors import BackendDownError, HaltError
+from tests.support.waits import until_loop
 
 
 CLOSED = "scope is closed"
@@ -69,18 +71,14 @@ def scoped() -> RequestScope:
     return scope
 
 
-def run_request(scenario, *, runner=None, opened=False):
-    """Run `scenario` on a loop as one request, routing segments through `runner`."""
-
-    async def request():
-        scope = scoped()
-        if runner is not None:
-            segment_runner.set(runner)
-        if opened:
-            open_loaders(scope, ContextSnapshot(copy_context()))
-        return await scenario()
-
-    return asyncio.run(request())
+def open_request(*, runner=None, opened=False) -> RequestScope:
+    """Open one request on the running loop, routing segments through `runner`."""
+    scope = scoped()
+    if runner is not None:
+        segment_runner.set(runner)
+    if opened:
+        open_loaders(scope, ContextSnapshot(copy_context()))
+    return scope
 
 
 class LostRace:
@@ -159,29 +157,17 @@ def unstoppable_runner(reached: asyncio.Event, release: asyncio.Event):
     return unstoppable
 
 
-def _with_request_local[**P, R](
-    call: Callable[P, R], *args: P.args, **kwargs: P.kwargs
-) -> R:
-    """Call `call` after the request set `request_local`, as a middleware would."""
-    request_local.value = "set"
-    return call(*args, **kwargs)
-
-
-def _load_on_a_pool(loader: Loader[int, object]) -> Callable[[], Awaitable[object]]:
-    """Return a scenario loading key 2 from a pool thread that claims the batch."""
-
-    async def scenario() -> object:
-        scope = request_memo.get().scope
-        with ThreadPoolExecutor(1) as pool:
-            load = sync_to_async(
-                partial(loader.load_sync, 2), thread_sensitive=False, executor=pool
-            )
-            try:
-                return await asyncio.wait_for(load(), WAIT)
-            finally:
-                await scope.close()
-
-    return scenario
+async def _load_on_a_pool(loader: Loader[int, object]) -> object:
+    """Load key 2 from a pool thread that claims the batch, in a request opened here."""
+    scope = open_request(opened=True)
+    with ThreadPoolExecutor(1) as pool:
+        load = sync_to_async(
+            partial(loader.load_sync, 2), thread_sensitive=False, executor=pool
+        )
+        try:
+            return await asyncio.wait_for(load(), WAIT)
+        finally:
+            await scope.close()
 
 
 def on_threads(pool: ThreadPoolExecutor, *calls: Callable[[], object]):
@@ -230,32 +216,27 @@ def cycle_of(call: Callable[[], object]) -> object:
 class TestBatching:
     """The keys of one request gather into as few batch calls as the limits allow."""
 
-    def test_concurrent_loads_share_one_batch(self) -> None:
+    async def test_concurrent_loads_share_one_batch(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls))
-
-        async def scenario():
-            return await asyncio.gather(*(loader.load(key) for key in (1, 2, 3)))
-
-        assert run_request(scenario, runner=inline, opened=True) == [10, 20, 30]
+        open_request(runner=inline, opened=True)
+        found = await asyncio.gather(*(loader.load(key) for key in (1, 2, 3)))
+        assert found == [10, 20, 30]
         assert calls == [[1, 2, 3]]
 
-    def test_loads_from_the_loop_and_from_threads_share_one_batch(self) -> None:
+    async def test_loads_from_the_loop_and_from_threads_share_one_batch(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=6, window=3600)
-
-        async def scenario():
-            threaded = (partial(loader.load_sync, key) for key in (4, 5, 6))
-            with ThreadPoolExecutor(3) as pool:
-                return await asyncio.gather(
-                    *on_threads(pool, *threaded),
-                    *(loader.load(key) for key in (1, 2, 3)),
-                )
-
-        assert run_request(scenario, runner=on_thread) == [40, 50, 60, 10, 20, 30]
+        open_request(runner=on_thread)
+        threaded = (partial(loader.load_sync, key) for key in (4, 5, 6))
+        with ThreadPoolExecutor(3) as pool:
+            found = await asyncio.gather(
+                *on_threads(pool, *threaded), *(loader.load(key) for key in (1, 2, 3))
+            )
+        assert found == [40, 50, 60, 10, 20, 30]
         assert [sorted(keys) for keys in calls] == [[1, 2, 3, 4, 5, 6]]
 
-    def test_a_blocking_segment_loads_in_the_batch_of_its_request(self) -> None:
+    async def test_a_blocking_segment_loads_in_the_batch_of_its_request(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=3, window=3600)
 
@@ -263,83 +244,73 @@ class TestBatching:
             assert request_memo.get() is None
             return loader.load_sync(3)
 
-        async def scenario():
-            return await asyncio.gather(
-                loader.load(1),
-                loader.load(2),
-                run_isolated(fill, make_resolution_context()),
-            )
-
-        assert run_request(scenario, runner=on_thread) == [10, 20, 30]
+        open_request(runner=on_thread)
+        found = await asyncio.gather(
+            loader.load(1),
+            loader.load(2),
+            run_isolated(fill, make_resolution_context()),
+        )
+        assert found == [10, 20, 30]
         assert [sorted(keys) for keys in calls] == [[1, 2, 3]]
 
-    def test_a_full_batch_closes_and_the_waiting_job_closes_the_rest(self) -> None:
+    async def test_a_full_batch_closes_and_the_waiting_job_closes_the_rest(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=2, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            with counted(scope, time.monotonic() + WAIT):
-                return await asyncio.gather(*(loader.load(key) for key in range(5)))
-
-        assert run_request(scenario, runner=inline, opened=True) == [0, 10, 20, 30, 40]
+        scope = open_request(runner=inline, opened=True)
+        with counted(scope, time.monotonic() + WAIT):
+            found = await asyncio.gather(*(loader.load(key) for key in range(5)))
+        assert found == [0, 10, 20, 30, 40]
         assert calls == [[0, 1], [2, 3], [4]]
 
-    def test_the_window_closes_a_batch_its_delay_after_the_first_key(
+    async def test_the_window_closes_a_batch_its_delay_after_the_first_key(
         self, monkeypatch
     ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls))
+        open_request(runner=inline, opened=True)
+        loop = asyncio.get_running_loop()
+        armed: list[tuple[float, Callable[..., object], tuple[object, ...]]] = []
+        ready = asyncio.Event()
+        real = loop.call_later
 
-        async def scenario():
-            loop = asyncio.get_running_loop()
-            armed: list[tuple[float, Callable[..., object], tuple[object, ...]]] = []
-            ready = asyncio.Event()
-            real = loop.call_later
+        def call_later(delay, callback, *args, **kwargs):
+            armed.append((delay, callback, args))
+            ready.set()
+            return real(3600, callback, *args, **kwargs)
 
-            def call_later(delay, callback, *args, **kwargs):
-                armed.append((delay, callback, args))
-                ready.set()
-                return real(3600, callback, *args, **kwargs)
-
-            monkeypatch.setattr(loop, "call_later", call_later)
-            pending = [asyncio.create_task(loader.load(key)) for key in (1, 2)]
-            await ready.wait()
-            assert calls == []
-            [(delay, close, args)] = armed
-            close(*args)
-            return delay, await asyncio.gather(*pending)
-
-        assert run_request(scenario, runner=inline, opened=True) == (0.001, [10, 20])
+        monkeypatch.setattr(loop, "call_later", call_later)
+        pending = [asyncio.create_task(loader.load(key)) for key in (1, 2)]
+        await ready.wait()
+        assert calls == []
+        [(delay, close, args)] = armed
+        close(*args)
+        assert delay == 0.001
+        assert await asyncio.gather(*pending) == [10, 20]
         assert calls == [[1, 2]]
 
-    def test_duplicate_keys_are_sent_once(self) -> None:
+    async def test_duplicate_keys_are_sent_once(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls))
-
-        async def scenario():
-            return await asyncio.gather(loader.load(1), loader.load(1), loader.load(2))
-
-        assert run_request(scenario, runner=inline) == [10, 10, 20]
+        open_request(runner=inline)
+        found = await asyncio.gather(loader.load(1), loader.load(1), loader.load(2))
+        assert found == [10, 10, 20]
         assert calls == [[1, 2]]
 
-    def test_two_requests_never_share_a_batch(self) -> None:
+    async def test_two_requests_never_share_a_batch(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
 
         async def request():
-            scope = scoped()
-            segment_runner.set(inline)
+            scope = open_request(runner=inline)
             with counted(scope, time.monotonic() + WAIT):
                 return await asyncio.gather(loader.load(1), loader.load(2))
 
-        async def scenario():
-            return await asyncio.gather(request(), request())
-
-        assert asyncio.run(scenario()) == [[10, 20], [10, 20]]
+        assert await asyncio.gather(request(), request()) == [[10, 20], [10, 20]]
         assert calls == [[1, 2], [1, 2]]
 
-    def test_layers_and_their_threads_join_the_batches_of_the_root(self) -> None:
+    async def test_layers_and_their_threads_join_the_batches_of_the_root(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=4, window=3600)
 
@@ -351,18 +322,15 @@ class TestBatching:
             request_memo.set(RequestMemo(scope))
             return await loader.load(key)
 
-        async def scenario():
-            root = scoped()
-            segment_runner.set(on_thread)
-            with ThreadPoolExecutor(1) as pool:
-                return await asyncio.gather(
-                    through(root.layer(), 1),
-                    through(root.layer(), 2),
-                    *on_threads(pool, partial(on_layer, root.layer(), 3)),
-                    through(root, 4),
-                )
-
-        assert asyncio.run(scenario()) == [10, 20, 30, 40]
+        root = open_request(runner=on_thread)
+        with ThreadPoolExecutor(1) as pool:
+            found = await asyncio.gather(
+                through(root.layer(), 1),
+                through(root.layer(), 2),
+                *on_threads(pool, partial(on_layer, root.layer(), 3)),
+                through(root, 4),
+            )
+        assert found == [10, 20, 30, 40]
         assert [sorted(keys) for keys in calls] == [[1, 2, 3, 4]]
 
     def test_unset_limits_follow_the_loader_settings(self) -> None:
@@ -400,151 +368,135 @@ class TestBatching:
         with pytest.raises(TypeError, match="an async generator yields them"):
             Loader(fetch)
 
-    def test_an_async_batch_behind_a_partial_awaits(self) -> None:
+    async def test_an_async_batch_behind_a_partial_awaits(self) -> None:
         async def fetch(scale, keys):
             return [key * scale for key in keys]
 
         loader = Loader(partial(fetch, 3))
-
-        async def scenario():
-            return await loader.load(2)
-
         assert loader.awaits
-        assert run_request(scenario) == 6
+        open_request()
+        assert await loader.load(2) == 6
 
 
 class TestCountedJobs:
     """A batch closes once every counted job of the request waits on a key or left."""
 
-    def test_a_batch_stays_open_while_a_counted_job_still_runs(self) -> None:
+    async def test_a_batch_stays_open_while_a_counted_job_still_runs(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
+        scope = open_request(runner=inline)
+        go = asyncio.Event()
+        deadline = time.monotonic() + WAIT
 
-        async def scenario():
-            scope = request_memo.get().scope
-            go = asyncio.Event()
-            deadline = time.monotonic() + WAIT
+        async def job(key: int, gate: asyncio.Event | None = None) -> object:
+            with counted(scope, deadline):
+                if gate is not None:
+                    await gate.wait()
+                return await loader.load(key)
 
-            async def job(key: int, gate: asyncio.Event | None = None) -> object:
-                with counted(scope, deadline):
-                    if gate is not None:
-                        await gate.wait()
-                    return await loader.load(key)
-
-            first = asyncio.create_task(job(1))
-            third = asyncio.create_task(job(3))
-            second = asyncio.create_task(job(2, go))
-            for _ in range(5):
-                await next_turn()
-            held = list(calls)
-            go.set()
-            return held, await first, await second, await third
-
-        assert run_request(scenario, runner=inline) == ([], 10, 20, 30)
+        first = asyncio.create_task(job(1))
+        third = asyncio.create_task(job(3))
+        second = asyncio.create_task(job(2, go))
+        for _ in range(5):
+            await next_turn()
+        assert calls == []
+        go.set()
+        assert (await first, await second, await third) == (10, 20, 30)
         assert calls == [[1, 3, 2]]
 
     @pytest.mark.parametrize("ending", ["returns", "raises", "is cancelled"])
-    def test_a_job_ending_without_a_load_closes_the_batch(self, ending: str) -> None:
+    async def test_a_job_ending_without_a_load_closes_the_batch(
+        self, ending: str
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
+        scope = open_request(runner=inline)
+        go = asyncio.Event()
+        deadline = time.monotonic() + WAIT
 
-        async def scenario():
-            scope = request_memo.get().scope
-            go = asyncio.Event()
-            deadline = time.monotonic() + WAIT
+        async def loading() -> object:
+            with counted(scope, deadline):
+                return await loader.load(1)
 
-            async def loading() -> object:
-                with counted(scope, deadline):
-                    return await loader.load(1)
+        async def other() -> None:
+            with counted(scope, deadline):
+                await go.wait()
+                if ending == "raises":
+                    raise BackendDownError
 
-            async def other() -> None:
-                with counted(scope, deadline):
-                    await go.wait()
-                    if ending == "raises":
-                        raise BackendDownError
-
-            first = asyncio.create_task(loading())
-            second = asyncio.create_task(other())
-            for _ in range(5):
-                await next_turn()
-            held = list(calls)
-            if ending == "is cancelled":
-                second.cancel()
-            else:
-                go.set()
-            await asyncio.gather(second, return_exceptions=True)
-            return held, await first
-
-        assert run_request(scenario, runner=inline) == ([], 10)
+        first = asyncio.create_task(loading())
+        second = asyncio.create_task(other())
+        for _ in range(5):
+            await next_turn()
+        assert calls == []
+        if ending == "is cancelled":
+            second.cancel()
+        else:
+            go.set()
+        await asyncio.gather(second, return_exceptions=True)
+        assert await first == 10
         assert calls == [[1]]
 
-    def test_a_job_past_its_deadline_stops_holding_the_batch(self) -> None:
+    async def test_a_job_past_its_deadline_stops_holding_the_batch(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            stuck = asyncio.Event()
+        stuck = asyncio.Event()
+        with ManualClock() as clock:
+            scope = open_request(runner=inline)
 
             async def blocked() -> None:
-                with counted(scope, time.monotonic() + 0.05):
+                with counted(scope, 1.0):
                     await stuck.wait()
 
             async def loading() -> object:
-                with counted(scope, time.monotonic() + WAIT):
+                with counted(scope, 2.0):
                     return await loader.load(1)
 
             held = asyncio.create_task(blocked())
-            value = await asyncio.wait_for(loading(), WAIT)
+            pending = asyncio.ensure_future(loading())
+            await until_loop(lambda: clock.armed == (1.0, 2.0))
+            clock.advance(1.0)
+            assert await asyncio.wait_for(pending, WAIT) == 10
             assert not held.done()
             stuck.set()
             await held
-            return value
-
-        assert run_request(scenario, runner=inline) == 10
         assert calls == [[1]]
 
-    def test_a_waiting_job_past_its_deadline_holds_no_batch_open(self) -> None:
+    async def test_a_waiting_job_past_its_deadline_holds_no_batch_open(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
+        scope = open_request(runner=inline)
+        hold = asyncio.Event()
 
-        async def scenario():
-            scope = request_memo.get().scope
-            go = asyncio.Event()
+        # Past its deadline, the job leaves the count as it waits and holds no batch.
+        async def late() -> object:
+            with counted(scope, time.monotonic() - 1):
+                value = await loader.load(1)
+                await hold.wait()
+                return value
 
-            async def late() -> object:
-                with counted(scope, time.monotonic() + 0.05):
-                    return await loader.load(1)
+        async def other() -> tuple[object, object]:
+            with counted(scope, time.monotonic() + WAIT):
+                return await loader.load(1), await loader.load(2)
 
-            async def other() -> None:
-                with counted(scope, time.monotonic() + WAIT):
-                    await go.wait()
+        waiting = asyncio.create_task(late())
+        assert await asyncio.wait_for(other(), WAIT) == (10, 20)
+        assert not waiting.done()
+        hold.set()
+        assert await waiting == 10
+        assert calls == [[1], [2]]
 
-            waiting = asyncio.create_task(late())
-            running = asyncio.create_task(other())
-            await asyncio.sleep(0.1)
-            held = list(calls)
-            go.set()
-            await running
-            return held, await waiting
-
-        assert run_request(scenario, runner=inline) == ([], 10)
-        assert calls == [[1]]
-
-    def test_a_load_after_the_deadline_waits_for_the_window(self) -> None:
+    async def test_a_load_after_the_deadline_waits_for_the_window(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=0.01)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            with counted(scope, time.monotonic() - 1):
-                await asyncio.sleep(0.01)
-                return await asyncio.gather(loader.load(1), loader.load(2))
-
-        assert run_request(scenario, runner=inline) == [10, 20]
+        scope = open_request(runner=inline)
+        with counted(scope, time.monotonic() - 1):
+            await asyncio.sleep(0.01)
+            found = await asyncio.gather(loader.load(1), loader.load(2))
+        assert found == [10, 20]
         assert calls == [[1, 2]]
 
-    def test_counted_threads_share_the_batch_they_all_wait_on(self) -> None:
+    async def test_counted_threads_share_the_batch_they_all_wait_on(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
         barrier = threading.Barrier(2, timeout=WAIT)
@@ -554,47 +506,41 @@ class TestCountedJobs:
                 barrier.wait()
                 return loader.load_sync(key)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            jobs = (partial(job, scope, key) for key in (1, 2))
-            with ThreadPoolExecutor(2) as pool:
-                return await asyncio.wait_for(
-                    asyncio.gather(*on_threads(pool, *jobs)), WAIT
-                )
-
-        assert run_request(scenario, runner=on_thread) == [10, 20]
+        scope = open_request(runner=on_thread)
+        jobs = (partial(job, scope, key) for key in (1, 2))
+        with ThreadPoolExecutor(2) as pool:
+            found = await asyncio.wait_for(
+                asyncio.gather(*on_threads(pool, *jobs)), WAIT
+            )
+        assert found == [10, 20]
         assert [sorted(keys) for keys in calls] == [[1, 2]]
 
-    def test_a_waiting_job_opening_another_batch_closes_it(self) -> None:
+    async def test_a_waiting_job_opening_another_batch_closes_it(self) -> None:
         calls: list[list[object]] = []
         second = Loader(recording(calls), window=3600)
+        scope = open_request(runner=inline)
+        started = asyncio.Event()
+        release = asyncio.Event()
 
-        async def scenario():
-            scope = request_memo.get().scope
-            started = asyncio.Event()
-            release = asyncio.Event()
+        async def held(keys):
+            started.set()
+            await release.wait()
+            return {key: key for key in keys}
 
-            async def held(keys):
-                started.set()
-                await release.wait()
-                return {key: key for key in keys}
+        first = Loader(held, window=3600)
 
-            first = Loader(held, window=3600)
+        async def later() -> object:
+            await started.wait()
+            return await second.load(2)
 
-            async def later() -> object:
-                await started.wait()
-                return await second.load(2)
-
-            with counted(scope, time.monotonic() + 2 * WAIT):
-                waiting = asyncio.create_task(first.load(1))
-                value = await asyncio.wait_for(later(), WAIT)
-                release.set()
-                return await waiting, value
-
-        assert run_request(scenario, runner=inline) == (1, 20)
+        with counted(scope, time.monotonic() + 2 * WAIT):
+            waiting = asyncio.create_task(first.load(1))
+            value = await asyncio.wait_for(later(), WAIT)
+            release.set()
+            assert (await waiting, value) == (1, 20)
         assert calls == [[2]]
 
-    def test_a_load_inside_a_batch_function_closes_its_batch(self) -> None:
+    async def test_a_load_inside_a_batch_function_closes_its_batch(self) -> None:
         calls: list[list[object]] = []
 
         async def fetch(keys):
@@ -608,103 +554,88 @@ class TestCountedJobs:
             return dict(zip(keys, values, strict=True))
 
         outer = Loader(nested, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            with counted(scope, time.monotonic() + 2 * WAIT):
-                return await asyncio.wait_for(outer.load(3), WAIT)
-
-        assert run_request(scenario) == 30
+        scope = open_request()
+        with counted(scope, time.monotonic() + 2 * WAIT):
+            assert await asyncio.wait_for(outer.load(3), WAIT) == 30
         assert calls == [[3]]
 
-    def test_a_job_joining_a_key_another_job_loads_counts_as_waiting(self) -> None:
+    async def test_a_job_joining_a_key_another_job_loads_counts_as_waiting(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=3600)
+        scope = open_request(runner=inline)
+        deadline = time.monotonic() + 2 * WAIT
 
-        async def scenario():
-            scope = request_memo.get().scope
-            deadline = time.monotonic() + 2 * WAIT
+        async def compute() -> object:
+            return await loader.load(1)
 
-            async def compute() -> object:
-                return await loader.load(1)
+        async def job() -> object:
+            with counted(scope, deadline):
+                return await scope.resolve("user", compute)
 
-            async def job() -> object:
-                with counted(scope, deadline):
-                    return await scope.resolve("user", compute)
-
-            return await asyncio.wait_for(asyncio.gather(job(), job()), WAIT)
-
-        assert run_request(scenario, runner=inline) == [10, 10]
+        assert await asyncio.wait_for(asyncio.gather(job(), job()), WAIT) == [10, 10]
         assert calls == [[1]]
 
-    def test_a_joiner_cut_short_stops_counting_as_waiting(self) -> None:
-        async def scenario():
-            scope = request_memo.get().scope
-            gate = asyncio.Event()
-            deadline = time.monotonic() + WAIT
+    async def test_a_joiner_cut_short_stops_counting_as_waiting(self) -> None:
+        scope = open_request()
+        gate = asyncio.Event()
+        deadline = time.monotonic() + WAIT
 
-            async def gated() -> object:
-                await gate.wait()
-                return "ann"
+        async def gated() -> object:
+            await gate.wait()
+            return "ann"
 
-            async def never() -> object:
-                pytest.fail("a joiner computed the key")
+        async def never() -> object:
+            pytest.fail("a joiner computed the key")
 
-            async def claiming() -> object:
-                with counted(scope, deadline):
-                    return await scope.resolve("user", gated)
-
-            claimant = asyncio.create_task(claiming())
-            await next_turn()
-            hub = _hub(scope, asyncio.get_running_loop())
+        async def claiming() -> object:
             with counted(scope, deadline):
-                joiner = asyncio.create_task(scope.resolve("user", never))
-                await next_turn()
-                parked = hub.jobs._parked
-                joiner.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await joiner
-                counts = (hub.jobs._jobs, parked, hub.jobs._parked)
-            gate.set()
-            return counts, await claimant
+                return await scope.resolve("user", gated)
 
-        assert run_request(scenario) == ((2, 1, 0), "ann")
-
-    def test_a_join_in_another_request_leaves_the_count_alone(self) -> None:
-        async def scenario():
-            scope = request_memo.get().scope
-            other = RequestScope()
-            gate = asyncio.Event()
-
-            async def gated() -> object:
-                await gate.wait()
-                return "ann"
-
-            claimant = asyncio.create_task(other.resolve("user", gated))
+        claimant = asyncio.create_task(claiming())
+        await next_turn()
+        hub = _hub(scope, asyncio.get_running_loop())
+        with counted(scope, deadline):
+            joiner = asyncio.create_task(scope.resolve("user", never))
             await next_turn()
-            hub = _hub(scope, asyncio.get_running_loop())
-            with counted(scope, time.monotonic() + WAIT):
-                joiner = asyncio.create_task(other.resolve("user", gated))
-                await next_turn()
-                parked = hub.jobs._parked
-                gate.set()
-                value = await joiner
-            return parked, value, await claimant
+            parked = hub.jobs._parked
+            joiner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await joiner
+            counts = (hub.jobs._jobs, parked, hub.jobs._parked)
+        gate.set()
+        assert counts == (2, 1, 0)
+        assert await claimant == "ann"
 
-        assert run_request(scenario) == (0, "ann", "ann")
+    async def test_a_join_in_another_request_leaves_the_count_alone(self) -> None:
+        scope = open_request()
+        other = RequestScope()
+        gate = asyncio.Event()
 
-    def test_a_load_of_another_request_leaves_the_count_alone(self) -> None:
+        async def gated() -> object:
+            await gate.wait()
+            return "ann"
+
+        claimant = asyncio.create_task(other.resolve("user", gated))
+        await next_turn()
+        hub = _hub(scope, asyncio.get_running_loop())
+        with counted(scope, time.monotonic() + WAIT):
+            joiner = asyncio.create_task(other.resolve("user", gated))
+            await next_turn()
+            parked = hub.jobs._parked
+            gate.set()
+            value = await joiner
+        assert (parked, value, await claimant) == (0, "ann", "ann")
+
+    async def test_a_load_of_another_request_leaves_the_count_alone(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), window=0.01)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            with counted(scope, time.monotonic() + WAIT):
-                request_memo.set(RequestMemo(RequestScope()))
-                value = await loader.load(1)
-            return value, scope._tree.slots[_HUB].hub
-
-        assert run_request(scenario, runner=inline) == (10, None)
+        scope = open_request(runner=inline)
+        with counted(scope, time.monotonic() + WAIT):
+            request_memo.set(RequestMemo(RequestScope()))
+            value = await loader.load(1)
+        assert (value, scope._tree.slots[_HUB].hub) == (10, None)
         assert calls == [[1]]
 
     def test_a_job_on_a_scope_with_no_loop_counts_nothing(self) -> None:
@@ -713,23 +644,20 @@ class TestCountedJobs:
             pass
         assert scope._tree.slots == {}
 
-    def test_a_join_that_ends_before_any_load_counts_nothing(self) -> None:
-        async def scenario():
-            scope = request_memo.get().scope
-            deadline = time.monotonic() + WAIT
+    async def test_a_join_that_ends_before_any_load_counts_nothing(self) -> None:
+        scope = open_request()
+        deadline = time.monotonic() + WAIT
 
-            async def compute() -> object:
-                await next_turn()
-                return "ann"
+        async def compute() -> object:
+            await next_turn()
+            return "ann"
 
-            async def job() -> object:
-                with counted(scope, deadline):
-                    return await scope.resolve("user", compute)
+        async def job() -> object:
+            with counted(scope, deadline):
+                return await scope.resolve("user", compute)
 
-            values = await asyncio.wait_for(asyncio.gather(job(), job()), WAIT)
-            return values, scope._tree.slots[_HUB].hub
-
-        assert run_request(scenario) == (["ann", "ann"], None)
+        values = await asyncio.wait_for(asyncio.gather(job(), job()), WAIT)
+        assert (values, scope._tree.slots[_HUB].hub) == (["ann", "ann"], None)
 
     def test_jobs_that_never_load_leave_the_loop_alone(self) -> None:
         loop = Mock(spec=asyncio.AbstractEventLoop)
@@ -747,7 +675,9 @@ class TestCountedJobs:
 class TestOutcomes:
     """Each key settles with its own value or error, memoised for the request."""
 
-    def test_a_request_serves_a_loaded_key_and_its_error_from_memory(self) -> None:
+    async def test_a_request_serves_a_loaded_key_and_its_error_from_memory(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
 
         def fetch(keys):
@@ -755,30 +685,23 @@ class TestOutcomes:
             return {key: key * 10 for key in keys if key != 2}
 
         loader = Loader(fetch)
-
-        async def scenario():
-            first = await loader.load(1)
-            again = await loader.load(1)
-            with pytest.raises(MissingKeyError) as missing:
-                await loader.load(2)
-            with pytest.raises(MissingKeyError) as memoised:
-                await loader.load(2)
-            return first, again, missing.value, memoised.value
-
-        first, again, missing, memoised = run_request(scenario, runner=inline)
+        open_request(runner=inline)
+        first = await loader.load(1)
+        again = await loader.load(1)
+        with pytest.raises(MissingKeyError) as missing:
+            await loader.load(2)
+        with pytest.raises(MissingKeyError) as memoised:
+            await loader.load(2)
         assert (first, again) == (10, 10)
-        assert memoised is missing
+        assert memoised.value is missing.value
         assert calls == [[1], [2]]
 
-    def test_a_missing_key_fails_that_key_only_and_is_no_key_error(self) -> None:
+    async def test_a_missing_key_fails_that_key_only_and_is_no_key_error(self) -> None:
         loader = Loader(lambda _keys: {1: "one"})
-
-        async def scenario():
-            return await asyncio.gather(
-                loader.load(1), loader.load(2), return_exceptions=True
-            )
-
-        found, missing = run_request(scenario, runner=inline)
+        open_request(runner=inline)
+        found, missing = await asyncio.gather(
+            loader.load(1), loader.load(2), return_exceptions=True
+        )
         assert found == "one"
         assert isinstance(missing, MissingKeyError)
         assert isinstance(missing, LookupError)
@@ -786,7 +709,7 @@ class TestOutcomes:
         assert missing.key == 2
         assert str(missing) == "The batch function returned no value for the key 2."
 
-    def test_a_failing_batch_fails_every_key_once(self) -> None:
+    async def test_a_failing_batch_fails_every_key_once(self) -> None:
         calls: list[list[object]] = []
 
         def fetch(keys):
@@ -794,57 +717,45 @@ class TestOutcomes:
             raise BackendDownError
 
         loader = Loader(fetch)
-
-        async def scenario():
-            failures = await asyncio.gather(
-                loader.load(1), loader.load(2), return_exceptions=True
-            )
-            with pytest.raises(BackendDownError) as again:
-                await loader.load(1)
-            return failures, again.value
-
-        [first, second], again = run_request(scenario, runner=inline)
+        open_request(runner=inline)
+        first, second = await asyncio.gather(
+            loader.load(1), loader.load(2), return_exceptions=True
+        )
+        with pytest.raises(BackendDownError) as again:
+            await loader.load(1)
         assert isinstance(first, BackendDownError)
         assert first is second
-        assert again is first
+        assert again.value is first
         assert calls == [[1, 2]]
 
-    def test_a_failing_async_batch_fails_every_key(self) -> None:
+    async def test_a_failing_async_batch_fails_every_key(self) -> None:
         async def fetch(keys):
             raise BackendDownError
 
         loader = Loader(fetch)
-
-        async def scenario():
-            return await asyncio.gather(
-                loader.load(1), loader.load(2), return_exceptions=True
-            )
-
-        first, second = run_request(scenario)
+        open_request()
+        first, second = await asyncio.gather(
+            loader.load(1), loader.load(2), return_exceptions=True
+        )
         assert isinstance(first, BackendDownError)
         assert first is second
 
-    def test_an_interrupt_in_an_async_batch_fails_its_keys_and_is_logged(
+    async def test_an_interrupt_in_an_async_batch_fails_its_keys_and_is_logged(
         self, caplog
     ) -> None:
         async def fetch(keys):
             raise HaltError
 
         loader = Loader(fetch, max_batch=2, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
+        scope = open_request()
+        with caplog.at_level(logging.ERROR, logger="next.deps.loader"):
             loads = asyncio.gather(
                 loader.load(1), loader.load(2), return_exceptions=True
             )
             await next_turn()
             [driver] = scope._tree.slots[_HUB].hub._drivers
-            failures = await loads
+            first, second = await loads
             await driver
-            return failures
-
-        with caplog.at_level(logging.ERROR, logger="next.deps.loader"):
-            first, second = run_request(scenario)
         assert isinstance(first, HaltError)
         assert second is first
         [record] = [r for r in caplog.records if r.name == "next.deps.loader"]
@@ -852,18 +763,16 @@ class TestOutcomes:
         assert record.exc_info[1] is first
         assert "raised HaltError" in record.getMessage()
 
-    def test_values_in_key_order_map_and_a_short_sequence_fails_every_key(self) -> None:
+    async def test_values_in_key_order_map_and_a_short_sequence_fails_every_key(
+        self,
+    ) -> None:
         ordered = Loader(lambda keys: [key * 2 for key in keys])
         short = Loader(lambda _keys: [])
-
-        async def scenario():
-            values = await asyncio.gather(ordered.load(1), ordered.load(2))
-            failures = await asyncio.gather(
-                short.load(1), short.load(2), return_exceptions=True
-            )
-            return values, failures
-
-        values, [first, second] = run_request(scenario, runner=inline)
+        open_request(runner=inline)
+        values = await asyncio.gather(ordered.load(1), ordered.load(2))
+        first, second = await asyncio.gather(
+            short.load(1), short.load(2), return_exceptions=True
+        )
         assert values == [2, 4]
         assert isinstance(first, TypeError)
         assert first is second
@@ -878,45 +787,39 @@ class TestOutcomes:
             f"a sequence of 1 values in key order, got {type(result).__name__}."
         )
 
-    def test_cancelling_one_waiter_leaves_the_batch_to_the_others(self) -> None:
+    async def test_cancelling_one_waiter_leaves_the_batch_to_the_others(self) -> None:
         calls: list[list[object]] = []
+        started = asyncio.Event()
+        gate = asyncio.Event()
 
-        async def scenario():
-            started = asyncio.Event()
-            gate = asyncio.Event()
+        async def fetch(keys):
+            calls.append(list(keys))
+            started.set()
+            await gate.wait()
+            return {key: key * 10 for key in keys}
 
-            async def fetch(keys):
-                calls.append(list(keys))
-                started.set()
-                await gate.wait()
-                return {key: key * 10 for key in keys}
-
-            loader = Loader(fetch, max_batch=2, window=3600)
-            cancelled = asyncio.create_task(loader.load(1))
-            same = asyncio.create_task(loader.load(1))
-            other = asyncio.create_task(loader.load(2))
-            await started.wait()
-            cancelled.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await cancelled
-            gate.set()
-            return await same, await other
-
-        assert run_request(scenario, opened=True) == (10, 20)
+        loader = Loader(fetch, max_batch=2, window=3600)
+        open_request(opened=True)
+        cancelled = asyncio.create_task(loader.load(1))
+        same = asyncio.create_task(loader.load(1))
+        other = asyncio.create_task(loader.load(2))
+        await started.wait()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        gate.set()
+        assert (await same, await other) == (10, 20)
         assert calls == [[1, 2]]
 
-    def test_a_runner_that_fails_fails_the_keys_of_its_batch(self) -> None:
+    async def test_a_runner_that_fails_fails_the_keys_of_its_batch(self) -> None:
         async def broken(segment):
             raise BackendDownError
 
         loader = Loader(recording([]))
-
-        async def scenario():
-            return await asyncio.gather(
-                loader.load(1), loader.load(2), return_exceptions=True
-            )
-
-        first, second = run_request(scenario, runner=broken)
+        open_request(runner=broken)
+        first, second = await asyncio.gather(
+            loader.load(1), loader.load(2), return_exceptions=True
+        )
         assert isinstance(first, BackendDownError)
         assert second is first
 
@@ -924,121 +827,112 @@ class TestOutcomes:
 class TestRoutes:
     """A sync batch runs on the route of a loop waiter that still waits on it."""
 
-    def test_a_waiter_gone_before_the_close_lends_the_batch_no_route(self) -> None:
+    async def test_a_waiter_gone_before_the_close_lends_the_batch_no_route(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=2, window=3600)
 
         async def dead(segment):
             raise BackendDownError
 
-        async def scenario():
-            gone = asyncio.create_task(waiting_through(dead, loader, 1))
-            await next_turn()
-            gone.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await gone
-            return await waiting_through(inline, loader, 2), await loader.load(1)
-
-        assert run_request(scenario) == (20, 10)
+        open_request()
+        gone = asyncio.create_task(waiting_through(dead, loader, 1))
+        await next_turn()
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        assert await waiting_through(inline, loader, 2) == 20
+        assert await loader.load(1) == 10
         assert calls == [[1, 2]]
 
-    def test_a_call_its_gone_waiter_left_unserved_runs_on_a_live_route(self) -> None:
+    async def test_a_call_its_gone_waiter_left_unserved_runs_on_a_live_route(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=2, window=3600)
-
-        async def scenario():
-            reached = asyncio.Event()
-            reject = asyncio.Event()
-            runner = rejecting_runner(reached, reject)
-            gone = asyncio.create_task(waiting_through(runner, loader, 1))
-            await next_turn()
-            live = asyncio.create_task(waiting_through(inline, loader, 2))
-            await reached.wait()
-            gone.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await gone
-            reject.set()
-            return await asyncio.wait_for(live, WAIT), await loader.load(1)
-
-        assert run_request(scenario) == (20, 10)
+        open_request()
+        reached = asyncio.Event()
+        reject = asyncio.Event()
+        runner = rejecting_runner(reached, reject)
+        gone = asyncio.create_task(waiting_through(runner, loader, 1))
+        await next_turn()
+        live = asyncio.create_task(waiting_through(inline, loader, 2))
+        await reached.wait()
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        reject.set()
+        assert await asyncio.wait_for(live, WAIT) == 20
+        assert await loader.load(1) == 10
         assert calls == [[1, 2]]
 
-    def test_a_call_no_live_waiter_can_carry_waits_for_the_next_waiter(self) -> None:
+    async def test_a_call_no_live_waiter_can_carry_waits_for_the_next_waiter(
+        self,
+    ) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls), max_batch=1, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            reached = asyncio.Event()
-            reject = asyncio.Event()
-            runner = rejecting_runner(reached, reject)
-            gone = asyncio.create_task(waiting_through(runner, loader, 1))
-            await reached.wait()
-            hub = scope._tree.slots[_HUB].hub
-            gone.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await gone
-            reject.set()
-            await polled(lambda: not hub._drivers)
-            assert calls == []
-            return await waiting_through(inline, loader, 1)
-
-        assert run_request(scenario) == 10
+        scope = open_request()
+        reached = asyncio.Event()
+        reject = asyncio.Event()
+        runner = rejecting_runner(reached, reject)
+        gone = asyncio.create_task(waiting_through(runner, loader, 1))
+        await reached.wait()
+        hub = scope._tree.slots[_HUB].hub
+        gone.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        reject.set()
+        await polled(lambda: not hub._drivers)
+        assert calls == []
+        assert await waiting_through(inline, loader, 1) == 10
         assert calls == [[1]]
 
 
 class TestKeys:
     """A key is hashed by its caller, so a bad one fails there and nothing hangs."""
 
-    def test_an_unhashable_key_fails_its_caller_at_once(self) -> None:
+    async def test_an_unhashable_key_fails_its_caller_at_once(self) -> None:
         loader = Loader(recording([]))
+        open_request()
+        with pytest.raises(TypeError, match="unhashable"):
+            await loader.load([1])
+        failed = await asyncio.to_thread(
+            copy_context().run, outcome, partial(loader.load_sync, [1])
+        )
+        assert isinstance(failed, TypeError)
 
-        async def scenario():
-            with pytest.raises(TypeError, match="unhashable"):
-                await loader.load([1])
-            return await asyncio.to_thread(
-                copy_context().run, outcome, partial(loader.load_sync, [1])
-            )
-
-        assert isinstance(run_request(scenario), TypeError)
-
-    def test_a_key_failing_on_the_loop_still_answers_its_admission(self) -> None:
+    async def test_a_key_failing_on_the_loop_still_answers_its_admission(self) -> None:
         """A collision compares keys on the loop, which a thread's hash cannot catch."""
         loader = Loader(recording([]), window=3600)
         error = BackendDownError()
+        scope = open_request()
+        hub = _hub(scope, asyncio.get_running_loop())
+        hub.enter(loader, Clash())
+        admitted: Future[object] = Future()
+        hub.admit(loader, Clash(error), admitted)
+        await scope.close()
+        assert admitted.exception(0) is error
 
-        async def scenario():
-            scope = request_memo.get().scope
-            hub = _hub(scope, asyncio.get_running_loop())
-            hub.enter(loader, Clash())
-            admitted: Future[object] = Future()
-            hub.admit(loader, Clash(error), admitted)
-            await scope.close()
-            return admitted.exception(0)
-
-        assert run_request(scenario) is error
-
-    def test_an_interrupt_on_the_loop_answers_the_admission_and_goes_on(self) -> None:
+    async def test_an_interrupt_on_the_loop_answers_the_admission_and_goes_on(
+        self,
+    ) -> None:
         loader = Loader(recording([]), window=3600)
         error = HaltError()
-
-        async def scenario():
-            scope = request_memo.get().scope
-            hub = _hub(scope, asyncio.get_running_loop())
-            hub.enter(loader, Clash())
-            admitted: Future[object] = Future()
-            with pytest.raises(HaltError):
-                hub.admit(loader, Clash(error), admitted)
-            await scope.close()
-            return admitted.exception(0)
-
-        assert run_request(scenario) is error
+        scope = open_request()
+        hub = _hub(scope, asyncio.get_running_loop())
+        hub.enter(loader, Clash())
+        admitted: Future[object] = Future()
+        with pytest.raises(HaltError):
+            hub.admit(loader, Clash(error), admitted)
+        await scope.close()
+        assert admitted.exception(0) is error
 
 
 class TestThreads:
     """A thread joins the open batch and runs it itself when no one has started it."""
 
-    def test_a_waiting_thread_runs_an_unstarted_batch_itself(self) -> None:
+    async def test_a_waiting_thread_runs_an_unstarted_batch_itself(self) -> None:
         ran_on: list[int] = []
 
         def fetch(keys):
@@ -1050,22 +944,16 @@ class TestThreads:
         def job() -> tuple[int, object, object]:
             return threading.get_ident(), loader.load_sync(5), loader.load_sync(5)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            with ThreadPoolExecutor(1) as pool:
-                [result] = await asyncio.wait_for(
-                    asyncio.gather(*on_threads(pool, job)), WAIT
-                )
-            await scope.close()
-            return result
-
-        ident, value, again = run_request(
-            scenario, runner=stuck_runner(asyncio.Event())
-        )
+        scope = open_request(runner=stuck_runner(asyncio.Event()))
+        with ThreadPoolExecutor(1) as pool:
+            [(ident, value, again)] = await asyncio.wait_for(
+                asyncio.gather(*on_threads(pool, job)), WAIT
+            )
+        await scope.close()
         assert (value, again) == (50, 50)
         assert ran_on == [ident]
 
-    def test_racing_threads_run_a_batch_exactly_once(self) -> None:
+    async def test_racing_threads_run_a_batch_exactly_once(self) -> None:
         count = 8
         runners: list[int] = []
 
@@ -1074,54 +962,44 @@ class TestThreads:
             return {key: key * 10 for key in keys}
 
         loader = Loader(fetch, max_batch=count, window=3600)
-
-        async def scenario():
-            loads = (partial(loader.load_sync, key) for key in range(count))
-            with ThreadPoolExecutor(count) as pool:
-                return await asyncio.gather(*on_threads(pool, *loads))
-
-        assert run_request(scenario, runner=on_thread) == [
-            key * 10 for key in range(count)
-        ]
+        open_request(runner=on_thread)
+        loads = (partial(loader.load_sync, key) for key in range(count))
+        with ThreadPoolExecutor(count) as pool:
+            found = await asyncio.gather(*on_threads(pool, *loads))
+        assert found == [key * 10 for key in range(count)]
         assert len(runners) == 1
 
-    def test_a_hub_made_while_waiting_for_the_lock_is_the_one_returned(self) -> None:
-        async def scenario():
-            scope = request_memo.get().scope
-            loop = asyncio.get_running_loop()
-            race = LostRace(scope, loop)
-            race.state._lock = race
-            hub = _hub(scope, loop)
-            await scope.close()
-            return hub is race.winner, race.state.hub is hub
+    async def test_a_hub_made_while_waiting_for_the_lock_is_the_one_returned(
+        self,
+    ) -> None:
+        scope = open_request()
+        loop = asyncio.get_running_loop()
+        race = LostRace(scope, loop)
+        race.state._lock = race
+        hub = _hub(scope, loop)
+        await scope.close()
+        assert hub is race.winner
+        assert race.state.hub is hub
 
-        assert run_request(scenario) == (True, True)
-
-    def test_an_interrupt_in_a_stolen_batch_reaches_every_waiter(self) -> None:
+    async def test_an_interrupt_in_a_stolen_batch_reaches_every_waiter(self) -> None:
         def fetch(keys):
             raise HaltError
 
         loader = Loader(fetch, max_batch=2, window=3600)
+        reached = asyncio.Event()
+        scope = open_request(runner=stuck_runner(reached))
+        waiter = asyncio.create_task(loader.load(1))
+        with ThreadPoolExecutor(1) as pool:
+            [stolen] = await asyncio.gather(
+                *on_threads(pool, partial(loader.load_sync, 2)), return_exceptions=True
+            )
+        with pytest.raises(HaltError):
+            await waiter
+        await reached.wait()
+        await scope.close()
+        assert isinstance(stolen, HaltError)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            reached = asyncio.Event()
-            segment_runner.set(stuck_runner(reached))
-            waiter = asyncio.create_task(loader.load(1))
-            with ThreadPoolExecutor(1) as pool:
-                [stolen] = await asyncio.gather(
-                    *on_threads(pool, partial(loader.load_sync, 2)),
-                    return_exceptions=True,
-                )
-            with pytest.raises(HaltError):
-                await waiter
-            await reached.wait()
-            await scope.close()
-            return stolen
-
-        assert isinstance(run_request(scenario), HaltError)
-
-    def test_a_thread_waits_for_an_async_batch_the_loop_runs(self) -> None:
+    async def test_a_thread_waits_for_an_async_batch_the_loop_runs(self) -> None:
         started = threading.Event()
         release = threading.Event()
         ran_on: list[int] = []
@@ -1133,36 +1011,29 @@ class TestThreads:
             return {key: key * 10 for key in keys}
 
         loader = Loader(fetch, max_batch=1)
-
-        async def scenario():
-            threaded = asyncio.create_task(
-                asyncio.to_thread(copy_context().run, loader.load_sync, 1)
-            )
-            assert await asyncio.to_thread(started.wait, WAIT)
-            joined = asyncio.create_task(loader.load(1))
-            await next_turn()
-            assert not threaded.done()
-            release.set()
-            found = await asyncio.wait_for(asyncio.gather(threaded, joined), WAIT)
-            return found, threading.get_ident()
-
-        found, loop_thread = run_request(scenario)
+        open_request()
+        threaded = asyncio.create_task(
+            asyncio.to_thread(copy_context().run, loader.load_sync, 1)
+        )
+        assert await asyncio.to_thread(started.wait, WAIT)
+        joined = asyncio.create_task(loader.load(1))
+        await next_turn()
+        assert not threaded.done()
+        release.set()
+        found = await asyncio.wait_for(asyncio.gather(threaded, joined), WAIT)
         assert found == [10, 10]
-        assert ran_on == [loop_thread]
+        assert ran_on == [threading.get_ident()]
 
-    def test_a_load_on_the_loop_of_another_thread_waits_as_a_thread(self) -> None:
+    async def test_a_load_on_the_loop_of_another_thread_waits_as_a_thread(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls))
 
         async def elsewhere():
             return await loader.load(2)
 
-        async def owner():
-            scope = scoped()
-            open_loaders(scope, ContextSnapshot(copy_context()))
-            return await asyncio.to_thread(copy_context().run, asyncio.run, elsewhere())
-
-        assert asyncio.run(owner()) == 20
+        open_request(opened=True)
+        found = await asyncio.to_thread(copy_context().run, asyncio.run, elsewhere())
+        assert found == 20
         assert calls == [[2]]
 
     def test_a_scope_with_no_loop_loads_alone(self) -> None:
@@ -1176,12 +1047,9 @@ class TestThreads:
         assert copy_context().run(job) == (30, 30)
         assert calls == [[3], [3]]
 
-    def test_load_sync_refuses_an_event_loop_thread(self) -> None:
-        async def scenario():
-            Loader(recording([])).load_sync(1)
-
+    async def test_load_sync_refuses_an_event_loop_thread(self) -> None:
         with pytest.raises(RuntimeError, match="Await load"):
-            asyncio.run(scenario())
+            Loader(recording([])).load_sync(1)
 
 
 class TestRequestThread:
@@ -1204,35 +1072,26 @@ class TestRequestThread:
         assert copy_context().run(drive, work) == 4
         assert ran_on == [threading.get_ident()]
 
-    def test_a_load_on_another_loop_hops_to_the_loop_of_the_request(self) -> None:
+    async def test_a_load_on_another_loop_hops_to_the_loop_of_the_request(self) -> None:
         calls: list[list[object]] = []
         loader = Loader(recording(calls))
         loop = background_loop.get()
         scope = RequestScope(loop=loop)
-
-        async def work() -> object:
-            request_memo.set(RequestMemo(scope))
-            return await loader.load(3)
-
-        assert asyncio.run(work()) == 30
+        request_memo.set(RequestMemo(scope))
+        assert await loader.load(3) == 30
         assert scope._tree.slots[_HUB].hub.loop is loop
         assert calls == [[3]]
 
-    def test_a_batch_on_the_loop_of_the_request_reads_its_variables(self) -> None:
+    async def test_a_batch_on_the_loop_of_the_request_reads_its_variables(self) -> None:
         async def batch(keys: Sequence[int]) -> dict[int, str]:
             return dict.fromkeys(keys, marker.get())
 
         loader = Loader(batch)
-        scope = RequestScope(loop=background_loop.get())
+        request_memo.set(RequestMemo(RequestScope(loop=background_loop.get())))
+        marker.set("request")
+        assert await loader.load(3) == "request"
 
-        async def work() -> object:
-            request_memo.set(RequestMemo(scope))
-            marker.set("request")
-            return await loader.load(3)
-
-        assert asyncio.run(work()) == "request"
-
-    def test_async_batches_of_one_hub_share_one_carry_onto_its_loop(
+    async def test_async_batches_of_one_hub_share_one_carry_onto_its_loop(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         landings: list[int] = []
@@ -1247,67 +1106,48 @@ class TestRequestThread:
 
         monkeypatch.setattr(context, "_landed", counted)
         loader = Loader(batch)
-        scope = RequestScope(loop=background_loop.get())
-
-        async def work() -> list[object]:
-            request_memo.set(RequestMemo(scope))
-            return [await loader.load(3), await loader.load(4)]
-
-        assert copy_context().run(_with_request_local, asyncio.run, work()) == [
-            "set",
-            "set",
-        ]
+        request_memo.set(RequestMemo(RequestScope(loop=background_loop.get())))
+        request_local.value = "set"
+        assert [await loader.load(3), await loader.load(4)] == ["set", "set"]
         assert len(landings) == 1
 
-    def test_a_batch_on_the_loop_of_the_request_reads_its_language(self) -> None:
+    async def test_a_batch_on_the_loop_of_the_request_reads_its_language(self) -> None:
         async def batch(keys: Sequence[int]) -> dict[int, str]:
             return dict.fromkeys(keys, translation.get_language())
 
         loader = Loader(batch)
-        scope = RequestScope(loop=background_loop.get())
-
-        async def work() -> object:
-            request_memo.set(RequestMemo(scope))
-            return await loader.load(3)
-
+        request_memo.set(RequestMemo(RequestScope(loop=background_loop.get())))
         with translation.override("de"):
-            assert asyncio.run(work()) == "de"
+            assert await loader.load(3) == "de"
 
-    def test_a_batch_on_the_loop_of_the_request_reads_a_local_of_the_request(
+    async def test_a_batch_on_the_loop_of_the_request_reads_a_local_of_the_request(
         self,
     ) -> None:
         async def batch(keys: Sequence[int]) -> dict[int, object]:
             return dict.fromkeys(keys, getattr(request_local, "value", None))
 
         loader = Loader(batch)
-        scope = RequestScope(loop=background_loop.get())
+        request_memo.set(RequestMemo(RequestScope(loop=background_loop.get())))
+        request_local.value = "set"
+        assert await loader.load(3) == "set"
 
-        async def work() -> object:
-            request_memo.set(RequestMemo(scope))
-            return await loader.load(3)
-
-        assert copy_context().run(_with_request_local, asyncio.run, work()) == "set"
-
-    def test_a_sync_batch_a_waiting_thread_runs_reads_the_language(self) -> None:
+    async def test_a_sync_batch_a_waiting_thread_runs_reads_the_language(self) -> None:
         def fetch(keys: Sequence[int]) -> dict[int, str]:
             return dict.fromkeys(keys, translation.get_language())
 
         with translation.override("de"):
-            assert run_request(_load_on_a_pool(Loader(fetch)), opened=True) == "de"
+            assert await _load_on_a_pool(Loader(fetch)) == "de"
 
-    def test_a_sync_batch_a_waiting_thread_runs_reads_a_local_of_the_request(
+    async def test_a_sync_batch_a_waiting_thread_runs_reads_a_local_of_the_request(
         self,
     ) -> None:
         def fetch(keys: Sequence[int]) -> dict[int, object]:
             return dict.fromkeys(keys, getattr(request_local, "value", None))
 
-        scenario = _load_on_a_pool(Loader(fetch))
-        assert (
-            copy_context().run(_with_request_local, run_request, scenario, opened=True)
-            == "set"
-        )
+        request_local.value = "set"
+        assert await _load_on_a_pool(Loader(fetch)) == "set"
 
-    def test_a_sync_batch_a_loop_task_awaits_reads_the_request_with_no_hop(
+    async def test_a_sync_batch_a_loop_task_awaits_reads_the_request_with_no_hop(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         begun: list[object] = []
@@ -1323,17 +1163,16 @@ class TestRequestThread:
 
         monkeypatch.setattr(context, "_begin", counted_begin)
         loader = Loader(fetch)
-
-        async def work() -> list[object]:
-            scoped()
-            return list(await asyncio.gather(loader.load(1), loader.load(2)))
-
+        request_local.value = "set"
         with translation.override("de"):
-            found = copy_context().run(_with_request_local, asyncio.run, work())
+            scoped()
+            found = await asyncio.gather(loader.load(1), loader.load(2))
         assert found == [("set", "de"), ("set", "de")]
         assert begun == []
 
-    def test_a_sync_batch_a_loop_task_awaits_runs_on_the_view_thread(self) -> None:
+    async def test_a_sync_batch_a_loop_task_awaits_runs_on_the_view_thread(
+        self,
+    ) -> None:
         ran_on: list[int] = []
 
         def fetch(keys):
@@ -1345,21 +1184,17 @@ class TestRequestThread:
         def job() -> tuple[int, object]:
             return threading.get_ident(), loader.load_sync(2)
 
-        async def scenario():
-            async with ThreadSensitiveContext():
-                scope = scoped()
-                open_loaders(scope, ContextSnapshot(copy_context()))
-                waiter = asyncio.create_task(loader.load(1))
-                await next_turn()
-                threaded = sync_to_async(job, thread_sensitive=True)()
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.gather(threaded, waiter), WAIT
-                    )
-                finally:
-                    await scope.close()
-
-        (view, value), first = asyncio.run(scenario())
+        async with ThreadSensitiveContext():
+            scope = open_request(opened=True)
+            waiter = asyncio.create_task(loader.load(1))
+            await next_turn()
+            threaded = sync_to_async(job, thread_sensitive=True)()
+            try:
+                (view, value), first = await asyncio.wait_for(
+                    asyncio.gather(threaded, waiter), WAIT
+                )
+            finally:
+                await scope.close()
         assert (value, first) == (20, 10)
         assert ran_on == [view]
 
@@ -1379,7 +1214,7 @@ class TestRequestThread:
         assert copy_context().run(view) == (10, 20)
         assert ran_on == [threading.get_ident()] * 2
 
-    def test_threads_waiting_on_one_async_batch_share_its_one_call(self) -> None:
+    async def test_threads_waiting_on_one_async_batch_share_its_one_call(self) -> None:
         calls: list[list[object]] = []
 
         async def fetch(keys):
@@ -1388,23 +1223,18 @@ class TestRequestThread:
             return {key: key * 10 for key in keys}
 
         loader = Loader(fetch, max_batch=3, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            waiter = asyncio.create_task(loader.load(1))
-            await next_turn()
-            with ThreadPoolExecutor(2) as pool:
-                threaded = on_threads(
-                    pool, partial(loader.load_sync, 2), partial(loader.load_sync, 3)
-                )
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.gather(waiter, *threaded), WAIT
-                    )
-                finally:
-                    await scope.close()
-
-        assert run_request(scenario) == [10, 20, 30]
+        scope = open_request()
+        waiter = asyncio.create_task(loader.load(1))
+        await next_turn()
+        with ThreadPoolExecutor(2) as pool:
+            threaded = on_threads(
+                pool, partial(loader.load_sync, 2), partial(loader.load_sync, 3)
+            )
+            try:
+                found = await asyncio.wait_for(asyncio.gather(waiter, *threaded), WAIT)
+            finally:
+                await scope.close()
+        assert found == [10, 20, 30]
         assert calls == [[1, 2, 3]]
 
 
@@ -1418,10 +1248,9 @@ class TestScopeLifetime:
         async def scenario():
             loop = asyncio.get_running_loop()
             loop.set_exception_handler(lambda _, context: reported.append(context))
-            scope = request_memo.get().scope
             reached = asyncio.Event()
             release = asyncio.Event()
-            segment_runner.set(unstoppable_runner(reached, release))
+            scope = open_request(runner=unstoppable_runner(reached, release))
             waiter = asyncio.create_task(loader.load(1))
             await reached.wait()
             await scope.close()
@@ -1431,53 +1260,47 @@ class TestScopeLifetime:
             await next_turn()
             return outcomes
 
-        *calls, waited = run_request(scenario)
+        *calls, waited = asyncio.run(scenario())
         assert any(isinstance(outcome, BackendDownError) for outcome in calls)
         assert isinstance(waited, RuntimeError)
         assert reported == []
 
-    def test_closing_the_scope_fails_the_keys_of_a_batch_no_one_started(self) -> None:
-        async def scenario():
-            scope = request_memo.get().scope
-            reached = asyncio.Event()
-            segment_runner.set(stuck_runner(reached))
-            loader = Loader(recording([]), max_batch=1)
-            waiter = asyncio.create_task(loader.load(1))
-            await reached.wait()
-            await scope.close()
-            with pytest.raises(RuntimeError, match=CLOSED):
-                await waiter
+    async def test_closing_the_scope_fails_the_keys_of_a_batch_no_one_started(
+        self,
+    ) -> None:
+        reached = asyncio.Event()
+        scope = open_request(runner=stuck_runner(reached))
+        loader = Loader(recording([]), max_batch=1)
+        waiter = asyncio.create_task(loader.load(1))
+        await reached.wait()
+        await scope.close()
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await waiter
 
-        run_request(scenario)
-
-    def test_closing_the_scope_fails_a_running_async_batch_then_cancels_it(
+    async def test_closing_the_scope_fails_a_running_async_batch_then_cancels_it(
         self,
     ) -> None:
         cancelled: list[bool] = []
+        scope = open_request()
+        started = asyncio.Event()
 
-        async def scenario():
-            scope = request_memo.get().scope
-            started = asyncio.Event()
+        async def fetch(keys):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
 
-            async def fetch(keys):
-                started.set()
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    cancelled.append(True)
-                    raise
-
-            waiter = asyncio.create_task(Loader(fetch, max_batch=1).load(1))
-            await started.wait()
-            await scope.close()
-            with pytest.raises(RuntimeError, match=CLOSED):
-                await waiter
-
-        run_request(scenario)
-        assert cancelled == [True]
+        waiter = asyncio.create_task(Loader(fetch, max_batch=1).load(1))
+        await started.wait()
+        await scope.close()
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await waiter
+        await until_loop(lambda: cancelled == [True])
 
     @pytest.mark.parametrize("kind", ["sync", "async"])
-    def test_closing_the_scope_wakes_a_thread_waiting_for_the_window(
+    async def test_closing_the_scope_wakes_a_thread_waiting_for_the_window(
         self, kind: str
     ) -> None:
         async def fetch(keys):
@@ -1485,29 +1308,25 @@ class TestScopeLifetime:
 
         batch = recording([]) if kind == "sync" else fetch
         loader = Loader(batch, window=3600)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            waiting = asyncio.create_task(
-                asyncio.to_thread(
-                    copy_context().run, outcome, partial(loader.load_sync, 1)
-                )
+        scope = open_request()
+        waiting = asyncio.create_task(
+            asyncio.to_thread(copy_context().run, outcome, partial(loader.load_sync, 1))
+        )
+        await polled(
+            lambda: (
+                bool(scope._tree.slots)
+                and scope._tree.slots[_HUB].hub is not None
+                and scope._tree.slots[_HUB].hub.cached(loader, 1) is not None
             )
-            await polled(
-                lambda: (
-                    bool(scope._tree.slots)
-                    and scope._tree.slots[_HUB].hub is not None
-                    and scope._tree.slots[_HUB].hub.cached(loader, 1) is not None
-                )
-            )
-            await scope.close()
-            return await waiting
-
-        failed = run_request(scenario)
+        )
+        await scope.close()
+        failed = await waiting
         assert isinstance(failed, RuntimeError)
         assert CLOSED in str(failed)
 
-    def test_closing_the_scope_wakes_a_thread_waiting_on_a_running_batch(self) -> None:
+    async def test_closing_the_scope_wakes_a_thread_waiting_on_a_running_batch(
+        self,
+    ) -> None:
         started = threading.Event()
 
         async def fetch(keys):
@@ -1515,23 +1334,17 @@ class TestScopeLifetime:
             await asyncio.Event().wait()
 
         loader = Loader(fetch, max_batch=1)
-
-        async def scenario():
-            scope = request_memo.get().scope
-            waiting = asyncio.create_task(
-                asyncio.to_thread(
-                    copy_context().run, outcome, partial(loader.load_sync, 1)
-                )
-            )
-            await asyncio.to_thread(started.wait, 5)
-            await scope.close()
-            return await waiting
-
-        failed = run_request(scenario)
+        scope = open_request()
+        waiting = asyncio.create_task(
+            asyncio.to_thread(copy_context().run, outcome, partial(loader.load_sync, 1))
+        )
+        await asyncio.to_thread(started.wait, 5)
+        await scope.close()
+        failed = await waiting
         assert isinstance(failed, RuntimeError)
         assert CLOSED in str(failed)
 
-    def test_closing_the_scope_lets_a_thread_finish_the_sync_batch_it_runs(
+    async def test_closing_the_scope_lets_a_thread_finish_the_sync_batch_it_runs(
         self,
     ) -> None:
         started = threading.Event()
@@ -1543,64 +1356,49 @@ class TestScopeLifetime:
             return {key: key * 10 for key in keys}
 
         loader = Loader(fetch, max_batch=1)
+        scope = open_request(runner=stuck_runner(asyncio.Event()))
+        waiting = asyncio.create_task(
+            asyncio.to_thread(copy_context().run, loader.load_sync, 1)
+        )
+        assert await asyncio.to_thread(started.wait, WAIT)
+        await scope.close()
+        release.set()
+        assert await waiting == 10
 
-        async def scenario():
-            scope = request_memo.get().scope
-            waiting = asyncio.create_task(
-                asyncio.to_thread(copy_context().run, loader.load_sync, 1)
-            )
-            assert await asyncio.to_thread(started.wait, WAIT)
-            await scope.close()
-            release.set()
-            return await waiting
-
-        assert run_request(scenario, runner=stuck_runner(asyncio.Event())) == 10
-
-    def test_an_admission_the_loop_has_not_reached_fails_on_close(self) -> None:
+    async def test_an_admission_the_loop_has_not_reached_fails_on_close(self) -> None:
         loader = Loader(recording([]))
-
-        async def scenario():
-            scope = request_memo.get().scope
-            hub = _hub(scope, asyncio.get_running_loop())
-            admitted = hub.admission(loader, 1)
-            await scope.close()
-            await next_turn()
-            return admitted.exception(0), hub.cached(loader, 1)
-
-        error, entry = run_request(scenario)
+        scope = open_request()
+        hub = _hub(scope, asyncio.get_running_loop())
+        admitted = hub.admission(loader, 1)
+        await scope.close()
+        await next_turn()
+        error = admitted.exception(0)
         assert isinstance(error, RuntimeError)
         assert CLOSED in str(error)
-        assert entry is None
+        assert hub.cached(loader, 1) is None
 
-    def test_a_closed_scope_answers_its_loaded_keys_and_refuses_new_ones(self) -> None:
+    async def test_a_closed_scope_answers_its_loaded_keys_and_refuses_new_ones(
+        self,
+    ) -> None:
         loader = Loader(recording([]))
-
-        async def scenario():
-            scope = request_memo.get().scope
-            assert await loader.load(1) == 10
-            await scope.close()
-            late = await asyncio.to_thread(
-                copy_context().run, outcome, partial(loader.load_sync, 2)
-            )
-            with pytest.raises(RuntimeError, match=CLOSED):
-                await loader.load(3)
-            return await loader.load(1), late
-
-        loaded, late = run_request(scenario, runner=inline)
-        assert loaded == 10
+        scope = open_request(runner=inline)
+        assert await loader.load(1) == 10
+        await scope.close()
+        late = await asyncio.to_thread(
+            copy_context().run, outcome, partial(loader.load_sync, 2)
+        )
+        with pytest.raises(RuntimeError, match=CLOSED):
+            await loader.load(3)
+        assert await loader.load(1) == 10
         assert isinstance(late, RuntimeError)
 
-    def test_a_thread_reaching_a_closed_scope_first_is_refused(self) -> None:
+    async def test_a_thread_reaching_a_closed_scope_first_is_refused(self) -> None:
         loader = Loader(recording([]))
-
-        async def scenario():
-            scope = request_memo.get().scope
-            await scope.close()
-            return await asyncio.to_thread(
-                copy_context().run, outcome, partial(loader.load_sync, 1)
-            )
-
-        failed = run_request(scenario)
+        scope = open_request()
+        await scope.close()
+        failed = await asyncio.to_thread(
+            copy_context().run, outcome, partial(loader.load_sync, 1)
+        )
         assert isinstance(failed, RuntimeError)
         assert CLOSED in str(failed)
 
@@ -1608,30 +1406,25 @@ class TestScopeLifetime:
 class TestAsyncBatches:
     """An async batch function runs on the loop and every thread-sensitive hop is refused."""
 
-    def test_a_hop_fails_every_waiter_of_the_batch_with_the_refusal(self) -> None:
+    async def test_a_hop_fails_every_waiter_of_the_batch_with_the_refusal(self) -> None:
         async def fetch(keys):
             ident = await sync_to_async(threading.get_ident, thread_sensitive=True)()
             return dict.fromkeys(keys, ident)
 
         loader = Loader(fetch, max_batch=3, window=3600)
-
-        async def scenario():
-            async with ThreadSensitiveContext():
-                scope = scoped()
-                waiters = [asyncio.create_task(loader.load(key)) for key in (1, 2)]
-                await next_turn()
-                threaded = sync_to_async(
-                    partial(outcome, partial(loader.load_sync, 3)),
-                    thread_sensitive=True,
-                )()
-                try:
-                    return await asyncio.wait_for(
-                        asyncio.gather(*waiters, threaded, return_exceptions=True), WAIT
-                    )
-                finally:
-                    await scope.close()
-
-        first, second, third = asyncio.run(scenario())
+        async with ThreadSensitiveContext():
+            scope = scoped()
+            waiters = [asyncio.create_task(loader.load(key)) for key in (1, 2)]
+            await next_turn()
+            threaded = sync_to_async(
+                partial(outcome, partial(loader.load_sync, 3)), thread_sensitive=True
+            )()
+            try:
+                first, second, third = await asyncio.wait_for(
+                    asyncio.gather(*waiters, threaded, return_exceptions=True), WAIT
+                )
+            finally:
+                await scope.close()
         assert isinstance(first, RuntimeError)
         assert second is first
         assert third is first
@@ -1654,22 +1447,20 @@ class TestAsyncBatches:
         assert isinstance(refused, RuntimeError)
         assert "cannot use the Django ORM" in str(refused)
 
-    def test_threads_it_starts_itself_stay_allowed(self) -> None:
+    async def test_threads_it_starts_itself_stay_allowed(self) -> None:
         async def fetch(keys):
             plain = await sync_to_async(threading.get_ident, thread_sensitive=False)()
             pooled = await asyncio.to_thread(threading.get_ident)
             return dict.fromkeys(keys, (plain, pooled))
 
         loader = Loader(fetch)
+        open_request()
+        plain, pooled = await asyncio.wait_for(loader.load(1), WAIT)
+        assert threading.get_ident() not in (plain, pooled)
 
-        async def scenario():
-            found = await asyncio.wait_for(loader.load(1), WAIT)
-            return found, threading.get_ident()
-
-        (plain, pooled), loop_thread = run_request(scenario)
-        assert loop_thread not in (plain, pooled)
-
-    def test_waiting_on_a_sync_loader_is_refused_and_an_async_one_allowed(self) -> None:
+    async def test_waiting_on_a_sync_loader_is_refused_and_an_async_one_allowed(
+        self,
+    ) -> None:
         nested_calls: list[list[object]] = []
         plain = Loader(recording([]))
 
@@ -1683,12 +1474,9 @@ class TestAsyncBatches:
             return {key: await nested.load(key) + await plain.load(key) for key in keys}
 
         loader = Loader(fetch)
-
-        async def scenario():
-            with pytest.raises(RuntimeError, match="cannot use the Django ORM"):
-                await asyncio.wait_for(loader.load(1), WAIT)
-
-        run_request(scenario, runner=inline)
+        open_request(runner=inline)
+        with pytest.raises(RuntimeError, match="cannot use the Django ORM"):
+            await asyncio.wait_for(loader.load(1), WAIT)
         assert nested_calls == [[1]]
 
     def test_a_load_outside_a_request_refuses_a_hop_as_well(self) -> None:
@@ -1710,24 +1498,22 @@ class TestAsyncBatches:
 class TestCycles:
     """A wait that only its own batch call could answer raises instead of hanging."""
 
-    def test_a_sync_batch_loading_a_key_of_its_own_batch_fails_the_batch(self) -> None:
+    async def test_a_sync_batch_loading_a_key_of_its_own_batch_fails_the_batch(
+        self,
+    ) -> None:
         def fetch(keys):
             return {key: loader.load_sync(keys[-1]) for key in keys}
 
         loader = Loader(fetch, max_batch=2, window=3600)
-
-        async def scenario():
-            return await asyncio.wait_for(
-                asyncio.gather(loader.load(1), loader.load(2), return_exceptions=True),
-                WAIT,
-            )
-
-        first, second = run_request(scenario, runner=on_thread)
+        open_request(runner=on_thread)
+        first, second = await asyncio.wait_for(
+            asyncio.gather(loader.load(1), loader.load(2), return_exceptions=True), WAIT
+        )
         assert isinstance(first, DependencyCycleError)
         assert second is first
         assert str(first) == "Circular dependency: fetch -> fetch[2]"
 
-    def test_a_sync_batch_may_load_through_another_loader(self) -> None:
+    async def test_a_sync_batch_may_load_through_another_loader(self) -> None:
         inner = Loader(recording([]))
 
         def fetch(keys):
@@ -1738,14 +1524,11 @@ class TestCycles:
         def job() -> object:
             return loader.load_sync(3)
 
-        async def scenario():
-            return await asyncio.wait_for(
-                asyncio.to_thread(copy_context().run, job), WAIT
-            )
+        open_request()
+        found = await asyncio.wait_for(asyncio.to_thread(copy_context().run, job), WAIT)
+        assert found == 31
 
-        assert run_request(scenario) == 31
-
-    def test_a_wait_on_a_batch_an_outer_frame_runs_raises(self) -> None:
+    async def test_a_wait_on_a_batch_an_outer_frame_runs_raises(self) -> None:
         """A fresh context lists no batch, so only the thread knows it runs one."""
 
         def fetch(keys):
@@ -1755,29 +1538,22 @@ class TestCycles:
             return dict.fromkeys(keys, fresh.run(load))
 
         loader = Loader(fetch)
-
-        async def scenario():
-            return await asyncio.wait_for(
-                asyncio.to_thread(copy_context().run, loader.load_sync, 5), WAIT
-            )
-
-        found = run_request(scenario)
+        open_request()
+        found = await asyncio.wait_for(
+            asyncio.to_thread(copy_context().run, loader.load_sync, 5), WAIT
+        )
         assert isinstance(found, DependencyCycleError)
         assert str(found) == "Circular dependency: fetch -> fetch[5]"
 
-    def test_an_async_batch_awaiting_its_own_key_fails_the_batch(self) -> None:
+    async def test_an_async_batch_awaiting_its_own_key_fails_the_batch(self) -> None:
         async def fetch(keys):
             return {key: await loader.load(keys[-1]) for key in keys}
 
         loader = Loader(fetch, max_batch=2, window=3600)
-
-        async def scenario():
-            return await asyncio.wait_for(
-                asyncio.gather(loader.load(1), loader.load(2), return_exceptions=True),
-                WAIT,
-            )
-
-        first, second = run_request(scenario)
+        open_request()
+        first, second = await asyncio.wait_for(
+            asyncio.gather(loader.load(1), loader.load(2), return_exceptions=True), WAIT
+        )
         assert isinstance(first, DependencyCycleError)
         assert second is first
         assert str(first) == "Circular dependency: fetch -> fetch[2]"
@@ -1786,7 +1562,9 @@ class TestCycles:
 class TestRequestContext:
     """`open_loaders` hands the batches of a request the context they run in."""
 
-    def test_batches_run_in_the_adopted_context_not_the_first_loader(self) -> None:
+    async def test_batches_run_in_the_adopted_context_not_the_first_loader(
+        self,
+    ) -> None:
         seen: list[str] = []
 
         def fetch(keys):
@@ -1799,18 +1577,17 @@ class TestRequestContext:
             marker.set("job")
             return await loader.load(key)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            await asyncio.wait_for(asyncio.create_task(job(1)), WAIT)
-            request = copy_context()
-            request.run(marker.set, "request")
-            open_loaders(scope, ContextSnapshot(request))
-            await asyncio.wait_for(asyncio.create_task(job(2)), WAIT)
-
-        run_request(scenario, runner=inline)
+        scope = open_request(runner=inline)
+        await asyncio.wait_for(asyncio.create_task(job(1)), WAIT)
+        request = copy_context()
+        request.run(marker.set, "request")
+        open_loaders(scope, ContextSnapshot(request))
+        await asyncio.wait_for(asyncio.create_task(job(2)), WAIT)
         assert seen == ["job", "request"]
 
-    def test_a_batch_on_a_thread_reuses_the_copy_the_snapshot_kept_there(self) -> None:
+    async def test_a_batch_on_a_thread_reuses_the_copy_the_snapshot_kept_there(
+        self,
+    ) -> None:
         seen: list[str] = []
 
         def fetch(keys):
@@ -1818,21 +1595,17 @@ class TestRequestContext:
             return dict.fromkeys(keys, 1)
 
         loader = Loader(fetch)
+        scope = open_request()
+        snapshot = ContextSnapshot(copy_context())
+        open_loaders(scope, snapshot)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            snapshot = ContextSnapshot(copy_context())
-            open_loaders(scope, snapshot)
+        def job() -> object:
+            kept = copy_context()
+            kept.run(marker.set, "kept")
+            snapshot.keep(kept)
+            return loader.load_sync(1)
 
-            def job() -> object:
-                kept = copy_context()
-                kept.run(marker.set, "kept")
-                snapshot.keep(kept)
-                return loader.load_sync(1)
-
-            return await asyncio.wait_for(asyncio.to_thread(job), WAIT)
-
-        assert run_request(scenario) == 1
+        assert await asyncio.wait_for(asyncio.to_thread(job), WAIT) == 1
         assert seen == ["kept"]
 
     def test_a_scope_with_no_loop_has_no_batches_to_open(self) -> None:
@@ -1844,7 +1617,7 @@ class TestRequestContext:
 class TestDrain:
     """`drain_loaders` closes the open batches and returns the sync calls still running."""
 
-    def test_it_returns_the_call_of_a_batch_it_closed_until_that_call_returns(
+    async def test_it_returns_the_call_of_a_batch_it_closed_until_that_call_returns(
         self,
     ) -> None:
         started = threading.Event()
@@ -1856,36 +1629,30 @@ class TestDrain:
             return {key: key * 10 for key in keys}
 
         loader = Loader(fetch, window=3600)
+        scope = open_request(runner=on_thread)
+        waiter = asyncio.create_task(loader.load(1))
+        await next_turn()
+        assert len(drain_loaders(scope)) == 1
+        assert await asyncio.to_thread(started.wait, WAIT)
+        waiter.cancel()
+        await scope.close()
+        await next_turn()
+        running = drain_loaders(scope)
+        assert running
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*running, return_exceptions=True), WAIT)
+        assert drain_loaders(scope) == set()
 
-        async def scenario():
-            scope = request_memo.get().scope
-            waiter = asyncio.create_task(loader.load(1))
-            await next_turn()
-            assert len(drain_loaders(scope)) == 1
-            assert await asyncio.to_thread(started.wait, WAIT)
-            waiter.cancel()
-            await scope.close()
-            await next_turn()
-            running = drain_loaders(scope)
-            assert running
-            release.set()
-            await asyncio.wait_for(
-                asyncio.gather(*running, return_exceptions=True), WAIT
-            )
-            return drain_loaders(scope)
-
-        assert run_request(scenario, runner=on_thread) == set()
-
-    def test_a_scope_of_no_loop_or_of_another_loop_drains_nothing(self) -> None:
+    async def test_a_scope_of_no_loop_or_of_another_loop_drains_nothing(self) -> None:
         async def elsewhere(scope: RequestScope):
             return drain_loaders(scope)
 
-        async def scenario():
-            scope = request_memo.get().scope
-            return await asyncio.to_thread(asyncio.run, elsewhere(scope))
+        def unbound() -> set[object]:
+            return drain_loaders(RequestScope())
 
-        assert run_request(scenario) == set()
-        assert drain_loaders(RequestScope()) == set()
+        scope = open_request()
+        assert await asyncio.to_thread(asyncio.run, elsewhere(scope)) == set()
+        assert await asyncio.to_thread(unbound) == set()
 
 
 class TestUnscoped:
@@ -1911,6 +1678,11 @@ class TestUnscoped:
         assert calls == [[4], [4], ["async", 5], [6], ["async", 7]]
 
 
+@pytest.fixture()
+def view_groups() -> list[Group]:
+    return [Group.objects.create(name=f"view {index}") for index in range(4)]
+
+
 class TestRows:
     """The built-in row loader reads a batch of primary keys in one query."""
 
@@ -1922,8 +1694,9 @@ class TestRows:
         assert not visible_rows(Group).awaits
 
     @pytest.mark.django_db(transaction=True)
-    def test_an_async_consumer_reads_its_rows_on_the_view_thread(self) -> None:
-        groups = [Group.objects.create(name=f"view {index}") for index in range(4)]
+    async def test_an_async_consumer_reads_its_rows_on_the_view_thread(
+        self, view_groups
+    ) -> None:
         idents: list[int] = []
 
         def where(execute, sql, params, many, context):
@@ -1937,21 +1710,18 @@ class TestRows:
                 connection.execute_wrappers.remove(where)
             return threading.get_ident()
 
-        async def scenario():
-            async with ThreadSensitiveContext():
-                view = await sync_to_async(watch)(on=True)
-                scope = scoped()
-                try:
-                    found = await asyncio.wait_for(
-                        asyncio.gather(*(rows(Group).load(g.pk) for g in groups)), WAIT
-                    )
-                finally:
-                    await scope.close()
-                    await sync_to_async(watch)(on=False)
-            return found, view
-
-        found, view = asyncio.run(scenario())
-        assert found == groups
+        async with ThreadSensitiveContext():
+            view = await sync_to_async(watch)(on=True)
+            scope = scoped()
+            try:
+                found = await asyncio.wait_for(
+                    asyncio.gather(*(rows(Group).load(g.pk) for g in view_groups)), WAIT
+                )
+            finally:
+                await scope.close()
+                await sync_to_async(watch)(on=False)
+                await sync_to_async(close_connections)()
+        assert found == view_groups
         assert idents == [view]
 
     @pytest.mark.django_db()
@@ -1984,81 +1754,74 @@ class TestRows:
 class TestDeadline:
     """A thread waiting on a key past the deadline of its wait raises, not blocks."""
 
-    def test_a_wait_on_an_open_batch_past_its_deadline_raises(self) -> None:
+    async def test_a_wait_on_an_open_batch_past_its_deadline_raises(self) -> None:
         loader = Loader(recording([]), max_batch=10, window=3600)
 
         def job() -> object:
             with deadline(time.monotonic() + QUIET):
                 return outcome_of(partial(loader.load_sync, 1))
 
-        async def scenario():
-            scope = request_memo.get().scope
-            with ThreadPoolExecutor(1) as pool:
-                [result] = await asyncio.gather(*on_threads(pool, job))
-            await scope.close()
-            return result
+        scope = open_request()
+        with ThreadPoolExecutor(1) as pool:
+            [result] = await asyncio.gather(*on_threads(pool, job))
+        await scope.close()
+        assert isinstance(result, TimeoutError)
 
-        assert isinstance(run_request(scenario), TimeoutError)
-
-    def test_a_cancelled_admission_is_skipped_and_spared_by_the_close(self) -> None:
+    async def test_a_cancelled_admission_is_skipped_and_spared_by_the_close(
+        self,
+    ) -> None:
         loader = Loader(recording([]))
+        scope = open_request()
+        hub = _hub(scope, asyncio.get_running_loop())
+        admitted = hub.admission(loader, 1)
+        admitted.cancel()
+        await next_turn()
+        pending = hub.admission(loader, 2)
+        pending.cancel()
+        hub.shut_down()
+        assert hub.cached(loader, 1) is None
+        assert admitted.cancelled()
+        assert pending.cancelled()
 
-        async def scenario():
-            scope = request_memo.get().scope
-            hub = _hub(scope, asyncio.get_running_loop())
-            admitted = hub.admission(loader, 1)
-            admitted.cancel()
-            await next_turn()
-            pending = hub.admission(loader, 2)
-            pending.cancel()
-            hub.shut_down()
-            return hub.cached(loader, 1), admitted.cancelled(), pending.cancelled()
-
-        assert run_request(scenario) == (None, True, True)
-
-    def test_an_admission_cancelled_while_it_enters_keeps_its_cancel(self) -> None:
+    async def test_an_admission_cancelled_while_it_enters_keeps_its_cancel(
+        self,
+    ) -> None:
         loader = Loader(recording([]))
+        scope = open_request()
+        hub = _hub(scope, asyncio.get_running_loop())
+        entered = type(hub).enter
+        found: list[Future[object]] = []
 
-        async def scenario():
-            scope = request_memo.get().scope
-            hub = _hub(scope, asyncio.get_running_loop())
-            entered = type(hub).enter
-            found: list[Future[object]] = []
+        def cancelling(self, owner, key):
+            found[-1].cancel()
+            if key == 2:
+                raise RuntimeError(key)
+            return entered(self, owner, key)
 
-            def cancelling(self, owner, key):
-                found[-1].cancel()
-                if key == 2:
-                    raise RuntimeError(key)
-                return entered(self, owner, key)
-
-            with patch.object(type(hub), "enter", cancelling):
-                for key in (1, 2):
-                    found.append(Future())
-                    hub.admit(loader, key, found[-1])
-            return [future.cancelled() for future in found]
-
-        assert run_request(scenario) == [True, True]
+        with patch.object(type(hub), "enter", cancelling):
+            for key in (1, 2):
+                found.append(Future())
+                hub.admit(loader, key, found[-1])
+        assert [future.cancelled() for future in found] == [True, True]
 
 
 class TestBatchSignals:
     """A batch call announces its keys as it starts and its time as it ends."""
 
-    def _run(self, loader: Loader[int, object]) -> object:
-        async def scenario():
-            with suppress(HaltError):
-                return await loader.load(3)
-            return None
+    async def _run(self, loader: Loader[int, object]) -> object:
+        open_request(runner=inline)
+        with suppress(HaltError):
+            return await loader.load(3)
+        return None
 
-        return run_request(scenario, runner=inline)
-
-    def test_a_sync_batch_reports_its_keys_and_seconds(self) -> None:
+    async def test_a_sync_batch_reports_its_keys_and_seconds(self) -> None:
         started = Mock()
         finished = Mock()
         loader = Loader(recording([]))
         batch_started.connect(started, sender=Loader)
         batch_finished.connect(finished, sender=Loader)
         try:
-            assert self._run(loader) == 30
+            assert await self._run(loader) == 30
         finally:
             batch_started.disconnect(started, sender=Loader)
             batch_finished.disconnect(finished, sender=Loader)
@@ -2068,7 +1831,7 @@ class TestBatchSignals:
         assert (reported["keys"], reported["error"]) == (1, None)
         assert reported["duration"] >= 0
 
-    def test_a_failing_async_batch_reports_its_error(self) -> None:
+    async def test_a_failing_async_batch_reports_its_error(self) -> None:
         finished = Mock()
 
         async def fetch(keys):
@@ -2077,12 +1840,14 @@ class TestBatchSignals:
         loader = Loader(fetch)
         batch_finished.connect(finished, sender=Loader)
         try:
-            self._run(loader)
+            await self._run(loader)
         finally:
             batch_finished.disconnect(finished, sender=Loader)
         assert isinstance(finished.call_args.kwargs["error"], HaltError)
 
-    def test_a_failing_sync_batch_reports_its_error_to_a_start_listener(self) -> None:
+    async def test_a_failing_sync_batch_reports_its_error_to_a_start_listener(
+        self,
+    ) -> None:
         started = Mock()
 
         def fetch(keys):
@@ -2091,12 +1856,12 @@ class TestBatchSignals:
         loader = Loader(fetch)
         batch_started.connect(started, sender=Loader)
         try:
-            self._run(loader)
+            await self._run(loader)
         finally:
             batch_started.disconnect(started, sender=Loader)
         assert started.call_args.kwargs["keys"] == 1
 
-    def test_an_async_batch_reports_to_a_start_listener(self) -> None:
+    async def test_an_async_batch_reports_to_a_start_listener(self) -> None:
         started = Mock()
 
         async def fetch(keys):
@@ -2105,7 +1870,7 @@ class TestBatchSignals:
         loader = Loader(fetch)
         batch_started.connect(started, sender=Loader)
         try:
-            assert self._run(loader) == 3
+            assert await self._run(loader) == 3
         finally:
             batch_started.disconnect(started, sender=Loader)
         started.assert_called_once()

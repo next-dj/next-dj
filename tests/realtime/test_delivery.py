@@ -119,22 +119,17 @@ def test_publish_rolled_back_transaction_drops_message(
     assert memory_broker.positions(["poll:rollback"])["poll:rollback"].seq == 0
 
 
-def test_apublish_returns_numbered_message_and_signals(
+async def test_apublish_returns_numbered_message_and_signals(
     memory_broker: MemoryBroker,
 ) -> None:
-    async def scenario() -> None:
-        with SignalRecorder(message_published) as recorder:
-            message = await apublish(
-                "poll:async", Patches(None).refresh(zone="results")
-            )
-        assert message.seq == 1
-        assert recorder.events_for(message_published)[0].kwargs["message"] == message
-
-    asyncio.run(scenario())
+    with SignalRecorder(message_published) as recorder:
+        message = await apublish("poll:async", Patches(None).refresh(zone="results"))
+    assert message.seq == 1
+    assert recorder.events_for(message_published)[0].kwargs["message"] == message
     assert memory_broker.positions(["poll:async"])["poll:async"].seq == 1
 
 
-def test_apublish_async_receiver_is_awaited_before_return(
+async def test_apublish_async_receiver_is_awaited_before_return(
     memory_broker: MemoryBroker,
 ) -> None:
     received = []
@@ -143,13 +138,10 @@ def test_apublish_async_receiver_is_awaited_before_return(
         await asyncio.sleep(0)
         received.append(kwargs["message"])
 
-    async def scenario() -> None:
-        message = await apublish("poll:async", Patches(None).refresh(zone="results"))
-        assert received == [message]
-
     message_published.connect(receiver, sender=MemoryBroker)
     try:
-        asyncio.run(scenario())
+        message = await apublish("poll:async", Patches(None).refresh(zone="results"))
+        assert received == [message]
     finally:
         message_published.disconnect(receiver, sender=MemoryBroker)
 
@@ -225,7 +217,7 @@ def test_publish_broker_failure_raises_and_owes_the_topic_a_number(
     assert publish("room:1", patches, on_commit=False).seq == first.seq + 3
 
 
-def test_apublish_broker_failure_owes_the_topic_a_number(
+async def test_apublish_broker_failure_owes_the_topic_a_number(
     memory_broker: MemoryBroker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def fail_publish(topic: str, envelope: Envelope, *, gap: int = 0):
@@ -236,10 +228,10 @@ def test_apublish_broker_failure_owes_the_topic_a_number(
     with SignalRecorder(publish_failed) as recorder:
         for _ in range(2):
             with pytest.raises(ConnectionError):
-                asyncio.run(apublish("room:2", patches))
+                await apublish("room:2", patches)
     assert [event.kwargs["error"].args for event in recorder] == [(0,), (1,)]
     monkeypatch.undo()
-    assert asyncio.run(apublish("room:2", patches)).seq == 1
+    assert (await apublish("room:2", patches)).seq == 1
 
 
 @pytest.mark.django_db()
@@ -316,21 +308,21 @@ def test_failing_receiver_leaves_publish_delivered_and_logged(
 
 
 @pytest.mark.usefixtures("failing_receiver")
-def test_failing_receiver_leaves_apublish_returning_and_logged(
+async def test_failing_receiver_leaves_apublish_returning_and_logged(
     memory_broker: MemoryBroker, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level("ERROR", "next.realtime.signals"):
-        message = asyncio.run(apublish("room:2", Patches(None).event("ping")))
+        message = await apublish("room:2", Patches(None).event("ping"))
     assert message.seq == 1
     (logged,) = _logged(caplog)
     assert "message_published" in logged
     assert "topic room:2" in logged
 
 
-def test_numbered_message_is_not_ephemeral(memory_broker: MemoryBroker) -> None:
+async def test_numbered_message_is_not_ephemeral(memory_broker: MemoryBroker) -> None:
     with SignalRecorder(message_published) as recorder:
         publish("room:3", Patches(None).event("ping"), on_commit=False)
-        asyncio.run(apublish("room:3", Patches(None).event("ping")))
+        await apublish("room:3", Patches(None).event("ping"))
     assert [event.kwargs["ephemeral"] for event in recorder] == [False, False]
 
 
@@ -366,28 +358,22 @@ class _AsyncCallable:
 
 
 @pytest.mark.parametrize("transform", [_async_event, _AsyncCallable()])
-def test_an_async_transform_is_awaited_on_the_loop(transform: object) -> None:
-    threads: list[threading.Thread] = []
-
-    async def scenario() -> Message | None:
-        threads.append(threading.current_thread())
-        return await outbox.atransformed(_message(), transform)
-
-    result = asyncio.run(scenario())
+async def test_an_async_transform_is_awaited_on_the_loop(transform: object) -> None:
+    result = await outbox.atransformed(_message(), transform)
     assert result is not None
     assert result.envelope.ops[0].extras["name"] == "room:seen"
-    assert threads == [threading.main_thread()]
+    assert threading.current_thread() is threading.main_thread()
 
 
-def test_an_async_transform_that_returns_none_skips_the_message() -> None:
-    assert asyncio.run(outbox.atransformed(_message(), _async_skip)) is None
+async def test_an_async_transform_that_returns_none_skips_the_message() -> None:
+    assert await outbox.atransformed(_message(), _async_skip) is None
 
 
-def test_a_failing_async_transform_skips_and_logs(
+async def test_a_failing_async_transform_skips_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level("ERROR", "next.realtime.outbox"):
-        assert asyncio.run(outbox.atransformed(_message(), _async_failing)) is None
+        assert await outbox.atransformed(_message(), _async_failing) is None
     assert "Realtime transform failed on room:5 seq 1" in caplog.text
 
 

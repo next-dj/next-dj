@@ -8,7 +8,6 @@ from collections.abc import Callable, Generator, Hashable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from time import monotonic
 from typing import TYPE_CHECKING, Final, Self, override
 from weakref import WeakSet
 
@@ -19,6 +18,7 @@ from django.http.multipartparser import MultiPartParserError
 
 from next.caches import FRAMEWORK, BoundedCache, lock
 from next.conf.settings import fail_loudly
+from next.ports import current_clock
 
 
 if TYPE_CHECKING:
@@ -248,7 +248,7 @@ class FailureLog:
 
         Every call records one occurrence of `key`.
         """
-        now = monotonic()
+        now = current_clock().now()
         with self._lock:
             report = self._reports.get(key)
             if report is None:

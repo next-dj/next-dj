@@ -146,13 +146,19 @@ class BackgroundLoop:
         return loop
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Cancel the loop's tasks, let them settle, close it and join its thread."""
+        """Cancel the loop's tasks, let them settle, close it and join its thread.
+
+        A thread still running after `timeout` raises `TimeoutError`, as a task held it.
+        """
         with self._lock:
             running, self._running = self._running, None
             if running is None or not running.serving:
                 return
             running.halt()
         running.thread.join(timeout)
+        if running.thread.is_alive():
+            msg = f"The background loop did not stop within {timeout} seconds."
+            raise TimeoutError(msg)
 
 
 background_loop = BackgroundLoop()

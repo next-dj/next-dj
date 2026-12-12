@@ -1,6 +1,23 @@
 <div class="space-y-6">
-  {% component "page_header" title="Overview" description="In-process counters refresh on an interval without a reload." %}
-  {% zone "overview-totals" poll="5s" %}
+  {% #component "page_header" title="Overview" description="In-process counters refresh on the chosen interval without a reload." %}
+    {% #slot "actions" %}
+      {% zone "overview-refresh" %}
+        {% form "auto_refresh_form" class="flex items-center gap-2" %}
+          <span id="auto-refresh-label" class="text-xs uppercase tracking-wide text-muted-foreground">Auto-refresh</span>
+          <div role="group" aria-labelledby="auto-refresh-label" class="inline-flex rounded-md border border-border bg-background p-0.5">
+            {% for option in form.refresh %}
+              <button type="submit" name="refresh" value="{{ option.data.value }}"
+                aria-pressed="{% if option.data.value == refresh %}true{% else %}false{% endif %}"
+                class="rounded px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+                {{ option.choice_label }}
+              </button>
+            {% endfor %}
+          </div>
+        {% endform %}
+      {% endzone %}
+    {% /slot %}
+  {% /component %}
+  {% zone "overview-totals" poll=refresh_interval %}
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
       {% component "stat_card" label="Pages rendered" value=totals.pages_rendered %}
       {% component "stat_card" label="Components rendered" value=totals.components_rendered %}

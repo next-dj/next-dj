@@ -458,11 +458,13 @@ class TestCachingAndReset:
             backend = manager.get()
             assert manager.backend_class() is type(backend)
 
-    def test_an_async_get_builds_once_and_then_reads_the_held_backend(self) -> None:
+    async def test_an_async_get_builds_once_and_then_reads_the_held_backend(
+        self,
+    ) -> None:
         with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": ALPHA}}):
             manager = _manager()
-            backend = asyncio.run(manager.aget())
-            assert asyncio.run(manager.aget()) is backend
+            backend = await manager.aget()
+            assert await manager.aget() is backend
 
     def test_close_releases_a_closing_backend_once(self) -> None:
         with override_settings(NEXT_FRAMEWORK={_DICT_SETTING: {"BACKEND": CLOSING}}):

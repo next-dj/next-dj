@@ -38,7 +38,7 @@ from next.partial.envelope import Envelope
 
 from .codes import E_REALTIME_BROKER_QUEUE_SIZE_INVALID
 from .errors import BrokerConnectionError
-from .hub import BrokerFeed, Hubs
+from .hub import BrokerFeed, Hub, PerLoop
 from .lifecycle import apublished, log_failures, published
 from .messages import Message, Position, validate_topic, validate_topics
 from .replay import INCOMPLETE, Replay, replay_after, replay_window
@@ -100,7 +100,11 @@ class BrokerBackend(ABC):
             valid_queue_size,
             "a positive whole number of messages",
         )
-        self.hubs = Hubs(self.open_feed, size=self.queue_size, dropped=self.dropped)
+        self.hubs: PerLoop[Hub] = PerLoop(self._hub)
+
+    def _hub(self) -> Hub:
+        """Build the hub of the running loop, whose feed opens with its first stream."""
+        return Hub(self.open_feed, size=self.queue_size, dropped=self.dropped)
 
     @classmethod
     def check_options(cls, options: Mapping[str, object]) -> list[CheckMessage]:

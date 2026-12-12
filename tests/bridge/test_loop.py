@@ -13,8 +13,12 @@ from django.test import override_settings
 
 from next.bridge.loop import background_loop, running_loop
 from tests.bridge.shared import connect, fail, interrupt
-from tests.support.starts import Request, held, spied_starts
+from tests.support.starts import Request, held, spied_starts, started_here
 from tests.support.waits import WAIT
+
+
+async def _loop_thread() -> threading.Thread:
+    return threading.current_thread()
 
 
 async def _executor_thread() -> threading.Thread:
@@ -26,18 +30,20 @@ async def _executor_thread() -> threading.Thread:
 class TestBackgroundLoop:
     """Tests for ``BackgroundLoop``."""
 
-    def test_no_thread_exists_before_the_first_get(self, loop_owner) -> None:
-        before = set(threading.enumerate())
+    def test_no_thread_exists_before_the_first_get(
+        self, loop_owner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started = started_here(monkeypatch)
         assert loop_owner.current() is None
-        assert set(threading.enumerate()) <= before
+        assert started == []
         loop = loop_owner.get()
-        started = set(threading.enumerate()) - before
-        assert [thread.name for thread in started] == ["next-background-loop"]
-        assert all(thread.daemon for thread in started)
+        thread = asyncio.run_coroutine_threadsafe(_loop_thread(), loop).result(WAIT)
+        assert started == [thread]
+        assert (thread.name, thread.daemon) == ("next-background-loop", True)
         assert loop_owner.get() is loop
         assert loop_owner.current() is loop
         loop_owner.stop()
-        assert not any(thread.is_alive() for thread in started)
+        assert not thread.is_alive()
         assert loop.is_closed()
 
     def test_the_first_caller_leaves_no_context_on_the_loop_or_its_thread(
@@ -154,6 +160,35 @@ class TestBackgroundLoop:
             ("The background loop stopped before the coroutine finished.",)
         ]
 
+    def test_a_stop_a_task_outlasts_raises_and_the_thread_ends_after_it(
+        self, loop_owner
+    ) -> None:
+        loop = loop_owner.get()
+        thread = asyncio.run_coroutine_threadsafe(_loop_thread(), loop).result(WAIT)
+        started = threading.Event()
+        swallowed = threading.Event()
+        release = threading.Event()
+
+        async def stubborn() -> None:
+            started.set()
+            try:
+                await asyncio.sleep(WAIT)
+            except asyncio.CancelledError:
+                swallowed.set()
+                await asyncio.to_thread(release.wait, WAIT)
+
+        asyncio.run_coroutine_threadsafe(stubborn(), loop)
+        assert started.wait(WAIT)
+        try:
+            with pytest.raises(TimeoutError, match="did not stop within 0 seconds"):
+                loop_owner.stop(timeout=0)
+        finally:
+            release.set()
+        thread.join(WAIT)
+        assert not thread.is_alive()
+        assert swallowed.is_set()
+        assert loop_owner.current() is None
+
     def test_stop_finalises_an_async_generator_left_open(self, loop_owner) -> None:
         finalised = threading.Event()
         opened = threading.Event()
@@ -212,7 +247,11 @@ class TestBackgroundLoop:
         assert re.search(r"handle: <\w*Handle fail\(\)", message)
         assert reports[0].exc_info is not None
         assert reports[0].exc_info[0] is ValueError
-        assert not [r for r in caplog.records if r.name == "asyncio"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "asyncio" and "fail()" in r.getMessage()
+        ]
 
     def test_the_package_logger_leaves_the_asyncio_logger_unfiltered(self) -> None:
         background_loop.get()

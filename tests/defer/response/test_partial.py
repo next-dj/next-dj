@@ -3,11 +3,13 @@ import json
 import time
 import zlib
 from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import aclosing
 from typing import override
 from unittest import mock
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.core.signals import request_finished
 from django.http import HttpRequest
 from django.test import RequestFactory
 
@@ -20,13 +22,22 @@ from next.defer.ledger import ResponseJobs
 from next.defer.markers import Delta, Job, Piece, Rendered
 from next.defer.policy import StreamSlot, StreamSlots, open_streams
 from next.defer.response import Payloads, StreamGrant, errored, shell, wrappers
+from next.defer.response.lifetime import Lifetime
 from next.defer.response.partial import CACHE_CONTROL, CONTENT_TYPE, frame
 from next.diagnostics import reset_failure_logs
 from next.partial.backends import JsonPartialProtocolBackend
 from next.partial.envelope import Envelope, Patch
 from next.partial.sse import sse_heartbeat_seconds
-from next.testing import SseEvent, capture_signals, override_next_settings, sse_events
+from next.testing import (
+    SseEvent,
+    capture_signals,
+    of_request,
+    override_next_settings,
+    sse_events,
+)
 from tests.support.boundaries import make_call, make_job, open_session
+from tests.support.logs import count_logged, logged
+from tests.support.sse import of_response
 from tests.support.waits import until_loop
 
 
@@ -195,10 +206,11 @@ class TestPartialStream:
         }
         assert not stream.has_header("Content-Length")
 
-    def test_the_frames_follow_the_batches(self, make_stream) -> None:
+    def test_the_frames_follow_the_batches(self, make_stream, rf) -> None:
         piece, held = _piece()
-        stream, source = make_stream((piece,), held=held)
-        with capture_signals(page_stream_closed) as recorder:
+        request = rf.get("/")
+        stream, source = make_stream((piece,), held=held, request=request)
+        with capture_signals(page_stream_closed, where=of_request(request)) as recorder:
             writes = list(stream)
             stream.close()
         assert len(writes[0]) == 1024
@@ -248,16 +260,19 @@ class TestPartialStream:
         with caplog.at_level("ERROR", logger="next.defer"):
             writes = list(stream)
         assert _decoded(writes)[-1] == ("end", {"code": "error"})
-        assert caplog.text.count("The stream of a page failed") == 1
+        assert count_logged(caplog, "next.defer", "The stream of a page failed") == 1
 
     def test_a_coordinator_failure_settles_the_rest_before_the_end(
-        self, make_stream
+        self, make_stream, rf
     ) -> None:
         ready, held = _piece()
         lost, lost_held = _piece()
-        stream, source = make_stream((ready,), held={**held, **lost_held}, failed=True)
+        request = rf.get("/")
+        stream, source = make_stream(
+            (ready,), held={**held, **lost_held}, failed=True, request=request
+        )
         source.owed = (errored(lost),)
-        with capture_signals(page_stream_closed) as recorder:
+        with capture_signals(page_stream_closed, where=of_request(request)) as recorder:
             writes = list(stream)
             stream.close()
         events = _decoded(writes)
@@ -287,7 +302,7 @@ class TestPartialStream:
             events = _decoded(list(stream))
         assert [name for name, _ in events] == ["hello", "patch", "end"]
         assert events[-1] == ("end", {"code": "error"})
-        assert caplog.text.count("The stream of a page failed") == 1
+        assert count_logged(caplog, "next.defer", "The stream of a page failed") == 1
 
     def test_a_frame_that_fails_settles_its_boundary_as_an_error(
         self, make_stream, caplog: pytest.LogCaptureFixture
@@ -304,7 +319,7 @@ class TestPartialStream:
         )
         assert "<p>failed</p>" in json.dumps(settled["e"])
         assert events[-1] == ("end", {"code": "error"})
-        assert caplog.text.count("A frame of a stream failed to build") == 1
+        assert count_logged(caplog, "next.defer", "A frame of a stream failed") == 1
 
     def test_a_second_failure_is_contained_without_a_second_log(
         self, make_stream, caplog: pytest.LogCaptureFixture
@@ -316,7 +331,7 @@ class TestPartialStream:
             events = _decoded(list(stream))
         assert [name for name, _ in events] == ["hello", "patch", "patch", "end"]
         assert events[-1] == ("end", {"code": "error"})
-        assert len(caplog.records) == 1
+        assert len(logged(caplog, "next.defer")) == 1
 
     def test_an_error_frame_that_fails_too_ends_the_stream(self, make_stream) -> None:
         piece, held = _piece()
@@ -386,7 +401,7 @@ class TestPartialStream:
         assert settled == [(job.id, "error", "error") for job in jobs]
         assert events[-1] == ("end", {"code": "error"})
         assert source.failed is True
-        assert caplog.text.count("The driver of a response's deferred jobs failed") == 1
+        assert count_logged(caplog, "next.defer", "The driver of a response's") == 1
 
     def test_a_timeout_past_the_deadline_ends_with_deadline(self, make_stream) -> None:
         piece, held = _piece(ErrorKind.TIMEOUT)
@@ -401,22 +416,28 @@ class TestPartialStream:
         assert _decoded(list(stream))[-1] == ("end", {"code": "complete"})
 
     def test_an_unread_stream_closed_frees_its_slot_unannounced(
-        self, make_stream
+        self, make_stream, rf
     ) -> None:
         before = open_streams.open
-        stream, _ = make_stream(slot=open_streams.acquire(100))
+        request = rf.get("/")
+        stream, _ = make_stream(request=request, slot=open_streams.acquire(100))
         assert open_streams.open == before + 1
-        with capture_signals(page_stream_opened, page_stream_closed) as recorder:
+        with capture_signals(
+            page_stream_opened, page_stream_closed, where=of_request(request)
+        ) as recorder:
             stream.close()
             stream.close()
         assert open_streams.open == before
         assert recorder.events == []
 
-    def test_the_opening_is_announced_as_the_body_starts(self, make_stream) -> None:
+    def test_the_opening_is_announced_as_the_body_starts(self, make_stream, rf) -> None:
         piece, held = _piece()
-        stream, source = make_stream((piece,), held=held)
+        request = rf.get("/")
+        stream, source = make_stream((piece,), held=held, request=request)
         source.pinned = "atomic"
-        with capture_signals(page_stream_opened, page_stream_closed) as recorder:
+        with capture_signals(
+            page_stream_opened, page_stream_closed, where=of_request(request)
+        ) as recorder:
             assert recorder.events == []
             list(stream)
             stream.close()
@@ -427,11 +448,14 @@ class TestPartialStream:
         assert opened.kwargs["partial"] is True
         assert closed.kwargs["aborted"] is False
 
-    def test_closing_mid_stream_frees_the_slot_once(self, make_stream) -> None:
+    def test_closing_mid_stream_frees_the_slot_once(self, make_stream, rf) -> None:
         piece, held = _piece()
         before = open_streams.open
-        stream, _ = make_stream((piece,), held=held, slot=open_streams.acquire(100))
-        with capture_signals(page_stream_closed) as recorder:
+        request = rf.get("/")
+        stream, _ = make_stream(
+            (piece,), held=held, request=request, slot=open_streams.acquire(100)
+        )
+        with capture_signals(page_stream_closed, where=of_request(request)) as recorder:
             iterator = iter(stream)
             next(iterator)
             during = open_streams.open
@@ -451,16 +475,13 @@ class TestPartialStream:
 class TestAsyncPartialStream:
     """Under ASGI the body runs on the server loop with the same frames."""
 
-    def test_the_frames_follow_the_batches(self, async_rf, make_stream, rf) -> None:
+    async def test_the_frames_follow_the_batches(
+        self, async_rf, make_stream, rf
+    ) -> None:
         piece, held = _piece()
-
-        async def consume() -> tuple[PartialStream, list[bytes]]:
-            stream, _ = make_stream((piece,), held=held, request=async_rf.get("/"))
-            writes = [part async for part in stream]
-            await sync_to_async(stream.close)()
-            return stream, writes
-
-        stream, writes = asyncio.run(consume())
+        stream, _ = make_stream((piece,), held=held, request=async_rf.get("/"))
+        writes = [part async for part in stream]
+        await sync_to_async(stream.close)()
         assert stream.is_async is True
         assert [name for name, _ in _decoded(writes)] == [
             "hello",
@@ -469,18 +490,15 @@ class TestAsyncPartialStream:
             "end",
         ]
 
-    def test_a_suspended_body_closes_on_the_loop(
+    async def test_a_suspended_body_closes_on_the_loop(
         self, async_rf, make_stream, rf
     ) -> None:
         piece, held = _piece()
         before = open_streams.open
-
-        async def abandon() -> tuple[int, bool]:
+        request = async_rf.get("/")
+        with capture_signals(page_stream_closed, where=of_request(request)) as recorder:
             stream, source = make_stream(
-                (piece,),
-                held=held,
-                request=async_rf.get("/"),
-                slot=open_streams.acquire(100),
+                (piece,), held=held, request=request, slot=open_streams.acquire(100)
             )
             body = stream.__aiter__()
             await anext(body)
@@ -493,54 +511,120 @@ class TestAsyncPartialStream:
             async with asyncio.timeout(5):
                 others = asyncio.all_tasks() - {asyncio.current_task()}
                 outcomes = await asyncio.gather(*others, return_exceptions=True)
-            failures = [error for error in outcomes if isinstance(error, Exception)]
-            if failures:
-                msg = "a task closing the stream failed"
-                raise ExceptionGroup(msg, failures)
-            return during, source.closed
-
-        with capture_signals(page_stream_closed) as recorder:
-            during, closed = asyncio.run(abandon())
-        assert closed is True
+        failures = [error for error in outcomes if isinstance(error, Exception)]
+        if failures:
+            msg = "a task closing the stream failed"
+            raise ExceptionGroup(msg, failures)
+        assert source.closed is True
         assert during == before + 1
         assert open_streams.open == before
         assert [event.kwargs["aborted"] for event in recorder.events] == [True]
 
-    def test_a_failure_settles_on_the_request_thread(
+    async def test_a_reader_that_stops_ends_the_stream_before_the_response_closes(
+        self, async_rf, make_stream, rf
+    ) -> None:
+        piece, held = _piece()
+        request = async_rf.get("/")
+        stream, _ = make_stream((piece,), held=held, request=request)
+        with capture_signals(
+            page_stream_closed, request_finished, where=of_response(stream, request)
+        ) as recorder:
+            async with aclosing(aiter(stream)) as parts:
+                await anext(parts)
+            await sync_to_async(stream.close)()
+        assert [event.signal for event in recorder.events] == [
+            page_stream_closed,
+            request_finished,
+        ]
+        assert recorder.events[0].kwargs["aborted"] is True
+
+    async def test_a_close_its_reader_got_ahead_of_leaves_the_end_to_the_reader(
+        self, async_rf, make_stream, rf
+    ) -> None:
+        piece, held = _piece()
+        request = async_rf.get("/")
+        with capture_signals(page_stream_closed, where=of_request(request)) as recorder:
+            stream, _ = make_stream((piece,), held=held, request=request)
+            parts = aiter(stream)
+            await anext(parts)
+            stream.close()
+            await parts.aclose()
+            await asyncio.sleep(0)
+        assert [event.kwargs["aborted"] for event in recorder.events] == [True]
+
+    def test_a_closed_loop_leaves_the_close_to_the_caller(self, async_rf) -> None:
+        life = Lifetime(
+            async_rf.get("/"), _Batches(), StreamGrant(), sender=PartialStream
+        )
+
+        async def body() -> AsyncGenerator[bytes, None]:
+            yield b"part"
+
+        suspended = body()
+
+        async def begin() -> None:
+            life.bind()
+            await anext(suspended)
+
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(begin())
+        loop.close()
+        handed = life.close_later(suspended)
+        asyncio.run(suspended.aclose())
+        assert handed is False
+
+    async def test_a_body_its_reader_resumed_is_left_to_the_reader(
+        self, async_rf
+    ) -> None:
+        life = Lifetime(
+            async_rf.get("/"), _Batches(), StreamGrant(), sender=PartialStream
+        )
+        life.bind()
+        gate = asyncio.Event()
+
+        async def body() -> AsyncGenerator[bytes, None]:
+            yield b"first"
+            await gate.wait()
+            yield b"second"
+
+        async with aclosing(body()) as parts:
+            await anext(parts)
+            reading = asyncio.ensure_future(anext(parts))
+            await asyncio.sleep(0)
+            handed = life.close_later(parts)
+            await life.spawn(parts)
+            gate.set()
+            assert await reading == b"second"
+        assert handed is False
+        assert not life.broken
+
+    async def test_a_failure_settles_on_the_request_thread(
         self, async_rf, make_stream, rf
     ) -> None:
         piece, held = _piece()
         lost, lost_held = _piece()
-
-        async def consume() -> list[bytes]:
-            stream, source = make_stream(
-                (piece,),
-                held={**held, **lost_held},
-                failed=True,
-                fails=1,
-                request=async_rf.get("/"),
-            )
-            source.owed = (errored(lost),)
-            return [part async for part in stream]
-
-        events = _decoded(asyncio.run(consume()))
+        stream, source = make_stream(
+            (piece,),
+            held={**held, **lost_held},
+            failed=True,
+            fails=1,
+            request=async_rf.get("/"),
+        )
+        source.owed = (errored(lost),)
+        events = _decoded([part async for part in stream])
         assert [(data.get("z"), data.get("s")) for _, data in events[2:4]] == [
             (piece.id, "error"),
             (lost.id, "error"),
         ]
         assert events[-1] == ("end", {"code": "error"})
 
-    def test_a_negotiated_coding_compresses_each_write(
+    async def test_a_negotiated_coding_compresses_each_write(
         self, async_rf, make_stream, rf
     ) -> None:
         piece, held = _piece()
         request = async_rf.get("/", headers={"Accept-Encoding": "gzip"})
-
-        async def consume() -> tuple[PartialStream, list[bytes]]:
-            stream, _ = make_stream((piece,), held=held, request=request)
-            return stream, [part async for part in stream]
-
-        stream, writes = asyncio.run(consume())
+        stream, _ = make_stream((piece,), held=held, request=request)
+        writes = [part async for part in stream]
         assert stream["Content-Encoding"] == "gzip"
         assert writes[0][:2] == b"\x1f\x8b"
 
@@ -548,14 +632,16 @@ class TestAsyncPartialStream:
 class TestPartialWriteTimeout:
     """A partial stream under ASGI also ends once its client takes no write."""
 
-    def test_a_stalled_client_frees_the_slot_and_the_jobs(
+    async def test_a_stalled_client_frees_the_slot_and_the_jobs(
         self, async_rf, make_stream, rf, caplog: pytest.LogCaptureFixture
     ) -> None:
         reset_failure_logs()
         piece, held = _piece()
         slots = StreamSlots()
-
-        async def read() -> tuple[int, bool, list[bytes]]:
+        with (
+            override_next_settings(DEFER={"WRITE_TIMEOUT": 0.05}),
+            caplog.at_level("WARNING", logger="next.defer"),
+        ):
             stream, source = make_stream(
                 (piece,), held=held, request=async_rf.get("/"), slot=slots.acquire(1)
             )
@@ -566,12 +652,5 @@ class TestPartialWriteTimeout:
             during = (slots.open, source.closed)
             rest = [part async for part in body]
             await sync_to_async(stream.close)()
-            return *during, rest
-
-        with (
-            override_next_settings(DEFER={"WRITE_TIMEOUT": 0.05}),
-            caplog.at_level("WARNING", logger="next.defer"),
-        ):
-            open_after, closed, rest = asyncio.run(read())
-        assert (open_after, closed, rest) == (0, True, [])
+        assert (*during, rest) == (0, True, [])
         assert "WRITE_TIMEOUT" in caplog.text

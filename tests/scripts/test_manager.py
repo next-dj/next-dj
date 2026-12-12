@@ -18,6 +18,7 @@ from next.testing import NextClient, envelope_of
 from next.utils import PageRoot
 from tests.scripts.trees import HEAD, NO_HEAD_TOKEN, get, names, payload, write_tree
 from tests.support import routed, touch_later
+from tests.support.logs import count_logged
 
 
 NEW_SCRIPTS = "from next.scripts import Script\nscripts = (Script('new', init='1'),)\n"
@@ -161,7 +162,7 @@ class TestSelection:
         with routed(root), caplog.at_level(logging.WARNING, "next.scripts.manager"):
             Client().get("/")
             Client().get("/")
-        assert caplog.text.count("'nope'") == 1
+        assert count_logged(caplog, "next.scripts.manager", "'nope'") == 1
 
 
 class TestPlacement:
@@ -423,7 +424,7 @@ class TestSources:
         html = responses[0].content.decode()
         assert 'data-next-script="a"' not in html
         assert '<script data-next-script="b">window.b=1</script>' in html
-        assert caplog.text.count("'a' names a missing file") == 1
+        assert count_logged(caplog, "next.scripts.manager", "'a' names a missing") == 1
 
     def test_a_staticfiles_name_resolves_through_the_storage(
         self, tmp_path: Path
@@ -698,7 +699,7 @@ class TestBrokenConsentBackend:
         data = payload(responses[0])
         assert data["$consent"]["decided"] is False
         assert "cookie" not in data["$consent"]
-        assert caplog.text.count("failed to load") == 1
+        assert count_logged(caplog, "next.consent.manager", "failed to load") == 1
 
     def test_debug_raises_naming_the_setting(self, tmp_path: Path) -> None:
         root = write_tree(tmp_path / "pages")

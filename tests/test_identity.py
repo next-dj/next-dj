@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
+from asgiref.sync import sync_to_async
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.cache import SessionStore as CacheStore
@@ -124,6 +125,11 @@ def _stored(**data: object) -> SessionStore:
     return SessionStore(store.session_key)
 
 
+@pytest.fixture()
+def seen_store() -> SessionStore:
+    return _stored(seen=True)
+
+
 @pytest.mark.django_db()
 class TestSessionView:
     """A view fronts the real store, counts its own reads and may refuse rotation."""
@@ -193,11 +199,13 @@ class TestSessionView:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize("name", _ROTATIONS)
-    def test_without_a_refusal_the_store_rotates_async(self, name: str) -> None:
-        store = _stored(seen=True)
-        key = store.session_key
-        asyncio.run(getattr(SessionView(store), f"a{name}")())
-        assert store.session_key != key or not store.exists(key)
+    async def test_without_a_refusal_the_store_rotates_async(
+        self, name: str, seen_store: SessionStore
+    ) -> None:
+        key = seen_store.session_key
+        await getattr(SessionView(seen_store), f"a{name}")()
+        rotated = seen_store.session_key != key
+        assert rotated or not await sync_to_async(seen_store.exists)(key)
 
     def test_a_refusal_stands_for_every_rotation_and_attribute_write(self) -> None:
         store = _stored(seen=True)
@@ -291,12 +299,12 @@ class TestStoreClass:
 class TestBindUser:
     """`request.user` and `request.auser` answer one user."""
 
-    def test_both_answer_the_same_object(self) -> None:
+    async def test_both_answer_the_same_object(self) -> None:
         request = RequestFactory().get("/")
         user = object()
         bind_user(request, user)
         assert request.user is user
-        assert asyncio.run(request.auser()) is user
+        assert await request.auser() is user
 
 
 class TestLiveStore:

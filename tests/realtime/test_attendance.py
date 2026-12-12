@@ -39,6 +39,7 @@ from tests.support.realtime import (
     silent_schedule,
 )
 from tests.support.starts import Request, held, spied_starts
+from tests.support.waits import WAIT
 
 
 def _identify(user: object, topic: str) -> dict[str, object]:
@@ -131,15 +132,12 @@ def test_redis_window_lock_lets_only_the_first_change_schedule(redis_broker) -> 
     assert redis_broker._redis.pttl("next:window:{room:1}") > 0
 
 
-def test_redis_async_api_matches_the_sync_one(redis_broker) -> None:
-    async def scenario() -> tuple[Presence, bool, Presence]:
-        await redis_broker.ajoin("room:2", "x", {"n": 1}, 30)
-        joined = await redis_broker.apresence("room:2")
-        touched = await redis_broker.atouch("room:2", "x", 30)
-        await redis_broker.aleave("room:2", "x")
-        return joined, touched, await redis_broker.apresence("room:2")
-
-    joined, touched, left = asyncio.run(scenario())
+async def test_redis_async_api_matches_the_sync_one(redis_broker) -> None:
+    await redis_broker.ajoin("room:2", "x", {"n": 1}, 30)
+    joined = await redis_broker.apresence("room:2")
+    touched = await redis_broker.atouch("room:2", "x", 30)
+    await redis_broker.aleave("room:2", "x")
+    left = await redis_broker.apresence("room:2")
     assert joined == Presence(1, ({"n": 1},))
     assert touched
     assert left == Presence(0)
@@ -194,6 +192,46 @@ def test_the_schedule_thread_starts_outside_the_context_of_the_caller(
     assert seen == [None]
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_closed_schedule_publishes_the_pending_topics_and_joins_its_thread(
+    *, asynchronous: bool
+) -> None:
+    published: list[str] = []
+    schedule = PresenceSchedule(published.append)
+    schedule.schedule("room:1", 60)
+    thread = schedule._thread
+    assert thread is not None
+
+    async def publish(topic: str) -> None:
+        published.append(topic)
+
+    if asynchronous:
+        asyncio.run(schedule.aclose(publish))
+    else:
+        schedule.close()
+    assert published == ["room:1"]
+    assert not thread.is_alive()
+
+
+def test_a_schedule_closed_from_its_own_thread_exits_without_joining_itself(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    published = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def publish(topic: str) -> None:
+        threads.append(threading.current_thread())
+        schedule.close()
+        published.set()
+
+    schedule = PresenceSchedule(publish)
+    schedule.schedule("room:1", 0)
+    assert published.wait(WAIT)
+    threads[0].join(WAIT)
+    assert not threads[0].is_alive()
+    assert "Could not publish the presence" not in caplog.text
+
+
 def test_schedule_logs_a_failed_publication_and_keeps_going(caplog) -> None:
     def fail(topic: str) -> None:
         raise ConnectionError(topic)
@@ -233,29 +271,25 @@ def test_sync_stream_joins_before_hello_and_leaves_on_close(
     assert memory.presence("room:1").count == 0
 
 
-def test_async_stream_leaves_when_its_task_is_cancelled(
+async def test_async_stream_leaves_when_its_task_is_cancelled(
     memory: MemoryBroker, monkeypatch
 ) -> None:
     monkeypatch.setattr(broker_manager, "_backend", memory)
     request = AsyncRequestFactory().get("/rooms/1/stream/")
     stream = TopicStream(request, "room:1", presence=True, heartbeat_seconds=5)
     source = stream._async_messages(memory)
-
-    async def scenario() -> tuple[int, int]:
-        hello = await anext(source)
-        assert hello is not None
-        snapshot = await anext(source)
-        assert isinstance(snapshot, Message)
-        assert not snapshot.numbered
-        joined = memory.presence("room:1").count
-        pull = asyncio.ensure_future(anext(source))
-        await asyncio.sleep(0)
-        pull.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pull
-        return joined, memory.presence("room:1").count
-
-    assert asyncio.run(scenario()) == (1, 0)
+    hello = await anext(source)
+    assert hello is not None
+    snapshot = await anext(source)
+    assert isinstance(snapshot, Message)
+    assert not snapshot.numbered
+    joined = memory.presence("room:1").count
+    pull = asyncio.ensure_future(anext(source))
+    await asyncio.sleep(0)
+    pull.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pull
+    assert (joined, memory.presence("room:1").count) == (1, 0)
 
 
 def test_stream_presence_on_a_broker_without_it_refuses_to_start(monkeypatch) -> None:
@@ -266,12 +300,12 @@ def test_stream_presence_on_a_broker_without_it_refuses_to_start(monkeypatch) ->
         TopicStream(request, "room:1", presence=True)
 
 
-def test_public_presence_reads_the_configured_broker(memory, monkeypatch) -> None:
+async def test_public_presence_reads_the_configured_broker(memory, monkeypatch) -> None:
     monkeypatch.setattr(broker_manager, "_backend", memory)
     memory.join("room:1", "a", None, 30)
 
     assert presence("room:1") == Presence(1)
-    assert asyncio.run(apresence("room:1")) == Presence(1)
+    assert await apresence("room:1") == Presence(1)
     monkeypatch.setattr(broker_manager, "_backend", PlainBroker())
     with pytest.raises(ImproperlyConfigured):
         presence("room:1")
@@ -329,7 +363,7 @@ def test_sync_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None
     assert touched > joined
 
 
-def test_async_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None:
+async def test_async_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> None:
     attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
 
     async def items():
@@ -337,12 +371,9 @@ def test_async_refresh_touches_once_a_heartbeat_has_passed(memory, clock) -> Non
         clock.now += 2
         yield "late"
 
-    async def scenario() -> list[str]:
-        await attendance.ajoin()
-        return [item async for item in attendance.arefreshed(items())]
-
     joined_at = clock.now
-    assert asyncio.run(scenario()) == ["early", "late"]
+    await attendance.ajoin()
+    assert [item async for item in attendance.arefreshed(items())] == ["early", "late"]
     (touched,) = memory._rosters["room:1"].anonymous.values()
     assert touched > joined_at + attendance.ttl
 
@@ -385,16 +416,12 @@ def test_record_lasts_three_heartbeats(memory, clock) -> None:
     assert memory.presence("room:1").count == 0
 
 
-def test_async_touch_rejoins_a_pruned_record(memory, clock) -> None:
+async def test_async_touch_rejoins_a_pruned_record(memory, clock) -> None:
     attendance = Attendance(memory, {"room:1": None}, heartbeat=1, clock=clock)
-
-    async def scenario() -> int:
-        await attendance.ajoin()
-        clock.now += 5
-        await attendance.atouch()
-        return memory.presence("room:1").count
-
-    assert asyncio.run(scenario()) == 1
+    await attendance.ajoin()
+    clock.now += 5
+    await attendance.atouch()
+    assert memory.presence("room:1").count == 1
 
 
 def test_memory_touch_and_leave_on_a_topic_without_records(memory, clock) -> None:
@@ -427,18 +454,18 @@ class _HangingBroker(MemoryBroker):
         await asyncio.sleep(60)
 
 
-def test_async_leave_gives_up_after_one_heartbeat(caplog) -> None:
+async def test_async_leave_gives_up_after_one_heartbeat(caplog) -> None:
     broker = _HangingBroker(clock=lambda: 0.0, schedule=silent_schedule)
     attendance = Attendance(broker, {"room:1": None}, heartbeat=0.01)
     attendance.join()
     with caplog.at_level(logging.WARNING, logger="next.realtime.attendance"):
-        asyncio.run(attendance.aleave())
+        await attendance.aleave()
 
     assert "did not confirm a leave in time" in caplog.text
     assert broker.presence("room:1").count == 1
 
 
-def test_async_leave_waits_at_most_one_heartbeat(
+async def test_async_leave_waits_at_most_one_heartbeat(
     caplog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     delays: list[float | None] = []
@@ -453,7 +480,7 @@ def test_async_leave_waits_at_most_one_heartbeat(
     attendance = Attendance(broker, {"room:1": None}, heartbeat=0.25)
     attendance.join()
     with caplog.at_level(logging.WARNING, logger="next.realtime.attendance"):
-        asyncio.run(attendance.aleave())
+        await attendance.aleave()
 
     assert delays == [0.25]
     assert "did not confirm a leave in time" in caplog.text

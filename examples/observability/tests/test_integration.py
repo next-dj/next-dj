@@ -111,6 +111,11 @@ DASHBOARD_PATHS: tuple[str, ...] = (
 
 
 _ZONE_ATTR = re.compile(r'data-next-zone="([^"]+)"')
+_POLL = re.compile(r'data-next-poll="([^"]*)"')
+_PRESSED = re.compile(r'value="([^"]+)"\s+aria-pressed="true"')
+TOTALS_ZONE = "overview-totals"
+REFRESH_ZONE = "overview-refresh"
+REFRESH_ORIGIN = "/?refresh=30s&window=1h"
 
 
 def _walk_dashboard(next_client) -> None:
@@ -133,6 +138,23 @@ def apply_window(next_client):
         )
 
     return apply
+
+
+@pytest.fixture()
+def choose_refresh(next_client):
+    def choose(refresh: str, *, partial: bool = True):
+        return next_client.post_action(
+            "auto_refresh_form",
+            {"refresh": refresh},
+            origin=REFRESH_ORIGIN,
+            partial=partial,
+        )
+
+    return choose
+
+
+def _zone_html(next_client, url: str, zone: str) -> str:
+    return envelope_of(next_client.get_zones(url, zone)).html_for_zone(zone)
 
 
 class TestOverview:
@@ -452,18 +474,67 @@ class TestFilterFormDispatch:
 
 
 class TestPollZone:
-    """The overview totals zone carries a poll interval and still morphs."""
+    """The overview totals zone polls at the interval `?refresh=` names."""
 
-    def test_overview_zone_carries_poll_interval(self, next_client) -> None:
-        body = next_client.get("/").content.decode()
-        assert 'data-next-poll="5000"' in body
-        assert 'data-next-zone="overview-totals"' in body
+    @pytest.mark.parametrize(
+        ("url", "intervals", "pressed"),
+        [
+            pytest.param("/", ["5000"], "5s", id="default"),
+            pytest.param("/?refresh=off", [], "off", id="off"),
+            pytest.param("/?refresh=5s", ["5000"], "5s", id="five-seconds"),
+            pytest.param("/?refresh=30s", ["30000"], "30s", id="thirty-seconds"),
+            pytest.param("/?refresh=bogus", ["5000"], "5s", id="unknown"),
+        ],
+    )
+    def test_the_page_and_its_zone_gets_poll_at_the_interval_of_the_query(
+        self, next_client, url: str, intervals: list[str], pressed: str
+    ) -> None:
+        body = next_client.get(url).content.decode()
+        assert _POLL.findall(body) == intervals
+        assert _PRESSED.findall(body) == [pressed]
+        assert _POLL.findall(_zone_html(next_client, url, TOTALS_ZONE)) == intervals
+        assert _PRESSED.findall(_zone_html(next_client, url, REFRESH_ZONE)) == [pressed]
 
     def test_overview_zone_get_still_morphs(self, next_client) -> None:
-        response = next_client.get_zones("/", "overview-totals")
+        response = next_client.get_zones("/", TOTALS_ZONE)
         envelope = envelope_of(response)
-        assert envelope.zone_targets() == ["overview-totals"]
-        assert "Pages rendered" in envelope.html_for_zone("overview-totals")
+        assert envelope.zone_targets() == [TOTALS_ZONE]
+        assert "Pages rendered" in envelope.html_for_zone(TOTALS_ZONE)
+
+    @pytest.mark.parametrize(
+        ("refresh", "intervals"),
+        [
+            pytest.param("off", [], id="off"),
+            pytest.param("5s", ["5000"], id="five-seconds"),
+            pytest.param("30s", ["30000"], id="thirty-seconds"),
+        ],
+    )
+    def test_the_choice_morphs_both_zones_and_replaces_the_url(
+        self, choose_refresh, refresh: str, intervals: list[str]
+    ) -> None:
+        response = choose_refresh(refresh)
+        assert response.status_code == 200
+        envelope = envelope_of(response)
+        assert envelope.zone_targets() == [TOTALS_ZONE, REFRESH_ZONE]
+        assert _POLL.findall(envelope.html_for_zone(TOTALS_ZONE)) == intervals
+        assert _PRESSED.findall(envelope.html_for_zone(REFRESH_ZONE)) == [refresh]
+        assert [op for op in envelope.ops if op["op"] == "url"] == [
+            {"op": "url", "action": "replace", "href": f"/?window=1h&refresh={refresh}"}
+        ]
+
+    def test_without_the_runtime_the_choice_redirects_to_its_url(
+        self, choose_refresh
+    ) -> None:
+        response = choose_refresh("off", partial=False)
+        assert response.status_code == 303
+        assert response["Location"] == "/?window=1h&refresh=off"
+
+    def test_an_unknown_interval_is_refused_by_the_form(self, choose_refresh) -> None:
+        with SignalRecorder(form_validation_failed) as recorder:
+            response = choose_refresh("10s", partial=False)
+        assert response.status_code == 200
+        assert response["X-Next-Form"] == "invalid"
+        assert len(recorder.events_for(form_validation_failed)) == 1
 
 
 class TestBusiestPagesOnLoad:

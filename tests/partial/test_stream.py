@@ -18,6 +18,7 @@ from next.partial.stream import (
 )
 from next.realtime.messages import Position
 from next.testing import capture_signals
+from tests.support.sse import of_response
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,7 @@ class _Held(StreamingHttpResponse):
 def test_a_failure_after_a_stream_left_its_view_discards_it_unclosed() -> None:
     response = _Held(iter(()))
     with (
-        capture_signals(request_finished) as recorder,
+        capture_signals(request_finished, where=of_response(response)) as recorder,
         pytest.raises(KeyboardInterrupt),
         owned(response),
     ):

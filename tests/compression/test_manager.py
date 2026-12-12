@@ -42,6 +42,7 @@ from next.compression.signals import coding_negotiated, response_compressed
 from next.errors import SettingShapeError
 from next.testing import capture_signals, override_next_settings
 from tests.support.compressors import fake_brotli, fake_stdlib_zstd, inflate, install
+from tests.support.logs import logged
 
 
 BODY = "<html><body>" + "<p>row</p>" * 300 + "</body></html>"
@@ -253,7 +254,7 @@ class TestManager:
             ),
         ):
             compression_manager.offered()
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.compression.manager")
         assert record.exc_info is not None
         assert isinstance(record.exc_info[1], ImportError)
 
@@ -539,7 +540,7 @@ class TestEligibility:
             _compression(EXCLUDE="tests.support.broken.exclude"),
         ):
             compress_response(_request(), HttpResponse(BODY))
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.compression.manager")
         assert record.exc_info is not None
 
     def test_a_response_of_its_own_kind_is_left_alone(self) -> None:
@@ -573,21 +574,17 @@ class TestStreams:
         assert "Content-Length" not in response
         assert zlib.decompress(b"".join(response), 31) == b"<p>a</p><p>b</p>"
 
-    @_compression(PADDING=0)
-    def test_an_async_stream(self) -> None:
-
+    async def test_an_async_stream(self) -> None:
         async def source():
             yield b"<p>a</p>"
             yield b"<p>b</p>"
 
-        response = StreamingHttpResponse(source())
-        compress_response(_request(), response)
-
-        async def read() -> bytes:
-            return b"".join([part async for part in response])
-
-        assert response.is_async
-        assert zlib.decompress(asyncio.run(read()), 31) == b"<p>a</p><p>b</p>"
+        with _compression(PADDING=0):
+            response = StreamingHttpResponse(source())
+            compress_response(_request(), response)
+            assert response.is_async
+            body = b"".join([part async for part in response])
+        assert zlib.decompress(body, 31) == b"<p>a</p><p>b</p>"
 
     def test_a_foreign_sync_stream_flushes_every_chunk(self) -> None:
         rows = [b"row,1\n"] * 50
@@ -599,15 +596,11 @@ class TestStreams:
         assert decoded == [*rows, b""]
         assert reader.eof
 
-    def test_a_foreign_async_stream_coalesces_too(self) -> None:
+    async def test_a_foreign_async_stream_coalesces_too(self) -> None:
         response = StreamingHttpResponse(_aiter([b"a"] * 5), content_type="text/csv")
         with _compression(COALESCE=60):
             compress_response(_request(), response)
-
-        async def read() -> list[bytes]:
-            return [part async for part in response]
-
-        parts = asyncio.run(read())
+        parts = [part async for part in response]
         assert len(parts) == 2
         assert zlib.decompress(b"".join(parts), 31) == b"aaaaa"
 
@@ -644,7 +637,7 @@ class TestAsyncBuffered:
     """`acompress_response` compresses a large body in a worker thread."""
 
     @pytest.mark.parametrize(("limit", "away"), [(16, True), (10**9, False)])
-    def test_the_offload_rule(self, monkeypatch, limit, away) -> None:
+    async def test_the_offload_rule(self, monkeypatch, limit, away) -> None:
         offloaded = []
         to_thread = asyncio.to_thread
 
@@ -654,14 +647,14 @@ class TestAsyncBuffered:
 
         monkeypatch.setattr("next.compression.manager.asyncio.to_thread", spy)
         monkeypatch.setattr("next.compression.manager.OFFLOAD_BYTES", limit)
-        response = asyncio.run(acompress_response(_request(), HttpResponse(BODY)))
+        response = await acompress_response(_request(), HttpResponse(BODY))
         assert offloads(b"x" * 17) is away
         assert response["Content-Encoding"] == "gzip"
         assert bool(offloaded) is away
 
-    def test_a_plain_response_passes(self) -> None:
+    async def test_a_plain_response_passes(self) -> None:
         response = HttpResponse(b"x", content_type="image/png")
-        assert asyncio.run(acompress_response(_request(), response)) is response
+        assert await acompress_response(_request(), response) is response
 
 
 class TestPrepareStream:
@@ -803,13 +796,13 @@ class TestNoCompress:
         assert "Content-Encoding" not in response
         assert view.__name__ == "view"
 
-    def test_an_async_view_stays_async_and_is_marked(self) -> None:
+    async def test_an_async_view_stays_async_and_is_marked(self) -> None:
         @no_compress
         async def view(request):
             return HttpResponse(BODY)
 
         assert inspect.iscoroutinefunction(view)
-        response = asyncio.run(view(_request()))
+        response = await view(_request())
         assert getattr(response, OPT_OUT) is False
 
 
@@ -822,13 +815,9 @@ class TestMiddlewareFiller:
     """The middleware pads a framework stream at each flush and a foreign one never."""
 
     @staticmethod
-    def _read(response: StreamingHttpResponse) -> list[bytes]:
+    async def _read(response: StreamingHttpResponse) -> list[bytes]:
         reader = zlib.decompressobj(31)
-
-        async def read() -> list[bytes]:
-            return [reader.decompress(part) async for part in response]
-
-        return asyncio.run(read())
+        return [reader.decompress(part) async for part in response]
 
     @staticmethod
     def _framework(response: StreamingHttpResponse) -> StreamingHttpResponse:
@@ -836,7 +825,9 @@ class TestMiddlewareFiller:
         assert prepare_stream(_request(), response) is None
         return response
 
-    def test_each_coalesced_flush_of_a_framework_stream_carries_filler(self) -> None:
+    async def test_each_coalesced_flush_of_a_framework_stream_carries_filler(
+        self,
+    ) -> None:
         with _compression(PADDING=32, COALESCE=0, STREAMS="middleware"):
             response = self._framework(
                 StreamingHttpResponse(
@@ -844,7 +835,7 @@ class TestMiddlewareFiller:
                 )
             )
             compress_response(_request(), response)
-        flushed = [part for part in self._read(response) if part]
+        flushed = [part for part in await self._read(response) if part]
         assert all(re.search(rb"<!--[\w.]*-->$", part) for part in flushed)
         stripped = [re.sub(rb"<!--[\w.]*-->", b"", part) for part in flushed]
         assert b"".join(stripped) == b"<p>a</p><p>b</p>"
@@ -861,15 +852,15 @@ class TestMiddlewareFiller:
         assert decoded.count(b"<!--") == 2
         assert re.sub(rb"<!--[\w.]*-->", b"", decoded) == b"<p>a</p><p>b</p>"
 
-    def test_a_foreign_stream_is_never_padded(self) -> None:
+    async def test_a_foreign_stream_is_never_padded(self) -> None:
         response = StreamingHttpResponse(
             _aiter([b"<p title=", b'"x">a</p>']), content_type="text/html"
         )
         with _compression(PADDING=32, COALESCE=0):
             compress_response(_request(), response)
-        assert b"".join(self._read(response)) == b'<p title="x">a</p>'
+        assert b"".join(await self._read(response)) == b'<p title="x">a</p>'
 
-    def test_a_type_without_a_frame_flushes_bare(self) -> None:
+    async def test_a_type_without_a_frame_flushes_bare(self) -> None:
         with _compression(
             PADDING=32, COALESCE=0, STREAMS="middleware", CONTENT_TYPES=["text/csv"]
         ):
@@ -879,7 +870,7 @@ class TestMiddlewareFiller:
                 )
             )
             compress_response(_request(), response)
-        assert b"".join(self._read(response)) == b"a,1\nb,2\n"
+        assert b"".join(await self._read(response)) == b"a,1\nb,2\n"
 
 
 class TestCompressionSignals:

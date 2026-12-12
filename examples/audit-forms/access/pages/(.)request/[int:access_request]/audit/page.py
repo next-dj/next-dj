@@ -11,6 +11,12 @@ def entries(access_request: DObject[AccessRequest]) -> list[AuditEntry]:
     return list(access_request.audit_entries.order_by("-created_at", "-pk"))
 
 
+@context("entries_poll", zone="audit-peek-entries")
+def entries_poll(entries: list[AuditEntry]) -> str | None:
+    """Return the trail's poll interval until the backend links the final dispatch."""
+    return None if any(entry.is_final_dispatch() for entry in entries) else "5s"
+
+
 @page.metadata
 def peek_meta(access_request: DObject[AccessRequest]) -> MetadataDict:
     """Retitle the tab while the peek is open, the layer restores the host on close."""

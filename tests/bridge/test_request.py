@@ -1,6 +1,5 @@
 import asyncio
 import threading
-import time
 from concurrent.futures import Future
 from unittest.mock import MagicMock
 
@@ -9,9 +8,16 @@ from asgiref.sync import sync_to_async
 
 from next.bridge.hops import parent_loop, route_to
 from next.bridge.request import RequestThreadExecutor, request_executor, wait
+from next.ports import current_clock
+from next.testing import ManualClock
 from tests.bridge.shared import expiring, interrupt, submit_elsewhere
+from tests.support.clocks import advancing
 from tests.support.errors import fail_hop
-from tests.support.waits import QUIET, WAIT
+from tests.support.waits import WAIT, until
+
+
+def _bound() -> float:
+    return current_clock().now() + WAIT
 
 
 class TestRequestThreadExecutor:
@@ -29,7 +35,7 @@ class TestRequestThreadExecutor:
 
         thread = threading.Thread(target=submit, daemon=True)
         thread.start()
-        executor.serve(done, WAIT)
+        executor.serve(done, _bound())
         thread.join(WAIT)
         assert not thread.is_alive()
         assert submitted[0].result(0) == threading.get_ident()
@@ -52,19 +58,22 @@ class TestRequestThreadExecutor:
         server.join(WAIT)
         assert not server.is_alive()
 
-    def test_a_zero_timeout_runs_the_queued_hops_and_returns(self) -> None:
+    def test_a_passed_instant_runs_the_queued_hops_and_returns(self) -> None:
         executor = RequestThreadExecutor()
         first = submit_elsewhere(executor, threading.get_ident)
         second = submit_elsewhere(executor, threading.get_ident)
-        executor.serve(Future(), 0.0)
+        executor.serve(Future(), current_clock().now())
         assert first.result(0) == second.result(0) == threading.get_ident()
 
-    def test_a_timed_serve_returns_when_no_hop_arrives(self) -> None:
+    def test_a_timed_serve_returns_once_its_instant_comes(self) -> None:
         executor = RequestThreadExecutor()
         future: Future[None] = Future()
-        server = threading.Thread(target=executor.serve, args=(future, 0.01))
-        server.start()
-        server.join(WAIT)
+        with ManualClock() as clock:
+            server = threading.Thread(target=executor.serve, args=(future, 1.0))
+            server.start()
+            until(lambda: clock.armed == (1.0,))
+            clock.advance(1.0)
+            server.join(WAIT)
         assert not server.is_alive()
         assert not future.done()
 
@@ -73,7 +82,7 @@ class TestRequestThreadExecutor:
         done: Future[None] = Future()
         done.set_result(None)
         hop = submit_elsewhere(executor, threading.get_ident)
-        executor.serve(done, WAIT)
+        executor.serve(done, _bound())
         assert not hop.done()
 
     def test_a_hop_taken_after_the_future_is_done_is_left_for_close(self) -> None:
@@ -82,7 +91,7 @@ class TestRequestThreadExecutor:
         hop = submit_elsewhere(executor, calls.append, 1)
         future = MagicMock(spec=Future)
         future.done.side_effect = [False, True]
-        executor.serve(future, WAIT)
+        executor.serve(future, _bound())
         assert not hop.done()
         executor.close()
         with pytest.raises(RuntimeError, match="no longer serves"):
@@ -93,7 +102,7 @@ class TestRequestThreadExecutor:
         executor = RequestThreadExecutor()
         hop = submit_elsewhere(executor, interrupt)
         with pytest.raises(KeyboardInterrupt):
-            executor.serve(Future(), WAIT)
+            executor.serve(Future(), _bound())
         error = hop.exception(0)
         assert isinstance(error, RuntimeError)
         assert isinstance(error.__cause__, KeyboardInterrupt)
@@ -103,7 +112,7 @@ class TestRequestThreadExecutor:
         failed = submit_elsewhere(executor, fail_hop)
         done: Future[None] = Future()
         submit_elsewhere(executor, done.set_result, None)
-        executor.serve(done, WAIT)
+        executor.serve(done, _bound())
         assert isinstance(failed.exception(0), ValueError)
 
     def test_close_rejects_the_hops_still_queued(self) -> None:
@@ -135,8 +144,9 @@ class TestRequestThreadExecutor:
         def elsewhere() -> None:
             done.set_result(asyncio.run(hop()))
 
+        done.add_done_callback(lambda _: executor.wake())
         threading.Thread(target=elsewhere, daemon=True).start()
-        executor.serve(done, WAIT)
+        executor.serve(done, _bound())
         assert isinstance(done.result(0), asyncio.AbstractEventLoop)
         assert done.result(0) is not before
         assert parent_loop() is before
@@ -223,28 +233,36 @@ class TestWaitDeadline:
     def test_a_plain_wait_past_its_instant_cancels_and_raises(self) -> None:
         future: Future[int] = Future()
         cancel = MagicMock()
-        with pytest.raises(TimeoutError, match="deadline of the wait"):
-            wait(future, until=time.monotonic() + QUIET, cancel=cancel)
+        with (
+            ManualClock() as clock,
+            advancing(clock, 1.0),
+            pytest.raises(TimeoutError, match="deadline of the wait"),
+        ):
+            wait(future, until=1.0, cancel=cancel)
         cancel.assert_called_once_with()
         assert not future.done()
 
     def test_a_served_wait_past_its_instant_raises(self) -> None:
         future: Future[int] = Future()
         with request_executor(), pytest.raises(TimeoutError):
-            wait(future, until=time.monotonic() - 1)
+            wait(future, until=current_clock().now() - 1)
 
     def test_a_wait_past_its_instant_without_a_cancel_only_raises(self) -> None:
         future: Future[int] = Future()
         with pytest.raises(TimeoutError):
-            wait(future, until=time.monotonic() - 1)
+            wait(future, until=current_clock().now() - 1)
         assert not future.cancelled()
 
     def test_an_unserving_wait_leaves_the_queued_hops_alone(self) -> None:
         future: Future[int] = Future()
         with request_executor() as executor:
             submit_elsewhere(executor, lambda: future.set_result(1))
-            with pytest.raises(TimeoutError):
-                wait(future, until=time.monotonic() + QUIET, serve=False)
+            with (
+                ManualClock() as clock,
+                advancing(clock, 1.0),
+                pytest.raises(TimeoutError),
+            ):
+                wait(future, until=1.0, serve=False)
             assert not future.done()
             with expiring(future):
                 wait(future, until=None)
@@ -253,4 +271,4 @@ class TestWaitDeadline:
     def test_a_done_future_returns_past_its_instant(self) -> None:
         future: Future[int] = Future()
         future.set_result(3)
-        wait(future, until=time.monotonic() - 1)
+        wait(future, until=current_clock().now() - 1)

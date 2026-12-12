@@ -1,4 +1,4 @@
-import asyncio
+import contextvars
 import logging
 import threading
 
@@ -31,16 +31,11 @@ class TestSegmentRunner:
     def test_the_default_runner_is_the_request_thread_runner(self) -> None:
         assert segment_runner.get() is run_on_request_thread
 
-    def test_the_request_thread_runner_leaves_the_loop_thread(self) -> None:
-        async def run():
-            return threading.get_ident(), await run_on_request_thread(
-                threading.get_ident
-            )
+    async def test_the_request_thread_runner_leaves_the_loop_thread(self) -> None:
+        ran_on = await run_on_request_thread(threading.get_ident)
+        assert ran_on != threading.get_ident()
 
-        loop_thread, ran_on = asyncio.run(run())
-        assert ran_on != loop_thread
-
-    def test_run_segment_uses_the_runner_set_for_the_context(self) -> None:
+    async def test_run_segment_uses_the_runner_set_for_the_context(self) -> None:
         segments: list[object] = []
 
         async def finish(segment):
@@ -53,11 +48,9 @@ class TestSegmentRunner:
         def segment() -> int:
             return 5
 
-        async def run():
-            segment_runner.set(runner)
-            return await run_segment(segment)
-
-        assert asyncio.run(run()) == 5
+        context = contextvars.copy_context()
+        context.run(segment_runner.set, runner)
+        assert await context.run(run_segment, segment) == 5
         assert segments == [segment]
         assert segment_runner.get() is run_on_request_thread
 
@@ -69,7 +62,9 @@ async def _inline(segment):
 class TestRunIsolated:
     """A segment fills a private cache copy that merges back once it returns."""
 
-    def test_the_copy_is_seeded_marked_privately_and_merged_for_misses(self) -> None:
+    async def test_the_copy_is_seeded_marked_privately_and_merged_for_misses(
+        self,
+    ) -> None:
         cache = DependencyCache({"seed": 1, "kept": "loop"})
         cache.mark_in_progress("pending")
         context = make_resolution_context(cache=cache, stack=["outer"])
@@ -89,14 +84,11 @@ class TestRunIsolated:
             return "done"
 
         scope = RequestScope()
-
-        async def run():
-            segment_runner.set(_inline)
-            request_memo.set(RequestMemo(scope))
-            value = await run_isolated(fill, context)
-            return value, request_memo.get() is not None, batch_scope.get()
-
-        assert asyncio.run(run()) == ("done", True, None)
+        segment_runner.set(_inline)
+        request_memo.set(RequestMemo(scope))
+        assert await run_isolated(fill, context) == "done"
+        assert request_memo.get() is not None
+        assert batch_scope.get() is None
         assert seen["seed"] == 1
         assert seen["pending"] is _CACHE_MISS
         assert seen["memo"] is None
@@ -108,7 +100,7 @@ class TestRunIsolated:
         assert cache.get("fresh") == 2
         assert cache.get("inner") is _CACHE_MISS
 
-    def test_the_merge_reads_back_only_the_keys_the_segment_added(self) -> None:
+    async def test_the_merge_reads_back_only_the_keys_the_segment_added(self) -> None:
         reads: list[str] = []
 
         class Counted(DependencyCache):
@@ -123,15 +115,12 @@ class TestRunIsolated:
             branch.cache.set("seed0", "segment")
             branch.cache.set("fresh", 2)
 
-        async def run():
-            segment_runner.set(_inline)
-            await run_isolated(fill, context)
-
-        asyncio.run(run())
+        segment_runner.set(_inline)
+        await run_isolated(fill, context)
         assert reads == ["fresh"]
         assert (cache.get("seed0"), cache.get("fresh")) == (0, 2)
 
-    def test_a_failing_segment_merges_nothing(self) -> None:
+    async def test_a_failing_segment_merges_nothing(self) -> None:
         cache = DependencyCache()
         context = make_resolution_context(cache=cache)
 
@@ -141,12 +130,9 @@ class TestRunIsolated:
             msg = "segment failed"
             raise RuntimeError(msg)
 
-        async def run():
-            segment_runner.set(_inline)
-            await run_isolated(fill, context)
-
+        segment_runner.set(_inline)
         with pytest.raises(RuntimeError, match="segment failed"):
-            asyncio.run(run())
+            await run_isolated(fill, context)
         assert "partial" not in cache
 
 

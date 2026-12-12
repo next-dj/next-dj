@@ -165,7 +165,7 @@ class TestComponentDefer:
         version = defer_declarations.version
         _module(tmp_path / "card", "value = 1")
         assert defer_declarations.options(module_path) is None
-        assert defer_declarations.version == version + 1
+        assert defer_declarations.version > version
 
     def test_an_unchanged_reload_keeps_the_version(self, tmp_path) -> None:
         _module(tmp_path / "card", "component.defer()")

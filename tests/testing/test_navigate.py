@@ -1,17 +1,18 @@
-import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 from asgiref.sync import async_to_sync
-from django.http import StreamingHttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 
 from next.partial.headers import STREAM_ACCEPT
 from next.router import CutKind, Divergence
 from next.router.markers import MAX_LAYOUTS
-from next.testing import AsyncNextClient, NextClient, declared_layouts
-from next.testing.client import _drain
+from next.router.navigation.state import Routing
+from next.router.signals import navigation_rendered
+from next.testing import AsyncNextClient, NextClient, capture_signals, declared_layouts
+from next.testing.client import _drain, _navigation
 from tests.support import routed
 from tests.support.streams import streaming
 
@@ -174,17 +175,35 @@ class TestAsyncNavigate:
         assert navigation.kind is CutKind.SLOT
 
 
+class TestOwnNavigation:
+    """A navigation reads its cut only from the signal its own request sent."""
+
+    def test_a_cut_another_request_announced_is_not_read(self) -> None:
+        response = HttpResponse()
+        response.wsgi_request = object()
+        with capture_signals(navigation_rendered) as recorder:
+            navigation_rendered.send(
+                sender=Routing,
+                cut=CutKind.SLOT,
+                kept=(),
+                diverged_at=None,
+                reason=None,
+                request=object(),
+            )
+        assert _navigation(response, recorder, None, None).kind is None
+
+
 class TestDrain:
     """The async driver reads a stream whichever way it iterates."""
 
-    def test_a_sync_stream_is_read_whole(self) -> None:
+    async def test_a_sync_stream_is_read_whole(self) -> None:
         response = StreamingHttpResponse(iter([b"a", b"b"]))
-        assert asyncio.run(_drain(response)) == [b"a", b"b"]
+        assert await _drain(response) == [b"a", b"b"]
 
-    def test_an_async_stream_is_read_whole(self) -> None:
+    async def test_an_async_stream_is_read_whole(self) -> None:
         async def chunks() -> AsyncIterator[bytes]:
             yield b"a"
             yield b"b"
 
         response = StreamingHttpResponse(chunks())
-        assert asyncio.run(_drain(response)) == [b"a", b"b"]
+        assert await _drain(response) == [b"a", b"b"]

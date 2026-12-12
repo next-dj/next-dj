@@ -7,6 +7,7 @@ from contextvars import copy_context
 from unittest.mock import patch
 
 import pytest
+from asgiref.sync import SyncToAsync, sync_to_async
 from django.contrib.auth.middleware import AuthenticationMiddleware
 from django.contrib.sessions.backends.signed_cookies import SessionStore
 from django.db import transaction
@@ -107,7 +108,9 @@ class TestJobScope:
         assert _closed(scope) is False
 
     @pytest.mark.parametrize("borrowed", [False, True])
-    def test_a_streamed_run_closes_only_a_scope_of_its_own(self, rf, borrowed) -> None:
+    async def test_a_streamed_run_closes_only_a_scope_of_its_own(
+        self, rf, borrowed
+    ) -> None:
         loader = Loader(lambda keys: _keyed([], keys))
         seen: list[RequestScope | None] = []
         lent = RequestScope()
@@ -120,13 +123,8 @@ class TestJobScope:
         assert session is not None
         context.run(prepare, session, None)
         source = StreamSource(session, rf.get("/"))
-
-        async def read() -> list[str]:
-            return [
-                piece.rendered.html async for batch in source.arun() for piece in batch
-            ]
-
-        assert asyncio.run(read()) == ["50"]
+        html = [piece.rendered.html async for batch in source.arun() for piece in batch]
+        assert html == ["50"]
         [scope] = seen
         assert scope is not None
         assert (scope is lent) is borrowed
@@ -202,6 +200,34 @@ class TestJobScope:
         with deadline(time.monotonic()), suppress(TimeoutError):
             holding.__exit__(None, None, None)
         assert ran.wait(WAIT)
+        assert _closed(scope) is True
+
+    def test_a_close_hops_though_its_caller_holds_the_single_thread(self) -> None:
+        with deferring() as held:
+            _loads(Loader(lambda keys: _keyed([], keys)), 6, [])
+        session = held.session
+        assert session is not None
+        copy_context().run(prepare, session, None)
+        holding = _job_scope(session, None)
+        holding.__enter__()
+        scope = session.scope
+        assert scope is not None
+        scope.on_close(lambda: None)
+        close = RequestScope.close
+        hopped: list[int] = []
+
+        async def hopping(self: RequestScope) -> None:
+            hopped.append(await sync_to_async(threading.get_ident)())
+            await close(self)
+
+        def release() -> None:
+            # The mark a thread-sensitive `sync_to_async` leaves on the thread it runs.
+            SyncToAsync.deadlock_context.set(True)
+            holding.__exit__(None, None, None)
+
+        with patch.object(RequestScope, "close", hopping):
+            copy_context().run(release)
+        assert len(hopped) == 1
         assert _closed(scope) is True
 
     def test_a_failing_close_callback_reaches_the_thread_that_waits(self) -> None:

@@ -1,4 +1,3 @@
-import asyncio
 import functools
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -1323,7 +1322,7 @@ class TestAsyncContext:
             context_manager.register_context(test_file_path, "rows", rows)
         assert context_manager._context_registry == {}
 
-    def test_acollect_context_reads_the_request_cache_by_default(
+    async def test_acollect_context_reads_the_request_cache_by_default(
         self, context_manager, test_file_path
     ) -> None:
         async def rows() -> list[int]:
@@ -1331,7 +1330,7 @@ class TestAsyncContext:
 
         context_manager.register_context(test_file_path, "rows", rows)
 
-        result = asyncio.run(context_manager.acollect_context(test_file_path))
+        result = await context_manager.acollect_context(test_file_path)
 
         assert result.context_data == {"rows": [1]}
 

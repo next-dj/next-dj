@@ -11,8 +11,8 @@ MID = Path("/graph/mid/page.py")
 LEAF = Path("/graph/mid/leaf/page.py")
 
 
-def run_graph(graph: ContextGraph, file_path: Path = LEAF, **kwargs):
-    """Run `graph` through `acollect` on a fresh loop with empty inputs."""
+async def arun_graph(graph: ContextGraph, file_path: Path = LEAF, **kwargs):
+    """Run `graph` through `acollect` with empty inputs."""
     options = {
         "request": None,
         "url_kwargs": {},
@@ -20,7 +20,12 @@ def run_graph(graph: ContextGraph, file_path: Path = LEAF, **kwargs):
         "requested_zones": None,
         **kwargs,
     }
-    return asyncio.run(acollect(graph, file_path, **options))
+    return await acollect(graph, file_path, **options)
+
+
+def run_graph(graph: ContextGraph, file_path: Path = LEAF, **kwargs):
+    """Run `graph` through `acollect` on a fresh loop with empty inputs."""
+    return asyncio.run(arun_graph(graph, file_path, **kwargs))
 
 
 def collect(registry: PageContextRegistry, file_path: Path = LEAF, **kwargs):
@@ -43,4 +48,13 @@ def register_two(registry: PageContextRegistry, one, two) -> None:
     registry.register_context(LEAF, "two", two)
 
 
-__all__ = ["LEAF", "MID", "ROOT", "collect", "failing", "register_two", "run_graph"]
+__all__ = [
+    "LEAF",
+    "MID",
+    "ROOT",
+    "arun_graph",
+    "collect",
+    "failing",
+    "register_two",
+    "run_graph",
+]

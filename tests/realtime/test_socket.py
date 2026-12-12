@@ -116,6 +116,54 @@ def access_clock(monkeypatch: pytest.MonkeyPatch, clock: ServerClock) -> ServerC
     return clock
 
 
+@pytest.fixture()
+def rooms_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(("room:42", "room:43"))
+
+
+@pytest.fixture()
+def event_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(transform_ref=f"{_HERE}._event_transform")
+
+
+@pytest.fixture()
+def async_event_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(transform_ref=f"{_HERE}._async_event_transform")
+
+
+@pytest.fixture()
+def skip_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(transform_ref=f"{_HERE}._skip_transform")
+
+
+@pytest.fixture()
+def failing_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(transform_ref=f"{_HERE}._failing_transform")
+
+
+@pytest.fixture()
+def counted_tickets(transactional_db: None) -> list[SocketTicket]:
+    return [
+        issue_session_ticket(transform_ref=f"{_HERE}._counted_transform")
+        for _ in range(2)
+    ]
+
+
+@pytest.fixture()
+def blocking_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(transform_ref=f"{_HERE}._blocking_transform")
+
+
+@pytest.fixture()
+def counting_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(authorizer_ref=f"{_HERE}._counting_authorizer")
+
+
+@pytest.fixture()
+def toggled_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(authorizer_ref=f"{_HERE}._toggled_authorizer")
+
+
 class FailingBroker(MemoryBroker):
     """A memory broker whose positions read fails inside a live subscription."""
 
@@ -264,73 +312,64 @@ def _envelope():
 
 
 @pytest.mark.django_db(transaction=True)
-def test_serve_catches_up_between_positions_and_hello(
+async def test_serve_catches_up_between_positions_and_hello(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        calls: list[str] = []
-        broker = ScriptedBroker(calls)
-        port = RecordingPort(calls)
-        socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
-        socket.calls = calls
-        task, _ = await _open(socket, port, session_ticket)
-        assert calls == ["asubscribe", "apositions", "catch_up", "hello"]
-        assert socket.caught_up == [{"room:42": Position("", 0)}]
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    calls: list[str] = []
+    broker = ScriptedBroker(calls)
+    port = RecordingPort(calls)
+    socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
+    socket.calls = calls
+    task, _ = await _open(socket, port, session_ticket)
+    assert calls == ["asubscribe", "apositions", "catch_up", "hello"]
+    assert socket.caught_up == [{"room:42": Position("", 0)}]
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_hello_carries_positions_heartbeat_and_the_clock(streams: LiveStreams) -> None:
-    ticket = issue_session_ticket(("room:42", "room:43"))
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        published = await broker.apublish("room:43", _envelope())
-        port = MemoryPort()
-        socket = _socket(port, ticket, broker, heartbeat=7.5)
-        task, hello = await _open(socket, port, ticket)
-        assert hello == {
-            "type": "hello",
-            "protocol": 2,
-            "server_time": _SERVER_TIME,
-            "topics": {
-                "room:42": {"epoch": "", "seq": 0},
-                "room:43": {"epoch": published.epoch, "seq": published.seq},
-            },
-            "transports": ["ws", "sse"],
-            "heartbeat": 7.5,
-            "connection": socket.connection_id,
-            "upstream": {"frame": 16384, "timeout": 10.0},
-        }
-        port.disconnect()
-        await _finish(task)
-        assert port.close_code is None
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+async def test_hello_carries_positions_heartbeat_and_the_clock(
+    streams: LiveStreams, rooms_ticket: SocketTicket
+) -> None:
+    broker = MemoryBroker()
+    published = await broker.apublish("room:43", _envelope())
+    port = MemoryPort()
+    socket = _socket(port, rooms_ticket, broker, heartbeat=7.5)
+    task, hello = await _open(socket, port, rooms_ticket)
+    assert hello == {
+        "type": "hello",
+        "protocol": 2,
+        "server_time": _SERVER_TIME,
+        "topics": {
+            "room:42": {"epoch": "", "seq": 0},
+            "room:43": {"epoch": published.epoch, "seq": published.seq},
+        },
+        "transports": ["ws", "sse"],
+        "heartbeat": 7.5,
+        "connection": socket.connection_id,
+        "upstream": {"frame": 16384, "timeout": 10.0},
+    }
+    port.disconnect()
+    await _finish(task)
+    assert port.close_code is None
+    assert streams.live(of=socket) == 0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_tick_runs_on_every_heartbeat_of_the_subscription(
+async def test_tick_runs_on_every_heartbeat_of_the_subscription(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
-        task, _ = await _open(socket, port, session_ticket)
-        for count in range(1, 4):
-            broker.feed.put_nowait(None)
-            assert await _frame(port) == {"type": "ping", "server_time": _SERVER_TIME}
-            assert socket.ticks == count
-        assert broker.timeouts == [60]
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
+    task, _ = await _open(socket, port, session_ticket)
+    for count in range(1, 4):
+        broker.feed.put_nowait(None)
+        assert await _frame(port) == {"type": "ping", "server_time": _SERVER_TIME}
+        assert socket.ticks == count
+    assert broker.timeouts == [60]
+    port.disconnect()
+    await _finish(task)
 
 
 def test_connection_id_is_unique_per_socket() -> None:
@@ -341,10 +380,10 @@ def test_connection_id_is_unique_per_socket() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_default_broker_and_heartbeat_come_from_settings(
+async def test_default_broker_and_heartbeat_come_from_settings(
     session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": 7.5}}):
         port = MemoryPort()
         socket = _socket(port, session_ticket, heartbeat=None)
         task, hello = await _open(socket, port, session_ticket)
@@ -354,58 +393,49 @@ def test_default_broker_and_heartbeat_come_from_settings(
         assert (await _frame(port))["type"] == "patches"
         port.disconnect()
         await _finish(task)
-        assert streams.live() == 0
-
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"HEARTBEAT": 7.5}}):
-        asyncio.run(scenario())
+        assert streams.live(of=socket) == 0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_subscribe_frame_cursor_is_kept_on_the_socket(
+async def test_subscribe_frame_cursor_is_kept_on_the_socket(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, MemoryBroker())
-        assert socket.cursor == {}
-        last_seq = {"room:42": 3, "room:43": {"epoch": "e1", "seq": 9}}
-        task, _ = await _open(socket, port, session_ticket, last_seq=last_seq)
-        assert socket.cursor == {"room:42": 3, "room:43": Position("e1", 9)}
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, MemoryBroker())
+    assert socket.cursor == {}
+    last_seq = {"room:42": 3, "room:43": {"epoch": "e1", "seq": 9}}
+    task, _ = await _open(socket, port, session_ticket, last_seq=last_seq)
+    assert socket.cursor == {"room:42": 3, "room:43": Position("e1", 9)}
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_published_message_is_the_json_backend_patches_frame(
+async def test_published_message_is_the_json_backend_patches_frame(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        published = await broker.apublish("room:42", _envelope())
-        async with asyncio.timeout(5):
-            text = await port.receive()
-        backend = JsonPartialProtocolBackend()
-        assert text == frames.patches(published, backend, server_time=_SERVER_TIME)
-        meta = StreamMeta(
-            server_time=_SERVER_TIME,
-            topic="room:42",
-            seq=published.seq,
-            epoch=published.epoch,
-        )
-        assert json.loads(text)["data"] == backend.stream_data(published.envelope, meta)
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _subscribed(port, session_ticket, broker)
+    published = await broker.apublish("room:42", _envelope())
+    async with asyncio.timeout(5):
+        text = await port.receive()
+    backend = JsonPartialProtocolBackend()
+    assert text == frames.patches(published, backend, server_time=_SERVER_TIME)
+    meta = StreamMeta(
+        server_time=_SERVER_TIME,
+        topic="room:42",
+        seq=published.seq,
+        epoch=published.epoch,
+    )
+    assert json.loads(text)["data"] == backend.stream_data(published.envelope, meta)
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("case", TEXT_FRAME_CASES, ids=lambda case: case.id)
-def test_custom_codec_frame_carries_its_stream_text(
+async def test_custom_codec_frame_carries_its_stream_text(
     monkeypatch: pytest.MonkeyPatch, session_ticket: SocketTicket, case: TextFrameCase
 ) -> None:
     data_of = case.backend.stream_data
@@ -413,182 +443,155 @@ def test_custom_codec_frame_carries_its_stream_text(
     monkeypatch.setattr(case.backend, "stream_data", spy)
     monkeypatch.setattr(partial_backend_manager, "get", lambda: case.backend)
     envelope = Patches.versioned("v7").refresh(zone="score").envelope()
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        published = await broker.apublish("room:42", envelope)
-        frame = await _frame(port)
-        sent, meta = spy.call_args.args
-        assert sent == envelope
-        assert (meta.topic, meta.seq, meta.epoch, meta.server_time) == (
-            "room:42",
-            published.seq,
-            published.epoch,
-            _SERVER_TIME,
-        )
-        assert frame == {"type": "patches", "data": data_of(sent, meta)}
-        assert isinstance(frame["data"], str)
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _subscribed(port, session_ticket, broker)
+    published = await broker.apublish("room:42", envelope)
+    frame = await _frame(port)
+    sent, meta = spy.call_args.args
+    assert sent == envelope
+    assert (meta.topic, meta.seq, meta.epoch, meta.server_time) == (
+        "room:42",
+        published.seq,
+        published.epoch,
+        _SERVER_TIME,
+    )
+    assert frame == {"type": "patches", "data": data_of(sent, meta)}
+    assert isinstance(frame["data"], str)
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_frames_follow_a_partial_backend_swapped_mid_connection(
+async def test_frames_follow_a_partial_backend_swapped_mid_connection(
     monkeypatch: pytest.MonkeyPatch, session_ticket: SocketTicket
 ) -> None:
     backends = [JsonPartialProtocolBackend()]
     monkeypatch.setattr(partial_backend_manager, "get", lambda: backends[-1])
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        await broker.apublish("room:42", _envelope())
-        assert isinstance((await _frame(port))["data"], dict)
-        backends.append(TEXT_FRAME_CASES[0].backend)
-        await broker.apublish("room:42", _envelope())
-        assert isinstance((await _frame(port))["data"], str)
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _subscribed(port, session_ticket, broker)
+    await broker.apublish("room:42", _envelope())
+    assert isinstance((await _frame(port))["data"], dict)
+    backends.append(TEXT_FRAME_CASES[0].backend)
+    await broker.apublish("room:42", _envelope())
+    assert isinstance((await _frame(port))["data"], str)
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_transform_rewrites_the_patches_off_the_event_loop() -> None:
-    ticket = issue_session_ticket(transform_ref=f"{_HERE}._event_transform")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        published = await broker.apublish("room:42", _envelope())
-        frame = await _frame(port)
-        assert frame["type"] == "patches"
-        assert frame["data"]["ops"][0]["name"] == "room:update"
-        assert frame["data"]["seq"] == published.seq
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_transform_rewrites_the_patches_off_the_event_loop(
+    event_ticket: SocketTicket,
+) -> None:
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _open(_socket(port, event_ticket, broker), port, event_ticket)
+    published = await broker.apublish("room:42", _envelope())
+    frame = await _frame(port)
+    assert frame["type"] == "patches"
+    assert frame["data"]["ops"][0]["name"] == "room:update"
+    assert frame["data"]["seq"] == published.seq
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_an_async_transform_runs_on_the_event_loop() -> None:
-    ticket = issue_session_ticket(transform_ref=f"{_HERE}._async_event_transform")
+async def test_an_async_transform_runs_on_the_event_loop(
+    async_event_ticket: SocketTicket,
+) -> None:
     _TRANSFORM_THREADS.clear()
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        await broker.apublish("room:42", _envelope())
-        frame = await _frame(port)
-        assert frame["data"]["ops"][0]["name"] == "room:update"
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, async_event_ticket, broker)
+    task, _ = await _open(socket, port, async_event_ticket)
+    await broker.apublish("room:42", _envelope())
+    frame = await _frame(port)
+    assert frame["data"]["ops"][0]["name"] == "room:update"
+    port.disconnect()
+    await _finish(task)
     assert list(_TRANSFORM_THREADS) == [threading.main_thread()]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_transform_skipping_a_message_sends_skip_with_epoch() -> None:
-    ticket = issue_session_ticket(transform_ref=f"{_HERE}._skip_transform")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        published = await broker.apublish("room:42", _envelope())
-        assert await _frame(port) == {
-            "type": "skip",
-            "topic": "room:42",
-            "epoch": published.epoch,
-            "seq": published.seq,
-        }
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_transform_skipping_a_message_sends_skip_with_epoch(
+    skip_ticket: SocketTicket,
+) -> None:
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _open(_socket(port, skip_ticket, broker), port, skip_ticket)
+    published = await broker.apublish("room:42", _envelope())
+    assert await _frame(port) == {
+        "type": "skip",
+        "topic": "room:42",
+        "epoch": published.epoch,
+        "seq": published.seq,
+    }
+    port.disconnect()
+    await _finish(task)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_failing_transform_skips_the_message_and_keeps_the_socket(
-    caplog: pytest.LogCaptureFixture, streams: LiveStreams
+async def test_failing_transform_skips_the_message_and_keeps_the_socket(
+    caplog: pytest.LogCaptureFixture, streams: LiveStreams, failing_ticket: SocketTicket
 ) -> None:
-    ticket = issue_session_ticket(transform_ref=f"{_HERE}._failing_transform")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        published = await broker.apublish("room:42", _envelope())
-        assert await _frame(port) == {
-            "type": "skip",
-            "topic": "room:42",
-            "epoch": published.epoch,
-            "seq": published.seq,
-        }
-        port.disconnect()
-        await _finish(task)
-        assert port.close_code is None
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, failing_ticket, broker)
+    task, _ = await _open(socket, port, failing_ticket)
+    published = await broker.apublish("room:42", _envelope())
+    assert await _frame(port) == {
+        "type": "skip",
+        "topic": "room:42",
+        "epoch": published.epoch,
+        "seq": published.seq,
+    }
+    port.disconnect()
+    await _finish(task)
+    assert port.close_code is None
+    assert streams.live(of=socket) == 0
     assert "Realtime transform failed on room:42 seq 1, skipping it" in caplog.text
     assert "Realtime WebSocket stream failed" not in caplog.text
 
 
 @pytest.mark.django_db(transaction=True)
-def test_subscribers_sharing_a_transform_run_it_once_per_message(
-    streams: LiveStreams,
+async def test_subscribers_sharing_a_transform_run_it_once_per_message(
+    streams: LiveStreams, counted_tickets: list[SocketTicket]
 ) -> None:
-    tickets = [
-        issue_session_ticket(transform_ref=f"{_HERE}._counted_transform")
-        for _ in range(2)
+    broker = MemoryBroker()
+    ports = [MemoryPort(), MemoryPort()]
+    sockets = [
+        _socket(port, ticket, broker)
+        for port, ticket in zip(ports, counted_tickets, strict=True)
     ]
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        ports = [MemoryPort(), MemoryPort()]
-        tasks = [
-            (await _open(_socket(port, ticket, broker), port, ticket))[0]
-            for port, ticket in zip(ports, tickets, strict=True)
-        ]
-        await broker.apublish("room:42", _envelope())
-        frames = [await _frame(port) for port in ports]
-        assert frames[0] == frames[1]
-        assert frames[0]["type"] == "patches"
-        for port in ports:
-            port.disconnect()
-        for task in tasks:
-            await _finish(task)
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    tasks = [
+        (await _open(socket, port, ticket))[0]
+        for socket, port, ticket in zip(sockets, ports, counted_tickets, strict=True)
+    ]
+    await broker.apublish("room:42", _envelope())
+    frames = [await _frame(port) for port in ports]
+    assert frames[0] == frames[1]
+    assert frames[0]["type"] == "patches"
+    for port in ports:
+        port.disconnect()
+    for task in tasks:
+        await _finish(task)
+    assert [streams.live(of=socket) for socket in sockets] == [0, 0]
     assert _TRANSFORMED == [1]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_message_burst_rechecks_access_once_per_heartbeat() -> None:
-    ticket = issue_session_ticket(authorizer_ref=f"{_HERE}._counting_authorizer")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        for _ in range(5):
-            await broker.apublish("room:42", _envelope())
-            assert (await _frame(port))["type"] == "patches"
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_message_burst_rechecks_access_once_per_heartbeat(
+    counting_ticket: SocketTicket,
+) -> None:
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _open(_socket(port, counting_ticket, broker), port, counting_ticket)
+    for _ in range(5):
+        await broker.apublish("room:42", _envelope())
+        assert (await _frame(port))["type"] == "patches"
+    port.disconnect()
+    await _finish(task)
     assert _AUTHORIZED == ["room:42"]
 
 
@@ -608,87 +611,76 @@ class _DueAccess:
         return Access.GRANTED
 
 
-def test_the_upkeep_timer_rechecks_access_with_no_frame_in_flight(
+async def test_the_upkeep_timer_rechecks_access_with_no_frame_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(socket_module, "_MIN_UPKEEP", 0)
     handshake = Handshake("credential", AnonymousUser(), None)
-
-    async def scenario() -> int:
-        socket = TopicSocket(MemoryPort(), handshake, broker=MemoryBroker())
-        access = _DueAccess()
-        socket._access = access
-        upkeep = asyncio.ensure_future(socket._upkeep(None))
-        await until_loop(lambda: access.rechecks >= 2)
-        upkeep.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await upkeep
-        return access.rechecks
-
-    assert asyncio.run(scenario()) >= 2
+    socket = TopicSocket(MemoryPort(), handshake, broker=MemoryBroker())
+    access = _DueAccess()
+    socket._access = access
+    upkeep = asyncio.ensure_future(socket._upkeep(None))
+    await until_loop(lambda: access.rechecks >= 2)
+    upkeep.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await upkeep
+    assert access.rechecks >= 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_denied_topic_closes_before_subscribing_to_the_broker() -> None:
-    _GRANTS["topic"] = False
-    ticket = issue_session_ticket(authorizer_ref=f"{_HERE}._toggled_authorizer")
-
-    async def scenario() -> None:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        frames_sent = await _refused(
-            port, _socket(port, ticket, broker), json.dumps(ticket.subscribe_frame())
-        )
-        assert frames_sent == [{"type": "error", "code": "auth"}]
-        assert port.close_code == Close.TOPIC_DENIED
-        assert broker.calls == []
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.django_db(transaction=True)
-def test_topic_revoked_while_subscribed_closes_topic_denied(
-    access_clock: ServerClock, streams: LiveStreams
+async def test_denied_topic_closes_before_subscribing_to_the_broker(
+    toggled_ticket: SocketTicket,
 ) -> None:
-    ticket = issue_session_ticket(authorizer_ref=f"{_HERE}._toggled_authorizer")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        _GRANTS["topic"] = False
-        access_clock.now = 60
-        await broker.apublish("room:42", _envelope())
-        assert await _frame(port) == {"type": "error", "code": "auth"}
-        await _finish(task)
-        assert port.close_code == Close.TOPIC_DENIED
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    _GRANTS["topic"] = False
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    frames_sent = await _refused(
+        port,
+        _socket(port, toggled_ticket, broker),
+        json.dumps(toggled_ticket.subscribe_frame()),
+    )
+    assert frames_sent == [{"type": "error", "code": "auth"}]
+    assert port.close_code == Close.TOPIC_DENIED
+    assert broker.calls == []
 
 
 @pytest.mark.django_db(transaction=True)
-def test_heartbeat_rechecks_access_before_its_ping(
+async def test_topic_revoked_while_subscribed_closes_topic_denied(
+    access_clock: ServerClock, streams: LiveStreams, toggled_ticket: SocketTicket
+) -> None:
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, toggled_ticket, broker)
+    task, _ = await _open(socket, port, toggled_ticket)
+    _GRANTS["topic"] = False
+    access_clock.now = 60
+    await broker.apublish("room:42", _envelope())
+    assert await _frame(port) == {"type": "error", "code": "auth"}
+    await _finish(task)
+    assert port.close_code == Close.TOPIC_DENIED
+    assert streams.live(of=socket) == 0
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_heartbeat_rechecks_access_before_its_ping(
     access_clock: ServerClock, session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
-        task, _ = await _open(socket, port, session_ticket)
-        await asyncio.to_thread(session_ticket.session.cycle_key)
-        access_clock.now = 60
-        broker.feed.put_nowait(None)
-        assert await _frame(port) == {"type": "error", "code": "auth"}
-        await _finish(task)
-        assert socket.ticks == 0
-        assert port.close_code == Close.SESSION
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker, socket_class=RecordingSocket)
+    task, _ = await _open(socket, port, session_ticket)
+    await asyncio.to_thread(session_ticket.session.cycle_key)
+    access_clock.now = 60
+    broker.feed.put_nowait(None)
+    assert await _frame(port) == {"type": "error", "code": "auth"}
+    await _finish(task)
+    assert socket.ticks == 0
+    assert port.close_code == Close.SESSION
+    assert streams.live(of=socket) == 0
 
 
-def _signed_in_ticket() -> tuple[object, SocketTicket]:
+@pytest.fixture()
+def signed_in_ticket(transactional_db: None) -> tuple[object, SocketTicket]:
     user, session = signed_in_session("reader", "view_user")
     ticket = issue_session_ticket(
         authorizer_ref=f"{_HERE}._user_authorizer", session=session
@@ -716,117 +708,110 @@ def _revoke(user: object, revocation: str) -> None:
         ("inactive", Close.SESSION),
     ],
 )
-def test_user_revoked_while_subscribed_closes_before_delivery(
-    access_clock: ServerClock, revocation: str, code: Close, streams: LiveStreams
+async def test_user_revoked_while_subscribed_closes_before_delivery(
+    access_clock: ServerClock,
+    revocation: str,
+    code: Close,
+    streams: LiveStreams,
+    signed_in_ticket: tuple[object, SocketTicket],
 ) -> None:
-    user, ticket = _signed_in_ticket()
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        socket = _socket(port, ticket, broker, user=user)
-        task, _ = await _open(socket, port, ticket)
-        await asyncio.to_thread(_revoke, user, revocation)
-        access_clock.now = 60
-        await broker.apublish("room:42", _envelope())
-        assert await _frame(port) == {"type": "error", "code": "auth"}
-        await _finish(task)
-        assert port.close_code == code
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    user, ticket = signed_in_ticket
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, ticket, broker, user=user)
+    task, _ = await _open(socket, port, ticket)
+    await asyncio.to_thread(_revoke, user, revocation)
+    access_clock.now = 60
+    await broker.apublish("room:42", _envelope())
+    assert await _frame(port) == {"type": "error", "code": "auth"}
+    await _finish(task)
+    assert port.close_code == code
+    assert streams.live(of=socket) == 0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_handshake_deadline_rechecks_a_renewed_session_and_stays_open(
+async def test_handshake_deadline_rechecks_a_renewed_session_and_stays_open(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker, expires_at=0.0)
-        task, _ = await _open(socket, port, session_ticket)
-        await broker.apublish("room:42", _envelope())
-        assert (await _frame(port))["type"] == "patches"
-        port.disconnect()
-        await _finish(task)
-        assert port.close_code is None
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker, expires_at=0.0)
+    task, _ = await _open(socket, port, session_ticket)
+    await broker.apublish("room:42", _envelope())
+    assert (await _frame(port))["type"] == "patches"
+    port.disconnect()
+    await _finish(task)
+    assert port.close_code is None
 
 
-@pytest.mark.django_db(transaction=True)
-def test_expired_handshake_session_closes_before_subscribing(
-    session_ticket: SocketTicket,
-) -> None:
+@pytest.fixture()
+def expired_ticket(session_ticket: SocketTicket) -> SocketTicket:
     session_ticket.session.delete()
+    return session_ticket
 
-    async def scenario() -> None:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker, expires_at=0.0)
-        frames_sent = await _refused(
-            port, socket, json.dumps(session_ticket.subscribe_frame())
-        )
-        assert frames_sent == [{"type": "error", "code": "auth"}]
-        assert port.close_code == Close.SESSION
-        assert broker.calls == []
 
-    asyncio.run(scenario())
+@pytest.mark.django_db(transaction=True)
+async def test_expired_handshake_session_closes_before_subscribing(
+    expired_ticket: SocketTicket,
+) -> None:
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    socket = _socket(port, expired_ticket, broker, expires_at=0.0)
+    frames_sent = await _refused(
+        port, socket, json.dumps(expired_ticket.subscribe_frame())
+    )
+    assert frames_sent == [{"type": "error", "code": "auth"}]
+    assert port.close_code == Close.SESSION
+    assert broker.calls == []
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("token", ["", "forged", 7])
-def test_invalid_ticket_closes_session(
+async def test_invalid_ticket_closes_session(
     session_ticket: SocketTicket, token: object
 ) -> None:
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, ScriptedBroker())
-        frame = json.dumps({"type": "sub", "ticket": token})
-        assert await _refused(port, socket, frame) == [
-            {"type": "error", "code": "auth"}
-        ]
-        assert port.close_code == Close.SESSION
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, ScriptedBroker())
+    frame = json.dumps({"type": "sub", "ticket": token})
+    assert await _refused(port, socket, frame) == [{"type": "error", "code": "auth"}]
+    assert port.close_code == Close.SESSION
 
-    asyncio.run(scenario())
+
+@pytest.fixture()
+def other_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket()
 
 
 @pytest.mark.django_db(transaction=True)
-def test_ticket_of_another_session_closes_session(session_ticket: SocketTicket) -> None:
-    other = issue_session_ticket()
+async def test_ticket_of_another_session_closes_session(
+    session_ticket: SocketTicket, other_ticket: SocketTicket
+) -> None:
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, ScriptedBroker())
+    frame = json.dumps(other_ticket.subscribe_frame())
+    assert await _refused(port, socket, frame) == [{"type": "error", "code": "auth"}]
+    assert port.close_code == Close.SESSION
 
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, ScriptedBroker())
-        frame = json.dumps(other.subscribe_frame())
-        assert await _refused(port, socket, frame) == [
-            {"type": "error", "code": "auth"}
-        ]
-        assert port.close_code == Close.SESSION
 
-    asyncio.run(scenario())
+@pytest.fixture()
+def reference_ticket(case: TicketReferenceCase, transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(
+        transform_ref=case.transform_ref, authorizer_ref=case.authorizer_ref
+    )
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("case", UNUSABLE_REFERENCE_CASES, ids=lambda case: case.id)
-def test_unusable_ticket_reference_closes_with_auth_error(
-    case: TicketReferenceCase,
+async def test_unusable_ticket_reference_closes_with_auth_error(
+    case: TicketReferenceCase, reference_ticket: SocketTicket
 ) -> None:
-    ticket = issue_session_ticket(
-        transform_ref=case.transform_ref, authorizer_ref=case.authorizer_ref
-    )
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = _socket(port, ticket, ScriptedBroker())
-        frame = json.dumps(ticket.subscribe_frame())
-        assert await _refused(port, socket, frame) == [
-            {"type": "error", "code": case.error}
-        ]
-        assert port.close_code == case.close_code
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket = _socket(port, reference_ticket, ScriptedBroker())
+    frame = json.dumps(reference_ticket.subscribe_frame())
+    assert await _refused(port, socket, frame) == [
+        {"type": "error", "code": case.error}
+    ]
+    assert port.close_code == case.close_code
 
 
 def _received(case: RefusedFrameCase) -> str | bytes:
@@ -844,19 +829,16 @@ def _received(case: RefusedFrameCase) -> str | bytes:
     ],
     ids=lambda case: case.id,
 )
-def test_malformed_first_frame_closes_with_its_code(
+async def test_malformed_first_frame_closes_with_its_code(
     session_ticket: SocketTicket, case: RefusedFrameCase
 ) -> None:
-    async def scenario() -> None:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker)
-        frames_sent = await _refused(port, socket, _received(case), "{}")
-        assert frames_sent == [{"type": "error", "code": case.error}]
-        assert port.close_code == case.close_code
-        assert broker.calls == []
-
-    asyncio.run(scenario())
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker)
+    frames_sent = await _refused(port, socket, _received(case), "{}")
+    assert frames_sent == [{"type": "error", "code": case.error}]
+    assert port.close_code == case.close_code
+    assert broker.calls == []
 
 
 @pytest.mark.parametrize(
@@ -864,80 +846,65 @@ def test_malformed_first_frame_closes_with_its_code(
     [b"x" * (frames.MAX_INBOUND_BYTES + 1), "[" * 100_000],
     ids=["binary", "deeply_nested"],
 )
-def test_oversized_frame_closes_too_big_without_an_error_frame(
+async def test_oversized_frame_closes_too_big_without_an_error_frame(
     item: str | bytes,
 ) -> None:
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
-        assert await _refused(port, socket, item) == []
-        assert port.close_code == Close.TOO_BIG
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
+    assert await _refused(port, socket, item) == []
+    assert port.close_code == Close.TOO_BIG
 
 
-def test_no_subscription_before_the_timeout_closes_protocol(
+async def test_no_subscription_before_the_timeout_closes_protocol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(frames, "SUB_TIMEOUT", 0)
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
-        assert await _refused(port, socket) == [{"type": "error", "code": "protocol"}]
-        assert port.close_code == Close.PROTOCOL
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
+    assert await _refused(port, socket) == [{"type": "error", "code": "protocol"}]
+    assert port.close_code == Close.PROTOCOL
 
 
-def test_client_leaving_before_subscribing_closes_nothing() -> None:
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
-        port.disconnect()
-        assert await _refused(port, socket) == []
-        assert port.close_code is None
-
-    asyncio.run(scenario())
+async def test_client_leaving_before_subscribing_closes_nothing() -> None:
+    port = MemoryPort()
+    socket = TopicSocket(port, Handshake("key", AnonymousUser(), None))
+    port.disconnect()
+    assert await _refused(port, socket) == []
+    assert port.close_code is None
 
 
 @pytest.mark.django_db(transaction=True)
-def test_malformed_frame_after_subscribing_stops_the_stream(
+async def test_malformed_frame_after_subscribing_stops_the_stream(
     session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        port.push("{")
-        assert await _frame(port) == {"type": "error", "code": "protocol"}
-        await _finish(task)
-        assert port.close_code == Close.PROTOCOL
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker)
+    task, _ = await _open(socket, port, session_ticket)
+    port.push("{")
+    assert await _frame(port) == {"type": "error", "code": "protocol"}
+    await _finish(task)
+    assert port.close_code == Close.PROTOCOL
+    assert streams.live(of=socket) == 0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_control_frames_accept_pong_and_refuse_the_rest(
+async def test_control_frames_accept_pong_and_refuse_the_rest(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        port.push_json({"type": "pong"})
-        port.push_json({"type": "ping"})
-        port.push_json(session_ticket.subscribe_frame())
-        assert await _frame(port) == {"type": "error", "code": "unsupported"}
-        assert await _frame(port) == {"type": "error", "code": "unsupported"}
-        await broker.apublish("room:42", _envelope())
-        assert (await _frame(port))["type"] == "patches"
-        port.disconnect()
-        await _finish(task)
-        assert port.close_code is None
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    task, _ = await _subscribed(port, session_ticket, broker)
+    port.push_json({"type": "pong"})
+    port.push_json({"type": "ping"})
+    port.push_json(session_ticket.subscribe_frame())
+    assert await _frame(port) == {"type": "error", "code": "unsupported"}
+    assert await _frame(port) == {"type": "error", "code": "unsupported"}
+    await broker.apublish("room:42", _envelope())
+    assert (await _frame(port))["type"] == "patches"
+    port.disconnect()
+    await _finish(task)
+    assert port.close_code is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -955,7 +922,7 @@ def test_control_frames_accept_pong_and_refuse_the_rest(
     ],
     ids=["dropped", "refused", "os", "unexpected"],
 )
-def test_broker_failure_closes_with_its_code_without_a_leak(
+async def test_broker_failure_closes_with_its_code_without_a_leak(
     caplog: pytest.LogCaptureFixture,
     session_ticket: SocketTicket,
     failure: BaseException,
@@ -964,94 +931,80 @@ def test_broker_failure_closes_with_its_code_without_a_leak(
     streams: LiveStreams,
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
-
-    async def scenario() -> None:
-        broker = FailingBroker(failure)
-        port = MemoryPort()
-        socket = _socket(port, session_ticket, broker)
-        frames_sent = await _refused(
-            port, socket, json.dumps(session_ticket.subscribe_frame())
-        )
-        assert frames_sent == []
-        assert port.close_code == code
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = FailingBroker(failure)
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker)
+    frames_sent = await _refused(
+        port, socket, json.dumps(session_ticket.subscribe_frame())
+    )
+    assert frames_sent == []
+    assert port.close_code == code
+    assert streams.live(of=socket) == 0
     assert log in caplog.text
 
 
 @pytest.mark.django_db(transaction=True)
-def test_cancelling_serve_propagates_and_releases_the_subscription(
+async def test_cancelling_serve_propagates_and_releases_the_subscription(
     session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        assert streams.live() == 1
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert streams.live() == 0
-        assert port.close_code is None
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker)
+    task, _ = await _open(socket, port, session_ticket)
+    assert streams.live(of=socket) == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert streams.live(of=socket) == 0
+    assert port.close_code is None
 
 
 @pytest.mark.django_db(transaction=True)
-def test_disconnect_while_waiting_releases_the_subscription(
+async def test_disconnect_while_waiting_releases_the_subscription(
     session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        assert streams.live("room:42") == 1
-        port.disconnect()
-        await _finish(task)
-        assert streams.live() == 0
-        assert port.close_code is None
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, session_ticket, broker)
+    task, _ = await _open(socket, port, session_ticket)
+    assert streams.live("room:42", of=socket) == 1
+    port.disconnect()
+    await _finish(task)
+    assert streams.live(of=socket) == 0
+    assert port.close_code is None
 
 
 @pytest.mark.django_db(transaction=True)
-def test_disconnect_during_a_sync_transform_releases_the_subscription(
-    streams: LiveStreams,
+async def test_disconnect_during_a_sync_transform_releases_the_subscription(
+    streams: LiveStreams, blocking_ticket: SocketTicket
 ) -> None:
-    ticket = issue_session_ticket(transform_ref=f"{_HERE}._blocking_transform")
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = MemoryPort()
-        task, _ = await _open(_socket(port, ticket, broker), port, ticket)
-        await broker.apublish("room:42", _envelope())
-        assert await asyncio.to_thread(_TRANSFORM_ENTERED.wait, 5)
-        port.disconnect()
-        _TRANSFORM_RELEASE.set()
-        await _finish(task)
-        assert streams.live() == 0
-        assert port.close_code is None
-        assert len(port.sent) == 1
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = MemoryPort()
+    socket = _socket(port, blocking_ticket, broker)
+    task, _ = await _open(socket, port, blocking_ticket)
+    await broker.apublish("room:42", _envelope())
+    assert await asyncio.to_thread(_TRANSFORM_ENTERED.wait, 5)
+    port.disconnect()
+    _TRANSFORM_RELEASE.set()
+    await _finish(task)
+    assert streams.live(of=socket) == 0
+    assert port.close_code is None
+    assert len(port.sent) == 1
 
 
 @pytest.mark.django_db(transaction=True)
-def test_peer_gone_mid_send_drops_without_close(
+async def test_peer_gone_mid_send_drops_without_close(
     session_ticket: SocketTicket, streams: LiveStreams
 ) -> None:
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = LeavingPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        port.gone = True
-        await broker.apublish("room:42", _envelope())
-        await _finish(task)
-        assert port.close_code is None
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = LeavingPort()
+    socket = _socket(port, session_ticket, broker)
+    task, _ = await _open(socket, port, session_ticket)
+    port.gone = True
+    await broker.apublish("room:42", _envelope())
+    await _finish(task)
+    assert port.close_code is None
+    assert streams.live(of=socket) == 0
 
 
 def _monotonic(*readings: float) -> Callable[[], float]:
@@ -1065,78 +1018,68 @@ def _monotonic(*readings: float) -> Callable[[], float]:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_watchdog_drops_a_client_that_stopped_reading(
+async def test_watchdog_drops_a_client_that_stopped_reading(
     caplog: pytest.LogCaptureFixture,
     session_ticket: SocketTicket,
     streams: LiveStreams,
     clock: ServerClock,
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
-
-    async def scenario() -> None:
-        broker = MemoryBroker()
-        port = GatedPort()
-        socket = _socket(port, session_ticket, broker, heartbeat=0.001, monotonic=clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(session_ticket.subscribe_frame())
-        async with asyncio.timeout(5):
-            await port.entered.wait()
-        clock.advance(10)
-        await _finish(task)
-        assert port.entered.is_set()
-        assert port.sent == []
-        assert port.close_code is None
-        assert streams.live() == 0
-
-    asyncio.run(scenario())
+    broker = MemoryBroker()
+    port = GatedPort()
+    socket = _socket(port, session_ticket, broker, heartbeat=0.001, monotonic=clock)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(session_ticket.subscribe_frame())
+    async with asyncio.timeout(5):
+        await port.entered.wait()
+    clock.advance(10)
+    await _finish(task)
+    assert port.entered.is_set()
+    assert port.sent == []
+    assert port.close_code is None
+    assert streams.live(of=socket) == 0
     assert "dropped a client that stopped reading" in caplog.text
 
 
-def test_writer_serializes_concurrent_sends() -> None:
-    async def scenario() -> None:
-        port = GatedPort()
-        writer = _Writer(port, time.monotonic)
-        first = asyncio.create_task(writer.send("a"))
-        second = asyncio.create_task(writer.send("b"))
-        closing = asyncio.create_task(writer.close(Close.GOING_AWAY))
-        await port.entered.wait()
-        assert port.log == ["enter a"]
-        port.gate.set()
-        await asyncio.gather(first, second, closing)
-        assert port.log == ["enter a", "exit a", "enter b", "exit b", "close 1001"]
-        assert port.sent == ["a", "b"]
-
-    asyncio.run(scenario())
+async def test_writer_serializes_concurrent_sends() -> None:
+    port = GatedPort()
+    writer = _Writer(port, time.monotonic)
+    first = asyncio.create_task(writer.send("a"))
+    second = asyncio.create_task(writer.send("b"))
+    closing = asyncio.create_task(writer.close(Close.GOING_AWAY))
+    await port.entered.wait()
+    assert port.log == ["enter a"]
+    port.gate.set()
+    await asyncio.gather(first, second, closing)
+    assert port.log == ["enter a", "exit a", "enter b", "exit b", "close 1001"]
+    assert port.sent == ["a", "b"]
 
 
-def test_writer_tracks_a_send_in_flight() -> None:
-    async def scenario() -> None:
-        port = GatedPort()
-        writer = _Writer(port, _monotonic(5.0, 5.5, 7.0))
-        assert not writer.stalled(1)
-        sending = asyncio.create_task(writer.send("a"))
-        await port.entered.wait()
-        assert writer.sending_since == 5.0
-        assert not writer.stalled(1)
-        assert writer.stalled(1)
-        port.gate.set()
-        await sending
-        assert writer.sending_since is None
-        assert not writer.stalled(1)
-
-    asyncio.run(scenario())
+async def test_writer_tracks_a_send_in_flight() -> None:
+    port = GatedPort()
+    writer = _Writer(port, _monotonic(5.0, 5.5, 7.0))
+    assert not writer.stalled(1)
+    sending = asyncio.create_task(writer.send("a"))
+    await port.entered.wait()
+    assert writer.sending_since == 5.0
+    assert not writer.stalled(1)
+    assert writer.stalled(1)
+    port.gate.set()
+    await sending
+    assert writer.sending_since is None
+    assert not writer.stalled(1)
 
 
-def test_writer_close_ignores_a_peer_that_left() -> None:
+async def test_writer_close_ignores_a_peer_that_left() -> None:
     class BrokenPort(MemoryPort):
         async def close(self, code: int) -> None:
             raise ConnectionResetError
 
-    asyncio.run(_Writer(BrokenPort(), time.monotonic).close(Close.INTERNAL))
+    await _Writer(BrokenPort(), time.monotonic).close(Close.INTERNAL)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_every_frame_and_close_goes_through_the_writer(
+async def test_every_frame_and_close_goes_through_the_writer(
     monkeypatch: pytest.MonkeyPatch, session_ticket: SocketTicket
 ) -> None:
     written: list[str] = []
@@ -1153,19 +1096,14 @@ def test_every_frame_and_close_goes_through_the_writer(
 
     monkeypatch.setattr(_Writer, "send", recording_send)
     monkeypatch.setattr(_Writer, "close", recording_close)
-
-    async def scenario() -> MemoryPort:
-        broker = ScriptedBroker()
-        port = MemoryPort()
-        task, _ = await _subscribed(port, session_ticket, broker)
-        broker.feed.put_nowait(None)
-        broker.feed.put_nowait(Message("room:42", 1, _envelope(), 1.0, "e1"))
-        port.push_json({"type": "ping"})
-        port.push("{")
-        await _finish(task)
-        return port
-
-    port = asyncio.run(scenario())
+    broker = ScriptedBroker()
+    port = MemoryPort()
+    task, _ = await _subscribed(port, session_ticket, broker)
+    broker.feed.put_nowait(None)
+    broker.feed.put_nowait(Message("room:42", 1, _envelope(), 1.0, "e1"))
+    port.push_json({"type": "ping"})
+    port.push("{")
+    await _finish(task)
     assert written == port.sent
     assert {json.loads(text)["type"] for text in written} >= {"hello", "error"}
     assert closed == [port.close_code] == [Close.PROTOCOL]
@@ -1180,24 +1118,20 @@ class _TimingOutTunnel:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_timeout_raised_inside_the_tunnel_is_internal_not_timeout(
+async def test_timeout_raised_inside_the_tunnel_is_internal_not_timeout(
     session_ticket: SocketTicket,
 ) -> None:
-    async def scenario() -> dict[str, object]:
-        port = MemoryPort()
-        socket = TopicSocket(
-            port,
-            _handshake(session_ticket),
-            broker=MemoryBroker(),
-            heartbeat=60,
-            tunnel=_TimingOutTunnel(),
-        )
-        task, _ = await _open(socket, port, session_ticket)
-        port.push_json({"type": "http", "id": "1", "method": "POST", "path": "/x/"})
-        reply = await _frame(port)
-        port.disconnect()
-        await _finish(task)
-        return reply
-
-    reply = asyncio.run(scenario())
+    port = MemoryPort()
+    socket = TopicSocket(
+        port,
+        _handshake(session_ticket),
+        broker=MemoryBroker(),
+        heartbeat=60,
+        tunnel=_TimingOutTunnel(),
+    )
+    task, _ = await _open(socket, port, session_ticket)
+    port.push_json({"type": "http", "id": "1", "method": "POST", "path": "/x/"})
+    reply = await _frame(port)
+    port.disconnect()
+    await _finish(task)
     assert reply["error"] == "internal"

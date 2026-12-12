@@ -53,29 +53,29 @@ async def _served(
     [_cursor(_STALE, 1), {ROOM_TOPIC: 1}, {"room:99": {"epoch": _STALE, "seq": 1}}],
     ids=["stale-epoch", "bare-seq", "foreign-topic"],
 )
-def test_cursor_without_a_matching_epoch_goes_straight_to_hello(
+async def test_cursor_without_a_matching_epoch_goes_straight_to_hello(
     make_broker: Callable[..., BrokerBackend],
     session_ticket: SocketTicket,
     last_seq: dict[str, object],
 ) -> None:
     broker = make_broker()
     published(broker, 3)
-    traced = asyncio.run(_served(broker, session_ticket, last_seq, 1, live=1))
+    traced = await _served(broker, session_ticket, last_seq, 1, live=1)
     assert traced == [("hello", 3), 4]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_gap_longer_than_the_log_goes_straight_to_hello(
+async def test_gap_longer_than_the_log_goes_straight_to_hello(
     make_broker: Callable[..., BrokerBackend], session_ticket: SocketTicket
 ) -> None:
     broker = make_broker(size=2)
     epoch = published(broker, 5)
-    traced = asyncio.run(_served(broker, session_ticket, _cursor(epoch, 1), 1, live=1))
+    traced = await _served(broker, session_ticket, _cursor(epoch, 1), 1, live=1)
     assert traced == [("hello", 5), 6]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_broker_failure_during_replay_falls_back_to_hello(
+async def test_broker_failure_during_replay_falls_back_to_hello(
     make_broker: Callable[..., BrokerBackend],
     session_ticket: SocketTicket,
     monkeypatch: pytest.MonkeyPatch,
@@ -89,6 +89,6 @@ def test_broker_failure_during_replay_falls_back_to_hello(
         raise BrokerConnectionError(topic)
 
     monkeypatch.setattr(broker, "areplay", areplay)
-    traced = asyncio.run(_served(broker, session_ticket, _cursor(epoch, 1), 1, live=1))
+    traced = await _served(broker, session_ticket, _cursor(epoch, 1), 1, live=1)
     assert attempts == [Position(epoch, 1)]
     assert traced == [("hello", 3), 4]

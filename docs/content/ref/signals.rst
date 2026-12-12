@@ -432,9 +432,9 @@ Each family owns its own signal rather than sharing one, so a receiver connected
        ``cleaned_data`` is a copy of that step's validated data.
    * - ``zone_registered``
      - The compiled page template class
-     - ``template``, ``zone_name``, ``poll``, ``reload``
+     - ``template``, ``zone_name``, ``reload``
      - Once per zone of a compiled composed template, when its named zones are first read.
-       ``poll`` is the interval in milliseconds or ``None``, ``reload`` is ``"keep"`` or ``"loading"``.
+       ``reload`` is ``"keep"`` or ``"loading"``.
    * - ``zone_rendered``
      - ``ZoneRenderResult``
      - ``zone_name``, ``page_path``, ``request``, ``duration_ms``

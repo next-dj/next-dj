@@ -24,13 +24,11 @@ from contextlib import (
 )
 from types import ModuleType, TracebackType
 from typing import Any, Final, NamedTuple, Protocol, TypeGuard, cast, override
-from weakref import WeakKeyDictionary
 
 from django.conf import settings
 from django.core.checks import CheckMessage
 from django.core.exceptions import ImproperlyConfigured
 
-from next.caches import FORK, lock
 from next.conf.checks import errors_for_unknown_keys
 from next.conf.shapes import is_int, non_negative_number
 from next.partial.envelope import Envelope
@@ -44,7 +42,7 @@ from next.realtime.codes import (
     E_REALTIME_REDIS_URL_INVALID,
 )
 from next.realtime.errors import BrokerConnectionError
-from next.realtime.hub import BrokerFeed
+from next.realtime.hub import BrokerFeed, PerLoop
 from next.realtime.lifecycle import apublished, published
 from next.realtime.messages import Message, Position, validate_topic, validate_topics
 from next.realtime.replay import INCOMPLETE, Replay, replay_after, replay_window
@@ -303,11 +301,7 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         self._scripts: SyncScripts = Scripts.bind(client)
         self.keep_presence(presence, schedule, clock)
         self._window_ms = _milliseconds(self.presence_limits.window)
-        self._async_clients: WeakKeyDictionary[
-            asyncio.AbstractEventLoop, _LoopClient
-        ] = WeakKeyDictionary()
-        self._async_lock = lock()
-        FORK.attach(self.forget_clients)
+        self._async_clients: PerLoop[_LoopClient] = PerLoop(self._new_loop_client)
 
     @classmethod
     @override
@@ -737,30 +731,22 @@ class RedisBroker(BrokerBackend, PresenceWindow):
 
     @override
     def close(self) -> None:
-        """Close the sync pools and schedule the close of hubs and clients on loops."""
+        """Close the hubs and the clients on their loops, then the sync pools."""
         self.presence_schedule.close()
         self.hubs.close()
-        self._release()
+        self._async_clients.close()
+        self._close_sync()
 
     @override
     async def aclose(self) -> None:
-        """Announce the pending snapshots and close this loop's clients on the loop.
+        """Announce the pending snapshots, close hubs and clients on their loops.
 
-        The clients of other loops close on theirs, the sync pools in a worker thread.
+        The sync pools close in a worker thread, so the loop never blocks on them.
         """
         await self.presence_schedule.aclose(self.aannounce_presence)
         await self.hubs.aclose()
-        with self._async_lock:
-            entry = self._async_clients.pop(asyncio.get_running_loop(), None)
-        if entry is not None:
-            await entry.aclose()
-        self._release_loops()
+        await self._async_clients.aclose()
         await asyncio.to_thread(self._close_sync)
-
-    def _release(self) -> None:
-        """Schedule the close of the clients on live loops and close the sync pools."""
-        self._release_loops()
-        self._close_sync()
 
     def _close_sync(self) -> None:
         """Close the sync command pool and the sync subscription pool."""
@@ -769,42 +755,25 @@ class RedisBroker(BrokerBackend, PresenceWindow):
         finally:
             self._subscriber.close()
 
-    def _release_loops(self) -> None:
-        """Schedule the close of every async client on its loop, if it still runs."""
-        with self._async_lock:
-            clients = list(self._async_clients.items())
-            self._async_clients.clear()
-        for loop, entry in clients:
-            if loop.is_running():
-                asyncio.run_coroutine_threadsafe(entry.aclose(), loop)
-
-    def forget_clients(self) -> None:
-        """Drop the async clients a forked child inherits from its parent's loops."""
-        self._async_clients = WeakKeyDictionary()
-
     def _loop_client(self) -> _LoopClient:
         """Return the async clients and the scripts bound to the running event loop."""
-        loop = asyncio.get_running_loop()
-        with self._async_lock:
-            for stale in [known for known in self._async_clients if known.is_closed()]:
-                del self._async_clients[stale]
-            entry = self._async_clients.get(loop)
-            if entry is None:
-                client = cast(
-                    "_AsyncClient",
-                    self.create_client(
-                        self._url, dict(self._client_options), asynchronous=True
-                    ),
-                )
-                subscriber = cast(
-                    "_AsyncClient",
-                    self.create_client(
-                        self._url, dict(self._subscriber_options), asynchronous=True
-                    ),
-                )
-                entry = _LoopClient(client, Scripts.bind(client), subscriber)
-                self._async_clients[loop] = entry
-        return entry
+        return self._async_clients.get()
+
+    def _new_loop_client(self) -> _LoopClient:
+        """Build the async command and stream clients of the running loop."""
+        client = cast(
+            "_AsyncClient",
+            self.create_client(
+                self._url, dict(self._client_options), asynchronous=True
+            ),
+        )
+        subscriber = cast(
+            "_AsyncClient",
+            self.create_client(
+                self._url, dict(self._subscriber_options), asynchronous=True
+            ),
+        )
+        return _LoopClient(client, Scripts.bind(client), subscriber)
 
     def topic_key(self, kind: str, topic: str) -> str:
         """Return a key of a topic, hash-tagged into one Cluster slot.

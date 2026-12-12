@@ -37,7 +37,9 @@ from next.pages.metadata import (
     resolve_metadata,
 )
 from next.pages.metadata.backends import configured_renderer_class, metadata_renderer
+from next.testing import ManualClock
 from tests.support import BASE, routed, write_page
+from tests.support.logs import logged
 
 
 def _resolved(**values: object) -> ResolvedMetadata:
@@ -401,8 +403,8 @@ class TestRendererFallback:
             second = metadata_renderer()
         assert type(first) is HtmlMetadataRenderer
         assert second is first
-        assert len(caplog.records) == 1
-        assert "renders through HtmlMetadataRenderer" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.backends")
+        assert "renders through HtmlMetadataRenderer" in record.getMessage()
 
     def test_every_page_rendered_through_the_stand_in_is_never_shared(
         self, tmp_path
@@ -419,10 +421,8 @@ class TestRendererFallback:
         assert [r["Cache-Control"] for r in responses] == ["private, no-store"] * 2
 
     def test_a_recurring_stand_in_is_logged_again_after_the_quiet_period(
-        self, tmp_path, monkeypatch: pytest.MonkeyPatch, caplog
+        self, tmp_path, caplog
     ) -> None:
-        clock = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: clock[0])
         root = tmp_path / "pages"
         root.mkdir()
         (root / "layout.djx").write_text(
@@ -431,18 +431,20 @@ class TestRendererFallback:
         write_page(root, "", "template = 'x'\ncache = 3600\n")
         broken = {"RENDERER": f"{__name__}.BrokenRenderer"}
         with (
+            ManualClock() as clock,
             routed(root, METADATA=broken),
             caplog.at_level("WARNING", logger="next.pages.metadata.backends"),
         ):
             first = Client().get("/")
-            clock[0] += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             second = Client().get("/")
         assert [first["Cache-Control"], second["Cache-Control"]] == [
             "private, no-store"
         ] * 2
-        assert [record.levelname for record in caplog.records] == ["ERROR", "WARNING"]
-        assert "is still replaced by HtmlMetadataRenderer" in caplog.records[1].message
-        assert caplog.records[1].suppressed == 1
+        records = logged(caplog, "next.pages.metadata.backends")
+        assert [record.levelname for record in records] == ["ERROR", "WARNING"]
+        assert "is still replaced by HtmlMetadataRenderer" in records[1].getMessage()
+        assert records[1].suppressed == 1
 
     def test_a_broken_renderer_is_loud_under_debug(self) -> None:
         with (

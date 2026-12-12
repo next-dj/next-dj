@@ -1,4 +1,3 @@
-import asyncio
 import gc
 import logging
 import threading
@@ -30,7 +29,8 @@ from next.defer.policy import (
 from next.defer.probe import ServerFacts
 from next.defer.signals import page_stream_declined
 from next.pages.responses import mark_shared_render
-from next.testing import capture_signals, override_next_settings
+from next.testing import capture_signals, of_request, override_next_settings
+from tests.support.logs import logged
 from tests.support.waits import WAIT
 
 
@@ -429,13 +429,9 @@ class TestStreamLimit:
         assert request_threads.count() == 0
         assert stream_limit(ServerKind.WSGI_THREADED) == 1
 
-    def test_an_asgi_request_is_no_request_thread(self, asgi) -> None:
+    async def test_an_asgi_request_is_no_request_thread(self, asgi) -> None:
         request_threads.forget()
-
-        async def facts() -> None:
-            await sync_to_async(delivery_facts, thread_sensitive=True)(asgi())
-
-        asyncio.run(facts())
+        await sync_to_async(delivery_facts, thread_sensitive=True)(asgi())
         assert request_threads.count() == 0
 
 
@@ -510,7 +506,9 @@ class TestDeclined:
     def test_the_signal_names_the_delivery_and_both_reasons(self, rf) -> None:
         request = rf.get("/")
         facts = _facts(probe=_BUFFERED, partial=True)
-        with capture_signals(page_stream_declined) as recorder:
+        with capture_signals(
+            page_stream_declined, where=of_request(request)
+        ) as recorder:
             declined(request, DeliveryDecision(Delivery.INLINE, "buffered"), facts)
         assert [(event.sender, event.kwargs) for event in recorder] == [
             (
@@ -533,11 +531,14 @@ class TestDeclined:
         with caplog.at_level(logging.INFO, logger="next.defer"):
             for reason in ("sync_worker", "bot", "sync_worker", "bot"):
                 declined(request, DeliveryDecision(Delivery.INLINE, reason), _facts())
-        logged = [(record.levelname, record.getMessage()) for record in caplog.records]
-        assert [level for level, _ in logged] == ["WARNING", "INFO"]
-        assert "reason sync_worker, server wsgi" in logged[0][1]
-        assert "['SYNC_WORKERS'] to 'stream'" in logged[0][1]
-        assert "reason bot, server wsgi" in logged[1][1]
+        written = [
+            (record.levelname, record.getMessage())
+            for record in logged(caplog, "next.defer")
+        ]
+        assert [level for level, _ in written] == ["WARNING", "INFO"]
+        assert "reason sync_worker, server wsgi" in written[0][1]
+        assert "['SYNC_WORKERS'] to 'stream'" in written[0][1]
+        assert "reason bot, server wsgi" in written[1][1]
 
     @pytest.mark.parametrize(
         ("reason", "setting"),
@@ -555,7 +556,7 @@ class TestDeclined:
         inline_notice.forget()
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             declined(rf.get("/"), DeliveryDecision(Delivery.INLINE, reason), _facts())
-        [record] = caplog.records
+        [record] = logged(caplog, "next.defer")
         assert setting in record.getMessage()
 
     @pytest.mark.parametrize("reason", ["prefetch", "bot", "partial", "method"])
@@ -565,7 +566,7 @@ class TestDeclined:
         inline_notice.forget()
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             declined(rf.get("/"), DeliveryDecision(Delivery.INLINE, reason), _facts())
-        assert caplog.records == []
+        assert logged(caplog, "next.defer") == []
 
     def test_no_listener_sends_nothing(self, rf) -> None:
         with patch.object(page_stream_declined, "send_robust") as send:

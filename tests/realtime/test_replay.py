@@ -203,14 +203,14 @@ def test_publish_after_the_ttl_starts_a_fresh_log_in_a_new_epoch(
     assert _seqs(harness.replay(broker, "poll:1", Position(fresh.epoch, 0))) == [1]
 
 
-def test_position_expires_a_ttl_after_its_last_publish(harness: _Harness) -> None:
+async def test_position_expires_a_ttl_after_its_last_publish(harness: _Harness) -> None:
     broker = harness.broker(size=10, ttl=5)
     (first,) = _publish(broker, 1)
     harness.clock.advance(4.9)
     assert broker.positions(["poll:1"]) == {"poll:1": Position(first.epoch, 1)}
     harness.clock.advance(0.2)
     assert broker.positions(["poll:1"]) == {"poll:1": Position("", 0)}
-    assert asyncio.run(broker.apositions(["poll:1"])) == {"poll:1": Position("", 0)}
+    assert await broker.apositions(["poll:1"]) == {"poll:1": Position("", 0)}
 
 
 def test_position_without_a_log_still_expires(harness: _Harness) -> None:
@@ -319,7 +319,9 @@ def test_replay_size_zero_stores_nothing_and_never_replays(harness: _Harness) ->
     assert getattr(broker, "_logs", {}) == {}
 
 
-def test_redis_size_zero_sends_no_log_command(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_redis_size_zero_sends_no_log_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     harness = _Harness("redis", monkeypatch, asynchronous=False)
     broker = harness.broker(size=0)
     harness.redis.rpush("next:log:{poll:1}", "kept")
@@ -329,7 +331,7 @@ def test_redis_size_zero_sends_no_log_command(monkeypatch: pytest.MonkeyPatch) -
     assert harness.redis.pttl("next:log:{poll:1}") == -1
     harness.server.connected = False
     assert broker.replay("poll:1", Position(EPOCH, 0)) == INCOMPLETE
-    assert asyncio.run(broker.areplay("poll:1", Position(EPOCH, 0))) == INCOMPLETE
+    assert await broker.areplay("poll:1", Position(EPOCH, 0)) == INCOMPLETE
 
 
 def test_replay_rejects_an_invalid_topic(harness: _Harness) -> None:
@@ -461,18 +463,14 @@ def test_redis_replay_over_a_malformed_log_entry_is_incomplete(
     assert _seqs(broker.replay("poll:1", Position(first.epoch, 2))) == []
 
 
-def test_redis_async_publish_writes_the_same_log(
+async def test_redis_async_publish_writes_the_same_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     harness = _Harness("redis", monkeypatch, asynchronous=True)
     broker = harness.broker()
-
-    async def scenario() -> Replay:
-        first = await broker.apublish("poll:1", refresh_envelope())
-        await broker.apublish("poll:1", refresh_envelope())
-        return await broker.areplay("poll:1", Position(first.epoch, 0))
-
-    assert _seqs(asyncio.run(scenario())) == [1, 2]
+    first = await broker.apublish("poll:1", refresh_envelope())
+    await broker.apublish("poll:1", refresh_envelope())
+    assert _seqs(await broker.areplay("poll:1", Position(first.epoch, 0))) == [1, 2]
 
 
 def test_redis_replay_wraps_transport_errors(

@@ -7,6 +7,7 @@ from django.db.utils import ConnectionHandler
 from pytest_django import DjangoDbBlocker
 
 from next.defer.executors import LaneExecutor, hygiene
+from next.transactions import connections as thread_connections
 from tests.defer.executors.shared import Connections
 
 
@@ -42,6 +43,7 @@ def pools() -> Iterator[Callable[..., LaneExecutor]]:
 def fake_connections(monkeypatch: pytest.MonkeyPatch) -> Connections:
     handler = Connections()
     monkeypatch.setattr(hygiene, "connections", handler)
+    monkeypatch.setattr(thread_connections, "connections", handler)
     return handler
 
 
@@ -60,6 +62,7 @@ def sqlite(
         }
         handler = ConnectionHandler({"default": database})
         monkeypatch.setattr(hygiene, "connections", handler)
+        monkeypatch.setattr(thread_connections, "connections", handler)
         monkeypatch.setattr(transaction, "connections", handler)
         return handler
 

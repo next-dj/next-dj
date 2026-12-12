@@ -39,8 +39,9 @@ from next.defer.tokens.props import DEFAULT_LIMIT
 from next.defer.tokens.seal import FERNET_INFO, PURPOSE, token_salt
 from next.defer.tokens.storage import STORE_SALT, cache_key
 from next.diagnostics import reset_failure_logs
-from next.testing import FrozenClock, capture_signals
+from next.testing import FrozenClock, capture_signals, of_request
 from tests.support.crypto import install_crypto
+from tests.support.logs import logged
 from tests.support.tokens import (
     KEY,
     NOW,
@@ -563,7 +564,7 @@ class TestStorageRejection:
         assert caught.value.reason is TokenRejection.STORAGE_DOWN
         assert caught.value.expired
         assert isinstance(caught.value.__cause__, ConnectionError)
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.defer")
         assert record.levelno == logging.ERROR
         assert "the token storage failed to answer" in record.getMessage()
         assert record.exc_info[1] is caught.value
@@ -651,11 +652,13 @@ class TestRejection:
         backend = stacked()
         request = request_for()
         with (
-            capture_signals(boundary_token_rejected) as recorder,
+            capture_signals(
+                boundary_token_rejected, where=of_request(request)
+            ) as recorder,
             pytest.raises(BoundaryTokenError),
         ):
             backend.redeem(request, "garbage", target())
-        event = recorder.first_for(boundary_token_rejected)
+        (event,) = recorder
         assert event.sender is StackedTokenBackend
         assert event.kwargs["reason"] is TokenRejection.MALFORMED
         assert event.kwargs["request"] is request
@@ -727,7 +730,7 @@ class TestRejection:
         reset_failure_logs()
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             _reason(stacked(), "garbage")
-        message = caplog.records[0].getMessage()
+        message = logged(caplog, "next.defer")[0].getMessage()
         assert "malformed, its text is not one the token backend mints" in message
         reset_failure_logs()
 

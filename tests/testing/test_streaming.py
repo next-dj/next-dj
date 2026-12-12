@@ -9,6 +9,8 @@ from django.test import AsyncClient, Client, override_settings
 
 from next.boundaries.failures import ErrorKind
 from next.compression import GzipBackend
+from next.defer.markers import Job
+from next.defer.signals import boundary_settled
 from next.partial.headers import STREAM_ACCEPT
 from next.testing import (
     AsyncNextClient,
@@ -17,10 +19,11 @@ from next.testing import (
     StreamedPage,
     boundary_errors,
     boundary_gate,
+    capture_signals,
     sse_events,
 )
 from next.testing.boundaries import recorded_failures
-from next.testing.streaming import _accepting, aread_stream, read_stream
+from next.testing.streaming import _accepting, aread_stream, names_of, read_stream
 from tests.support import routed, write_page
 from tests.support.access import COMPONENTS
 
@@ -359,6 +362,22 @@ class TestEvents:
         assert (events, stopped) == ([SseEvent("message", "a")], cut)
 
 
+class TestNamesOf:
+    """The names a stream reads come only from the request its response answered."""
+
+    @pytest.mark.parametrize("attribute", ["wsgi_request", "asgi_request"])
+    def test_a_boundary_another_request_settled_is_not_read(
+        self, attribute: str
+    ) -> None:
+        own, other = object(), object()
+        response = HttpResponse()
+        setattr(response, attribute, own)
+        with capture_signals(boundary_settled) as recorder:
+            for request, name in ((own, "mine"), (other, "theirs")):
+                boundary_settled.send(sender=Job, id=name, name=name, request=request)
+        assert names_of(recorder, response) == {"mine": "mine"}
+
+
 class TestAccepting:
     """A partial request read as a stream asks for one unless it names its own Accept."""
 
@@ -436,14 +455,14 @@ class TestGatedStream:
         assert chunk.state == "ready"
         assert "slow done" in chunk.html
 
-    def test_the_async_reader_releases_the_gate_after_the_shell(
+    async def test_the_async_reader_releases_the_gate_after_the_shell(
         self, gated_pages: Path
     ) -> None:
         with (
             routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS, DEFER={"DEADLINE": 2}),
             boundary_gate(component="card", after_shell=True),
         ):
-            page = asyncio.run(aread_stream(AsyncClient(), "/one/"))
+            page = await aread_stream(AsyncClient(), "/one/")
         assert "<p>card loading</p>" in page.shell
         assert page.chunks[0].state == "ready"
 
@@ -459,9 +478,11 @@ class TestGatedStream:
             assert page.boundary(page="pages/slow") is page.chunks[0]
         assert page.chunks[0].boundary == "pages/slow/loading.djx"
 
-    def test_the_async_reader_finds_a_chunk_by_name(self, gated_pages: Path) -> None:
+    async def test_the_async_reader_finds_a_chunk_by_name(
+        self, gated_pages: Path
+    ) -> None:
         with routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS):
-            page = asyncio.run(aread_stream(AsyncClient(), "/one/"))
+            page = await aread_stream(AsyncClient(), "/one/")
         assert page.boundary("card") is page.chunks[0]
 
     def test_two_calls_of_one_component_are_ambiguous_by_name(

@@ -250,8 +250,12 @@ class _Reader:
             if quiet is None:
                 return await _next(self.source)
             task = asyncio.current_task()
-            self.step = asyncio.get_running_loop().create_task(
-                _next(self.source), context=task.get_context() if task else None
+            # An eager start would enter the context the reading task holds entered.
+            self.step = asyncio.Task(
+                _next(self.source),
+                loop=asyncio.get_running_loop(),
+                context=task.get_context() if task else None,
+                eager_start=False,
             )
             if not (await asyncio.wait({self.step}, timeout=quiet))[0]:
                 return _QUIET

@@ -44,6 +44,7 @@ LAYERS: tuple[tuple[str, tuple[frozenset[str], ...]], ...] = (
                     "seeding",
                     "site",
                     "stamps",
+                    "streams",
                     "utils",
                     "wire",
                 }
@@ -314,6 +315,7 @@ class TestContracts:
             "page_passes",
             "page_scripts",
             "assets_slot",
+            "current_clock",
         }
         found = [
             f"{module}:{line} imports {name}"

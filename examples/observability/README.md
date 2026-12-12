@@ -18,10 +18,32 @@ The page tree is `obs/pages/`. The components live next to the pages that use th
 | `/realtime/stream/` | The `TopicStream` of the `obs:pulse` topic the realtime page subscribes to, over a WebSocket under ASGI and over SSE otherwise. |
 | `/metrics/` | The Prometheus exposition. Open under `DEBUG`, a 404 otherwise, and a bearer token once `OBS_METRICS_TOKEN` is set. |
 | `POST` to `window_filter_form` | Re-aggregates under the chosen window. A partial apply from `/stats/` morphs the `live-totals` zone plus the `stats-window` heading label and emits the custom `metric-pulse` verb, otherwise it redirects with `?window=...`. |
+| `POST` to `auto_refresh_form` | Picks the overview auto-refresh, `off`, `5s` or `30s`. A partial apply from `/` morphs the `overview-totals` zone under the new interval or none plus the `overview-refresh` picker, and replaces the address bar with `?refresh=<choice>`. Otherwise it redirects to that URL with a `303`. |
 
 The filter form uses the framework `{% form "window_filter_form" %}` tag. Submitting it fires `forms.action_dispatched` so the example exercises the full form path without adding a model write. From the live page the form targets the `live-totals` zone, so the apply rides the partial protocol and ships a project-defined verb beside the built-in morph.
 
-The overview shows a polling zone next to a component that loads later. The stat-tile grid sits in `{% zone "overview-totals" poll="5s" %}`, so the client re-GETs the zone every five seconds and the counters refresh without a reload. Each poll tick re-renders the five tiles, so the components counter also counts the poll's own renders, which shows that the polling works. The busiest-pages widget below the sparkline is a deferred component: its `component.py` calls `component.defer("load", props=("limit",))` and the call site passes `limit=5`, so the token the wrapper carries names the component and that one prop, and the first paint ships only the `loading.djx` beside it and the browser fetches the component in one GET as soon as the page loads. The component reads its own rows through `@component.context`, which is what lets it render on that later request without the page. A request of its own can fail on the way, so an `error.djx` stands in for the widget alone and offers a `data-next-retry` button that sends the request again. The `totals` provider is declared as `@context("totals", zone="overview-totals")`, so a GET of any other zone skips the five counter aggregations it would never read, while the full render still runs them, and the widget's own request never runs page callables at all.
+The overview shows a polling zone next to a component that loads later. The stat-tile grid sits in `{% zone "overview-totals" poll=refresh_interval %}`, so the client re-GETs the zone at the interval the visitor picked, every five seconds by default, and the counters refresh without a reload. Each poll tick re-renders the five tiles, so the components counter also counts the poll's own renders, which shows that the polling works. The busiest-pages widget below the sparkline is a deferred component: its `component.py` calls `component.defer("load", props=("limit",))` and the call site passes `limit=5`, so the token the wrapper carries names the component and that one prop, and the first paint ships only the `loading.djx` beside it and the browser fetches the component in one GET as soon as the page loads. The component reads its own rows through `@component.context`, which is what lets it render on that later request without the page. A request of its own can fail on the way, so an `error.djx` stands in for the widget alone and offers a `data-next-retry` button that sends the request again. The `totals` provider is declared as `@context("totals", zone="overview-totals")`, so a GET of any other zone skips the five counter aggregations it would never read, while the full render still runs them, and the widget's own request never runs page callables at all.
+
+The header of the overview carries an auto-refresh picker, `Off`, `5s` and `30s`, in the manner of a Grafana dashboard. The choice lives in the address bar as `?refresh=off`, `?refresh=5s` or `?refresh=30s`. The server writes nothing, each tab keeps its own interval, and a link to `/?refresh=30s` opens the overview at that interval. Each choice is a submit button of `{% form "auto_refresh_form" %}`, and `AutoRefreshForm.on_valid` answers with
+
+```python
+chosen = self.cleaned_data["refresh"]
+origin = cast("OriginMatch", resolve_origin(request))
+href = with_query(origin.origin, refresh=chosen)
+return (
+    Patches(request)
+    .morph_zone(OVERVIEW_TOTALS_ZONE, overrides={"refresh_interval": poll_for(chosen)})
+    .morph_zone(OVERVIEW_REFRESH_ZONE, overrides={"refresh": chosen})
+    .replace_url(href)
+    .response(fallback=href)
+)
+```
+
+`resolve_origin` returns the page the form was posted from, query string included, and the dispatcher already refused a POST without one, hence the `cast`. `with_query` sets `refresh` on it and leaves the other parameters of the page, such as `window`, in place. `poll=` takes a template expression and resolves it on every render of the zone: the full page, each poll tick, and the `morph_zone` of the action response. `refresh_interval` reads `request.GET` and returns `"5s"` or `"30s"`, which renders `data-next-poll="5000"` or `"30000"` on the zone wrapper, or `None` for `off`, which renders the wrapper without the attribute. A missing or unknown `?refresh=` falls back to five seconds. A poll tick GETs the URL of the address bar, path and query alike, so after `replace_url` every tick carries the choice and `refresh_interval` reads it again on each one. The action POST goes to the action URL, whose query holds no `refresh`, so the response hands the choice to both zone renders through `overrides`, which `render_zone` merges over the context the callables built. The client morphs the wrapper, so the response to `Off` stops the polling, a later `5s` starts it again, and `30s` re-times it at once, all without a reload or project JavaScript.
+
+The callable is declared as `@context("refresh_interval", zone="overview-totals")`, because a value bound to another zone is absent from the render of this one and the first tick would drop the interval. The picker sits in its own `{% zone "overview-refresh" %}` inside the `actions` slot of `page_header`. Its buttons come from the choices of the form field, and the `refresh` callable bound to that zone marks the active one with `aria-pressed="true"`. The form takes no `get_initial`, because the action request carries no `?refresh=` to seed it from, and the override of `refresh` is what shows the new choice. Without the runtime the same response redirects to `href` with a `303`, and an unknown interval is refused by the form.
+
+`TestPollZone` in [`tests/test_integration.py`](tests/test_integration.py) reads the interval off the full page and a zone GET for each `?refresh=`, an unknown one included, and checks the action response for both morphs and the `url` op that keeps `window`. [`tests/e2e/test_dashboard.py`](tests/e2e/test_dashboard.py) turns the polling off in a browser, sees `?refresh=off` in the address bar, and finds no zone request over fifteen seconds of its clock. Once `5s` is picked again, the next tick GETs `/?refresh=5s`.
 
 ## How to run
 
@@ -34,7 +56,7 @@ uv run pytest
 
 `next` sits above `django.contrib.staticfiles` in `INSTALLED_APPS`, so `runserver` is the next.dj command that serves `ASGI_APPLICATION` on uvicorn and mounts the WebSocket. Open `/realtime/` in two tabs, press **Nudge** in one, and both tabs count the upstream event. `curl http://127.0.0.1:8000/metrics/` prints the same numbers in the Prometheus text format.
 
-Click around `/`, `/stats/`, the four sub-pages. Apply different windows. Counters move on every render, the overview tiles re-poll on their own every five seconds, and the windowed view actually narrows to the chosen aggregation slice.
+Click around `/`, `/stats/`, the four sub-pages. Apply different windows. Counters move on every render, the overview tiles re-poll on their own every five seconds until the auto-refresh picker says otherwise, and the windowed view actually narrows to the chosen aggregation slice.
 
 ```bash
 uv run python manage.py flush_metrics
@@ -67,7 +89,7 @@ static/
 obs/
 ├── apps.py                   <- registers the jsx kind and the metric-pulse verb
 ├── models.py                 <- MetricSnapshot persisted by flush_metrics
-├── forms.py                  <- WindowFilterForm, partial apply emits metric-pulse
+├── forms.py                  <- WindowFilterForm, partial apply emits metric-pulse, AutoRefreshForm puts the poll choice in ?refresh=
 ├── metrics.py                <- LocMemCache counter API, bucketed and cumulative, mean render times
 ├── backends.py               <- CountingComponentsBackend, BabelJsxBackend
 ├── asset_policies.py        <- InstrumentedDedup
@@ -77,8 +99,8 @@ obs/
 ├── realtime.py               <- obs:pulse topic, its authorizer, the `nudge` upstream handler
 ├── management/commands/flush_metrics.py
 └── pages/
-    ├── page.py               <- @context totals
-    ├── template.djx          <- poll zone with the overview grid, React sparkline, deferred busiest-pages widget, streamed latency widget, flush history on demand
+    ├── page.py               <- @context totals and refresh_interval bound to overview-totals, refresh bound to overview-refresh
+    ├── template.djx          <- auto-refresh picker zone, poll zone with the overview grid, React sparkline, deferred busiest-pages widget, streamed latency widget, flush history on demand
     ├── _components/
     │   ├── counter_list/     <- list/table widget shared by every stats subpage
     │   ├── busiest_pages/    <- component.defer("load", props=("limit",)), a skeleton loading.djx, an error.djx with a retry, its own top_by_kind lookup
@@ -261,7 +283,7 @@ Every group has at least one receiver. `TestSignalGroupsCovered` proves it by wa
 
 `WindowFilterForm` carries one `ChoiceField`. Subclassing `next.forms.Form` in [obs/forms.py](obs/forms.py) auto-registers the action as `window_filter_form`. Its `on_valid` reads `is_partial_request`. A non-partial apply returns a `HttpResponseRedirect` with `?window=...` so subsequent full renders inherit the new window through the `@context("window", inherit_context=True)` callable in `obs/pages/stats/page.py`. The `window` callable reads the posted value first, so a partial apply re-aggregates without a context override the provider chain would ignore.
 
-Both forms in `obs/forms.py` sit outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused.
+Every form in `obs/forms.py` sits outside every page tree, so each states `Meta.public = True`: the dashboard is open to every visitor and a shared action that declares nothing is refused.
 
 Behind the form, `metrics.incr` writes both a cumulative counter and a minute-floor bucket key. `metrics.read_window(kind, minutes)` sums every bucket whose timestamp is inside `[now - minutes, now]`. Bucket keys expire after `BUCKET_TTL_SECONDS = 3700`, just past the widest window the dashboard offers, so an hour-long view is always complete while the store stays bounded between flushes. The read path is otherwise side-effect free: it drops index entries whose bucket already expired but never evicts a live bucket, so a `read_window(kind, 5)` call cannot starve the next `read_window(kind, 60)`. The `live_stats` page-level context calls `read_window` so the chosen window narrows the aggregation in real time. The four cumulative sub-pages (`/stats/pages/`, `/stats/components/`, `/stats/forms/`, `/stats/assets/`) keep using `read_kind` for the lifetime totals. The counters and the index of their keys live in `CacheCounters` from the shared kit ([`next_dj_examples_shared/counters.py`](../_shared/next_dj_examples_shared/counters.py)), the store the shortener and the feature flags count through as well. Every index update takes one lock and re-reads the index inside it, so a read that prunes expired buckets subtracts those keys from the current index and never writes back a copy it read earlier, which would erase a counter bumped in between.
 

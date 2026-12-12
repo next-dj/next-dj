@@ -19,6 +19,7 @@ from next.diagnostics import reset_failure_logs
 from next.pages.responses import personal_render
 from next.testing import override_next_settings
 from tests.support.boundaries import make_call, make_site
+from tests.support.logs import logged
 from tests.support.tokens import fail_cache
 
 
@@ -230,7 +231,7 @@ class TestShellToken:
         reset_failure_logs()
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             assert trip.shell_token(rf.get("/"), _input(sku="x" * 3000)) is None
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.defer")
         assert record.levelno == logging.WARNING
         assert "outgrow the token" in record.getMessage()
 
@@ -240,7 +241,7 @@ class TestShellToken:
         reset_failure_logs()
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             assert trip.shell_token(rf.get("/"), _input(sku=float("inf"))) is None
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.defer")
         assert record.levelno == logging.WARNING
         assert "a number no token carries" in record.getMessage()
         assert "holds inf" in record.getMessage()
@@ -256,7 +257,7 @@ class TestShellToken:
             caplog.at_level(logging.WARNING, logger="next.defer"),
         ):
             assert trip.shell_token(rf.get("/"), _input()) is None
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.defer")
         assert record.levelno == logging.ERROR
         assert "its token storage failed" in record.getMessage()
         assert isinstance(record.exc_info[1], BoundaryStorageError)
@@ -299,7 +300,7 @@ class TestRetryToken:
         call = _call(_Renderer(_input(sku={"a": 1})))
         with caplog.at_level(logging.WARNING, logger="next.defer"):
             assert trip.retry_token(rf.get("/"), call, _FAILURE) == ""
-        (record,) = caplog.records
+        (record,) = logged(caplog, "next.defer")
         assert record.levelno == logging.WARNING
         assert "offers no retry token" in record.getMessage()
         assert "'sku'" in record.getMessage()

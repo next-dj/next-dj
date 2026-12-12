@@ -88,40 +88,28 @@ def test_closing_a_sync_stream_before_it_started_records_nothing(broker) -> None
     assert broker.presence(TOPIC) == Presence(0)
 
 
-def test_cancelling_an_asgi_stream_leaves(broker, presence) -> None:
+async def test_cancelling_an_asgi_stream_leaves(broker, presence) -> None:
     option, expected = presence
     stream = TopicStream(_async_request(), TOPIC, presence=option, heartbeat_seconds=5)
-
-    async def scenario() -> tuple[Presence, Presence]:
-        events = SseReader(stream)
-        assert (await anext(events)).event == "next-hello"
-        joined = await broker.apresence(TOPIC)
-        pull = asyncio.ensure_future(anext(events))
-        await asyncio.sleep(0)
-        pull.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await pull
-        return joined, await broker.apresence(TOPIC)
-
-    joined, left = asyncio.run(scenario())
-    assert joined == expected
-    assert left == Presence(0)
+    events = SseReader(stream)
+    assert (await anext(events)).event == "next-hello"
+    assert await broker.apresence(TOPIC) == expected
+    pull = asyncio.ensure_future(anext(events))
+    await asyncio.sleep(0)
+    pull.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pull
+    assert await broker.apresence(TOPIC) == Presence(0)
 
 
-def test_closing_an_asgi_stream_after_hello_leaves(broker, presence) -> None:
+async def test_closing_an_asgi_stream_after_hello_leaves(broker, presence) -> None:
     option, expected = presence
     stream = TopicStream(_async_request(), TOPIC, presence=option, heartbeat_seconds=5)
-
-    async def scenario() -> tuple[Presence, Presence]:
-        events = SseReader(stream)
-        assert (await anext(events)).event == "next-hello"
-        joined = await broker.apresence(TOPIC)
-        await events.aclose()
-        return joined, await broker.apresence(TOPIC)
-
-    joined, left = asyncio.run(scenario())
-    assert joined == expected
-    assert left == Presence(0)
+    events = SseReader(stream)
+    assert (await anext(events)).event == "next-hello"
+    assert await broker.apresence(TOPIC) == expected
+    await events.aclose()
+    assert await broker.apresence(TOPIC) == Presence(0)
 
 
 @pytest.mark.django_db()
@@ -136,20 +124,23 @@ def test_a_sync_stream_passes_the_websocket_subject_to_identify(broker) -> None:
     stream.close()
 
 
+@pytest.fixture()
+def asgi_session(transactional_db: None) -> tuple[object, str]:
+    return _with_session(AsyncRequestFactory().get("/rooms/1/stream/"))
+
+
 @pytest.mark.django_db(transaction=True)
-def test_an_asgi_stream_passes_the_websocket_subject_to_identify(broker) -> None:
-    request, key = _with_session(AsyncRequestFactory().get("/rooms/1/stream/"))
+async def test_an_asgi_stream_passes_the_websocket_subject_to_identify(
+    broker, asgi_session
+) -> None:
+    request, key = asgi_session
     subject = Handshake(key, AnonymousUser(), None).subject
     stream = TopicStream(request, TOPIC, presence=identify_guest, heartbeat_seconds=5)
-
-    async def scenario() -> Presence:
-        events = SseReader(stream)
-        assert (await anext(events)).event == "next-hello"
-        joined = await broker.apresence(TOPIC)
-        await events.aclose()
-        return joined
-
-    assert asyncio.run(scenario()).members == ({"name": f"Guest {subject[:4]}"},)
+    events = SseReader(stream)
+    assert (await anext(events)).event == "next-hello"
+    joined = await broker.apresence(TOPIC)
+    await events.aclose()
+    assert joined.members == ({"name": f"Guest {subject[:4]}"},)
 
 
 @pytest.mark.django_db()

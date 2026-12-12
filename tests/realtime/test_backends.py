@@ -103,46 +103,37 @@ def test_broker_options_of_none_read_as_empty() -> None:
     assert MemoryBroker({"OPTIONS": None}).options == {}
 
 
-def test_memory_async_subscriber_thread_publish_is_delivered_in_order() -> None:
-    async def scenario() -> None:
-        backend = MemoryBroker()
-        async with backend.asubscribe(["poll:1"], timeout=0.1) as messages:
-            publisher = threading.Thread(
-                target=backend.publish, args=("poll:1", refresh_envelope())
-            )
-            publisher.start()
-            async with asyncio.timeout(5):
-                message = await anext_item(messages)
-            publisher.join(timeout=1)
-            assert message.seq == 1
-            assert await backend.apositions(["poll:1"]) == {
-                "poll:1": Position(message.epoch, 1)
-            }
-        await until_loop(lambda: backend._subscribers == {})
-
-    asyncio.run(scenario())
+async def test_memory_async_subscriber_thread_publish_is_delivered_in_order() -> None:
+    backend = MemoryBroker()
+    async with backend.asubscribe(["poll:1"], timeout=0.1) as messages:
+        publisher = threading.Thread(
+            target=backend.publish, args=("poll:1", refresh_envelope())
+        )
+        publisher.start()
+        async with asyncio.timeout(5):
+            message = await anext_item(messages)
+        publisher.join(timeout=1)
+        assert message.seq == 1
+        assert await backend.apositions(["poll:1"]) == {
+            "poll:1": Position(message.epoch, 1)
+        }
+    await until_loop(lambda: backend._subscribers == {})
 
 
-def test_memory_async_subscriber_idle_yields_none() -> None:
-    async def scenario() -> None:
-        backend = MemoryBroker()
-        async with backend.asubscribe(["poll:1"], timeout=0.001) as messages:
-            assert await anext(messages) is None
-
-    asyncio.run(scenario())
+async def test_memory_async_subscriber_idle_yields_none() -> None:
+    backend = MemoryBroker()
+    async with backend.asubscribe(["poll:1"], timeout=0.001) as messages:
+        assert await anext(messages) is None
 
 
-def test_ingress_repeated_enqueue_coalesces_wakeups() -> None:
-    async def scenario() -> None:
-        ingress = _Ingress(asyncio.get_running_loop(), 4)
-        message = MemoryBroker().publish("poll:1", refresh_envelope())
-        assert ingress.enqueue(message) is _Queued.KEPT
-        assert ingress.enqueue(message) is _Queued.KEPT
-        assert await ingress.drain(1) == (message, message)
-        ingress.wake.set()
-        assert await ingress.drain(0.001) == ()
-
-    asyncio.run(scenario())
+async def test_ingress_repeated_enqueue_coalesces_wakeups() -> None:
+    ingress = _Ingress(asyncio.get_running_loop(), 4)
+    message = MemoryBroker().publish("poll:1", refresh_envelope())
+    assert ingress.enqueue(message) is _Queued.KEPT
+    assert ingress.enqueue(message) is _Queued.KEPT
+    assert await ingress.drain(1) == (message, message)
+    ingress.wake.set()
+    assert await ingress.drain(0.001) == ()
 
 
 def test_ingress_of_a_closed_loop_is_dropped_on_publish() -> None:
@@ -157,31 +148,25 @@ def test_ingress_of_a_closed_loop_is_dropped_on_publish() -> None:
     assert backend._subscribers == {"poll:1": {kept}}
 
 
-def test_ingress_that_falls_a_queue_behind_fails_its_feed() -> None:
-    async def scenario() -> None:
-        ingress = _Ingress(asyncio.get_running_loop(), 1)
-        message = MemoryBroker().publish("poll:1", refresh_envelope())
-        ingress.enqueue(message)
-        ingress.enqueue(message)
-        ingress.enqueue(message)
-        assert await ingress.drain(1) == (message,)
-        with pytest.raises(BrokerConnectionError, match="fell a whole queue"):
-            await ingress.drain(1)
-
-    asyncio.run(scenario())
+async def test_ingress_that_falls_a_queue_behind_fails_its_feed() -> None:
+    ingress = _Ingress(asyncio.get_running_loop(), 1)
+    message = MemoryBroker().publish("poll:1", refresh_envelope())
+    ingress.enqueue(message)
+    ingress.enqueue(message)
+    ingress.enqueue(message)
+    assert await ingress.drain(1) == (message,)
+    with pytest.raises(BrokerConnectionError, match="fell a whole queue"):
+        await ingress.drain(1)
 
 
-def test_ingress_closed_while_idle_wakes_its_reader() -> None:
-    async def scenario() -> None:
-        ingress = _Ingress(asyncio.get_running_loop(), 1)
-        reading = asyncio.ensure_future(ingress.drain(5))
-        await asyncio.sleep(0)
-        ingress.close("gone")
-        ingress.close("again")
-        with pytest.raises(BrokerConnectionError, match="gone"):
-            await reading
-
-    asyncio.run(scenario())
+async def test_ingress_closed_while_idle_wakes_its_reader() -> None:
+    ingress = _Ingress(asyncio.get_running_loop(), 1)
+    reading = asyncio.ensure_future(ingress.drain(5))
+    await asyncio.sleep(0)
+    ingress.close("gone")
+    ingress.close("again")
+    with pytest.raises(BrokerConnectionError, match="gone"):
+        await reading
 
 
 def test_memory_unregister_unknown_topic_is_noop() -> None:
@@ -228,16 +213,13 @@ def test_memory_close_ends_sync_streams_with_a_broker_error() -> None:
     assert backend._subscribers == {}
 
 
-def test_memory_aclose_ends_async_streams_with_a_broker_error() -> None:
-    async def scenario() -> None:
-        backend = MemoryBroker()
-        async with backend.asubscribe(["poll:1"], timeout=5) as messages:
-            await backend.aclose()
-            with pytest.raises(BrokerConnectionError):
-                await anext(messages)
-        assert backend._subscribers == {}
-
-    asyncio.run(scenario())
+async def test_memory_aclose_ends_async_streams_with_a_broker_error() -> None:
+    backend = MemoryBroker()
+    async with backend.asubscribe(["poll:1"], timeout=5) as messages:
+        await backend.aclose()
+        with pytest.raises(BrokerConnectionError):
+            await anext(messages)
+    assert backend._subscribers == {}
 
 
 def test_memory_gap_numbers_past_the_lost_publishes() -> None:
@@ -248,13 +230,10 @@ def test_memory_gap_numbers_past_the_lost_publishes() -> None:
     assert not backend.replay("poll:1", Position(first.epoch, 0)).complete
 
 
-def test_memory_asubscribe_empty_topics_raises() -> None:
-    async def scenario() -> None:
-        backend = MemoryBroker()
-        with pytest.raises(ValueError, match="at least one topic"):
-            backend.asubscribe([], timeout=0.01)
-
-    asyncio.run(scenario())
+async def test_memory_asubscribe_empty_topics_raises() -> None:
+    backend = MemoryBroker()
+    with pytest.raises(ValueError, match="at least one topic"):
+        backend.asubscribe([], timeout=0.01)
 
 
 def test_memory_rebuilt_counter_starts_new_epoch() -> None:
@@ -280,10 +259,10 @@ def test_validate_publication_bad_topic_or_envelope_raises() -> None:
         backend.validate_publication("poll:1", object())
 
 
-def test_backend_default_close_hooks_keep_broker_usable() -> None:
+async def test_backend_default_close_hooks_keep_broker_usable() -> None:
     backend = MemoryBroker()
     backend.close()
-    asyncio.run(backend.aclose())
+    await backend.aclose()
     with backend.subscribe(["poll:1"], timeout=0.01) as messages:
         published = backend.publish("poll:1", refresh_envelope())
         assert next(messages) == published
@@ -324,9 +303,9 @@ class _ClosingBroker(PlainBroker):
             self.closed_on_a_loop.append(True)
 
 
-def test_backend_default_aclose_runs_close_off_the_event_loop() -> None:
+async def test_backend_default_aclose_runs_close_off_the_event_loop() -> None:
     backend = _ClosingBroker()
-    asyncio.run(backend.aclose())
+    await backend.aclose()
     assert backend.closed_on_a_loop == [False]
 
 
@@ -335,13 +314,10 @@ def test_a_broker_without_a_feed_names_the_override_it_needs() -> None:
         PlainBroker().open_feed(1)
 
 
-def test_memory_async_streams_unlisten_a_topic_one_of_them_left() -> None:
-    async def scenario() -> None:
-        backend = MemoryBroker()
-        async with backend.asubscribe(["poll:1"], timeout=1):
-            async with backend.asubscribe(["poll:2"], timeout=1):
-                assert set(backend._subscribers) == {"poll:1", "poll:2"}
-            await until_loop(lambda: set(backend._subscribers) == {"poll:1"})
-        await until_loop(lambda: backend._subscribers == {})
-
-    asyncio.run(scenario())
+async def test_memory_async_streams_unlisten_a_topic_one_of_them_left() -> None:
+    backend = MemoryBroker()
+    async with backend.asubscribe(["poll:1"], timeout=1):
+        async with backend.asubscribe(["poll:2"], timeout=1):
+            assert set(backend._subscribers) == {"poll:1", "poll:2"}
+        await until_loop(lambda: set(backend._subscribers) == {"poll:1"})
+    await until_loop(lambda: backend._subscribers == {})

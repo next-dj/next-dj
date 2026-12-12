@@ -693,15 +693,22 @@ class TestZoneBoundaries:
         with pytest.raises(ValueError, match="context"):
             unified_view(page, page_file)(build_zone_request("outer"))
 
-    def test_a_failing_zone_body_is_contained(self, zoned) -> None:
-        page_file = write_page(
-            zoned / "z", source=_EXPLODING, body='{% zone "z" %}{{ boom }}{% endzone %}'
-        )
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param('{% zone "z" %}{{ boom }}{% endzone %}', id="body"),
+            pytest.param('{% zone "z" poll=boom %}{% endzone %}', id="poll"),
+        ],
+    )
+    def test_a_failing_zone_render_is_contained(self, zoned, body: str) -> None:
+        page_file = write_page(zoned / "z", source=_EXPLODING, body=body)
 
         response = unified_view(page, page_file)(build_zone_request("z"))
 
         assert response.status_code == 200
-        assert "<p>sec error</p>" in envelope_of(response).html_for_zone("z")
+        html = envelope_of(response).html_for_zone("z")
+        assert "<p>sec error</p>" in html
+        assert "data-next-poll" not in html
 
     def test_a_working_zone_inside_a_boundary_renders_again(self, zoned) -> None:
         page_file = write_page(

@@ -9,7 +9,7 @@ from next.boundaries import boundary_failed, contain
 from next.boundaries.calls import Addressing
 from next.boundaries.failures import Boundary, ErrorKind
 from next.diagnostics import QUIET_PERIOD
-from next.testing import capture_signals
+from next.testing import ManualClock, capture_signals
 from next.transactions import savepoints
 from tests.support.boundaries import RecordingErrorUI, raising
 
@@ -38,19 +38,17 @@ class TestReporting:
         assert "component 'card'" in record.getMessage()
 
     def test_every_digest_shown_is_logged_the_quiet_ones_at_debug(
-        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        now = [1000.0]
-        monkeypatch.setattr("next.diagnostics.monotonic", lambda: now[0])
         error_ui = RecordingErrorUI()
-        with caplog.at_level(logging.DEBUG, "next.boundaries"):
+        with ManualClock() as clock, caplog.at_level(logging.DEBUG, "next.boundaries"):
             for _ in range(3):
                 contain(
                     Boundary("card", Addressing.COMPONENT),
                     raising(ValueError()),
                     error_ui,
                 )
-            now[0] += QUIET_PERIOD
+            clock.advance(QUIET_PERIOD)
             contain(
                 Boundary("card", Addressing.COMPONENT), raising(ValueError()), error_ui
             )

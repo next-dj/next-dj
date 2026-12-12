@@ -164,19 +164,17 @@ def test_multi_topic_sse_frames_carry_no_id(broker: BrokerBackend) -> None:
     assert frame.id is None
 
 
-def test_async_sse_stream_resumes_from_last_event_id(broker: BrokerBackend) -> None:
+async def test_async_sse_stream_resumes_from_last_event_id(
+    broker: BrokerBackend,
+) -> None:
     epoch = published(broker, 3, "poll:1")
-
-    async def scenario() -> tuple[int | None, list[SseEvent]]:
-        request = AsyncRequestFactory().get(
-            "/polls/1/stream/", headers={"Last-Event-ID": f"{epoch}:2"}
-        )
-        stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
-        async with SseReader(stream) as events:
-            frames = [await anext(events), await anext(events)]
-            return events.retry, frames
-
-    retry, (replayed, hello) = asyncio.run(scenario())
+    request = AsyncRequestFactory().get(
+        "/polls/1/stream/", headers={"Last-Event-ID": f"{epoch}:2"}
+    )
+    stream = TopicStream(request, "poll:1", heartbeat_seconds=0.01)
+    async with SseReader(stream) as events:
+        replayed, hello = await anext(events), await anext(events)
+        retry = events.retry
     assert retry is not None
     assert replayed.id == f"{epoch}:3"
     assert (hello.id, hello.event) == (f"{epoch}:3", "next-hello")

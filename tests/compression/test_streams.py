@@ -3,6 +3,7 @@ import contextvars
 import json
 import re
 import zlib
+from collections.abc import Callable
 
 import pytest
 
@@ -130,7 +131,7 @@ class TestStreamEncoding:
         ("chunk", "offload", "away"),
         [(b"x" * 10, None, True), (b"x", None, False), (b"x", True, True)],
     )
-    def test_awrite_compresses_off_the_loop_when_asked(
+    async def test_awrite_compresses_off_the_loop_when_asked(
         self, monkeypatch, chunk, offload, away
     ):
         encoding = _encoding(offload_bytes=4)
@@ -142,11 +143,7 @@ class TestStreamEncoding:
             return await to_thread(func, *args)
 
         monkeypatch.setattr("next.compression.streams.asyncio.to_thread", spy)
-
-        async def run() -> bytes:
-            return await encoding.awrite(chunk, offload=offload)
-
-        out = asyncio.run(run())
+        out = await encoding.awrite(chunk, offload=offload)
         assert zlib.decompressobj(31).decompress(out) == chunk
         assert bool(offloaded) is away
 
@@ -185,7 +182,7 @@ class TestStreamEncoding:
         body = b"".join(_encoding().wrap([b"a", b"b"]))
         assert zlib.decompress(body, 31) == b"ab"
 
-    def test_awrap_encodes_and_closes_the_source(self) -> None:
+    async def test_awrap_encodes_and_closes_the_source(self) -> None:
         closed = []
 
         async def source():
@@ -196,15 +193,12 @@ class TestStreamEncoding:
             finally:
                 closed.append(True)
 
-        async def run() -> list[bytes]:
-            return [part async for part in _encoding().awrap(source())]
-
-        parts = asyncio.run(run())
+        parts = [part async for part in _encoding().awrap(source())]
         assert all(parts)
         assert zlib.decompress(b"".join(parts), 31) == b"onetwo"
         assert closed == [True]
 
-    def test_awrap_accepts_a_source_without_aclose(self) -> None:
+    async def test_awrap_accepts_a_source_without_aclose(self) -> None:
         class Source:
             def __init__(self) -> None:
                 self.items = [b"a", b"b"]
@@ -217,17 +211,13 @@ class TestStreamEncoding:
                     raise StopAsyncIteration
                 return self.items.pop(0)
 
-        async def run() -> bytes:
-            return b"".join([part async for part in _encoding().awrap(Source())])
+        wrapped = b"".join([part async for part in _encoding().awrap(Source())])
+        parts = _encoding().acoalesce(Source(), 0.0)
+        coalesced = b"".join([part async for part in parts])
+        assert zlib.decompress(wrapped, 31) == b"ab"
+        assert zlib.decompress(coalesced, 31) == b"ab"
 
-        async def coalesced() -> bytes:
-            parts = _encoding().acoalesce(Source(), 0.0)
-            return b"".join([part async for part in parts])
-
-        assert zlib.decompress(asyncio.run(run()), 31) == b"ab"
-        assert zlib.decompress(asyncio.run(coalesced()), 31) == b"ab"
-
-    def test_an_empty_end_is_not_yielded(self) -> None:
+    async def test_an_empty_end_is_not_yielded(self) -> None:
         class Silent:
             def compress(self, data: bytes) -> bytes:
                 return data
@@ -239,16 +229,10 @@ class TestStreamEncoding:
                 return b""
 
         encoding = StreamEncoding("identity", Silent())
-
-        async def run() -> list[bytes]:
-            return [part async for part in encoding.awrap(_aiter([b"a"]))]
-
-        async def coalesced() -> list[bytes]:
-            return [part async for part in encoding.acoalesce(_aiter([b"a"]), 0.0)]
-
         assert list(encoding.wrap([b"a"])) == [b"a"]
-        assert asyncio.run(run()) == [b"a"]
-        assert asyncio.run(coalesced()) == [b"a"]
+        assert [part async for part in encoding.awrap(_aiter([b"a"]))] == [b"a"]
+        coalesced = encoding.acoalesce(_aiter([b"a"]), 0.0)
+        assert [part async for part in coalesced] == [b"a"]
 
 
 async def _aiter(items):
@@ -283,98 +267,91 @@ def _counted() -> tuple[StreamEncoding, _Counting]:
 class TestCoalesce:
     """An async stream flushes by size or after a quiet pause, its first chunk at once."""
 
-    def test_an_async_first_chunk_decodes_at_once_and_a_pause_flushes(self) -> None:
+    async def test_an_async_first_chunk_decodes_at_once_and_a_pause_flushes(
+        self,
+    ) -> None:
         reader = zlib.decompressobj(31)
+        gate = asyncio.Event()
 
-        async def run() -> list[bytes]:
-            gate = asyncio.Event()
+        async def source():
+            yield b"one"
+            yield b"two"
+            await gate.wait()
+            yield b"three"
 
-            async def source():
-                yield b"one"
-                yield b"two"
-                await gate.wait()
-                yield b"three"
-
-            stream = _encoding().acoalesce(source(), 0.01)
-            seen = [reader.decompress(await anext(stream))]
-            seen.append(reader.decompress(await anext(stream)))
-            assert b"".join(seen) == b"onetwo"
-            gate.set()
-            seen.extend([reader.decompress(part) async for part in stream])
-            return seen
-
-        assert b"".join(asyncio.run(run())) == b"onetwothree"
+        stream = _encoding().acoalesce(source(), 0.01)
+        seen = [reader.decompress(await anext(stream))]
+        seen.append(reader.decompress(await anext(stream)))
+        assert b"".join(seen) == b"onetwo"
+        gate.set()
+        seen.extend([reader.decompress(part) async for part in stream])
+        assert b"".join(seen) == b"onetwothree"
         assert reader.eof
 
-    def test_async_chunks_flush_at_the_size(self) -> None:
+    async def test_async_chunks_flush_at_the_size(self) -> None:
         encoding, compressor = _counted()
         rows = [b"x" * 100] * (FLUSH_BYTES // 100 + 2)
-
-        async def run() -> bytes:
-            return b"".join(
-                [part async for part in encoding.acoalesce(_aiter(rows), 60)]
-            )
-
-        assert zlib.decompress(asyncio.run(run()), 31) == b"".join(rows)
+        parts = [part async for part in encoding.acoalesce(_aiter(rows), 60)]
+        assert zlib.decompress(b"".join(parts), 31) == b"".join(rows)
         assert compressor.flushes == 2
 
-    def test_async_empty_chunks_are_skipped_and_large_ones_offload(self) -> None:
+    async def test_async_empty_chunks_are_skipped_and_large_ones_offload(self) -> None:
         encoding = StreamEncoding(
             "gzip", GzipBackend().create(4, None), offload_bytes=2
         )
+        parts = encoding.acoalesce(_aiter([b"a", b"", b"long"]), 0.0)
+        body = b"".join([part async for part in parts])
+        assert zlib.decompress(body, 31) == b"along"
 
-        async def run() -> bytes:
-            parts = encoding.acoalesce(_aiter([b"a", b"", b"long"]), 0.0)
-            return b"".join([part async for part in parts])
-
-        assert zlib.decompress(asyncio.run(run()), 31) == b"along"
-
-    def test_closing_a_waiting_stream_cancels_the_read_and_closes_the_source(
+    async def test_closing_a_waiting_stream_cancels_the_read_and_closes_the_source(
         self,
     ) -> None:
         closed = []
 
-        async def run() -> None:
-            async def source():
-                try:
-                    yield b"one"
-                    yield b"two"
-                    await asyncio.Event().wait()
-                finally:
-                    closed.append(True)
-
-            stream = _encoding().acoalesce(source(), 60.0)
-            await anext(stream)
-            waiting = asyncio.ensure_future(anext(stream))
-            await asyncio.sleep(0.01)
-            waiting.cancel()
-            await asyncio.gather(waiting, return_exceptions=True)
-            await stream.aclose()
-
-        asyncio.run(run())
-        assert closed == [True]
-
-    def test_a_context_variable_set_across_a_quiet_flush_resets(self) -> None:
-        var: contextvars.ContextVar[str] = contextvars.ContextVar("var", default="")
-        seen = []
-
-        async def run() -> bytes:
-            gate = asyncio.Event()
-
-            async def source():
-                token = var.set("inside")
+        async def source():
+            try:
                 yield b"one"
                 yield b"two"
-                await gate.wait()
-                seen.append(var.get())
-                var.reset(token)
-                yield b"three"
+                await asyncio.Event().wait()
+            finally:
+                closed.append(True)
 
-            stream = _encoding().acoalesce(source(), 0.01)
-            parts = [await anext(stream), await anext(stream)]
-            gate.set()
-            parts.extend([part async for part in stream])
-            return b"".join(parts)
+        stream = _encoding().acoalesce(source(), 60.0)
+        await anext(stream)
+        waiting = asyncio.ensure_future(anext(stream))
+        await asyncio.sleep(0.01)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        await stream.aclose()
+        assert closed == [True]
 
-        assert zlib.decompress(asyncio.run(run()), 31) == b"onetwothree"
+    @pytest.mark.parametrize(
+        "factory",
+        [
+            pytest.param(None, id="lazy"),
+            pytest.param(asyncio.eager_task_factory, id="eager"),
+        ],
+    )
+    async def test_a_context_variable_set_across_a_quiet_flush_resets(
+        self, factory: Callable[..., asyncio.Task[object]] | None
+    ) -> None:
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("var", default="")
+        seen = []
+        gate = asyncio.Event()
+
+        async def source():
+            token = var.set("inside")
+            yield b"one"
+            yield b"two"
+            await gate.wait()
+            seen.append(var.get())
+            var.reset(token)
+            yield b"three"
+
+        asyncio.get_running_loop().set_task_factory(factory)
+        stream = _encoding().acoalesce(source(), 0.01)
+        parts = [await anext(stream), await anext(stream)]
+        gate.set()
+        parts.extend([part async for part in stream])
+        assert zlib.decompress(b"".join(parts), 31) == b"onetwothree"
         assert seen == ["inside"]

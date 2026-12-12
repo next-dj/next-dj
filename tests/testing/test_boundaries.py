@@ -395,16 +395,13 @@ class TestStreamedResponses:
         with pytest.raises(KeyError, match="a"):
             b"".join(got.streaming_content)
 
-    def test_an_async_stream_settles_at_its_end(self) -> None:
+    async def test_an_async_stream_settles_at_its_end(self) -> None:
         response = StreamingHttpResponse(_astreamed("a", "b"))
         with patch.object(Client, "request", return_value=response):
             got = NextClient().get("/stream/")
 
-        async def consume() -> list[bytes]:
-            return [chunk async for chunk in got.streaming_content]
-
         with boundary_errors("render"):
-            chunks = asyncio.run(consume())
+            chunks = [chunk async for chunk in got.streaming_content]
         assert len(chunks) == 2
         assert [failure.name for failure in got.boundary_failures] == ["a", "b"]
 
@@ -561,7 +558,7 @@ class TestDeferredHelpers:
         with boundary_gate(component="widget") as gate:
             assert gate.name == "widget"
             assert gate.wait(0) is False
-        assert gate.released.is_set()
+        assert gate.released.done()
 
 
 _END = b"<script>(self.$nx||=[]).push(0)</script>"
@@ -595,7 +592,7 @@ class TestReaderOrder:
             read_stream(client, "/late/")
         assert _names(outer) == ["early", "late"]
 
-    def test_aread_stream_orders_by_the_document(self) -> None:
+    async def test_aread_stream_orders_by_the_document(self) -> None:
         response = StreamingHttpResponse(_alate_first_stream())
         with (
             patch.object(AsyncClient, "request", AsyncMock(return_value=response)),
@@ -603,7 +600,7 @@ class TestReaderOrder:
             boundary_errors("render"),
             recorded_failures() as outer,
         ):
-            asyncio.run(aread_stream(AsyncClient(), "/late/"))
+            await aread_stream(AsyncClient(), "/late/")
         assert _names(outer) == ["early", "late"]
 
     def test_a_refused_body_hands_its_failures_on_in_render_order(self, client) -> None:

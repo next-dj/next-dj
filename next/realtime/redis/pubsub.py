@@ -198,7 +198,10 @@ class RedisFeed(BrokerFeed):
 
     @override
     async def listen(self, topics: Sequence[str]) -> None:
-        """Subscribe the topic channels and wait for every acknowledgement."""
+        """Subscribe the topic channels and wait for every acknowledgement.
+
+        Each way out settles the acknowledgements, so none fails later unread.
+        """
         channels = [self._channel(topic) for topic in topics]
         loop = asyncio.get_running_loop()
         waiting: list[asyncio.Future[None]] = []
@@ -206,10 +209,17 @@ class RedisFeed(BrokerFeed):
             confirmed = loop.create_future()
             self._confirming.setdefault(channel, deque()).append(confirmed)
             waiting.append(confirmed)
-        async with self._sending:
-            with self._failures:
-                await self._pubsub.subscribe(*channels)
-        self._started.set()
+        try:
+            async with self._sending:
+                with self._failures:
+                    await self._pubsub.subscribe(*channels)
+            self._started.set()
+            await self._confirmed(waiting)
+        finally:
+            _settle(waiting)
+
+    async def _confirmed(self, waiting: Sequence[asyncio.Future[None]]) -> None:
+        """Wait for the acknowledgements, failing once `_SUBSCRIBE_TIMEOUT` passed."""
         try:
             async with asyncio.timeout(_SUBSCRIBE_TIMEOUT):
                 await asyncio.gather(*waiting)
@@ -272,6 +282,13 @@ class RedisFeed(BrokerFeed):
                     confirmed.set_exception(closed)
         self._confirming.clear()
         await self._pubsub.aclose()
+
+
+def _settle(waiting: Sequence[asyncio.Future[None]]) -> None:
+    """Cancel the acknowledgements still pending and mark the failed ones as read."""
+    for confirmed in waiting:
+        if not confirmed.cancel() and not confirmed.cancelled():
+            confirmed.exception()
 
 
 __all__ = [

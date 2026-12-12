@@ -2,7 +2,6 @@
 
 import math
 import threading
-import time
 from collections import deque
 from collections.abc import Generator
 from concurrent.futures import Future, InvalidStateError
@@ -66,12 +65,12 @@ class ThreadDriver(Driver):
         self._request_thread = threading.get_ident()
         try:
             self._open()
-            self._idle_at = time.monotonic() + self._idle
+            self._idle_at = self._clock.now() + self._idle
             while self._emits or self._finish is None:
                 batch: Emit | Idle
                 if self._emits:
                     batch = self._emits.popleft()
-                elif time.monotonic() >= self._idle_at:
+                elif self._clock.now() >= self._idle_at:
                     batch = IDLE
                 else:
                     self._step()
@@ -83,7 +82,7 @@ class ThreadDriver(Driver):
                     raise
                 if isinstance(batch, Emit):
                     self._acknowledge()
-                self._idle_at = time.monotonic() + self._idle
+                self._idle_at = self._clock.now() + self._idle
         except Exception:
             if self._consumer:
                 raise
@@ -103,7 +102,7 @@ class ThreadDriver(Driver):
             self._run_backlog()
             return
         capacity = self._executor.capacity()
-        self._take(self._machine.capacity(capacity, time.monotonic()))
+        self._take(self._machine.capacity(capacity, self._clock.now()))
         if self._emits or self._backlog or self._finish is not None:
             return
         if self._inbox.empty() and not self._steal(capacity):
@@ -173,7 +172,7 @@ class ThreadDriver(Driver):
             with suppress(TimeoutError):
                 wait(arrival, until=min(self._wake_at, self._idle_at))
         self._collect()
-        if time.monotonic() >= self._wake_at:
+        if self._clock.now() >= self._wake_at:
             self._tick()
 
     @override

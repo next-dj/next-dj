@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import create_autospec
 
 import pytest
@@ -52,7 +51,7 @@ def test_a_framework_reload_closes_the_broker_and_builds_anew(
     assert rebuilt is not backend
 
 
-def test_aclose_releases_the_broker_once_from_the_loop(
+async def test_aclose_releases_the_broker_once_from_the_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = broker_manager.get()
@@ -62,8 +61,8 @@ def test_aclose_releases_the_broker_once_from_the_loop(
         closed.append(backend)
 
     monkeypatch.setattr(backend, "aclose", aclose)
-    asyncio.run(broker_manager.aclose())
-    asyncio.run(broker_manager.aclose())
+    await broker_manager.aclose()
+    await broker_manager.aclose()
     assert closed == [backend]
     assert broker_manager.get() is not backend
 

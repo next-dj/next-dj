@@ -9,6 +9,7 @@ import type { Clock } from "./wire";
 // The zones polled at one interval. lastFire is the reference point of a resume, and
 // a null handle means the group is paused.
 interface PollGroup {
+  interval: number;
   handle: number | null;
   lastFire: number;
   elements: Set<Element>;
@@ -26,7 +27,8 @@ export interface PollDeps {
 
 /** The poller handle the triggers drive. */
 export interface Poller {
-  // Arm one element, a no-op for one already polling or without a valid interval.
+  // Arm one element, or move a polling one whose interval changed to its new group.
+  // A no-op for an element without a valid interval or polling at the same one.
   start(el: Element): void;
   // Pause on a hidden tab, resume the due ticks on a visible one.
   wake(): void;
@@ -42,8 +44,8 @@ export function createPoller(deps: PollDeps): Poller {
   const { clock, visibility, pageUrl } = deps;
   // Poll groups by interval, so a re-scan starts no second timer.
   const groups = new Map<number, PollGroup>();
-  // Only answers whether an element already polls, so it holds elements weakly.
-  let membership = new WeakSet<Element>();
+  // The group each polling element sits in, held weakly.
+  let membership = new WeakMap<Element, PollGroup>();
 
   function pollMs(el: Element): number | null {
     return pollInterval(el.getAttribute(ATTR_POLL));
@@ -51,19 +53,28 @@ export function createPoller(deps: PollDeps): Poller {
 
   // Chained setTimeout, not setInterval, so tests drive ticks one by one.
   function joinPoll(el: Element, interval: number): void {
-    membership.add(el);
-    const group = groups.get(interval);
-    if (group !== undefined) {
-      group.elements.add(el);
-      return;
+    let group = groups.get(interval);
+    if (group === undefined) {
+      group = {
+        interval,
+        handle: visibility.hidden()
+          ? null
+          : clock.setTimeout(() => pollTick(interval), interval),
+        lastFire: clock.now(),
+        elements: new Set(),
+      };
+      groups.set(interval, group);
     }
-    groups.set(interval, {
-      handle: visibility.hidden()
-        ? null
-        : clock.setTimeout(() => pollTick(interval), interval),
-      lastFire: clock.now(),
-      elements: new Set([el]),
-    });
+    group.elements.add(el);
+    membership.set(el, group);
+  }
+
+  // Take an element out of its group, clearing the timer of a group it leaves empty.
+  function leave(el: Element, group: PollGroup): void {
+    group.elements.delete(el);
+    if (group.elements.size > 0) return;
+    if (group.handle !== null) clock.clearTimeout(group.handle);
+    groups.delete(group.interval);
   }
 
   // Re-reads each element. One that left the document or lost either attribute is
@@ -88,7 +99,6 @@ export function createPoller(deps: PollDeps): Poller {
       addZone(batches, pageUrl(el), zone);
       if (ms !== interval) {
         group.elements.delete(el);
-        membership.delete(el);
         joinPoll(el, ms);
       }
     }
@@ -103,10 +113,12 @@ export function createPoller(deps: PollDeps): Poller {
 
   const exposed = {
     start(el) {
-      if (membership.has(el)) return;
       if (el.getAttribute(ATTR_ZONE) === null) return;
       const ms = pollMs(el);
       if (ms === null) return;
+      const current = membership.get(el);
+      if (current?.interval === ms) return;
+      if (current !== undefined) leave(el, current);
       joinPoll(el, ms);
     },
     // When hidden, clears every timer. When visible, runs each group whose interval
@@ -140,7 +152,7 @@ export function createPoller(deps: PollDeps): Poller {
         if (group.handle !== null) clock.clearTimeout(group.handle);
       }
       groups.clear();
-      membership = new WeakSet();
+      membership = new WeakMap();
     };
   }
 

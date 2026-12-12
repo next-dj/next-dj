@@ -1,4 +1,3 @@
-import asyncio
 import gc
 import inspect
 import weakref
@@ -148,9 +147,9 @@ class TestSubjectReading:
         assert [m["subject"] for m in attendance.members.values()] == ["s1", "s1"]
         assert reads == ["read"]
 
-    def test_the_async_path_passes_a_literal_subject(self) -> None:
+    async def test_the_async_path_passes_a_literal_subject(self) -> None:
         broker = MemoryBroker(schedule=silent_schedule)
-        attendance = asyncio.run(
-            aattend(broker, ("room:1",), _by_subject, None, heartbeat=5, subject="s2")
+        attendance = await aattend(
+            broker, ("room:1",), _by_subject, None, heartbeat=5, subject="s2"
         )
         assert attendance.members == {"room:1": {"user": None, "subject": "s2"}}

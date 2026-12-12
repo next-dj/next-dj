@@ -1191,7 +1191,7 @@ STRICT_LOADING
 ``STRICT_LOADING`` is the switch that makes a contained failure loud without ``DEBUG``.
 When ``True``, a failure the framework would log and degrade past is raised at its caller instead.
 A broken body source fails the request, and a ``{% component %}`` name that does not resolve raises ``TemplateSyntaxError`` with a did-you-mean hint.
-The same switch decides for the user callables of a render, the compression paths, the SEO backends, the metadata chain, the consent backends, the site configuration, and the ``{% more %}`` options.
+The same switch decides for the user callables of a render, the compression paths, the SEO backends, the metadata chain, the consent backends, the site configuration, the ``{% more %}`` options, and the interval a ``{% zone %}`` ``poll=`` expression resolves to.
 When ``False``, the default, the framework logs and keeps rendering, so a missed component renders as an empty string with a warning log.
 
 A ``page.py`` that raised while importing is outside this flag.

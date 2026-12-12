@@ -1,4 +1,3 @@
-import asyncio
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -50,6 +49,7 @@ from tests.support import (
     touch_later,
     write_page_chain,
 )
+from tests.support.logs import logged
 
 
 ROOT = 'metadata = {"title": {"template": "{title} | Root"}, "description": "Root"}\n'
@@ -537,8 +537,8 @@ class TestContainedFailures:
             second = _fold(registry, leaf)
         assert first == second
         assert first.description == "Root"
-        assert len(caplog.records) == 1
-        assert f"broken in {leaf} raised KeyError" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.chain")
+        assert f"broken in {leaf} raised KeyError" in record.getMessage()
 
     def test_a_refused_shape_is_left_out(
         self, registry: PageMetadataRegistry, tmp_path: Path
@@ -569,8 +569,8 @@ class TestContainedFailures:
         assert first is not None
         assert first.title is None
         assert first.noindex
-        assert len(caplog.records) == 1
-        assert "renders the site defaults under noindex" in caplog.text
+        (record,) = logged(caplog, "next.pages.metadata.chain")
+        assert "renders the site defaults under noindex" in record.getMessage()
 
     def test_a_refusal_is_memoised_and_degrades_every_read(
         self, registry: PageMetadataRegistry, tmp_path: Path
@@ -1046,16 +1046,16 @@ class TestThunk:
         thunk = MetadataThunk(registry, leaf, None, {}, {})
         assert thunk.folded() is thunk.fold({})
 
-    def test_an_async_fold_of_a_static_chain_reads_the_memo(
+    async def test_an_async_fold_of_a_static_chain_reads_the_memo(
         self, registry: PageMetadataRegistry, tmp_path: Path
     ) -> None:
         (leaf,) = write_page_chain(tmp_path, [("leaf", LEAF)])
         thunk = MetadataThunk(registry, leaf, None, {}, {})
         entry = contained_chain(registry, leaf)
 
-        assert asyncio.run(thunk.afold(entry, {})) is entry.folded
+        assert await thunk.afold(entry, {}) is entry.folded
 
-    def test_an_async_fold_awaits_the_callable_against_the_context(
+    async def test_an_async_fold_awaits_the_callable_against_the_context(
         self, registry: PageMetadataRegistry, tmp_path: Path
     ) -> None:
         async def meta(user: str, slug: str) -> dict[str, str]:
@@ -1066,7 +1066,7 @@ class TestThunk:
         thunk = MetadataThunk(registry, leaf, None, {"slug": "post"}, {})
         entry = contained_chain(registry, leaf)
 
-        folded = asyncio.run(thunk.afold(entry, {"user": "Ann"}))
+        folded = await thunk.afold(entry, {"user": "Ann"})
 
         assert folded.title == "Ann post"
         assert FoldedMetadata(thunk, folded).folded() is folded

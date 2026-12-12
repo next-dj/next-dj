@@ -20,8 +20,9 @@ from next.partial import Patches
 from next.realtime import BrokerConnectionError, Position, Presence, RedisBroker
 from next.realtime.redis import pubsub as pubsub_module
 from tests.support.cases.realtime import INVALID_CONNECTION_LIMITS
+from tests.support.logs import count_logged, logged
 from tests.support.realtime import message_payload, refresh_envelope, silent_schedule
-from tests.support.waits import until_loop
+from tests.support.waits import WAIT, until_loop
 
 
 class _Clients:
@@ -153,7 +154,7 @@ def test_redis_invalid_health_check_interval_raises(clients, interval) -> None:
         RedisBroker({"OPTIONS": {"HEALTH_CHECK_INTERVAL": interval}})
 
 
-def test_redis_client_option_reaches_sync_and_async_clients(clients) -> None:
+async def test_redis_client_option_reaches_sync_and_async_clients(clients) -> None:
     client = {"max_connections": 500, "socket_keepalive": False, "ssl": True}
     backend = RedisBroker({"OPTIONS": {"CLIENT": client}})
     expected = {
@@ -163,11 +164,7 @@ def test_redis_client_option_reaches_sync_and_async_clients(clients) -> None:
         "socket_keepalive": False,
         "ssl": True,
     }
-
-    async def scenario() -> None:
-        await backend.apositions(["poll:1"])
-
-    asyncio.run(scenario())
+    await backend.apositions(["poll:1"])
     assert clients.options == [expected, expected]
     assert clients.async_options == [expected, expected]
 
@@ -211,7 +208,7 @@ class _FakeServerBroker(RedisBroker):
         return factory(server=self.server, **options)
 
 
-def test_redis_subclass_create_client_builds_both_clients(clients) -> None:
+async def test_redis_subclass_create_client_builds_both_clients(clients) -> None:
     server = fakeredis.FakeServer()
     backend = _FakeServerBroker(
         server,
@@ -223,12 +220,7 @@ def test_redis_subclass_create_client_builds_both_clients(clients) -> None:
         },
     )
     envelope = refresh_envelope()
-
-    async def scenario() -> int:
-        message = await backend.apublish("poll:1", envelope)
-        return message.seq
-
-    assert asyncio.run(scenario()) == 1
+    assert (await backend.apublish("poll:1", envelope)).seq == 1
     assert backend.publish("poll:1", envelope).seq == 2
     options = {
         "db": 0,
@@ -259,23 +251,19 @@ def test_redis_sync_pool_exhaustion_logs_a_warning(clients, caplog) -> None:
         pass
     assert isinstance(caught.value.__cause__, redis.exceptions.MaxConnectionsError)
     assert "subscription pool is exhausted" in caplog.text
-    assert caplog.records[-1].levelname == "WARNING"
+    assert logged(caplog, "next.realtime.redis.broker")[-1].levelname == "WARNING"
 
 
-def test_redis_streams_of_one_loop_share_one_stream_connection(clients) -> None:
+async def test_redis_streams_of_one_loop_share_one_stream_connection(clients) -> None:
     backend = _stream_pool_broker(SUBSCRIBE_MAX_CONNECTIONS=1)
-
-    async def scenario() -> None:
-        async with (
-            backend.asubscribe(["poll:1"], timeout=1) as first,
-            backend.asubscribe(["poll:1", "poll:2"], timeout=1) as second,
-        ):
-            message = await backend.apublish("poll:1", refresh_envelope())
-            assert await anext(first) is await anext(second)
-            assert message.seq == 1
-        await backend.aclose()
-
-    asyncio.run(scenario())
+    async with (
+        backend.asubscribe(["poll:1"], timeout=1) as first,
+        backend.asubscribe(["poll:1", "poll:2"], timeout=1) as second,
+    ):
+        message = await backend.apublish("poll:1", refresh_envelope())
+        assert await anext(first) is await anext(second)
+        assert message.seq == 1
+    await backend.aclose()
 
 
 @pytest.mark.parametrize(
@@ -350,19 +338,17 @@ def test_redis_sync_subscribe_failure_closes_pubsub(clients, monkeypatch) -> Non
         (asyncio.CancelledError, asyncio.CancelledError),
     ],
 )
-def test_redis_async_subscribe_failure_closes_pubsub(clients, error, expected) -> None:
+async def test_redis_async_subscribe_failure_closes_pubsub(
+    clients, error, expected
+) -> None:
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
     pubsub.subscribe.side_effect = error()
     clients.async_pubsub = pubsub
     backend = RedisBroker()
-
-    async def scenario() -> None:
-        with pytest.raises(expected):
-            async with backend.asubscribe(["room"], timeout=0.01):
-                pytest.fail("A failed subscription cannot enter the context")
-        await until_loop(lambda: pubsub.aclose.await_count == 1)
-
-    asyncio.run(scenario())
+    with pytest.raises(expected):
+        async with backend.asubscribe(["room"], timeout=0.01):
+            pytest.fail("A failed subscription cannot enter the context")
+    await until_loop(lambda: pubsub.aclose.await_count == 1)
 
 
 def test_redis_sync_subscribe_consumes_every_ack_before_yielding(
@@ -378,19 +364,17 @@ def test_redis_sync_subscribe_consumes_every_ack_before_yielding(
         assert time.monotonic() - started >= 0.15
 
 
-def test_redis_async_subscribe_consumes_every_ack_before_yielding(clients) -> None:
+async def test_redis_async_subscribe_consumes_every_ack_before_yielding(
+    clients,
+) -> None:
     backend = RedisBroker()
-
-    async def scenario() -> None:
-        async with backend.asubscribe(["poll:1", "poll:2"], timeout=0.2) as messages:
-            assert len(clients.created) == 2
-            started = time.monotonic()
-            assert await anext(messages) is None
-            assert time.monotonic() - started >= 0.15
-            published = await backend.apublish("poll:2", refresh_envelope())
-            assert await anext(messages) == published
-
-    asyncio.run(scenario())
+    async with backend.asubscribe(["poll:1", "poll:2"], timeout=0.2) as messages:
+        assert len(clients.created) == 2
+        started = time.monotonic()
+        assert await anext(messages) is None
+        assert time.monotonic() - started >= 0.15
+        published = await backend.apublish("poll:2", refresh_envelope())
+        assert await anext(messages) == published
 
 
 def _scripted_pubsub(frames: list) -> redis.client.PubSub:
@@ -428,19 +412,15 @@ def test_redis_sync_buffered_setup_messages_are_yielded_first(clients) -> None:
     assert next(messages) is None
 
 
-def test_redis_confirm_without_ack_raises_connection_error(
+async def test_redis_confirm_without_ack_raises_connection_error(
     clients, monkeypatch
 ) -> None:
     monkeypatch.setattr(pubsub_module, "_SUBSCRIBE_TIMEOUT", 0.01)
     with pytest.raises(BrokerConnectionError, match="confirm"):
         pubsub_module.confirm(_scripted_pubsub([]), ("next:topic:a",))
-
-    async def scenario() -> None:
-        feed = _feed(RedisBroker(), AsyncMock(spec=redis.asyncio.client.PubSub))
-        with pytest.raises(BrokerConnectionError, match="confirm"):
-            await feed.listen(("a",))
-
-    asyncio.run(scenario())
+    feed = _feed(RedisBroker(), AsyncMock(spec=redis.asyncio.client.PubSub))
+    with pytest.raises(BrokerConnectionError, match="confirm"):
+        await feed.listen(("a",))
 
 
 def _feed(backend: RedisBroker, pubsub: object, probe: float = 0.01):
@@ -449,7 +429,9 @@ def _feed(backend: RedisBroker, pubsub: object, probe: float = 0.01):
     )
 
 
-def test_redis_async_confirm_message_between_acks_is_yielded_first(clients) -> None:
+async def test_redis_async_confirm_message_between_acks_is_yielded_first(
+    clients,
+) -> None:
     backend = RedisBroker()
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
     frames = [
@@ -459,50 +441,38 @@ def test_redis_async_confirm_message_between_acks_is_yielded_first(clients) -> N
     ]
     pubsub.get_message.side_effect = lambda **_: frames.pop(0) if frames else None
     pubsub.ping = AsyncMock(spec=redis.asyncio.client.PubSub.ping)
-
-    async def scenario() -> None:
-        feed = _feed(backend, pubsub)
-        listening = asyncio.ensure_future(feed.listen(("a", "b")))
-        await asyncio.sleep(0)
-        [early] = await feed.receive()
-        assert early.seq == 7
-        assert await feed.receive() == ()
-        await listening
-        pubsub.subscribe.assert_awaited_once_with("next:topic:a", "next:topic:b")
-
-    asyncio.run(scenario())
+    feed = _feed(backend, pubsub)
+    listening = asyncio.ensure_future(feed.listen(("a", "b")))
+    await asyncio.sleep(0)
+    [early] = await feed.receive()
+    assert early.seq == 7
+    assert await feed.receive() == ()
+    await listening
+    pubsub.subscribe.assert_awaited_once_with("next:topic:a", "next:topic:b")
 
 
-def test_redis_feed_reads_a_stray_acknowledgement_as_a_reconnect(clients) -> None:
+async def test_redis_feed_reads_a_stray_acknowledgement_as_a_reconnect(clients) -> None:
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
     pubsub.get_message.return_value = {"type": "subscribe", "channel": "x"}
-
-    async def scenario() -> None:
-        feed = _feed(RedisBroker(), pubsub)
-        feed._started.set()
-        with pytest.raises(BrokerConnectionError, match="reconnected"):
-            await feed.receive()
-
-    asyncio.run(scenario())
+    feed = _feed(RedisBroker(), pubsub)
+    feed._started.set()
+    with pytest.raises(BrokerConnectionError, match="reconnected"):
+        await feed.receive()
 
 
-def test_redis_feed_close_fails_the_listens_still_waiting(clients) -> None:
+async def test_redis_feed_close_fails_the_listens_still_waiting(clients) -> None:
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
-
-    async def scenario() -> None:
-        pubsub.unsubscribe = AsyncMock()
-        feed = _feed(RedisBroker(), pubsub)
-        listening = asyncio.ensure_future(feed.listen(("a", "a")))
-        await asyncio.sleep(0)
-        feed._confirm("next:topic:a")
-        await feed.aclose()
-        with pytest.raises(BrokerConnectionError, match="closed"):
-            await listening
-        await feed.unlisten(("a",))
-        pubsub.unsubscribe.assert_awaited_once_with("next:topic:a")
-        pubsub.aclose.assert_awaited_once_with()
-
-    asyncio.run(scenario())
+    pubsub.unsubscribe = AsyncMock()
+    feed = _feed(RedisBroker(), pubsub)
+    listening = asyncio.ensure_future(feed.listen(("a", "a")))
+    await asyncio.sleep(0)
+    feed._confirm("next:topic:a")
+    await feed.aclose()
+    with pytest.raises(BrokerConnectionError, match="closed"):
+        await listening
+    await feed.unlisten(("a",))
+    pubsub.unsubscribe.assert_awaited_once_with("next:topic:a")
+    pubsub.aclose.assert_awaited_once_with()
 
 
 def test_redis_sync_subscription_reconnect_raises_connection_error(
@@ -523,18 +493,16 @@ async def _drain(messages) -> None:
             await anext(messages)
 
 
-def test_redis_async_subscription_reconnect_raises_connection_error(clients) -> None:
+async def test_redis_async_subscription_reconnect_raises_connection_error(
+    clients,
+) -> None:
     backend = RedisBroker()
-
-    async def scenario() -> None:
-        async with backend.asubscribe(["poll:1"], timeout=0.05) as messages:
-            assert await anext(messages) is None
-            _, subscriber = clients.created
-            await subscriber.connection_pool.disconnect()
-            with pytest.raises(BrokerConnectionError, match="reconnected"):
-                await _drain(messages)
-
-    asyncio.run(scenario())
+    async with backend.asubscribe(["poll:1"], timeout=0.05) as messages:
+        assert await anext(messages) is None
+        _, subscriber = clients.created
+        await subscriber.connection_pool.disconnect()
+        with pytest.raises(BrokerConnectionError, match="reconnected"):
+            await _drain(messages)
 
 
 def test_redis_sync_unanswered_liveness_probe_raises_connection_error(
@@ -553,21 +521,19 @@ def test_redis_sync_unanswered_liveness_probe_raises_connection_error(
             next(messages)
 
 
-def test_redis_async_unanswered_liveness_probe_raises_connection_error(clients) -> None:
+async def test_redis_async_unanswered_liveness_probe_raises_connection_error(
+    clients,
+) -> None:
     backend = RedisBroker()
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
     pubsub.get_message.return_value = None
     pubsub.ping = AsyncMock(spec=redis.asyncio.client.PubSub.ping)
-
-    async def scenario() -> None:
-        feed = _feed(backend, pubsub)
-        feed._started.set()
-        assert await feed.receive() == ()
-        pubsub.ping.assert_awaited_once_with(pubsub_module._LIVENESS)
-        with pytest.raises(BrokerConnectionError, match="stopped answering"):
-            await feed.receive()
-
-    asyncio.run(scenario())
+    feed = _feed(backend, pubsub)
+    feed._started.set()
+    assert await feed.receive() == ()
+    pubsub.ping.assert_awaited_once_with(pubsub_module._LIVENESS)
+    with pytest.raises(BrokerConnectionError, match="stopped answering"):
+        await feed.receive()
 
 
 def test_redis_malformed_payload_is_skipped_and_logged(clients, caplog) -> None:
@@ -577,25 +543,23 @@ def test_redis_malformed_payload_is_skipped_and_logged(clients, caplog) -> None:
         clients.sync.publish(backend._channel("poll:1"), json.dumps({"seq": "x"}))
         published = backend.publish("poll:1", refresh_envelope())
         assert next(messages) == published
-    assert caplog.text.count("Skipped a malformed realtime message") == 2
+    assert (
+        count_logged(caplog, "next.realtime.redis.pubsub", "Skipped a malformed") == 2
+    )
 
 
-def test_redis_async_publish_and_subscribe_share_sequence(clients) -> None:
+async def test_redis_async_publish_and_subscribe_share_sequence(clients) -> None:
     backend = RedisBroker()
-
-    async def scenario() -> None:
-        async with backend.asubscribe(["poll:1"], timeout=0.1) as messages:
-            assert await anext(messages) is None
-            message = await backend.apublish("poll:1", refresh_envelope())
-            received = await anext(messages)
-        assert message.seq == 1
-        assert received == message
-        assert await backend.apositions(["poll:1", "poll:2"]) == {
-            "poll:1": Position(message.epoch, 1),
-            "poll:2": Position("", 0),
-        }
-
-    asyncio.run(scenario())
+    async with backend.asubscribe(["poll:1"], timeout=0.1) as messages:
+        assert await anext(messages) is None
+        message = await backend.apublish("poll:1", refresh_envelope())
+        received = await anext(messages)
+    assert message.seq == 1
+    assert received == message
+    assert await backend.apositions(["poll:1", "poll:2"]) == {
+        "poll:1": Position(message.epoch, 1),
+        "poll:2": Position("", 0),
+    }
 
 
 def test_redis_async_client_per_event_loop_is_not_reused(clients) -> None:
@@ -610,101 +574,77 @@ def test_redis_async_client_per_event_loop_is_not_reused(clients) -> None:
 
     assert len(clients.created) == 4
     assert clients.created[0] is not clients.created[2]
-    assert clients.created[0] not in [
-        entry.client for entry in backend._async_clients.values()
-    ]
+    assert backend._async_clients.loops() == ()
     assert backend.positions(["poll:1"])["poll:1"].seq == 4
 
 
-def test_redis_async_client_drops_the_entry_of_a_closed_loop(clients) -> None:
+def test_redis_async_clients_close_on_their_loop_as_it_ends(clients) -> None:
     backend = RedisBroker()
-    closed = asyncio.new_event_loop()
-    closed.run_until_complete(backend.apublish("poll:1", refresh_envelope()))
-    closed.close()
-    assert closed in backend._async_clients
-    running = asyncio.new_event_loop()
-    try:
-        running.run_until_complete(backend.apublish("poll:1", refresh_envelope()))
-    finally:
-        running.close()
-    assert closed not in backend._async_clients
-    assert running in backend._async_clients
-    assert len(clients.created) == 4
+    closed: list[asyncio.AbstractEventLoop] = []
+
+    async def publish() -> asyncio.AbstractEventLoop:
+        await backend.apublish("poll:1", refresh_envelope())
+        for client in clients.created:
+            client.aclose = _recording(client.aclose, closed)
+        return asyncio.get_running_loop()
+
+    loop = asyncio.run(publish())
+    assert closed == [loop, loop]
 
 
-def test_redis_aclose_releases_sync_and_async_clients(clients, monkeypatch) -> None:
-    backend = RedisBroker()
-    closed = create_autospec(clients.sync.close)
-    monkeypatch.setattr(clients.sync, "close", closed)
+def _recording(aclose, closed: list[asyncio.AbstractEventLoop]):
+    async def recorded() -> None:
+        closed.append(asyncio.get_running_loop())
+        await aclose()
 
-    async def use_and_close() -> None:
-        await backend.apositions(["poll:1"])
-        closes = [create_autospec(client.aclose) for client in clients.created]
-        for client, aclose in zip(clients.created, closes, strict=True):
-            monkeypatch.setattr(client, "aclose", aclose)
-        await backend.aclose()
-        for aclose in closes:
-            aclose.assert_awaited_once_with()
-
-    asyncio.run(use_and_close())
-    assert backend._async_clients == {}
-    closed.assert_has_calls([call(), call()])
+    return recorded
 
 
-def test_redis_close_with_running_loop_schedules_async_close(
+async def test_redis_aclose_releases_sync_and_async_clients(
     clients, monkeypatch
 ) -> None:
     backend = RedisBroker()
-    ready = threading.Event()
-    done = threading.Event()
+    closed = create_autospec(clients.sync.close)
+    monkeypatch.setattr(clients.sync, "close", closed)
+    await backend.apositions(["poll:1"])
+    closes = [create_autospec(client.aclose) for client in clients.created]
+    for client, aclose in zip(clients.created, closes, strict=True):
+        monkeypatch.setattr(client, "aclose", aclose)
+    await backend.aclose()
+    for aclose in closes:
+        aclose.assert_awaited_once_with()
+    assert backend._async_clients.loops() == ()
+    closed.assert_has_calls([call(), call()])
+
+
+def test_redis_close_waits_for_the_clients_of_a_loop_in_another_thread(clients) -> None:
+    backend = RedisBroker()
+    closed: list[asyncio.AbstractEventLoop] = []
     loop = asyncio.new_event_loop()
-    worker = threading.Thread(target=loop.run_forever, daemon=True)
+    worker = threading.Thread(target=loop.run_forever)
     worker.start()
 
     async def register() -> None:
         backend._loop_client()
-        ready.set()
+        for client in clients.created:
+            client.aclose = _recording(client.aclose, closed)
 
-    asyncio.run_coroutine_threadsafe(register(), loop).result(5)
-    assert ready.is_set()
-    client, subscriber = clients.created
-
-    async def aclose() -> None:
-        done.set()
-
-    monkeypatch.setattr(client, "aclose", AsyncMock())
-    monkeypatch.setattr(subscriber, "aclose", aclose)
+    asyncio.run_coroutine_threadsafe(register(), loop).result(WAIT)
     backend.close()
-    assert done.wait(5)
+    assert closed == [loop, loop]
     loop.call_soon_threadsafe(loop.stop)
-    worker.join(5)
+    worker.join(WAIT)
+    loop.run_until_complete(loop.shutdown_asyncgens())
     loop.close()
-    assert backend._async_clients == {}
+    assert closed == [loop, loop]
 
 
-def test_redis_close_with_stopped_loop_drops_its_client(clients) -> None:
-    backend = RedisBroker()
-    loop = asyncio.new_event_loop()
-
-    async def register() -> None:
-        backend._loop_client()
-
-    loop.run_until_complete(register())
-    backend.close()
-    loop.close()
-    assert backend._async_clients == {}
-
-
-def test_redis_subscribe_empty_topics_raises(clients) -> None:
+async def test_redis_subscribe_empty_topics_raises(clients) -> None:
     backend = RedisBroker()
     with pytest.raises(ValueError, match="at least one topic"):
         backend.subscribe([], timeout=0.1)
-
-    async def scenario() -> None:
-        with pytest.raises(ValueError, match="at least one topic"):
-            backend.asubscribe([], timeout=0.1)
-
-    asyncio.run(scenario())
+    with pytest.raises(ValueError, match="at least one topic"):
+        backend.asubscribe([], timeout=0.1)
 
 
 def test_redis_invalid_url_or_prefix_raises(clients) -> None:
@@ -741,30 +681,26 @@ def test_redis_decode_bytes_payload_returns_message() -> None:
     assert message.epoch == "e1"
 
 
-def test_redis_publish_non_envelope_raises(clients) -> None:
+async def test_redis_publish_non_envelope_raises(clients) -> None:
     backend = RedisBroker()
     with pytest.raises(TypeError, match="Envelope"):
         backend.publish("poll:1", object())
-
-    async def scenario() -> None:
-        with pytest.raises(TypeError, match="Envelope"):
-            await backend.apublish("poll:1", object())
-
-    asyncio.run(scenario())
+    with pytest.raises(TypeError, match="Envelope"):
+        await backend.apublish("poll:1", object())
 
 
-def test_redis_aclose_without_async_client_closes_sync_pool(
+async def test_redis_aclose_without_async_client_closes_sync_pool(
     clients, monkeypatch
 ) -> None:
     backend = RedisBroker()
     closed = create_autospec(clients.sync.close)
     monkeypatch.setattr(clients.sync, "close", closed)
-    asyncio.run(backend.aclose())
+    await backend.aclose()
     closed.assert_has_calls([call(), call()])
     assert clients.created == []
 
 
-def test_redis_aclose_closes_the_sync_pool_off_the_event_loop(
+async def test_redis_aclose_closes_the_sync_pool_off_the_event_loop(
     clients, monkeypatch
 ) -> None:
     backend = RedisBroker()
@@ -772,7 +708,7 @@ def test_redis_aclose_closes_the_sync_pool_off_the_event_loop(
     monkeypatch.setattr(
         clients.sync, "close", lambda: threads.append(threading.current_thread())
     )
-    asyncio.run(backend.aclose())
+    await backend.aclose()
     assert len(threads) == 2
     assert threading.main_thread() not in threads
 
@@ -843,38 +779,34 @@ def test_sync_ack_wait_wraps_redis_transport_errors(clients, monkeypatch) -> Non
 
 
 @pytest.mark.parametrize("failure", _TRANSPORT_ERRORS)
-def test_async_loop_and_setup_wrap_redis_transport_errors(clients, failure) -> None:
+async def test_async_loop_and_setup_wrap_redis_transport_errors(
+    clients, failure
+) -> None:
     backend = RedisBroker()
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+    pubsub.get_message.side_effect = failure
+    reading = _feed(backend, pubsub)
+    reading._started.set()
+    with pytest.raises(BrokerConnectionError) as caught:
+        await reading.receive()
+    assert caught.value.__cause__ is failure
 
-    async def scenario() -> None:
-        pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
-        pubsub.get_message.side_effect = failure
-        reading = _feed(backend, pubsub)
-        reading._started.set()
-        with pytest.raises(BrokerConnectionError) as caught:
-            await reading.receive()
-        assert caught.value.__cause__ is failure
+    probing = AsyncMock(spec=redis.asyncio.client.PubSub)
+    probing.get_message.return_value = None
+    probing.ping = AsyncMock(spec=redis.asyncio.client.PubSub.ping, side_effect=failure)
+    probe = _feed(backend, probing, probe=0.0)
+    probe._started.set()
+    with pytest.raises(BrokerConnectionError):
+        await probe.receive()
 
-        probing = AsyncMock(spec=redis.asyncio.client.PubSub)
-        probing.get_message.return_value = None
-        probing.ping = AsyncMock(
-            spec=redis.asyncio.client.PubSub.ping, side_effect=failure
-        )
-        probe = _feed(backend, probing, probe=0.0)
-        probe._started.set()
-        with pytest.raises(BrokerConnectionError):
-            await probe.receive()
-
-        clients.async_pubsub = pubsub
-        with pytest.raises(BrokerConnectionError):
-            async with backend.asubscribe(["poll:1"], timeout=0.01):
-                pytest.fail("A failed subscription cannot enter the context")
-        await until_loop(lambda: pubsub.aclose.await_count == 1)
-
-    asyncio.run(scenario())
+    clients.async_pubsub = pubsub
+    with pytest.raises(BrokerConnectionError):
+        async with backend.asubscribe(["poll:1"], timeout=0.01):
+            pytest.fail("A failed subscription cannot enter the context")
+    await until_loop(lambda: pubsub.aclose.await_count == 1)
 
 
-def test_publish_and_positions_wrap_redis_transport_errors(
+async def test_publish_and_positions_wrap_redis_transport_errors(
     clients, monkeypatch
 ) -> None:
     backend = RedisBroker()
@@ -898,23 +830,18 @@ def test_publish_and_positions_wrap_redis_transport_errors(
         backend.publish("poll:1", refresh_envelope())
     with pytest.raises(BrokerConnectionError, match="refused"):
         backend.positions(["poll:1"])
-
-    async def scenario() -> None:
-        entry = backend._loop_client()
-        client, scripts, _ = entry
-        failing = AsyncMock(spec=scripts.publish, side_effect=failure)
-        backend._async_clients[asyncio.get_running_loop()] = entry._replace(
-            scripts=replace(scripts, publish=failing)
-        )
-        monkeypatch.setattr(
-            client, "pipeline", create_autospec(client.pipeline, side_effect=failure)
-        )
-        with pytest.raises(BrokerConnectionError, match="refused"):
-            await backend.apublish("poll:1", refresh_envelope())
-        with pytest.raises(BrokerConnectionError, match="refused"):
-            await backend.apositions(["poll:1"])
-
-    asyncio.run(scenario())
+    entry = backend._loop_client()
+    client, scripts, _ = entry
+    failing = AsyncMock(spec=scripts.publish, side_effect=failure)
+    refusing = entry._replace(scripts=replace(scripts, publish=failing))
+    monkeypatch.setattr(backend, "_loop_client", lambda: refusing)
+    monkeypatch.setattr(
+        client, "pipeline", create_autospec(client.pipeline, side_effect=failure)
+    )
+    with pytest.raises(BrokerConnectionError, match="refused"):
+        await backend.apublish("poll:1", refresh_envelope())
+    with pytest.raises(BrokerConnectionError, match="refused"):
+        await backend.apositions(["poll:1"])
 
 
 def test_unrelated_errors_are_not_translated(clients, monkeypatch) -> None:
@@ -935,11 +862,12 @@ def test_redis_forked_child_forgets_parent_async_clients(clients) -> None:
 
     loop = asyncio.new_event_loop()
     loop.run_until_complete(use())
-    assert len(backend._async_clients) == 1
+    assert backend._async_clients.loops() == (loop,)
     FORK.move()
-    assert len(backend._async_clients) == 0
+    assert backend._async_clients.loops() == ()
     asyncio.run(use())
     assert len(clients.created) == 4
+    loop.run_until_complete(loop.shutdown_asyncgens())
     loop.close()
 
 
@@ -1003,26 +931,24 @@ def _stream_pool_broker(**options: object) -> _FakeServerBroker:
     )
 
 
-def test_redis_hundreds_of_streams_hold_one_connection_and_keep_publishing() -> None:
+async def test_redis_hundreds_of_streams_hold_one_connection_and_keep_publishing() -> (
+    None
+):
     backend = _stream_pool_broker(SUBSCRIBE_MAX_CONNECTIONS=1)
-
-    async def scenario() -> None:
-        async with AsyncExitStack() as stack:
-            streams = [
-                await stack.enter_async_context(
-                    backend.asubscribe([f"poll:{index}"], timeout=0.05)
-                )
-                for index in range(150)
-            ]
-            assert len(backend.hubs.get().topics) == 150
-            message = await backend.apublish("poll:0", refresh_envelope())
-            assert await anext(streams[0]) == message
-            replayed = await backend.areplay("poll:0", Position(message.epoch, 0))
-            assert replayed.messages == (message,)
-        await until_loop(lambda: not backend.hubs.get().topics)
-        await backend.aclose()
-
-    asyncio.run(scenario())
+    async with AsyncExitStack() as stack:
+        streams = [
+            await stack.enter_async_context(
+                backend.asubscribe([f"poll:{index}"], timeout=0.05)
+            )
+            for index in range(150)
+        ]
+        assert len(backend.hubs.get().topics) == 150
+        message = await backend.apublish("poll:0", refresh_envelope())
+        assert await anext(streams[0]) == message
+        replayed = await backend.areplay("poll:0", Position(message.epoch, 0))
+        assert replayed.messages == (message,)
+    await until_loop(lambda: not backend.hubs.get().topics)
+    await backend.aclose()
 
 
 def test_redis_full_sync_stream_pool_refuses_a_stream_and_keeps_publishing() -> None:
@@ -1044,14 +970,10 @@ def test_redis_full_sync_stream_pool_refuses_a_stream_and_keeps_publishing() -> 
         assert replayed.messages == (message,)
 
 
-def test_redis_stream_pool_takes_its_own_connection_limit() -> None:
+async def test_redis_stream_pool_takes_its_own_connection_limit() -> None:
     backend = _stream_pool_broker(SUBSCRIBE_MAX_CONNECTIONS=7)
-
-    async def scenario() -> None:
-        backend._loop_client()
-        await backend.aclose()
-
-    asyncio.run(scenario())
+    backend._loop_client()
+    await backend.aclose()
     limits = [options.get("max_connections") for _, options, _ in backend.calls]
     assert limits == [None, 7, None, 7]
 
@@ -1068,36 +990,30 @@ def test_redis_invalid_stream_connection_limit_raises(clients, limit) -> None:
     assert clients.options == []
 
 
-def test_redis_loop_client_closes_the_stream_pool_after_a_failed_close(clients) -> None:
+async def test_redis_loop_client_closes_the_stream_pool_after_a_failed_close(
+    clients,
+) -> None:
     backend = RedisBroker()
-
-    async def scenario() -> None:
-        entry = backend._loop_client()
-        failing = create_autospec(redis.asyncio.Redis, instance=True)
-        failing.aclose.side_effect = OSError("closed")
-        closing = create_autospec(redis.asyncio.Redis, instance=True)
-        broken = entry._replace(client=failing, subscriber=closing)
-        with pytest.raises(OSError, match="closed"):
-            await broken.aclose()
-        closing.aclose.assert_awaited_once_with()
-        await backend.aclose()
-
-    asyncio.run(scenario())
+    entry = backend._loop_client()
+    failing = create_autospec(redis.asyncio.Redis, instance=True)
+    failing.aclose.side_effect = OSError("closed")
+    closing = create_autospec(redis.asyncio.Redis, instance=True)
+    broken = entry._replace(client=failing, subscriber=closing)
+    with pytest.raises(OSError, match="closed"):
+        await broken.aclose()
+    closing.aclose.assert_awaited_once_with()
+    await backend.aclose()
 
 
-def test_redis_feed_skips_the_acknowledgement_of_a_listen_that_gave_up(
+async def test_redis_feed_skips_the_acknowledgement_of_a_listen_that_gave_up(
     clients, monkeypatch
 ) -> None:
     monkeypatch.setattr(pubsub_module, "_SUBSCRIBE_TIMEOUT", 0.01)
     pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
-
-    async def scenario() -> None:
-        feed = _feed(RedisBroker(), pubsub)
-        for _ in range(2):
-            with pytest.raises(BrokerConnectionError, match="confirm"):
-                await feed.listen(("a",))
-        feed._confirm("next:topic:a")
-        await feed.aclose()
-        assert feed._confirming == {}
-
-    asyncio.run(scenario())
+    feed = _feed(RedisBroker(), pubsub)
+    for _ in range(2):
+        with pytest.raises(BrokerConnectionError, match="confirm"):
+            await feed.listen(("a",))
+    feed._confirm("next:topic:a")
+    await feed.aclose()
+    assert feed._confirming == {}

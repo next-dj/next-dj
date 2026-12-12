@@ -10,6 +10,7 @@ from next.pages.responses import cookie_varies, mark_shared_render
 from next.scripts.manager import CONSENT_NOTE, GATED_NOTE, SCRIPT_NOTE, GatedNote
 from next.seeding import COLLECTOR_KEY, REQUEST_KEY
 from next.testing import override_next_settings
+from tests.support.logs import count_logged
 from tests.support.patches import restored_asset_registries
 
 
@@ -189,7 +190,7 @@ class TestHeldBody:
                     _out, collector, _request = _render(CONSENTED, shared=True)
         assert collector.assets_in_slot("scripts") == ()
         assert list(collector.notes(GATED_NOTE)) == []
-        assert caplog.text.count("'font' asset") == 1
+        assert count_logged(caplog, "next.scripts", "'font' asset") == 1
 
     def test_without_a_collector_the_body_still_renders(self) -> None:
         request = RequestFactory().get("/")
@@ -217,7 +218,7 @@ class TestBlankCategory:
             outs = [Template(source).render(Context(context)) for _ in range(2)]
         assert outs == ["<p>ask</p>", "<p>ask</p>"]
         assert list(collector.notes(CONSENT_NOTE)) == []
-        assert caplog.text.count("resolves its category to the blank") == 1
+        assert count_logged(caplog, "next.scripts", "resolves its category to") == 1
 
 
 class TestUnknownCategory:
@@ -250,4 +251,4 @@ class TestUnknownCategory:
         ):
             _render(source)
             _render(source)
-        assert caplog.text.count("{% #consented 'ads' %}") == logged
+        assert count_logged(caplog, "next.scripts", "{% #consented 'ads' %}") == logged

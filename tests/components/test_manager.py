@@ -54,6 +54,11 @@ from tests.support import (
     touch_later,
     watching_components_entry,
 )
+from tests.support.logs import count_logged
+
+
+_WATCH = "next.components.watch"
+_UNREPORTED = "failed to report its watched trees"
 
 
 def _key(info: ComponentInfo) -> tuple[Path | None, Path | None]:
@@ -1616,13 +1621,9 @@ class TestGetComponentPathsForWatch:
             caplog.at_level(logging.ERROR, logger="next.components.watch"),
         ):
             assert component_watch_roots() == []
-            logged_once = caplog.text.count("failed to report its watched trees")
+            logged_once = count_logged(caplog, _WATCH, _UNREPORTED)
             assert component_watch_roots() == []
-            assert (
-                caplog.text.count("failed to report its watched trees")
-                == logged_once
-                == 1
-            )
+            assert count_logged(caplog, _WATCH, _UNREPORTED) == logged_once == 1
         next_framework_settings.reload()
 
     def test_a_reconfigure_re_arms_the_watch_root_diagnostic(self, caplog) -> None:
@@ -1637,7 +1638,7 @@ class TestGetComponentPathsForWatch:
             assert component_watch_roots() == []
             next_framework_settings.reload()
             assert component_watch_roots() == []
-            assert caplog.text.count("failed to report its watched trees") == 2
+            assert count_logged(caplog, _WATCH, _UNREPORTED) == 2
         next_framework_settings.reload()
 
     def test_a_backend_reporting_no_path_contributes_none(self, caplog) -> None:

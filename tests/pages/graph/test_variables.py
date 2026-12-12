@@ -13,7 +13,7 @@ from django.utils import translation
 
 from next.deps.runner import segment_runner
 from next.pages.graph import register_local_accessor, variables
-from tests.support.graphs import LEAF, collect, register_two
+from tests.support.graphs import LEAF, register_two
 
 
 _marker: contextvars.ContextVar[str] = contextvars.ContextVar("graph_marker")
@@ -37,7 +37,7 @@ def registered(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestWrites:
     """A write to a context variable reaches the later callables and the caller."""
 
-    def test_a_sync_write_reaches_a_later_callable_and_the_caller(
+    async def test_a_sync_write_reaches_a_later_callable_and_the_caller(
         self, registry
     ) -> None:
         def activate() -> int:
@@ -49,15 +49,14 @@ class TestWrites:
 
         registry.register_context(LEAF, "activate", activate)
         registry.register_context(LEAF, "reader", reader)
+        translation.activate("en")
 
-        async def main() -> tuple[str, str]:
-            translation.activate("en")
-            result = await registry.acollect_context(LEAF)
-            return result.context_data["reader"], translation.get_language()
+        result = await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == ("fr", "fr")
+        assert result.context_data["reader"] == "fr"
+        assert translation.get_language() == "fr"
 
-    def test_writes_restore_in_declaration_order(self, registry, inline) -> None:
+    async def test_writes_restore_in_declaration_order(self, registry, inline) -> None:
         async def one() -> int:
             await asyncio.sleep(0.002)
             _marker.set("one")
@@ -69,15 +68,13 @@ class TestWrites:
             return 2
 
         register_two(registry, one, two)
+        _marker.set("start")
 
-        async def main() -> tuple[str, str]:
-            _marker.set("start")
-            await registry.acollect_context(LEAF)
-            return _marker.get(), _absent.get()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == ("two", "two")
+        assert (_marker.get(), _absent.get()) == ("two", "two")
 
-    def test_a_layout_language_reaches_the_caller(self, registry) -> None:
+    async def test_a_layout_language_reaches_the_caller(self, registry) -> None:
         async def one() -> int:
             return 1
 
@@ -90,15 +87,13 @@ class TestWrites:
 
         register_two(registry, one, two)
         registry.register_context(LEAF, "language", language)
+        translation.activate("en")
 
-        async def main() -> str:
-            translation.activate("en")
-            await registry.acollect_context(LEAF)
-            return translation.get_language()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == "de"
+        assert translation.get_language() == "de"
 
-    def test_a_callable_sees_the_writes_of_its_dependency(
+    async def test_a_callable_sees_the_writes_of_its_dependency(
         self, registry, inline
     ) -> None:
         async def a_one() -> int:
@@ -115,9 +110,13 @@ class TestWrites:
         registry.register_context(LEAF, "a_two", a_two)
         registry.register_context(LEAF, "b_reader", b_reader)
 
-        assert collect(registry).context_data["b_reader"] == "written"
+        result = await registry.acollect_context(LEAF)
 
-    def test_an_equal_value_keeps_the_caller_object(self, registry, inline) -> None:
+        assert result.context_data["b_reader"] == "written"
+
+    async def test_an_equal_value_keeps_the_caller_object(
+        self, registry, inline
+    ) -> None:
         original = "".join(["x"] * 40)
 
         async def one() -> int:
@@ -128,15 +127,13 @@ class TestWrites:
             return 2
 
         register_two(registry, one, two)
+        _marker.set(original)
 
-        async def main() -> bool:
-            _marker.set(original)
-            await registry.acollect_context(LEAF)
-            return _marker.get() is original
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) is True
+        assert _marker.get() is original
 
-    def test_a_local_keeps_the_attribute_a_later_override_restored(
+    async def test_a_local_keeps_the_attribute_a_later_override_restored(
         self, registry
     ) -> None:
         async def a_layout() -> int:
@@ -150,15 +147,15 @@ class TestWrites:
             return 2
 
         register_two(registry, a_layout, b_preview)
+        translation.activate("en")
 
-        async def main() -> str:
-            translation.activate("en")
-            await registry.acollect_context(LEAF)
-            return translation.get_language()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == "de"
+        assert translation.get_language() == "de"
 
-    def test_a_local_drops_the_attribute_a_callable_deleted(self, registry) -> None:
+    async def test_a_local_drops_the_attribute_a_callable_deleted(
+        self, registry
+    ) -> None:
         async def one() -> int:
             translation.deactivate()
             return 1
@@ -167,15 +164,15 @@ class TestWrites:
             return 2
 
         register_two(registry, one, two)
+        translation.activate("de")
 
-        async def main() -> str:
-            translation.activate("de")
-            await registry.acollect_context(LEAF)
-            return translation.get_language()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == settings.LANGUAGE_CODE
+        assert translation.get_language() == settings.LANGUAGE_CODE
 
-    def test_locals_first_set_by_a_callable_reach_the_caller(self, registry) -> None:
+    async def test_locals_first_set_by_a_callable_reach_the_caller(
+        self, registry
+    ) -> None:
         local, other = Local(), Local()
 
         async def one() -> int:
@@ -188,13 +185,11 @@ class TestWrites:
 
         register_two(registry, one, two)
 
-        async def main() -> tuple[str, str]:
-            await registry.acollect_context(LEAF)
-            return local.value, other.value
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == ("set", "too")
+        assert (local.value, other.value) == ("set", "too")
 
-    def test_a_local_restores_whole_from_the_last_callable_that_changed_it(
+    async def test_a_local_restores_whole_from_the_last_callable_that_changed_it(
         self, registry
     ) -> None:
         local = Local()
@@ -210,13 +205,11 @@ class TestWrites:
 
         register_two(registry, one, two)
 
-        async def main() -> tuple[object, object]:
-            await registry.acollect_context(LEAF)
-            return getattr(local, "first", None), local.second
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == (None, "two")
+        assert (getattr(local, "first", None), local.second) == (None, "two")
 
-    def test_a_sync_callable_on_another_thread_reads_a_local_of_the_caller(
+    async def test_a_sync_callable_on_another_thread_reads_a_local_of_the_caller(
         self, registry
     ) -> None:
         local = Local()
@@ -232,16 +225,15 @@ class TestWrites:
 
         register_two(registry, one, two)
         registry.register_context(LEAF, "reader", reader)
+        local.value = "set"
 
-        async def main() -> tuple[object, bool]:
-            local.value = "set"
-            result = await registry.acollect_context(LEAF)
-            value, ident = result.context_data["reader"]
-            return value, ident != threading.get_ident()
+        result = await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == ("set", True)
+        value, ident = result.context_data["reader"]
+        assert value == "set"
+        assert ident != threading.get_ident()
 
-    def test_a_local_a_sync_callable_wrote_on_another_thread_reaches_the_caller(
+    async def test_a_local_a_sync_callable_wrote_on_another_thread_reaches_the_caller(
         self, registry
     ) -> None:
         local = Local()
@@ -258,15 +250,13 @@ class TestWrites:
 
         register_two(registry, one, two)
         registry.register_context(LEAF, "writer", writer)
+        local.value = "start"
 
-        async def main() -> object:
-            local.value = "start"
-            await registry.acollect_context(LEAF)
-            return local.value
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == "written"
+        assert local.value == "written"
 
-    def test_an_urlconf_and_a_prefix_keep_what_an_earlier_callable_set(
+    async def test_an_urlconf_and_a_prefix_keep_what_an_earlier_callable_set(
         self, registry
     ) -> None:
         async def a_layout() -> int:
@@ -285,13 +275,11 @@ class TestWrites:
 
         register_two(registry, a_layout, b_preview)
 
-        async def main() -> tuple[object, str]:
-            await registry.acollect_context(LEAF)
-            return get_urlconf(), get_script_prefix()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == ("layout.urls", "/layout/")
+        assert (get_urlconf(), get_script_prefix()) == ("layout.urls", "/layout/")
 
-    def test_a_deactivation_keeps_against_a_later_override_restored(
+    async def test_a_deactivation_keeps_against_a_later_override_restored(
         self, registry
     ) -> None:
         async def a_layout() -> int:
@@ -305,15 +293,15 @@ class TestWrites:
             return 2
 
         register_two(registry, a_layout, b_preview)
+        translation.activate("en")
 
-        async def main() -> object:
-            translation.activate("en")
-            await registry.acollect_context(LEAF)
-            return translation.get_language()
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) is None
+        assert translation.get_language() is None
 
-    def test_a_runner_that_keeps_its_copy_keeps_the_sync_writes(self, registry) -> None:
+    async def test_a_runner_that_keeps_its_copy_keeps_the_sync_writes(
+        self, registry
+    ) -> None:
         async def one() -> int:
             return 1
 
@@ -324,24 +312,22 @@ class TestWrites:
             _absent.set("written")
             return 3
 
-        register_two(registry, one, two)
-        registry.register_context(LEAF, "writer", writer)
-
         async def copied(segment):
             return await asyncio.to_thread(segment)
 
-        async def main() -> str:
-            segment_runner.set(copied)
-            await registry.acollect_context(LEAF)
-            return _absent.get("unset")
+        register_two(registry, one, two)
+        registry.register_context(LEAF, "writer", writer)
+        segment_runner.set(copied)
 
-        assert asyncio.run(main()) == "unset"
+        await registry.acollect_context(LEAF)
+
+        assert _absent.get("unset") == "unset"
 
 
 class TestLocalAccessors:
     """A registered value keeps what the last callable that changed it set."""
 
-    def test_a_registered_local_keeps_against_a_later_override_restored(
+    async def test_a_registered_local_keeps_against_a_later_override_restored(
         self, registry, registered
     ) -> None:
         tenant = Local()
@@ -364,15 +350,15 @@ class TestLocalAccessors:
             return 2
 
         register_two(registry, a_layout, b_preview)
+        tenant.name = "start"
 
-        async def main() -> object:
-            tenant.name = "start"
-            await registry.acollect_context(LEAF)
-            return tenant.name
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == "acme"
+        assert tenant.name == "acme"
 
-    def test_an_unregistered_local_takes_the_restored_value(self, registry) -> None:
+    async def test_an_unregistered_local_takes_the_restored_value(
+        self, registry
+    ) -> None:
         tenant = Local()
 
         async def a_layout() -> int:
@@ -387,15 +373,15 @@ class TestLocalAccessors:
             return 2
 
         register_two(registry, a_layout, b_preview)
+        tenant.name = "start"
 
-        async def main() -> object:
-            tenant.name = "start"
-            await registry.acollect_context(LEAF)
-            return tenant.name
+        await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()) == "start"
+        assert tenant.name == "start"
 
-    def test_a_layer_without_writes_reads_nothing(self, registry, registered) -> None:
+    async def test_a_layer_without_writes_reads_nothing(
+        self, registry, registered
+    ) -> None:
         read: list[int] = []
         register_local_accessor(_Accessor(lambda: read.append(1), lambda _value: None))
 
@@ -410,10 +396,10 @@ class TestLocalAccessors:
 
         register_two(registry, one, two)
         registry.register_context(LEAF, "three", three)
-        collect(registry)
+        await registry.acollect_context(LEAF)
         assert read == []
 
-    def test_a_layer_with_a_write_reads_each_writer_and_its_start(
+    async def test_a_layer_with_a_write_reads_each_writer_and_its_start(
         self, registry, registered
     ) -> None:
         read: list[int] = []
@@ -427,10 +413,10 @@ class TestLocalAccessors:
             return 2
 
         register_two(registry, one, two)
-        collect(registry)
+        await registry.acollect_context(LEAF)
         assert len(read) == 3
 
-    def test_a_deactivation_restores_no_override_against_a_later_one_restored(
+    async def test_a_deactivation_restores_no_override_against_a_later_one_restored(
         self, registry, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def a_layout() -> int:
@@ -444,11 +430,9 @@ class TestLocalAccessors:
             return 2
 
         register_two(registry, a_layout, b_preview)
+        translation.activate("de")
 
-        async def main() -> str:
-            translation.activate("de")
-            await registry.acollect_context(LEAF)
-            monkeypatch.setattr(settings, "LANGUAGE_CODE", "nl")
-            return translation.get_language()
+        await registry.acollect_context(LEAF)
+        monkeypatch.setattr(settings, "LANGUAGE_CODE", "nl")
 
-        assert asyncio.run(main()) == "nl"
+        assert translation.get_language() == "nl"

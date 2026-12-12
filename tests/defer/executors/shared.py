@@ -12,12 +12,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-def pool_threads() -> set[threading.Thread]:
-    return {
-        thread
-        for thread in threading.enumerate()
-        if thread.name.startswith("next-pool-")
-    }
+def pool_threads(executor: LaneExecutor) -> set[threading.Thread]:
+    """Return the threads of the workers `executor` staffs now."""
+    return {worker.thread for worker in executor._workers}
 
 
 def blocked(gate: threading.Event) -> StealableTask[bool]:
@@ -35,17 +32,6 @@ def holding(executor: LaneExecutor, busy: int, queued: int = 0) -> None:
         return (capacity.busy, capacity.queued) == (busy, queued)
 
     until(held)
-
-
-class Clock:
-    """Stand-in for the `time` module of the pool, its monotonic clock moved by hand."""
-
-    def __init__(self) -> None:
-        """Start the clock at a fixed instant."""
-        self.now = 100.0
-
-    def monotonic(self) -> float:
-        return self.now
 
 
 class Connection:

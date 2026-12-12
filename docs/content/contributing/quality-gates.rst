@@ -66,6 +66,14 @@ Test order
 The seed is printed in the pytest header as ``Using --randomly-seed=<n>``, and passing that value back through ``--randomly-seed=<n>`` replays the exact order.
 Benchmarks run with ``-p no:randomly``, because a paired comparison needs the same order on both sides.
 
+Async tests
+-----------
+
+An async test is an ``async def test_`` function that pytest-asyncio runs in ``auto`` mode on a loop of its own.
+After the test the plugin cancels the tasks the test left, closes its async generators and closes the loop.
+A test keeps ``asyncio.run`` only when it asserts on what the loop shutdown itself does, or when its subject is sync code that runs with no loop in the thread.
+Sync ORM code raises ``SynchronousOnlyOperation`` inside the loop, so database setup lives in a sync fixture, and a query in the middle of a scenario goes through ``sync_to_async`` under ``django_db(transaction=True)``.
+
 Test coverage
 -------------
 

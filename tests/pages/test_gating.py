@@ -31,6 +31,7 @@ from next.pages.loaders import BoundaryChain, PageBoundary
 from next.pages.registry import PageContextRegistry
 from next.testing import NextClient
 from tests.support import bound_dependency, file_router_config_entry, routed, write_page
+from tests.support.logs import logged
 from tests.support.streams import streaming
 
 
@@ -247,7 +248,7 @@ class TestGuards:
             plan = _plan(layered_registry, _loading(0, LEAF_LOADING))
 
         assert plan.split.promoted == ()
-        assert caplog.records == []
+        assert logged(caplog, "next.pages.gating") == []
 
 
 class _Claiming:
@@ -548,7 +549,7 @@ class TestNoteSlow:
         with caplog.at_level(logging.DEBUG, "next.pages.gating"):
             note_slow(plan, LEAF, timings, elapsed)
 
-        assert caplog.records == []
+        assert logged(caplog, "next.pages.gating") == []
 
     def test_a_callable_of_the_boundary_directory_is_named_as_such(
         self, plan, caplog
@@ -556,7 +557,7 @@ class TestNoteSlow:
         with caplog.at_level(logging.DEBUG, "next.pages.gating"):
             note_slow(plan, LEAF, {0: 0.01, 1: 0.3}, 0.31)
 
-        message = caplog.records[0].getMessage()
+        message = logged(caplog, "next.pages.gating")[0].getMessage()
         assert "'<lambda>'" in message
         assert "belongs to the directory of a loading.djx" in message
 
@@ -566,7 +567,8 @@ class TestNoteSlow:
         with caplog.at_level(logging.DEBUG, "next.pages.gating"):
             note_slow(plan, LEAF, {0: 0.3, 1: 0.01}, 0.31)
 
-        assert "sits above every loading.djx" in caplog.records[0].getMessage()
+        message = logged(caplog, "next.pages.gating")[0].getMessage()
+        assert "sits above every loading.djx" in message
 
 
 def _gate(

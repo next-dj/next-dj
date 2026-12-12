@@ -204,7 +204,14 @@ else
     end
     redis.call('HSET', KEYS[2], ARGV[1], ARGV[3])
     redis.call('ZADD', KEYS[6], 0, ARGV[3] .. SEP .. ARGV[1])
-    redis.call('ZADD', KEYS[8], 'NX', now, ARGV[3])
+    if not redis.call('ZSCORE', KEYS[8], ARGV[3]) then
+      local last = redis.call('ZRANGE', KEYS[8], -1, -1, 'WITHSCORES')
+      local arrival = 1
+      if #last > 0 then
+        arrival = tonumber(last[2]) + 1
+      end
+      redis.call('ZADD', KEYS[8], arrival, ARGV[3])
+    end
     changed = true
   end
   rescore(ARGV[1], ARGV[3], deadline)

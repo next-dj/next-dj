@@ -120,13 +120,10 @@ def test_redis_sync_publish_right_after_subscribe_is_delivered(broker) -> None:
         assert next(messages) == published
 
 
-def test_redis_async_publish_right_after_subscribe_is_delivered(broker) -> None:
-    async def scenario() -> None:
-        async with broker.asubscribe([TOPIC], timeout=2) as messages:
-            published = await broker.apublish(TOPIC, _envelope())
-            assert await anext(messages) == published
-
-    asyncio.run(scenario())
+async def test_redis_async_publish_right_after_subscribe_is_delivered(broker) -> None:
+    async with broker.asubscribe([TOPIC], timeout=2) as messages:
+        published = await broker.apublish(TOPIC, _envelope())
+        assert await anext(messages) == published
 
 
 def test_redis_two_processes_publishing_share_one_increasing_sequence(
@@ -203,44 +200,38 @@ def test_redis_sync_subscription_killed_by_server_raises_connection_error(
             _drain(messages)
 
 
-def test_redis_async_subscription_killed_by_server_raises_connection_error(
+async def test_redis_async_subscription_killed_by_server_raises_connection_error(
     broker, admin, client_name
 ) -> None:
-    async def scenario() -> None:
-        async with broker.asubscribe([TOPIC], timeout=0.2) as messages:
-            _kill_subscription(admin, client_name)
-            with pytest.raises(BrokerConnectionError):
-                await _drain_async(messages)
-
-    asyncio.run(scenario())
+    async with broker.asubscribe([TOPIC], timeout=0.2) as messages:
+        _kill_subscription(admin, client_name)
+        with pytest.raises(BrokerConnectionError):
+            await _drain_async(messages)
 
 
 @pytest.mark.parametrize("cancel_after", ["socket", "entry"])
-def test_redis_async_subscription_cancelled_leaves_no_connection(
+async def test_redis_async_subscription_cancelled_leaves_no_connection(
     broker, admin, client_name, cancel_after
 ) -> None:
-    async def scenario() -> None:
-        observer = redis.asyncio.Redis.from_url(REDIS_URL, decode_responses=True)
-        entered = asyncio.Event()
+    observer = redis.asyncio.Redis.from_url(REDIS_URL, decode_responses=True)
+    entered = asyncio.Event()
 
-        async def hold() -> None:
-            async with broker.asubscribe([TOPIC], timeout=30) as messages:
-                entered.set()
-                await anext(messages)
+    async def hold() -> None:
+        async with broker.asubscribe([TOPIC], timeout=30) as messages:
+            entered.set()
+            await anext(messages)
 
-        task = asyncio.create_task(hold())
-        if cancel_after == "entry":
-            await entered.wait()
-        else:
-            while not await _aconnections(observer, client_name):
-                continue
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await observer.aclose()
-
-    asyncio.run(scenario())
-    assert _wait_until_gone(admin, client_name) == []
+    task = asyncio.create_task(hold())
+    if cancel_after == "entry":
+        await entered.wait()
+    else:
+        while not await _aconnections(observer, client_name):
+            continue
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await observer.aclose()
+    assert await asyncio.to_thread(_wait_until_gone, admin, client_name) == []
 
 
 def test_redis_sync_subscription_left_by_error_leaves_no_connection(
@@ -348,6 +339,8 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
             attendee.kill()
             attendee.join(30)
             counts = _presence_counts(survivor, messages)
+        presence = survivor.presence(ROOM)
+        touched = survivor.touch(ROOM, CONNECTION, 30)
     finally:
         attendee.kill()
         attendee.join(30)
@@ -355,8 +348,8 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
 
     assert attendee.exitcode == -signal.SIGKILL
     assert counts[-1:] == [1]
-    assert survivor.presence(ROOM) == Presence(1)
-    assert not survivor.touch(ROOM, CONNECTION, 30)
+    assert presence == Presence(1)
+    assert not touched
 
 
 def _next_snapshot(messages: Iterator[Message | None]) -> Message:
@@ -375,8 +368,8 @@ def test_redis_snapshot_after_the_window_owner_died_arrives_on_a_touch(prefix) -
     try:
         with other.subscribe([ROOM], timeout=0.05) as messages:
             owner.presence_schedule.close()
-            owner.join(ROOM, "owner", {"id": 1}, 30)
-            other.join(ROOM, "other", {"id": 2}, 30)
+            owner.join(ROOM, "owner", {"id": 2}, 30)
+            other.join(ROOM, "other", {"id": 1}, 30)
             _wait_for(
                 lambda: (
                     other.touch(ROOM, "other", 30) and other.presence_schedule.pending()
@@ -391,7 +384,7 @@ def test_redis_snapshot_after_the_window_owner_died_arrives_on_a_touch(prefix) -
     assert not snapshot.numbered
     assert snapshot.envelope.ops[0].extras["detail"] == {
         "count": 2,
-        "members": [{"id": 1}, {"id": 2}],
+        "members": [{"id": 2}, {"id": 1}],
     }
     assert position.seq == 0
 

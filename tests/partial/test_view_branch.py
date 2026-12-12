@@ -38,6 +38,28 @@ class TestZoneGetEnvelope:
             '<div data-next-zone="ticker" data-next-poll="5000"><p>tick hi</p></div>'
         )
 
+    @pytest.mark.parametrize(
+        ("url", "html"),
+        [
+            pytest.param(
+                "/zoned/?every=2s",
+                '<div data-next-zone="pulse" data-next-poll="2000">'
+                "<p>pulse hi</p></div>",
+                id="polled",
+            ),
+            pytest.param(
+                "/zoned/",
+                '<div data-next-zone="pulse"><p>pulse hi</p></div>',
+                id="unpolled",
+            ),
+        ],
+    )
+    def test_a_poll_from_the_request_reaches_the_zone_html(
+        self, url: str, html: str
+    ) -> None:
+        response = NextClient().get_zones(url, "pulse")
+        assert envelope_of(response).html_for_zone("pulse") == html
+
     def test_envelope_stamps_version(self) -> None:
         response = NextClient().get_zones("/zoned/", "alpha")
         assert response["X-Next-Version"] == envelope_of(response).version

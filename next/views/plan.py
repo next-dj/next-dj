@@ -39,7 +39,7 @@ from next.pages.nodes import LayoutSlotNode
 from next.pages.paths import page_template_path
 from next.pages.transactions import page_transaction
 from next.partial.layers import LAYER_ATTR
-from next.partial.zone import LOADING, ZoneNode
+from next.partial.zone import LOADING, ZONE_ATTR, ZoneNode
 from next.permissions.nodes import HasPermNode
 from next.requests import RequestKind
 from next.router.links import active_links
@@ -160,7 +160,7 @@ def _open(node: Node) -> bool:
 def _zone_openers(nodes: list[Node]) -> str:
     """Return the opening tag of each zone wrapper, which the source never spells."""
     return "".join(
-        f"<{node.options.tag}{node.options.attrs}>"
+        f'<{node.options.tag} {ZONE_ATTR}="{node.name}"{node.options.declared_attrs}>'
         for node in nodes
         if isinstance(node, ZoneNode)
     )

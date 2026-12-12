@@ -1,4 +1,3 @@
-import asyncio
 import contextvars
 import threading
 from collections.abc import Iterator
@@ -117,18 +116,14 @@ class TestJobSignals:
             pytest.param(ATOMIC_ASGI, Lane.REQUEST, id="request"),
         ],
     )
-    def test_a_loop_driven_job_is_traced_where_it_runs(
+    async def test_a_loop_driven_job_is_traced_where_it_runs(
         self, pools, tracer: Tracer, facts: LaneFacts, lane: Lane
     ) -> None:
-        async def server() -> tuple[Job, int]:
-            async with ThreadSensitiveContext():
-                view = await sync_to_async(threading.get_ident, thread_sensitive=True)()
-                session = new_session(facts=facts)
-                job = queue_job(session, tracer.body)
-                [batch async for batch in coordinator_over(pools()).arun(session)]
-            return job, view
-
-        job, view = asyncio.run(server())
+        async with ThreadSensitiveContext():
+            view = await sync_to_async(threading.get_ident, thread_sensitive=True)()
+            session = new_session(facts=facts)
+            job = queue_job(session, tracer.body)
+            [batch async for batch in coordinator_over(pools()).arun(session)]
         _traced(tracer, job)
         assert tracer.opened[0][2]["lane"] is lane
         assert (tracer.ran[0][1] == view) is (lane is Lane.REQUEST)

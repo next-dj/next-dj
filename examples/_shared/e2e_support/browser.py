@@ -63,8 +63,15 @@ DOM_EVENTS = (
 EVENT_BRIDGE = """
 (() => {
   window.__nextEvents = [];
-  const record = (name, channel, kind) => {
-    window.__nextEvents.push({ name, channel, kind, at: Date.now() });
+  const record = (name, channel, detail) => {
+    window.__nextEvents.push({
+      name,
+      channel,
+      kind: detail?.kind,
+      url: detail?.url,
+      zone: detail?.intent?.zone,
+      at: Date.now(),
+    });
   };
   for (const name of %(dom)s) {
     document.addEventListener(name, () => record(name, "dom"));
@@ -89,7 +96,7 @@ EVENT_BRIDGE = """
       return;
     }
     for (const name of %(bus)s) {
-      window.Next.on(name, (detail) => record(name, "bus", detail?.kind));
+      window.Next.on(name, (detail) => record(name, "bus", detail));
     }
   };
   subscribe();
@@ -354,12 +361,13 @@ def wait_for_presence(page: Page, timeout: int = 10_000) -> None:
     )
 
 
-def _requested_count(page: Page) -> int:
-    """Return how many zone and action requests the bridge has seen leave so far."""
+def _requested(page: Page) -> list[str]:
+    """Return each zone and action request the bridge saw leave, by kind and URL."""
     return page.evaluate(
         "() => (window.__nextEvents ?? [])"
         ".filter((entry) => entry.name === 'partial:before-request'"
-        " && ['zone', 'action'].includes(entry.kind)).length"
+        " && ['zone', 'action'].includes(entry.kind))"
+        ".map((entry) => `${entry.kind} ${entry.zone ?? '-'} ${entry.url}`)"
     )
 
 
@@ -376,16 +384,17 @@ PAGE_START = RequestBaseline()
 
 def request_baseline(page: Page, probe: PageProbe) -> RequestBaseline:
     """Return the counts a later `expect_no_partial_request` opens its window at."""
-    return RequestBaseline(_requested_count(page), len(probe.responses))
+    return RequestBaseline(len(_requested(page)), len(probe.responses))
 
 
 def expect_no_partial_request(
     page: Page, probe: PageProbe, since: RequestBaseline = PAGE_START
 ) -> None:
     """Fail unless the interaction since the baseline left the server untouched."""
-    sent = _requested_count(page) - since.sent
-    if sent > 0:
-        pytest.fail(f"the runtime sent {sent} partial request(s), expected none")
+    sent = _requested(page)[since.sent :]
+    if sent:
+        requests = "\n  ".join(sent)
+        pytest.fail(f"the runtime sent partial requests, expected none:\n  {requests}")
     answered = probe.partial_requests(since=since.answered)
     if answered:
         urls = "\n  ".join(response.url for response in answered)

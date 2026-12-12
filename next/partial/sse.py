@@ -1,7 +1,6 @@
 """SSE bridge streaming patch envelopes over the page render escape hatch."""
 
 import asyncio
-import contextlib
 import logging
 import math
 import time
@@ -12,10 +11,10 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeGuard, cast, overrid
 from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
-from django.http import StreamingHttpResponse
 
 from next.conf.merge import FROZEN_DEFAULTS
 from next.conf.shapes import positive_number, require
+from next.streams import OwnedStreamingResponse
 
 from .envelope import Envelope
 from .headers import set_partial_vary
@@ -123,7 +122,7 @@ class _Stall:
             seen = pending
 
 
-class EventWriter[Item](StreamingHttpResponse):
+class EventWriter[Item](OwnedStreamingResponse):
     """SSE writer over a sync or async source, framing each item it yields.
 
     Django buffers a mismatched sync/async iterator, so the constructor refuses it.
@@ -304,16 +303,18 @@ class EventWriter[Item](StreamingHttpResponse):
         futures = [future for future in pending if future is not None]
         for future in futures:
             future.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            outcomes = await asyncio.gather(*futures, return_exceptions=True)
-            for outcome in outcomes:
-                if isinstance(outcome, Exception) and not isinstance(
-                    outcome, StopAsyncIteration
+        try:
+            if futures:
+                await asyncio.wait(futures)
+            for future in futures:
+                error = None if future.cancelled() else future.exception()
+                if isinstance(error, Exception) and not isinstance(
+                    error, StopAsyncIteration
                 ):
-                    logger.warning("SSE source failed on disconnect", exc_info=outcome)
-        aclose = getattr(iterator, "aclose", None)
-        if callable(aclose):
-            with contextlib.suppress(asyncio.CancelledError, StopAsyncIteration):
+                    logger.warning("SSE source failed on disconnect", exc_info=error)
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if callable(aclose):
                 await aclose()
 
     @abstractmethod

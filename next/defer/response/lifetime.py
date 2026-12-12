@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import logging
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from django.core.handlers.asgi import ASGIRequest
 from django.db import connections
@@ -25,6 +26,7 @@ from .chunks import failure_log
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
     from pathlib import Path
+    from types import AsyncGeneratorType
 
     from django.http import HttpRequest
 
@@ -133,6 +135,7 @@ class Lifetime:
         self.failed = 0
         self.timed_out = False
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.context: contextvars.Context | None = None
         self.tasks: set[asyncio.Task[None]] = set()
         self.asynchronous = isinstance(request, ASGIRequest)
 
@@ -250,24 +253,47 @@ class Lifetime:
         )
         return self.spawn(body)
 
-    def close_later(self, body: AsyncGenerator[bytes, None]) -> None:
-        """Ask the loop to close a body its reader left suspended, without waiting."""
+    def bind(self) -> None:
+        """Hold the running loop and the context the body runs in, for a later close."""
+        self.loop = asyncio.get_running_loop()
+        self.context = contextvars.copy_context()
+
+    def close_later(self, body: AsyncGenerator[bytes, None]) -> bool:
+        """Ask the loop to close a suspended body in its own context, true if it will.
+
+        The closing thread's context marks its hop in progress, which refuses a new one.
+        """
         loop = self.loop
-        if loop is None or inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
-            return
-        loop.call_soon_threadsafe(self.spawn, body)
+        if loop is None or not _parked(body):
+            return False
+        try:
+            loop.call_soon_threadsafe(self.spawn, body, context=self.context)
+        except RuntimeError:
+            # A closed loop takes no callback, so the caller ends the stream itself.
+            return False
+        return True
 
     def spawn(self, body: AsyncGenerator[bytes, None]) -> asyncio.Task[None]:
         """Close `body` in a task the loop keeps until it finishes."""
-        task = asyncio.ensure_future(_aclosed(body))
+        task = asyncio.ensure_future(self._aclosed(body))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return task
 
+    async def _aclosed(self, body: AsyncGenerator[bytes, None]) -> None:
+        """Close `body` unless its reader resumed or closed it since the ask."""
+        if not _parked(body):
+            return
+        with self.guard():
+            await body.aclose()
 
-async def _aclosed(body: AsyncGenerator[bytes, None]) -> None:
-    with suppress(RuntimeError):
-        await body.aclose()
+
+def _parked(body: AsyncGenerator[bytes, None]) -> bool:
+    """Whether `body` waits at a yield, which Python 3.15 also reports for an await."""
+    native = cast("AsyncGeneratorType[bytes, None]", body)
+    if native.ag_running:
+        return False
+    return inspect.getasyncgenstate(native) == inspect.AGEN_SUSPENDED
 
 
 __all__ = ["Announced", "Batches", "Lifetime", "StreamGrant", "release_connections"]

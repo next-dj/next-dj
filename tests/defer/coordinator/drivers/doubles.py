@@ -3,7 +3,7 @@ import contextlib
 import contextvars
 import threading
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import AsyncIterator, Callable, Generator, Sequence
 from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from typing import Any
@@ -38,6 +38,8 @@ from next.defer.markers import (
 from next.deps import Loader
 from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
+from next.ports import current_clock
+from next.testing import ManualClock
 from tests.support.waits import QUIET, WAIT
 
 
@@ -46,33 +48,6 @@ ASGI = LaneFacts(ServerKind.ASGI)
 ATOMIC_WSGI = LaneFacts(ServerKind.WSGI_THREADED, atomic=("default",))
 ATOMIC_ASGI = LaneFacts(ServerKind.ASGI, atomic=("default",))
 RUNNING_TIMEOUT = 1.0
-
-
-class HeldClock:
-    """The `time` of the coordinator modules, standing still until `moving` is set.
-
-    A deadline then passes only after the body that sets `moving` started, however late,
-    and a `jump` moves the clock that far at once, so no test waits for it.
-    """
-
-    def __init__(self, moving: threading.Event, jump: float = 0.0) -> None:
-        """Stop at the current instant until `moving` is set."""
-        self._moving = moving
-        self._at = time.monotonic()
-        self._jump = jump
-        self._since: float | None = None
-        self._lock = threading.Lock()
-
-    def monotonic(self) -> float:
-        if not self._moving.is_set():
-            return self._at
-        with self._lock:
-            if self._since is None:
-                self._since = time.monotonic()
-        return self._at + self._jump + time.monotonic() - self._since
-
-    def perf_counter_ns(self) -> int:
-        return time.perf_counter_ns()
 
 
 type Body = Callable[[], Rendered]
@@ -121,7 +96,7 @@ def queue_job(
         "k",
         site or named_site(job_id),
         options,
-        session.deadline_for(options, time.monotonic()),
+        session.deadline_for(options, current_clock().now()),
         error_ui,
         body,
     )
@@ -170,6 +145,23 @@ def waking_body(started: threading.Event) -> Body:
 
 def gated_body(started: threading.Event, release: threading.Event) -> Body:
     def body() -> Rendered:
+        started.set()
+        release.wait(WAIT)
+        return Rendered("late", "")
+
+    return body
+
+
+def advancing_body(
+    clock: ManualClock,
+    seconds: float,
+    started: threading.Event,
+    release: threading.Event,
+) -> Body:
+    """Return a body that moves `clock` by `seconds` as it starts, then hangs."""
+
+    def body() -> Rendered:
+        clock.advance(seconds)
         started.set()
         release.wait(WAIT)
         return Rendered("late", "")
@@ -436,18 +428,31 @@ class StoppedPool(HeldPool):
         raise ExecutorStoppedError
 
 
-class LingeringPermits(RequestPermits):
+class AwaitedPermits(RequestPermits):
+    """Permits noting that a caller waits for one, before it queues up."""
+
+    def __init__(self, limit: int) -> None:
+        """Hold `limit` permits and a flag the first waiter sets."""
+        super().__init__(limit)
+        self.waiting = threading.Event()
+
+    async def wait(self, until: float) -> bool:
+        self.waiting.set()
+        return await super().wait(until)
+
+
+class LingeringPermits(AwaitedPermits):
     """Permits whose wait outlasts the deadline it is given."""
 
     async def wait(self, until: float) -> bool:
         return await super().wait(until + WAIT)
 
 
-class ExpiringPermits(RequestPermits):
+class ExpiringPermits(AwaitedPermits):
     """Permits whose wait gives up at once, as if its deadline had passed."""
 
     async def wait(self, until: float) -> bool:
-        return await super().wait(time.monotonic())
+        return await super().wait(current_clock().now())
 
 
 class RefusingPermits(RequestPermits):
@@ -462,19 +467,6 @@ class RefusingPermits(RequestPermits):
         taken = super().take()
         self.refused += not taken
         return taken
-
-
-class AwaitedPermits(RequestPermits):
-    """Permits noting that a caller waits for one, before it queues up."""
-
-    def __init__(self, limit: int) -> None:
-        """Hold `limit` permits and a flag the first waiter sets."""
-        super().__init__(limit)
-        self.waiting = threading.Event()
-
-    async def wait(self, until: float) -> bool:
-        self.waiting.set()
-        return await super().wait(until)
 
 
 @dataclass(slots=True)
@@ -543,6 +535,10 @@ def view_session(
     for body in bodies:
         queue_job(session, body)
     return session, threading.get_ident()
+
+
+async def batches_of(stream: AsyncIterator[Emit]) -> list[Emit]:
+    return [batch async for batch in stream]
 
 
 async def consume_stream(

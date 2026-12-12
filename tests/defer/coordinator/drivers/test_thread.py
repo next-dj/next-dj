@@ -50,6 +50,7 @@ from tests.defer.coordinator.drivers.doubles import (
     StartedPool,
     StoppedPool,
     StoppingIdlePool,
+    advancing_body,
     close_scope,
     coordinator_over,
     error_ui,
@@ -72,6 +73,8 @@ from tests.defer.coordinator.drivers.doubles import (
     timings_of,
     waking_body,
 )
+from tests.support.clocks import advancing
+from tests.support.logs import logged, messages
 from tests.support.waits import QUIET
 
 
@@ -227,14 +230,11 @@ class TestThreadDriver:
             release.set()
             thread.join(WAIT)
 
-    def test_a_timed_out_job_settles_through_its_error_ui(
-        self, pools, hold_clock
-    ) -> None:
+    def test_a_timed_out_job_settles_through_its_error_ui(self, pools, clock) -> None:
         started = threading.Event()
         release = threading.Event()
         done = threading.Event()
-        hold_clock(started)
-        gated = gated_body(started, release)
+        gated = advancing_body(clock, RUNNING_TIMEOUT, started, release)
 
         def slow() -> Rendered:
             rendered = gated()
@@ -302,8 +302,12 @@ class TestThreadDriver:
         executor.shutdown(WAIT)
         assert ran == []
 
-    def test_a_group_member_past_its_deadline_never_starts(self, pools) -> None:
+    def test_a_group_member_past_its_deadline_never_starts(self, pools, clock) -> None:
         ran: list[str] = []
+
+        def slow() -> Rendered:
+            clock.advance(1.0)
+            return Rendered("slow", "")
 
         def late() -> Rendered:
             ran.append("late")
@@ -312,7 +316,7 @@ class TestThreadDriver:
         session = new_session(per_site=1)
         site = named_site("row")
         queue_job(session, ready_body("first"), site=site)
-        queue_job(session, sleeping_body(0.15), site=site)
+        queue_job(session, slow, site=site)
         skipped = queue_job(session, late, site=site, timeout=0.05)
         items = items_of(list(coordinator_over(pools()).run(session)))
         assert items[skipped.id].kind is ErrorKind.TIMEOUT
@@ -505,21 +509,18 @@ class TestThreadDriver:
         assert html_of(items[reader.id]) == "unset"
         assert marker.get() == "unset"
 
-    def test_remaining_reads_the_deadline_of_the_job(self, pools) -> None:
-        read: list[float] = []
+    def test_remaining_reads_the_deadline_of_the_job(self, pools, clock) -> None:
+        read: list[float | None] = []
 
         def left() -> Rendered:
-            before = time.monotonic()
-            read.append(remaining() or 0.0)
-            read.extend((before, time.monotonic()))
+            clock.advance(10.0)
+            read.append(remaining())
             return Rendered("read", "")
 
         session = new_session(deadline=60.0)
-        job = queue_job(session, left, timeout=30.0)
+        queue_job(session, left, timeout=30.0)
         list(coordinator_over(pools()).run(session))
-        assert job.deadline < session.deadline
-        value, before, after = read
-        assert job.deadline - after <= value <= job.deadline - before
+        assert read == [20.0]
 
     def test_a_full_queue_hands_its_units_to_the_request_thread(self) -> None:
         session = new_session()
@@ -553,9 +554,7 @@ class TestThreadDriver:
         assert item.rendered is None
         assert isinstance(item.error, ExecutorStoppedError)
 
-    def test_a_capacity_reading_admits_queued_units_again(self, hold_clock) -> None:
-        moving = threading.Event()
-        hold_clock(moving)
+    def test_a_capacity_reading_admits_queued_units_again(self, clock) -> None:
         session = new_session(deadline=0.2, grace=3600.0, per_request=1)
         held = queue_job(session, ready_body("held"))
         shed = queue_job(session, ready_body("shed"))
@@ -563,17 +562,16 @@ class TestThreadDriver:
         coordinator = coordinator_over(
             executor, admission=ScriptedAdmission(Admit.POOL, Admit.SHED)
         )
-        moving.set()
-        batches = list(coordinator.run(session))
+        with advancing(clock, 0.2):
+            batches = list(coordinator.run(session))
         assert ids_of(batches) == [[shed.id], [held.id]]
         assert items_of(batches)[held.id].kind is ErrorKind.TIMEOUT
 
     def test_a_hung_job_frees_the_request_thread_at_the_deadline_and_grace(
-        self, pools, hold_clock
+        self, pools, clock
     ) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
-        hold_clock(started, jump=3600.0)
-        gated = gated_body(started, release)
+        gated = advancing_body(clock, 3600.0, started, release)
 
         def hung() -> Rendered:
             rendered = gated()
@@ -602,12 +600,11 @@ class TestThreadDriver:
         ]
 
     def test_a_cut_no_receiver_listens_for_announces_nothing(
-        self, pools, hold_clock
+        self, pools, clock
     ) -> None:
         started, release = threading.Event(), threading.Event()
-        hold_clock(started, jump=3600.0)
         session = new_session(deadline=5.0, grace=1.0)
-        queue_job(session, gated_body(started, release))
+        queue_job(session, advancing_body(clock, 3600.0, started, release))
         queue_job(session, waking_body(started))
         coordinator = coordinator_over(pools())
         try:
@@ -678,7 +675,9 @@ class TestThreadDriver:
         assert html_of(items[loading.id]) == "10"
         assert log == ["ended", [1]]
 
-    def test_a_job_past_its_deadline_frees_the_batch_it_held_open(self, pools) -> None:
+    def test_a_job_past_its_deadline_frees_the_batch_it_held_open(
+        self, pools, clock
+    ) -> None:
         log: list[object] = []
         loader = Loader(recorded_fetch(log), window=3600)
         barrier = threading.Barrier(2, timeout=WAIT)
@@ -686,12 +685,13 @@ class TestThreadDriver:
 
         def blocked() -> Rendered:
             barrier.wait()
+            clock.advance(60.0)
             release.wait(WAIT)
             return Rendered("late", "")
 
-        session = new_session()
+        session = new_session(deadline=3600.0)
         scope = scoped_session(session)
-        stuck = queue_job(session, blocked, timeout=RUNNING_TIMEOUT)
+        stuck = queue_job(session, blocked, timeout=QUIET)
         loading = queue_job(session, loading_body(loader, 1, barrier))
         try:
             items = items_of(list(coordinator_over(pools()).run(session)))
@@ -864,8 +864,7 @@ class TestThreadDriver:
         coordinator = coordinator_over(pools(), admission=FailingAdmission())
         with caplog.at_level(logging.ERROR, logger="next.defer"):
             assert list(coordinator.run(session)) == []
-        failures = [r for r in caplog.records if r.getMessage() == base.FAILED]
-        assert len(failures) == 1
+        assert messages(caplog, "next.defer").count(base.FAILED) == 1
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
         assert coordinator.failed is True
@@ -901,7 +900,7 @@ class TestThreadDriver:
         next(stream)
         with caplog.at_level(logging.ERROR, logger="next.defer"):
             stream.close()
-        assert [r.getMessage() for r in caplog.records] == [base.FAILED]
+        assert messages(caplog, "next.defer") == [base.FAILED]
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
         assert coordinator.failed is True
@@ -919,7 +918,7 @@ class TestThreadDriver:
         coordinator = coordinator_over(pools(), admission=FailingAdmission())
         with caplog.at_level(logging.ERROR, logger="next.defer"):
             list(coordinator.run(session))
-        assert [r.getMessage() for r in caplog.records] == [base.FAILED]
+        assert messages(caplog, "next.defer") == [base.FAILED]
 
     def test_an_error_the_consumer_throws_cancels_and_propagates(
         self, caplog: pytest.LogCaptureFixture
@@ -934,7 +933,7 @@ class TestThreadDriver:
             stream.throw(ValueError("consumer broke"))
         assert coordinator.finish is not None
         assert coordinator.finish.aborted
-        assert not caplog.records
+        assert logged(caplog, "next.defer") == []
 
     def test_an_abandon_of_an_ended_unit_leaves_its_work_alone(self) -> None:
         executor = Mock(spec=BoundaryExecutor)

@@ -309,7 +309,8 @@ class _Walk:
     def block(self, node: Node) -> None:
         """Take a block tag, a zone whose own wrapper is a container left blind."""
         if isinstance(node, ZoneNode) and self.compiler.links.holds(
-            f'<{node.options.tag} {ZONE_ATTR}="{node.name}"{node.options.attrs}>'
+            f"<{node.options.tag} {ZONE_ATTR}="
+            f'"{node.name}"{node.options.declared_attrs}>'
         ):
             raise _BlindError
         lists = [getattr(node, name, None) for name in node.child_nodelists]

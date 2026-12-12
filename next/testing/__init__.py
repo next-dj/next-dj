@@ -12,6 +12,8 @@ from .capture import (
     SignalRecorder,
     capture_framework_signals,
     capture_signals,
+    of_connection,
+    of_request,
 )
 from .client import (
     AsyncNextClient,
@@ -22,6 +24,7 @@ from .client import (
     declared_layouts,
     envelope_of,
 )
+from .clock import ManualClock
 from .deps import make_resolution_context, resolve_call
 from .html import (
     assert_has_class,
@@ -81,6 +84,7 @@ __all__ = [
     "AssetCollectorProxy",
     "AsyncNextClient",
     "FrozenClock",
+    "ManualClock",
     "MemoryPort",
     "Navigation",
     "NextClient",
@@ -126,6 +130,8 @@ __all__ = [
     "loaded_module",
     "make_resolution_context",
     "memory_broker",
+    "of_connection",
+    "of_request",
     "override_component_backends",
     "override_dependency",
     "override_form_action",

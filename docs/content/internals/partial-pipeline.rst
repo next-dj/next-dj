@@ -55,6 +55,8 @@ Modules
 
 ``next.partial.zone``.
    The ``{% zone %}`` tag, its ``ZoneOptions``, the ``ZoneNode`` that renders inline, and the ``ZonePartial`` that renders the body alone.
+   ``ZoneOptions`` joins the wrapper attributes known at compile time once, and ``attrs_for`` adds the ``data-next-poll`` of a ``poll=`` expression on each render, before the body and inside the boundaries around it.
+   The template analyses read ``declared_attrs``, which writes that attribute empty.
    ``ZonePartial`` keeps no per-render state and renders its body under a render-context state owned by the page template, binding that template to the context when none is bound, which is what lets one zone body render outside the page render it was compiled in and keeps a ``DEBUG`` traceback pointing at the real source.
    Only a render with no page template binds the ``ZonePartial`` itself, whose ``get_exception_info`` answers no debug info.
    ``ZoneNode.render`` always renders the body inline inside the addressable marker element, and a ``reload="loading"`` zone follows it with its ``loading.<zone>.djx`` in a ``<template data-next-loading>`` stash, once per zone and response.
@@ -187,7 +189,7 @@ The checks add a fifth, the composed-pages memo in ``next.pages.checks.composed`
 Signals
 -------
 
-``zone_registered`` fires the first time a compiled template is indexed, once per zone, with the template, the name, and the poll and reload options.
+``zone_registered`` fires the first time a compiled template is indexed, once per zone, with the template, the name, and the reload option.
 ``zone_rendered`` fires once per rendered zone of a batch, with the page path, the request, and the duration.
 ``patch_op_registered`` fires on every ``register_patch_op`` call that succeeds, including one that names a verb already on record.
 ``sse_stream_opened`` and ``sse_stream_closed`` bracket a patch stream, the second carrying the duration and the number of envelopes sent.

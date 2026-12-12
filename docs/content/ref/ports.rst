@@ -109,12 +109,34 @@ Callers go through ``pending_answer``, which answers an empty body when no answe
 ``PortSlot.peek`` answers the bound implementation, or ``None`` before the app is ready.
 The lazy urlpatterns read the seo slot through it, so a concat built before ``NextFrameworkConfig.ready()`` leaves the seo routes out and caches nothing, and a URL resolved or reversed from an earlier ``ready()`` still works.
 
+.. _ref-ports-clock:
+
+The clock
+---------
+
+``Clock`` is the time every deadline, timer and elapsed span of the deferred runtime reads, so a deadline stamped in one area compares with the instant another area reads.
+The async bridge, the deferred-job coordinator and its drivers, the request permits, the pool lane, the connection deadline guard, the batch loaders, the failure logs and the staticfiles finder all read it, and none of them reads ``time.monotonic`` directly.
+Instants are seconds on one scale that only moves forward.
+
+* ``now()`` answers the current instant.
+* ``wait(future, until)`` blocks the calling thread until ``future`` is done or ``until`` passes, ``None`` for no bound.
+* ``take(queue, until, wake)`` answers the next item of a ``queue.SimpleQueue``, raising ``queue.Empty`` once ``until`` passed, and ``wake`` puts an item on the queue that ends a blocking read.
+* ``call_at(loop, at, callback, *args)`` runs the callback on an event loop once the instant ``at`` comes and answers a ``Timer`` whose ``cancel()`` drops it.
+
+``SystemClock`` reads ``time.monotonic``, bounds each blocking wait by an OS timeout and never calls ``wake``, and converts each instant onto the clock of the loop for ``call_at``, so production waits and timers run as they would on the standard library alone.
+``NextFrameworkConfig.ready()`` binds it to ``clock_slot``.
+Callers go through ``current_clock()``, which answers the system clock before the app is ready, as the kernel drives coroutines without ``ready()``.
+A driver of one response reads the clock once when it starts and keeps it for the response.
+
+``next.testing.ManualClock`` is the clock a test moves by hand, see :ref:`ref-testing-clock`.
+Wall-clock timestamps for people and peers stay on ``time.time``, the token clock of ``next.defer.tokens`` stays on whole Unix seconds, and durations reported to signals and logs stay on ``time.perf_counter``.
+
 Implementations
 ---------------
 
 Each area binds its own implementation, one class per port, holding nothing but the delegation to the area's real entry points.
 
-Every implementation lives in the ``ports`` module of its area, save ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
+Every implementation lives in the ``ports`` module of its area, save ``Clock``, which ``next.ports.SystemClock`` answers, ``FormRoutes``, which the form action manager answers itself, ``DeferralSink``, which ``next.defer.assembly.inline_sink`` answers, ``PageViews``, which ``next.views.page_view`` answers, ``PendingAnswer``, which ``next.partial.patches.unchanged`` answers, ``TemplatePass``, which ``next.views.containers.mark_containers`` answers, ``ServerLoad``, which ``next.defer.manager.defer_manager`` answers, ``RouterStamp``, which ``next.router.navigation.stamp`` answers, and ``ZoneMarking``, which ``next.router.navigation.action_marking`` answers.
 
 .. list-table::
    :header-rows: 1
@@ -126,6 +148,9 @@ Every implementation lives in the ``ports`` module of its area, save ``FormRoute
    * - ``ActionOwners``
      - ``next.forms.ports.ActionOwnersImpl``
      - ``action_owners_slot``
+   * - ``Clock``
+     - ``next.ports.SystemClock``
+     - ``clock_slot``
    * - ``DeferralSink``
      - ``next.defer.assembly.inline_sink``
      - ``deferrals_slot``

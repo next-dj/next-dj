@@ -2,13 +2,15 @@ import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.core.cache import cache
 from e2e_support.browser import (
     PageProbe,
     applied_count,
+    expect_no_partial_request,
+    request_baseline,
     wait_for_apply,
     wait_for_runtime,
 )
@@ -62,6 +64,22 @@ def stat(page: Page, label: str) -> Locator:
 
 def stat_number(page: Page, label: str) -> int:
     return int(stat(page, label).inner_text())
+
+
+def polled_totals(page: Page) -> Locator:
+    return page.locator(f"[data-next-zone='{TOTALS_ZONE}'][data-next-poll]")
+
+
+def refresh_option(page: Page, label: str) -> Locator:
+    picker = page.get_by_role("group", name="Auto-refresh")
+    return picker.get_by_role("button", name=label, exact=True)
+
+
+def choose_refresh(page: Page, label: str) -> None:
+    seen = applied_count(page)
+    refresh_option(page, label).click()
+    wait_for_apply(page, seen)
+    expect(refresh_option(page, label)).to_have_attribute("aria-pressed", "true")
 
 
 def test_the_overview_boots_and_babel_draws_the_react_sparkline(
@@ -136,6 +154,35 @@ def test_the_polling_zone_refreshes_its_counters_on_its_own(
     polls = next_probe.partial_requests(zone=TOTALS_ZONE)
     assert [response.request.method for response in polls] == ["GET"] * 3
     assert stat_number(page, "Pages rendered") > before
+
+
+def test_the_auto_refresh_picker_stops_and_restarts_the_totals_poll(
+    page: Page, base_url: str, next_probe: PageProbe
+) -> None:
+    page.clock.install()
+    page.goto(base_url)
+    wait_for_runtime(page)
+    expect(busiest_widget(page)).to_have_attribute("data-next-state", "ready")
+    expect(refresh_option(page, "5s")).to_have_attribute("aria-pressed", "true")
+    expect(polled_totals(page)).to_have_attribute("data-next-poll", "5000")
+
+    choose_refresh(page, "Off")
+    expect(page).to_have_url(f"{base_url}/?refresh=off")
+    expect(refresh_option(page, "5s")).to_have_attribute("aria-pressed", "false")
+    expect(polled_totals(page)).to_have_count(0)
+    seen = request_baseline(page, next_probe)
+    page.clock.run_for(15_000)
+    expect_no_partial_request(page, next_probe, seen)
+
+    choose_refresh(page, "5s")
+    expect(page).to_have_url(f"{base_url}/?refresh=5s")
+    expect(polled_totals(page)).to_have_attribute("data-next-poll", "5000")
+    since = len(next_probe.responses)
+    with page.expect_response(is_totals_poll) as tick:
+        page.clock.run_for(5_000)
+    assert parse_qs(urlsplit(tick.value.url).query) == {"refresh": ["5s"]}
+    polls = next_probe.partial_requests(zone=TOTALS_ZONE, since=since)
+    assert [response.request.method for response in polls] == ["GET"]
 
 
 def test_the_stats_page_hands_chart_js_the_windowed_totals(

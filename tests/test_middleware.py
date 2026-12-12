@@ -1,4 +1,3 @@
-import asyncio
 import zlib
 from inspect import iscoroutinefunction
 from pathlib import Path
@@ -173,16 +172,14 @@ class TestTheSharedCacheOnTheLastSeam:
         assert revalidated.status_code == 304
         assert revalidated["Cache-Control"] == PRIVATE
 
-    def test_an_async_stack_grants_and_withholds_alike(self, landing) -> None:
-        async def visit() -> tuple[str, str]:
+    async def test_an_async_stack_grants_and_withholds_alike(self, landing) -> None:
+        with routed(landing):
             anonymous = await AsyncClient().get("/lp/")
             signed = await AsyncClient().get(
                 "/lp/", headers={"Authorization": "Bearer t0ken"}
             )
-            return anonymous["Cache-Control"], signed["Cache-Control"]
-
-        with routed(landing):
-            assert asyncio.run(visit()) == (SHARED, PRIVATE)
+        assert anonymous["Cache-Control"] == SHARED
+        assert signed["Cache-Control"] == PRIVATE
 
     def test_a_subclass_marks_more_responses_personal(self, landing) -> None:
         middleware = [f"{__name__}.Cautious", *settings.MIDDLEWARE[1:]]
@@ -199,13 +196,13 @@ class TestSharedCacheGuardMiddleware:
         middleware = SharedCacheGuardMiddleware(lambda _request: _foreign("public"))
         assert middleware(RequestFactory().get("/"))["Cache-Control"] == "private"
 
-    def test_an_async_stack(self) -> None:
+    async def test_an_async_stack(self) -> None:
         async def view(request):
             return _foreign("public")
 
         middleware = SharedCacheGuardMiddleware(view)
         assert iscoroutinefunction(middleware)
-        response = asyncio.run(middleware(RequestFactory().get("/")))
+        response = await middleware(RequestFactory().get("/"))
         assert response["Cache-Control"] == "private"
 
     def test_a_django_whose_token_state_reads_wrong_is_refused(self) -> None:
@@ -238,10 +235,6 @@ def _gzip_request(method: str = "GET"):
     return RequestFactory().generic(method, "/", HTTP_ACCEPT_ENCODING="gzip, br")
 
 
-def _run(middleware: CompressionMiddleware):
-    return asyncio.run(middleware(_gzip_request()))
-
-
 @pytest.mark.usefixtures("gzip_only")
 class TestCompressionMiddleware:
     """The middleware compresses on sync and async stacks, buffered and streamed."""
@@ -255,13 +248,13 @@ class TestCompressionMiddleware:
         assert zlib.decompress(response.content, 31).startswith(PAGE.encode())
         assert response["Content-Length"] == str(len(response.content))
 
-    def test_an_async_stack_follows_the_handler(self) -> None:
+    async def test_an_async_stack_follows_the_handler(self) -> None:
         async def view(request):
             return HttpResponse(PAGE, headers={"ETag": '"v"'})
 
         middleware = CompressionMiddleware(view)
         assert iscoroutinefunction(middleware)
-        response = _run(middleware)
+        response = await middleware(_gzip_request())
         assert response["Content-Encoding"] == "gzip"
         assert response["ETag"] == 'W/"v"'
 
@@ -278,7 +271,7 @@ class TestCompressionMiddleware:
         assert decoded[: len(chunks)] == chunks
         assert "Content-Length" not in response
 
-    def test_an_async_stream_is_flushed_per_chunk(self) -> None:
+    async def test_an_async_stream_is_flushed_per_chunk(self) -> None:
         chunks = [b"<main>", b"<p>one</p></main>"]
 
         async def source():
@@ -288,12 +281,9 @@ class TestCompressionMiddleware:
         async def view(request):
             return StreamingHttpResponse(source())
 
-        async def read():
-            response = await CompressionMiddleware(view)(_gzip_request())
-            reader = zlib.decompressobj(31)
-            return [reader.decompress(part) async for part in response]
-
-        decoded = asyncio.run(read())
+        response = await CompressionMiddleware(view)(_gzip_request())
+        reader = zlib.decompressobj(31)
+        decoded = [reader.decompress(part) async for part in response]
         assert decoded[: len(chunks)] == chunks
 
     def test_a_self_encoded_stream_passes_untouched(self) -> None:

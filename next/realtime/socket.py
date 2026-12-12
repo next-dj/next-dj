@@ -228,7 +228,6 @@ class TopicSocket:
         self._ready = asyncio.Event()
         self._leaving = asyncio.Event()
         self._retry = 0
-        self._done = asyncio.Event()
         self._lifecycle = StreamLifecycle(self, "ws")
 
     async def serve(self, inbound: AsyncIterable[str | bytes]) -> None:
@@ -240,20 +239,16 @@ class TopicSocket:
         try:
             reason = await self._run(inbound)
         finally:
-            try:
-                await asyncio.gather(*self._reports)
-                await self._lifecycle.aclose(reason)
-            finally:
-                self._done.set()
+            await asyncio.gather(*self._reports)
+            await self._lifecycle.aclose(reason)
 
-    async def going_away(self, retry: int) -> None:
-        """Close with 1001 after telling the client to reconnect in `retry` ms.
+    def going_away(self, retry: int) -> None:
+        """Tell the client to reconnect in `retry` ms and close with 1001.
 
-        Returns once the connection has unwound, its presence left and signals sent.
+        The task serving it then unwinds, its presence left and its signals sent.
         """
         self._retry = retry
         self._leaving.set()
-        await self._done.wait()
 
     async def _run(self, inbound: AsyncIterable[str | bytes]) -> UnsubscribeReason:
         """Serve the connection and return why its subscription, if any, ended."""
