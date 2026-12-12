@@ -1,18 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   ATTR_BUSY,
   MAX_TIMEOUT_MS,
   REQUEST_TIMEOUT_MS,
+  absolute,
+  actionUrl,
   assetKey,
   asUrl,
   bare,
   duration,
   isBusy,
+  linkUrl,
   markBusy,
   mime,
   now,
   pollInterval,
   requestTimeout,
+  resolveUrl,
   sameOrigin,
   says,
   stamp,
@@ -313,6 +317,107 @@ describe("sameOrigin", () => {
       expect(sameOrigin(url, document)).toBeUndefined();
     },
   );
+});
+
+describe("resolveUrl", () => {
+  // The base goes first, so the address put back resolves on this origin.
+  afterEach(() => {
+    document.head.innerHTML = "";
+    window.history.replaceState(null, "", "/");
+  });
+
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/", "/a/b/"],
+    ["./x", "/a/1/x"],
+    ["?q=1", "/a/1/?q=1"],
+    ["#top", "/a/1/#top"],
+    ["/abs/", "/abs/"],
+    ["//evil.example/x", "//evil.example/x"],
+    ["ssh/?t=1#top", "/a/1/ssh/?t=1#top"],
+  ])("resolves %j from /a/1/ to %j on this origin", (url, path) => {
+    window.history.replaceState(null, "", "/a/1/");
+    expect(resolveUrl(url, document)).toBe(`${location.origin}${path}`);
+  });
+
+  it.each([
+    ["?page=2", "//attacker.example/x/?page=2"],
+    ["y", "//attacker.example/x/y"],
+  ])(
+    "keeps %j from a page on the path //attacker.example/x/ on this origin",
+    (url, path) => {
+      window.history.replaceState(null, "", `${location.origin}//attacker.example/x/`);
+      expect(resolveUrl(url, document)).toBe(`${location.origin}${path}`);
+    },
+  );
+
+  it("keeps a foreign origin for its consumer to refuse", () => {
+    expect(resolveUrl("https://elsewhere.example/a/#x", document)).toBe(
+      "https://elsewhere.example/a/#x",
+    );
+  });
+
+  it("resolves a relative URL against the base the page declares", () => {
+    window.history.replaceState(null, "", "/a/1/");
+    document.head.innerHTML = '<base href="/docs/">';
+    expect(resolveUrl("ssh/", document)).toBe(`${location.origin}/docs/ssh/`);
+    expect(resolveUrl("/abs/", document)).toBe(`${location.origin}/abs/`);
+  });
+
+  it("answers a URL resolved once, so a later push leaves it as it was", () => {
+    window.history.replaceState(null, "", "/a/1/");
+    const url = resolveUrl("ssh/", document);
+    window.history.pushState(null, "", "/a/1/ssh/");
+    expect(url).toBe(`${location.origin}/a/1/ssh/`);
+    expect(resolveUrl("ssh/", document)).toBe(`${location.origin}/a/1/ssh/ssh/`);
+  });
+
+  it.each(["https://[::1", "http://exa mple.com/"])("parses %j as no URL", (url) => {
+    expect(resolveUrl(url, document)).toBeUndefined();
+  });
+
+  it("brands a URL object as its absolute href", () => {
+    expect(absolute(new URL("https://example.com/a/?b=1#c"))).toBe(
+      "https://example.com/a/?b=1#c",
+    );
+  });
+});
+
+describe("linkUrl and actionUrl", () => {
+  // The base goes first, so the address put back resolves on this origin.
+  afterEach(() => {
+    document.head.innerHTML = "";
+    window.history.replaceState(null, "", "/");
+  });
+
+  it.each([
+    ["", "ssh/", `${location.origin}/a/1/ssh/`],
+    ["", "//shop.example/cart/", `${location.protocol}//shop.example/cart/`],
+    ["", "?q=1#c", `${location.origin}/a/1/?q=1#c`],
+    ['<base href="https://cdn.example/docs/">', "/abs/", "https://cdn.example/abs/"],
+    [
+      '<base href="https://cdn.example/docs/">',
+      "ssh/",
+      "https://cdn.example/docs/ssh/",
+    ],
+  ])("under %j resolves the markup URL %j as the browser does", (head, raw, url) => {
+    window.history.replaceState(null, "", "/a/1/");
+    document.head.innerHTML = head;
+    expect(linkUrl(raw, document)).toBe(url);
+    expect(actionUrl(raw, document)).toBe(url);
+  });
+
+  it.each(["https://[::1", "http://exa mple.com/"])("parses %j as no URL", (raw) => {
+    expect(linkUrl(raw, document)).toBeUndefined();
+    expect(actionUrl(raw, document)).toBeUndefined();
+  });
+
+  it("names the page itself for an empty action, whatever base the page declares", () => {
+    window.history.replaceState(null, "", "/a/1/?q=1#c");
+    document.head.innerHTML = '<base href="https://cdn.example/docs/">';
+    expect(actionUrl("", document)).toBe(`${location.origin}/a/1/?q=1#c`);
+    expect(linkUrl("", document)).toBe("https://cdn.example/docs/");
+  });
 });
 
 describe("assetKey", () => {

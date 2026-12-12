@@ -8,7 +8,7 @@ import { createPrefetch } from "./prefetch";
 import { CONTENT_TYPE } from "./protocol";
 import type { Layout } from "./layout";
 import type { HistoryHost, Prefetched, Prefetcher, Settings } from "./router";
-import { chunkModules, historyHost } from "./test-doubles";
+import { chunkModules, historyHost, resolved } from "./test-doubles";
 import type { IntersectionAdapter } from "./triggers";
 import type { FetchAdapter } from "./wire";
 
@@ -1647,7 +1647,8 @@ describe("layer links", () => {
     return wait(40);
   }
 
-  const send = (href = "/m/", name = "sheet") => kernel.served("take")?.(href, name);
+  const send = (href = "/m/", name = "sheet") =>
+    kernel.served("take")?.(resolved(href), name);
 
   // The fetch seam the wire hands a send, the one a request of the layer's own rides.
   const own: FetchAdapter = (input, init) => fetch(input, init);
@@ -1660,11 +1661,33 @@ describe("layer links", () => {
 
   const request = (): [string, RequestInit, FetchAdapter] => [at("/m/"), asks(), own];
 
-  it("hands a layer nothing for a malformed href", () => {
-    make();
-    expect(send("https://[::1")).toBeUndefined();
-    expect(sent).toEqual([]);
-  });
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/", "/a/b/"],
+    ["?q=1", "/a/1/?q=1"],
+  ])(
+    "hands the answer for a relative layer link %j to the layer it opens",
+    async (href, path) => {
+      history.replaceState(null, "", "/a/1/");
+      try {
+        surface._configure({ dialog: { open: () => () => undefined } });
+        make();
+        const el = opener(
+          `<a id="l" href="${href}" data-next-layer="sheet"><span id="s">M</span></a>`,
+        );
+        await hover(el);
+        expect(sent.map(({ url }) => url)).toEqual([at(path)]);
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+        el.dispatchEvent(click);
+        await wait(0);
+        expect(click.defaultPrevented).toBe(true);
+        expect(location.pathname + location.search).toBe(path);
+        expect(sent).toHaveLength(1);
+      } finally {
+        history.replaceState(null, "", "/");
+      }
+    },
+  );
 
   it("prefetches a hovered layer link as a full zone request for the page it opens over", async () => {
     make();

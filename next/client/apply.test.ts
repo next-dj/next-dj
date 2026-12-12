@@ -5,13 +5,14 @@ import type {
   AssetBridge,
   BeforeApply,
   Envelope,
+  LayerBridge,
   MountRegistry,
   Target,
 } from "./apply";
 import type { Bounds } from "./morph";
 import { createNavigation } from "./navigation";
 import { createDiagnostics } from "./diagnostics";
-import { stubBridge } from "./test-doubles";
+import { resolved, stubBridge } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -2228,7 +2229,55 @@ describe("Applier layer, toast, and url verbs", () => {
   it("layer.open routes an href and zone into the stack with a null opener", () => {
     const { applier, calls } = makeLayerApplier();
     applier.apply(envelope([{ op: "layer.open", href: "/w/", zone: "wiz" }]));
-    expect(calls).toEqual([{ verb: "open", args: [null, "/w/", "wiz"] }]);
+    expect(calls).toEqual([{ verb: "open", args: [null, resolved("/w/"), "wiz"] }]);
+  });
+
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/?q=1#c", "/a/b/?q=1#c"],
+  ])(
+    "layer.open resolves the href %j from /a/1/ to %j as the op runs",
+    (href, path) => {
+      window.history.replaceState(null, "", "/a/1/");
+      try {
+        const { applier, calls } = makeLayerApplier();
+        applier.apply(envelope([{ op: "layer.open", href, zone: "wiz" }]));
+        expect(calls).toEqual([
+          { verb: "open", args: [null, `${location.origin}${path}`, "wiz"] },
+        ]);
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
+    },
+  );
+
+  it.each([
+    { op: "layer.open", href: "https://[::1", zone: "wiz" },
+    { op: "url", href: "http://exa mple.com/" },
+  ])("fails the $op op whose href parses as no URL", (op) => {
+    const errors: Record<string, unknown>[] = [];
+    const written: string[] = [];
+    const open = vi.fn<LayerBridge["open"]>();
+    const applier = new Applier({
+      dispatch: (event, detail) => {
+        if (event === "partial:error") errors.push(detail);
+      },
+      mergeContext: () => undefined,
+      document,
+      layers: () => stubBridge({ open }),
+      navigation: () =>
+        createNavigation({
+          dispatch: () => undefined,
+          history: {
+            push: (href) => written.push(href),
+            replace: (href) => written.push(href),
+          },
+        }),
+    });
+    applier.apply(envelope([op]));
+    expect(open).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+    expect(errors).toEqual([{ kind: "op", op: op.op, error: expect.any(TypeError) }]);
   });
 
   it("layer.open seeds a zone-only open with an undefined href", () => {
@@ -2311,7 +2360,7 @@ describe("Applier layer, toast, and url verbs", () => {
       { page: "/list/?page=2" },
     );
     expect(calls).toEqual([
-      { verb: "push", args: ["/list/?page=2"] },
+      { verb: "push", args: [resolved("/list/?page=2")] },
       { verb: "head", args: [{ title: "Page 2" }, undefined] },
     ]);
   });
@@ -2357,8 +2406,8 @@ describe("Applier layer, toast, and url verbs", () => {
       ]),
     );
     expect(calls).toEqual([
-      { verb: "push", args: ["/a/"] },
-      { verb: "replace", args: ["/b/"] },
+      { verb: "push", args: [resolved("/a/")] },
+      { verb: "replace", args: [resolved("/b/")] },
     ]);
   });
 

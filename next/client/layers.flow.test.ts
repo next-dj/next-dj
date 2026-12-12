@@ -503,6 +503,56 @@ describe("layer flow through the partial surface", () => {
     expect(partial.layers.size()).toBe(1);
   });
 
+  function navigations(): Record<string, unknown>[] {
+    return dispatched.filter((d) => d.event === "next:navigated").map((d) => d.detail);
+  }
+
+  function back(to: string): void {
+    window.history.replaceState(null, "", to);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
+
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/?q=1#c", "/a/b/?q=1"],
+  ])(
+    "a server layer.open op with the relative href %j GETs %j once",
+    async (href, path) => {
+      window.history.replaceState(null, "", "/a/1/");
+      respond = () => envelopeResponse(photoBody());
+      partial.apply(envelope([{ op: "layer.open", href, zone: "photo-modal" }]));
+      await flush();
+      expect(calls.map((call) => call.url)).toEqual([`${location.origin}${path}`]);
+      expect(headerOf(calls[0]!, "X-Next-Origin")).toBe("/a/1/");
+      expect(location.pathname + location.search).toBe(path);
+      expect(partial.layers.size()).toBe(1);
+      back("/a/1/");
+      expect(partial.layers.size()).toBe(0);
+    },
+  );
+
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/?q=1#c", "/a/b/?q=1"],
+  ])(
+    "a click on the relative layer link %j commits %j and Back closes it",
+    async (href, path) => {
+      window.history.replaceState(null, "", "/a/1/");
+      respond = () => envelopeResponse(photoBody());
+      const link = photoLink({ "data-next-layer": "photo-modal", href });
+      expect(click(link).defaultPrevented).toBe(true);
+      await flush();
+      expect(calls.map((call) => call.url)).toEqual([`${location.origin}${path}`]);
+      expect(location.pathname + location.search).toBe(path);
+      expect(navigations()).toEqual([
+        expect.objectContaining({ path, action: "push" }),
+      ]);
+      back("/a/1/");
+      expect(partial.layers.size()).toBe(0);
+      expect(location.pathname).toBe("/a/1/");
+    },
+  );
+
   describe("requests made from inside an open layer", () => {
     async function openPhoto(extra: string): Promise<void> {
       window.history.replaceState(null, "", "/feed/");

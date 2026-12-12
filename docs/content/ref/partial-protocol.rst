@@ -160,12 +160,16 @@ Pass ``request`` whenever one exists, so the asset URLs of the envelope stay sco
    * - ``url``
      - ``push_url()``, ``replace_url()``, ``morph_url()``
      - Push or replace the browser history entry, with ``action: "push"`` or ``action: "replace"``.
-       The href is validated by the server, and the write waits for the envelope to commit, so one ``next:navigated`` announces it.
+       The server validates the href and resolves it against the page the response answers, the page the form was rendered on for a POST and the request URL for a GET, so the operation carries an absolute path with the query and the fragment.
+       The write waits for the envelope to commit, so one ``next:navigated`` announces it.
      - ``action: "push"``
    * - ``visit``
      - ``redirect()``
      - A full client navigation to a server-authored href.
-       ``external=True`` skips same-host validation and takes an ``http`` or ``https`` href alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
+       The server validates the href and resolves it against the page the response answers, the page the form was rendered on for a POST and the request URL for a GET, so the operation carries an absolute path with the query and the fragment.
+       A same-site URL whose scheme differs from the scheme of the request stays whole, so an ``https`` target never lands on ``http``.
+       Without the runtime, ``response()`` answers with a 303 to that target unless a ``fallback`` names another one.
+       ``external=True`` skips same-host validation and takes an ``http`` or ``https`` URL that names its host alone, raising ``UnsafeHrefError`` otherwise, see :ref:`security-overview`.
      - none
    * - ``meta``
      - ``meta()``, ``title()``
@@ -213,7 +217,7 @@ Morphing zones under a URL
 ``Patches.morph_url(href, *zones, history="push")`` answers an action with the zones a GET of another URL renders, a preset filter or a saved view jumping the listing to its canonical query.
 The zones render for a GET visit of ``href``, a request of its own built through ``next.pages.visits.visit_request``, so ``request.GET``, the path, the dependency cache, and every context processor of the render read that URL.
 The POST the handler runs in stays as it arrived, so nothing that already read its query disagrees with the zones.
-A relative ``href`` resolves against the posted origin, the page the client shows.
+A relative ``href`` resolves against the page the form was rendered on, or against the request URL for a GET, and the pushed URL is the address the zones rendered for.
 
 .. code-block:: python
    :caption: a preset filter moving the listing to its canonical URL

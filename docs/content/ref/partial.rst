@@ -153,6 +153,7 @@ Building patches
 
 ``Patches`` is the request-bound builder.
 Each method records one operation and returns ``self`` for chaining, and ``response`` finalises a ``PatchResponse`` or falls back to a redirect when the runtime is absent.
+The fallback 303 goes to ``fallback`` when the call passes one, else to the target of the last queued ``redirect``, else to the origin page.
 The fallback 303 adds every queued ``toast`` to :doc:`django.contrib.messages <django:ref/contrib/messages>` first, with ``info``, ``success``, ``warning``, and ``error`` mapped to the message level of the same name and any other variant to ``INFO``.
 A request without the ``MessageMiddleware`` gets the 303 alone, see :ref:`partial-toasts-without-runtime`.
 ``Envelope``, ``Patch``, ``Asset``, and ``FormMeta`` are the frozen value objects the builder assembles, surfaced for a custom backend that serializes the wire format itself.
@@ -377,6 +378,8 @@ It is a ``PermissionDenied``, so the form and action path answers it with a 403.
 ``LayerHrefWithoutZoneError`` is raised when a layer seeds an ``href`` but names no ``zone=`` to load it into, so the builder refuses the layer instead of opening an empty one on the client.
 ``OriginUnavailableError`` is raised when a builder operation needs a page origin but the request has none, as with ``Patches(None)`` or a GET stream request.
 Use ``refresh`` or ``event`` for stream and background messages.
+Its subclass ``RelativeHrefError`` in ``next.partial.errors`` is raised when ``push_url``, ``replace_url``, ``morph_url``, ``layer_open``, or ``redirect`` takes a relative href on a request other than GET or HEAD that posts no origin page.
+A POST resolves a relative href against the page the form was rendered on, and a GET resolves it against the request URL.
 
 The remaining exceptions are rarely caught and stay out of the curated surface.
 They guard the custom-verb contract, the event-name, context-key, and dedupe vocabularies, and the foreign-page and href rules, and live in ``next.partial.errors``.
@@ -421,6 +424,9 @@ They guard the custom-verb contract, the event-name, context-key, and dedupe voc
    :members:
 
 .. autoexception:: next.partial.errors.UnsafeHrefError
+   :members:
+
+.. autoexception:: next.partial.errors.RelativeHrefError
    :members:
 
 Signals

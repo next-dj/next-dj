@@ -6,6 +6,7 @@ import {
   chunkModules,
   manualPollClock,
   manualVisibility,
+  resolved,
   unloaded,
 } from "./test-doubles";
 import { createForms } from "./forms";
@@ -209,7 +210,7 @@ describe("trigger delegation", () => {
     link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(requests).toHaveLength(0);
     expect(page).toHaveBeenCalledWith(link, {
-      url: "/p2/",
+      url: resolved("/p2/"),
       zone: "list",
       headers: { "X-Next-Merge": "prepend" },
     });
@@ -469,7 +470,7 @@ describe("trigger delegation", () => {
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.url).toBe("/c/?q=x");
+    expect(requests[0]!.url).toBe(resolved("/c/?q=x"));
   });
 
   it("syncs the address bar with replaceState, not a history entry", () => {
@@ -505,8 +506,8 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests[0]!.url).toBe("/search/?q=x");
-    expect(replaced).toEqual(["/search/?q=x"]);
+    expect(requests[0]!.url).toBe(resolved("/search/?q=x"));
+    expect(replaced).toEqual([resolved("/search/?q=x")]);
   });
 
   it("leaves the bar still when the page a filter sits on is not the one it shows", () => {
@@ -525,9 +526,9 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(rewritten).toEqual([[document.querySelector("form"), "/c/?q=x"]]);
+    expect(rewritten).toEqual([[document.querySelector("form"), resolved("/c/?q=x")]]);
     expect(replaced).toEqual([]);
-    expect(requests[0]!.url).toBe("/c/?q=x");
+    expect(requests[0]!.url).toBe(resolved("/c/?q=x"));
   });
 
   it("drops the query of an action when the filter form is empty", () => {
@@ -540,7 +541,7 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests[0]!.url).toBe("/search/");
+    expect(requests[0]!.url).toBe(resolved("/search/"));
   });
 
   it("syncs the bar through the injected history seam, not window.history", () => {
@@ -558,7 +559,7 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(calls).toEqual(["/c/?q=x"]);
+    expect(calls).toEqual([resolved("/c/?q=x")]);
     expect(replaceState).not.toHaveBeenCalled();
     replaceState.mockRestore();
   });
@@ -574,7 +575,7 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests[0]!.url).toBe("/catalog/?q=z");
+    expect(requests[0]!.url).toBe(resolved("/catalog/?q=z"));
   });
 
   it("skips a blur with no field name", () => {
@@ -723,7 +724,7 @@ describe("trigger delegation", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     document.querySelector("input")!.dispatchEvent(new FocusEvent("blur"));
-    expect(requests[0]!.url).toBe("/here/");
+    expect(requests[0]!.url).toBe(resolved("/here/"));
   });
 
   it("submits a filter to the bare action when the query is empty", () => {
@@ -736,7 +737,7 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests[0]!.url).toBe("/c/");
+    expect(requests[0]!.url).toBe(resolved("/c/"));
   });
 
   it("appends an empty submitter value when the pressed button has none", () => {
@@ -766,7 +767,7 @@ describe("trigger delegation", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests[0]!.url).toBe("/c/");
+    expect(requests[0]!.url).toBe(resolved("/c/"));
   });
 
   it("skips a pagination link whose target zone is empty", () => {
@@ -1282,7 +1283,10 @@ describe("browser defaults the triggers leave alone", () => {
     const { triggers, requests } = makeTriggers();
     detach = triggers.install(document);
     submit(document.querySelector("form")!, button);
-    expect(requests[0]).toMatchObject({ url: "/_next/form/other/", uid: "u" });
+    expect(requests[0]).toMatchObject({
+      url: resolved("/_next/form/other/"),
+      uid: "u",
+    });
   });
 
   it.each([["get"], ["dialog"]])(
@@ -1345,6 +1349,34 @@ describe("browser defaults the triggers leave alone", () => {
     submit(document.querySelector("form")!, button);
     expect(requests).toHaveLength(1);
   });
+
+  it.each(["action", "formaction"])(
+    "leaves a submit whose %s parses as no URL to the browser",
+    (attribute) => {
+      document.body.innerHTML = FORM;
+      const form = document.querySelector("form")!;
+      const button = document.querySelector("button")!;
+      (attribute === "action" ? form : button).setAttribute(attribute, "https://[::1");
+      const { triggers, requests } = makeTriggers();
+      detach = triggers.install(document);
+      expect(submit(form, button).defaultPrevented).toBe(false);
+      expect(requests).toHaveLength(0);
+      expect(form.hasAttribute("data-next-pending")).toBe(false);
+    },
+  );
+
+  it.each(["https://[::1", "http://exa mple.com/"])(
+    "sends no page for a pagination link to %j, which parses as no URL",
+    (href) => {
+      document.body.innerHTML = `<a href="${href}" data-next-merge="append" data-next-target="list">x</a>`;
+      const page = vi.fn();
+      const { triggers, requests } = makeTriggers({ page });
+      detach = triggers.install(document);
+      click(document.querySelector("a")!);
+      expect(page).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(0);
+    },
+  );
 });
 
 describe("zone polling", () => {
@@ -1357,6 +1389,19 @@ describe("zone polling", () => {
   afterEach(() => {
     detach?.();
   });
+
+  it.each(["https://[::1", "http://exa mple.com/"])(
+    "sends no tick for a zone whose page %j parses as no URL",
+    (page) => {
+      const clock = manualPollClock();
+      document.body.innerHTML = '<div data-next-zone="t" data-next-poll="5000"></div>';
+      const { triggers, requests } = makeTriggers({ clock, pageUrl: () => page });
+      detach = triggers.install(document);
+      triggers.scan(document.body);
+      clock.tick();
+      expect(requests).toHaveLength(0);
+    },
+  );
 
   it("re-GETs a polling zone on each tick", () => {
     const clock = manualPollClock();
@@ -1456,8 +1501,8 @@ describe("zone polling", () => {
     triggers.scan(document.body);
     clock.tick();
     expect(requests).toHaveLength(2);
-    expect(requests[0]).toMatchObject({ url: "/host/", zone: "a" });
-    expect(requests[1]).toMatchObject({ url: "/layer/", zone: "b" });
+    expect(requests[0]).toMatchObject({ url: resolved("/host/"), zone: "a" });
+    expect(requests[1]).toMatchObject({ url: resolved("/layer/"), zone: "b" });
   });
 
   it("a poller armed on a hidden tab sleeps and resumes as a single chain", () => {
@@ -1754,7 +1799,7 @@ describe("zone polling", () => {
     detach = triggers.install(document);
     triggers.scan(document.body);
     clock.tick();
-    expect(requests[0]!.url).toBe("/host/");
+    expect(requests[0]!.url).toBe(resolved("/host/"));
   });
 
   it("ignores a hand-written duration literal under the strict grammar", () => {
@@ -2084,7 +2129,7 @@ describe("the forms chunk", () => {
     document
       .querySelector("input")!
       .dispatchEvent(new Event("input", { bubbles: true }));
-    expect(requests).toEqual([{ url: "/?q=", zone: "z" }]);
+    expect(requests).toEqual([{ url: resolved("/?q="), zone: "z" }]);
     triggers._reset();
   });
 

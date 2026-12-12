@@ -30,12 +30,30 @@ class UnknownZoneError(LookupError):
 class OriginUnavailableError(RuntimeError):
     """Raised when an operation needs a page origin the request cannot supply."""
 
-    def __init__(self) -> None:
-        """Explain why a request origin is unavailable and name stream-safe verbs."""
-        super().__init__(
+    def __init__(
+        self,
+        message: str = (
             "This render helper needs a request-bound builder whose page origin "
             "resolves to a page. A stream or background builder has no page origin "
             "and does not resolve to a page. Build a refresh or event patch instead."
+        ),
+    ) -> None:
+        """Explain why the request origin is unavailable to the operation."""
+        super().__init__(message)
+
+
+class RelativeHrefError(OriginUnavailableError):
+    """Raised when a navigation sink takes a relative href on a request naming no page.
+
+    An unsafe request without a posted origin has only the action endpoint as its URL.
+    """
+
+    def __init__(self, href: str) -> None:
+        """Store the relative href and name it in the message."""
+        self.href = href
+        super().__init__(
+            f'href "{href}" is relative and the request names no origin page to '
+            "resolve it against, pass an absolute path."
         )
 
 
@@ -203,7 +221,7 @@ class CrossSiteHrefError(ValueError):
 
 
 class UnsafeHrefError(DisallowedRedirect, ValueError):
-    """Raised when a visit names an href that is no http or https URL or relative path.
+    """Raised when a visit off the site names an href that is no http or https URL.
 
     A browser following a Location never runs a `javascript:` URL but a visit would.
     """
@@ -212,7 +230,8 @@ class UnsafeHrefError(DisallowedRedirect, ValueError):
         """Store the rejected href and build a readable message."""
         self.href = href
         super().__init__(
-            f'href "{href}" must be an http or https URL or a relative path.'
+            f'href "{href}" leaves the site, so it must be an http or https URL '
+            "that names its host."
         )
 
 
@@ -238,6 +257,7 @@ __all__ = [
     "ForeignPageNotAuthorizedError",
     "LayerHrefWithoutZoneError",
     "OriginUnavailableError",
+    "RelativeHrefError",
     "ReservedContextKeyError",
     "ReservedEventNameError",
     "ReservedPatchKeyError",

@@ -31,10 +31,12 @@ import {
   HEADER_BOUNDARY,
   HEADER_ZONE,
   TOKEN_FIELD,
-  asUrl,
+  absolute,
   matching,
+  resolveUrl,
   streaming,
 } from "./protocol";
+import type { PageUrl } from "./protocol";
 import type { Outcome, WireRequest } from "./wire";
 
 const WRAPPER = `[${ATTR_BOUNDARY}][${ATTR_TOKEN}]`;
@@ -96,21 +98,26 @@ export function createDefer(
   }
 
   // The token travels where the boundary's carrier says: a header, the query or a body.
-  async function boundary(el: Element, token: string, auto: boolean): Promise<Outcome> {
+  async function boundary(
+    el: Element,
+    page: PageUrl,
+    token: string,
+    auto: boolean,
+  ): Promise<Outcome> {
     const [place, field = TOKEN_FIELD] = (el.getAttribute(ATTR_CARRIER) ?? "").split(
       ":",
     );
-    const url = asUrl(partial.layers.urlFor(el), location.href);
-    if (url === undefined) return dropped();
     const headers: Record<string, string> = { [HEADER_ZONE]: el.id };
-    const sent: WireRequest = { url: "", headers, queue: el.id, boundaries: [el] };
-    if (place === "query") url.searchParams.set(field, token);
-    else if (place === "body") {
+    const sent: WireRequest = { url: page, headers, queue: el.id, boundaries: [el] };
+    if (place === "query") {
+      const url = new URL(page);
+      url.searchParams.set(field, token);
+      sent.url = absolute(url);
+    } else if (place === "body") {
       sent.method = "POST";
       sent.abortable = true;
       sent.body = new URLSearchParams({ [field]: token });
     } else headers[HEADER_BOUNDARY] = token;
-    sent.url = url.pathname + url.search;
     const outcome = await settled(el, sent);
     const status = statusOf(outcome);
     // Only a DEBUG server explains a refused token, and only to the dev diagnostics.
@@ -126,9 +133,11 @@ export function createDefer(
   function request(el: Element, auto = false): Promise<Outcome> {
     const token = el.getAttribute(ATTR_TOKEN);
     const zone = el.getAttribute(ATTR_ZONE);
-    if (token !== null) return boundary(el, token, auto);
+    const url = resolveUrl(partial.layers.urlFor(el), doc);
+    if (url === undefined) return Promise.resolve(dropped());
+    if (token !== null) return boundary(el, url, token, auto);
     if (zone === null) return Promise.resolve(dropped());
-    return settled(el, { url: partial.layers.urlFor(el), zone });
+    return settled(el, { url, zone });
   }
 
   function retry(control: Element): void {

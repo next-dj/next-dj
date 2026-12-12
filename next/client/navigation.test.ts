@@ -10,7 +10,7 @@ import { createNavigation } from "./navigation";
 import type { Navigation } from "./navigation";
 import { pageKey } from "./protocol";
 import { createTriggers } from "./triggers";
-import { chunkModules, landed } from "./test-doubles";
+import { chunkModules, landed, resolved } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -133,7 +133,9 @@ describe("the commit phase", () => {
         { op: "url", href: "/feed/?page=2" },
       ]),
     );
-    expect(writes).toEqual([{ action: "push", href: "/feed/?page=2", title: "Feed" }]);
+    expect(writes).toEqual([
+      { action: "push", href: resolved("/feed/?page=2"), title: "Feed" },
+    ]);
     expect(document.title).toBe("Page 2");
   });
 
@@ -144,7 +146,9 @@ describe("the commit phase", () => {
         { op: "meta", title: "Page 2" },
       ]),
     );
-    expect(writes).toEqual([{ action: "push", href: "/feed/?page=2", title: "Feed" }]);
+    expect(writes).toEqual([
+      { action: "push", href: resolved("/feed/?page=2"), title: "Feed" },
+    ]);
     expect(document.title).toBe("Page 2");
   });
 
@@ -178,7 +182,7 @@ describe("the commit phase", () => {
     entries[entries.length - 1]!.title = document.title;
     expect(entries).toEqual([
       { href: "/feed/", title: "Feed" },
-      { href: "/feed/?page=2", title: "Page 2" },
+      { href: resolved("/feed/?page=2"), title: "Page 2" },
     ]);
   });
 
@@ -204,18 +208,18 @@ describe("the commit phase", () => {
   });
 
   it("an amended address writes the entry and announces no page view", () => {
-    navigation.amend("/feed/?page=2", "push");
-    navigation.amend("/feed/?page=3", "replace");
+    navigation.amend(resolved("/feed/?page=2"), "push");
+    navigation.amend(resolved("/feed/?page=3"), "replace");
     expect(writes).toEqual([
-      { action: "push", href: "/feed/?page=2", title: "Feed" },
-      { action: "replace", href: "/feed/?page=3", title: "Feed" },
+      { action: "push", href: resolved("/feed/?page=2"), title: "Feed" },
+      { action: "replace", href: resolved("/feed/?page=3"), title: "Feed" },
     ]);
     expect(location.pathname + location.search).toBe("/feed/?page=3");
     expect(navigated()).toEqual([]);
   });
 
   it("a pop from an amended address is measured from that address", () => {
-    navigation.amend("/feed/?page=2", "push");
+    navigation.amend(resolved("/feed/?page=2"), "push");
     window.history.replaceState(null, "", "/feed/");
     navigation.popped(() => "/feed/");
     expect(navigated()).toEqual([
@@ -225,7 +229,7 @@ describe("the commit phase", () => {
 
   it("an address amended inside a commit leaves a title change to announce alone", () => {
     const commit = navigation.begin();
-    navigation.amend("/feed/?page=2", "replace");
+    navigation.amend(resolved("/feed/?page=2"), "replace");
     document.title = "Feed, page 2";
     commit.end();
     expect(navigated()).toEqual([
@@ -240,8 +244,8 @@ describe("the commit phase", () => {
 
   it("an address amended after a push leaves that push to announce", () => {
     const commit = navigation.begin();
-    commit.write({ href: "/feed/?page=2", action: "push" });
-    navigation.amend("/feed/?page=2&more=1", "replace");
+    commit.write({ href: resolved("/feed/?page=2"), action: "push" });
+    navigation.amend(resolved("/feed/?page=2&more=1"), "replace");
     commit.end();
     expect(navigated()).toEqual([
       {
@@ -264,7 +268,7 @@ describe("the commit phase", () => {
         replace: () => undefined,
       },
     });
-    refusing.amend("/feed/?page=2", "push");
+    refusing.amend(resolved("/feed/?page=2"), "push");
     expect(location.pathname + location.search).toBe("/feed/");
     expect(dispatched.map((d) => d.event)).toEqual(["partial:error"]);
   });
@@ -323,7 +327,9 @@ describe("the commit phase", () => {
 
   it("a layer body writes its URL, then shows the layer's own title", async () => {
     await layers.open(null, "/photos/1/", "photo");
-    expect(writes).toEqual([{ action: "push", href: "/photos/1/", title: "Feed" }]);
+    expect(writes).toEqual([
+      { action: "push", href: resolved("/photos/1/"), title: "Feed" },
+    ]);
     expect(document.title).toBe("Photo");
     expect(navigated()).toEqual([
       expect.objectContaining({ path: "/photos/1/", action: "push" }),
@@ -421,7 +427,7 @@ describe("the commit phase", () => {
 
   it("a fragment pop inside an open commit keeps the page", () => {
     const commit = navigation.begin();
-    commit.write({ href: "/feed/?page=2", action: "push" });
+    commit.write({ href: resolved("/feed/?page=2"), action: "push" });
     window.history.replaceState(null, "", "/feed/?page=2#c2");
     back();
     commit.end();
@@ -468,10 +474,10 @@ describe("the commit phase", () => {
 
   it("dropping a superseded hold leaves the newer one to announce", () => {
     const committed: string[] = [];
-    const drop = navigation.hold("/photos/2/", "/photos/2/", () =>
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () =>
       committed.push("old"),
     );
-    const again = navigation.hold("/photos/2/", "/photos/2/", () =>
+    const again = navigation.hold("/photos/2/", resolved("/photos/2/"), () =>
       committed.push("new"),
     );
     drop!();
@@ -482,7 +488,7 @@ describe("the commit phase", () => {
   });
 
   it("a hold pushes at once and its drop rolls back, neither announced", () => {
-    const drop = navigation.hold("/photos/2/", "/photos/2/", () => undefined);
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () => undefined);
     expect(location.pathname).toBe("/photos/2/");
     drop!();
     expect(location.pathname).toBe("/feed/");
@@ -492,7 +498,7 @@ describe("the commit phase", () => {
 
   it("a drop rolls back to the fragment the page stood on", () => {
     window.history.replaceState(null, "", "/feed/?page=2#row-7");
-    const drop = navigation.hold("/photos/2/", "/photos/2/", () => undefined);
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () => undefined);
     drop!();
     expect(location.pathname + location.search + location.hash).toBe(
       "/feed/?page=2#row-7",
@@ -500,7 +506,7 @@ describe("the commit phase", () => {
   });
 
   it("a drop after the bar moved on leaves it where it is", () => {
-    const drop = navigation.hold("/photos/2/", "/photos/2/", () => undefined);
+    const drop = navigation.hold("/photos/2/", resolved("/photos/2/"), () => undefined);
     window.history.replaceState(null, "", "/elsewhere/");
     drop!();
     expect(location.pathname).toBe("/elsewhere/");
@@ -558,7 +564,7 @@ describe("the history view of the navigation", () => {
     const navigation = createNavigation({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
     });
-    navigation.asHistory().push("/b/");
+    navigation.asHistory().push(resolved("/b/"));
     expect(location.pathname).toBe("/b/");
     expect(dispatched[0]!.detail).toMatchObject({ path: "/b/", action: "push" });
   });
@@ -587,9 +593,9 @@ describe("the history entries the navigation writes", () => {
   it("stamps every entry with a fresh key and the kind of write", () => {
     const { history, states } = written();
     const navigation = createNavigation({ dispatch: () => undefined, history });
-    navigation.asHistory().push("/a/");
-    navigation.asHistory().replace("/b/");
-    navigation.hold("/c/", "/c/", () => undefined);
+    navigation.asHistory().push(resolved("/a/"));
+    navigation.asHistory().replace(resolved("/b/"));
+    navigation.hold("/c/", resolved("/c/"), () => undefined);
     expect(states).toEqual([
       { next: 1, kind: "nav", key: expect.any(String) },
       { next: 1, kind: "nav", key: expect.any(String) },
@@ -611,7 +617,7 @@ describe("the history entries the navigation writes", () => {
       reload: () => (reloads += 1),
       answer: () => (answer === undefined ? undefined : [answer, () => undefined]),
     });
-    navigation.asHistory().push("/a/");
+    navigation.asHistory().push(resolved("/a/"));
     dispatched.length = 0;
     window.history.replaceState(null, "", "/x/");
     navigation.popped(() => undefined);
@@ -619,7 +625,7 @@ describe("the history entries the navigation writes", () => {
     expect(dispatched).toEqual([]);
     const commit = navigation.begin();
     commit.claim("/x/");
-    commit.write({ href: "/x/", action: "replace" });
+    commit.write({ href: resolved("/x/"), action: "replace" });
     commit.end();
     expect(dispatched).toEqual([
       expect.objectContaining({
@@ -640,9 +646,12 @@ describe("the history entries the navigation writes", () => {
     const navigation = createNavigation({
       dispatch: (event, detail) => dispatched.push({ event, detail }),
       history,
-      answer: () => ["/x/", () => navigation.asHistory().replace("/x/?restored=1")],
+      answer: () => [
+        "/x/",
+        () => navigation.asHistory().replace(resolved("/x/?restored=1")),
+      ],
     });
-    navigation.asHistory().push("/a/");
+    navigation.asHistory().push(resolved("/a/"));
     dispatched.length = 0;
     window.history.replaceState(null, "", "/x/");
     navigation.popped(() => undefined);
@@ -682,10 +691,10 @@ describe("the history entries the navigation writes", () => {
       history,
       answer: () => ["/x/", () => undefined],
     });
-    navigation.asHistory().push("/a/");
+    navigation.asHistory().push(resolved("/a/"));
     window.history.replaceState(null, "", "/x/");
     navigation.popped(() => undefined);
-    navigation.asHistory().push("/b/");
+    navigation.asHistory().push(resolved("/b/"));
     window.history.replaceState(null, "", "/x/");
     const commit = navigation.begin();
     commit.claim("/x/");

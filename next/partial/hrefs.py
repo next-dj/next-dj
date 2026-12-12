@@ -35,11 +35,12 @@ def local_path(href: str, request: "HttpRequest") -> str | None:
 
 
 def web(href: str) -> bool:
-    """Whether `href` parses as an http or https URL or as a relative path."""
+    """Whether `href` parses as an http or https URL that names its host."""
     try:
-        return urlsplit(href).scheme in _WEB_SCHEMES
+        parts = urlsplit(href)
     except ValueError:
         return False
+    return parts.scheme in _WEB_SCHEMES and bool(parts.netloc)
 
 
 __all__ = ["local_path", "same_site", "web"]

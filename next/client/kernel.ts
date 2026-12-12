@@ -14,6 +14,7 @@ import type { PartialSurface } from "./partial";
 import type { PollFactory } from "./poll";
 import type {
   Diagnostics,
+  PageUrl,
   bounded,
   isBusy,
   markBusy,
@@ -59,7 +60,7 @@ export interface Handlers {
   /** Answer a popstate the router owns with the page it shows, served by the router. */
   pop: () => Answer | undefined;
   /** Hand a layer the answer prefetched for its link, served by the intent chunk. */
-  take: (href: string, zone: string) => SendAdapter | undefined;
+  take: (href: PageUrl, zone: string) => SendAdapter | undefined;
   /** Send the request of a pagination link and settle its list, served by more. */
   page: (link: Element, request: PageRequest) => Promise<Outcome>;
 }
@@ -143,7 +144,7 @@ export interface Kernel {
   /** Stop the requests and observers whose elements left the document. */
   sweep(): void;
   /** Write the address of the page on screen, which no page view announces. */
-  amend(href: string, action: Intent["action"]): void;
+  amend(href: PageUrl, action: Intent["action"]): void;
   /** Abort the request in flight on a queue, its late answer dropped. */
   abort(key: string): void;
   /** Leave the page through go for a cause, false when that cause would loop. */

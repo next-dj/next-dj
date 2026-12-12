@@ -255,11 +255,42 @@ export function asUrl(url: string, base?: string): URL | undefined {
   }
 }
 
+declare const RESOLVED: unique symbol;
+
+/**
+ * A URL resolved once against the page it was read on, absolute with its fragment.
+ *
+ * Resolved before a push can move the base. A foreign origin is left to each consumer.
+ */
+export type PageUrl = string & { readonly [RESOLVED]: true };
+
+/** The PageUrl of a parsed URL, absolute already, the one cast to the brand. */
+export function absolute(url: URL): PageUrl;
+export function absolute(url: URL | undefined): PageUrl | undefined;
+export function absolute(url: URL | undefined): PageUrl | undefined {
+  return url?.href as PageUrl | undefined;
+}
+
+// A leading `/` is a path on the page origin, so `//host/x` never leaves it.
+const locate = (url: string, doc: Document): URL | undefined =>
+  url.startsWith("/") ? asUrl(doc.location.origin + url) : asUrl(url, doc.baseURI);
+
+/** Resolve a `url` of a caller or the server, undefined when it parses as no URL. */
+export const resolveUrl = (url: string, doc: Document): PageUrl | undefined =>
+  absolute(locate(url, doc));
+
+/** Resolve a URL read from markup as the browser does, against the document base. */
+export const linkUrl = (raw: string, doc: Document): PageUrl | undefined =>
+  absolute(asUrl(raw, doc.baseURI));
+
+/** Resolve a form action as the browser does, an empty one naming the page itself. */
+export const actionUrl = (raw: string, doc: Document): PageUrl | undefined =>
+  linkUrl(raw || doc.URL, doc);
+
 /** Resolve `url` on the page origin, a leading `//` read as a path, else undefined. */
-export function sameOrigin(url: string, doc: Document): string | undefined {
-  const origin = doc.location.origin;
-  const target = url.startsWith("/") ? asUrl(origin + url) : asUrl(url, doc.baseURI);
-  return target?.origin === origin ? target.href : undefined;
+export function sameOrigin(url: string, doc: Document): PageUrl | undefined {
+  const target = locate(url, doc);
+  return target?.origin === doc.location.origin ? absolute(target) : undefined;
 }
 
 /** Resolve `url` against the page, undefined unless it is an http or https URL. */
@@ -281,10 +312,8 @@ export function assetKey(raw: string, doc: Document): string {
 
 /** The page identity of a URL, its path and search on this origin, no fragment. */
 export function pageKey(url: string, doc: Document): string {
-  const href = sameOrigin(url, doc);
-  if (href === undefined) return url;
-  const target = new URL(href);
-  return target.pathname + target.search;
+  const target = locate(url, doc);
+  return target?.origin === doc.location.origin ? target.pathname + target.search : url;
 }
 
 /** Fire a runtime event on the document and on the Next.on bus alike. */

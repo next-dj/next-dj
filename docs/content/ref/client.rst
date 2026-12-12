@@ -189,6 +189,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        An island reads ``changed`` to skip a re-render triggered by a foreign key.
    * - ``partial:before-request``
      - ``{url, method, kind, intent}``, where ``intent`` is ``{zone?, uid?}``.
+       ``url`` is the absolute URL the request goes to, resolved against the page when the runtime read it.
        ``kind`` names what the request is, one of ``"zone"`` (a zone read), ``"action"`` (a form or action submit), ``"navigation"`` (a router page request), ``"prefetch"`` (a speculative link request), ``"routes"`` (the route table fetched at boot), and ``"document"`` (a plain document request).
        A listener that cares about interactions filters on ``"zone"`` and ``"action"``, since the other kinds are router traffic.
        The runtime fires it before the request leaves, and the event is not cancelable, so a listener observes rather than vetoes.
@@ -203,6 +204,7 @@ The ``next:mounted``, ``next:removed``, and ``next:morph-*`` element events fire
        ``stale`` is ``true`` when a newer request superseded the envelope while its stylesheets loaded, so no op ran, ``ok`` is ``false``, and ``nodes`` is empty.
    * - ``partial:error``
      - A ``PartialError``, discriminated on ``kind`` over ``network``, ``timeout``, ``http``, ``parse``, ``op``, ``asset``, ``csrf``, ``undelivered``, and ``incomplete``, with the ``zones`` of the request when it addressed any.
+       A ``url`` of a sent request is absolute, and a refused one carries the string as the caller wrote it.
        ``timeout`` carries ``url`` and means an HTTP request outlived its deadline and was aborted, so a mutation may have committed.
        ``csrf`` means a deferred token could not be fetched, so the mutation never left.
        ``incomplete`` carries ``boundaries``, the ids of the boundaries a streamed partial response ended without filling.
@@ -347,7 +349,8 @@ The partial surface
        A WebSocket tunnel has its own timeout, and the HTTP deadline starts after the tunnel step.
        ``navigate: false`` keeps the page on a redirect, or on a non-envelope reply to a GET, and resolves its URL in ``location`` instead of navigating there.
        A zone GET refused with 403 or 404 publishes ``partial:error`` of kind ``http`` with the status and the body before the runtime navigates to the page, and a redirect to the login page navigates without the event.
-       The request goes to an absolute URL on the page's own origin with ``mode: "same-origin"``, and a URL off that origin is refused unsent with a ``partial:error`` of kind ``network``.
+       The ``url`` resolves against the page at the call, before any history write, and the request goes to that absolute URL on the page's own origin with ``mode: "same-origin"``.
+       A URL off that origin, or one that parses as no URL, is refused unsent with a ``partial:error`` of kind ``network``.
        ``transport`` is ``"http"`` or ``"any"``, and the triggers set it from the form's ``data-next-transport``.
        A POST marked ``"any"`` rides the open WebSocket when one advertises the tunnel, see `The stream API`_, and anything else, or a request the socket cannot carry, goes over ``fetch``.
    * - ``submit(target: HTMLFormElement | SubmitAction)``

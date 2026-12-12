@@ -815,8 +815,9 @@ class TestMeta:
             ("/titled/leaf/?sort=x&page=2", "/titled/leaf/?page=2"),
             ("?page=4", "/titled/leaf/?page=4"),
             ("/titled/leaf/", "/titled/leaf/"),
+            ("/titled/leaf/?page=5#rows", "/titled/leaf/?page=5"),
         ],
-        ids=["path", "relative_query", "no_query"],
+        ids=["path", "relative_query", "no_query", "fragment"],
     )
     def test_a_queued_url_names_the_address_of_the_canonical(
         self, push: str, canonical: str

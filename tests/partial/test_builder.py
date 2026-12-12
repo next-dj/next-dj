@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import pytest
 from django.contrib import messages
 from django.contrib.messages.storage.cookie import CookieStorage
+from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
 
 from next.assets.runtime import CSRF_PAYLOAD_KEY, DEV_PAYLOAD_KEY
@@ -13,6 +14,8 @@ from next.partial.errors import (
     BuiltinPatchOpError,
     CrossSiteHrefError,
     LayerHrefWithoutZoneError,
+    OriginUnavailableError,
+    RelativeHrefError,
     ReservedContextKeyError,
     ReservedEventNameError,
     ReservedPatchKeyError,
@@ -22,8 +25,17 @@ from next.partial.errors import (
     UnsafeHrefError,
 )
 from next.partial.headers import CONTENT_TYPE
+from next.partial.patches import redirected
 from tests.support import partial_request, plain_request
-from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
+from tests.support.cases.hrefs import (
+    HOSTED_HREFS,
+    HOSTLESS_HREFS,
+    LOCAL_HREF_CASES,
+    SINK_ORIGIN,
+    UNSAFE_HREFS,
+    HrefCase,
+    LocalHrefCase,
+)
 
 
 _OVERSIZE_GROUP_ORIGIN = "/groups/" + "\u044f" * 3000 + "/"
@@ -338,10 +350,6 @@ class TestStandaloneVerbs:
         envelope = Patches(partial_request()).push_url(href).envelope()
         assert envelope.ops[0].as_dict()["href"] == href
 
-    def test_push_url_admits_an_absolute_same_host_href(self) -> None:
-        envelope = Patches(partial_request()).push_url("//testserver/items/").envelope()
-        assert envelope.ops[0].as_dict()["href"] == "//testserver/items/"
-
     def test_push_url_refuses_a_path_past_the_origin_cap(self) -> None:
         with pytest.raises(CrossSiteHrefError):
             Patches(partial_request()).push_url("/" + "a" * MAX_ORIGIN_LENGTH)
@@ -383,14 +391,16 @@ class TestStandaloneVerbs:
             "external": True,
         }
 
-    @pytest.mark.parametrize("case", UNSAFE_HREFS, ids=lambda case: case.id)
+    @pytest.mark.parametrize(
+        "case", [*UNSAFE_HREFS, *HOSTLESS_HREFS], ids=lambda case: case.id
+    )
     def test_redirect_external_refuses_an_unsafe_href(self, case: HrefCase) -> None:
         with pytest.raises(UnsafeHrefError) as exc:
             Patches(partial_request()).redirect(case.href, external=True)
         assert exc.value.href == case.href
 
-    @pytest.mark.parametrize("case", SAFE_HREFS, ids=lambda case: case.id)
-    def test_redirect_external_admits_http_and_relative(self, case: HrefCase) -> None:
+    @pytest.mark.parametrize("case", HOSTED_HREFS, ids=lambda case: case.id)
+    def test_redirect_external_admits_a_hosted_url(self, case: HrefCase) -> None:
         envelope = (
             Patches(partial_request()).redirect(case.href, external=True).envelope()
         )
@@ -399,6 +409,123 @@ class TestStandaloneVerbs:
     def test_redirect_internal_refuses_a_script_scheme(self) -> None:
         with pytest.raises(CrossSiteHrefError):
             Patches(partial_request()).redirect("javascript:alert(1)")
+
+
+_HREF_SINKS = (
+    pytest.param(
+        lambda patches, href: patches.layer_open(href=href, zone="record"),
+        id="layer_open",
+    ),
+    pytest.param(lambda patches, href: patches.push_url(href), id="push_url"),
+    pytest.param(lambda patches, href: patches.replace_url(href), id="replace_url"),
+    pytest.param(lambda patches, href: patches.redirect(href), id="redirect"),
+)
+
+
+class TestHrefSinksResolveAgainstThePage:
+    """A navigation sink sends the local URL its href names from the page answered."""
+
+    @pytest.mark.parametrize("sink", _HREF_SINKS)
+    @pytest.mark.parametrize("case", LOCAL_HREF_CASES, ids=lambda case: case.id)
+    def test_the_op_carries_the_resolved_local_url(
+        self, sink: Callable[[Patches, str], Patches], case: LocalHrefCase
+    ) -> None:
+        envelope = sink(Patches(partial_request(SINK_ORIGIN)), case.href).envelope()
+        assert envelope.ops[0].as_dict()["href"] == case.local
+
+    @pytest.mark.parametrize("sink", _HREF_SINKS)
+    @pytest.mark.parametrize(
+        ("make", "href", "local"),
+        [
+            pytest.param(
+                lambda: partial_request("/nowhere/deep/"),
+                "ssh/",
+                "/nowhere/deep/ssh/",
+                id="unrouted-origin",
+            ),
+            pytest.param(
+                lambda: RequestFactory().get("/shop/list/?page=1"),
+                "?page=2",
+                "/shop/list/?page=2",
+                id="get-query",
+            ),
+            pytest.param(
+                lambda: RequestFactory().get("/shop/list/?page=1"),
+                "ssh/",
+                "/shop/list/ssh/",
+                id="get-path",
+            ),
+            pytest.param(
+                lambda: RequestFactory().head("/shop/list/"),
+                "ssh/",
+                "/shop/list/ssh/",
+                id="head",
+            ),
+        ],
+    )
+    def test_a_relative_href_resolves_against_the_page_answered(
+        self,
+        sink: Callable[[Patches, str], Patches],
+        make: Callable[[], HttpRequest],
+        href: str,
+        local: str,
+    ) -> None:
+        envelope = sink(Patches(make()), href).envelope()
+        assert envelope.ops[0].as_dict()["href"] == local
+
+    @pytest.mark.parametrize("sink", _HREF_SINKS)
+    @pytest.mark.parametrize(
+        ("scheme", "href", "sent"),
+        [
+            pytest.param(
+                "http", "https://testserver/x/", "https://testserver/x/", id="upgrade"
+            ),
+            pytest.param("https", "https://testserver/x/?q=1", "/x/?q=1", id="same"),
+        ],
+    )
+    def test_an_absolute_url_keeps_a_scheme_the_request_lacks(
+        self, sink: Callable[[Patches, str], Patches], scheme: str, href: str, sent: str
+    ) -> None:
+        request = RequestFactory().get("/items/1/", secure=scheme == "https")
+        envelope = sink(Patches(request), href).envelope()
+        assert envelope.ops[0].as_dict()["href"] == sent
+
+    @pytest.mark.parametrize("sink", _HREF_SINKS)
+    def test_a_relative_href_on_a_post_without_an_origin_raises(
+        self, sink: Callable[[Patches, str], Patches]
+    ) -> None:
+        with pytest.raises(RelativeHrefError, match="pass an absolute path") as exc:
+            sink(Patches(partial_request(None)), "ssh/")
+        assert exc.value.href == "ssh/"
+        assert isinstance(exc.value, OriginUnavailableError)
+
+    @pytest.mark.parametrize("sink", _HREF_SINKS)
+    def test_a_path_without_an_origin_is_sent_as_is(
+        self, sink: Callable[[Patches, str], Patches]
+    ) -> None:
+        envelope = sink(Patches(partial_request(None)), "/x/?q=1").envelope()
+        assert envelope.ops[0].as_dict()["href"] == "/x/?q=1"
+
+
+@pytest.mark.parametrize(
+    ("make", "base", "href"),
+    [
+        pytest.param(
+            lambda: partial_request(None), "", "/_next/form/x/done/", id="request-url"
+        ),
+        pytest.param(
+            lambda: partial_request(SINK_ORIGIN), "", "/items/1/done/", id="origin"
+        ),
+        pytest.param(
+            lambda: partial_request(SINK_ORIGIN), "/x/", "/x/done/", id="base"
+        ),
+    ],
+)
+def test_redirected_resolves_a_relative_location_once(
+    make: Callable[[], HttpRequest], base: str, href: str
+) -> None:
+    envelope = redirected(make(), "done/", base=base).envelope()
+    assert envelope.ops[0].as_dict() == {"op": "visit", "href": href}
 
 
 class TestReservedEventNames:
@@ -521,6 +648,35 @@ class TestResponse:
         response = Patches(plain_request()).response(fallback="/after/")
         assert response.status_code == 303
         assert response["Location"] == "/after/"
+
+    @pytest.mark.parametrize(
+        ("build", "location"),
+        [
+            pytest.param(
+                lambda patches: patches.redirect("ssh/#top").response(),
+                "/items/1/ssh/#top",
+                id="internal",
+            ),
+            pytest.param(
+                lambda patches: patches.redirect(
+                    "https://oauth.example.com/x", external=True
+                ).response(),
+                "https://oauth.example.com/x",
+                id="external",
+            ),
+            pytest.param(
+                lambda patches: patches.redirect("ssh/").response(fallback="/after/"),
+                "/after/",
+                id="fallback_first",
+            ),
+        ],
+    )
+    def test_no_runtime_follows_a_queued_visit(
+        self, build: Callable[[Patches], HttpResponse], location: str
+    ) -> None:
+        response = build(Patches(plain_request(SINK_ORIGIN)))
+        assert response.status_code == 303
+        assert response["Location"] == location
 
     def test_offsite_fallback_falls_back_to_the_origin(self) -> None:
         response = Patches(plain_request()).response(fallback="//evil.example.com/")
