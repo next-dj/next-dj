@@ -4,7 +4,7 @@ import { createLayers, focusIn, nativeDialog } from "./layers";
 import type { DialogAdapter, LayerDeps, PopStateAdapter } from "./layers";
 import { createStack } from "./stack";
 import type { Stack } from "./stack";
-import { landed } from "./test-doubles";
+import { landed, resolved } from "./test-doubles";
 import { createNavigation } from "./navigation";
 import type { Navigation } from "./navigation";
 import { HEADER_ORIGIN, HEADER_ZONE, markBusy, pageKey } from "./protocol";
@@ -121,7 +121,7 @@ describe("layer stack", () => {
     expect(
       document.querySelector('dialog [data-next-zone="access-wizard"]'),
     ).not.toBeNull();
-    expect(fetched).toEqual([{ url: "/wizard/", zone: "access-wizard" }]);
+    expect(fetched).toEqual([{ url: resolved("/wizard/"), zone: "access-wizard" }]);
     expect(dispatched.some((d) => d.event === "partial:layer-opened")).toBe(true);
   });
 
@@ -767,7 +767,7 @@ describe("layer requests carry the host origin", () => {
     await layers.open(opener, "/wizard/identity/", "access-wizard");
     requests.length = 0;
     layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe("/host/page/");
+    expect(requests[0]!.url).toBe(resolved("/host/page/"));
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/");
     expect(requests[0]!.headers?.[HEADER_ZONE]).toBe("request-list");
   });
@@ -782,7 +782,7 @@ describe("layer requests carry the host origin", () => {
     window.history.replaceState(null, "", "/moved/elsewhere/");
     requests.length = 0;
     layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe("/host/page/");
+    expect(requests[0]!.url).toBe(resolved("/host/page/"));
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/");
   });
 
@@ -797,7 +797,7 @@ describe("layer requests carry the host origin", () => {
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/?window=1h");
     requests.length = 0;
     layers.close({ result: { id: 7 } });
-    expect(requests[0]!.url).toBe("/host/page/?window=1h");
+    expect(requests[0]!.url).toBe(resolved("/host/page/?window=1h"));
     expect(requests[0]!.headers?.[HEADER_ORIGIN]).toBe("/host/page/?window=1h");
   });
 });
@@ -1374,10 +1374,10 @@ describe("layer open is single-flight and pushes as it opens", () => {
     opener.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     opener.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(document.querySelectorAll("[data-next-dialog]")).toHaveLength(1);
-    expect(pushed).toEqual(["/photos/1/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
     expect(navigated).toEqual([]);
     pending[0]!.settle();
-    expect(pushed).toEqual(["/photos/1/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
     expect(navigated).toEqual([
       expect.objectContaining({ path: "/photos/1/", action: "push" }),
     ]);
@@ -1425,8 +1425,8 @@ describe("layer open is single-flight and pushes as it opens", () => {
     await expect(opening).rejects.toThrow("boom");
     expect(document.querySelector("[data-next-dialog]")).toBeNull();
     expect(layers.size()).toBe(0);
-    expect(pushed).toEqual(["/photos/1/"]);
-    expect(replaced).toEqual(["/feed/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
+    expect(replaced).toEqual([resolved("/feed/")]);
     expect(navigated).toEqual([]);
     expect(window.location.pathname).toBe("/feed/");
     expect(opener.hasAttribute("data-next-busy")).toBe(false);
@@ -1447,8 +1447,8 @@ describe("layer open is single-flight and pushes as it opens", () => {
     // The catch arm hands remove the already-spliced layer, so the second
     // teardown is a no-op: one abort, and one rollback of the push.
     expect(aborted).toEqual(["layer:1"]);
-    expect(pushed).toEqual(["/photos/1/"]);
-    expect(replaced).toEqual(["/feed/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
+    expect(replaced).toEqual([resolved("/feed/")]);
     expect(document.querySelector("[data-next-dialog]")).toBeNull();
     expect(opener.hasAttribute("aria-busy")).toBe(false);
   });
@@ -1459,8 +1459,8 @@ describe("layer open is single-flight and pushes as it opens", () => {
     layers.close({ dismiss: true, reason: "escape" });
     pending[0]!.settle();
     await opening;
-    expect(pushed).toEqual(["/photos/1/"]);
-    expect(replaced).toEqual(["/feed/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
+    expect(replaced).toEqual([resolved("/feed/")]);
     expect(navigated).toEqual([]);
   });
 
@@ -1488,7 +1488,7 @@ describe("layer open is single-flight and pushes as it opens", () => {
       },
     });
     expect(
-      navigation.hold("/photos/1/", "/photos/1/", () => undefined),
+      navigation.hold("/photos/1/", resolved("/photos/1/"), () => undefined),
     ).toBeUndefined();
     expect(window.location.pathname).toBe("/feed/");
   });
@@ -1812,7 +1812,7 @@ describe("layer head scoping from the audit", () => {
     await opening;
     expect(document.title).toBe("Feed");
     expect(aborted).toEqual(["layer:1"]);
-    expect(pushed).toEqual(["/photos/1/"]);
+    expect(pushed).toEqual([resolved("/photos/1/")]);
   });
 
   it("a host title rendered with stray whitespace restores normalised", async () => {
@@ -1943,7 +1943,7 @@ describe("a prefetched layer body", () => {
     const take = vi.fn<NonNullable<Taker>>().mockReturnValue(prefetched);
     const { layers, sent } = stack(take);
     await layers.open(null, "/m/", "sheet");
-    expect(take).toHaveBeenCalledWith("/m/", "sheet");
+    expect(take).toHaveBeenCalledWith(resolved("/m/"), "sheet");
     expect(sent[0]!.send).toBe(prefetched);
   });
 
@@ -1989,4 +1989,126 @@ describe("a prefetched layer body", () => {
       document.querySelector('dialog [data-next-zone="sheet"]'),
     );
   });
+});
+
+describe("a layer href resolves once against the host page", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    window.history.replaceState(null, "", "/a/1/");
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  function navigated(dispatched: Dispatched[]): Record<string, unknown>[] {
+    return dispatched.filter((d) => d.event === "next:navigated").map((d) => d.detail);
+  }
+
+  function sheet(): Element {
+    return document.querySelector('dialog [data-next-zone="sheet"]')!;
+  }
+
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/", "/a/b/"],
+    ["./x", "/a/1/x"],
+    ["?q=1", "/a/1/?q=1"],
+    ["/abs/", "/abs/"],
+    [`${location.origin}/abs/?q=1`, "/abs/?q=1"],
+    ["//evil.example/x", "//evil.example/x"],
+  ])("opens %j from /a/1/ on %j and closes back to the host", async (href, page) => {
+    const { layers, fetched, dispatched } = makeStack();
+    await layers.open(null, href, "sheet");
+    expect(fetched).toEqual([{ url: resolved(page), zone: "sheet" }]);
+    expect(location.pathname + location.search).toBe(page);
+    expect(layers.urlFor(sheet())).toBe(page);
+    expect(navigated(dispatched)).toEqual([
+      expect.objectContaining({ path: page, action: "push" }),
+    ]);
+    layers.close({ result: 1 });
+    expect(location.pathname + location.search).toBe("/a/1/");
+    expect(navigated(dispatched)).toEqual([
+      expect.objectContaining({ path: page, action: "push" }),
+      expect.objectContaining({ path: "/a/1/", action: "replace" }),
+    ]);
+  });
+
+  it.each([
+    ["ssh/?t=1#top", "/a/1/ssh/?t=1", "#top"],
+    ["../b/#c", "/a/b/", "#c"],
+  ])(
+    "pushes the fragment of %j and keys, fetches and takes %j",
+    async (href, page, hash) => {
+      const dispatched: Dispatched[] = [];
+      const fetched: string[] = [];
+      const taken: string[] = [];
+      const dispatch = (event: string, detail: Record<string, unknown>): void => {
+        dispatched.push({ event, detail });
+      };
+      const navigation = createNavigation({ dispatch, document });
+      const layers = createTrackedLayers({
+        dispatch,
+        fetch: async (request) => {
+          fetched.push(request.url);
+          landBody(navigation, request.url);
+        },
+        take: (url) => {
+          taken.push(url);
+          return undefined;
+        },
+        document,
+        dialog: mockDialog().adapter,
+        navigation,
+      });
+      await layers.open(null, href, "sheet");
+      expect(location.pathname + location.search + location.hash).toBe(page + hash);
+      expect(fetched).toEqual([resolved(page)]);
+      expect(taken).toEqual([resolved(page)]);
+      expect(layers.urlFor(sheet())).toBe(page);
+      expect(navigated(dispatched)).toEqual([
+        expect.objectContaining({ path: page, action: "push" }),
+      ]);
+      layers.close({ result: 1 });
+      expect(location.pathname + location.search + location.hash).toBe("/a/1/");
+    },
+  );
+
+  it.each(["https://elsewhere.example/x/", "\\\\elsewhere.example/x/"])(
+    "refuses the foreign href %j before any dialog or history write",
+    async (href) => {
+      const before = window.history.length;
+      const { layers, dispatched, fetched } = makeStack();
+      const opener = document.createElement("a");
+      document.body.append(opener);
+      await layers.open(opener, href, "sheet");
+      expect(document.querySelector("[data-next-dialog]")).toBeNull();
+      expect(layers.size()).toBe(0);
+      expect(fetched).toEqual([]);
+      expect(window.history.length).toBe(before);
+      expect(location.pathname).toBe("/a/1/");
+      expect(opener.hasAttribute("data-next-busy")).toBe(false);
+      expect(dispatched).toEqual([
+        {
+          event: "partial:error",
+          detail: { kind: "op", op: "layer.open", error: expect.any(Error) },
+        },
+      ]);
+    },
+  );
+
+  it.each(["?tab=keys", "./?tab=keys"])(
+    "records the filter address %j of a layer as its page key",
+    async (href) => {
+      const { layers } = makeStack();
+      await layers.open(null, "ssh/", "sheet");
+      const form = document.createElement("form");
+      sheet().append(form);
+      expect(layers.rewrite(form, href)).toBe(true);
+      window.history.replaceState(null, "", "/a/1/ssh/?tab=keys");
+      expect(layers.urlFor(form)).toBe("/a/1/ssh/?tab=keys");
+      layers.close({ result: 1 });
+      expect(location.pathname + location.search).toBe("/a/1/");
+    },
+  );
 });

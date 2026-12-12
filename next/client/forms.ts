@@ -10,8 +10,10 @@ import {
   ATTR_TRIGGER,
   ATTR_VALIDATE,
   HEADER_VALIDATE,
-  asUrl,
+  absolute,
+  actionUrl,
   currentUrl,
+  sameOrigin,
 } from "./protocol";
 import { targetZone, transportOf } from "./triggers";
 import type { TriggerRequest } from "./triggers";
@@ -97,14 +99,16 @@ export function createForms(deps: FormsDeps): Forms {
     }
     // An absent or empty action resolves to the page itself, query included, and
     // assigning the search then drops whatever the old query held.
-    const target = asUrl(form.getAttribute("action") ?? "", doc.baseURI);
-    if (target === undefined) return;
+    const action = actionUrl(form.getAttribute("action") ?? "", doc);
+    if (action === undefined) return;
+    const target = new URL(action);
     target.search = new URLSearchParams(pairs).toString();
-    const url = target.pathname + target.search;
+    const url = absolute(target);
     // A form that outlived its page, as a persisted one does, filters a page that is
     // no longer on screen, so the address of the one that is stays as it is.
-    const shown = asUrl(pageUrl(form), doc.baseURI)?.pathname;
-    if (shown === target.pathname && rewrite(form, url)) history.replace(url);
+    const shown = sameOrigin(pageUrl(form), doc)?.replace(/[?#].*/s, "");
+    if (shown === target.origin + target.pathname && rewrite(form, url))
+      history.replace(url);
     // The wire stamps X-Next-Zone from request.zone, triggers pass intent, not headers.
     void deps.fetch({ url, zone });
   }
@@ -112,6 +116,8 @@ export function createForms(deps: FormsDeps): Forms {
   // Inline validation on blur. The FormData drops file fields so a multipart form
   // does not re-upload on every blur, and the abortable queue collapses a burst.
   function validateField(form: HTMLFormElement, field: string): void {
+    const url = actionUrl(form.getAttribute("action") ?? "", doc);
+    if (url === undefined) return;
     const uid = form.getAttribute(ATTR_ACTION);
     const zone = targetZone(form);
     const data = new FormData();
@@ -120,7 +126,7 @@ export function createForms(deps: FormsDeps): Forms {
       data.append(name, value);
     }
     void deps.fetch({
-      url: form.getAttribute("action") ?? currentUrl(doc),
+      url,
       method: "POST",
       // The validate POST carries a body but mutates nothing. It uses an abortable
       // queue of its own, never the uid lock, so a new blur or submit aborts it.

@@ -49,6 +49,30 @@ function build(chunk: Chunk = unloaded<LayersFactory>("layers")) {
   return { stack, chunk, fired, popped, navigate, fetch };
 }
 
+// The layers a chunk builds, each call recorded and none acting.
+function fakeLayers() {
+  return {
+    resolveZone: vi.fn(() => null),
+    resolveSelector: vi.fn(() => null),
+    urlFor: vi.fn(() => "/m/"),
+    hostFor: vi.fn(() => "/"),
+    rewrite: vi.fn(() => false),
+    open: vi.fn<Layers["open"]>(() => Promise.resolve()),
+    close: vi.fn(),
+    head: vi.fn(),
+    size: vi.fn(() => 2),
+    popstate: vi.fn(),
+    applied: vi.fn(),
+    _reset: vi.fn(),
+  } satisfies Layers;
+}
+
+function press(el: Element): MouseEvent {
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+  el.dispatchEvent(event);
+  return event;
+}
+
 function tag(): HTMLScriptElement | null {
   return document.head.querySelector('script[src$="next.layers.min.js"]');
 }
@@ -200,7 +224,7 @@ describe("the stack before its chunk loads", () => {
     const opened = stack.open(null, "/m/", "m");
     tag()!.dispatchEvent(new Event("error"));
     await opened;
-    expect(navigate).toHaveBeenCalledWith("/m/");
+    expect(navigate).toHaveBeenCalledWith(`${location.origin}/m/`);
     const bare = stack.open(null);
     tag()!.dispatchEvent(new Event("error"));
     await bare;
@@ -209,20 +233,7 @@ describe("the stack before its chunk loads", () => {
 
   it("hands every call to the layers once they are built", async () => {
     const { stack, chunk } = build();
-    const layers = {
-      resolveZone: vi.fn(() => null),
-      resolveSelector: vi.fn(() => null),
-      urlFor: vi.fn(() => "/m/"),
-      hostFor: vi.fn(() => "/"),
-      rewrite: vi.fn(() => false),
-      open: vi.fn(() => Promise.resolve()),
-      close: vi.fn(),
-      head: vi.fn(),
-      size: vi.fn(() => 2),
-      popstate: vi.fn(),
-      applied: vi.fn(),
-      _reset: vi.fn(),
-    } satisfies Layers;
+    const layers = fakeLayers();
     const opened = stack.open(null);
     chunk.land(() => layers);
     await opened;
@@ -247,5 +258,79 @@ describe("the stack before its chunk loads", () => {
     expect(layers.open).toHaveBeenCalledWith(null, undefined, undefined);
     stack.applied();
     expect(layers.applied).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["https://[::1", "http://exa mple.com/"])(
+    "refuses a call whose href %j parses as no URL and fetches no chunk",
+    async (href) => {
+      const { stack, fired } = build();
+      const errors: unknown[] = [];
+      document.addEventListener(
+        "partial:error",
+        (event) => errors.push((event as CustomEvent).detail),
+        { once: true },
+      );
+      await expect(stack.open(null, href, "m")).resolves.toBeUndefined();
+      expect(fired).toEqual(["partial:error"]);
+      expect(errors).toEqual([
+        { kind: "op", op: "layer.open", error: expect.any(TypeError) },
+      ]);
+      expect(tag()).toBeNull();
+    },
+  );
+});
+
+describe("a layer link resolved at the click", () => {
+  it.each([
+    ["ssh/", "/a/1/ssh/"],
+    ["../b/?q=1#c", "/a/b/?q=1#c"],
+  ])(
+    "opens %j from /a/1/ at %j while the chunk loads under a push",
+    async (href, path) => {
+      history.replaceState(null, "", "/a/1/");
+      document.body.innerHTML = `<a id="l" href="${href}" data-next-layer="m">m</a>`;
+      const { stack, chunk } = build();
+      const layers = fakeLayers();
+      stack.install(document);
+      const link = document.getElementById("l")!;
+      expect(press(link).defaultPrevented).toBe(true);
+      history.pushState(null, "", "/elsewhere/deep/");
+      chunk.land(() => layers);
+      await vi.waitFor(() => expect(layers.open).toHaveBeenCalledTimes(1));
+      expect(layers.open).toHaveBeenCalledWith(link, `${location.origin}${path}`, "m");
+    },
+  );
+
+  it.each([
+    ["ssh/", "/docs/ssh/"],
+    ["/abs/", "/abs/"],
+  ])("resolves %j against the base the page declares to %j", async (href, path) => {
+    history.replaceState(null, "", "/a/1/");
+    document.head.innerHTML = '<base href="/docs/">';
+    document.body.innerHTML = `<a id="l" href="${href}" data-next-layer="m">m</a>`;
+    const { stack, chunk } = build();
+    const layers = fakeLayers();
+    stack.install(document);
+    const link = document.getElementById("l")!;
+    expect(press(link).defaultPrevented).toBe(true);
+    chunk.land(() => layers);
+    await vi.waitFor(() => expect(layers.open).toHaveBeenCalledTimes(1));
+    expect(layers.open).toHaveBeenCalledWith(link, `${location.origin}${path}`, "m");
+  });
+
+  it.each([
+    ["", "https://elsewhere.example/m/"],
+    ["", "\\\\elsewhere.example/m/"],
+    ["", "//shop.example/cart/"],
+    ["", "https://[::1"],
+    ['<base href="https://cdn.example/docs/">', "/abs/"],
+    ['<base href="https://cdn.example/docs/">', "ssh/"],
+  ])("under %j leaves the link %j off this origin to the browser", (head, href) => {
+    document.head.innerHTML = head;
+    document.body.innerHTML = `<a id="l" href="${href}" data-next-layer="m">m</a>`;
+    const { stack } = build();
+    stack.install(document);
+    expect(press(document.getElementById("l")!).defaultPrevented).toBe(false);
+    expect(tag()).toBeNull();
   });
 });

@@ -6,12 +6,14 @@ import type { Stack } from "./stack";
 import type { DialogAdapter } from "./layers";
 import { createSse } from "./sse";
 import type { EventSourceAdapter, SourceControl, SseFactory, StreamMeta } from "./sse";
+import type { FetchAdapter } from "./wire";
 import type { WebSocketAdapter, WsTransportFactory } from "./ws";
 import {
   manualPollClock,
   manualVisibility,
   chunkModules,
   landed,
+  resolved,
   unloaded,
 } from "./test-doubles";
 
@@ -165,7 +167,7 @@ describe("createPartial surface", () => {
       form: null,
     });
     expect(first).toEqual([]);
-    expect(second).toEqual(["/second/"]);
+    expect(second).toEqual([`${location.origin}/second/`]);
     expect(visited).toEqual([`${location.origin}/away/`]);
   });
 
@@ -189,6 +191,65 @@ describe("createPartial surface", () => {
     expect((onDocument.mock.calls[0]![0] as CustomEvent).detail).toMatchObject({
       kind: "network",
     });
+  });
+
+  it.each([
+    [
+      "a fetch",
+      "https://[::1",
+      (surface: PartialSurface) => surface.fetch({ url: "https://[::1" }),
+    ],
+    [
+      "an action",
+      "http://exa mple.com/",
+      (surface: PartialSurface) => surface.submit({ action: "http://exa mple.com/" }),
+    ],
+    [
+      "a form",
+      "https://[::1",
+      (surface: PartialSurface) => {
+        document.body.innerHTML = '<form action="https://[::1" data-next-action="u">';
+        return surface.submit(document.querySelector("form")!);
+      },
+    ],
+  ])("refuses %s whose URL %j parses as none", async (_name, url, send) => {
+    const fetch = vi.fn<FetchAdapter>();
+    partial._configure({ document, fetch });
+    const error = { kind: "network", url, error: new Error("invalid URL"), zones: [] };
+    await expect(send(partial)).resolves.toEqual({
+      status: "error",
+      applied: false,
+      error,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(dispatched.filter((d) => d.event === "partial:error")).toEqual([
+      { event: "partial:error", detail: error },
+    ]);
+    expect(dispatched.map((d) => d.event)).not.toContain("partial:before-request");
+  });
+
+  it("resolves a relative fetch against the page as it is called", async () => {
+    const urls: string[] = [];
+    partial._configure({
+      document,
+      fetch: async (url) => {
+        urls.push(url);
+        return new Response('{"version":"v1","ops":[],"assets":[],"form":null}', {
+          headers: { "content-type": "application/vnd.next.patches+json" },
+        });
+      },
+    });
+    window.history.replaceState(null, "", "/a/1/");
+    try {
+      const sent = partial.fetch({ url: "ssh/", zone: "z" });
+      window.history.pushState(null, "", "/a/1/ssh/");
+      await sent;
+      expect(urls).toEqual([`${location.origin}/a/1/ssh/`]);
+      const before = dispatched.find((d) => d.event === "partial:before-request");
+      expect(before!.detail.url).toBe(`${location.origin}/a/1/ssh/`);
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("fetch sends the CSRF token set through setCsrf on unsafe methods", async () => {
@@ -2850,7 +2911,7 @@ describe("the router seams of the surface", () => {
     kernelOf(partial).serve("page", page);
     link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(page).toHaveBeenCalledWith(link, {
-      url: "/list/?page=2",
+      url: resolved("/list/?page=2"),
       zone: "list",
       headers: { "X-Next-Merge": "append" },
     });
@@ -2888,7 +2949,7 @@ describe("the router seams of the surface", () => {
     const { partial } = makeSurface();
     const navigated = vi.fn();
     document.addEventListener("next:navigated", navigated, { once: true });
-    kernelOf(partial).amend("/x/?page=2", "replace");
+    kernelOf(partial).amend(resolved("/x/?page=2"), "replace");
     document.removeEventListener("next:navigated", navigated);
     expect(location.pathname + location.search).toBe("/x/?page=2");
     expect(navigated).not.toHaveBeenCalled();
@@ -2948,7 +3009,7 @@ describe("the kernel the chunks install against", () => {
       .querySelector('script[src$="next.layers.min.js"]')!
       .dispatchEvent(new Event("error"));
     await opened;
-    expect(navigated).toEqual(["/m/"]);
+    expect(navigated).toEqual([`${location.origin}/m/`]);
   });
 
   it("answers a popstate before the layers chunk loads", () => {

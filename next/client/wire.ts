@@ -26,7 +26,7 @@ import {
   stamp,
   stamped,
 } from "./protocol";
-import type { PartialError, RequestKind, WireTransport } from "./protocol";
+import type { PageUrl, PartialError, RequestKind, WireTransport } from "./protocol";
 import { defaultClock, defaultFetch, defaultNavigate, defaultReload } from "./adapters";
 import type { Applied, BeforeApply, Envelope } from "./apply";
 import { createGuard } from "./assets";
@@ -66,7 +66,7 @@ function faultOf({ status, error }: Outcome): string | null | undefined {
   return error?.kind === "timeout" || error?.kind === "network" ? error.kind : "error";
 }
 
-const zonesOf = (request: WireRequest): string[] => [
+const zonesOf = (request: Unsent): string[] => [
   ...new Set(
     request.zone
       ?.split(",")
@@ -130,7 +130,8 @@ export interface CsrfSource {
 
 /** A single wire request with its queueing and locking intent. */
 export interface WireRequest {
-  url: string;
+  // Resolved by the producer as it reads the URL, so a later push cannot move it.
+  url: PageUrl;
   method?: string;
   // A mutation locks on the form uid and key, and a safe GET queues on its named queue
   // or on url and zone. Absent both, the request runs unqueued and unlocked.
@@ -157,6 +158,9 @@ export interface WireRequest {
   // Sends the request in place of the fetch seam, a prefetched answer standing in.
   send?: SendAdapter | undefined;
 }
+
+/** What the settling of a request reads, its url as a caller may have spelled it. */
+type Unsent = Pick<WireRequest, "zone" | "boundaries"> & { url: string };
 
 /** What a recognised envelope arrives with, read by name like ApplyOptions. */
 export interface EnvelopeOptions {
@@ -448,14 +452,28 @@ export class Wire {
   }
 
   /** Shape, queue or lock, send, and classify a single request. */
-  async fetch(request: WireRequest): Promise<Outcome> {
+  fetch(request: WireRequest): Promise<Outcome> {
+    return this.#settle(request, (zones) => this.#send(request, zones));
+  }
+
+  /** Fail a request whose url parses as no URL, as one off this origin fails. */
+  refuse(request: Unsent): Promise<Outcome> {
+    return this.#settle(request, (zones) =>
+      this.#refuse(zones, request.url, "invalid URL"),
+    );
+  }
+
+  async #settle(
+    request: Unsent,
+    run: (zones: string[]) => Outcome | Promise<Outcome>,
+  ): Promise<Outcome> {
     const zones = zonesOf(request);
     const boundaries = (request.boundaries ?? []).flatMap(
       (el) => el.getAttribute(ATTR_BOUNDARY) ?? [],
     );
     let status: Outcome["status"] = "error";
     try {
-      const outcome = await this.#send(request, zones);
+      const outcome = await run(zones);
       status = outcome.status;
       boundaries.push(...(outcome.boundaries ?? []));
       return outcome;
@@ -469,16 +487,15 @@ export class Wire {
     this.#dispatch("partial:settled", { ...detail });
   }
 
+  #refuse(zones: string[], url: string, reason: string): Outcome {
+    return this.#fail(zones, { kind: "network", url, error: new Error(reason) });
+  }
+
   async #send(request: WireRequest, zones: string[]): Promise<Outcome> {
     TEST: if (!this.#active()) return none("dropped");
     const target = sameOrigin(request.url, this.#document);
-    if (target === undefined) {
-      return this.#fail(zones, {
-        kind: "network",
-        url: request.url,
-        error: new Error("cross-origin request refused"),
-      });
-    }
+    if (target === undefined)
+      return this.#refuse(zones, request.url, "cross-origin request refused");
     const method = (request.method ?? "GET").toUpperCase();
     const safe = SAFE_METHODS.has(method);
     const lock = lockOf(request);

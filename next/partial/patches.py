@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack, overload
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
@@ -25,6 +25,7 @@ from next.conf.sentinels import UNSET
 from next.deps import bind_dep_cache, render_dep_cache
 from next.diagnostics import FailureLog, type_name
 from next.forms.origin import resolve_origin, resolve_url_to_match, resolve_url_to_page
+from next.forms.uid import current_origin_path, posted_origin_path
 from next.pages import page as page_manager
 from next.pages.access import PageRefusal
 from next.pages.metadata import resolve_metadata
@@ -45,6 +46,7 @@ from .errors import (
     ForeignPageNotAuthorizedError,
     LayerHrefWithoutZoneError,
     OriginUnavailableError,
+    RelativeHrefError,
     ReservedContextKeyError,
     ReservedEventNameError,
     UnknownContextNameError,
@@ -69,6 +71,7 @@ from .render import render_zone
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from urllib.parse import SplitResult
 
     from next.assets.collector import AssetCollector
     from next.conf.sentinels import Unset
@@ -83,6 +86,7 @@ if TYPE_CHECKING:
 _failures = FailureLog(logging.getLogger(__name__))
 
 _SEE_OTHER = 303
+_SAFE_METHODS = frozenset({"GET", "HEAD"})
 _NO_STORE = "private, no-store"
 _META_SOURCE = "Patches.meta"
 _STYLESHEET = "link"
@@ -195,10 +199,29 @@ def finished_zone(html: str) -> str:
     return html if marks is None else marks(html)
 
 
-def _local_url(base: str | None, href: str) -> str:
-    """Return the path and query of `href` resolved relative to `base`."""
-    parts = urlsplit(urljoin(base or "/", href))
-    return f"{parts.path}?{parts.query}" if parts.query else parts.path
+def _local_url(base: str, href: str) -> str:
+    """Return `href` resolved against `base` as a path with its query and fragment.
+
+    A leading run of slashes and backslashes folds into one, never read as a host.
+    """
+    parts = urlsplit(urljoin(base, href))
+    path = "/" + parts.path.lstrip("/\\")
+    return urlunsplit(("", "", path, parts.query, parts.fragment))
+
+
+def _page_address(url: str) -> str:
+    """Return the path and query a visit of a resolved URL requests, no fragment."""
+    return _local_url("/", url).partition("#")[0]
+
+
+def _anchored(parts: "SplitResult") -> bool:
+    """Whether a split href names its path alone, as a URL or a rooted path."""
+    return bool(parts.scheme or parts.netloc) or parts.path.startswith(("/", "\\"))
+
+
+def _request_base(request: HttpRequest) -> str:
+    """Return the URL of `request` as a base, a leading `//` folded to one slash."""
+    return "/" + current_origin_path(request).lstrip("/")
 
 
 def _is_reserved_event(name: str) -> bool:
@@ -440,7 +463,8 @@ class Patches:
             msg = f"morph_url() got history={history!r}, expected 'push' or 'replace'."
             raise ValueError(msg)
         request = self._require_request()
-        address = _local_url(self._origin_path(), self._require_same_site(href))
+        target = self._local_href(href)
+        address = _page_address(target)
         match = resolve_url_to_match(address, request)
         page_path = None if match is None else match.page_path
         if match is None or page_path is None:
@@ -454,7 +478,7 @@ class Patches:
             _admit(page_path, visit, url_kwargs)
             result = render_zone(page_path, zones, visit, url_kwargs=url_kwargs)
             bodies = [finished_zone(result.html[zone]) for zone in zones]
-        self._history(history, href)
+        self._history(history, target)
         for zone, body in zip(zones, bodies, strict=True):
             self._append_morph({keys.ZONE: zone}, body, extract=False)
         return self.absorb_zone_result(result)
@@ -587,7 +611,7 @@ class Patches:
         if zone is not None:
             extras[keys.ZONE] = zone
         if href is not None:
-            extras["href"] = self._require_same_site(href)
+            extras["href"] = self._local_href(href)
         self._ops.append(Patch(op="layer.open", extras=extras))
         return self
 
@@ -627,27 +651,22 @@ class Patches:
         return self
 
     def push_url(self, href: str) -> "Patches":
-        """Push the validated href onto the browser history.
+        """Push the href, resolved against the page answered, onto the browser history.
 
         A cross-site href raises `CrossSiteHrefError`, never falling back to the origin.
         """
-        return self._history("push", href)
+        return self._history("push", self._local_href(href))
 
     def replace_url(self, href: str) -> "Patches":
-        """Replace the current browser history entry with the validated href.
+        """Replace the current browser history entry with the href, resolved as well.
 
         The href must be same-site, as for `push_url`. No history entry is added.
         """
-        return self._history("replace", href)
+        return self._history("replace", self._local_href(href))
 
-    def _history(self, action: HistoryMode, href: str) -> "Patches":
-        """Record the URL op that moves the address bar to the validated href."""
-        self._ops.append(
-            Patch(
-                op="url",
-                extras={"action": action, "href": self._require_same_site(href)},
-            )
-        )
+    def _history(self, action: HistoryMode, url: str) -> "Patches":
+        """Record the URL op that moves the address bar to an already local URL."""
+        self._ops.append(Patch(op="url", extras={"action": action, "href": url}))
         return self
 
     def meta(self, metadata: "Text | MetadataDict") -> "Patches":
@@ -748,22 +767,20 @@ class Patches:
 
     def _head_address(self, match: "OriginMatch") -> str:
         """Return the address the head describes, the last queued URL if any."""
-        queued = self._queued_url()
-        return match.origin if queued is None else _local_url(match.origin, queued)
+        queued = self._queued_href("url")
+        return match.origin if queued is None else _page_address(queued)
 
     def redirect(self, href: str, *, external: bool = False) -> "Patches":
         """Drive a full client navigation to a server-authored href.
 
-        An internal href stays same-site, an external one is http(s), never user input.
+        An internal href resolves to a same-site local URL, an external one is http(s).
         """
         if external:
             if not web(href):
                 raise UnsafeHrefError(href)
             self._ops.append(Patch(op="visit", extras={"href": href, "external": True}))
         else:
-            self._ops.append(
-                Patch(op="visit", extras={"href": self._require_same_site(href)})
-            )
+            self._ops.append(Patch(op="visit", extras={"href": self._local_href(href)}))
         return self
 
     def op(self, name: str, **payload: object) -> "Patches":
@@ -837,7 +854,7 @@ class Patches:
     def response(self, fallback: str | None = None) -> "PatchResponse | HttpResponse":
         """Assemble the response for the current request.
 
-        Without the partial switch, 303s to the origin or `fallback`, to `/` if refused,
+        Off the runtime it 303s to `fallback`, the visit or the origin, else to `/`,
         and queues every toast as a `django.contrib.messages` flash for the next page.
         """
         request = self._request
@@ -862,12 +879,13 @@ class Patches:
                 )
 
     def _fallback_target(self, fallback: str | None) -> str:
-        """Return the validated no-runtime redirect target.
+        """Return the no-runtime target, `fallback` validated, else the visit or origin.
 
         A request-free builder has no host, so `fallback` passes through unchecked.
         """
         if fallback is None:
-            return self._origin_path()
+            visit = self._queued_href("visit")
+            return self._origin_path() if visit is None else visit
         if self._request is None:
             return fallback
         return self._safe_url(fallback)
@@ -888,13 +906,13 @@ class Patches:
             raise OriginUnavailableError
         return self._request
 
-    def _queued_url(self) -> str | None:
-        """Return the href of the last URL operation queued so far, if any."""
+    def _queued_href(self, op: str) -> str | None:
+        """Return the href of the last `op` operation queued so far, if any."""
         return next(
             (
                 str(patch.extras["href"])
                 for patch in reversed(self._ops)
-                if patch.op == "url"
+                if patch.op == op
             ),
             None,
         )
@@ -1062,21 +1080,53 @@ class Patches:
             return href
         raise CrossSiteHrefError(href)
 
+    def _local_href(self, href: str) -> str:
+        """Return a same-site `href` as the local URL it names from the page answered.
+
+        A URL of another scheme stays whole, so an https target never lands on http.
+        """
+        checked = self._require_same_site(href)
+        parts = urlsplit(checked)
+        if parts.scheme and parts.scheme != self._require_request().scheme:
+            return checked
+        if _anchored(parts):
+            return _local_url("/", checked)
+        base = self._href_base()
+        if base is None:
+            raise RelativeHrefError(href)
+        return _local_url(base, checked)
+
+    def _href_base(self) -> str | None:
+        """Return the page a relative href resolves against, the posted origin or URL.
+
+        The URL of an unsafe request is the action endpoint, so it names no page.
+        """
+        request = self._require_request()
+        posted = posted_origin_path(request)
+        if posted is not None:
+            return posted
+        if request.method in _SAFE_METHODS:
+            return _request_base(request)
+        return None
+
 
 def redirected(request: HttpRequest, location: str, *, base: str = "") -> Patches:
-    """Return the visit a redirect to `location` asks for, external off the site.
+    """Return the visit a handler-authored redirect asks for, external off the site.
 
-    The handler authored the `Location`, so an external visit is no open redirect.
+    A relative `Location` resolves against `base`, else the posted origin or the URL.
     """
     try:
-        href = urljoin(base, location)
+        parts = urlsplit(location)
     except ValueError:
         raise UnsafeHrefError(location) from None
+    if not _anchored(parts):
+        page = base or posted_origin_path(request) or _request_base(request)
+        location = _local_url(page, location)
     patches = Patches(request)
     try:
-        return patches.redirect(href)
+        return patches.redirect(location)
     except CrossSiteHrefError:
-        return patches.redirect(href, external=True)
+        return patches.redirect(location, external=True)
 
 
 class PatchResponse(HttpResponse):

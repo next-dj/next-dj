@@ -6,6 +6,7 @@ import { createMore } from "./more";
 import type { MoreHost } from "./more";
 import { CONTENT_TYPE } from "./protocol";
 import type { PageRequest } from "./triggers";
+import { resolved } from "./test-doubles";
 import { Wire, none } from "./wire";
 import type { Outcome } from "./wire";
 
@@ -81,7 +82,7 @@ function harness() {
     page(link: Element, ...answers: Send[]): Promise<Outcome> {
       sends.push(...answers);
       return served!(link, {
-        url: link.getAttribute("href") ?? "",
+        url: resolved(link.getAttribute("href") ?? ""),
         zone: link.getAttribute("data-next-target") ?? "",
       });
     },
@@ -194,7 +195,7 @@ describe("{% more %} extras", () => {
     const h = harness();
     const outcome = await landed(h);
     expect(outcome.status).toBe("ok");
-    expect(h.fetched).toEqual([{ url: PAGE_TWO, zone: "list,list-more" }]);
+    expect(h.fetched).toEqual([{ url: resolved(PAGE_TWO), zone: "list,list-more" }]);
   });
 
   it("stamps a landed batch and writes its token into the address", async () => {
@@ -208,7 +209,9 @@ describe("{% more %} extras", () => {
       ["c", "2"],
       ["d", "2"],
     ]);
-    expect(h.amended).toEqual([["/list/?q=1&page=2&_restore=page", "replace"]]);
+    expect(h.amended).toEqual([
+      [resolved("/list/?q=1&page=2&_restore=page"), "replace"],
+    ]);
   });
 
   it("pushes the opaque token under the parameter the link names", async () => {
@@ -222,17 +225,14 @@ describe("{% more %} extras", () => {
     h.scan();
     await h.page(more());
     expect(h.amended).toEqual([
-      ["/list/?q=1&p=WzAsIjIwMjYtMTEiLDJd&_restore=p#top", "push"],
+      [resolved("/list/?q=1&p=WzAsIjIwMjYtMTEiLDJd&_restore=p#top"), "push"],
     ]);
   });
 
-  it.each([
-    ["whose address carries no token", "/list/?q=1"],
-    ["to a malformed address", "https://[::1"],
-  ])("sends a link %s and settles no list for it", async (_name, href) => {
+  it("sends a link whose address carries no token and settles no list for it", async () => {
     document.body.innerHTML =
       '<ul data-next-zone="list"><li>a</li></ul>' +
-      `<div data-next-zone="list-more"><a href="${href}" ` +
+      '<div data-next-zone="list-more"><a href="/list/?q=1" ' +
       'data-next-target="list,list-more" data-next-url="replace">More</a></div>';
     const errors = vi.fn();
     window.addEventListener("error", errors, { signal: controller.signal });
@@ -393,7 +393,9 @@ describe("{% more %} extras", () => {
       ["c", "2"],
       ["d", "2"],
     ]);
-    expect(h.amended).toEqual([["/list/?q=1&page=2&_restore=page", "replace"]]);
+    expect(h.amended).toEqual([
+      [resolved("/list/?q=1&page=2&_restore=page"), "replace"],
+    ]);
     expect(less().getAttribute("href")).toBe(`${location.origin}/list/?q=1&page=1`);
   });
 
@@ -638,7 +640,7 @@ describe("{% more %} extras", () => {
       },
       { signal: controller.signal },
     );
-    const request = { url: "/list/?page=2", zone: "list,list-more" };
+    const request = { url: resolved("/list/?page=2"), zone: "list,list-more" };
     const first = served!(more(), request);
     const second = served!(more(), request);
     await vi.advanceTimersByTimeAsync(0);
@@ -650,7 +652,7 @@ describe("{% more %} extras", () => {
     const outcomes = await Promise.all([first, second]);
     wire._reset();
     expect(outcomes.map((outcome) => outcome.status)).toEqual(["dropped", "ok"]);
-    expect(amended).toEqual([["/list/?page=2&_restore=page", "replace"]]);
+    expect(amended).toEqual([[resolved("/list/?page=2&_restore=page"), "replace"]]);
     expect(rows().map(([, batch]) => batch)).toEqual(["1", "1", "1", "1"]);
   });
 });

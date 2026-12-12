@@ -9,6 +9,7 @@ import type { Handlers } from "./kernel";
 import type { LayerStack } from "./layers";
 import type { Diagnostics } from "./protocol";
 import { matching } from "./protocol";
+import { resolved } from "./test-doubles";
 import type { Sent } from "./triggers";
 import type { Outcome, WireRequest } from "./wire";
 
@@ -182,7 +183,7 @@ describe("client-trip triggers", () => {
     await drain();
     expect(h.requests).toHaveLength(2);
     expect(h.requests[0]).toEqual({
-      url: "/list/?q=1",
+      url: resolved("/list/?q=1"),
       headers: { "X-Next-Zone": "b-1", "X-Next-Boundary": "tok-b-1" },
       queue: "b-1",
       boundaries: [byId("b-1")],
@@ -348,12 +349,12 @@ describe("client-trip triggers", () => {
     await h.fetch(byId("b-1"));
     await h.fetch(document.querySelector("section")!);
     await expect(h.fetch(byId("plain"))).resolves.toEqual(DROPPED);
-    await h.fetch({ url: "/other/", zone: "z" });
+    await h.fetch({ url: resolved("/other/"), zone: "z" });
     const sent = h.requests.map((r) => [r.url, r.zone, r.queue]);
     expect(sent).toEqual([
-      ["/list/?q=1", undefined, "b-1"],
-      ["/list/?q=1", "z", undefined],
-      ["/other/", "z", undefined],
+      [resolved("/list/?q=1"), undefined, "b-1"],
+      [resolved("/list/?q=1"), "z", undefined],
+      [resolved("/other/"), "z", undefined],
     ]);
   });
 });
@@ -366,7 +367,7 @@ describe("boundary tokens", () => {
       const h = harness();
       await h.fetch(byId("b-1"));
       const [sent] = h.requests;
-      expect(sent!.url).toBe("/list/?q=1&_nb=tok-b-1");
+      expect(sent!.url).toBe(resolved("/list/?q=1&_nb=tok-b-1"));
       expect(sent!.headers).toEqual({ "X-Next-Zone": "b-1" });
       expect(sent!.method).toBeUndefined();
     },
@@ -385,7 +386,11 @@ describe("boundary tokens", () => {
     const h = harness();
     await h.fetch(byId("b-1"));
     const [sent] = h.requests;
-    expect(sent).toMatchObject({ url: "/list/?q=1", method: "POST", abortable: true });
+    expect(sent).toMatchObject({
+      url: resolved("/list/?q=1"),
+      method: "POST",
+      abortable: true,
+    });
     expect(sent!.headers).toEqual({ "X-Next-Zone": "b-1" });
     expect((sent!.body as URLSearchParams).toString()).toBe("_nb=tok-b-1");
   });
@@ -410,7 +415,7 @@ describe("boundary tokens", () => {
     const session = memorySession();
     const h = harness(() => failure(409), undefined, session);
     await h.fetch(byId("b-1"));
-    expect(h.requests[0]!.url).toBe(url);
+    expect(h.requests[0]!.url).toBe(resolved(url));
     expect(h.reload).toHaveBeenCalledTimes(1);
     expect(session.get(LEFT)).toBe(`1\n${location.href}`);
     const reloaded = harness(() => failure(409), undefined, session);
@@ -668,7 +673,7 @@ describe("retry", () => {
     const h = harness();
     document.querySelector("button")!.click();
     await drain();
-    expect(h.requests).toEqual([{ url: "/list/?q=1", zone: "z" }]);
+    expect(h.requests).toEqual([{ url: resolved("/list/?q=1"), zone: "z" }]);
   });
 
   it("reloads the page when nothing smaller can be addressed", async () => {

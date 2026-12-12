@@ -10,12 +10,29 @@ import { mintCsrf } from "./csrf";
 import type { Fill } from "./drain";
 import { createForms } from "./forms";
 import { createLayers } from "./layers";
+import type { PartialRequest } from "./partial";
 import { createPoller } from "./poll";
+import { absolute } from "./protocol";
+import type { PageUrl } from "./protocol";
 import type { HistoryHost } from "./router";
 import { createSse } from "./sse";
+import { Wire } from "./wire";
 import { createWebSocketTransport } from "./ws";
 import type { VisibilityAdapter } from "./sse";
-import type { Clock } from "./wire";
+import type { Clock, Outcome } from "./wire";
+
+// A URL as a producer resolves it on the page now, a leading `/` a path on its origin.
+export const resolved = (url: string): PageUrl =>
+  absolute(
+    new URL(url.startsWith("/") ? location.origin + url : url, document.baseURI),
+  );
+
+// A wire taking a request as a caller spells it, so a suite writes its paths plainly.
+export class PlainWire extends Wire {
+  override fetch(request: PartialRequest): Promise<Outcome> {
+    return super.fetch({ ...request, url: resolved(request.url) });
+  }
+}
 
 // Holds every pending timer with a working clearTimeout, so a duplicate chain
 // shows up as pending() above one. tick() drains the due set before re-arms.

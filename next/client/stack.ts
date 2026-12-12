@@ -17,8 +17,11 @@ import {
   ATTR_ZONE,
   currentUrl,
   fire,
+  linkUrl,
   matching,
+  sameOrigin,
 } from "./protocol";
+import type { PartialError } from "./protocol";
 
 /** The seams of the stack, the chunk factory and what the chunk is built with. */
 export interface StackDeps {
@@ -78,9 +81,12 @@ export function createStack(deps: StackDeps): Stack {
     const opener = target instanceof Element ? target.closest(`[${ATTR_LAYER}]`) : null;
     if (!(opener instanceof HTMLElement)) return;
     const zone = opener.getAttribute(ATTR_LAYER);
-    const href = opener.getAttribute("href");
+    const raw = opener.getAttribute("href");
     // No zone or no href is a plain navigation, the no-JS path is untouched.
-    if (!zone || !href || !isPlainActivation(event, opener)) return;
+    if (!zone || !raw || !isPlainActivation(event, opener)) return;
+    // Resolved as the browser would follow it, so a link off this origin stays native.
+    const href = linkUrl(raw, doc);
+    if (href === undefined || sameOrigin(href, doc) === undefined) return;
     event.preventDefault();
     // A second click while the first is in flight is dropped, no double dialog.
     if (!opener.hasAttribute(ATTR_BUSY)) void open(opener, href, zone);
@@ -93,9 +99,19 @@ export function createStack(deps: StackDeps): Stack {
     href?: string,
     zone?: string,
   ): Promise<void> {
+    // Resolved before the chunk loads, an href naming no page of this origin refused.
+    const url = href === undefined ? undefined : sameOrigin(href, doc);
+    if (href !== undefined && url === undefined) {
+      fire(doc, deps.dispatch, "partial:error", {
+        kind: "op",
+        op: "layer.open",
+        error: new TypeError(`refused URL ${href}`),
+      } satisfies PartialError);
+      return;
+    }
     const loaded = layers ?? (await load());
-    if (loaded) await loaded.open(opener, href, zone);
-    else if (href !== undefined) deps.navigate(href);
+    if (loaded) await loaded.open(opener, url, zone);
+    else if (url !== undefined) deps.navigate(url);
   }
 
   const stack: Omit<Stack, "_reset"> = {

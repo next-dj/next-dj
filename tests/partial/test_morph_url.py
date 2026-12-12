@@ -171,11 +171,20 @@ class TestMorphUrl:
         )
         assert envelope.ops[-1].extras == {"data": {"term": "cheap"}}
 
-    def test_a_relative_href_resolves_against_the_origin(self) -> None:
+    @pytest.mark.parametrize(
+        ("href", "pushed"),
+        [
+            pytest.param("?q=cheap", "/list/?q=cheap", id="query"),
+            pytest.param("?q=cheap#count", "/list/?q=cheap#count", id="fragment"),
+        ],
+    )
+    def test_a_relative_href_resolves_against_the_origin(
+        self, href: str, pushed: str
+    ) -> None:
         envelope = (
-            Patches(partial_request("/list/")).morph_url("?q=cheap", "count").envelope()
+            Patches(partial_request("/list/")).morph_url(href, "count").envelope()
         )
-        assert envelope.ops[0].extras["href"] == "?q=cheap"
+        assert envelope.ops[0].extras["href"] == pushed
         assert envelope.ops[1].html == '<div data-next-zone="count"><b>cheap</b></div>'
 
     def test_the_guard_step_answers_the_visit_once(self, pages: Path) -> None:

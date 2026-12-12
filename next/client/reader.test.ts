@@ -4,6 +4,7 @@ import type { Applied, AssetBridge } from "./apply";
 import { createGuard } from "./assets";
 import type { Fill } from "./drain";
 import { createPartial } from "./partial";
+import type { PartialRequest } from "./partial";
 import {
   ACCEPT,
   CONTENT_TYPE,
@@ -16,9 +17,14 @@ import {
 } from "./protocol";
 import { createReader, frames } from "./reader";
 import type { ReaderHost } from "./reader";
-import { chunkModules, fill, manualFrames, manualPollClock } from "./test-doubles";
-import { Wire } from "./wire";
-import type { Outcome, StreamReader, WireRequest } from "./wire";
+import {
+  PlainWire,
+  chunkModules,
+  fill,
+  manualFrames,
+  manualPollClock,
+} from "./test-doubles";
+import type { Outcome, StreamReader } from "./wire";
 
 interface Dispatched {
   event: string;
@@ -172,7 +178,7 @@ function harness(
   const calls: RequestInit[] = [];
   const navigated: string[] = [];
   const store = new Map<string, string>();
-  const wire = new Wire({
+  const wire = new PlainWire({
     fetch: (_url, init) => {
       calls.push(init);
       return responses.shift()?.() ?? new Promise<Response>(() => undefined);
@@ -197,7 +203,7 @@ function harness(
     dispatched.filter((d) => d.event === name).map((d) => d.detail);
   const respond = (response: Response): number =>
     responses.push(() => Promise.resolve(response));
-  const load = (request: Partial<WireRequest> = {}): Promise<Outcome> =>
+  const load = (request: Partial<PartialRequest> = {}): Promise<Outcome> =>
     wire.fetch({ url: "/p/", zone: "z", ...request });
   const accept = (index: number): string | null =>
     new Headers(calls[index]!.headers).get("Accept");

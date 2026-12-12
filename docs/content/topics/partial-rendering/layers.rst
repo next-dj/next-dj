@@ -14,6 +14,8 @@ Intercepting modals
 -------------------
 
 A ``data-next-layer`` link opens a modal over the current view and pushes the real URL of the modal body.
+A relative href resolves once at the click against the page that holds the link, as a plain link does, and the push and the body GET both use that URL.
+A link to another origin opens no layer, and the browser follows it as a plain link.
 The pushed URL is the real address of the body rather than a masked URL of the page beneath it.
 A refresh or a shared link resolves that URL as its own standalone page through its own ``page.py``, and Back closes the top layer.
 By default the client router takes a plain link to an intercepted page to the target page, so an intercept opens over the current view only from a ``data-next-layer`` link, see :ref:`topics-file-router-intercepts`.
@@ -292,6 +294,8 @@ A layer loads a zone, so an href that names no zone has nowhere to mount its con
 To open a page in a layer, wrap the page content in a zone and pass the zone name.
 The href is validated same-site like every navigation sink.
 A cross-site value raises ``CrossSiteHrefError``.
+A relative href resolves against the page the form was rendered on, the layer page for a form in a layer body, and the operation carries the absolute path.
+A relative href on a POST that carries no form origin raises ``RelativeHrefError``.
 
 The client ``data-next-layer="record"`` opener and the server ``layer_open(href, zone)`` do the same work.
 Both load a page zone into a layer.

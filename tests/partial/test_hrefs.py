@@ -2,7 +2,12 @@ import pytest
 from django.test import RequestFactory
 
 from next.partial.hrefs import local_path, same_site, web
-from tests.support.cases.hrefs import SAFE_HREFS, UNSAFE_HREFS, HrefCase
+from tests.support.cases.hrefs import (
+    HOSTED_HREFS,
+    HOSTLESS_HREFS,
+    UNSAFE_HREFS,
+    HrefCase,
+)
 
 
 @pytest.fixture()
@@ -12,13 +17,15 @@ def page_request(rf: RequestFactory):
 
 
 class TestWeb:
-    """`web` admits an http or https URL or a relative path and nothing else."""
+    """`web` admits an http or https URL that names its host and nothing else."""
 
-    @pytest.mark.parametrize("case", SAFE_HREFS, ids=lambda case: case.id)
+    @pytest.mark.parametrize("case", HOSTED_HREFS, ids=lambda case: case.id)
     def test_a_web_href_passes(self, case: HrefCase) -> None:
         assert web(case.href)
 
-    @pytest.mark.parametrize("case", UNSAFE_HREFS, ids=lambda case: case.id)
+    @pytest.mark.parametrize(
+        "case", [*UNSAFE_HREFS, *HOSTLESS_HREFS], ids=lambda case: case.id
+    )
     def test_an_unsafe_href_is_refused(self, case: HrefCase) -> None:
         assert not web(case.href)
 

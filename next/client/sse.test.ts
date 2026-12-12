@@ -8,8 +8,7 @@ import type {
   StreamMeta,
   VisibilityAdapter,
 } from "./sse";
-import { manualVisibility, chunkModules } from "./test-doubles";
-import { Wire } from "./wire";
+import { PlainWire, manualVisibility, chunkModules } from "./test-doubles";
 import { createCsrf } from "./csrf";
 import type { Envelope } from "./apply";
 import { CONTENT_TYPE, HEADER_REQUEST_ID } from "./protocol";
@@ -1085,7 +1084,7 @@ describe("createSse", () => {
     sse.scan(document);
     const envelopeBody = '{"version":"v1","ops":[],"assets":[],"form":null}';
     const sent: Headers[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async (_url, init) => {
         sent.push(new Headers(init.headers));
         return new Response(envelopeBody, {
@@ -1113,7 +1112,7 @@ describe("createSse", () => {
     const { adapter, opened } = mockSource();
     const sse = makeSse(adapter, manualVisibility());
     sse.scan(document);
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: () => Promise.reject(new Error("no HTTP fallback")),
       navigate: () => undefined,
       dispatch: () => undefined,

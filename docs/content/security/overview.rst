@@ -200,13 +200,18 @@ Server-authored redirects
 A partial response can drive a full client navigation with the ``visit`` verb.
 The default ``redirect(href)`` admits a path the origin rule accepts and tests any other href with :func:`django.utils.http.url_has_allowed_host_and_scheme` against the host and scheme of the request in flight, so it cannot leave the site and raises ``CrossSiteHrefError`` when it would.
 The origin rule comes first so a same-site path longer than Django's 2048-character URL cap still passes, up to the 16384-character origin cap.
+An admitted href resolves into an absolute path against the page the form was rendered on for a POST and against the request URL for a GET.
+A leading run of slashes or backslashes folds into one, so the visit never reads as a protocol-relative URL.
+A same-site URL whose scheme differs from the scheme of the request stays whole, so an ``https`` target never lands on ``http``.
+A relative href on a request other than GET or HEAD that posts no origin page raises ``RelativeHrefError``.
+A handler redirect with a relative ``Location`` resolves the way the browser resolves it, against the posted origin or else the request URL.
 The ``external=True`` flag promotes the navigation to a full visit and bypasses that same-host check, which is what an OAuth or a payment-gateway handoff needs.
 
 The flag trusts the caller to author the href.
 Pass only a server-controlled destination through it, never a value derived from URL, query, or form input.
 A user-supplied href behind ``external=True`` turns the page into an open redirect, the same risk Django guards against in :doc:`its login next-page handling <django:topics/auth/default>`.
 The rule mirrors the plain ``HttpResponseRedirect`` case above.
-A visit only takes an ``http`` or ``https`` URL or a relative path, so ``redirect(external=True)`` raises ``UnsafeHrefError`` for a ``javascript:`` or ``data:`` href and for one that parses as no URL, such as ``https://[::1``, and the client drops one a response carries.
+An external visit only takes an ``http`` or ``https`` URL that names its host, so ``redirect(external=True)`` raises ``UnsafeHrefError`` for a relative path, for a ``javascript:`` or ``data:`` href, and for one that parses as no URL, such as ``https://[::1``, and the client drops one a response carries.
 A redirect response with such a ``Location`` raises it too wherever the framework packs it into a visit, on a form action and on a navigation whose redirect clears the router or rotates the CSRF token, answered as a 400 like Django's own ``DisallowedRedirect``, logged on ``django.security.UnsafeHrefError``.
 Validate or whitelist any destination that traces back to a request value before it reaches the patch.
 

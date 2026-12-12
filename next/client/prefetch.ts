@@ -616,9 +616,7 @@ export function createPrefetch(
 
   // A layer takes the answer held for its link, or fetches as it would without one.
   host.serve("take", (href, zone) => {
-    const target = asUrl(href, doc.baseURI);
-    if (target === undefined) return undefined;
-    const url = requestId(target.href, zone);
+    const url = requestId(href, zone);
     const found = takeAnswer(url, claimPress(url));
     return (
       found &&

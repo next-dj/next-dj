@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createForms } from "./forms";
+import { resolved } from "./test-doubles";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -20,7 +21,7 @@ it("debounces on the platform clock and writes the bar through the history", () 
   input.dispatchEvent(new Event("input", { bubbles: true }));
   expect(fetch).not.toHaveBeenCalled();
   vi.advanceTimersByTime(50);
-  expect(fetch).toHaveBeenCalledWith({ url: "/list/?q=a", zone: "list" });
+  expect(fetch).toHaveBeenCalledWith({ url: resolved("/list/?q=a"), zone: "list" });
   expect(location.pathname + location.search).toBe("/list/?q=a");
   detach();
 });
@@ -113,7 +114,10 @@ it("leaves the address of another page alone for a form that outlived its own", 
   input.dispatchEvent(new Event("input", { bubbles: true }));
   detach();
   expect(location.pathname + location.search).toBe("/about/");
-  expect(fetch).toHaveBeenCalledWith({ url: "/products/?q=abc", zone: "grid" });
+  expect(fetch).toHaveBeenCalledWith({
+    url: resolved("/products/?q=abc"),
+    zone: "grid",
+  });
 });
 
 it("writes the address of the page that owns the form, a layer over another page", () => {
@@ -131,5 +135,49 @@ it("writes the address of the page that owns the form, a layer over another page
   const detach = forms.install(document);
   document.querySelector("input")!.dispatchEvent(new Event("input", { bubbles: true }));
   detach();
-  expect(replace).toHaveBeenCalledWith("/sheet/?q=");
+  expect(replace).toHaveBeenCalledWith(resolved("/sheet/?q="));
 });
+
+it.each([
+  ["//host.example/list/", `${location.protocol}//host.example/list/?q=a`],
+  ["https://host.example/list/", "https://host.example/list/?q=a"],
+])(
+  "filters to the action %j as the browser resolves it, the bar left alone",
+  (action, url) => {
+    history.replaceState(null, "", "/list/");
+    document.body.innerHTML =
+      `<form action="${action}" data-next-target="list">` +
+      '<input name="q" value="a" data-next-trigger="input"></form>';
+    const fetch = vi.fn();
+    const replace = vi.fn();
+    const forms = createForms({
+      fetch,
+      abort: vi.fn(),
+      history: { push: vi.fn(), replace },
+    });
+    const detach = forms.install(document);
+    document
+      .querySelector("input")!
+      .dispatchEvent(new Event("input", { bubbles: true }));
+    detach();
+    expect(fetch).toHaveBeenCalledWith({ url, zone: "list" });
+    expect(replace).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/list/");
+  },
+);
+
+it.each(["https://[::1", "http://exa mple.com/"])(
+  "sends no validation for a form whose action %j parses as no URL",
+  (action) => {
+    document.body.innerHTML =
+      `<form action="${action}" data-next-action="u" data-next-validate>` +
+      '<input name="title"></form>';
+    const fetch = vi.fn();
+    const detach = createForms({ fetch, abort: vi.fn() }).install(document);
+    document
+      .querySelector("input")!
+      .dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+    detach();
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);

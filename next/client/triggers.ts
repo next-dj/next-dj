@@ -32,8 +32,12 @@ import {
   isBusy,
   matching,
   newId,
+  actionUrl,
+  linkUrl,
+  pageKey,
+  resolveUrl,
 } from "./protocol";
-import type { Diagnostics, WireTransport } from "./protocol";
+import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
 import type { VisibilityAdapter } from "./sse";
 import type { Clock } from "./wire";
 
@@ -54,7 +58,7 @@ export type ConfirmAdapter = (text: string) => boolean;
 
 /** A request the triggers hand to the partial fetch. */
 export interface TriggerRequest {
-  url: string;
+  url: PageUrl;
   method?: string;
   uid?: string;
   zone?: string;
@@ -67,6 +71,9 @@ export interface TriggerRequest {
   transport?: WireTransport;
   background?: boolean;
 }
+
+/** A form submit, its url resolved as the browser would, as spelled if unparsable. */
+export type Submission = Omit<TriggerRequest, "url"> & { url: string };
 
 /** The request of a pagination link, the batch it fetches and the zones it fills. */
 export type PageRequest = TriggerRequest & { zone: string };
@@ -116,7 +123,7 @@ export interface Triggers {
   install(doc: Document): () => void;
   // Arm the sentinels and start the polls of a freshly inserted subtree.
   scan(root: ParentNode): void;
-  submission(form: HTMLFormElement, submitter?: Element | null): TriggerRequest;
+  submission(form: HTMLFormElement, submitter?: Element | null): Submission;
   /** Carry the pending marks of a form through one send, the submit events around it. */
   pending<T extends { status: string } | void>(
     form: HTMLFormElement,
@@ -186,8 +193,11 @@ export function createTriggers(deps: TriggerDeps): Triggers {
   function paginate(el: Element, zone: string): Sent {
     const href = el.getAttribute("href");
     if (href === null || href === "") return;
+    // Resolved as the link is read, since a pager may push before a retry sends it.
+    const url = linkUrl(href, doc);
+    if (url === undefined) return;
     const merge = String(el.getAttribute(ATTR_MERGE));
-    const request = { url: href, zone, headers: { [HEADER_MERGE]: merge } };
+    const request = { url, zone, headers: { [HEADER_MERGE]: merge } };
     return deps.page ? deps.page(el, request) : deps.fetch(request);
   }
 
@@ -204,8 +214,12 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       return;
     // Intercept as a partial mutation under the lock of the form instance. Without the
     // runtime the form posts natively, so this is the enhancement, never the only path.
+    const submitted = submission(form, submitter);
+    // An unparsable action is left to the browser, which sends nothing.
+    const url = linkUrl(submitted.url, doc);
+    if (url === undefined) return;
     event.preventDefault();
-    const request = submission(form, submitter);
+    const request = { ...submitted, url };
     if (!deps.locked?.(request))
       void pending<{ status: string } | void>(form, submitter ?? null, () =>
         deps.fetch(request),
@@ -243,16 +257,15 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     }
   }
 
-  function submission(
-    form: HTMLFormElement,
-    submitter?: Element | null,
-  ): TriggerRequest {
+  function submission(form: HTMLFormElement, submitter?: Element | null): Submission {
     // A submit cancels its own validation, the debounce armed on blur as much as the
     // request already sent, so no late answer morphs the form over this response.
     forms?.cancel(form);
     // The pressed button's formaction overrides the form's, as on a native submit.
-    const url =
-      submitter?.getAttribute("formaction") ?? form.getAttribute("action") ?? here();
+    const raw =
+      submitter?.getAttribute("formaction") ?? form.getAttribute("action") ?? "";
+    // An unparsable action stays as it is spelled, which its sender refuses.
+    const url = actionUrl(raw, doc) ?? raw;
     const body = new FormData(form);
     // A native submit carries the pressed button, so replay its name onto the body.
     const name = submitter?.getAttribute("name") ?? "";
@@ -264,7 +277,8 @@ export function createTriggers(deps: TriggerDeps): Triggers {
     return {
       url,
       method: "POST",
-      uid: form.getAttribute(ATTR_ACTION) ?? url,
+      // Without an action uid the lock is the page posted to, keyed as every page is.
+      uid: form.getAttribute(ATTR_ACTION) ?? pageKey(url, doc),
       ...sender(form),
       ...(zone !== null ? { zone } : {}),
       ...(key !== null ? { key } : {}),
@@ -362,7 +376,10 @@ export function createTriggers(deps: TriggerDeps): Triggers {
       clock,
       visibility,
       pageUrl,
-      fetch: (url, zone) => void deps.fetch({ url, zone, background: true }),
+      fetch: (page, zone) => {
+        const url = resolveUrl(page, doc);
+        if (url !== undefined) void deps.fetch({ url, zone, background: true });
+      },
     });
     for (const el of els) poller.start(el);
   }

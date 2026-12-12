@@ -1,16 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Wire } from "./wire";
 import { createCsrf } from "./csrf";
 import type { CsrfMint } from "./csrf";
 import { lazyChunk } from "./chunks";
-import type {
-  CsrfPayload,
-  CsrfSource,
-  EnvelopeOptions,
-  Reply,
-  WireDeps,
-  WireRequest,
-} from "./wire";
+import type { CsrfPayload, CsrfSource, EnvelopeOptions, Reply, WireDeps } from "./wire";
+import type { PartialRequest } from "./partial";
 import { createGuard } from "./assets";
 import type { SessionStore } from "./assets";
 import type { Envelope } from "./apply";
@@ -22,7 +15,7 @@ import {
   currentUrl,
   stamped,
 } from "./protocol";
-import { chunkModules } from "./test-doubles";
+import { PlainWire, chunkModules, resolved } from "./test-doubles";
 
 // Isolated per harness so the navigate-once flag never leaks through jsdom storage.
 const LEFT = "next:left";
@@ -82,7 +75,7 @@ function makeWire(
   const options: EnvelopeOptions[] = [];
   const calls: { url: string; init: RequestInit }[] = [];
   const session = opts.session ?? memorySession();
-  const wire = new Wire({
+  const wire = new PlainWire({
     fetch: (url, init) => {
       calls.push({ url, init });
       return responder(url, init);
@@ -358,7 +351,7 @@ describe("Wire classification", () => {
 
   it("reports an envelope the handler rejects as a parse error with its body", async () => {
     const dispatched: { event: string; detail: Record<string, unknown> }[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => envelopeResponse("{}"),
       guard: createGuard(memorySession()),
       dispatch: (event, detail) => dispatched.push({ event, detail }),
@@ -539,7 +532,7 @@ describe("Wire non-envelope navigate-once", () => {
   it("builds its own guard over the session store when it is handed none", async () => {
     sessionStorage.clear();
     const navigate = vi.fn();
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => html("/login/"),
       navigate,
       dispatch: () => undefined,
@@ -588,7 +581,7 @@ describe("Wire access refusals", () => {
     "reports a %i zone GET and then navigates to the refused page",
     async (status) => {
       const log: unknown[] = [];
-      const wire = new Wire({
+      const wire = new PlainWire({
         fetch: async () => refusal(status, "/orders/"),
         navigate: (url) => log.push({ navigate: url }),
         guard: createGuard(memorySession()),
@@ -721,7 +714,7 @@ describe("Wire outcomes", () => {
 
   function applying(applied: { ok: boolean; stale?: boolean }) {
     let active = true;
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
       navigate: () => undefined,
       guard: createGuard(memorySession()),
@@ -1216,7 +1209,7 @@ describe("Wire abortable validation", () => {
     expect(h.calls).toEqual([]);
     expect(h.dispatched[0]).toMatchObject({
       event: "partial:error",
-      detail: { kind: "csrf", url: "/f/" },
+      detail: { kind: "csrf", url: resolved("/f/") },
     });
   });
 
@@ -1364,7 +1357,7 @@ describe("Wire before-request", () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ url: "/list/", zone: "z" });
     const ev = h.dispatched.find((d) => d.event === "partial:before-request");
-    expect(ev!.detail.url).toBe("/list/");
+    expect(ev!.detail.url).toBe(resolved("/list/"));
     expect(ev!.detail.method).toBe("GET");
     expect(ev!.detail.kind).toBe("zone");
   });
@@ -1385,7 +1378,7 @@ describe("Wire echo request id", () => {
     const remembered: string[] = [];
     const forgotten: string[] = [];
     const calls: { init: RequestInit }[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: (url, init) => {
         calls.push({ init });
         return responder(url, init);
@@ -1578,13 +1571,6 @@ describe("Wire same-origin targets", () => {
     expect(h.calls[0]!.init.mode).toBe("same-origin");
   });
 
-  it("resolves a relative url against the document base", async () => {
-    window.history.replaceState(null, "", `${location.origin}//attacker.example/x/`);
-    const h = makeWire(async () => envelopeResponse(ENVELOPE));
-    await h.wire.fetch({ url: "?page=2", zone: "list" });
-    expect(h.calls[0]!.url).toBe(`${location.origin}//attacker.example/x/?page=2`);
-  });
-
   it("keeps a backslash path on the page's origin", async () => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ url: "/\\attacker.example/x/", zone: "z" });
@@ -1592,20 +1578,43 @@ describe("Wire same-origin targets", () => {
   });
 
   it.each([
-    "https://attacker.example/x/",
-    "\\\\attacker.example/x/",
-    " //attacker.example/x/",
-    "http://[",
-  ])("refuses %j without a request", async (url) => {
+    ["https://attacker.example/x/", "https://attacker.example/x/"],
+    ["\\\\attacker.example/x/", `${location.protocol}//attacker.example/x/`],
+    [" //attacker.example/x/", `${location.protocol}//attacker.example/x/`],
+  ])("refuses %j without a request", async (url, refused) => {
     const h = makeWire(async () => envelopeResponse(ENVELOPE));
     await h.wire.fetch({ url, method: "POST", uid: "u", zone: "z" });
     expect(h.calls).toHaveLength(0);
     expect(h.envelopes).toHaveLength(0);
     const err = h.dispatched.find((d) => d.event === "partial:error");
     expect(err!.detail.kind).toBe("network");
-    expect(err!.detail.url).toBe(url);
+    expect(err!.detail.url).toBe(refused);
+    expect(err!.detail.error).toEqual(new Error("cross-origin request refused"));
     expect(h.dispatched.some((d) => d.event === "partial:before-request")).toBe(false);
   });
+
+  it.each(["http://[", "https://[::1"])(
+    "refuses the unparsable %j as it refuses a foreign one",
+    async (url) => {
+      const h = makeWire(async () => envelopeResponse(ENVELOPE));
+      const outcome = await h.wire.refuse({ url, zone: "z" });
+      const error = {
+        kind: "network",
+        url,
+        error: new Error("invalid URL"),
+        zones: ["z"],
+      };
+      expect(outcome).toEqual({ status: "error", applied: false, error });
+      expect(h.calls).toHaveLength(0);
+      expect(h.dispatched).toEqual([
+        { event: "partial:error", detail: error },
+        {
+          event: "partial:settled",
+          detail: { zones: ["z"], boundaries: [], status: "error" },
+        },
+      ]);
+    },
+  );
 
   it("leaves the in-flight GET of a queue alive when a refused one names it", async () => {
     let release: (response: Response) => void = () => undefined;
@@ -1626,7 +1635,7 @@ describe("Wire same-origin targets", () => {
 });
 
 describe("Wire WebSocket tunnel", () => {
-  const post: WireRequest = {
+  const post: PartialRequest = {
     url: "/_next/form/u1/",
     method: "POST",
     uid: "u1",
@@ -1690,8 +1699,8 @@ describe("Wire WebSocket tunnel", () => {
     expect(tunneled.dispatched).toEqual(fetched.dispatched);
   });
 
-  const unmarked: WireRequest = { url: post.url, method: "POST", body: "a=1" };
-  it.each<[string, WireRequest]>([
+  const unmarked: PartialRequest = { url: post.url, method: "POST", body: "a=1" };
+  it.each<[string, PartialRequest]>([
     ["an unmarked POST", unmarked],
     ["a marked GET", { url: "/list/", transport: "any" }],
     ["a POST marked for HTTP", { ...post, transport: "http" }],
@@ -1727,7 +1736,12 @@ describe("Wire WebSocket tunnel", () => {
     expect(h.dispatched.filter((d) => d.event === "partial:error")).toEqual([
       {
         event: "partial:error",
-        detail: { kind: "undelivered", url: post.url, reason: "closed", zones: [] },
+        detail: {
+          kind: "undelivered",
+          url: resolved(post.url),
+          reason: "closed",
+          zones: [],
+        },
       },
     ]);
     await h.wire.fetch(post);
@@ -1766,7 +1780,7 @@ describe("Wire WebSocket tunnel", () => {
         event: "partial:error",
         detail: {
           kind: "undelivered",
-          url: post.url,
+          url: resolved(post.url),
           reason: "http_only",
           zones: [],
         },
@@ -1822,7 +1836,7 @@ describe("Wire WebSocket tunnel", () => {
           refuse = reject;
         }),
     });
-    const validation: WireRequest = {
+    const validation: PartialRequest = {
       url: post.url,
       method: "POST",
       transport: "any",
@@ -1839,7 +1853,7 @@ describe("Wire WebSocket tunnel", () => {
 });
 
 describe("Wire request deadline", () => {
-  const mutation: WireRequest = { url: "/_next/form/u/", method: "POST", uid: "u" };
+  const mutation: PartialRequest = { url: "/_next/form/u/", method: "POST", uid: "u" };
   // A transport that never answers and ignores the abort signal, the worst case.
   const stalled = (): Promise<Response> => new Promise<Response>(() => undefined);
   const errors = (h: Harness) =>
@@ -1862,7 +1876,7 @@ describe("Wire request deadline", () => {
     const outcome = await sent;
     expect(outcome).toMatchObject({
       status: "error",
-      error: { kind: "timeout", url: "/_next/form/u/" },
+      error: { kind: "timeout", url: resolved("/_next/form/u/") },
     });
     expect((outcome.error as { error: Error }).error.name).toBe("TimeoutError");
     expect(errors(h)).toHaveLength(1);
@@ -1929,7 +1943,7 @@ describe("Wire request deadline", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(sent).resolves.toMatchObject({
       status: "error",
-      error: { kind: "timeout", url: "/feed/" },
+      error: { kind: "timeout", url: resolved("/feed/") },
     });
   });
 
@@ -1968,7 +1982,7 @@ describe("Wire request deadline", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(sent).resolves.toMatchObject({
       status: "error",
-      error: { kind: "csrf", url: mutation.url },
+      error: { kind: "csrf", url: resolved(mutation.url) },
     });
     expect(h.calls).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -1990,14 +2004,14 @@ describe("Wire request deadline", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(first).resolves.toMatchObject({
       status: "error",
-      error: { kind: "csrf", url: mutation.url },
+      error: { kind: "csrf", url: resolved(mutation.url) },
     });
 
     const second = h.wire.fetch({ ...mutation, uid: "u1" });
     await vi.advanceTimersByTimeAsync(30_000);
     await expect(second).resolves.toMatchObject({
       status: "error",
-      error: { kind: "csrf", url: mutation.url },
+      error: { kind: "csrf", url: resolved(mutation.url) },
     });
     expect(mints).toBe(2);
     expect(h.calls).toHaveLength(0);
@@ -2037,7 +2051,7 @@ describe("Wire request deadline", () => {
 
     await expect(first).resolves.toMatchObject({
       status: "error",
-      error: { kind: "csrf", url: "/first/" },
+      error: { kind: "csrf", url: resolved("/first/") },
     });
     expect(tokenSignal?.aborted).toBe(false);
 
@@ -2084,7 +2098,7 @@ describe("Wire request deadline", () => {
 
   it("forgets the echo id of a mutation that timed out, as it may have committed", async () => {
     const forgotten: string[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: stalled,
       dispatch: () => undefined,
       onEnvelope: async (raw) => ({ envelope: raw as Envelope, ok: true }),
@@ -2108,7 +2122,7 @@ describe("Wire race guards", () => {
     const state = { active: true };
     const dispatched: string[] = [];
     const envelopes: unknown[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: responder,
       navigate: () => undefined,
       guard: createGuard(memorySession()),
@@ -2152,7 +2166,7 @@ describe("Wire race guards", () => {
 
   it("drops a request its queue was aborted from the before-request listener", async () => {
     const fetched: AbortSignal[] = [];
-    const ref: { wire?: Wire } = {};
+    const ref: { wire?: PlainWire } = {};
     const g = guarded(
       (...args: unknown[]) => (
         fetched.push((args as [string, RequestInit])[1].signal!),
@@ -2339,7 +2353,7 @@ describe("Wire busy zones", () => {
 
   it("is clear by the time partial:settled fires", async () => {
     const seen: boolean[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
       guard: createGuard(memorySession()),
       dispatch: (event) => event === "partial:settled" && seen.push(busy("a")),
@@ -2627,7 +2641,7 @@ describe("Wire zone names", () => {
   it("fires no partial:settled once the runtime is no longer active", async () => {
     let active = true;
     const dispatched: string[] = [];
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => {
         active = false;
         return envelopeResponse(ENVELOPE);
@@ -2763,7 +2777,7 @@ describe("Wire state marking", () => {
       resolveZone,
       timeout: 0,
     });
-    const poll = new Wire({
+    const poll = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
       guard: createGuard(memorySession()),
       dispatch: () => undefined,
@@ -2841,7 +2855,7 @@ describe("Wire state marking", () => {
 
   it("keeps the error kind a reply wrote onto the zone", async () => {
     document.body.innerHTML = '<div data-next-zone="a" data-next-state="idle"></div>';
-    const wire = new Wire({
+    const wire = new PlainWire({
       fetch: async () => envelopeResponse(ENVELOPE),
       guard: createGuard(memorySession()),
       dispatch: () => undefined,

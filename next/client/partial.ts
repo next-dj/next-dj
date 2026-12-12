@@ -64,17 +64,20 @@ import {
   currentUrl,
   fire,
   isBusy,
+  linkUrl,
   markBusy,
   matching,
   now,
+  pageKey,
   requestTimeout,
+  resolveUrl,
   rest,
   rested,
   stamped,
   uid,
   webUrl,
 } from "./protocol";
-import type { Diagnostics, WireTransport } from "./protocol";
+import type { Diagnostics, PageUrl, WireTransport } from "./protocol";
 import type { StreamMeta } from "./stream";
 
 /** The core seams the applier and the fetch layer read from. */
@@ -143,10 +146,13 @@ export interface SubmitAction {
   from?: Element;
 }
 
+/** A request as a caller spells it, its url resolved against the page on the call. */
+export type PartialRequest = Omit<WireRequest, "url"> & { url: string };
+
 /** The public `Next.partial` surface. */
 export interface PartialSurface {
   apply(raw: unknown, options?: ApplyOptions): Envelope;
-  fetch(request: WireRequest | Element): Promise<Outcome>;
+  fetch(request: PartialRequest | Element): Promise<Outcome>;
   submit(target: HTMLFormElement | SubmitAction): Promise<Outcome>;
   defineOp(name: string, handler: OpHandler): void;
   parseHook(contentType: string, hook: ParseHook): void;
@@ -237,6 +243,8 @@ export function createPartial(deps: PartialDeps): Runtime {
   let wsTransport: SocketTransport | undefined;
   // The adapters configured last, which a rebuilt bridge or wire takes.
   let configured: PartialAdapters | undefined;
+  // The document the listeners and the wire run on, the one a caller's url resolves on.
+  let shown = document;
   // The request ids sent before the bridge is built. A stream that opens once its
   // chunk lands can still carry their echoes, so the bridge takes them over.
   let unbridged: string[] = [];
@@ -369,7 +377,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       navigate: () => navigate,
       assets: () => assets,
       mount: { run: runMount },
-      refresh: (request) => void wire.fetch(request),
+      refresh: (request) => void send(request),
       here: () => currentUrl(adapters?.document ?? document),
       slot: (target) => handlers.slot?.(target),
       rotate: (token) => surface.setCsrf(token),
@@ -390,7 +398,7 @@ export function createPartial(deps: PartialDeps): Runtime {
           navigation,
           fetch: (request: WireRequest) => wire.fetch(request),
           abort: (key: string) => wire.abort(key),
-          take: (href: string, zone: string) => handlers.take?.(href, zone),
+          take: (href: PageUrl, zone: string) => handlers.take?.(href, zone),
           mark: markBusy,
         }),
       popped: () => navigation.popped(() => undefined),
@@ -443,7 +451,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       // A stream event carries no dirty snapshot, so the server value wins.
       apply: (raw: unknown, page: string) => void applier.apply(raw, { owner: page }),
       parse: (body: string) => wire.parseStream(contentType, body),
-      fetch: (request: WireRequest) => wire.fetch(request),
+      fetch: (request: { url: string; zone: string }) => send(request),
       cancel: (request: { url: string; zone: string }) =>
         wire.abort(wire.zoneKey(request.url, request.zone)),
       dispatch: announce(adapters),
@@ -488,6 +496,12 @@ export function createPartial(deps: PartialDeps): Runtime {
     return made;
   }
 
+  // Resolves a url as it is read, a form's as markup, refusing one that parses as none.
+  function send(request: PartialRequest, resolve = resolveUrl): Promise<Outcome> {
+    const url = resolve(request.url, shown);
+    return url === undefined ? wire.refuse(request) : wire.fetch({ ...request, url });
+  }
+
   function fields(data: SubmitAction["data"], origin: string): FormData {
     const body = new FormData();
     for (const [name, value] of data instanceof FormData
@@ -503,7 +517,7 @@ export function createPartial(deps: PartialDeps): Runtime {
       return applier.apply(raw, options);
     },
     fetch(request) {
-      if (!(request instanceof Element)) return wire.fetch(request);
+      if (!(request instanceof Element)) return send(request);
       const served = handlers.fetch;
       if (served) return served(request);
       // An element is fetched by the boundaries bundle, which this page did not load.
@@ -513,17 +527,17 @@ export function createPartial(deps: PartialDeps): Runtime {
     async submit(target) {
       if (target instanceof HTMLFormElement)
         return triggers.pending(target, null, () =>
-          wire.fetch({ ...triggers.submission(target), wait: true }),
+          send({ ...triggers.submission(target), wait: true }, linkUrl),
         );
       try {
         const { from, data, ...action } = target;
         const sender = triggers.sender(from);
-        return await wire.fetch({
+        return await send({
           ...action,
           ...sender,
           url: action.action,
           method: "POST",
-          uid: action.action,
+          uid: pageKey(action.action, shown),
           body: fields(data, sender.owner ?? currentUrl(document)),
           wait: action.key === undefined || "latest",
         });
@@ -660,10 +674,10 @@ export function createPartial(deps: PartialDeps): Runtime {
       configured = adapters;
       applier = new Applier(applyDeps(adapters));
       wire = new Wire(wireDeps(adapters));
-      const doc = adapters.document ?? document;
-      detachLayers = layers.install(doc, adapters.popstate ?? defaultPopState());
-      detachTriggers = triggers.install(doc);
-      detachCsrf = csrf.install(doc);
+      shown = adapters.document ?? document;
+      detachLayers = layers.install(shown, adapters.popstate ?? defaultPopState());
+      detachTriggers = triggers.install(shown);
+      detachCsrf = csrf.install(shown);
     };
     surface._reset = () => {
       wireGeneration += 1;

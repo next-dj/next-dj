@@ -16,6 +16,7 @@ import {
   LESS_SUFFIX,
   MORE_SUFFIX,
   RESTORE_PARAM,
+  absolute,
   asUrl,
 } from "./protocol";
 import type { Outcome } from "./wire";
@@ -116,7 +117,7 @@ export function createMore(
     const list = listOf(target);
     const less = pages(target, LESS_SUFFIX);
     const param = link.getAttribute(ATTR_PARAM) ?? "page";
-    const token = asUrl(request.url, location.href)?.searchParams.get(param);
+    const token = new URL(request.url).searchParams.get(param);
     if ((!less && !pages(target, MORE_SUFFIX)) || typeof token !== "string")
       return partial.fetch(request);
     // Read before the send, as the answer may morph this link into the next one.
@@ -148,7 +149,7 @@ export function createMore(
       url.searchParams.set(param, token);
       // The value names the pager, so the server reads back that pager alone.
       url.searchParams.set(RESTORE_PARAM, param);
-      amend(url.pathname + url.search + url.hash, mode === "replace" ? mode : "push");
+      amend(absolute(url), mode === "replace" ? mode : "push");
     }
     if (limit > 0) prune(zone, list, param, limit);
     return outcome;

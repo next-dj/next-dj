@@ -20,9 +20,10 @@ import {
   fire,
   isRecord,
   matching,
+  resolveUrl,
   webUrl,
 } from "./protocol";
-import type { DevFlag, Diagnostics, PartialError } from "./protocol";
+import type { DevFlag, Diagnostics, PageUrl, PartialError } from "./protocol";
 import type { Navigate } from "./wire";
 
 export interface Target {
@@ -229,7 +230,7 @@ export interface LayerBridge {
   resolveZone(name: string, root: ParentNode, page?: string): Element | null;
   resolveSelector(selector: string, root: ParentNode): Element | null;
   urlFor(el: Element): string;
-  open(opener: null, href?: string, zone?: string): unknown;
+  open(opener: null, href?: PageUrl, zone?: string): unknown;
   close(detail: { result?: unknown; dismiss?: boolean; reason?: string }): void;
   head(patch: HeadPatch, page?: string): void;
   toast(text: string, variant: string): Element;
@@ -237,8 +238,8 @@ export interface LayerBridge {
 
 /** The history seam the navigation writes through, injectable for the jsdom harness. */
 export interface HistoryAdapter {
-  push(href: string, state?: unknown): void;
-  replace(href: string, state?: unknown): void;
+  push(href: PageUrl, state?: unknown): void;
+  replace(href: PageUrl, state?: unknown): void;
 }
 
 /** The asset and version bridge the applier consults around the ops. */
@@ -535,7 +536,8 @@ export class Applier {
     // builder enforces, so the malformed op stays a no-op.
     "layer.open"(applier, patch) {
       if (patch.href !== undefined && patch.zone === undefined) return;
-      applier.#layers()?.open(null, patch.href, patch.zone);
+      const href = patch.href === undefined ? undefined : applier.#url(patch.href);
+      applier.#layers()?.open(null, href, patch.zone);
     },
     "layer.close"(applier, patch) {
       // Only an explicit close patch reaches the stack, so a validation error, which
@@ -556,7 +558,7 @@ export class Applier {
     url(applier, patch, state) {
       if (patch.href === undefined) return;
       const action = patch.action === "replace" ? "replace" : "push";
-      state.intents.push({ href: patch.href, action });
+      state.intents.push({ href: applier.#url(patch.href), action });
     },
     // A redirect is a hard navigation, not a history push. The same seam carries
     // an external redirect, the client does not branch on the external flag. Only an
@@ -929,6 +931,13 @@ export class Applier {
     for (const template of root.querySelectorAll("template")) {
       this.#neutraliseScripts(template.content, target);
     }
+  }
+
+  // Resolved as the op runs, before the commit writes its history, else the op fails.
+  #url(href: string): PageUrl {
+    const url = resolveUrl(href, this.#document);
+    if (url === undefined) throw new TypeError(`invalid URL ${href}`);
+    return url;
   }
 
   #bounds(target: Target | undefined): Bounds | undefined {

@@ -15,6 +15,7 @@ import {
   defaultVisibility,
   defaultWebSocket,
 } from "./adapters";
+import { resolved } from "./test-doubles";
 
 type Listener = (event: { data: string }) => void;
 
@@ -71,24 +72,24 @@ describe("the history seam", () => {
   it("pushes and replaces an entry on the origin of the page", () => {
     const adapter = defaultHistory();
     const before = history.length;
-    adapter.push("/a/?q=1", { key: "a" });
+    adapter.push(resolved("/a/?q=1"), { key: "a" });
     expect(history.length).toBe(before + 1);
     expect(location.pathname + location.search).toBe("/a/?q=1");
     expect(history.state).toEqual({ key: "a" });
-    adapter.replace("//b.example/c/");
+    adapter.replace(resolved("//b.example/c/"));
     expect(history.length).toBe(before + 1);
     expect(location.href).toBe(`${location.origin}//b.example/c/`);
     expect(history.state).toBeNull();
-    adapter.push("/d/");
+    adapter.push(resolved("/d/"));
     expect(history.state).toBeNull();
-    adapter.replace("/e/", { key: "e" });
+    adapter.replace(resolved("/e/"), { key: "e" });
     expect(history.state).toEqual({ key: "e" });
   });
 
   it("leaves an address off the origin for the browser to refuse", () => {
     const adapter = defaultHistory();
-    expect(() => adapter.push("https://other.example/x/")).toThrow();
-    expect(() => adapter.replace("https://other.example/x/")).toThrow();
+    expect(() => adapter.push(resolved("https://other.example/x/"))).toThrow();
+    expect(() => adapter.replace(resolved("https://other.example/x/"))).toThrow();
     expect(location.pathname).toBe("/");
   });
 

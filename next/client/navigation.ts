@@ -5,8 +5,8 @@
 import { defaultHistory, defaultReload } from "./adapters";
 import type { HistoryAdapter } from "./apply";
 import { normTitle } from "./head";
-import { currentUrl, entry, fire, uid } from "./protocol";
-import type { PartialError } from "./protocol";
+import { absolute, currentUrl, entry, fire, uid } from "./protocol";
+import type { PageUrl, PartialError } from "./protocol";
 
 export type NavigationAction = "push" | "replace" | "pop" | "none";
 
@@ -24,7 +24,7 @@ export interface NavigatedDetail extends NavigationState {
 
 /** One history write, from a url op or a layer open. */
 export interface Intent {
-  href: string;
+  href: PageUrl;
   action: "push" | "replace";
 }
 
@@ -46,12 +46,12 @@ export interface Navigation {
    * with the previous URL. Neither write is announced. A push the browser refuses
    * holds nothing and returns undefined.
    */
-  hold(owner: string, href: string, onCommit: () => void): (() => void) | undefined;
+  hold(owner: string, href: PageUrl, onCommit: () => void): (() => void) | undefined;
   begin(): Commit;
   /** A HistoryAdapter whose writes are announced like any other. */
   asHistory(): HistoryAdapter;
   /** Write the address of the page on screen, which no page view announces. */
-  amend(href: string, action: Intent["action"]): void;
+  amend(href: PageUrl, action: Intent["action"]): void;
   /**
    * Run the popstate handling in during, then announce the change as a pop.
    *
@@ -85,7 +85,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
   const reload = deps.reload ?? defaultReload();
   const held = new Map<
     string,
-    { from: NavigationState; back: string; onCommit: () => void }
+    { from: NavigationState; back: PageUrl; onCommit: () => void }
   >();
   // The path last announced. A popstate is measured from it, since the browser has
   // already changed the location.
@@ -171,7 +171,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
   }
 
   // Write and announce now, or add the write to the commit that is already open.
-  function write(href: string, action: Intent["action"]): void {
+  function write(href: PageUrl, action: Intent["action"]): void {
     const commit = frame({ from: current() });
     commit.write({ href, action });
     commit.end();
@@ -183,7 +183,7 @@ export function createNavigation(deps: NavigationDeps): Navigation {
       // The fragment too, so a revert lands on the anchor the page was scrolled to.
       const entry = {
         from: current(),
-        back: currentUrl(doc) + doc.location.hash,
+        back: absolute(new URL(doc.URL)),
         onCommit,
       };
       if (!record({ href, action: "push" }, "layer")) return;

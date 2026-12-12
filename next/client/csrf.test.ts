@@ -385,7 +385,10 @@ describe("a mutation on a page with a deferred token", () => {
     await partial.fetch({ url: "/_next/form/u1/", method: "POST", uid: "u1" });
     expect(calls).toHaveLength(1);
     expect(errors).toEqual([
-      expect.objectContaining({ kind: "csrf", url: "/_next/form/u1/" }),
+      expect.objectContaining({
+        kind: "csrf",
+        url: `${location.origin}/_next/form/u1/`,
+      }),
     ]);
   });
 

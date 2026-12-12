@@ -15,11 +15,12 @@ import {
   ATTR_ZONE,
   HEADER_ORIGIN,
   HEADER_ZONE,
+  absolute,
   currentUrl as pageUrl,
   fire,
   pageKey,
 } from "./protocol";
-import type { markBusy } from "./protocol";
+import type { PageUrl, markBusy } from "./protocol";
 import type { SendAdapter } from "./wire";
 
 const ACCEPTED_ATTR = ATTR_ACCEPTED;
@@ -68,7 +69,7 @@ interface Layer {
   // server resolves the host for an out-of-band render of its zones.
   host: string;
   // The host with its fragment, the address a close restores.
-  back: string;
+  back: PageUrl;
   // The head restored on close, kept current by a meta op of a page under the layer.
   head: Head;
   // Set once a meta op arrived for this layer's own page, so a meta op of a page
@@ -91,14 +92,14 @@ export interface LayerDeps {
   dispatch: (event: string, detail: Record<string, unknown>) => void;
   // The partial fetch, GETs the layer body and the host re-GET on accept.
   fetch: (request: {
-    url: string;
+    url: PageUrl;
     zone: string;
     queue?: string;
     headers?: Record<string, string>;
     send?: SendAdapter | undefined;
   }) => Promise<unknown>;
   // The hand-over of a prefetched layer body, undefined until the prefetch serves it.
-  take?: (href: string, zone: string) => SendAdapter | undefined;
+  take?: (href: PageUrl, zone: string) => SendAdapter | undefined;
   // Abort a queued fetch, so a closed layer drops its body in flight.
   abort?: (key: string) => void;
   document?: Document;
@@ -121,7 +122,7 @@ export interface LayerStack {
   hostFor(el: Element): string | undefined;
   /** Record a new URL for an element's page, true when the address bar shows it. */
   rewrite(el: Element, href: string): boolean;
-  /** Open a layer, building the dialog and zone container before the request. */
+  /** Open a layer, the href resolved against the page as the call reads it. */
   open(opener: HTMLElement | null, href?: string, zone?: string): Promise<void>;
   /** Close the top layer, a result accepts and a dismiss rejects with a reason. */
   close(detail: LayerCloseEvent): void;
@@ -134,7 +135,9 @@ export interface LayerStack {
 }
 
 /** The layers the chunk builds, which the runtime's stack hands every call to. */
-export interface Layers extends Omit<LayerStack, "toast"> {
+export interface Layers extends Omit<LayerStack, "toast" | "open"> {
+  /** Open a layer on a same-origin href, its dialog built before the request. */
+  open(opener: HTMLElement | null, href?: PageUrl, zone?: string): Promise<void>;
   /** Close every layer above the address bar's URL after a popstate. */
   popstate(): void;
   /** Settle the layers an envelope opened, once its ops have filled them. */
@@ -144,6 +147,13 @@ export interface Layers extends Omit<LayerStack, "toast"> {
 }
 
 export type LayersFactory = (deps: LayerDeps) => Layers;
+
+// The page an address names, its fragment dropped as no request carries one.
+function page(href: PageUrl): PageUrl {
+  const url = new URL(href);
+  url.hash = "";
+  return absolute(url);
+}
 
 /** The layer stack over the seams in deps, defaulting each to a platform adapter. */
 export function createLayers(deps: LayerDeps): Layers {
@@ -231,20 +241,21 @@ export function createLayers(deps: LayerDeps): Layers {
     const layer = layerOf(el);
     const page = layer?.pushedUrl ?? basePage();
     if (layer?.committed === false || page !== currentUrl()) return false;
-    if (layer !== undefined) layer.pushedUrl = href;
+    if (layer !== undefined) layer.pushedUrl = pageKey(href, doc);
     return true;
   }
 
   async function open(
     opener: HTMLElement | null,
-    href?: string,
+    href?: PageUrl,
     zone?: string,
   ): Promise<void> {
     // A second open for a busy opener is dropped here, so neither path stacks a modal.
     if (opener?.hasAttribute(ATTR_BUSY) === true) return;
+    // The push keeps the fragment, the page key, the fetch and the prefetch drop it.
     const seed =
       href !== undefined && zone !== undefined
-        ? { href, zone, owner: pageKey(href, doc) }
+        ? { href, zone, owner: pageKey(href, doc), url: page(href) }
         : undefined;
     // A layer for the page the top layer shows shares its history entry, since popstate
     // cannot tell two identical pushes apart. While that page is pending it is dropped.
@@ -263,9 +274,9 @@ export function createLayers(deps: LayerDeps): Layers {
     // The opening page, captured before the request so a later navigation cannot
     // move it. The query is kept, so a filtered host comes back with its filters.
     const host = currentUrl();
-    const back = host + doc.location.hash;
+    const back = absolute(new URL(doc.URL));
     // Taken while the address bar still shows the host the prefetch was asked over.
-    const send = seed && deps.take?.(seed.href, seed.zone);
+    const send = seed && deps.take?.(seed.url, seed.zone);
     // A browser dismiss gesture (Esc, backdrop, dialog form) reaches the same
     // close path as a server dismiss, so the reason flows through one channel.
     const close = dialogAdapter.open(dialog, (reason) => dismissFrom(dialog, reason));
@@ -324,7 +335,7 @@ export function createLayers(deps: LayerDeps): Layers {
       if (seed === undefined) settling.push(settle);
       else {
         await deps.fetch({
-          url: seed.href,
+          url: seed.url,
           zone: seed.zone,
           queue: layer.key,
           headers: { [HEADER_ZONE]: seed.zone, [HEADER_ORIGIN]: host },
@@ -355,7 +366,7 @@ export function createLayers(deps: LayerDeps): Layers {
       // On accept the host page is re-GET for the opener's named zone, so the list
       // under the modal morphs. The host is sent as X-Next-Origin for the server.
       void deps.fetch({
-        url: layer.host,
+        url: page(layer.back),
         zone: accepted,
         headers: { [HEADER_ZONE]: accepted, [HEADER_ORIGIN]: layer.host },
       });

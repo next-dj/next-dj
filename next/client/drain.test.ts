@@ -5,8 +5,7 @@ import { createAssets } from "./assets";
 import { drain } from "./drain";
 import type { DrainHost, Fill } from "./drain";
 import { isBusy, markBusy, stamp, stamped } from "./protocol";
-import { fill, manualFrames } from "./test-doubles";
-import { Wire } from "./wire";
+import { PlainWire, fill, manualFrames } from "./test-doubles";
 
 interface Dispatched {
   event: string;
@@ -371,8 +370,8 @@ describe("applying a chunk", () => {
 });
 
 describe("the generation guard", () => {
-  function wire(fetch: () => Promise<Response>, touched: Element[] = []): Wire {
-    return new Wire({
+  function wire(fetch: () => Promise<Response>, touched: Element[] = []): PlainWire {
+    return new PlainWire({
       fetch,
       dispatch: () => undefined,
       onEnvelope: (raw) =>

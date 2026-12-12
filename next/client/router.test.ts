@@ -23,7 +23,7 @@ import type {
 import type { History } from "./history";
 import type { Kernel } from "./kernel";
 import type { StreamReader } from "./wire";
-import { chunkModules } from "./test-doubles";
+import { chunkModules, resolved } from "./test-doubles";
 
 interface Host extends RouterHost {
   // Report a change of the page height to whoever waits for the page to grow.
@@ -1528,7 +1528,7 @@ describe("the visit pipeline", () => {
     const open = vi.spyOn(surface.layers, "open").mockResolvedValue();
     serve(answer({ version: "", ops: [{ op: "layer.open", href: "/b/", zone: "z" }] }));
     await router.visit("/b/");
-    expect(open).toHaveBeenCalledWith(null, "/b/", "z");
+    expect(open).toHaveBeenCalledWith(null, resolved("/b/"), "z");
     expect(host.assigned).toEqual([]);
     expect(host.states).toHaveLength(1);
     expect(events).not.toContain("commit");

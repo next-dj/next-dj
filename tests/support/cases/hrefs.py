@@ -12,11 +12,12 @@ ANCESTOR = ANCESTOR_MARK
 
 @dataclass(frozen=True, slots=True)
 class HrefCase:
-    """One external href and whether a visit takes it."""
+    """One href, whether a visit takes it and whether it names a host."""
 
     id: str
     href: str
     safe: bool
+    hosted: bool = True
 
     @property
     def header_safe(self) -> bool:
@@ -38,11 +39,53 @@ HREF_CASES = (
     HrefCase("https", "https://example.com/", safe=True),
     HrefCase("http-path", "http://example.com/x", safe=True),
     HrefCase("scheme-relative", "//example.com/x", safe=True),
-    HrefCase("local", "/local", safe=True),
+    HrefCase("local", "/local", safe=True, hosted=False),
     HrefCase("malformed-host", "https://[::1", safe=False),
 )
 UNSAFE_HREFS = tuple(case for case in HREF_CASES if not case.safe)
 SAFE_HREFS = tuple(case for case in HREF_CASES if case.safe)
+HOSTED_HREFS = tuple(case for case in SAFE_HREFS if case.hosted)
+HOSTLESS_HREFS = (
+    *(case for case in SAFE_HREFS if not case.hosted),
+    HrefCase("relative", "next/", safe=True, hosted=False),
+    HrefCase("query", "?page=2", safe=True, hosted=False),
+)
+
+SINK_ORIGIN = "/items/1/"
+
+
+@dataclass(frozen=True, slots=True)
+class LocalHrefCase:
+    """One same-site href and the local URL a sink sends from `SINK_ORIGIN`."""
+
+    id: str
+    href: str
+    local: str
+
+
+LOCAL_HREF_CASES = (
+    LocalHrefCase("child", "ssh/", "/items/1/ssh/"),
+    LocalHrefCase("parent", "../x/", "/items/x/"),
+    LocalHrefCase("past-root", "../../../x/", "/x/"),
+    LocalHrefCase("query", "?q=1", "/items/1/?q=1"),
+    LocalHrefCase("fragment-kept", "ssh/#top", "/items/1/ssh/#top"),
+    LocalHrefCase("fragment-only", "#top", "/items/1/#top"),
+    LocalHrefCase("backslash-rooted", "\\x/", "/x/"),
+    LocalHrefCase("path", "/x/?q=1#top", "/x/?q=1#top"),
+    LocalHrefCase("same-site-url", "http://testserver/x/?q=1", "/x/?q=1"),
+    LocalHrefCase("same-site-network-path", "//testserver/items/", "/items/"),
+    LocalHrefCase(
+        "dot-segment-slashes", "/.//evil.example.com/x", "/evil.example.com/x"
+    ),
+    LocalHrefCase(
+        "dot-segment-backslash", "/./\\evil.example.com/x", "/evil.example.com/x"
+    ),
+    LocalHrefCase(
+        "same-site-url-slashes",
+        "http://testserver//evil.example.com/x",
+        "/evil.example.com/x",
+    ),
+)
 
 
 @dataclass(frozen=True, slots=True)

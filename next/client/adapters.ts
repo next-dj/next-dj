@@ -10,7 +10,7 @@ import type { EventSourceAdapter, VisibilityAdapter } from "./sse";
 import type { WebSocketAdapter } from "./ws";
 import type { ConfirmAdapter, IntersectionAdapter } from "./triggers";
 import type { Clock, FetchAdapter, Navigate } from "./wire";
-import { SSE_END, SSE_HELLO, SSE_PATCHES, SSE_SKIP, sameOrigin } from "./protocol";
+import { SSE_END, SSE_HELLO, SSE_PATCHES, SSE_SKIP } from "./protocol";
 
 /** The fetch seam, a real fetch would hit the network in tests. */
 export function defaultFetch(): FetchAdapter {
@@ -39,10 +39,8 @@ export function defaultReload(): () => void {
 /** The history seam the navigation writes through, over the History global. */
 export function defaultHistory(): HistoryAdapter {
   return {
-    push: (href, state = null) =>
-      globalThis.history.pushState(state, "", sameOrigin(href, document) ?? href),
-    replace: (href, state = null) =>
-      globalThis.history.replaceState(state, "", sameOrigin(href, document) ?? href),
+    push: (href, state = null) => globalThis.history.pushState(state, "", href),
+    replace: (href, state = null) => globalThis.history.replaceState(state, "", href),
   };
 }
 
