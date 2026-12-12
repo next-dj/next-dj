@@ -8,7 +8,14 @@ declare global {
   const __BUILD__: string;
 }
 
-import { ATTR_ERROR, ATTR_STATE, ATTR_STREAMED, HEADER_ROUTER } from "./protocol.gen";
+import {
+  ATTR_ERROR,
+  ATTR_STATE,
+  ATTR_STREAMED,
+  HEADER_ROUTER,
+  MAX_POLL_MS,
+  MIN_POLL_MS,
+} from "./protocol.gen";
 
 export * from "./protocol.gen";
 
@@ -18,11 +25,6 @@ export const HEADER_ACCEPT = "Accept";
 // The last 25 own request ids, matching the server-side echo window. Overflow is
 // safe, since a dropped id only causes an extra refresh.
 export const ECHO_LIMIT = 25;
-
-/** The data-next-poll bounds, matching _MIN_POLL_MS and _MAX_POLL_MS in
- * next/partial/zone.py. The signed-32-bit ceiling, above it a timer fires at once. */
-export const MIN_POLL_MS = 1000;
-export const MAX_POLL_MS = 2147483647;
 
 // Parse a poll interval attribute. Only an all-digit value within the server bounds
 // is accepted, so "5s" is rejected rather than read as 5.

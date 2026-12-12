@@ -117,7 +117,7 @@ def start(life: Lifetime) -> None:
 
 async def astart(life: Lifetime) -> None:
     """Start the body on the server loop."""
-    life.loop = asyncio.get_running_loop()
+    life.bind()
     announced = life.opening()
     if announced is not None:
         await page_stream_opened.asend_robust(sender=life.sender, **announced)

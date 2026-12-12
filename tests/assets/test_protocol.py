@@ -10,11 +10,13 @@ from next.assets import protocol
 from next.assets.protocol import EXPORTS, ROOT, TARGET, main, render, values
 from next.partial import headers, keys
 from next.partial.stream import PROTOCOL
+from next.partial.zone import MAX_POLL_MS, MIN_POLL_MS
 
 
 _SOURCE = pytest.mark.skipif(
     not (ROOT / TARGET).exists(), reason="needs the source checkout"
 )
+_USE = "next/pkg/use.py"
 
 
 class TestGeneratedModule:
@@ -39,6 +41,8 @@ class TestGeneratedModule:
         assert found["ATTR_ACTION"] == wire.ACTION_ATTR
         assert found["ATTR_CONSENTED"] == keys.CONSENTED_ATTR
         assert found["REFUSAL_HTTP_ONLY"] == "http_only"
+        assert found["MIN_POLL_MS"] == MIN_POLL_MS
+        assert found["MAX_POLL_MS"] == MAX_POLL_MS
         assert list(found) == [name for name, _source, _constant in EXPORTS]
 
     def test_a_long_value_moves_past_the_width_as_prettier_puts_it(self) -> None:
@@ -120,34 +124,54 @@ class TestReader:
             "from .base import NAME as ATTR\n"
             "from . import HOME as AGAIN\n"
             "SELECTOR: Final = f'[{ATTR}={HOME}|{AGAIN}]'\n"
+            "ALIAS = ATTR\n"
+            "DAY: Final = 86_400\n"
+            "DAY_MS = DAY * 1000\n"
+            "SPAN = f'{DAY * 2}s'\n"
             "SUM = 1 + 2\n"
+            "TWICE = ATTR * 2\n"
             "ATTRIBUTE = f'{ATTR.upper}'\n",
             encoding="utf-8",
         )
         return tmp_path
 
-    def test_it_follows_absolute_and_relative_imports_to_a_module_or_package(
-        self, tree: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            protocol,
-            "EXPORTS",
-            (
-                ("SELECTOR", "next/pkg/use.py", "SELECTOR"),
-                ("ATTR", "next/pkg/use.py", "ATTR"),
-                ("ON", "next/pkg/base.py", "Mode.ON"),
+    @pytest.mark.parametrize(
+        ("exports", "found"),
+        [
+            pytest.param(
+                (
+                    ("SELECTOR", _USE, "SELECTOR"),
+                    ("ATTR", _USE, "ATTR"),
+                    ("ON", "next/pkg/base.py", "Mode.ON"),
+                ),
+                {"SELECTOR": "[data-x=home|home]", "ATTR": "data-x", "ON": "on"},
+                id="imports",
             ),
-        )
-        assert values(tree) == {
-            "SELECTOR": "[data-x=home|home]",
-            "ATTR": "data-x",
-            "ON": "on",
-        }
+            pytest.param(
+                (
+                    ("ALIAS", _USE, "ALIAS"),
+                    ("DAY_MS", _USE, "DAY_MS"),
+                    ("SPAN", _USE, "SPAN"),
+                ),
+                {"ALIAS": "data-x", "DAY_MS": 86_400_000, "SPAN": "172800s"},
+                id="name-and-product",
+            ),
+        ],
+    )
+    def test_it_reads_imports_names_and_products_of_integers(
+        self,
+        tree: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        exports: tuple[tuple[str, str, str], ...],
+        found: dict[str, object],
+    ) -> None:
+        monkeypatch.setattr(protocol, "EXPORTS", exports)
+        assert values(tree) == found
 
-    @pytest.mark.parametrize("name", ["SUM", "ATTRIBUTE"])
+    @pytest.mark.parametrize("name", ["SUM", "TWICE", "ATTRIBUTE"])
     def test_it_refuses_what_is_no_constant(
         self, tree: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ) -> None:
-        monkeypatch.setattr(protocol, "EXPORTS", (("X", "next/pkg/use.py", name),))
+        monkeypatch.setattr(protocol, "EXPORTS", (("X", _USE, name),))
         with pytest.raises(ValueError, match="is not a constant the protocol reads"):
             values(tree)

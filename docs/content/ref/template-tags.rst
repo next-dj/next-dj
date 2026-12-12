@@ -223,7 +223,7 @@ Asset pipeline
 Partial rendering
 -----------------
 
-.. describe:: {% zone "<name>" tag="<element>" poll="<interval>" reload="<mode>" delay="<duration>" <attribute>="<value>" %}...{% endzone %}
+.. describe:: {% zone "<name>" tag="<element>" poll=<interval> reload="<mode>" delay="<duration>" <attribute>="<value>" %}...{% endzone %}
 
    Marks a named slice of a page template the server can re-render on its own.
    A zone always renders inline, and a part of the page that loads later is a component with a ``loading.djx`` instead.
@@ -238,8 +238,10 @@ Partial rendering
    The hand-written ``data-next-*`` attributes of :doc:`/content/ref/client`, ``data-next-nav``, ``data-next-toasts``, ``data-next-current``, ``data-next-match``, ``data-next-router``, ``data-next-prefetch``, ``data-next-press``, ``data-next-persist``, ``data-next-scroll``, ``data-next-scroll-region``, and ``data-next-focus``, are written the same way, so a zone can be a navigation container or the toast tray, and so is ``data-next-reserve``, described with ``reload=`` below.
    Any other ``data-next-*`` key is reserved for the runtime, and any other key is an unknown option, both raising ``TemplateSyntaxError`` at parse time.
 
-   ``poll="<interval>"`` re-GETs the body on the interval, read from a quoted ``5s`` or ``1500ms`` literal or a bare number of milliseconds, never from a template variable.
-   An interval below one second, above the browser timer ceiling, or malformed raises ``TemplateSyntaxError`` at parse time.
+   ``poll=<interval>`` re-GETs the body on the interval, a number of seconds or a string with the unit ``s`` or ``ms``, such as ``poll=5``, ``"5s"``, or ``"1500ms"``, from one second up to one day.
+   A constant raises ``TemplateSyntaxError`` at parse time when it is a string without a unit, malformed, or out of bounds.
+   A variable or a filter chain, such as ``poll=job.poll_interval``, resolves on every render of the zone, and ``None``, ``""``, or a missing variable leaves the zone unpolled.
+   A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` under ``DEBUG`` or ``STRICT_LOADING`` and otherwise renders the zone unpolled with a logged warning, see :doc:`/content/topics/partial-rendering/zones`.
 
    ``reload="keep"``, the default, keeps the current content on screen while a request reloads the zone.
    ``reload="loading"`` writes ``data-next-reload="loading"`` and shows loading content once the request outlasts ``delay=``, the zone's ``loading.<zone>.djx`` when the template beside it has one and the ``loading.djx`` of every component boundary inside.
@@ -248,7 +250,7 @@ Partial rendering
    Any other ``reload`` value, a malformed duration, a ``delay=`` without ``reload="loading"``, or a ``data-next-reserve`` other than ``"off"`` raises ``TemplateSyntaxError`` at parse time.
 
    An option without ``=`` and an unknown option key also raise ``TemplateSyntaxError`` at parse time, so a typo fails the compile rather than being silently dropped.
-   The name and every option value are quoted literals, so an unquoted bit raises rather than standing in for the variable it names.
+   The name and every option value other than ``poll=`` are quoted literals, so an unquoted bit raises rather than standing in for the variable it names.
 
 .. describe:: {% more zone="<zone>" next=<expr> %}...{% empty %}...{% endmore %}
 

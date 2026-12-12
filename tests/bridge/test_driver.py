@@ -413,6 +413,22 @@ class TestDriveHops:
         assert errors == ["The request thread no longer serves this coroutine."]
 
 
+@pytest.fixture()
+def begun(monkeypatch: pytest.MonkeyPatch) -> Future[None]:
+    started: Future[None] = Future()
+
+    def from_start(
+        future: Future[object], /, *, until: float | None, **options: object
+    ) -> None:
+        if not started.done():
+            wait(started, until=None)
+            until = time.monotonic() + QUIET
+        wait(future, until=until, **options)
+
+    monkeypatch.setattr(driver, "wait", from_start)
+    return started
+
+
 class TestDriveCancellation:
     """Tests for ``drive`` cancelling the coroutine when the caller fails."""
 
@@ -438,10 +454,13 @@ class TestDriveCancellation:
         assert finished == []
         assert cleanup == [threading.get_ident()]
 
-    def test_a_run_past_the_deadline_is_cancelled_and_raises(self) -> None:
+    def test_a_run_past_the_deadline_is_cancelled_and_raises(
+        self, begun: Future[None]
+    ) -> None:
         cancelled = threading.Event()
 
         async def slow() -> None:
+            begun.set_result(None)
             try:
                 await asyncio.sleep(WAIT)
             except asyncio.CancelledError:
@@ -452,11 +471,14 @@ class TestDriveCancellation:
             drive(slow)
         assert cancelled.wait(WAIT)
 
-    def test_a_run_swallowing_the_cancel_leaves_the_wait_at_its_deadline(self) -> None:
+    def test_a_run_swallowing_the_cancel_leaves_the_wait_at_its_deadline(
+        self, begun: Future[None]
+    ) -> None:
         swallowed = threading.Event()
         release = threading.Event()
 
         async def stubborn() -> None:
+            begun.set_result(None)
             try:
                 await asyncio.sleep(WAIT)
             except asyncio.CancelledError:

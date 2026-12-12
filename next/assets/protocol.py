@@ -93,6 +93,8 @@ EXPORTS: tuple[tuple[str, str, str], ...] = (
     ("ATTR_LAYOUTS", "next/router/render.py", "LAYOUTS_ATTR"),
     ("ATTR_ZONE", "next/partial/zone.py", "ZONE_ATTR"),
     ("ATTR_POLL", "next/partial/zone.py", "POLL_ATTR"),
+    ("MIN_POLL_MS", "next/partial/zone.py", "MIN_POLL_MS"),
+    ("MAX_POLL_MS", "next/partial/zone.py", "MAX_POLL_MS"),
     ("ATTR_RELOAD", "next/partial/zone.py", "RELOAD_ATTR"),
     ("ATTR_DELAY", "next/partial/zone.py", "DELAY_ATTR"),
     ("ATTR_KEY", _WIRE, "KEY_ATTR"),
@@ -154,7 +156,7 @@ _HEAD = (
 
 
 class _Reader:
-    """Read module constants from source, following imports and f-strings of names."""
+    """Read constants from source through imports, names, f-strings and products."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -229,8 +231,15 @@ class _Reader:
             return node.value
         if isinstance(node, ast.JoinedStr):
             return "".join(str(self._evaluate(source, part)) for part in node.values)
-        if isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Name):
-            return self.value(source, node.value.id)
+        if isinstance(node, ast.FormattedValue):
+            return self._evaluate(source, node.value)
+        if isinstance(node, ast.Name):
+            return self.value(source, node.id)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            left = self._evaluate(source, node.left)
+            right = self._evaluate(source, node.right)
+            if isinstance(left, int) and isinstance(right, int):
+                return left * right
         msg = f"{source} line {node.lineno} is not a constant the protocol reads"
         raise ValueError(msg)
 

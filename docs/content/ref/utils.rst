@@ -32,7 +32,7 @@ A directory named with a marker and a segment, such as ``(.)photo``, is an inter
 Durations
 ---------
 
-``parse_duration(value)`` of ``next.conf.durations`` returns the seconds a number of seconds or a ``"2s"`` or ``"500ms"`` literal names, up to ``MAX_DURATION``, one day, and raises :class:`~next.errors.DurationError` for anything else, a bare numeric string included, since a template literal reads it as milliseconds.
+``parse_duration(value)`` of ``next.conf.durations`` returns the seconds a number of seconds or a ``"2s"`` or ``"500ms"`` literal names, up to ``MAX_DURATION``, one day, and raises :class:`~next.errors.DurationError` for anything else, a bare numeric string included, since it names no unit.
 
 HTML scan
 ---------

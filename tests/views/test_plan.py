@@ -147,6 +147,29 @@ class TestSpelledContainer:
     def test_a_source_without_one(self, source: str) -> None:
         assert spells_container(Template(source), _LINKS) is False
 
+    @pytest.mark.parametrize(
+        ("selector", "source", "spelled"),
+        [
+            pytest.param(
+                "[data-next-poll]",
+                '{% zone "z" poll=interval %}{% endzone %}',
+                True,
+                id="resolved-poll",
+            ),
+            pytest.param(
+                "[data-next-poll]", '{% zone "z" %}{% endzone %}', False, id="no-poll"
+            ),
+            pytest.param(
+                "[data-next-zone]", '{% zone "z" %}{% endzone %}', True, id="zone"
+            ),
+        ],
+    )
+    def test_a_zone_wrapper_reads_as_its_declared_attributes(
+        self, selector: str, source: str, *, spelled: bool
+    ) -> None:
+        links = TemplateLinks((selector,))
+        assert spells_container(Template(source), links) is spelled
+
 
 @pytest.mark.usefixtures("quiet")
 class TestPagePlan:

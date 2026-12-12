@@ -11,6 +11,7 @@ import {
   markBusy,
   mime,
   now,
+  pollInterval,
   requestTimeout,
   sameOrigin,
   says,
@@ -195,6 +196,19 @@ describe("duration", () => {
       expect(duration(raw)).toBeUndefined();
     },
   );
+});
+
+describe("pollInterval", () => {
+  it.each([
+    ["1000", 1000],
+    ["86400000", 86400000],
+  ])("accepts the bound %s", (raw, ms) => {
+    expect(pollInterval(raw)).toBe(ms);
+  });
+
+  it.each([["999"], ["86400001"]])("refuses %s past a bound", (raw) => {
+    expect(pollInterval(raw)).toBeNull();
+  });
 });
 
 describe("streaming", () => {

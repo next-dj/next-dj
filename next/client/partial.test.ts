@@ -2659,6 +2659,92 @@ describe("createPartial zone batches", () => {
   });
 });
 
+describe("createPartial polling a zone its reply re-times", () => {
+  // A zone reply whose wrapper carries the given poll interval, or none.
+  const reply = (poll?: string): Response =>
+    patchesResponse(
+      JSON.stringify({
+        version: "v1",
+        ops: [
+          {
+            op: "morph",
+            target: { zone: "t" },
+            html:
+              poll === undefined
+                ? '<div data-next-zone="t">new</div>'
+                : `<div data-next-zone="t" data-next-poll="${poll}">new</div>`,
+          },
+        ],
+        assets: [],
+        form: null,
+      }),
+    );
+
+  // A zero $timeout arms no request deadline, so the clock holds only poll timers.
+  function polled(html: string, answer: () => Response) {
+    document.body.innerHTML = html;
+    const { partial, dispatched } = makeSurface({ $timeout: 0 });
+    const clock = manualPollClock();
+    const calls: string[] = [];
+    partial._configure({
+      document,
+      clock,
+      navigate: () => undefined,
+      fetch: async (url) => {
+        calls.push(url);
+        return answer();
+      },
+    });
+    partial.ready();
+    const settled = (count: number): Promise<void> =>
+      vi.waitFor(() =>
+        expect(dispatched.filter((d) => d.event === "partial:settled")).toHaveLength(
+          count,
+        ),
+      );
+    return { partial, clock, calls, settled };
+  }
+
+  it("stops polling once a tick's reply drops the poll attribute", async () => {
+    const { clock, calls, settled } = polled(
+      '<div data-next-zone="t" data-next-poll="5000">old</div>',
+      () => reply(),
+    );
+    clock.tick();
+    await settled(1);
+    expect(document.querySelector("[data-next-poll]")).toBeNull();
+    clock.tick();
+    expect(calls).toHaveLength(1);
+    expect(clock.pending()).toBe(0);
+  });
+
+  it("starts polling once a fetched reply adds the poll attribute", async () => {
+    const { partial, clock, calls, settled } = polled(
+      '<div data-next-zone="t">old</div>',
+      () => reply("5000"),
+    );
+    expect(clock.pending()).toBe(0);
+    await partial.fetch({ url: "/p/", zone: "t" });
+    expect(clock.intervals).toEqual([5000]);
+    clock.tick();
+    await settled(2);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("re-times polling at once when a fetched reply changes the interval", async () => {
+    const { partial, clock, calls, settled } = polled(
+      '<div data-next-zone="t" data-next-poll="5000">old</div>',
+      () => reply("9000"),
+    );
+    await partial.fetch({ url: "/p/", zone: "t" });
+    expect(clock.pending()).toBe(1);
+    expect(clock.intervals).toEqual([5000, 9000]);
+    clock.tick();
+    await settled(2);
+    expect(calls).toHaveLength(2);
+  });
+});
+
 describe("createPartial reveals", () => {
   it("asks again for a failed sentinel only once it re-enters view", async () => {
     document.body.innerHTML =

@@ -196,9 +196,20 @@ class TestBlindSpots:
         assert not whole
         assert template.nodelist.get_nodes_by_type(ContainerNode) == []
 
-    def test_a_zone_whose_wrapper_is_a_container(self) -> None:
-        links = TemplateLinks(("[data-next-zone]",))
-        source = '{% load partial %}{% zone "list" %}<p>x</p>{% endzone %}'
+    @pytest.mark.parametrize(
+        ("selector", "options"),
+        [
+            pytest.param("[data-next-zone]", "", id="zone"),
+            pytest.param("[data-next-poll]", " poll=interval", id="resolved-poll"),
+        ],
+    )
+    def test_a_zone_whose_wrapper_is_a_container(
+        self, selector: str, options: str
+    ) -> None:
+        links = TemplateLinks((selector,))
+        source = (
+            '{% load partial %}{% zone "list"' + options + " %}<p>x</p>{% endzone %}"
+        )
         with override_next_settings(
             ROUTER={"ACTIVE_LINKS": {"CONTAINERS": list(links.containers)}}
         ):
