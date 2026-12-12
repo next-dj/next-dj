@@ -37,50 +37,37 @@ class TestManualClock:
 class TestLoopTimers:
     """A loop timer runs on its loop once an advance reaches its instant."""
 
-    def test_an_advance_runs_the_due_timers_in_instant_order(self) -> None:
+    async def test_an_advance_runs_the_due_timers_in_instant_order(self) -> None:
         clock = ManualClock()
         fired: list[float] = []
-
-        async def scenario() -> tuple[float, ...]:
-            loop = asyncio.get_running_loop()
-            for at in (3.0, 1.0, 2.0, 9.0):
-                clock.call_at(loop, at, fired.append, at)
-            clock.advance(5.0)
-            await until_loop(lambda: len(fired) == 3)
-            return clock.armed
-
-        assert asyncio.run(scenario()) == (9.0,)
+        loop = asyncio.get_running_loop()
+        for at in (3.0, 1.0, 2.0, 9.0):
+            clock.call_at(loop, at, fired.append, at)
+        clock.advance(5.0)
+        await until_loop(lambda: len(fired) == 3)
+        assert clock.armed == (9.0,)
         assert fired == [1.0, 2.0, 3.0]
 
-    def test_a_timer_already_due_runs_on_the_next_loop_turn(self) -> None:
+    async def test_a_timer_already_due_runs_on_the_next_loop_turn(self) -> None:
         clock = ManualClock(1.0)
         fired: list[str] = []
-
-        async def scenario() -> list[str]:
-            clock.call_at(asyncio.get_running_loop(), 0.5, fired.append, "due")
-            seen = list(fired)
-            await until_loop(lambda: bool(fired))
-            return seen
-
-        assert asyncio.run(scenario()) == []
+        clock.call_at(asyncio.get_running_loop(), 0.5, fired.append, "due")
+        assert fired == []
+        await until_loop(lambda: bool(fired))
         assert fired == ["due"]
 
     @pytest.mark.parametrize(
         "advance",
         [pytest.param(0.0, id="before_its_instant"), pytest.param(1.0, id="once_due")],
     )
-    def test_a_cancelled_timer_never_runs(self, advance: float) -> None:
+    async def test_a_cancelled_timer_never_runs(self, advance: float) -> None:
         clock = ManualClock()
         fired: list[str] = []
-
-        async def scenario() -> tuple[float, ...]:
-            timer = clock.call_at(asyncio.get_running_loop(), 1.0, fired.append, "x")
-            clock.advance(advance)
-            timer.cancel()
-            await asyncio.sleep(0)
-            return clock.armed
-
-        assert asyncio.run(scenario()) == ()
+        timer = clock.call_at(asyncio.get_running_loop(), 1.0, fired.append, "x")
+        clock.advance(advance)
+        timer.cancel()
+        await asyncio.sleep(0)
+        assert clock.armed == ()
         assert fired == []
 
     def test_a_timer_of_a_closed_loop_is_dropped(self) -> None:

@@ -553,7 +553,7 @@ async def _connect(
     return communicator, hello
 
 
-def test_sync_view_past_the_timeout_never_blocks_the_loop(
+async def test_sync_view_past_the_timeout_never_blocks_the_loop(
     ticket: SocketTicket, csrf: tuple[str, str]
 ) -> None:
     secret, token = csrf
@@ -561,8 +561,10 @@ def test_sync_view_past_the_timeout_never_blocks_the_loop(
         started=threading.Event(), release=threading.Event(), finished=threading.Event()
     )
     frame = _frame(_url("tunnel_slow"), {"csrfmiddlewaretoken": token})
-
-    async def scenario() -> list[dict[str, object]]:
+    # The view must start inside the timeout, which a slow runner's thread hops delay.
+    tunnel = {"TIMEOUT": 1.0, "CONCURRENCY": 1}
+    framework = {**settings.NEXT_FRAMEWORK, "REALTIME": {"TUNNEL": tunnel}}
+    with override_settings(NEXT_FRAMEWORK=framework):
         communicator, _ = await _connect(_QuickSocket(), ticket, secret)
         await communicator.send_json_to({"type": "http", "id": "1", **frame})
         assert await asyncio.to_thread(_SLOW["started"].wait, 5)
@@ -573,18 +575,11 @@ def test_sync_view_past_the_timeout_never_blocks_the_loop(
         _SLOW["release"].set()
         await drain()
         assert _SLOW["finished"].is_set()
-        return [first, second]
-
-    # The view must start inside the timeout, which a slow runner's thread hops delay.
-    tunnel = {"TIMEOUT": 1.0, "CONCURRENCY": 1}
-    framework = {**settings.NEXT_FRAMEWORK, "REALTIME": {"TUNNEL": tunnel}}
-    with override_settings(NEXT_FRAMEWORK=framework):
-        answers = asyncio.run(scenario())
-    assert [answer["error"] for answer in answers] == ["timeout", "limit"]
+    assert [answer["error"] for answer in (first, second)] == ["timeout", "limit"]
     assert _SLOW["released"] is True
 
 
-def test_closing_the_socket_leaves_a_running_view_alone(
+async def test_closing_the_socket_leaves_a_running_view_alone(
     ticket: SocketTicket, csrf: tuple[str, str]
 ) -> None:
     secret, token = csrf
@@ -592,33 +587,24 @@ def test_closing_the_socket_leaves_a_running_view_alone(
         started=threading.Event(), release=threading.Event(), finished=threading.Event()
     )
     frame = _frame(_url("tunnel_slow"), {"csrfmiddlewaretoken": token})
-
-    async def scenario() -> bool:
-        communicator, _ = await _connect(_QuickSocket(), ticket, secret)
-        await communicator.send_json_to({"type": "http", "id": "1", **frame})
-        assert await asyncio.to_thread(_SLOW["started"].wait, 5)
-        await communicator.disconnect()
-        still_running = not _SLOW["finished"].is_set()
-        _SLOW["release"].set()
-        await drain()
-        assert _SLOW["finished"].is_set()
-        return still_running
-
-    assert asyncio.run(scenario())
+    communicator, _ = await _connect(_QuickSocket(), ticket, secret)
+    await communicator.send_json_to({"type": "http", "id": "1", **frame})
+    assert await asyncio.to_thread(_SLOW["started"].wait, 5)
+    await communicator.disconnect()
+    still_running = not _SLOW["finished"].is_set()
+    _SLOW["release"].set()
+    await drain()
+    assert _SLOW["finished"].is_set()
+    assert still_running
     assert _SLOW["released"] is True
 
 
-def test_hello_tells_the_client_the_tunnel_contract(
+async def test_hello_tells_the_client_the_tunnel_contract(
     app: ASGI3Application, ticket: SocketTicket, csrf: tuple[str, str]
 ) -> None:
     secret, _ = csrf
-
-    async def scenario() -> dict[str, object]:
-        communicator, hello = await _connect(app, ticket, secret)
-        await communicator.disconnect()
-        return hello
-
-    hello = asyncio.run(scenario())
+    communicator, hello = await _connect(app, ticket, secret)
+    await communicator.disconnect()
     assert hello["upstream"] == {"frame": 16384, "timeout": 10.0}
     assert hello["tunnel"] == {
         "timeout": 30.0,
@@ -630,19 +616,14 @@ def test_hello_tells_the_client_the_tunnel_contract(
 
 
 @override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}})
-def test_disabled_tunnel_leaves_its_hello_key_out(
+async def test_disabled_tunnel_leaves_its_hello_key_out(
     ticket: SocketTicket, csrf: tuple[str, str]
 ) -> None:
     secret, _ = csrf
-
-    async def scenario() -> dict[str, object]:
-        with override_websocket_mount():
-            app = application(ASGIHandler())
-        communicator, hello = await _connect(app, ticket, secret)
-        await communicator.disconnect()
-        return hello
-
-    hello = asyncio.run(scenario())
+    with override_websocket_mount():
+        app = application(ASGIHandler())
+    communicator, hello = await _connect(app, ticket, secret)
+    await communicator.disconnect()
     assert "tunnel" not in hello
     assert hello["upstream"] == {"frame": 16384, "timeout": 10.0}
 

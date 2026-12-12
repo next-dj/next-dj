@@ -375,16 +375,12 @@ class TestSystemClock:
             SystemClock().take(SimpleQueue(), time.monotonic() - 1, wake)
         wake.assert_not_called()
 
-    def test_call_at_runs_on_the_loop_and_a_cancel_drops_it(self) -> None:
+    async def test_call_at_runs_on_the_loop_and_a_cancel_drops_it(self) -> None:
         clock = SystemClock()
         ran: list[str] = []
-
-        async def scenario() -> None:
-            loop = asyncio.get_running_loop()
-            clock.call_at(loop, clock.now(), ran.append, "due").cancel()
-            done = loop.create_future()
-            clock.call_at(loop, clock.now() - 1, done.set_result, "past")
-            ran.append(await done)
-
-        asyncio.run(scenario())
+        loop = asyncio.get_running_loop()
+        clock.call_at(loop, clock.now(), ran.append, "due").cancel()
+        done = loop.create_future()
+        clock.call_at(loop, clock.now() - 1, done.set_result, "past")
+        ran.append(await done)
         assert ran == ["past"]

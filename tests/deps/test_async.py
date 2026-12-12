@@ -77,15 +77,16 @@ def _logged(caplog) -> list[BaseException]:
     ]
 
 
-def _drive(runner, make, memo=None):
-    """Run the coroutine `make()` builds on a fresh loop with `runner` installed."""
+def _install(runner, memo=None) -> None:
+    """Install `runner` and `memo` in the context of the running test."""
+    segment_runner.set(runner)
+    request_memo.set(memo)
 
-    async def main():
-        segment_runner.set(runner)
-        request_memo.set(memo)
-        return await make()
 
-    return asyncio.run(main())
+async def _run_inline(call, func, context):
+    """Await `call(func, context)` with an inline runner, for a test with no loop."""
+    _install(InlineRunner())
+    return await call(func, context)
 
 
 class RecordingScope:
@@ -422,13 +423,14 @@ class TestAsyncPlanCompile:
         ):
             instance._aplan_for(_one)
 
-    def test_an_uninspectable_callable_has_an_empty_plan(self) -> None:
+    async def test_an_uninspectable_callable_has_an_empty_plan(self) -> None:
         instance = DependencyResolver()
         runner = InlineRunner()
         context = make_resolution_context()
         assert instance._aplan_for(int) == empty_async_plan(BLOCKING)
-        assert _drive(runner, lambda: instance.aresolve(int, context)) == {}
-        assert _drive(runner, lambda: instance.acall(int, context)) == 0
+        _install(runner)
+        assert await instance.aresolve(int, context) == {}
+        assert await instance.acall(int, context) == 0
         assert runner.calls == 1
 
     def test_the_empty_plan_of_an_async_target_awaits(self) -> None:
@@ -439,13 +441,16 @@ class TestAsyncPlanCompile:
 class TestAsyncPlanCache:
     """Async plans live in their own cache, stamped like the sync ones."""
 
-    def test_a_second_aresolve_reuses_the_plan_and_leaves_the_sync_cache(self) -> None:
+    async def test_a_second_aresolve_reuses_the_plan_and_leaves_the_sync_cache(
+        self,
+    ) -> None:
         instance = DependencyResolver(Claiming("x", blocking=False))
         context = make_resolution_context()
         key = introspect_key(_one)
-        _drive(InlineRunner(), lambda: instance.aresolve(_one, context))
+        _install(InlineRunner())
+        await instance.aresolve(_one, context)
         cached = instance._aplan_cache.get(key)
-        _drive(InlineRunner(), lambda: instance.aresolve(_one, context))
+        await instance.aresolve(_one, context)
         assert cached is not None
         assert instance._aplan_cache.get(key) is cached
         assert key not in instance._plan_cache
@@ -479,20 +484,20 @@ class TestAsyncPlanCache:
         instance.forget_caches()
         assert not instance._aplan_cache
 
-    def test_an_unresolvable_hint_compiles_again_each_time(self) -> None:
+    async def test_an_unresolvable_hint_compiles_again_each_time(self) -> None:
         instance = DependencyResolver()
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(), lambda: instance.aresolve(_unresolvable, context)
-        )
+        _install(InlineRunner())
+        result = await instance.aresolve(_unresolvable, context)
         assert result == {"value": None}
         assert introspect_key(_unresolvable) not in instance._aplan_cache
 
-    def test_an_unhashable_callable_compiles_per_resolve(self) -> None:
+    async def test_an_unhashable_callable_compiles_per_resolve(self) -> None:
         instance = DependencyResolver()
         context = make_resolution_context()
         handler = UnhashableHandler()
-        result = _drive(InlineRunner(), lambda: instance.aresolve(handler, context))
+        _install(InlineRunner())
+        result = await instance.aresolve(handler, context)
         assert result == {"plain": 3}
         assert not instance._aplan_cache
 
@@ -500,37 +505,39 @@ class TestAsyncPlanCache:
 class TestAresolve:
     """`aresolve` fills pure entries inline, segments through the runner, and awaits."""
 
-    def test_pure_entries_fill_on_the_loop_thread_with_no_runner_call(self) -> None:
+    async def test_pure_entries_fill_on_the_loop_thread_with_no_runner_call(
+        self,
+    ) -> None:
         pure = Claiming("x", blocking=False)
         instance = DependencyResolver(pure)
         runner = InlineRunner()
-
-        async def run():
-            result = await instance.aresolve(_one, make_resolution_context())
-            return result, threading.get_ident()
-
-        result, loop_thread = _drive(runner, run)
+        _install(runner)
+        result = await instance.aresolve(_one, make_resolution_context())
         assert result == {"x": "X"}
-        assert pure.threads == [loop_thread]
+        assert pure.threads == [threading.get_ident()]
         assert runner.calls == 0
 
-    def test_a_blocking_candidate_is_asked_inside_the_segment(self) -> None:
+    async def test_a_blocking_candidate_is_asked_inside_the_segment(self) -> None:
         instance = DependencyResolver(Deferring("x", "D", claims=True))
         runner = InlineRunner()
         context = make_resolution_context()
-        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {"x": "D"}
+        _install(runner)
+        assert await instance.aresolve(_one, context) == {"x": "D"}
         assert runner.calls == 1
 
-    def test_a_declining_blocking_candidate_leaves_the_segment_raising(self) -> None:
+    async def test_a_declining_blocking_candidate_leaves_the_segment_raising(
+        self,
+    ) -> None:
         instance = DependencyResolver(Deferring("x", "D", claims=False))
         runner = InlineRunner()
         context = make_resolution_context()
+        _install(runner)
         with pytest.raises(UnansweredParameterError, match='"x"') as caught:
-            _drive(runner, lambda: instance.aresolve(_one, context))
+            await instance.aresolve(_one, context)
         assert caught.value.func is _one
         assert runner.calls == 1
 
-    def test_each_segment_is_one_runner_call_in_signature_order(self) -> None:
+    async def test_each_segment_is_one_runner_call_in_signature_order(self) -> None:
         log: list[str] = []
         instance = DependencyResolver(
             *(Claiming(name, log=log) for name in ("b1", "b2", "b3")),
@@ -540,7 +547,8 @@ class TestAresolve:
         )
         runner = InlineRunner()
         context = make_resolution_context()
-        result = _drive(runner, lambda: instance.aresolve(_grouped, context))
+        _install(runner)
+        result = await instance.aresolve(_grouped, context)
         assert result == {
             "b1": "B1",
             "p": "P",
@@ -554,42 +562,36 @@ class TestAresolve:
         assert set(log[3:5]) == {"a1", "a2"}
         assert log[5] == "b3"
 
-    def test_the_default_runner_fills_a_segment_off_the_loop_thread(self) -> None:
+    async def test_the_default_runner_fills_a_segment_off_the_loop_thread(self) -> None:
         slow = Claiming("x")
         instance = DependencyResolver(slow)
-
-        async def run():
-            result = await instance.aresolve(_one, make_resolution_context())
-            return result, threading.get_ident()
-
-        result, loop_thread = asyncio.run(run())
+        result = await instance.aresolve(_one, make_resolution_context())
         assert result == {"x": "X"}
         assert slow.threads
-        assert slow.threads[0] != loop_thread
+        assert slow.threads[0] != threading.get_ident()
 
-    def test_two_async_entries_run_concurrently(self) -> None:
-        async def run():
-            first_in = asyncio.Event()
-            second_in = asyncio.Event()
+    async def test_two_async_entries_run_concurrently(self) -> None:
+        first_in = asyncio.Event()
+        second_in = asyncio.Event()
 
-            async def first(context):
-                first_in.set()
-                await second_in.wait()
-                return 1
+        async def first(context):
+            first_in.set()
+            await second_in.wait()
+            return 1
 
-            async def second(context):
-                second_in.set()
-                await first_in.wait()
-                return 2
+        async def second(context):
+            second_in.set()
+            await first_in.wait()
+            return 2
 
-            instance = DependencyResolver(Awaiting("a1", first), Awaiting("a2", second))
-            return await asyncio.wait_for(
-                instance.aresolve(_pair, make_resolution_context()), timeout=5
-            )
+        instance = DependencyResolver(Awaiting("a1", first), Awaiting("a2", second))
+        _install(InlineRunner())
+        result = await asyncio.wait_for(
+            instance.aresolve(_pair, make_resolution_context()), timeout=5
+        )
+        assert result == {"a1": 1, "a2": 2}
 
-        assert _drive(InlineRunner(), run) == {"a1": 1, "a2": 2}
-
-    def test_a_lone_async_entry_shares_the_context_and_a_group_branches_it(
+    async def test_a_lone_async_entry_shares_the_context_and_a_group_branches_it(
         self,
     ) -> None:
         seen: list[object] = []
@@ -599,12 +601,13 @@ class TestAresolve:
 
         context = make_resolution_context(stack=["outer"])
         single = DependencyResolver(Awaiting("a1", record))
-        _drive(InlineRunner(), lambda: single.aresolve(_single, context))
+        _install(InlineRunner())
+        await single.aresolve(_single, context)
         assert seen == [context]
 
         seen.clear()
         group = DependencyResolver(Awaiting("a1", record), Awaiting("a2", record))
-        _drive(InlineRunner(), lambda: group.aresolve(_pair, context))
+        await group.aresolve(_pair, context)
         assert len(seen) == 2
         for branch in seen:
             assert branch is not context
@@ -619,131 +622,118 @@ class TestAresolve:
             pytest.param(DependencyCycleError(["x", "x"]), id="cycle"),
         ],
     )
-    def test_a_failing_entry_cancels_its_sibling_and_keeps_its_type(
+    async def test_a_failing_entry_cancels_its_sibling_and_keeps_its_type(
         self, error
     ) -> None:
         cancelled: list[bool] = []
+        sibling_in = asyncio.Event()
 
-        async def run():
-            sibling_in = asyncio.Event()
+        async def failing(context):
+            await sibling_in.wait()
+            raise error
 
-            async def failing(context):
-                await sibling_in.wait()
-                raise error
+        async def sibling(context):
+            sibling_in.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
 
-            async def sibling(context):
-                sibling_in.set()
+        instance = DependencyResolver(Awaiting("a1", failing), Awaiting("a2", sibling))
+        _install(InlineRunner())
+        with pytest.raises(type(error)) as caught:
+            await instance.aresolve(_pair, make_resolution_context())
+        assert caught.value is error
+        assert cancelled == [True]
+
+    async def test_cancelling_aresolve_cancels_its_async_entries(self) -> None:
+        cancelled: list[int] = []
+        entered = [asyncio.Event(), asyncio.Event()]
+
+        def waiting(index):
+            async def fill(context):
+                entered[index].set()
                 try:
                     await asyncio.Event().wait()
                 except asyncio.CancelledError:
-                    cancelled.append(True)
+                    cancelled.append(index)
                     raise
 
-            instance = DependencyResolver(
-                Awaiting("a1", failing), Awaiting("a2", sibling)
-            )
-            with pytest.raises(type(error)) as caught:
-                await instance.aresolve(_pair, make_resolution_context())
-            return caught.value
+            return fill
 
-        assert _drive(InlineRunner(), run) is error
-        assert cancelled == [True]
-
-    def test_cancelling_aresolve_cancels_its_async_entries(self) -> None:
-        cancelled: list[int] = []
-
-        async def run():
-            entered = [asyncio.Event(), asyncio.Event()]
-
-            def waiting(index):
-                async def fill(context):
-                    entered[index].set()
-                    try:
-                        await asyncio.Event().wait()
-                    except asyncio.CancelledError:
-                        cancelled.append(index)
-                        raise
-
-                return fill
-
-            instance = DependencyResolver(
-                Awaiting("a1", waiting(0)), Awaiting("a2", waiting(1))
-            )
-            task = asyncio.create_task(
-                instance.aresolve(_pair, make_resolution_context())
-            )
-            await entered[0].wait()
-            await entered[1].wait()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-
-        _drive(InlineRunner(), run)
+        instance = DependencyResolver(
+            Awaiting("a1", waiting(0)), Awaiting("a2", waiting(1))
+        )
+        _install(InlineRunner())
+        task = asyncio.create_task(instance.aresolve(_pair, make_resolution_context()))
+        await entered[0].wait()
+        await entered[1].wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         assert sorted(cancelled) == [0, 1]
 
-    def test_a_timeout_stays_a_timeout_when_an_entry_fails_on_cancel(
+    async def test_a_timeout_stays_a_timeout_when_an_entry_fails_on_cancel(
         self, caplog
     ) -> None:
         cleanup = RuntimeError("cleanup failed")
+        entered = [asyncio.Event(), asyncio.Event()]
 
-        async def run():
-            entered = [asyncio.Event(), asyncio.Event()]
-
-            async def failing_on_cancel(context):
-                entered[0].set()
-                try:
-                    await asyncio.Event().wait()
-                except asyncio.CancelledError:
-                    raise cleanup from None
-
-            async def waiting(context):
-                entered[1].set()
+        async def failing_on_cancel(context):
+            entered[0].set()
+            try:
                 await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise cleanup from None
 
-            instance = DependencyResolver(
-                Awaiting("a1", failing_on_cancel), Awaiting("a2", waiting)
-            )
-            timeouts = []
+        async def waiting(context):
+            entered[1].set()
+            await asyncio.Event().wait()
 
-            async def bounded():
-                async with asyncio.timeout(None) as timeout:
-                    timeouts.append(timeout)
-                    await instance.aresolve(_pair, make_resolution_context())
+        instance = DependencyResolver(
+            Awaiting("a1", failing_on_cancel), Awaiting("a2", waiting)
+        )
+        timeouts = []
 
+        async def bounded():
+            async with asyncio.timeout(None) as timeout:
+                timeouts.append(timeout)
+                await instance.aresolve(_pair, make_resolution_context())
+
+        _install(InlineRunner())
+        with caplog.at_level(logging.DEBUG, logger="next.deps.resolver"):
             task = asyncio.create_task(bounded())
             await entered[0].wait()
             await entered[1].wait()
             timeouts[0].reschedule(asyncio.get_running_loop().time())
             with pytest.raises(TimeoutError):
                 await task
-
-        with caplog.at_level(logging.DEBUG, logger="next.deps.resolver"):
-            _drive(InlineRunner(), run)
         assert _logged(caplog) == [cleanup]
 
-    def test_several_failures_raise_the_earliest_entry_and_log_the_rest(
+    async def test_several_failures_raise_the_earliest_entry_and_log_the_rest(
         self, caplog
     ) -> None:
         earlier = KeyError("first entry")
         later = ValueError("second entry")
+        second_waiting = asyncio.Event()
+        first_waiting = asyncio.Event()
+        go = asyncio.Event()
 
-        async def run():
-            second_waiting = asyncio.Event()
-            first_waiting = asyncio.Event()
-            go = asyncio.Event()
+        async def first(context):
+            await second_waiting.wait()
+            first_waiting.set()
+            await go.wait()
+            raise earlier
 
-            async def first(context):
-                await second_waiting.wait()
-                first_waiting.set()
-                await go.wait()
-                raise earlier
+        async def second(context):
+            second_waiting.set()
+            await go.wait()
+            raise later
 
-            async def second(context):
-                second_waiting.set()
-                await go.wait()
-                raise later
-
-            instance = DependencyResolver(Awaiting("a1", first), Awaiting("a2", second))
+        instance = DependencyResolver(Awaiting("a1", first), Awaiting("a2", second))
+        _install(InlineRunner())
+        with caplog.at_level(logging.DEBUG, logger="next.deps.resolver"):
             task = asyncio.create_task(
                 instance.aresolve(_pair, make_resolution_context())
             )
@@ -751,46 +741,42 @@ class TestAresolve:
             go.set()
             with pytest.raises(KeyError) as caught:
                 await task
-            return caught.value
-
-        with caplog.at_level(logging.DEBUG, logger="next.deps.resolver"):
-            assert _drive(InlineRunner(), run) is earlier
+        assert caught.value is earlier
         assert _logged(caplog) == [later]
 
-    def test_a_finished_segment_lands_whole(self) -> None:
+    async def test_a_finished_segment_lands_whole(self) -> None:
         instance = DependencyResolver()
         instance.register_dependency("a", lambda: "A")
         instance.register_dependency("b", lambda: "B")
         cache = DependencyCache()
         context = make_resolution_context(cache=cache)
-        _drive(InlineRunner(), lambda: instance.aresolve(_both, context))
+        _install(InlineRunner())
+        await instance.aresolve(_both, context)
         assert (cache.get("a"), cache.get("b")) == ("A", "B")
 
     @pytest.mark.parametrize("run_first", [True, False], ids=["ran", "pending"])
-    def test_a_cancelled_segment_lands_nothing(self, run_first) -> None:
+    async def test_a_cancelled_segment_lands_nothing(self, run_first) -> None:
         instance = DependencyResolver()
         instance.register_dependency("a", lambda: "A")
         instance.register_dependency("b", lambda: "B")
         cache = DependencyCache()
         runner = HoldingRunner(run_first=run_first)
-
-        async def run():
-            task = asyncio.create_task(
-                instance.aresolve(_both, make_resolution_context(cache=cache))
-            )
-            await runner.entered.wait()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-
-        _drive(runner, run)
+        _install(runner)
+        task = asyncio.create_task(
+            instance.aresolve(_both, make_resolution_context(cache=cache))
+        )
+        await runner.entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         assert ("a" in cache, "b" in cache) == (False, False)
 
-    def test_a_missing_dependency_names_the_resolved_callable(self) -> None:
+    async def test_a_missing_dependency_names_the_resolved_callable(self) -> None:
         instance = DependencyResolver()
         context = make_resolution_context()
+        _install(InlineRunner())
         with pytest.raises(UnknownDependencyError) as caught:
-            _drive(InlineRunner(), lambda: instance.aresolve(_lost, context))
+            await instance.aresolve(_lost, context)
         assert caught.value.func is _lost
 
     @pytest.mark.parametrize(
@@ -801,31 +787,27 @@ class TestAresolve:
             pytest.param(Deferring("x", "D", claims=False), 0, "X", id="declined"),
         ],
     )
-    def test_a_candidate_ahead_of_an_async_filler_is_asked_first(
+    async def test_a_candidate_ahead_of_an_async_filler_is_asked_first(
         self, deferring, calls, expected
     ) -> None:
         instance = DependencyResolver(deferring, Awaiting("x"))
         runner = InlineRunner()
         context = make_resolution_context()
         assert _colours(instance._aplan_for(_one)) == {"x": ASYNC}
-        assert _drive(runner, lambda: instance.aresolve(_one, context)) == {
-            "x": expected
-        }
+        _install(runner)
+        assert await instance.aresolve(_one, context) == {"x": expected}
         assert runner.calls == calls
 
 
 class TestAcall:
     """`acall` returns the value of a coroutine function and of a plain one."""
 
-    def test_an_async_target_is_awaited_after_its_arguments(self) -> None:
+    async def test_an_async_target_is_awaited_after_its_arguments(self) -> None:
         instance = DependencyResolver(Claiming("slow"), Claiming("p", blocking=False))
         runner = InlineRunner()
-
-        async def run():
-            value: str = await instance.acall(_atarget, make_resolution_context())
-            return value
-
-        assert _drive(runner, run) == "SLOW-P"
+        _install(runner)
+        value: str = await instance.acall(_atarget, make_resolution_context())
+        assert value == "SLOW-P"
         assert runner.calls == 1
 
     @pytest.mark.parametrize(
@@ -837,48 +819,47 @@ class TestAcall:
             pytest.param(_nothing, 1, 3, id="no-steps"),
         ],
     )
-    def test_a_sync_target_joins_its_last_segment(self, func, calls, expected) -> None:
+    async def test_a_sync_target_joins_its_last_segment(
+        self, func, calls, expected
+    ) -> None:
         instance = DependencyResolver(
             Claiming("b1"), Claiming("b2"), Claiming("b3"), Awaiting("a1")
         )
         runner = InlineRunner()
         context = make_resolution_context()
-        assert _drive(runner, lambda: instance.acall(func, context)) == expected
+        _install(runner)
+        assert await instance.acall(func, context) == expected
         assert runner.calls == calls
 
-    def test_the_overloads_return_the_value_type(self) -> None:
+    async def test_the_overloads_return_the_value_type(self) -> None:
         instance = DependencyResolver(
             Claiming("slow"),
             Claiming("p", blocking=False),
             Claiming("b1"),
             Claiming("b2"),
         )
-
-        async def run():
-            context = make_resolution_context()
-            awaited: str = await instance.acall(_atarget, context)
-            called: str = await instance.acall(_sync_blocking, context)
-            return awaited, called
-
-        assert _drive(InlineRunner(), run) == ("SLOW-P", "B1+B2")
+        context = make_resolution_context()
+        _install(InlineRunner())
+        awaited: str = await instance.acall(_atarget, context)
+        called: str = await instance.acall(_sync_blocking, context)
+        assert (awaited, called) == ("SLOW-P", "B1+B2")
 
     @pytest.mark.parametrize("call", ["aresolve", "acall"])
-    def test_an_async_generator_target_is_refused_at_compile(self, call) -> None:
+    async def test_an_async_generator_target_is_refused_at_compile(self, call) -> None:
         instance = DependencyResolver(Claiming("p", blocking=False))
         context = make_resolution_context()
+        _install(InlineRunner())
         with pytest.raises(AsyncDependencyError, match="is an async generator"):
-            _drive(InlineRunner(), lambda: getattr(instance, call)(_agen, context))
+            await getattr(instance, call)(_agen, context)
         assert introspect_key(_agen) not in instance._aplan_cache
 
-    def test_a_coroutine_a_sync_target_returns_is_awaited(self) -> None:
+    async def test_a_coroutine_a_sync_target_returns_is_awaited(self) -> None:
         instance = DependencyResolver(Claiming("b1"))
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(), lambda: instance.acall(_hands_coroutine, context)
-        )
-        assert result == "made-B1"
+        _install(InlineRunner())
+        assert await instance.acall(_hands_coroutine, context) == "made-B1"
 
-    def test_another_awaitable_a_sync_target_returns_comes_back(self) -> None:
+    async def test_another_awaitable_a_sync_target_returns_comes_back(self) -> None:
         ticket = _Ticket()
 
         def hands(b1):
@@ -886,13 +867,15 @@ class TestAcall:
 
         instance = DependencyResolver(Claiming("b1"))
         context = make_resolution_context()
-        assert _drive(InlineRunner(), lambda: instance.acall(hands, context)) is ticket
+        _install(InlineRunner())
+        assert await instance.acall(hands, context) is ticket
 
-    def test_a_missing_dependency_names_the_called_callable(self) -> None:
+    async def test_a_missing_dependency_names_the_called_callable(self) -> None:
         instance = DependencyResolver()
         context = make_resolution_context()
+        _install(InlineRunner())
         with pytest.raises(UnknownDependencyError) as caught:
-            _drive(InlineRunner(), lambda: instance.acall(_lost, context))
+            await instance.acall(_lost, context)
         assert caught.value.func is _lost
 
 
@@ -1033,7 +1016,7 @@ class TestNamedAsyncDependencies:
             instance.resolve_dependencies(_reader)
         assert not [r for r in caplog.records if r.name == "next.deps.runner"]
 
-    def test_the_async_path_awaits_an_async_bind_once_per_cache(self) -> None:
+    async def test_the_async_path_awaits_an_async_bind_once_per_cache(self) -> None:
         instance = DependencyResolver()
         calls: list[int] = []
 
@@ -1044,14 +1027,14 @@ class TestNamedAsyncDependencies:
         instance.register_dependency("feed", feed)
         context = make_resolution_context()
         assert _colours(instance._aplan_for(_reader)) == {"feed": ASYNC}
+        _install(InlineRunner())
         for _ in range(2):
-            result = _drive(InlineRunner(), lambda: instance.aresolve(_reader, context))
-            assert result == {"feed": ["item"]}
+            assert await instance.aresolve(_reader, context) == {"feed": ["item"]}
         assert calls == [1]
         assert context.cache.get("feed") == ["item"]
         assert context.stack == []
 
-    def test_an_in_progress_mark_reads_as_a_miss(self) -> None:
+    async def test_an_in_progress_mark_reads_as_a_miss(self) -> None:
         instance = DependencyResolver()
 
         async def feed() -> str:
@@ -1061,10 +1044,10 @@ class TestNamedAsyncDependencies:
         cache = DependencyCache()
         cache.mark_in_progress("feed")
         context = make_resolution_context(cache=cache)
-        result = _drive(InlineRunner(), lambda: instance.aresolve(_reader, context))
-        assert result == {"feed": "fresh"}
+        _install(InlineRunner())
+        assert await instance.aresolve(_reader, context) == {"feed": "fresh"}
 
-    def test_a_name_already_on_the_stack_is_a_cycle(self) -> None:
+    async def test_a_name_already_on_the_stack_is_a_cycle(self) -> None:
         instance = DependencyResolver()
 
         async def feed() -> str:
@@ -1072,11 +1055,12 @@ class TestNamedAsyncDependencies:
 
         instance.register_dependency("feed", feed)
         context = make_resolution_context(stack=["feed"])
+        _install(InlineRunner())
         with pytest.raises(DependencyCycleError) as caught:
-            _drive(InlineRunner(), lambda: instance.aresolve(_reader, context))
+            await instance.aresolve(_reader, context)
         assert caught.value.cycle == ["feed", "feed"]
 
-    def test_an_unbound_name_raises_with_a_suggestion(self) -> None:
+    async def test_an_unbound_name_raises_with_a_suggestion(self) -> None:
         instance = DependencyResolver()
 
         async def feed() -> str:
@@ -1084,15 +1068,13 @@ class TestNamedAsyncDependencies:
 
         instance.register_dependency("feed", feed)
         context = make_resolution_context()
+        _install(InlineRunner())
         with pytest.raises(UnknownDependencyError) as caught:
-            _drive(
-                InlineRunner(),
-                lambda: instance.aresolve_callable_dependency("fed", context),
-            )
+            await instance.aresolve_callable_dependency("fed", context)
         assert caught.value.suggestion == "feed"
         assert caught.value.param_name is None
 
-    def test_a_sync_bind_reaching_an_async_one_is_awaited(self) -> None:
+    async def test_a_sync_bind_reaching_an_async_one_is_awaited(self) -> None:
         instance = DependencyResolver()
 
         async def feed() -> list[str]:
@@ -1106,27 +1088,28 @@ class TestNamedAsyncDependencies:
         runner = InlineRunner()
         context = make_resolution_context()
         assert _colours(instance._aplan_for(_digest_reader)) == {"digest": ASYNC}
-        result = _drive(runner, lambda: instance.aresolve(_digest_reader, context))
-        assert result == {"digest": 1}
+        _install(runner)
+        assert await instance.aresolve(_digest_reader, context) == {"digest": 1}
         assert runner.calls == 1
 
-    def test_a_wholly_sync_bind_stays_in_the_segment(self) -> None:
+    async def test_a_wholly_sync_bind_stays_in_the_segment(self) -> None:
         instance = DependencyResolver()
         instance.register_dependency("digest", _nothing)
         runner = InlineRunner()
         context = make_resolution_context()
         assert _colours(instance._aplan_for(_digest_reader)) == {"digest": BLOCKING}
-        result = _drive(runner, lambda: instance.aresolve(_digest_reader, context))
-        assert result == {"digest": 3}
+        _install(runner)
+        assert await instance.aresolve(_digest_reader, context) == {"digest": 3}
         assert runner.calls == 1
 
-    def test_a_static_cycle_raises_at_compile(self) -> None:
+    async def test_a_static_cycle_raises_at_compile(self) -> None:
         instance = DependencyResolver()
         instance.register_dependency("a", _cycle_a)
         instance.register_dependency("b", _cycle_b)
         context = make_resolution_context()
+        _install(InlineRunner())
         with pytest.raises(DependencyCycleError) as caught:
-            _drive(InlineRunner(), lambda: instance.aresolve(_cycle_root, context))
+            await instance.aresolve(_cycle_root, context)
         assert caught.value.cycle == ["a", "b", "a"]
         assert introspect_key(_cycle_root) not in instance._aplan_cache
 
@@ -1136,7 +1119,7 @@ class TestNamedAsyncDependencies:
         instance.register_dependency("a", _broken_a)
         instance.register_dependency("b", _cycle_b)
         context = make_resolution_context()
-        result = _drive(InlineRunner(), lambda: instance.aresolve(_cycle_root, context))
+        result = asyncio.run(_run_inline(instance.aresolve, _cycle_root, context))
         assert result == {"a": "D"}
         assert introspect_key(_cycle_root) in instance._aplan_cache
         assert instance.resolve_dependencies(_cycle_root) == {"a": "D"}
@@ -1148,7 +1131,7 @@ class TestNamedAsyncDependencies:
         instance.register_dependency("b", _cycle_b)
         context = make_resolution_context()
         with pytest.raises(DependencyCycleError) as awaited:
-            _drive(InlineRunner(), lambda: instance.aresolve(_cycle_root, context))
+            asyncio.run(_run_inline(instance.aresolve, _cycle_root, context))
         with pytest.raises(DependencyCycleError) as called:
             instance.resolve_dependencies(_cycle_root)
         assert awaited.value.cycle == called.value.cycle == ["a", "b", "a"]
@@ -1162,7 +1145,7 @@ class TestNamedAsyncDependencies:
 class TestDependsProviderAsync:
     """Each `Depends` form takes the colour of the work it names."""
 
-    def test_the_forms_compile_to_their_colours(self) -> None:
+    async def test_the_forms_compile_to_their_colours(self) -> None:
         instance = _depends_resolver(Claiming("p", blocking=False))
         assert _colours(instance._aplan_for(_factories)) == {
             "made": ASYNC,
@@ -1170,7 +1153,8 @@ class TestDependsProviderAsync:
             "n": PURE,
         }
         context = make_resolution_context()
-        result = _drive(InlineRunner(), lambda: instance.aresolve(_factories, context))
+        _install(InlineRunner())
+        result = await instance.aresolve(_factories, context)
         assert result == {"made": "made-P", "plain": "plain", "n": 5}
 
     def test_the_sync_path_bridges_an_async_factory(self) -> None:
@@ -1187,12 +1171,13 @@ class TestDependsProviderAsync:
         param = inspect_parameter("made", default=Depends(_afactory))
         assert provider.resolve(param, make_resolution_context()) == "made-P"
 
-    def test_a_factory_already_on_the_stack_is_a_cycle(self) -> None:
+    async def test_a_factory_already_on_the_stack_is_a_cycle(self) -> None:
         instance = _depends_resolver(Claiming("p", blocking=False))
         key = factory_key(_afactory)
         context = make_resolution_context(stack=[key])
+        _install(InlineRunner())
         with pytest.raises(DependencyCycleError) as caught:
-            _drive(InlineRunner(), lambda: instance.aresolve(_factories, context))
+            await instance.aresolve(_factories, context)
         assert caught.value.cycle == [key, key]
 
     @pytest.mark.parametrize(
@@ -1321,46 +1306,39 @@ class TestRequestMemo:
             ),
         ],
     )
-    def test_shared_follows_the_counts_and_the_owner(self, memo, expected) -> None:
+    async def test_shared_follows_the_counts_and_the_owner(
+        self, memo, expected
+    ) -> None:
         instance = _sharing_resolver()
         scope = RecordingScope()
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(),
-            lambda: instance.aresolve(_diamond, context),
-            RequestMemo(scope, **memo),
-        )
+        _install(InlineRunner(), RequestMemo(scope, **memo))
+        result = await instance.aresolve(_diamond, context)
         assert result == {"left": "x", "right": "x"}
         assert dict(scope.calls) == expected
 
-    def test_a_nested_plan_keeps_the_root_shares(self) -> None:
+    async def test_a_nested_plan_keeps_the_root_shares(self) -> None:
         instance = _sharing_resolver()
         instance.register_dependency("pair", _twice)
         scope = RecordingScope()
         context = make_resolution_context()
-        _drive(
-            InlineRunner(),
-            lambda: instance.aresolve(_pair_reader, context),
-            RequestMemo(scope),
-        )
+        _install(InlineRunner(), RequestMemo(scope))
+        await instance.aresolve(_pair_reader, context)
         assert scope.calls == [("pair", False), ("x", True)]
 
-    def test_a_factory_of_either_colour_goes_through_the_memo(self) -> None:
+    async def test_a_factory_of_either_colour_goes_through_the_memo(self) -> None:
         instance = _depends_resolver(Claiming("p", blocking=False))
         scope = RecordingScope()
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(),
-            lambda: instance.aresolve(_factories, context),
-            RequestMemo(scope, share_all=True),
-        )
+        _install(InlineRunner(), RequestMemo(scope, share_all=True))
+        result = await instance.aresolve(_factories, context)
         assert (result["made"], result["plain"]) == ("made-P", "plain")
         assert scope.calls == [
             (factory_key(_afactory), True),
             (factory_key(_sfactory), True),
         ]
 
-    def test_a_shared_key_is_computed_once_for_concurrent_consumers(self) -> None:
+    async def test_a_shared_key_is_computed_once_for_concurrent_consumers(self) -> None:
         calls: list[int] = []
 
         async def x() -> str:
@@ -1369,47 +1347,41 @@ class TestRequestMemo:
 
         instance = _sharing_resolver(x)
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(),
-            lambda: instance.aresolve(_diamond, context),
-            RequestMemo(RequestScope()),
-        )
+        _install(InlineRunner(), RequestMemo(RequestScope()))
+        result = await instance.aresolve(_diamond, context)
         assert result == {"left": "x", "right": "x"}
         assert calls == [1]
 
-    def test_the_computation_outlives_a_cancelled_claimer_on_its_own_stack(
+    async def test_the_computation_outlives_a_cancelled_claimer_on_its_own_stack(
         self,
     ) -> None:
         stacks: list[list[str]] = []
+        entered = asyncio.Event()
+        release = asyncio.Event()
 
-        async def run():
-            entered = asyncio.Event()
-            release = asyncio.Event()
+        async def probe(context):
+            entered.set()
+            await release.wait()
+            stacks.append(list(context.stack))
+            return "P"
 
-            async def probe(context):
-                entered.set()
-                await release.wait()
-                stacks.append(list(context.stack))
-                return "P"
+        async def feed(probe) -> str:
+            return probe
 
-            async def feed(probe) -> str:
-                return probe
-
-            instance = DependencyResolver(Awaiting("probe", probe))
-            instance.add_provider(DependsProvider(instance))
-            instance.register_dependency("feed", feed)
-            claimer = make_resolution_context()
-            task = asyncio.create_task(instance.aresolve(_reader, claimer))
-            await entered.wait()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert claimer.stack == []
-            release.set()
-            return await instance.aresolve(_reader, make_resolution_context())
-
-        memo = RequestMemo(RequestScope(), share_all=True)
-        assert _drive(InlineRunner(), run, memo) == {"feed": "P"}
+        instance = DependencyResolver(Awaiting("probe", probe))
+        instance.add_provider(DependsProvider(instance))
+        instance.register_dependency("feed", feed)
+        claimer = make_resolution_context()
+        _install(InlineRunner(), RequestMemo(RequestScope(), share_all=True))
+        task = asyncio.create_task(instance.aresolve(_reader, claimer))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert claimer.stack == []
+        release.set()
+        result = await instance.aresolve(_reader, make_resolution_context())
+        assert result == {"feed": "P"}
         assert stacks == [["feed"]]
 
 
@@ -1467,28 +1439,24 @@ class TestFactoryMemoAsync:
     """A factory `Depends` runs once per cache and request scope on the async path."""
 
     @pytest.mark.parametrize("method", ["make", "amake"], ids=["sync", "async"])
-    def test_three_consumers_of_one_call_share_one_run(self, method) -> None:
+    async def test_three_consumers_of_one_call_share_one_run(self, method) -> None:
         made = _Made()
         apage, _page, _ajob = _factory_consumers(getattr(made, method))
         context = make_resolution_context()
-        result = _drive(
-            InlineRunner(),
-            lambda: DependencyResolver().acall(apage, context),
-            RequestMemo(RequestScope()),
-        )
+        _install(InlineRunner(), RequestMemo(RequestScope()))
+        result = await DependencyResolver().acall(apage, context)
         assert result == ("made-1",) * 3
         assert made.calls == 1
 
     @pytest.mark.parametrize("method", ["make", "amake"], ids=["sync", "async"])
-    def test_a_later_pass_reads_the_value_the_cache_holds(self, method) -> None:
+    async def test_a_later_pass_reads_the_value_the_cache_holds(self, method) -> None:
         made = _Made()
         _apage, _page, ajob = _factory_consumers(getattr(made, method))
         instance = DependencyResolver()
         context = make_resolution_context()
+        _install(InlineRunner())
         for _ in range(2):
-            assert _drive(InlineRunner(), lambda: instance.acall(ajob, context)) == (
-                "made-1"
-            )
+            assert await instance.acall(ajob, context) == "made-1"
         assert made.calls == 1
         assert context.cache.get(factory_key(getattr(made, method))) == "made-1"
         assert context.stack == []
@@ -1510,63 +1478,57 @@ class TestFactoryMemoAsync:
         values = [
             instance.resolve_dependencies(page, _cache=cache)["value"]
             if colour == "sync"
-            else _drive(InlineRunner(), lambda: instance.acall(ajob, context))
+            else asyncio.run(_run_inline(instance.acall, ajob, context))
             for colour in order
         ]
         assert values == ["made-1"] * 3
         assert made.calls == 1
 
-    def test_jobs_sharing_the_scope_compute_a_shared_factory_once(self) -> None:
+    async def test_jobs_sharing_the_scope_compute_a_shared_factory_once(self) -> None:
         made = _Made()
         _apage, _page, ajob = _factory_consumers(made.amake)
         instance = DependencyResolver()
         memo = RequestMemo(RequestScope(), shared=frozenset({factory_key(made.amake)}))
-
-        async def respond():
-            concurrent = await _jobs(
-                instance, ajob, [make_resolution_context() for _ in range(2)]
-            )
-            later = await instance.acall(ajob, make_resolution_context())
-            return [*concurrent, later]
-
-        assert _drive(InlineRunner(), respond, memo) == ["made-1"] * 3
+        _install(InlineRunner(), memo)
+        concurrent = await _jobs(
+            instance, ajob, [make_resolution_context() for _ in range(2)]
+        )
+        later = await instance.acall(ajob, make_resolution_context())
+        assert [*concurrent, later] == ["made-1"] * 3
         assert made.calls == 1
 
-    def test_a_shared_failure_reaches_every_job_from_one_run(self) -> None:
+    async def test_a_shared_failure_reaches_every_job_from_one_run(self) -> None:
         """The scope memoises the error, as it does for a named dependency."""
         made = _Made()
         _apage, _page, ajob = _factory_consumers(made.afail)
         memo = RequestMemo(RequestScope(), shared=frozenset({factory_key(made.afail)}))
         contexts = [make_resolution_context() for _ in range(2)]
-        first, second = _drive(
-            InlineRunner(), lambda: _jobs(DependencyResolver(), ajob, contexts), memo
-        )
+        _install(InlineRunner(), memo)
+        first, second = await _jobs(DependencyResolver(), ajob, contexts)
         assert isinstance(first, RuntimeError)
         assert second is first
         assert made.calls == 1
 
-    def test_an_unshared_failure_is_run_again_by_the_next_pass(self) -> None:
+    async def test_an_unshared_failure_is_run_again_by_the_next_pass(self) -> None:
         made = _Made()
         _apage, _page, ajob = _factory_consumers(made.afail)
         instance = DependencyResolver()
         context = make_resolution_context()
+        _install(InlineRunner())
         for _ in range(2):
             with pytest.raises(RuntimeError, match="factory failed"):
-                _drive(InlineRunner(), lambda: instance.acall(ajob, context))
+                await instance.acall(ajob, context)
         assert made.calls == 2
         assert context.stack == []
 
-    def test_factories_sharing_a_path_stay_apart_in_the_scope(self) -> None:
+    async def test_factories_sharing_a_path_stay_apart_in_the_scope(self) -> None:
         low_factory, high_factory = _amaking(1), _amaking(2)
 
         async def apage(low=Depends(low_factory), high=Depends(high_factory)):
             return (low, high)
 
-        result = _drive(
-            InlineRunner(),
-            lambda: DependencyResolver().acall(apage, make_resolution_context()),
-            RequestMemo(RequestScope(), share_all=True),
-        )
+        _install(InlineRunner(), RequestMemo(RequestScope(), share_all=True))
+        result = await DependencyResolver().acall(apage, make_resolution_context())
         assert result == (1, 2)
 
 

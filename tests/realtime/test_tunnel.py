@@ -27,7 +27,7 @@ from next.realtime.socket import Handshake, TopicSocket
 from next.realtime.tunnel import DjangoTunnel, TunnelHints, drain
 from next.testing.realtime import MemoryPort, SocketTicket, override_websocket_mount
 from tests.support.logs import logged, messages
-from tests.support.realtime import issue_session_ticket, websocket_scope
+from tests.support.realtime import websocket_scope
 
 
 _ACTION = "/_next/form/abc/"
@@ -108,7 +108,7 @@ def _body(body: bytes = b"", *, more: bool = False) -> dict[str, object]:
     return {"type": "http.response.body", "body": body, "more_body": more}
 
 
-def _run(
+async def _run(
     app: object,
     request: Request,
     scope: Scope | None = None,
@@ -119,10 +119,10 @@ def _run(
     tunnel = tunnel_class(
         app, scope or websocket_scope(_CSRF_COOKIE), _limits(reply=limit)
     )
-    return asyncio.run(tunnel(request, connection="conn"))
+    return await tunnel(request, connection="conn")
 
 
-def test_http_scope_keeps_the_handshake_environment() -> None:
+async def test_http_scope_keeps_the_handshake_environment() -> None:
     app = _App()
     handshake = [
         (b"host", b"example.com"),
@@ -160,7 +160,7 @@ def test_http_scope_keeps_the_handshake_environment() -> None:
         },
         body="n=1",
     )
-    assert isinstance(_run(app, request, scope), Reply)
+    assert isinstance(await _run(app, request, scope), Reply)
     assert app.scope is not None
     built = dict(app.scope)
     assert built["type"] == "http"
@@ -192,10 +192,11 @@ def test_http_scope_keeps_the_handshake_environment() -> None:
 
 
 @override_settings(CSRF_HEADER_NAME="HTTP_X_XSRF_TOKEN")
-def test_csrf_header_follows_the_setting() -> None:
+async def test_csrf_header_follows_the_setting() -> None:
     app = _App()
     request = _request(headers={"X-XSRF-Token": "a", "X-CSRFToken": "b"})
-    _run(app, request, websocket_scope([(b"cookie", _CSRF), (b"x-xsrf-token", b"old")]))
+    scope = websocket_scope([(b"cookie", _CSRF), (b"x-xsrf-token", b"old")])
+    await _run(app, request, scope)
     assert app.scope is not None
     headers = dict(app.scope["headers"])
     assert headers[b"x-xsrf-token"] == b"a"
@@ -203,19 +204,19 @@ def test_csrf_header_follows_the_setting() -> None:
 
 
 @override_settings(CSRF_HEADER_NAME="CSRF_TOKEN_META")
-def test_csrf_meta_key_admits_no_header() -> None:
+async def test_csrf_meta_key_admits_no_header() -> None:
     app = _App()
-    _run(app, _request(headers={"csrf-token-meta": "a"}))
+    await _run(app, _request(headers={"csrf-token-meta": "a"}))
     assert app.scope is not None
     assert b"csrf-token-meta" not in dict(app.scope["headers"])
 
 
-def test_scope_without_cookies_or_scheme_builds_plain_http() -> None:
+async def test_scope_without_cookies_or_scheme_builds_plain_http() -> None:
     app = _App()
     scope = websocket_scope([])
     del scope["scheme"]
     with override_settings(CSRF_USE_SESSIONS=True):
-        _run(app, _request(), scope)
+        await _run(app, _request(), scope)
     assert app.scope is not None
     assert app.scope["scheme"] == "http"
     assert b"cookie" not in dict(app.scope["headers"])
@@ -251,11 +252,11 @@ def test_scope_without_cookies_or_scheme_builds_plain_http() -> None:
         (_request(headers={"content-type": "text/plain"}), Refusal.BODY),
     ],
 )
-def test_malformed_request_is_refused_before_the_app(
+async def test_malformed_request_is_refused_before_the_app(
     request_: Request, refusal: Refusal
 ) -> None:
     app = _App()
-    assert _run(app, request_) is refusal
+    assert await _run(app, request_) is refusal
     assert refusal.retry is True
     assert app.scope is None
 
@@ -263,10 +264,9 @@ def test_malformed_request_is_refused_before_the_app(
 @pytest.mark.parametrize(
     "content_type", ["application/json", "Application/X-WWW-Form-Urlencoded; charset=x"]
 )
-def test_urlencoded_and_json_bodies_pass(content_type: str) -> None:
-    assert isinstance(
-        _run(_App(), _request(headers={"content-type": content_type})), Reply
-    )
+async def test_urlencoded_and_json_bodies_pass(content_type: str) -> None:
+    answer = await _run(_App(), _request(headers={"content-type": content_type}))
+    assert isinstance(answer, Reply)
 
 
 @pytest.mark.parametrize(
@@ -278,9 +278,12 @@ def test_urlencoded_and_json_bodies_pass(content_type: str) -> None:
         ("/x", False),
     ],
 )
-def test_mounted_socket_tunnels_only_below_its_root(path: str, *, passes: bool) -> None:
+async def test_mounted_socket_tunnels_only_below_its_root(
+    path: str, *, passes: bool
+) -> None:
     app = _App()
-    answer = _run(app, _request(path), websocket_scope(_CSRF_COOKIE, root_path="/app"))
+    scope = websocket_scope(_CSRF_COOKIE, root_path="/app")
+    answer = await _run(app, _request(path), scope)
     assert isinstance(answer, Reply) is passes
 
 
@@ -288,15 +291,19 @@ def test_mounted_socket_tunnels_only_below_its_root(path: str, *, passes: bool) 
 @pytest.mark.parametrize(
     ("path", "passes"), [("/site/_next/form/x/", True), ("/_next/form/x/", False)]
 )
-def test_script_prefix_follows_force_script_name(path: str, *, passes: bool) -> None:
+async def test_script_prefix_follows_force_script_name(
+    path: str, *, passes: bool
+) -> None:
     app = _App()
-    answer = _run(
+    answer = await _run(
         app, _request(path), websocket_scope(_CSRF_COOKIE, root_path="/ignored")
     )
     assert isinstance(answer, Reply) is passes
 
 
-def test_path_below_the_prefix_is_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_path_below_the_prefix_is_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: list[str] = []
     monkeypatch.setattr(
         DjangoTunnel, "routes_to_action", lambda _self, path: seen.append(path)
@@ -305,7 +312,7 @@ def test_path_below_the_prefix_is_resolved(monkeypatch: pytest.MonkeyPatch) -> N
     tunnel = DjangoTunnel(
         app, websocket_scope(_CSRF_COOKIE, root_path="/app"), _limits()
     )
-    answer = asyncio.run(tunnel(_request("/app/_next/form/x/"), connection="c"))
+    answer = await tunnel(_request("/app/_next/form/x/"), connection="c")
     assert answer is Refusal.TRANSPORT
     assert seen == ["/_next/form/x/"]
 
@@ -354,27 +361,27 @@ def test_translated_action_routes_under_the_language_of_its_path(
         assert tunnel.routes_to_action(path) is routes
 
 
-def test_handshake_without_the_csrf_cookie_is_stale() -> None:
+async def test_handshake_without_the_csrf_cookie_is_stale() -> None:
     app = _App()
-    assert _run(app, _request(), websocket_scope([(b"cookie", b"sessionid=k")])) is (
-        Refusal.STALE
-    )
+    scope = websocket_scope([(b"cookie", b"sessionid=k")])
+    assert await _run(app, _request(), scope) is Refusal.STALE
     assert app.scope is None
 
 
 @override_settings(CSRF_USE_SESSIONS=True)
-def test_session_csrf_needs_no_csrf_cookie() -> None:
-    assert isinstance(_run(_App(), _request(), websocket_scope([])), Reply)
+async def test_session_csrf_needs_no_csrf_cookie() -> None:
+    assert isinstance(await _run(_App(), _request(), websocket_scope([])), Reply)
 
 
 @pytest.mark.parametrize("path", ["/", "/missing/"])
-def test_path_outside_the_form_dispatch_is_refused(path: str) -> None:
+async def test_path_outside_the_form_dispatch_is_refused(path: str) -> None:
     app = _App()
-    assert _run(app, _request(path), tunnel_class=DjangoTunnel) is Refusal.TRANSPORT
+    answer = await _run(app, _request(path), tunnel_class=DjangoTunnel)
+    assert answer is Refusal.TRANSPORT
     assert app.scope is None
 
 
-def test_cold_urlconf_imports_off_the_event_loop(
+async def test_cold_urlconf_imports_off_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gate = ModuleType("tunnel_gate")
@@ -391,16 +398,12 @@ def test_cold_urlconf_imports_off_the_event_loop(
     monkeypatch.syspath_prepend(str(tmp_path))
     app = _App()
     tunnel = DjangoTunnel(app, websocket_scope(_CSRF_COOKIE), _limits())
-
-    async def scenario() -> Reply | Refusal:
-        call = asyncio.ensure_future(tunnel(_request(), connection="conn"))
-        assert await asyncio.to_thread(gate.entered.wait, 5)
-        gate.release.set()
-        return await call
-
     try:
         with override_settings(ROOT_URLCONF="slow_tunnel_urls"):
-            answer = asyncio.run(scenario())
+            call = asyncio.ensure_future(tunnel(_request(), connection="conn"))
+            assert await asyncio.to_thread(gate.entered.wait, 5)
+            gate.release.set()
+            answer = await call
     finally:
         sys.modules.pop("slow_tunnel_urls", None)
     assert answer is Refusal.TRANSPORT
@@ -408,7 +411,7 @@ def test_cold_urlconf_imports_off_the_event_loop(
     assert app.scope is None
 
 
-def test_reply_keeps_the_allowed_headers_and_decodes_the_body() -> None:
+async def test_reply_keeps_the_allowed_headers_and_decodes_the_body() -> None:
     app = _App(
         _start(
             302,
@@ -423,7 +426,7 @@ def test_reply_keeps_the_allowed_headers_and_decodes_the_body() -> None:
         _body(b"ok"),
         {"type": "http.response.trailers"},
     )
-    assert _run(app, _request()) == Reply(
+    assert await _run(app, _request()) == Reply(
         302,
         {
             "location": "/next/",
@@ -459,19 +462,19 @@ def test_reply_keeps_the_allowed_headers_and_decodes_the_body() -> None:
         ((_bare(500), _body()), Refusal.INTERNAL),
     ],
 )
-def test_reply_the_socket_cannot_carry_is_refused(
+async def test_reply_the_socket_cannot_carry_is_refused(
     events: tuple[dict[str, object], ...], refusal: Refusal
 ) -> None:
     app = _App(*events) if events else _NoReply()
-    assert _run(app, _request()) is refusal
+    assert await _run(app, _request()) is refusal
 
 
-def test_reply_body_of_exactly_the_limit_is_carried() -> None:
+async def test_reply_body_of_exactly_the_limit_is_carried() -> None:
     app = _App(_start(), _body(b"x" * 8, more=True), _body(b"y" * 2))
-    assert _run(app, _request(), limit=10) == Reply(200, _MARKED, "x" * 8 + "y" * 2)
-    assert _run(_App(_start(), _body(b"x" * 11)), _request(), limit=10) is (
-        Refusal.TOO_BIG
-    )
+    answer = await _run(app, _request(), limit=10)
+    assert answer == Reply(200, _MARKED, "x" * 8 + "y" * 2)
+    over = await _run(_App(_start(), _body(b"x" * 11)), _request(), limit=10)
+    assert over is Refusal.TOO_BIG
 
 
 class _NoReply(_App):
@@ -503,20 +506,20 @@ class _Dispatched(_App):
         ((_bare(421, (b"x-next-transport", b"session")), _body()), Refusal.HTTP_ONLY),
     ],
 )
-def test_reply_past_the_dispatch_is_the_action_answer(
+async def test_reply_past_the_dispatch_is_the_action_answer(
     events: tuple[dict[str, object], ...], answer: Reply | Refusal
 ) -> None:
-    assert _run(_Dispatched(*events), _request()) == answer
+    assert await _run(_Dispatched(*events), _request()) == answer
 
 
-def test_marked_421_is_a_plain_reply() -> None:
-    answer = _run(_App(_start(421), _body()), _request())
+async def test_marked_421_is_a_plain_reply() -> None:
+    answer = await _run(_App(_start(421), _body()), _request())
     assert answer == Reply(421, _MARKED, "")
 
 
-def test_failing_app_is_internal(caplog: pytest.LogCaptureFixture) -> None:
+async def test_failing_app_is_internal(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.ERROR, logger="next.realtime.tunnel"):
-        assert _run(_App(fail=True), _request()) is Refusal.INTERNAL
+        assert await _run(_App(fail=True), _request()) is Refusal.INTERNAL
     assert messages(caplog, "next.realtime.tunnel")[0] == (
         f"Realtime tunnel app failed on {_ACTION}"
     )
@@ -541,12 +544,12 @@ def test_failing_app_is_internal(caplog: pytest.LogCaptureFixture) -> None:
         (b"csrftoken=secret, bad@name=1", False),
     ],
 )
-def test_set_cookie_passes_only_when_it_repeats_the_cookie(
+async def test_set_cookie_passes_only_when_it_repeats_the_cookie(
     cookie: bytes, *, harmless: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     app = _App(_start(200, (b"set-cookie", cookie)), _body(b"ok"))
     with caplog.at_level(logging.DEBUG, logger="next.realtime.tunnel"):
-        answer = _run(app, _request())
+        answer = await _run(app, _request())
     last = logged(caplog, "next.realtime.tunnel")[-1]
     if harmless:
         assert answer == Reply(200, _MARKED, "ok")
@@ -559,7 +562,7 @@ def test_set_cookie_passes_only_when_it_repeats_the_cookie(
         assert b"secret" not in warning.getMessage().encode()
 
 
-def test_cookie_warning_names_cookies_never_values(
+async def test_cookie_warning_names_cookies_never_values(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     app = _App(
@@ -571,7 +574,7 @@ def test_cookie_warning_names_cookies_never_values(
         _body(),
     )
     with caplog.at_level(logging.WARNING, logger="next.realtime.tunnel"):
-        assert _run(app, _request()) is Refusal.HTTP_ONLY
+        assert await _run(app, _request()) is Refusal.HTTP_ONLY
     assert messages(caplog, "next.realtime.tunnel")[0] == (
         "Realtime tunnel dropped a reply that sets cookies ['messages', 'sessionid'] "
         f"on POST {_ACTION}, status 200"
@@ -589,10 +592,10 @@ def test_cookie_warning_names_cookies_never_values(
         ((_bare(200, (b"set-cookie", b"theme=dark")), _body()), Refusal.TRANSPORT),
     ],
 )
-def test_refusal_of_an_unserved_reply_wins_over_its_cookies(
+async def test_refusal_of_an_unserved_reply_wins_over_its_cookies(
     events: tuple[dict[str, object], ...], refusal: Refusal
 ) -> None:
-    assert _run(_App(*events), _request()) is refusal
+    assert await _run(_App(*events), _request()) is refusal
     assert refusal.retry is True
 
 
@@ -610,18 +613,13 @@ class _SlowRouting(_Routed):
         return True
 
 
-def test_a_request_still_routing_holds_its_slot() -> None:
-    async def scenario() -> list[Reply | Refusal]:
-        tunnel = _SlowRouting(
-            _App(), websocket_scope(_CSRF_COOKIE), _limits(concurrency=1)
-        )
-        first = asyncio.create_task(tunnel(_request(), connection="c"))
-        await asyncio.to_thread(tunnel.entered.wait, 5)
-        burst = await tunnel(_request(), connection="c")
-        tunnel.release.set()
-        return [burst, await first, await tunnel(_request(), connection="c")]
-
-    answers = asyncio.run(scenario())
+async def test_a_request_still_routing_holds_its_slot() -> None:
+    tunnel = _SlowRouting(_App(), websocket_scope(_CSRF_COOKIE), _limits(concurrency=1))
+    first = asyncio.create_task(tunnel(_request(), connection="c"))
+    await asyncio.to_thread(tunnel.entered.wait, 5)
+    burst = await tunnel(_request(), connection="c")
+    tunnel.release.set()
+    answers = [burst, await first, await tunnel(_request(), connection="c")]
     assert answers == [
         Refusal.LIMIT,
         Reply(200, _MARKED, "ok"),
@@ -629,20 +627,15 @@ def test_a_request_still_routing_holds_its_slot() -> None:
     ]
 
 
-def test_a_cancelled_routing_frees_its_slot() -> None:
-    async def scenario() -> Reply | Refusal:
-        tunnel = _SlowRouting(
-            _App(), websocket_scope(_CSRF_COOKIE), _limits(concurrency=1)
-        )
-        first = asyncio.create_task(tunnel(_request(), connection="c"))
-        await asyncio.to_thread(tunnel.entered.wait, 5)
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        tunnel.release.set()
-        return await tunnel(_request(), connection="c")
-
-    assert asyncio.run(scenario()) == Reply(200, _MARKED, "ok")
+async def test_a_cancelled_routing_frees_its_slot() -> None:
+    tunnel = _SlowRouting(_App(), websocket_scope(_CSRF_COOKIE), _limits(concurrency=1))
+    first = asyncio.create_task(tunnel(_request(), connection="c"))
+    await asyncio.to_thread(tunnel.entered.wait, 5)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    tunnel.release.set()
+    assert await tunnel(_request(), connection="c") == Reply(200, _MARKED, "ok")
 
 
 class _Lingering(_App):
@@ -669,23 +662,19 @@ class _Lingering(_App):
 
 
 @pytest.mark.parametrize("stubborn", [False, True])
-def test_cancelled_request_disconnects_and_never_cancels_the_app(
+async def test_cancelled_request_disconnects_and_never_cancels_the_app(
     *, stubborn: bool
 ) -> None:
     app = _Lingering(stubborn=stubborn)
-
-    async def scenario() -> None:
-        tunnel = _Routed(app, websocket_scope(_CSRF_COOKIE), _limits())
-        task = asyncio.create_task(tunnel(_request(), connection="c"))
-        await app.started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await asyncio.sleep(0)
-        assert app.received[-1] == {"type": "http.disconnect"}
-        assert app.cancelled is False
-
-    asyncio.run(scenario())
+    tunnel = _Routed(app, websocket_scope(_CSRF_COOKIE), _limits())
+    task = asyncio.create_task(tunnel(_request(), connection="c"))
+    await app.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert app.received[-1] == {"type": "http.disconnect"}
+    assert app.cancelled is False
 
 
 class _Held(_App):
@@ -709,24 +698,20 @@ class _Held(_App):
             await send(event)
 
 
-def test_detached_app_keeps_its_slot_until_it_ends() -> None:
+async def test_detached_app_keeps_its_slot_until_it_ends() -> None:
     app = _Held()
-
-    async def scenario() -> list[Reply | Refusal]:
-        tunnel = _Routed(app, websocket_scope(_CSRF_COOKIE), _limits(concurrency=1))
-        first = asyncio.create_task(tunnel(_request(), connection="c"))
-        await app.started.wait()
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        held = await tunnel(_request(), connection="c")
-        app.release.set()
-        for _ in range(5):
-            await asyncio.sleep(0)
-        app.started.clear()
-        return [held, await tunnel(_request(), connection="c")]
-
-    answers = asyncio.run(scenario())
+    tunnel = _Routed(app, websocket_scope(_CSRF_COOKIE), _limits(concurrency=1))
+    first = asyncio.create_task(tunnel(_request(), connection="c"))
+    await app.started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    held = await tunnel(_request(), connection="c")
+    app.release.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    app.started.clear()
+    answers = [held, await tunnel(_request(), connection="c")]
     assert answers == [Refusal.LIMIT, Reply(200, _MARKED, "ok")]
 
 
@@ -764,13 +749,14 @@ def test_hints_name_the_kept_headers() -> None:
     )
 
 
-def test_subclass_may_admit_more_cookies() -> None:
+async def test_subclass_may_admit_more_cookies() -> None:
     class _Lenient(_Routed):
         def cookie_allowed(self, name: str, morsel: object) -> bool:
             return name == "theme" or super().cookie_allowed(name, morsel)
 
     app = _App(_start(200, (b"set-cookie", b"theme=dark; Path=/")), _body(b"ok"))
-    assert _run(app, _request(), tunnel_class=_Lenient) == Reply(200, _MARKED, "ok")
+    answer = await _run(app, _request(), tunnel_class=_Lenient)
+    assert answer == Reply(200, _MARKED, "ok")
 
 
 async def _plain_app(
@@ -780,7 +766,7 @@ async def _plain_app(
     await send({"type": "http.response.body", "body": b"", "more_body": False})
 
 
-def test_application_binds_its_app_unless_the_socket_has_one(
+async def test_application_binds_its_app_unless_the_socket_has_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(DjangoTunnel, "routes_to_action", lambda _self, _path: True)
@@ -792,7 +778,7 @@ def test_application_binds_its_app_unless_the_socket_has_one(
     explicit.bind(_plain_app)
     tunnel = explicit.tunnel(websocket_scope(_CSRF_COOKIE))
     assert tunnel is not None
-    assert asyncio.run(tunnel(_request(), connection="c")) == Reply(200, _MARKED, "ok")
+    assert await tunnel(_request(), connection="c") == Reply(200, _MARKED, "ok")
     assert other.scope is not None
     assert WebSocketApp().tunnel(websocket_scope(_CSRF_COOKIE)) is None
 
@@ -805,12 +791,14 @@ def test_disabled_tunnel_builds_none() -> None:
 
 
 @override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"MAX_REPLY_BYTES": 5}}})
-def test_built_tunnel_takes_the_reply_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_built_tunnel_takes_the_reply_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(DjangoTunnel, "routes_to_action", lambda _self, _path: True)
     app = _App(_start(), _body(b"x" * 6))
     tunnel = WebSocketApp(http_app=app).tunnel(websocket_scope(_CSRF_COOKIE))
     assert tunnel is not None
-    assert asyncio.run(tunnel(_request(), connection="c")) is Refusal.TOO_BIG
+    assert await tunnel(_request(), connection="c") is Refusal.TOO_BIG
 
 
 @override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"TIMEOUT": 0}}})
@@ -872,35 +860,32 @@ async def _close(port: MemoryPort, task: asyncio.Task[None]) -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_requests_past_the_concurrency_are_refused_with_retry() -> None:
-    ticket = issue_session_ticket()
-
-    async def scenario() -> None:
-        tunnel = _ScriptedTunnel()
-        port, task = await _open(ticket, tunnel)
-        for index in range(5):
-            port.push_json(_http(str(index)))
-        assert await _frame(port) == {
-            "type": "http",
-            "id": "4",
-            "status": 0,
-            "error": "limit",
-            "retry": True,
-        }
-        assert tunnel.entered == 4
-        tunnel.release.set()
-        replies = sorted([await _frame(port) for _ in range(4)], key=str)
-        assert [reply["body"] for reply in replies] == ["0", "1", "2", "3"]
-        assert replies[0] == {
-            "type": "http",
-            "id": "0",
-            "status": 200,
-            "headers": {"content-type": "text/plain"},
-            "body": "0",
-        }
-        await _close(port, task)
-
-    asyncio.run(scenario())
+async def test_requests_past_the_concurrency_are_refused_with_retry(
+    session_ticket: SocketTicket,
+) -> None:
+    tunnel = _ScriptedTunnel()
+    port, task = await _open(session_ticket, tunnel)
+    for index in range(5):
+        port.push_json(_http(str(index)))
+    assert await _frame(port) == {
+        "type": "http",
+        "id": "4",
+        "status": 0,
+        "error": "limit",
+        "retry": True,
+    }
+    assert tunnel.entered == 4
+    tunnel.release.set()
+    replies = sorted([await _frame(port) for _ in range(4)], key=str)
+    assert [reply["body"] for reply in replies] == ["0", "1", "2", "3"]
+    assert replies[0] == {
+        "type": "http",
+        "id": "0",
+        "status": 200,
+        "headers": {"content-type": "text/plain"},
+        "body": "0",
+    }
+    await _close(port, task)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -909,21 +894,22 @@ def test_requests_past_the_concurrency_are_refused_with_retry() -> None:
     [_ScriptedTunnel(), _ScriptedTunnel(fail=True), _ScriptedTunnel(hang=True)],
     ids=["reply", "failure", "timeout"],
 )
-def test_finished_request_frees_its_slot(tunnel: _ScriptedTunnel) -> None:
-    ticket = issue_session_ticket()
+async def test_finished_request_frees_its_slot(
+    tunnel: _ScriptedTunnel, session_ticket: SocketTicket
+) -> None:
     tunnel.release.set()
-
-    async def scenario() -> tuple[list[object], int]:
+    settings = {"TUNNEL": {"CONCURRENCY": 1, "TIMEOUT": 0.05}}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": settings}):
         port = MemoryPort()
         socket = TopicSocket(
             port,
-            Handshake(ticket.credential, AnonymousUser(), None),
+            Handshake(session_ticket.credential, AnonymousUser(), None),
             broker=MemoryBroker(),
             heartbeat=60,
             tunnel=tunnel,
         )
         task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
+        port.push_json(session_ticket.subscribe_frame())
         assert (await _frame(port))["type"] == "hello"
         errors = []
         for index in range(2):
@@ -933,11 +919,6 @@ def test_finished_request_frees_its_slot(tunnel: _ScriptedTunnel) -> None:
                 await asyncio.sleep(0)
         held = socket._requests
         await _close(port, task)
-        return errors, held
-
-    settings = {"TUNNEL": {"CONCURRENCY": 1, "TIMEOUT": 0.05}}
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": settings}):
-        errors, held = asyncio.run(scenario())
     assert "limit" not in errors
     assert held == 0
 
@@ -952,29 +933,28 @@ def test_finished_request_frees_its_slot(tunnel: _ScriptedTunnel) -> None:
         (_ScriptedTunnel(hang=True), "timeout", {"TUNNEL": {"TIMEOUT": 0.05}}),
     ],
 )
-def test_request_without_an_answer_gets_a_refusal(
-    tunnel: object, error: str, settings: dict[str, object]
+async def test_request_without_an_answer_gets_a_refusal(
+    tunnel: object,
+    error: str,
+    settings: dict[str, object],
+    session_ticket: SocketTicket,
 ) -> None:
-    ticket = issue_session_ticket()
-
-    async def scenario() -> None:
-        port, task = await _open(ticket, tunnel)
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": settings}):
+        port, task = await _open(session_ticket, tunnel)
         port.push_json(_http("7"))
         frame = await _frame(port)
         await _close(port, task)
         assert frame["error"] == error
         assert frame["retry"] is (error == "disabled")
 
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": settings}):
-        asyncio.run(scenario())
-
 
 @pytest.mark.django_db(transaction=True)
-def test_empty_bucket_refuses_a_request_with_retry() -> None:
-    ticket = issue_session_ticket()
-
-    async def scenario() -> None:
-        port, task = await _open(ticket, None)
+async def test_empty_bucket_refuses_a_request_with_retry(
+    session_ticket: SocketTicket,
+) -> None:
+    upstream = {"UPSTREAM": {"RATE": 0.001, "BURST": 1}}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": upstream}):
+        port, task = await _open(session_ticket, None)
         port.push_json(_http("1"))
         assert (await _frame(port))["error"] == "disabled"
         port.push_json(_http("2"))
@@ -986,10 +966,6 @@ def test_empty_bucket_refuses_a_request_with_retry() -> None:
             "retry": True,
         }
         await _close(port, task)
-
-    upstream = {"UPSTREAM": {"RATE": 0.001, "BURST": 1}}
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": upstream}):
-        asyncio.run(scenario())
 
 
 class _SlowReader(MemoryPort):
@@ -1018,59 +994,52 @@ class _Instant:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_slot_is_held_until_its_reply_is_sent() -> None:
-    ticket = issue_session_ticket()
-
-    async def scenario() -> int:
-        port = _SlowReader()
-        tunnel = _Instant()
-        socket = TopicSocket(
-            port,
-            Handshake(ticket.credential, AnonymousUser(), None),
-            broker=MemoryBroker(),
-            heartbeat=60,
-            tunnel=tunnel,
-        )
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        for index in range(12):
-            port.push_json(_http(str(index)))
-        for _ in range(20):
-            await asyncio.sleep(0)
-        entered = tunnel.entered
-        port.reading.set()
-        replies = [await _frame(port) for _ in range(12)]
-        await _close(port, task)
-        assert len(replies) == 12
-        return entered
-
-    assert asyncio.run(scenario()) == 4
+async def test_slot_is_held_until_its_reply_is_sent(
+    session_ticket: SocketTicket,
+) -> None:
+    port = _SlowReader()
+    tunnel = _Instant()
+    socket = TopicSocket(
+        port,
+        Handshake(session_ticket.credential, AnonymousUser(), None),
+        broker=MemoryBroker(),
+        heartbeat=60,
+        tunnel=tunnel,
+    )
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(session_ticket.subscribe_frame())
+    assert (await _frame(port))["type"] == "hello"
+    for index in range(12):
+        port.push_json(_http(str(index)))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    entered = tunnel.entered
+    port.reading.set()
+    replies = [await _frame(port) for _ in range(12)]
+    await _close(port, task)
+    assert len(replies) == 12
+    assert entered == 4
 
 
 @pytest.mark.django_db(transaction=True)
-def test_hello_carries_the_limits_of_a_custom_tunnel() -> None:
-    ticket = issue_session_ticket()
-
-    async def scenario() -> dict[str, object]:
+async def test_hello_carries_the_limits_of_a_custom_tunnel(
+    session_ticket: SocketTicket,
+) -> None:
+    tunnel = {"TIMEOUT": 7.5}
+    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": tunnel}}):
         port = MemoryPort()
         socket = TopicSocket(
             port,
-            Handshake(ticket.credential, AnonymousUser(), None),
+            Handshake(session_ticket.credential, AnonymousUser(), None),
             broker=MemoryBroker(),
             heartbeat=60,
             tunnel=_Instant(),
             limits=SocketLimits.configured(),
         )
         task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
+        port.push_json(session_ticket.subscribe_frame())
         hello = await _frame(port)
         await _close(port, task)
-        return hello
-
-    tunnel = {"TIMEOUT": 7.5}
-    with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": tunnel}}):
-        hello = asyncio.run(scenario())
     assert hello["tunnel"] == {
         "timeout": 7.5,
         "frame": 65536,
@@ -1117,72 +1086,60 @@ def test_disabled_tunnel_reports_no_origin(caplog: pytest.LogCaptureFixture) -> 
     ]
 
 
-def test_waits_for_a_running_app() -> None:
+async def test_waits_for_a_running_app() -> None:
     finished: list[bool] = []
 
     async def app() -> None:
         await asyncio.sleep(0.01)
         finished.append(True)
 
-    async def scenario() -> None:
-        task = asyncio.ensure_future(app())
-        tunnel_module._LIVE.add(task)
-        try:
-            await drain()
-        finally:
-            tunnel_module._LIVE.discard(task)
-
-    asyncio.run(scenario())
+    task = asyncio.ensure_future(app())
+    tunnel_module._LIVE.add(task)
+    try:
+        await drain()
+    finally:
+        tunnel_module._LIVE.discard(task)
     assert finished == [True]
 
 
-def test_gives_up_after_the_tunnel_timeout() -> None:
-    async def scenario() -> bool:
-        task = asyncio.ensure_future(asyncio.sleep(5))
-        tunnel_module._LIVE.add(task)
-        try:
-            with override_settings(
-                NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"TIMEOUT": 0.01}}}
-            ):
-                await drain()
-            return task.done()
-        finally:
-            tunnel_module._LIVE.discard(task)
-            task.cancel()
-
-    assert asyncio.run(scenario()) is False
-
-
-def test_a_disabled_tunnel_waits_for_nothing() -> None:
-    async def scenario() -> bool:
-        task = asyncio.ensure_future(asyncio.sleep(5))
-        tunnel_module._LIVE.add(task)
-        try:
-            with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}}):
-                await drain()
-            return task.done()
-        finally:
-            tunnel_module._LIVE.discard(task)
-            task.cancel()
-
-    assert asyncio.run(scenario()) is False
-
-
-def test_no_running_app_returns_at_once() -> None:
-    asyncio.run(drain())
-
-
-def test_a_forked_child_drains_none_of_the_parent_apps() -> None:
-    async def scenario() -> bool:
-        task = asyncio.ensure_future(asyncio.sleep(5))
-        tunnel_module._LIVE.add(task)
-        try:
-            FORK.move()
+async def test_gives_up_after_the_tunnel_timeout() -> None:
+    task = asyncio.ensure_future(asyncio.sleep(5))
+    tunnel_module._LIVE.add(task)
+    try:
+        with override_settings(
+            NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": {"TIMEOUT": 0.01}}}
+        ):
             await drain()
-            return task.done()
-        finally:
-            tunnel_module._LIVE.discard(task)
-            task.cancel()
+        assert task.done() is False
+    finally:
+        tunnel_module._LIVE.discard(task)
+        task.cancel()
 
-    assert asyncio.run(scenario()) is False
+
+async def test_a_disabled_tunnel_waits_for_nothing() -> None:
+    task = asyncio.ensure_future(asyncio.sleep(5))
+    tunnel_module._LIVE.add(task)
+    try:
+        with override_settings(NEXT_FRAMEWORK={"REALTIME": {"TUNNEL": False}}):
+            await drain()
+        assert task.done() is False
+    finally:
+        tunnel_module._LIVE.discard(task)
+        task.cancel()
+
+
+async def test_no_running_app_returns_at_once() -> None:
+    await drain()
+
+
+async def test_a_forked_child_drains_none_of_the_parent_apps() -> None:
+    task = asyncio.ensure_future(asyncio.sleep(5))
+    tunnel_module._LIVE.add(task)
+    try:
+        FORK.move()
+        await drain()
+        assert task.done() is False
+    finally:
+        tunnel_module._LIVE.discard(task)
+        task.cancel()
     assert not tunnel_module._LIVE

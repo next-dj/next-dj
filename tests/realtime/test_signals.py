@@ -218,18 +218,15 @@ class TestLifecycle:
             lifecycle.close(UnsubscribeReason.CLIENT)
         assert len(recording) == 0
 
-    def test_an_unannounced_subscription_never_reports_its_end(self) -> None:
-        async def scenario() -> SignalRecorder:
-            connection = object()
-            lifecycle = StreamLifecycle(connection, "ws")
-            await lifecycle.aopen(("room:1",))
-            with capture_signals(
-                stream_unsubscribed, where=of_connection(connection)
-            ) as recording:
-                await lifecycle.aclose(UnsubscribeReason.CLIENT)
-            return recording
-
-        assert len(asyncio.run(scenario())) == 0
+    async def test_an_unannounced_subscription_never_reports_its_end(self) -> None:
+        connection = object()
+        lifecycle = StreamLifecycle(connection, "ws")
+        await lifecycle.aopen(("room:1",))
+        with capture_signals(
+            stream_unsubscribed, where=of_connection(connection)
+        ) as recording:
+            await lifecycle.aclose(UnsubscribeReason.CLIENT)
+        assert len(recording) == 0
 
     def test_the_unsubscribe_is_sent_once_with_the_noted_reason(
         self, record: Callable[[object], SignalRecorder]
@@ -269,7 +266,7 @@ class TestLifecycle:
         assert closed.kwargs["reason"] is UnsubscribeReason.SERVER
         assert closed.kwargs["topics"] == ("room:1",)
 
-    def test_a_cancelled_open_finishes_its_subscribe_before_the_unsubscribe(
+    async def test_a_cancelled_open_finishes_its_subscribe_before_the_unsubscribe(
         self,
     ) -> None:
         entered = asyncio.Event()
@@ -284,26 +281,24 @@ class TestLifecycle:
             await release.wait()
             heard.append("subscribed")
 
-        async def scenario() -> list[object]:
-            lifecycle = StreamLifecycle(connection, "ws")
-            with capture_signals(
-                stream_subscribed, stream_unsubscribed, where=of_connection(connection)
-            ) as recording:
-                stream_subscribed.connect(slow, weak=False)
-                try:
-                    opening = asyncio.create_task(lifecycle.aopen(("room:1",)))
-                    await entered.wait()
-                    opening.cancel()
-                    await asyncio.sleep(0)
-                    release.set()
-                    with pytest.raises(asyncio.CancelledError):
-                        await opening
-                    await lifecycle.aclose(UnsubscribeReason.CLIENT)
-                finally:
-                    stream_subscribed.disconnect(slow)
-            return [event.signal for event in recording.events]
-
-        assert asyncio.run(scenario()) == [stream_subscribed, stream_unsubscribed]
+        lifecycle = StreamLifecycle(connection, "ws")
+        with capture_signals(
+            stream_subscribed, stream_unsubscribed, where=of_connection(connection)
+        ) as recording:
+            stream_subscribed.connect(slow, weak=False)
+            try:
+                opening = asyncio.create_task(lifecycle.aopen(("room:1",)))
+                await entered.wait()
+                opening.cancel()
+                await asyncio.sleep(0)
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await opening
+                await lifecycle.aclose(UnsubscribeReason.CLIENT)
+            finally:
+                stream_subscribed.disconnect(slow)
+        signals = [event.signal for event in recording.events]
+        assert signals == [stream_subscribed, stream_unsubscribed]
         assert heard == ["subscribed"]
 
     def test_a_cancelled_open_whose_send_fails_reports_nothing_to_the_loop(
@@ -459,99 +454,78 @@ class TestSyncStream:
 class TestAsyncStream:
     """An ASGI `TopicStream` reports its subscription, its cancellation too."""
 
-    def test_a_cancelled_response_is_the_client_leaving(
+    async def test_a_cancelled_response_is_the_client_leaving(
         self, broker: MemoryBroker, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> tuple[TopicStream, SignalRecorder]:
-            request = AsyncRequestFactory().get("/stream/")
-            stream = TopicStream(request, "room:1", heartbeat_seconds=0.01)
-            recorder = record(stream)
-            async with SseReader(stream) as events:
-                assert (await anext(events)).event == "next-hello"
-            return stream, recorder
-
-        stream, recorder = asyncio.run(scenario())
+        request = AsyncRequestFactory().get("/stream/")
+        stream = TopicStream(request, "room:1", heartbeat_seconds=0.01)
+        recorder = record(stream)
+        async with SseReader(stream) as events:
+            assert (await anext(events)).event == "next-hello"
         opened = recorder.first_for(stream_subscribed)
         assert opened.kwargs["connection"] is stream
         assert opened.kwargs["transport"] == "sse"
         assert _reasons(recorder) == ["client"]
 
-    def test_a_closed_source_is_the_client_leaving(
+    async def test_a_closed_source_is_the_client_leaving(
         self, broker: MemoryBroker, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> SignalRecorder:
-            stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
-            recorder = record(stream)
-            source = stream._async_messages(broker)
-            assert type(await anext(source)).__name__ == "StreamHello"
-            await source.aclose()
-            return recorder
+        stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
+        recorder = record(stream)
+        source = stream._async_messages(broker)
+        assert type(await anext(source)).__name__ == "StreamHello"
+        await source.aclose()
+        assert _reasons(recorder) == ["client"]
 
-        assert _reasons(asyncio.run(scenario())) == ["client"]
-
-    def test_a_revoked_grant_ends_as_revoked(
+    async def test_a_revoked_grant_ends_as_revoked(
         self, broker: MemoryBroker, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> tuple[list[str], SignalRecorder]:
-            stream = TopicStream(
-                AsyncRequestFactory().get("/"),
-                "room:1",
-                authorize=_room_authorizer,
-                heartbeat_seconds=0.001,
-            )
-            recorder = record(stream)
-            clock = ServerClock(0.0)
-            stream._access._clock = clock
-            source = stream._async_messages(broker)
-            assert type(await anext(source)).__name__ == "StreamHello"
-            _GRANTS["room"] = False
-            clock.advance(0.01)
-            await apublish("room:1", _refresh())
-            items = [type(item).__name__ async for item in source if item is not None]
-            return items, recorder
-
-        items, recorder = asyncio.run(scenario())
+        stream = TopicStream(
+            AsyncRequestFactory().get("/"),
+            "room:1",
+            authorize=_room_authorizer,
+            heartbeat_seconds=0.001,
+        )
+        recorder = record(stream)
+        clock = ServerClock(0.0)
+        stream._access._clock = clock
+        source = stream._async_messages(broker)
+        assert type(await anext(source)).__name__ == "StreamHello"
+        _GRANTS["room"] = False
+        clock.advance(0.01)
+        await apublish("room:1", _refresh())
+        items = [type(item).__name__ async for item in source if item is not None]
         assert items == ["StreamEnd"]
         assert _reasons(recorder) == ["revoked"]
 
-    def test_a_lost_broker_connection_is_an_error(
+    async def test_a_lost_broker_connection_is_an_error(
         self, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> tuple[list[object], SignalRecorder]:
-            stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
-            recorder = record(stream)
-            items = [item async for item in stream._async_messages(_DroppingBroker())]
-            return items, recorder
-
-        items, recorder = asyncio.run(scenario())
+        stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
+        recorder = record(stream)
+        items = [item async for item in stream._async_messages(_DroppingBroker())]
         assert [type(item).__name__ for item in items] == ["StreamHello"]
         assert _reasons(recorder) == ["error"]
 
-    def test_a_failing_subscription_is_an_error_that_propagates(
+    async def test_a_failing_subscription_is_an_error_that_propagates(
         self, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> SignalRecorder:
-            stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
-            recorder = record(stream)
-            source = stream._async_messages(_BreakingBroker())
-            assert type(await anext(source)).__name__ == "StreamHello"
-            with pytest.raises(RuntimeError, match="subscription failed"):
-                await anext(source)
-            return recorder
+        stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
+        recorder = record(stream)
+        source = stream._async_messages(_BreakingBroker())
+        assert type(await anext(source)).__name__ == "StreamHello"
+        with pytest.raises(RuntimeError, match="subscription failed"):
+            await anext(source)
+        assert _reasons(recorder) == ["error"]
 
-        assert _reasons(asyncio.run(scenario())) == ["error"]
-
-    def test_a_subscription_the_broker_ends_is_the_server(
+    async def test_a_subscription_the_broker_ends_is_the_server(
         self, record: Callable[[object], SignalRecorder]
     ) -> None:
-        async def scenario() -> SignalRecorder:
-            stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
-            recorder = record(stream)
-            async for _ in stream._async_messages(_EndingBroker()):
-                pass
-            return recorder
-
-        assert _reasons(asyncio.run(scenario())) == ["server"]
+        stream = TopicStream(AsyncRequestFactory().get("/"), "room:1")
+        recorder = record(stream)
+        async for _ in stream._async_messages(_EndingBroker()):
+            pass
+        assert _reasons(recorder) == ["server"]
 
 
 def _broken_receiver(**kwargs: object) -> None:
@@ -596,25 +570,24 @@ def _socket(
     return socket_class(port, handshake, broker=broker, heartbeat=60)
 
 
+@pytest.fixture()
+def rechecked_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(authorizer_ref=f"{_HERE}._room_authorizer")
+
+
 @pytest.mark.django_db(transaction=True)
 class TestSocket:
     """A `TopicSocket` reports its subscription on every way out."""
 
-    def test_a_client_that_leaves_is_the_client(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_client_that_leaves_is_the_client(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
-
-        async def scenario() -> tuple[TopicSocket, SignalRecorder]:
-            port = MemoryPort()
-            socket = _socket(port, ticket, MemoryBroker())
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            port.disconnect()
-            await task
-            return socket, recorder
-
-        socket, recorder = asyncio.run(scenario())
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, MemoryBroker())
+        recorder = record(socket)
+        task = await _serving(socket, port, session_ticket)
+        port.disconnect()
+        await task
         opened = recorder.first_for(stream_subscribed)
         assert opened.sender is TopicSocket
         assert opened.kwargs["transport"] == "ws"
@@ -626,188 +599,139 @@ class TestSocket:
         assert "handshake" not in opened.kwargs
         assert _reasons(recorder) == ["client"]
 
-    def test_no_signal_argument_carries_the_credential(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_no_signal_argument_carries_the_credential(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
-
-        async def scenario() -> SignalRecorder:
-            port = MemoryPort()
-            socket = _socket(port, ticket, MemoryBroker())
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            port.disconnect()
-            await task
-            return recorder
-
-        recorder = asyncio.run(scenario())
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, MemoryBroker())
+        recorder = record(socket)
+        task = await _serving(socket, port, session_ticket)
+        port.disconnect()
+        await task
         assert len(recorder) == 2
         for event in recorder:
             for value in event.kwargs.values():
-                assert value is not ticket.session
-                assert ticket.credential not in repr(value)
+                assert value is not session_ticket.session
+                assert session_ticket.credential not in repr(value)
 
-    def test_a_cancelled_serve_is_cancelled(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_cancelled_serve_is_cancelled(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, MemoryBroker())
+        recorder = record(socket)
+        task = await _serving(socket, port, session_ticket)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert _reasons(recorder) == ["cancelled"]
 
-        async def scenario() -> SignalRecorder:
-            port = MemoryPort()
-            socket = _socket(port, ticket, MemoryBroker())
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            return recorder
-
-        assert _reasons(asyncio.run(scenario())) == ["cancelled"]
-
-    def test_a_failing_subscribe_receiver_leaves_the_socket_live(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_failing_subscribe_receiver_leaves_the_socket_live(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
         port = MemoryPort()
         broker = MemoryBroker()
-        socket = _socket(port, ticket, broker)
+        socket = _socket(port, session_ticket, broker)
         recorder = record(socket)
-
-        async def scenario() -> dict[str, object]:
-            task = await _serving(socket, port, ticket)
+        with _failing_receivers(socket):
+            task = await _serving(socket, port, session_ticket)
             await broker.apublish("room:42", _refresh().envelope())
             async with asyncio.timeout(5):
                 frame = await port.receive_json()
             port.disconnect()
             await task
             assert port.close_code is None
-            return frame
-
-        with _failing_receivers(socket):
-            assert asyncio.run(scenario())["type"] == "patches"
+            assert frame["type"] == "patches"
         assert _reasons(recorder) == ["client"]
 
-    def test_a_failing_unsubscribe_receiver_keeps_the_cancellation(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_failing_unsubscribe_receiver_keeps_the_cancellation(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
         port = MemoryPort()
-        socket = _socket(port, ticket, MemoryBroker())
+        socket = _socket(port, session_ticket, MemoryBroker())
         recorder = record(socket)
-
-        async def scenario() -> bool:
-            task = await _serving(socket, port, ticket)
+        with _failing_receivers(socket):
+            task = await _serving(socket, port, session_ticket)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            return task.cancelled()
-
-        with _failing_receivers(socket):
-            assert asyncio.run(scenario()) is True
+            assert task.cancelled() is True
         assert _reasons(recorder) == ["cancelled"]
 
-    def test_an_unsubscribe_receiver_alone_hears_the_client(self) -> None:
-        ticket = issue_session_ticket()
+    async def test_an_unsubscribe_receiver_alone_hears_the_client(
+        self, session_ticket: SocketTicket
+    ) -> None:
         port = MemoryPort()
-        socket = _socket(port, ticket, MemoryBroker())
-
-        async def scenario() -> None:
-            task = await _serving(socket, port, ticket)
-            port.disconnect()
-            await task
-
+        socket = _socket(port, session_ticket, MemoryBroker())
         with capture_signals(
             stream_unsubscribed, where=of_connection(socket)
         ) as recording:
-            asyncio.run(scenario())
+            task = await _serving(socket, port, session_ticket)
+            port.disconnect()
+            await task
         assert [event.kwargs["reason"] for event in recording] == ["client"]
 
-    def test_a_revoked_grant_is_revoked(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_revoked_grant_is_revoked(
+        self, record: Callable[[object], SignalRecorder], rechecked_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket(authorizer_ref=f"{_HERE}._room_authorizer")
-
-        async def scenario() -> SignalRecorder:
-            broker = MemoryBroker()
-            port = MemoryPort()
-            socket = _socket(port, ticket, broker, _Rechecking)
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            _GRANTS["room"] = False
-            await broker.apublish("room:42", _refresh().envelope())
-            await task
-            return recorder
-
-        assert _reasons(asyncio.run(scenario())) == ["revoked"]
-
-    def test_a_lost_broker_connection_is_an_error(
-        self, record: Callable[[object], SignalRecorder]
-    ) -> None:
-        ticket = issue_session_ticket()
-
-        async def scenario() -> SignalRecorder:
-            port = MemoryPort()
-            socket = _socket(port, ticket, _DroppingBroker())
-            recorder = record(socket)
-            await (await _serving(socket, port, ticket))
-            return recorder
-
-        assert _reasons(asyncio.run(scenario())) == ["error"]
-
-    def test_a_protocol_close_is_the_server(
-        self, record: Callable[[object], SignalRecorder]
-    ) -> None:
-        ticket = issue_session_ticket()
-
-        async def scenario() -> SignalRecorder:
-            port = MemoryPort()
-            socket = _socket(port, ticket, MemoryBroker())
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            port.push("{")
-            await task
-            return recorder
-
-        assert _reasons(asyncio.run(scenario())) == ["server"]
-
-    def test_a_subscription_the_broker_ends_reports_once(
-        self, record: Callable[[object], SignalRecorder]
-    ) -> None:
-        ticket = issue_session_ticket()
+        broker = MemoryBroker()
         port = MemoryPort()
+        socket = _socket(port, rechecked_ticket, broker, _Rechecking)
+        recorder = record(socket)
+        task = await _serving(socket, port, rechecked_ticket)
+        _GRANTS["room"] = False
+        await broker.apublish("room:42", _refresh().envelope())
+        await task
+        assert _reasons(recorder) == ["revoked"]
 
-        async def scenario() -> SignalRecorder:
-            socket = _socket(port, ticket, _EndingBroker())
-            recorder = record(socket)
-            task = await _serving(socket, port, ticket)
-            async with asyncio.timeout(5):
-                await task
-            return recorder
+    async def test_a_lost_broker_connection_is_an_error(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
+    ) -> None:
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, _DroppingBroker())
+        recorder = record(socket)
+        await (await _serving(socket, port, session_ticket))
+        assert _reasons(recorder) == ["error"]
 
-        assert _reasons(asyncio.run(scenario())) == ["server"]
+    async def test_a_protocol_close_is_the_server(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
+    ) -> None:
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, MemoryBroker())
+        recorder = record(socket)
+        task = await _serving(socket, port, session_ticket)
+        port.push("{")
+        await task
+        assert _reasons(recorder) == ["server"]
+
+    async def test_a_subscription_the_broker_ends_reports_once(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
+    ) -> None:
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, _EndingBroker())
+        recorder = record(socket)
+        task = await _serving(socket, port, session_ticket)
+        async with asyncio.timeout(5):
+            await task
+        assert _reasons(recorder) == ["server"]
         assert port.close_code == Close.TRY_AGAIN
 
-    def test_a_refused_ticket_never_subscribes(
-        self, record: Callable[[object], SignalRecorder]
+    async def test_a_refused_ticket_never_subscribes(
+        self, record: Callable[[object], SignalRecorder], session_ticket: SocketTicket
     ) -> None:
-        ticket = issue_session_ticket()
-
-        async def scenario() -> SignalRecorder:
-            port = MemoryPort()
-            socket = _socket(port, ticket, MemoryBroker())
-            recorder = record(socket)
-            task = asyncio.create_task(socket.serve(port.inbound()))
-            port.push_json({"type": "sub", "ticket": "forged"})
-            await task
-            return recorder
-
-        assert len(asyncio.run(scenario())) == 0
+        port = MemoryPort()
+        socket = _socket(port, session_ticket, MemoryBroker())
+        recorder = record(socket)
+        task = asyncio.create_task(socket.serve(port.inbound()))
+        port.push_json({"type": "sub", "ticket": "forged"})
+        await task
+        assert len(recorder) == 0
 
 
 class TestPooledSend:
     """An async send runs sync receivers on the shared pool, never on one thread."""
 
-    def test_two_streams_run_their_sync_receivers_side_by_side(self) -> None:
+    async def test_two_streams_run_their_sync_receivers_side_by_side(self) -> None:
         barrier = threading.Barrier(2, timeout=5)
         threads: list[int] = []
 
@@ -815,20 +739,17 @@ class TestPooledSend:
             barrier.wait()
             threads.append(threading.get_ident())
 
-        async def scenario() -> None:
-            first = StreamLifecycle(object(), "ws")
-            second = StreamLifecycle(object(), "ws")
-            await asyncio.gather(first.aopen(("room:1",)), second.aopen(("room:2",)))
-
+        first = StreamLifecycle(object(), "ws")
+        second = StreamLifecycle(object(), "ws")
         stream_subscribed.connect(receiver, weak=False)
         try:
-            asyncio.run(scenario())
+            await asyncio.gather(first.aopen(("room:1",)), second.aopen(("room:2",)))
         finally:
             stream_subscribed.disconnect(receiver)
         assert len(set(threads)) == 2
         assert threading.get_ident() not in threads
 
-    def test_each_sync_call_is_wrapped_in_connection_cleanup(
+    async def test_each_sync_call_is_wrapped_in_connection_cleanup(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         steps: list[str] = []
@@ -841,12 +762,12 @@ class TestPooledSend:
 
         stream_unsubscribed.connect(receiver, weak=False)
         try:
-            asyncio.run(stream_unsubscribed.asend_robust(sender=object))
+            await stream_unsubscribed.asend_robust(sender=object)
         finally:
             stream_unsubscribed.disconnect(receiver)
         assert steps == ["clean", "receiver", "clean"]
 
-    def test_async_receivers_are_awaited_on_the_loop_and_failures_returned(
+    async def test_async_receivers_are_awaited_on_the_loop_and_failures_returned(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         threads: list[int] = []
@@ -863,7 +784,7 @@ class TestPooledSend:
         stream_subscribed.connect(failing, weak=False)
         try:
             with caplog.at_level("ERROR", "django.dispatch"):
-                responses = asyncio.run(stream_subscribed.asend_robust(sender=object))
+                responses = await stream_subscribed.asend_robust(sender=object)
         finally:
             stream_subscribed.disconnect(listening)
             stream_subscribed.disconnect(failing)
@@ -873,13 +794,13 @@ class TestPooledSend:
         assert isinstance(responses[1][1], LookupError)
         assert "failing" in caplog.text
 
-    def test_a_failing_sync_receiver_is_returned_and_logged(
+    async def test_a_failing_sync_receiver_is_returned_and_logged(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         stream_subscribed.connect(_broken_receiver, weak=False)
         try:
             with caplog.at_level("ERROR", "django.dispatch"):
-                responses = asyncio.run(stream_subscribed.asend_robust(sender=object))
+                responses = await stream_subscribed.asend_robust(sender=object)
         finally:
             stream_subscribed.disconnect(_broken_receiver)
         [(receiver, error)] = responses
@@ -929,5 +850,5 @@ class TestPooledSend:
         assert waiting in asynchronous
         assert waiting not in sync
 
-    def test_a_signal_without_receivers_answers_nothing(self) -> None:
-        assert asyncio.run(stream_subscribed.asend_robust(sender=object)) == []
+    async def test_a_signal_without_receivers_answers_nothing(self) -> None:
+        assert await stream_subscribed.asend_robust(sender=object) == []

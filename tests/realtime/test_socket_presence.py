@@ -37,6 +37,7 @@ from tests.support.waits import until_loop
 _HERE = "tests.realtime.test_socket_presence"
 _TOPIC = "room:42"
 _IDENTIFY = f"{_HERE}.identify_guest"
+_VISITOR = f"{_HERE}.identify_visitor"
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -94,59 +95,76 @@ def _presence_detail(frame: dict[str, object]) -> object:
     return op["detail"]
 
 
-def test_ticket_presence_joins_before_hello_under_the_connection_id() -> None:
-    ticket = issue_session_ticket(presence=_IDENTIFY)
+@pytest.fixture()
+def presence_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(presence=True)
 
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket, task, _ = await _open(port, ticket, broker)
-        assert broker.presence(_TOPIC).count == 1
-        assert broker.presence(_TOPIC).members == ({"name": "guest", "topic": _TOPIC},)
-        assert set(broker._rosters[_TOPIC].identified) == {socket.connection_id}
+
+@pytest.fixture()
+def identify_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(presence=_IDENTIFY)
+
+
+@pytest.fixture()
+def visitor_ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(presence=_VISITOR)
+
+
+@pytest.fixture()
+def visitor_tickets(transactional_db: None) -> list[SocketTicket]:
+    return [issue_session_ticket(presence=_VISITOR) for _ in range(2)]
+
+
+async def test_ticket_presence_joins_before_hello_under_the_connection_id(
+    identify_ticket: SocketTicket,
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    socket, task, _ = await _open(port, identify_ticket, broker)
+    assert broker.presence(_TOPIC).count == 1
+    assert broker.presence(_TOPIC).members == ({"name": "guest", "topic": _TOPIC},)
+    assert set(broker._rosters[_TOPIC].identified) == {socket.connection_id}
+    port.disconnect()
+    await _finish(task)
+    assert broker.presence(_TOPIC).count == 0
+
+
+async def test_identify_taking_the_subject_names_an_anonymous_member(
+    visitor_ticket: SocketTicket,
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    socket, task, _ = await _open(port, visitor_ticket, broker)
+    subject = socket.handshake.subject
+    assert subject
+    assert broker.presence(_TOPIC).members == ({"name": f"Guest {subject[:4]}"},)
+    port.disconnect()
+    await _finish(task)
+
+
+async def test_two_visitors_are_two_members_under_their_own_subjects(
+    visitor_tickets: list[SocketTicket],
+) -> None:
+    broker = _broker()
+    ports = [MemoryPort() for _ in visitor_tickets]
+    opened = [
+        await _open(port, ticket, broker)
+        for port, ticket in zip(ports, visitor_tickets, strict=True)
+    ]
+    names = {f"Guest {socket.handshake.subject[:4]}" for socket, _, _ in opened}
+    members = broker.presence(_TOPIC).members
+    assert len(members) == 2
+    assert {member["name"] for member in members} == names
+    for port, (_, task, _) in zip(ports, opened, strict=True):
         port.disconnect()
         await _finish(task)
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
 
 
-def test_identify_taking_the_subject_names_an_anonymous_member() -> None:
-    ticket = issue_session_ticket(presence=f"{_HERE}.identify_visitor")
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket, task, _ = await _open(port, ticket, broker)
-        subject = socket.handshake.subject
-        assert subject
-        assert broker.presence(_TOPIC).members == ({"name": f"Guest {subject[:4]}"},)
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
-
-
-def test_two_visitors_are_two_members_under_their_own_subjects() -> None:
-    reference = f"{_HERE}.identify_visitor"
-    tickets = [issue_session_ticket(presence=reference) for _ in range(2)]
-
-    async def scenario() -> None:
-        broker = _broker()
-        ports = [MemoryPort() for _ in tickets]
-        opened = [
-            await _open(port, ticket, broker)
-            for port, ticket in zip(ports, tickets, strict=True)
-        ]
-        names = {f"Guest {socket.handshake.subject[:4]}" for socket, _, _ in opened}
-        members = broker.presence(_TOPIC).members
-        assert len(members) == 2
-        assert {member["name"] for member in members} == names
-        for port, (_, task, _) in zip(ports, opened, strict=True):
-            port.disconnect()
-            await _finish(task)
-
-    asyncio.run(scenario())
+@pytest.fixture()
+def presence_pair(
+    transactional_db: None, *, presence: bool | str
+) -> list[SocketTicket]:
+    return [issue_session_ticket(presence=presence) for _ in range(2)]
 
 
 @pytest.mark.parametrize(
@@ -157,84 +175,69 @@ def test_two_visitors_are_two_members_under_their_own_subjects() -> None:
     ],
     ids=["count", "members"],
 )
-def test_snapshot_reaches_the_other_subscriber_past_its_hello(
-    detail: dict[str, object], *, presence: bool | str
+async def test_snapshot_reaches_the_other_subscriber_past_its_hello(
+    detail: dict[str, object], presence_pair: list[SocketTicket]
 ) -> None:
-    first = issue_session_ticket(presence=presence)
-    second = issue_session_ticket(presence=presence)
-
-    async def scenario() -> None:
-        broker = _broker()
-        early, late = MemoryPort(), MemoryPort()
-        _, early_task, _ = await _open(early, first, broker)
-        assert _presence_detail(await _frame(early))["count"] == 1
-        _, late_task, _ = await _open(late, second, broker)
-        assert _presence_detail(await _frame(late)) == detail
-        assert broker.presence_schedule.run_due(10) == 1
-        frame = await _frame(early)
-        assert _presence_detail(frame) == detail
-        assert {"seq", "epoch"}.isdisjoint(frame["data"])
-        assert frame["data"]["topic"] == _TOPIC
-        assert broker.positions([_TOPIC])[_TOPIC].seq == 0
-        for port, task in ((early, early_task), (late, late_task)):
-            port.disconnect()
-            await _finish(task)
-
-    asyncio.run(scenario())
-
-
-def test_ticket_without_presence_stays_out_of_the_roster(
-    session_ticket: SocketTicket,
-) -> None:
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        _, task, _ = await _open(port, session_ticket, broker)
-        assert broker.presence(_TOPIC).count == 0
-        assert broker.presence_schedule.pending() == ()
+    first, second = presence_pair
+    broker = _broker()
+    early, late = MemoryPort(), MemoryPort()
+    _, early_task, _ = await _open(early, first, broker)
+    assert _presence_detail(await _frame(early))["count"] == 1
+    _, late_task, _ = await _open(late, second, broker)
+    assert _presence_detail(await _frame(late)) == detail
+    assert broker.presence_schedule.run_due(10) == 1
+    frame = await _frame(early)
+    assert _presence_detail(frame) == detail
+    assert {"seq", "epoch"}.isdisjoint(frame["data"])
+    assert frame["data"]["topic"] == _TOPIC
+    assert broker.positions([_TOPIC])[_TOPIC].seq == 0
+    for port, task in ((early, early_task), (late, late_task)):
         port.disconnect()
         await _finish(task)
 
-    asyncio.run(scenario())
 
-
-def test_cancelling_serve_leaves_the_roster() -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        _, task, _ = await _open(port, ticket, broker)
-        assert broker.presence(_TOPIC).count == 1
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
-
-
-def test_a_failing_stream_leaves_the_roster(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+async def test_ticket_without_presence_stays_out_of_the_roster(
+    session_ticket: SocketTicket,
 ) -> None:
-    ticket = issue_session_ticket(presence=True)
+    broker = _broker()
+    port = MemoryPort()
+    _, task, _ = await _open(port, session_ticket, broker)
+    assert broker.presence(_TOPIC).count == 0
+    assert broker.presence_schedule.pending() == ()
+    port.disconnect()
+    await _finish(task)
 
+
+async def test_cancelling_serve_leaves_the_roster(
+    presence_ticket: SocketTicket,
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    _, task, _ = await _open(port, presence_ticket, broker)
+    assert broker.presence(_TOPIC).count == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert broker.presence(_TOPIC).count == 0
+
+
+async def test_a_failing_stream_leaves_the_roster(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    presence_ticket: SocketTicket,
+) -> None:
     def failing_patches(message: Message, *args: object, **kwargs: object) -> str:
         msg = "encoding failed"
         raise RuntimeError(msg)
 
     monkeypatch.setattr(outbox_module, "shared_patches", failing_patches)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        _, task, _ = await _open(port, ticket, broker)
-        await broker.apublish(_TOPIC, refresh_envelope())
-        await _finish(task)
-        assert port.close_code == Close.INTERNAL
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
+    broker = _broker()
+    port = MemoryPort()
+    _, task, _ = await _open(port, presence_ticket, broker)
+    await broker.apublish(_TOPIC, refresh_envelope())
+    await _finish(task)
+    assert port.close_code == Close.INTERNAL
+    assert broker.presence(_TOPIC).count == 0
     assert "Realtime WebSocket stream failed" in caplog.text
 
 
@@ -286,37 +289,32 @@ class _PatientSocket(TopicSocket):
         )
 
 
-def test_watchdog_drop_leaves_the_roster(
-    caplog: pytest.LogCaptureFixture, clock: ServerClock
+async def test_watchdog_drop_leaves_the_roster(
+    caplog: pytest.LogCaptureFixture, clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = StalledPort()
-        handshake = Handshake(ticket.credential, AnonymousUser(), None)
-        joined = asyncio.Event()
-        socket = _PatientSocket(
-            port,
-            handshake,
-            broker=broker,
-            heartbeat=0.001,
-            clock=SocketClock(monotonic=clock),
-            joined=joined,
-        )
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        async with asyncio.timeout(5):
-            await joined.wait()
-            await port.entered.wait()
-        assert broker.presence(_TOPIC).count == 1
-        clock.advance(10)
-        await _finish(task)
-        assert port.close_code is None
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
+    broker = _broker()
+    port = StalledPort()
+    handshake = Handshake(presence_ticket.credential, AnonymousUser(), None)
+    joined = asyncio.Event()
+    socket = _PatientSocket(
+        port,
+        handshake,
+        broker=broker,
+        heartbeat=0.001,
+        clock=SocketClock(monotonic=clock),
+        joined=joined,
+    )
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    async with asyncio.timeout(5):
+        await joined.wait()
+        await port.entered.wait()
+    assert broker.presence(_TOPIC).count == 1
+    clock.advance(10)
+    await _finish(task)
+    assert port.close_code is None
+    assert broker.presence(_TOPIC).count == 0
     assert "dropped a client that stopped reading" in caplog.text
 
 
@@ -354,51 +352,43 @@ async def _ping(port: MemoryPort) -> None:
             pass
 
 
-def test_peer_silent_two_heartbeats_past_a_ping_is_dropped_from_the_roster(
-    caplog: pytest.LogCaptureFixture, clock: ServerClock
+async def test_peer_silent_two_heartbeats_past_a_ping_is_dropped_from_the_roster(
+    caplog: pytest.LogCaptureFixture, clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket = _live_socket(port, ticket, broker, clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        await _ping(port)
-        clock.now = 2 * _LIVENESS_HEARTBEAT
-        await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
-        assert not task.done()
-        assert broker.presence(_TOPIC).count == 1
-        clock.now += 0.001
-        await _finish(task)
-        assert port.close_code is None
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
+    broker = _broker()
+    port = MemoryPort()
+    socket = _live_socket(port, presence_ticket, broker, clock)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    await _ping(port)
+    clock.now = 2 * _LIVENESS_HEARTBEAT
+    await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
+    assert not task.done()
+    assert broker.presence(_TOPIC).count == 1
+    clock.now += 0.001
+    await _finish(task)
+    assert port.close_code is None
+    assert broker.presence(_TOPIC).count == 0
     assert "dropped a client that stopped answering" in caplog.text
 
 
-def test_peer_answering_every_ping_stays_in_the_roster(clock: ServerClock) -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket = _live_socket(port, ticket, broker, clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        for _ in range(6):
-            await _ping(port)
-            port.push_json({"type": "pong"})
-            clock.now += _LIVENESS_HEARTBEAT
-        assert not task.done()
-        assert broker.presence(_TOPIC).count == 1
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_peer_answering_every_ping_stays_in_the_roster(
+    clock: ServerClock, presence_ticket: SocketTicket
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    socket = _live_socket(port, presence_ticket, broker, clock)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    for _ in range(6):
+        await _ping(port)
+        port.push_json({"type": "pong"})
+        clock.now += _LIVENESS_HEARTBEAT
+    assert not task.done()
+    assert broker.presence(_TOPIC).count == 1
+    port.disconnect()
+    await _finish(task)
 
 
 async def _trickle(broker: BrokerBackend) -> None:
@@ -407,59 +397,51 @@ async def _trickle(broker: BrokerBackend) -> None:
         await asyncio.sleep(_LIVENESS_HEARTBEAT / 5)
 
 
-def test_silent_peer_on_a_trickling_topic_is_pinged_and_dropped(
-    caplog: pytest.LogCaptureFixture, clock: ServerClock
+async def test_silent_peer_on_a_trickling_topic_is_pinged_and_dropped(
+    caplog: pytest.LogCaptureFixture, clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
     caplog.set_level(logging.INFO, logger=socket_module.__name__)
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket = _live_socket(port, ticket, broker, clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        trickle = asyncio.create_task(_trickle(broker))
-        await _ping(port)
-        clock.now = 2 * _LIVENESS_HEARTBEAT
-        await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
-        assert not task.done()
-        clock.now += 0.001
-        await _finish(task)
-        trickle.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await trickle
-        assert port.close_code is None
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
+    broker = _broker()
+    port = MemoryPort()
+    socket = _live_socket(port, presence_ticket, broker, clock)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    assert (await _frame(port))["type"] == "hello"
+    trickle = asyncio.create_task(_trickle(broker))
+    await _ping(port)
+    clock.now = 2 * _LIVENESS_HEARTBEAT
+    await asyncio.sleep(4 * _LIVENESS_HEARTBEAT)
+    assert not task.done()
+    clock.now += 0.001
+    await _finish(task)
+    trickle.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await trickle
+    assert port.close_code is None
+    assert broker.presence(_TOPIC).count == 0
     assert "dropped a client that stopped answering" in caplog.text
 
 
-def test_ponging_peer_on_a_trickling_topic_stays(clock: ServerClock) -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket = _live_socket(port, ticket, broker, clock)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        trickle = asyncio.create_task(_trickle(broker))
-        for _ in range(4):
-            await _ping(port)
-            port.push_json({"type": "pong"})
-            clock.now += 3 * _LIVENESS_HEARTBEAT
-        assert not task.done()
-        assert broker.presence(_TOPIC).count == 1
-        trickle.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await trickle
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_ponging_peer_on_a_trickling_topic_stays(
+    clock: ServerClock, presence_ticket: SocketTicket
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    socket = _live_socket(port, presence_ticket, broker, clock)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    trickle = asyncio.create_task(_trickle(broker))
+    for _ in range(4):
+        await _ping(port)
+        port.push_json({"type": "pong"})
+        clock.now += 3 * _LIVENESS_HEARTBEAT
+    assert not task.done()
+    assert broker.presence(_TOPIC).count == 1
+    trickle.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await trickle
+    port.disconnect()
+    await _finish(task)
 
 
 class _ClockedAttendanceSocket(TopicSocket):
@@ -487,104 +469,96 @@ class _ClockedAttendanceSocket(TopicSocket):
 _IDLE_HEARTBEAT = 60.0
 
 
-def test_the_upkeep_timer_touches_the_record_without_a_frame(
-    clock: ServerClock,
+async def test_the_upkeep_timer_touches_the_record_without_a_frame(
+    clock: ServerClock, presence_ticket: SocketTicket
 ) -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        loop = asyncio.get_running_loop()
-        real, start = loop.time, clock()
-        broker = ScriptedBroker(clock=clock, schedule=manual_schedule(clock))
-        port = MemoryPort()
-        handshake = Handshake(ticket.credential, AnonymousUser(), None)
-        socket = _ClockedAttendanceSocket(port, handshake, broker=broker, clock=clock)
-        with patch.object(loop, "time", lambda: real() + clock() - start):
-            task = asyncio.create_task(socket.serve(port.inbound()))
-            port.push_json(ticket.subscribe_frame())
-            assert (await _frame(port))["type"] == "hello"
-            (record,) = broker._rosters[_TOPIC].anonymous.values()
-            assert _presence_detail(await _frame(port)) == {"count": 1}
-            clock.advance(_IDLE_HEARTBEAT)
-            await until_loop(
-                lambda: (
-                    broker._rosters[_TOPIC].anonymous[socket.connection_id]
-                    == record + _IDLE_HEARTBEAT
-                )
+    loop = asyncio.get_running_loop()
+    real, start = loop.time, clock()
+    broker = ScriptedBroker(clock=clock, schedule=manual_schedule(clock))
+    port = MemoryPort()
+    handshake = Handshake(presence_ticket.credential, AnonymousUser(), None)
+    socket = _ClockedAttendanceSocket(port, handshake, broker=broker, clock=clock)
+    with patch.object(loop, "time", lambda: real() + clock() - start):
+        task = asyncio.create_task(socket.serve(port.inbound()))
+        port.push_json(presence_ticket.subscribe_frame())
+        assert (await _frame(port))["type"] == "hello"
+        (record,) = broker._rosters[_TOPIC].anonymous.values()
+        assert _presence_detail(await _frame(port)) == {"count": 1}
+        clock.advance(_IDLE_HEARTBEAT)
+        await until_loop(
+            lambda: (
+                broker._rosters[_TOPIC].anonymous[socket.connection_id]
+                == record + _IDLE_HEARTBEAT
             )
-            assert json.loads(port.sent[-1])["type"] != "ping"
-            port.disconnect()
-            await _finish(task)
+        )
+        assert json.loads(port.sent[-1])["type"] != "ping"
+        port.disconnect()
+        await _finish(task)
 
-    asyncio.run(scenario())
 
-
-def test_presence_on_a_broker_without_it_closes_internal(
-    caplog: pytest.LogCaptureFixture, streams: LiveStreams
+async def test_presence_on_a_broker_without_it_closes_internal(
+    caplog: pytest.LogCaptureFixture,
+    streams: LiveStreams,
+    presence_ticket: SocketTicket,
 ) -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = PlainBroker()
-        port = MemoryPort()
-        socket = _socket(port, ticket, broker)
-        port.push_json(ticket.subscribe_frame())
-        await _finish(asyncio.create_task(socket.serve(port.inbound())))
-        assert port.sent == []
-        assert port.close_code == Close.INTERNAL
-        assert streams.live(of=socket) == 0
-
-    asyncio.run(scenario())
+    broker = PlainBroker()
+    port = MemoryPort()
+    socket = _socket(port, presence_ticket, broker)
+    port.push_json(presence_ticket.subscribe_frame())
+    await _finish(asyncio.create_task(socket.serve(port.inbound())))
+    assert port.sent == []
+    assert port.close_code == Close.INTERNAL
+    assert streams.live(of=socket) == 0
     assert "keeps no presence" in caplog.text
+
+
+@pytest.fixture()
+def referenced_ticket(reference: str, transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(presence=reference)
 
 
 @pytest.mark.parametrize(
     "reference", [f"{_HERE}.missing", f"{_HERE}._TOPIC"], ids=["missing", "constant"]
 )
-def test_unusable_identify_reference_closes_with_auth_error(reference: str) -> None:
-    ticket = issue_session_ticket(presence=reference)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        socket = _socket(port, ticket, broker)
-        port.push_json(ticket.subscribe_frame())
-        await _finish(asyncio.create_task(socket.serve(port.inbound())))
-        assert port.close_code == Close.SESSION
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
-
-
-def test_app_identifies_the_session_user_by_the_ticket_reference(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_unusable_identify_reference_closes_with_auth_error(
+    referenced_ticket: SocketTicket,
 ) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    socket = _socket(port, referenced_ticket, broker)
+    port.push_json(referenced_ticket.subscribe_frame())
+    await _finish(asyncio.create_task(socket.serve(port.inbound())))
+    assert port.close_code == Close.SESSION
+    assert broker.presence(_TOPIC).count == 0
+
+
+@pytest.fixture()
+def ada_ticket(transactional_db: None) -> SocketTicket:
     _user, session = signed_in_session("ada")
-    ticket = issue_session_ticket(presence=_IDENTIFY, session=session)
+    return issue_session_ticket(presence=_IDENTIFY, session=session)
+
+
+async def test_app_identifies_the_session_user_by_the_ticket_reference(
+    monkeypatch: pytest.MonkeyPatch, ada_ticket: SocketTicket
+) -> None:
     broker = _broker()
     monkeypatch.setattr(broker_manager, "_backend", broker)
-
-    async def scenario() -> None:
-        with override_websocket_mount():
-            communicator = WebSocketCommunicator(
-                WebSocketApp(),
-                "/_next/ws/",
-                headers=[
-                    (b"host", b"testserver"),
-                    (b"origin", b"http://testserver"),
-                    ticket.cookie,
-                ],
-            )
-            assert (await communicator.connect())[0]
-            await communicator.send_json_to(ticket.subscribe_frame())
-            assert (await communicator.receive_json_from())["type"] == "hello"
-            assert broker.presence(_TOPIC).members == (
-                {"name": "ada", "topic": _TOPIC},
-            )
-            await communicator.disconnect()
-        assert broker.presence(_TOPIC).count == 0
-
-    asyncio.run(scenario())
+    with override_websocket_mount():
+        communicator = WebSocketCommunicator(
+            WebSocketApp(),
+            "/_next/ws/",
+            headers=[
+                (b"host", b"testserver"),
+                (b"origin", b"http://testserver"),
+                ada_ticket.cookie,
+            ],
+        )
+        assert (await communicator.connect())[0]
+        await communicator.send_json_to(ada_ticket.subscribe_frame())
+        assert (await communicator.receive_json_from())["type"] == "hello"
+        assert broker.presence(_TOPIC).members == ({"name": "ada", "topic": _TOPIC},)
+        await communicator.disconnect()
+    assert broker.presence(_TOPIC).count == 0
 
 
 class _SilentSocket(TopicSocket):
@@ -592,19 +566,16 @@ class _SilentSocket(TopicSocket):
         return None
 
 
-def test_socket_attend_hook_can_keep_a_ticket_out_of_the_roster() -> None:
-    ticket = issue_session_ticket(presence=True)
-
-    async def scenario() -> None:
-        broker = _broker()
-        port = MemoryPort()
-        handshake = Handshake(ticket.credential, AnonymousUser(), None)
-        socket = _SilentSocket(port, handshake, broker=broker, heartbeat=60)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        assert (await _frame(port))["type"] == "hello"
-        assert broker.presence(_TOPIC).count == 0
-        port.disconnect()
-        await _finish(task)
-
-    asyncio.run(scenario())
+async def test_socket_attend_hook_can_keep_a_ticket_out_of_the_roster(
+    presence_ticket: SocketTicket,
+) -> None:
+    broker = _broker()
+    port = MemoryPort()
+    handshake = Handshake(presence_ticket.credential, AnonymousUser(), None)
+    socket = _SilentSocket(port, handshake, broker=broker, heartbeat=60)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(presence_ticket.subscribe_frame())
+    assert (await _frame(port))["type"] == "hello"
+    assert broker.presence(_TOPIC).count == 0
+    port.disconnect()
+    await _finish(task)

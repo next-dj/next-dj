@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, MutableMapping
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from types import ModuleType, SimpleNamespace
 
 import django
@@ -328,30 +328,30 @@ async def _heartbeat_then_event(request_obj: object) -> list[bytes]:
 class TestAsyncHeartbeat:
     """An async source under a zero heartbeat interleaves comment frames."""
 
-    def test_pending_pull_emits_heartbeat_then_event(
+    async def test_pending_pull_emits_heartbeat_then_event(
         self, async_request_obj: object
     ) -> None:
-        frames = asyncio.run(_heartbeat_then_event(async_request_obj))
+        frames = await _heartbeat_then_event(async_request_obj)
         assert frames[0].startswith(b"retry: ")
         assert frames[1] == b": heartbeat\n\n"
         assert frames[2].startswith(b"event: next-patches")
 
-    def test_async_source_can_request_a_heartbeat(
+    async def test_async_source_can_request_a_heartbeat(
         self, async_request_obj: object
     ) -> None:
         async def source():
             yield None
 
-        async def consume() -> list[bytes]:
-            return await _aconsume(PatchEventStream(async_request_obj, source()))
+        frames = await _aconsume(PatchEventStream(async_request_obj, source()))
+        assert frames == [b"retry: 3000\n\n", b": heartbeat\n\n"]
 
-        assert asyncio.run(consume()) == [b"retry: 3000\n\n", b": heartbeat\n\n"]
-
-    def test_async_close_counts_only_events(self, async_request_obj: object) -> None:
+    async def test_async_close_counts_only_events(
+        self, async_request_obj: object
+    ) -> None:
         with capture_signals(
             sse_stream_closed, where=of_request(async_request_obj)
         ) as recorder:
-            asyncio.run(_heartbeat_then_event(async_request_obj))
+            await _heartbeat_then_event(async_request_obj)
         (closed,) = recorder
         assert closed.kwargs["envelopes_sent"] == 1
 
@@ -364,13 +364,13 @@ class TestSourceKindDetection:
         assert response.is_async is False
         _consume(response)
 
-    def test_async_iterable_is_async(self, async_request_obj: object) -> None:
+    async def test_async_iterable_is_async(self, async_request_obj: object) -> None:
         async def source() -> AsyncIterator[Patches]:
             yield _patches()
 
         response = PatchEventStream(async_request_obj, source())
         assert response.is_async is True
-        asyncio.run(_aconsume(response))
+        await _aconsume(response)
 
 
 class TestSourceServerKindGuard:
@@ -410,13 +410,12 @@ class _FinalizedSource:
 
 
 async def _disconnect_midpull(async_request_obj: object) -> _FinalizedSource:
-    """Drive a stream into a pending pull, then disconnect by closing it."""
+    """Drive a stream into a pending pull, then disconnect as Django's handler reads."""
     source = _FinalizedSource()
     response = PatchEventStream(async_request_obj, source, heartbeat_seconds=0)
-    stream = response.streaming_content
-    await stream.__anext__()
-    await stream.__anext__()
-    await stream.aclose()
+    async with aclosing(aiter(response)) as stream:
+        await anext(stream)
+        await anext(stream)
     return source
 
 
@@ -468,58 +467,50 @@ class TestSyncSourceCleanup:
 class TestAsyncDisconnectCleanup:
     """A disconnect mid-pull cancels the task and finalizes the source."""
 
-    def test_pending_pull_is_cleaned_up_on_disconnect(
+    async def test_pending_pull_is_cleaned_up_on_disconnect(
         self, async_request_obj: object
     ) -> None:
         with capture_signals(
             sse_stream_closed, where=of_request(async_request_obj)
         ) as recorder:
-            source = asyncio.run(_disconnect_midpull(async_request_obj))
+            source = await _disconnect_midpull(async_request_obj)
         assert source.finalized is True
         (closed,) = recorder
         assert closed.kwargs["envelopes_sent"] == 0
 
-    def test_a_failed_pull_does_not_strand_the_stall_watch(
+    async def test_a_failed_pull_does_not_strand_the_stall_watch(
         self, async_request_obj: object, caplog: pytest.LogCaptureFixture
     ) -> None:
-        async def scenario() -> asyncio.Task[None]:
-            loop = asyncio.get_running_loop()
-            pull: asyncio.Future[Patches] = loop.create_future()
-            pull.set_exception(ConnectionError("broker gone"))
-            watch = asyncio.create_task(asyncio.sleep(3600))
-            stream = PatchEventStream(async_request_obj, _PlainAsyncSource(0))
-            await stream._cleanup_async(_PlainAsyncSource(0), pull, watch)
-            return watch
-
-        assert asyncio.run(scenario()).cancelled() is True
+        pull: asyncio.Future[Patches] = asyncio.get_running_loop().create_future()
+        pull.set_exception(ConnectionError("broker gone"))
+        watch = asyncio.create_task(asyncio.sleep(3600))
+        stream = PatchEventStream(async_request_obj, _PlainAsyncSource(0))
+        await stream._cleanup_async(_PlainAsyncSource(0), pull, watch)
+        assert watch.cancelled() is True
         assert "SSE source failed on disconnect" in caplog.text
 
-    def test_a_cancel_during_the_wait_still_closes_the_source(
+    async def test_a_cancel_during_the_wait_still_closes_the_source(
         self, async_request_obj: object
     ) -> None:
         source = _ClosingAsyncSource()
+        release = asyncio.Event()
 
-        async def scenario() -> None:
-            release = asyncio.Event()
+        async def stubborn() -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                await release.wait()
 
-            async def stubborn() -> None:
-                try:
-                    await asyncio.sleep(3600)
-                except asyncio.CancelledError:
-                    await release.wait()
-
-            pull = asyncio.create_task(stubborn())
-            await asyncio.sleep(0)
-            stream = PatchEventStream(async_request_obj, _PlainAsyncSource(0))
-            cleanup = asyncio.create_task(stream._cleanup_async(source, pull))
-            await asyncio.sleep(0)
-            cleanup.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await cleanup
-            release.set()
-            await pull
-
-        asyncio.run(scenario())
+        pull = asyncio.create_task(stubborn())
+        await asyncio.sleep(0)
+        stream = PatchEventStream(async_request_obj, _PlainAsyncSource(0))
+        cleanup = asyncio.create_task(stream._cleanup_async(source, pull))
+        await asyncio.sleep(0)
+        cleanup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+        release.set()
+        await pull
         assert source.closed is True
 
 
@@ -553,14 +544,14 @@ class _ClosingAsyncSource(_PlainAsyncSource):
 class TestAsyncSourceWithoutAclose:
     """An async iterator that is no generator has nothing to close."""
 
-    def test_the_stream_ends_and_announces_the_close(
+    async def test_the_stream_ends_and_announces_the_close(
         self, async_request_obj: object
     ) -> None:
         with capture_signals(
             sse_stream_closed, where=of_request(async_request_obj)
         ) as recorder:
             response = PatchEventStream(async_request_obj, _PlainAsyncSource(2))
-            frames = asyncio.run(_aconsume(response))
+            frames = await _aconsume(response)
         assert len(frames) == 3
         (closed,) = recorder
         assert closed.kwargs["envelopes_sent"] == 2
@@ -614,7 +605,7 @@ class TestCleanupFailure:
         (closed,) = recorder
         assert closed.kwargs["envelopes_sent"] == 1
 
-    def test_async_aclose_failure_still_fires_the_close_signal(
+    async def test_async_aclose_failure_still_fires_the_close_signal(
         self, async_request_obj: object
     ) -> None:
         response = PatchEventStream(async_request_obj, _FailingAcloseSource())
@@ -624,7 +615,7 @@ class TestCleanupFailure:
             ) as recorder,
             pytest.raises(ConnectionError, match="broker gone"),
         ):
-            asyncio.run(_aconsume(response))
+            await _aconsume(response)
         (closed,) = recorder
         assert closed.kwargs["envelopes_sent"] == 1
 
@@ -685,7 +676,7 @@ def _broke(caplog: pytest.LogCaptureFixture, request: object) -> int:
 class TestSignalDelivery:
     """Stream signals reach sync receivers off the loop and never break the stream."""
 
-    def test_async_stream_runs_sync_receivers_off_the_loop(
+    async def test_async_stream_runs_sync_receivers_off_the_loop(
         self, async_request_obj: object
     ) -> None:
         seen: list[tuple[str, bool]] = []
@@ -701,13 +692,13 @@ class TestSignalDelivery:
         sse_stream_opened.connect(opened, weak=False)
         sse_stream_closed.connect(closed, weak=False)
         try:
-            asyncio.run(_aconsume(PatchEventStream(async_request_obj, _agen())))
+            await _aconsume(PatchEventStream(async_request_obj, _agen()))
         finally:
             sse_stream_opened.disconnect(opened)
             sse_stream_closed.disconnect(closed)
         assert seen == [("opened", False), ("closed", False)]
 
-    def test_async_stream_awaits_async_receivers(
+    async def test_async_stream_awaits_async_receivers(
         self, async_request_obj: object
     ) -> None:
         heard: list[object] = []
@@ -723,7 +714,7 @@ class TestSignalDelivery:
         sse_stream_opened.connect(opened, weak=False)
         sse_stream_closed.connect(closed, weak=False)
         try:
-            asyncio.run(_aconsume(PatchEventStream(async_request_obj, _agen())))
+            await _aconsume(PatchEventStream(async_request_obj, _agen()))
         finally:
             sse_stream_opened.disconnect(opened)
             sse_stream_closed.disconnect(closed)
@@ -744,7 +735,7 @@ class TestSignalDelivery:
         assert frames[1].startswith(b"event: next-patches")
         assert _broke(caplog, request_obj) == 2
 
-    def test_failing_receiver_leaves_the_async_stream_whole(
+    async def test_failing_receiver_leaves_the_async_stream_whole(
         self, async_request_obj: object, caplog: pytest.LogCaptureFixture
     ) -> None:
         failing = _failing_for(async_request_obj)
@@ -752,7 +743,7 @@ class TestSignalDelivery:
         sse_stream_closed.connect(failing, weak=False)
         try:
             response = PatchEventStream(async_request_obj, _agen())
-            frames = asyncio.run(_aconsume(response))
+            frames = await _aconsume(response)
         finally:
             sse_stream_opened.disconnect(failing)
             sse_stream_closed.disconnect(failing)
@@ -867,7 +858,7 @@ class _FailingCloseEndlessSource(_EndlessSource):
 class TestStalledWriter:
     """A client that stops reading is dropped once a write blocks past a heartbeat."""
 
-    def test_a_blocked_send_drops_the_stream_and_closes_the_source(
+    async def test_a_blocked_send_drops_the_stream_and_closes_the_source(
         self, async_request_obj: object
     ) -> None:
         source = _EndlessSource()
@@ -879,7 +870,7 @@ class TestStalledWriter:
             request_finished,
             where=of_response(response, async_request_obj),
         ) as recorder:
-            task = asyncio.run(serve_stream(response, send))
+            task = await serve_stream(response, send)
         assert task.cancelled()
         assert send.blocked.is_set()
         assert send.bodies == [b"retry: 3000\n\n"]
@@ -888,7 +879,7 @@ class TestStalledWriter:
         assert closed.kwargs["envelopes_sent"] == 1
         assert len(recorder.events_for(request_finished)) == 1
 
-    def test_a_failing_source_close_still_cancels_a_blocked_send(
+    async def test_a_failing_source_close_still_cancels_a_blocked_send(
         self, async_request_obj: object, caplog: pytest.LogCaptureFixture
     ) -> None:
         source = _FailingCloseEndlessSource()
@@ -896,14 +887,14 @@ class TestStalledWriter:
         response = PatchEventStream(async_request_obj, source, heartbeat_seconds=0.01)
 
         with capture_signals(request_finished, where=of_response(response)) as recorder:
-            task = asyncio.run(serve_stream(response, send))
+            task = await serve_stream(response, send)
         assert task.cancelled()
         assert send.blocked.is_set()
         assert source.finalized
         assert len(recorder) == 1
         assert "SSE source failed on disconnect" in caplog.text
 
-    def test_a_reading_client_outlives_many_heartbeats(
+    async def test_a_reading_client_outlives_many_heartbeats(
         self, async_request_obj: object
     ) -> None:
         send = StalledSend(delivered=10**6)
@@ -912,27 +903,20 @@ class TestStalledWriter:
             await send.received(6)
             yield _patches()
 
-        async def scenario() -> asyncio.Task[None]:
-            response = PatchEventStream(
-                async_request_obj, source(), heartbeat_seconds=0.005
-            )
-            return await serve_stream(response, send)
-
-        task = asyncio.run(scenario())
+        response = PatchEventStream(
+            async_request_obj, source(), heartbeat_seconds=0.005
+        )
+        task = await serve_stream(response, send)
         assert not task.cancelled()
         assert task.result() is None
         assert send.bodies[1:6] == [b": heartbeat\n\n"] * 5
         assert send.bodies[6].startswith(b"event: next-patches")
 
-    def test_a_second_close_is_a_no_op(self, async_request_obj: object) -> None:
+    async def test_a_second_close_is_a_no_op(self, async_request_obj: object) -> None:
         response = PatchEventStream(async_request_obj, _EndlessSource())
-
-        async def close_twice() -> None:
-            await sync_to_async(response.close)()
-            await sync_to_async(response.close)()
-
         with capture_signals(request_finished, where=of_response(response)) as recorder:
-            asyncio.run(close_twice())
+            await sync_to_async(response.close)()
+            await sync_to_async(response.close)()
         assert len(recorder) == 1
 
 
@@ -975,7 +959,7 @@ class _QuietReceive:
 class TestStalledWriterUnderTheHandler:
     """Django's ASGI handler finalises a dropped stream exactly once."""
 
-    def test_a_stalled_client_fires_request_finished_once(self) -> None:
+    async def test_a_stalled_client_fires_request_finished_once(self) -> None:
         source = _EndlessSource()
         send = StalledSend(delivered=1)
         scope = {
@@ -993,12 +977,6 @@ class TestStalledWriterUnderTheHandler:
             "server": ("testserver", 80),
         }
 
-        async def scenario() -> asyncio.Task[None]:
-            task = asyncio.create_task(_StalledHandler()(scope, _QuietReceive(), send))
-            async with asyncio.timeout(5):
-                await asyncio.wait({task})
-            return task
-
         with (
             override_settings(ROOT_URLCONF=_stalled_urlconf(source)),
             capture_signals(
@@ -1007,7 +985,9 @@ class TestStalledWriterUnderTheHandler:
                 where=lambda event: event.sender in {_StalledHandler, _StalledStream},
             ) as recorder,
         ):
-            task = asyncio.run(scenario())
+            task = asyncio.create_task(_StalledHandler()(scope, _QuietReceive(), send))
+            async with asyncio.timeout(5):
+                await asyncio.wait({task})
         assert task.cancelled() is _CANCEL_ESCAPES_HANDLER
         assert send.bodies == [b"retry: 3000\n\n"]
         assert source.finalized

@@ -1,4 +1,3 @@
-import asyncio
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -1047,16 +1046,16 @@ class TestThunk:
         thunk = MetadataThunk(registry, leaf, None, {}, {})
         assert thunk.folded() is thunk.fold({})
 
-    def test_an_async_fold_of_a_static_chain_reads_the_memo(
+    async def test_an_async_fold_of_a_static_chain_reads_the_memo(
         self, registry: PageMetadataRegistry, tmp_path: Path
     ) -> None:
         (leaf,) = write_page_chain(tmp_path, [("leaf", LEAF)])
         thunk = MetadataThunk(registry, leaf, None, {}, {})
         entry = contained_chain(registry, leaf)
 
-        assert asyncio.run(thunk.afold(entry, {})) is entry.folded
+        assert await thunk.afold(entry, {}) is entry.folded
 
-    def test_an_async_fold_awaits_the_callable_against_the_context(
+    async def test_an_async_fold_awaits_the_callable_against_the_context(
         self, registry: PageMetadataRegistry, tmp_path: Path
     ) -> None:
         async def meta(user: str, slug: str) -> dict[str, str]:
@@ -1067,7 +1066,7 @@ class TestThunk:
         thunk = MetadataThunk(registry, leaf, None, {"slug": "post"}, {})
         entry = contained_chain(registry, leaf)
 
-        folded = asyncio.run(thunk.afold(entry, {"user": "Ann"}))
+        folded = await thunk.afold(entry, {"user": "Ann"})
 
         assert folded.title == "Ann post"
         assert FoldedMetadata(thunk, folded).folded() is folded

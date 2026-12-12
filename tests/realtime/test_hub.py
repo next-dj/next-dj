@@ -69,106 +69,86 @@ class _Opened:
         return Hub(self, size=size, dropped=self.drop)
 
 
-def test_an_inbox_drops_its_oldest_and_ends_with_its_error_after_the_queue() -> None:
-    async def scenario() -> None:
-        inbox = Inbox(1)
-        assert inbox.put(_message(seq=1))
-        assert not inbox.put(_message(seq=2))
-        inbox.fail(BrokerConnectionError("first"))
-        inbox.fail(BrokerConnectionError("second"))
-        assert (await inbox.get(1)).seq == 2
-        with pytest.raises(BrokerConnectionError, match="first"):
-            await inbox.get(1)
-
-    asyncio.run(scenario())
-
-
-def test_an_inbox_failed_while_waiting_raises_at_once() -> None:
-    async def scenario() -> None:
-        inbox = Inbox(1)
-        waiting = asyncio.ensure_future(inbox.get(5))
-        await asyncio.sleep(0)
-        inbox.fail(BrokerConnectionError("gone"))
-        with pytest.raises(BrokerConnectionError, match="gone"):
-            await waiting
-
-    asyncio.run(scenario())
+async def test_an_inbox_drops_its_oldest_and_ends_with_its_error_after_the_queue() -> (
+    None
+):
+    inbox = Inbox(1)
+    assert inbox.put(_message(seq=1))
+    assert not inbox.put(_message(seq=2))
+    inbox.fail(BrokerConnectionError("first"))
+    inbox.fail(BrokerConnectionError("second"))
+    assert (await inbox.get(1)).seq == 2
+    with pytest.raises(BrokerConnectionError, match="first"):
+        await inbox.get(1)
 
 
-def test_streams_share_one_feed_and_one_decoded_message() -> None:
+async def test_an_inbox_failed_while_waiting_raises_at_once() -> None:
+    inbox = Inbox(1)
+    waiting = asyncio.ensure_future(inbox.get(5))
+    await asyncio.sleep(0)
+    inbox.fail(BrokerConnectionError("gone"))
+    with pytest.raises(BrokerConnectionError, match="gone"):
+        await waiting
+
+
+async def test_streams_share_one_feed_and_one_decoded_message() -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub()
-        async with (
-            hub.subscription(["poll:1"], wait=1) as first,
-            hub.subscription(["poll:1", "poll:2"], wait=1) as second,
-        ):
-            [feed] = opened.feeds
-            assert feed.calls == [("listen", ("poll:1",)), ("listen", ("poll:2",))]
-            assert hub.topics == {"poll:1", "poll:2"}
-            message = _message()
-            feed.queue.put_nowait([message, _message("poll:9")])
-            assert await anext(first) is message
-            assert await anext(second) is message
-        await until_loop(lambda: feed.closed)
-        assert hub.topics == frozenset()
-
-    asyncio.run(scenario())
+    hub = opened.hub()
+    async with (
+        hub.subscription(["poll:1"], wait=1) as first,
+        hub.subscription(["poll:1", "poll:2"], wait=1) as second,
+    ):
+        [feed] = opened.feeds
+        assert feed.calls == [("listen", ("poll:1",)), ("listen", ("poll:2",))]
+        assert hub.topics == {"poll:1", "poll:2"}
+        message = _message()
+        feed.queue.put_nowait([message, _message("poll:9")])
+        assert await anext(first) is message
+        assert await anext(second) is message
+    await until_loop(lambda: feed.closed)
+    assert hub.topics == frozenset()
 
 
-def test_a_topic_one_stream_leaves_is_unlistened_while_another_reads() -> None:
+async def test_a_topic_one_stream_leaves_is_unlistened_while_another_reads() -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub()
-        async with hub.subscription(["poll:1"], wait=0.01) as kept:
-            async with hub.subscription(["poll:2"], wait=1):
-                pass
-            [feed] = opened.feeds
-            await until_loop(lambda: ("unlisten", ("poll:2",)) in feed.calls)
-            assert await anext(kept) is None
-            feed.unlisten_error = OSError("down")
-            async with hub.subscription(["poll:3"], wait=1):
-                pass
-            await until_loop(lambda: feed.calls[-1] == ("unlisten", ("poll:3",)))
-        await until_loop(lambda: feed.closed)
-
-    asyncio.run(scenario())
+    hub = opened.hub()
+    async with hub.subscription(["poll:1"], wait=0.01) as kept:
+        async with hub.subscription(["poll:2"], wait=1):
+            pass
+        [feed] = opened.feeds
+        await until_loop(lambda: ("unlisten", ("poll:2",)) in feed.calls)
+        assert await anext(kept) is None
+        feed.unlisten_error = OSError("down")
+        async with hub.subscription(["poll:3"], wait=1):
+            pass
+        await until_loop(lambda: feed.calls[-1] == ("unlisten", ("poll:3",)))
+    await until_loop(lambda: feed.closed)
 
 
-def test_a_full_inbox_reports_its_drop() -> None:
+async def test_a_full_inbox_reports_its_drop() -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub(size=1)
-        async with hub.subscription(["poll:1"], wait=1) as stream:
-            [feed] = opened.feeds
-            first, second = _message(seq=1), _message(seq=2)
-            feed.queue.put_nowait([first, second])
-            assert await anext(stream) is second
-
-    asyncio.run(scenario())
+    hub = opened.hub(size=1)
+    async with hub.subscription(["poll:1"], wait=1) as stream:
+        [feed] = opened.feeds
+        first, second = _message(seq=1), _message(seq=2)
+        feed.queue.put_nowait([first, second])
+        assert await anext(stream) is second
     assert opened.dropped == [(_message(seq=2), 1)]
 
 
-def test_a_failed_listen_ends_every_waiting_stream_and_reopens_later(
+async def test_a_failed_listen_ends_every_waiting_stream_and_reopens_later(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub()
-        hub._open_feed = _failing(opened, OSError("refused"))
-        with pytest.raises(BrokerConnectionError) as caught:
-            async with hub.subscription(["poll:1"], wait=1):
-                pytest.fail("A failed subscription cannot enter the context")
-        assert isinstance(caught.value.__cause__, OSError)
-        hub._open_feed = opened
+    hub = opened.hub()
+    hub._open_feed = _failing(opened, OSError("refused"))
+    with pytest.raises(BrokerConnectionError) as caught:
         async with hub.subscription(["poll:1"], wait=1):
-            assert len(opened.feeds) == 2
-
-    asyncio.run(scenario())
+            pytest.fail("A failed subscription cannot enter the context")
+    assert isinstance(caught.value.__cause__, OSError)
+    hub._open_feed = opened
+    async with hub.subscription(["poll:1"], wait=1):
+        assert len(opened.feeds) == 2
     assert "feed failed" in caplog.text
 
 
@@ -181,45 +161,40 @@ def _failing(opened: _Opened, error: BaseException):
     return open_feed
 
 
-def test_a_cancelled_stream_leaves_a_listen_it_shares_running() -> None:
+async def test_a_cancelled_stream_leaves_a_listen_it_shares_running() -> None:
     opened = _Opened()
+    hub = opened.hub()
+    gate = asyncio.Event()
 
-    async def scenario() -> None:
-        hub = opened.hub()
-        gate = asyncio.Event()
+    async def slow_listen(topics: Sequence[str]) -> None:
+        await gate.wait()
 
-        async def slow_listen(topics: Sequence[str]) -> None:
-            await gate.wait()
+    entered = asyncio.Event()
 
-        entered = asyncio.Event()
+    async def stream() -> None:
+        async with hub.subscription(["poll:1"], wait=1):
+            entered.set()
+            await asyncio.Event().wait()
 
-        async def stream() -> None:
-            async with hub.subscription(["poll:1"], wait=1):
-                entered.set()
-                await asyncio.Event().wait()
-
-        hub._ensure(1).listen = slow_listen
-        first = asyncio.ensure_future(stream())
-        second = asyncio.ensure_future(stream())
-        await asyncio.sleep(QUIET)
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        gate.set()
-        await entered.wait()
-        second.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await second
-
-    asyncio.run(scenario())
+    hub._ensure(1).listen = slow_listen
+    first = asyncio.ensure_future(stream())
+    second = asyncio.ensure_future(stream())
+    await asyncio.sleep(QUIET)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    gate.set()
+    await entered.wait()
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
 
 
-def test_a_feed_that_fails_while_read_ends_its_streams(
+async def test_a_feed_that_fails_while_read_ends_its_streams(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
+    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
         hub = opened.hub()
         async with hub.subscription(["poll:1"], wait=1) as stream:
             [feed] = opened.feeds
@@ -229,40 +204,31 @@ def test_a_feed_that_fails_while_read_ends_its_streams(
                 await anext(stream)
             await until_loop(lambda: feed.closed)
         hub._fail(feed, BrokerConnectionError("stale"))
-
-    with caplog.at_level(logging.WARNING, "next.realtime.hub"):
-        asyncio.run(scenario())
     assert "Could not close a realtime broker feed" in caplog.text
 
 
-def test_a_closed_hub_ends_its_streams_with_a_broker_error() -> None:
+async def test_a_closed_hub_ends_its_streams_with_a_broker_error() -> None:
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub()
+    hub = opened.hub()
+    await hub.aclose()
+    async with hub.subscription(["poll:1"], wait=1) as stream:
         await hub.aclose()
-        async with hub.subscription(["poll:1"], wait=1) as stream:
-            await hub.aclose()
-            with pytest.raises(BrokerConnectionError, match="broker closed"):
-                await anext(stream)
-
-    asyncio.run(scenario())
+        with pytest.raises(BrokerConnectionError, match="broker closed"):
+            await anext(stream)
 
 
-def test_a_closed_hub_waits_for_its_reader_without_swallowing_its_own_cancel() -> None:
+async def test_a_closed_hub_waits_for_its_reader_without_swallowing_its_own_cancel() -> (
+    None
+):
     opened = _Opened()
-
-    async def scenario() -> None:
-        hub = opened.hub()
-        hub._ensure(1)
-        hub._live = hub._live._replace(reader=asyncio.ensure_future(_unyielding()))
-        closing = asyncio.ensure_future(hub.aclose())
-        await asyncio.sleep(0)
-        closing.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await closing
-
-    asyncio.run(scenario())
+    hub = opened.hub()
+    hub._ensure(1)
+    hub._live = hub._live._replace(reader=asyncio.ensure_future(_unyielding()))
+    closing = asyncio.ensure_future(hub.aclose())
+    await asyncio.sleep(0)
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
 
 
 async def _unyielding() -> None:
@@ -384,17 +350,13 @@ async def _built(per_loop: PerLoop[_Resource]) -> None:
     per_loop.get()
 
 
-def test_a_close_on_the_loop_itself_runs_once_the_caller_yields() -> None:
+async def test_a_close_on_the_loop_itself_runs_once_the_caller_yields() -> None:
     resources = _Resources()
     per_loop = PerLoop(resources)
-
-    async def scenario() -> None:
-        per_loop.get()
-        per_loop.close()
-        assert resources.closed() == [False]
-        await until_loop(lambda: resources.closed() == [True])
-
-    asyncio.run(scenario())
+    per_loop.get()
+    per_loop.close()
+    assert resources.closed() == [False]
+    await until_loop(lambda: resources.closed() == [True])
 
 
 def test_an_aclose_closes_the_running_loop_resource_before_it_returns(

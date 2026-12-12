@@ -1,4 +1,3 @@
-import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -197,14 +196,14 @@ class TestOwnNavigation:
 class TestDrain:
     """The async driver reads a stream whichever way it iterates."""
 
-    def test_a_sync_stream_is_read_whole(self) -> None:
+    async def test_a_sync_stream_is_read_whole(self) -> None:
         response = StreamingHttpResponse(iter([b"a", b"b"]))
-        assert asyncio.run(_drain(response)) == [b"a", b"b"]
+        assert await _drain(response) == [b"a", b"b"]
 
-    def test_an_async_stream_is_read_whole(self) -> None:
+    async def test_an_async_stream_is_read_whole(self) -> None:
         async def chunks() -> AsyncIterator[bytes]:
             yield b"a"
             yield b"b"
 
         response = StreamingHttpResponse(chunks())
-        assert asyncio.run(_drain(response)) == [b"a", b"b"]
+        assert await _drain(response) == [b"a", b"b"]

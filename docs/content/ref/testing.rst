@@ -440,10 +440,13 @@ The ``credential`` is what a ``Handshake`` for the ticket carries.
 ``aissue_socket_ticket`` takes the same arguments and awaits the session work on a worker thread, so an async test issues a ticket inside its scenario without ``SynchronousOnlyOperation``, under ``django_db(transaction=True)`` as the socket itself needs.
 Under the default binding the credential is the session key, and under ``SignedCookieBinding`` it is the ``user:`` or ``visitor:`` credential of the binding.
 
+The example below is an async test run by `pytest-asyncio <https://pytest-asyncio.readthedocs.io/>`_ in its ``auto`` mode.
+Its fixture enters ``override_websocket_mount()`` and ``memory_broker()`` before the event loop of the test starts and leaves them after the loop ends.
+
 .. code-block:: python
    :caption: rooms/tests/test_upstream.py
 
-   import asyncio
+   from collections.abc import Iterator
 
    import pytest
    from django.core.asgi import get_asgi_application
@@ -451,32 +454,34 @@ Under the default binding the credential is the session key, and under ``SignedC
    from next.realtime import application
    from next.testing import (
        WebSocketCommunicator,
+       aissue_socket_ticket,
        capture_published,
-       issue_socket_ticket,
        memory_broker,
        override_websocket_mount,
    )
 
+   @pytest.fixture()
+   def mounted() -> Iterator[None]:
+       with override_websocket_mount(), memory_broker():
+           yield
+
    @pytest.mark.django_db(transaction=True)
-   def test_typing_event_is_published_to_the_room() -> None:
-       ticket = issue_socket_ticket(("room:42",), authorizer_ref="rooms.access.can_watch")
+   @pytest.mark.usefixtures("mounted")
+   async def test_typing_event_is_published_to_the_room() -> None:
+       ticket = await aissue_socket_ticket(("room:42",), authorizer_ref="rooms.access.can_watch")
        headers = [
            (b"origin", b"http://testserver"),
            (b"host", b"testserver"),
            ticket.cookie,
        ]
-
-       async def scenario() -> None:
-           app = application(get_asgi_application())
-           communicator = WebSocketCommunicator(app, "/_next/ws/", headers, timeout=5)
+       app = application(get_asgi_application())
+       communicator = WebSocketCommunicator(app, "/_next/ws/", headers, timeout=5)
+       with capture_published("room:42") as sent:
            connected, _ = await communicator.connect()
            assert connected
            assert (await communicator.subscribe(ticket))["type"] == "hello"
            assert await communicator.send_up("room:42", "typing") is None
            await communicator.disconnect()
-
-       with override_websocket_mount(), memory_broker(), capture_published("room:42") as sent:
-           asyncio.run(scenario())
        assert len(sent) == 1
 
 The handler under test is the ``typing`` handler of :doc:`/content/topics/realtime`, which publishes through ``apublish`` and so shows up in ``capture_published``.

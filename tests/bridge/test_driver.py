@@ -247,16 +247,14 @@ class TestDriveBasics:
         monkeypatch.setattr(hops, "CurrentThreadExecutor", _Bare)
         assert drive(_answer) == 42
 
-    def test_driving_from_a_running_loop_raises_and_closes_the_coroutine(self) -> None:
+    async def test_driving_from_a_running_loop_raises_and_closes_the_coroutine(
+        self,
+    ) -> None:
         coroutine = _answer()
-
-        async def inside() -> None:
-            with pytest.raises(RuntimeError, match="running an event loop"):
-                drive(coroutine)
-            with pytest.raises(RuntimeError, match="await it directly"):
-                drive(_answer)
-
-        asyncio.run(inside())
+        with pytest.raises(RuntimeError, match="running an event loop"):
+            drive(coroutine)
+        with pytest.raises(RuntimeError, match="await it directly"):
+            drive(_answer)
         assert coroutine.cr_frame is None
 
     def test_a_broken_asgiref_contract_refuses_before_the_loop_starts(
@@ -650,7 +648,7 @@ class TestDriveContext:
 class TestDriveUnderServerLoop:
     """Tests for ``drive`` on a ``sync_to_async`` thread of a running server loop."""
 
-    def test_it_runs_on_the_server_loop_and_hops_to_the_view_thread(self) -> None:
+    async def test_it_runs_on_the_server_loop_and_hops_to_the_view_thread(self) -> None:
         async def where() -> tuple[asyncio.AbstractEventLoop, int]:
             return asyncio.get_running_loop(), await sync_to_async(
                 threading.get_ident
@@ -660,15 +658,12 @@ class TestDriveUnderServerLoop:
             loop, hop = drive(where)
             return loop, hop, threading.get_ident()
 
-        async def server() -> None:
-            loop, hop, view_ident = await sync_to_async(view, thread_sensitive=True)()
-            assert loop is asyncio.get_running_loop()
-            assert hop == view_ident
-
-        asyncio.run(server())
+        loop, hop, view_ident = await sync_to_async(view, thread_sensitive=True)()
+        assert loop is asyncio.get_running_loop()
+        assert hop == view_ident
         assert background_loop.current() is None
 
-    def test_a_hop_that_drives_again_stays_on_the_view_thread(self) -> None:
+    async def test_a_hop_that_drives_again_stays_on_the_view_thread(self) -> None:
         def nested() -> int:
             return drive(_hop_ident())
 
@@ -678,23 +673,17 @@ class TestDriveUnderServerLoop:
         def view() -> tuple[int, int]:
             return drive(outer), threading.get_ident()
 
-        async def server() -> tuple[int, int]:
-            return await sync_to_async(view, thread_sensitive=True)()
-
-        hop, view_ident = asyncio.run(server())
+        hop, view_ident = await sync_to_async(view, thread_sensitive=True)()
         assert hop == view_ident
         assert background_loop.current() is None
 
-    def test_a_coroutine_that_cancels_itself_reports_cancellation(self) -> None:
+    async def test_a_coroutine_that_cancels_itself_reports_cancellation(self) -> None:
         def view() -> tuple[object, ...]:
             with pytest.raises(asyncio.CancelledError) as caught:
                 drive(_cancel_self)
             return caught.value.args
 
-        async def server() -> tuple[object, ...]:
-            return await sync_to_async(view, thread_sensitive=True)()
-
-        assert asyncio.run(server()) == ("why",)
+        assert await sync_to_async(view, thread_sensitive=True)() == ("why",)
         assert background_loop.current() is None
 
     def test_a_wait_inside_a_hop_serves_the_hop_another_task_needs(self) -> None:
@@ -770,10 +759,12 @@ class TestDriveUnderDjangoHandlers:
     """Tests for a sync view that waits on a sync ORM batch under Django's handlers."""
 
     @pytest.mark.django_db(transaction=True)
-    def test_the_async_client_serves_the_batch_hop_on_the_view_thread(self) -> None:
-        group = Group.objects.create(name="reviewers")
+    async def test_the_async_client_serves_the_batch_hop_on_the_view_thread(
+        self,
+    ) -> None:
+        group = await Group.objects.acreate(name="reviewers")
         with override_settings(ROOT_URLCONF=__name__):
-            response = asyncio.run(AsyncClient().get(f"/groups/{group.pk}/"))
+            response = await AsyncClient().get(f"/groups/{group.pk}/")
         assert response.content == b"GET reviewers True"
         assert background_loop.current() is None
 

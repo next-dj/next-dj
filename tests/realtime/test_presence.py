@@ -601,7 +601,7 @@ def _broker(kind: str, clock: ServerClock) -> MemoryBroker | FakeServerBroker:
 
 
 @pytest.mark.parametrize("kind", ["memory", "redis"])
-def test_aclose_announces_the_pending_snapshot_through_the_async_send(
+async def test_aclose_announces_the_pending_snapshot_through_the_async_send(
     kind: str, clock: ServerClock
 ) -> None:
     broker = _broker(kind, clock)
@@ -613,15 +613,12 @@ def test_aclose_announces_the_pending_snapshot_through_the_async_send(
     def receiver(sender: object, topic: str, **kwargs: object) -> None:
         calls.append(("sync", _on_a_loop()))
 
-    async def scenario() -> None:
-        await broker.ajoin(TOPIC, "a", None, 30)
-        assert broker.presence_schedule.pending() == (TOPIC,)
-        await broker.aclose()
-
     message_published.connect(areceiver)
     message_published.connect(receiver)
     try:
-        asyncio.run(scenario())
+        await broker.ajoin(TOPIC, "a", None, 30)
+        assert broker.presence_schedule.pending() == (TOPIC,)
+        await broker.aclose()
     finally:
         message_published.disconnect(areceiver)
         message_published.disconnect(receiver)
@@ -630,23 +627,19 @@ def test_aclose_announces_the_pending_snapshot_through_the_async_send(
 
 
 @pytest.mark.parametrize("kind", ["memory", "redis"])
-def test_aclose_skips_a_pending_topic_already_announced(
+async def test_aclose_skips_a_pending_topic_already_announced(
     kind: str, clock: ServerClock, snapshots
 ) -> None:
     broker = _broker(kind, clock)
-
-    async def scenario() -> None:
-        await broker.ajoin(TOPIC, "a", None, 30)
-        clock.advance(PAST_WINDOW)
-        broker.presence_schedule.run_due()
-        broker.presence_schedule.schedule(TOPIC, WINDOW)
-        await broker.aclose()
-
-    asyncio.run(scenario())
+    await broker.ajoin(TOPIC, "a", None, 30)
+    clock.advance(PAST_WINDOW)
+    broker.presence_schedule.run_due()
+    broker.presence_schedule.schedule(TOPIC, WINDOW)
+    await broker.aclose()
     assert _announced(snapshots) == [(TOPIC, {"count": 1})]
 
 
-def test_aclose_logs_a_snapshot_that_fails_and_goes_on(
+async def test_aclose_logs_a_snapshot_that_fails_and_goes_on(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     published: list[str] = []
@@ -659,7 +652,7 @@ def test_aclose_logs_a_snapshot_that_fails_and_goes_on(
             raise ConnectionError
         published.append(topic)
 
-    asyncio.run(schedule.aclose(publish))
+    await schedule.aclose(publish)
     assert published == ["room:b"]
     assert messages(caplog, "next.realtime.roster")[0] == (
         "Could not publish the presence of 'room:a'."
@@ -677,9 +670,11 @@ class _SyncOnlyWindow(PresenceWindow):
         self.announced.append((topic, _on_a_loop()))
 
 
-def test_a_window_without_an_async_announce_runs_the_sync_one_off_the_loop() -> None:
+async def test_a_window_without_an_async_announce_runs_the_sync_one_off_the_loop() -> (
+    None
+):
     window = _SyncOnlyWindow()
-    asyncio.run(window.aannounce_presence(TOPIC))
+    await window.aannounce_presence(TOPIC)
     assert window.announced == [(TOPIC, False)]
 
 

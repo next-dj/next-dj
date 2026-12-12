@@ -1,4 +1,3 @@
-import asyncio
 import json
 import re
 import zlib
@@ -447,27 +446,25 @@ class TestZoneStream:
 class TestAsyncZoneStream:
     """Under ASGI the stream reads the same and keeps the reader alive while it waits."""
 
-    def test_the_async_client_reads_the_stream(self, pages: Path) -> None:
+    async def test_the_async_client_reads_the_stream(self, pages: Path) -> None:
         with routed(pages, COMPONENT_BACKENDS=COMPONENTS):
-            page = asyncio.run(
-                aread_stream(
-                    AsyncClient(),
-                    _ZONES,
-                    headers=_headers("a,b", **{"Accept-Encoding": "gzip"}),
-                )
+            page = await aread_stream(
+                AsyncClient(),
+                _ZONES,
+                headers=_headers("a,b", **{"Accept-Encoding": "gzip"}),
             )
-        page.response.close()
+        await sync_to_async(page.response.close)()
         assert page.response.is_async is True
         assert page.response["Content-Encoding"] == "gzip"
         assert len(page.chunks) == 3
         assert page.end == "complete"
 
-    def test_a_held_job_lets_heartbeats_through(self, pages: Path) -> None:
+    async def test_a_held_job_lets_heartbeats_through(self, pages: Path) -> None:
         with (
             routed(pages, COMPONENT_BACKENDS=COMPONENTS, PARTIAL_BACKENDS=_SSE),
             boundary_gate(component="slow") as gate,
         ):
-            page = asyncio.run(_aread_releasing(_ZONES, _streamed("b"), gate))
+            page = await _aread_releasing(_ZONES, _streamed("b"), gate)
         pings = [write for write in page.writes if write.startswith(b": ping\n\n")]
         assert pings
         assert page.chunks[0].html == "<p>2 yes</p>"

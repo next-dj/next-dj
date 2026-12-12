@@ -1,4 +1,3 @@
-import asyncio
 import gc
 import logging
 import threading
@@ -430,13 +429,9 @@ class TestStreamLimit:
         assert request_threads.count() == 0
         assert stream_limit(ServerKind.WSGI_THREADED) == 1
 
-    def test_an_asgi_request_is_no_request_thread(self, asgi) -> None:
+    async def test_an_asgi_request_is_no_request_thread(self, asgi) -> None:
         request_threads.forget()
-
-        async def facts() -> None:
-            await sync_to_async(delivery_facts, thread_sensitive=True)(asgi())
-
-        asyncio.run(facts())
+        await sync_to_async(delivery_facts, thread_sensitive=True)(asgi())
         assert request_threads.count() == 0
 
 

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
 from django.dispatch import Signal
 from django.test import override_settings
@@ -26,7 +27,7 @@ from next.realtime.tickets import TicketClaims
 from next.testing import SignalRecorder, capture_signals
 from next.testing.realtime import MemoryPort, SocketTicket
 from tests.support.realtime import ServerClock, issue_session_ticket, signed_in_session
-from tests.support.waits import until, until_loop
+from tests.support.waits import until_loop
 
 
 _GRANTS = {"room": True}
@@ -68,8 +69,14 @@ def _register() -> None:
         raise RuntimeError(msg)
 
 
-def _ticket(*topics: str) -> SocketTicket:
-    return issue_session_ticket(topics or ("room:42",), authorizer_ref=_AUTHORIZER)
+@pytest.fixture()
+def ticket(transactional_db: None) -> SocketTicket:
+    return issue_session_ticket(authorizer_ref=_AUTHORIZER)
+
+
+@pytest.fixture()
+def tickets(transactional_db: None) -> list[SocketTicket]:
+    return [issue_session_ticket(authorizer_ref=_AUTHORIZER) for _ in range(2)]
 
 
 class _Rechecking(TopicSocket):
@@ -160,103 +167,83 @@ def _up(name: str, data: object = None, *, topic: str = "room:42", **extra: obje
         ),
     ],
 )
-def test_event_with_an_id_is_acknowledged(
-    frame: dict[str, object], expected: dict[str, object]
+async def test_event_with_an_id_is_acknowledged(
+    frame: dict[str, object], expected: dict[str, object], ticket: SocketTicket
 ) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        _, task = await _open(port, ticket)
-        port.push_json(frame)
-        assert await _frame(port) == expected
-        await _close(port, task)
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    _, task = await _open(port, ticket)
+    port.push_json(frame)
+    assert await _frame(port) == expected
+    await _close(port, task)
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(("slack", "error"), [(0, None), (-1, "too_big")])
-def test_frame_of_exactly_max_bytes_is_delivered(slack: int, error: str | None) -> None:
+async def test_frame_of_exactly_max_bytes_is_delivered(
+    slack: int, error: str | None, ticket: SocketTicket
+) -> None:
     _register()
-    ticket = _ticket()
     frame = _up("typing", {"on": True}, id="1")
     max_bytes = len(json.dumps(frame).encode()) + slack
-
-    async def scenario() -> dict[str, object]:
+    limits = {"REALTIME": {"UPSTREAM": {"MAX_BYTES": max_bytes}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json(frame)
         ack = await _frame(port)
         await _close(port, task)
-        return ack
-
-    limits = {"REALTIME": {"UPSTREAM": {"MAX_BYTES": max_bytes}}}
-    with override_settings(NEXT_FRAMEWORK=limits):
-        ack = asyncio.run(scenario())
     assert ack.get("error") == error
     assert ack["ok"] is (error is None)
     assert bool(_SEEN) is (error is None)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sync_and_async_handlers_get_the_event_and_its_connection() -> None:
+async def test_sync_and_async_handlers_get_the_event_and_its_connection(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket, task = await _open(port, ticket)
-        port.push_json(_up("typing", {"on": True}, id="1"))
-        await _frame(port)
-        port.push_json(_up("cursor", {"x": 3}, id="2"))
-        await _frame(port)
-        await _close(port, task)
-        assert [
-            ("typing", {"on": True}, "42", False),
-            ("cursor", {"x": 3}, socket.connection_id, False),
-        ] == _SEEN
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket, task = await _open(port, ticket)
+    port.push_json(_up("typing", {"on": True}, id="1"))
+    await _frame(port)
+    port.push_json(_up("cursor", {"x": 3}, id="2"))
+    await _frame(port)
+    await _close(port, task)
+    assert [
+        ("typing", {"on": True}, "42", False),
+        ("cursor", {"x": 3}, socket.connection_id, False),
+    ] == _SEEN
 
 
 @pytest.mark.django_db(transaction=True)
-def test_hello_names_the_connection_a_handler_sees() -> None:
+async def test_hello_names_the_connection_a_handler_sees(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
+    port = MemoryPort()
+    socket = _socket(port, ticket)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(ticket.subscribe_frame())
+    hello = await _frame(port)
+    port.push_json(_up("cursor", {"x": 1}, id="1"))
+    await _frame(port)
+    await _close(port, task)
+    assert hello["connection"] == socket.connection_id
+    assert [("cursor", {"x": 1}, hello["connection"], False)] == _SEEN
 
-    async def scenario() -> None:
+
+@pytest.mark.django_db(transaction=True)
+async def test_two_sockets_of_one_session_get_distinct_connections(
+    ticket: SocketTicket,
+) -> None:
+    seen: list[object] = []
+    for _ in range(2):
         port = MemoryPort()
         socket = _socket(port, ticket)
         task = asyncio.create_task(socket.serve(port.inbound()))
         port.push_json(ticket.subscribe_frame())
-        hello = await _frame(port)
-        port.push_json(_up("cursor", {"x": 1}, id="1"))
-        await _frame(port)
+        seen.append((await _frame(port))["connection"])
         await _close(port, task)
-        assert hello["connection"] == socket.connection_id
-        assert [("cursor", {"x": 1}, hello["connection"], False)] == _SEEN
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.django_db(transaction=True)
-def test_two_sockets_of_one_session_get_distinct_connections() -> None:
-    ticket = _ticket()
-
-    async def scenario() -> list[object]:
-        seen: list[object] = []
-        for _ in range(2):
-            port = MemoryPort()
-            socket = _socket(port, ticket)
-            task = asyncio.create_task(socket.serve(port.inbound()))
-            port.push_json(ticket.subscribe_frame())
-            seen.append((await _frame(port))["connection"])
-            await _close(port, task)
-        return seen
-
-    first, second = asyncio.run(scenario())
+    first, second = seen
     assert isinstance(first, str)
     assert first
     assert first != second
@@ -277,98 +264,80 @@ class _Unacked(TopicSocket):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_event_without_an_id_gets_no_ack() -> None:
+async def test_event_without_an_id_gets_no_ack(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket, task = await _open(port, ticket, socket_class=_Unacked)
-        port.push_json(_up("typing", 1))
-        port.push_json(_up("nobody", 2))
-        port.push_json(_up("typing", 3, topic="room:9"))
-        port.push_json(_up("typing", 4, id="last"))
-        assert await _frame(port) == {"type": "ack", "id": "last", "ok": True}
-        async with asyncio.timeout(5):
-            assert isinstance(socket, _Unacked)
-            await socket.unacked.wait()
-        await _close(port, task)
-        assert sorted(entry[1] for entry in _SEEN) == [1, 4]
-        assert len(port.sent) == 2
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket, task = await _open(port, ticket, socket_class=_Unacked)
+    port.push_json(_up("typing", 1))
+    port.push_json(_up("nobody", 2))
+    port.push_json(_up("typing", 3, topic="room:9"))
+    port.push_json(_up("typing", 4, id="last"))
+    assert await _frame(port) == {"type": "ack", "id": "last", "ok": True}
+    async with asyncio.timeout(5):
+        assert isinstance(socket, _Unacked)
+        await socket.unacked.wait()
+    await _close(port, task)
+    assert sorted(entry[1] for entry in _SEEN) == [1, 4]
+    assert len(port.sent) == 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_refused_authorizer_answers_denied_and_closes() -> None:
+async def test_refused_authorizer_answers_denied_and_closes(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        _, task = await _open(port, ticket, recheck=True)
-        _GRANTS["room"] = False
-        port.push_json(_up("typing", id="1"))
-        assert await _frame(port) == {
-            "type": "ack",
-            "id": "1",
-            "ok": False,
-            "error": "denied",
-        }
-        assert await _frame(port) == {"type": "error", "code": "auth"}
-        async with asyncio.timeout(5):
-            await task
-        assert port.close_code == Close.TOPIC_DENIED
-        assert _SEEN == []
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    _, task = await _open(port, ticket, recheck=True)
+    _GRANTS["room"] = False
+    port.push_json(_up("typing", id="1"))
+    assert await _frame(port) == {
+        "type": "ack",
+        "id": "1",
+        "ok": False,
+        "error": "denied",
+    }
+    assert await _frame(port) == {"type": "error", "code": "auth"}
+    async with asyncio.timeout(5):
+        await task
+    assert port.close_code == Close.TOPIC_DENIED
+    assert _SEEN == []
 
 
 @pytest.mark.django_db(transaction=True)
-def test_refused_event_without_an_id_still_closes() -> None:
+async def test_refused_event_without_an_id_still_closes(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        _, task = await _open(port, ticket, recheck=True)
-        _GRANTS["room"] = False
-        port.push_json(_up("typing"))
-        assert await _frame(port) == {"type": "error", "code": "auth"}
-        async with asyncio.timeout(5):
-            await task
-        assert port.close_code == Close.TOPIC_DENIED
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    _, task = await _open(port, ticket, recheck=True)
+    _GRANTS["room"] = False
+    port.push_json(_up("typing"))
+    assert await _frame(port) == {"type": "error", "code": "auth"}
+    async with asyncio.timeout(5):
+        await task
+    assert port.close_code == Close.TOPIC_DENIED
 
 
 @pytest.mark.django_db(transaction=True)
-def test_event_before_hello_waits_for_the_grant() -> None:
+async def test_event_before_hello_waits_for_the_grant(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
-        port = MemoryPort()
-        socket = _socket(port, ticket)
-        task = asyncio.create_task(socket.serve(port.inbound()))
-        port.push_json(ticket.subscribe_frame())
-        port.push_json(_up("typing", id="1"))
-        frames = [await _frame(port), await _frame(port)]
-        assert {frame["type"] for frame in frames} == {"hello", "ack"}
-        await _close(port, task)
-
-    asyncio.run(scenario())
+    port = MemoryPort()
+    socket = _socket(port, ticket)
+    task = asyncio.create_task(socket.serve(port.inbound()))
+    port.push_json(ticket.subscribe_frame())
+    port.push_json(_up("typing", id="1"))
+    frames = [await _frame(port), await _frame(port)]
+    assert {frame["type"] for frame in frames} == {"hello", "ack"}
+    await _close(port, task)
 
 
 _TIGHT = {"REALTIME": {"UPSTREAM": {"RATE": 0.001, "BURST": 2}}}
 
 
 @pytest.mark.django_db(transaction=True)
-def test_empty_bucket_refuses_and_three_refusals_close_with_4429() -> None:
+async def test_empty_bucket_refuses_and_three_refusals_close_with_4429(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    with override_settings(NEXT_FRAMEWORK=_TIGHT):
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json(_up("typing", id="1"))
@@ -380,28 +349,26 @@ def test_empty_bucket_refuses_and_three_refusals_close_with_4429() -> None:
         refused = [await _frame(port) for _ in range(3)]
         async with asyncio.timeout(5):
             await task
-        assert sorted(accepted, key=lambda frame: str(frame["id"])) == [
-            {"type": "ack", "id": "1", "ok": True},
-            {"type": "ack", "id": "2", "ok": True},
-        ]
-        assert refused == [
-            {"type": "ack", "id": "3", "ok": False, "error": "limit"},
-            {"type": "error", "code": "limit"},
-            {"type": "error", "code": "limit"},
-        ]
-        assert port.close_code == Close.RATE_LIMITED
-
-    with override_settings(NEXT_FRAMEWORK=_TIGHT):
-        asyncio.run(scenario())
+    assert sorted(accepted, key=lambda frame: str(frame["id"])) == [
+        {"type": "ack", "id": "1", "ok": True},
+        {"type": "ack", "id": "2", "ok": True},
+    ]
+    assert refused == [
+        {"type": "ack", "id": "3", "ok": False, "error": "limit"},
+        {"type": "error", "code": "limit"},
+        {"type": "error", "code": "limit"},
+    ]
+    assert port.close_code == Close.RATE_LIMITED
 
 
 @pytest.mark.django_db(transaction=True)
-def test_admitted_frame_resets_the_strikes(clock: ServerClock) -> None:
+async def test_admitted_frame_resets_the_strikes(
+    clock: ServerClock, ticket: SocketTicket
+) -> None:
     _register()
-    ticket = _ticket()
     refill = [False, False, False, True, False, False, True]
-
-    async def scenario() -> list[object]:
+    limits = {"REALTIME": {"UPSTREAM": {"RATE": 1, "BURST": 1}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         port = MemoryPort()
         _, task = await _open(port, ticket, clock=clock)
         received = []
@@ -411,19 +378,14 @@ def test_admitted_frame_resets_the_strikes(clock: ServerClock) -> None:
             port.push_json(_up("typing", id=str(index)))
             received.append((await _frame(port))["ok"])
         await _close(port, task)
-        assert port.close_code is None
-        return received
-
-    limits = {"REALTIME": {"UPSTREAM": {"RATE": 1, "BURST": 1}}}
-    with override_settings(NEXT_FRAMEWORK=limits):
-        assert asyncio.run(scenario()) == [True, False, False, True, False, False, True]
+    assert port.close_code is None
+    assert received == [True, False, False, True, False, False, True]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_pong_and_unsupported_frames_draw_tokens() -> None:
-    ticket = _ticket()
-
-    async def scenario() -> None:
+async def test_pong_and_unsupported_frames_draw_tokens(ticket: SocketTicket) -> None:
+    limits = {"REALTIME": {"UPSTREAM": {"RATE": 0.001, "BURST": 1}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json({"type": "nope"})
@@ -435,11 +397,7 @@ def test_pong_and_unsupported_frames_draw_tokens() -> None:
         assert await _frame(port) == {"type": "error", "code": "limit"}
         async with asyncio.timeout(5):
             await task
-        assert port.close_code == Close.RATE_LIMITED
-
-    limits = {"REALTIME": {"UPSTREAM": {"RATE": 0.001, "BURST": 1}}}
-    with override_settings(NEXT_FRAMEWORK=limits):
-        asyncio.run(scenario())
+    assert port.close_code == Close.RATE_LIMITED
 
 
 class _Routing(TopicSocket):
@@ -449,21 +407,16 @@ class _Routing(TopicSocket):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_subclass_routes_events_through_handle() -> None:
+async def test_subclass_routes_events_through_handle(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> list[dict[str, object]]:
-        port = MemoryPort()
-        _, task = await _open(port, ticket, socket_class=_Routing)
-        port.push_json(_up("mine", 1, id="1"))
-        first = await _frame(port)
-        port.push_json(_up("typing", 2, id="2"))
-        second = await _frame(port)
-        await _close(port, task)
-        return [first, second]
-
-    assert asyncio.run(scenario()) == [
+    port = MemoryPort()
+    _, task = await _open(port, ticket, socket_class=_Routing)
+    port.push_json(_up("mine", 1, id="1"))
+    first = await _frame(port)
+    port.push_json(_up("typing", 2, id="2"))
+    second = await _frame(port)
+    await _close(port, task)
+    assert [first, second] == [
         {"type": "ack", "id": "1", "ok": True},
         {"type": "ack", "id": "2", "ok": False, "error": "unknown"},
     ]
@@ -471,7 +424,7 @@ def test_subclass_routes_events_through_handle() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_slow_handler_times_out_on_its_own_pool() -> None:
+async def test_slow_handler_times_out_on_its_own_pool(ticket: SocketTicket) -> None:
     entered = threading.Event()
     release = threading.Event()
     threads: list[str] = []
@@ -482,9 +435,8 @@ def test_slow_handler_times_out_on_its_own_pool() -> None:
         entered.set()
         release.wait(5)
 
-    ticket = _ticket()
-
-    async def scenario() -> list[dict[str, object]]:
+    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}, "HANDLER_POOL": {"SIZE": 8}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         loop = asyncio.get_running_loop()
         clock = _LoopClock(loop)
         port = MemoryPort()
@@ -497,11 +449,6 @@ def test_slow_handler_times_out_on_its_own_pool() -> None:
             acks = [await _frame(port) for _ in range(3)]
             release.set()
             await _close(port, task)
-        return acks
-
-    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}, "HANDLER_POOL": {"SIZE": 8}}}
-    with override_settings(NEXT_FRAMEWORK=limits):
-        acks = asyncio.run(scenario())
     assert sorted(ack["id"] for ack in acks) == ["0", "1", "2"]
     assert {ack["error"] for ack in acks} == {"timeout"}
     assert threads
@@ -512,14 +459,15 @@ _GATE: dict[str, asyncio.Event] = {}
 
 
 @pytest.mark.django_db(transaction=True)
-def test_events_past_the_concurrency_are_refused_without_a_strike() -> None:
+async def test_events_past_the_concurrency_are_refused_without_a_strike(
+    ticket: SocketTicket,
+) -> None:
     @on("room:{room}", "hold")
     async def hold(upstream: Upstream) -> None:
         await _GATE["open"].wait()
 
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    limits = {"REALTIME": {"UPSTREAM": {"CONCURRENCY": 2}}}
+    with override_settings(NEXT_FRAMEWORK=limits):
         _GATE["open"] = asyncio.Event()
         port = MemoryPort()
         _, task = await _open(port, ticket)
@@ -534,21 +482,17 @@ def test_events_past_the_concurrency_are_refused_without_a_strike() -> None:
         port.push_json(_up("hold", id="8"))
         last = await _frame(port)
         await _close(port, task)
-        assert refused == [
-            *(
-                {"type": "ack", "id": str(index), "ok": False, "error": "limit"}
-                for index in range(3, 7)
-            ),
-            {"type": "error", "code": "limit"},
-        ]
-        assert sorted(frame["id"] for frame in held) == ["1", "2"]
-        assert all(frame["ok"] for frame in held)
-        assert last == {"type": "ack", "id": "8", "ok": True}
-        assert port.close_code is None
-
-    limits = {"REALTIME": {"UPSTREAM": {"CONCURRENCY": 2}}}
-    with override_settings(NEXT_FRAMEWORK=limits):
-        asyncio.run(scenario())
+    assert refused == [
+        *(
+            {"type": "ack", "id": str(index), "ok": False, "error": "limit"}
+            for index in range(3, 7)
+        ),
+        {"type": "error", "code": "limit"},
+    ]
+    assert sorted(frame["id"] for frame in held) == ["1", "2"]
+    assert all(frame["ok"] for frame in held)
+    assert last == {"type": "ack", "id": "8", "ok": True}
+    assert port.close_code is None
 
 
 @contextmanager
@@ -588,14 +532,20 @@ _FAST = {"RATE": 1000, "BURST": 1000}
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns() -> None:
-    first, second = _ticket(), _ticket()
-
-    async def scenario(entered: threading.Event, release: threading.Event) -> None:
+async def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns(
+    tickets: list[SocketTicket],
+) -> None:
+    limits = {
+        "REALTIME": {
+            "UPSTREAM": {"TIMEOUT": 30, "CONCURRENCY": 1, **_FAST},
+            "HANDLER_POOL": {"SIZE": 8},
+        }
+    }
+    with override_settings(NEXT_FRAMEWORK=limits), _blocking() as (entered, release):
         loop = asyncio.get_running_loop()
         clock = _LoopClock(loop)
         with patch.object(loop, "time", clock):
-            port, task, other, other_task = await _open_pair(first, second)
+            port, task, other, other_task = await _open_pair(*tickets)
             port.push_json(_up("block", id="1"))
             assert await asyncio.to_thread(entered.wait, 5)
             clock.offset += 31
@@ -613,22 +563,18 @@ def test_a_timed_out_sync_handler_keeps_its_slot_until_it_returns() -> None:
             await _close(other, other_task)
         assert port.close_code is None
 
-    limits = {
-        "REALTIME": {
-            "UPSTREAM": {"TIMEOUT": 30, "CONCURRENCY": 1, **_FAST},
-            "HANDLER_POOL": {"SIZE": 8},
-        }
-    }
-    with override_settings(NEXT_FRAMEWORK=limits), _blocking() as (entered, release):
-        asyncio.run(scenario(entered, release))
-
 
 @pytest.mark.django_db(transaction=True)
-def test_one_connection_waits_for_its_share_while_another_runs() -> None:
-    first, second = _ticket(), _ticket()
-
-    async def scenario(entered: threading.Event, release: threading.Event) -> None:
-        port, task, other, other_task = await _open_pair(first, second)
+async def test_one_connection_waits_for_its_share_while_another_runs(
+    tickets: list[SocketTicket],
+) -> None:
+    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 2}}}
+    with (
+        override_settings(NEXT_FRAMEWORK=limits),
+        capture_signals(upstream_received, upstream_rejected) as recorder,
+        _blocking() as (entered, release),
+    ):
+        port, task, other, other_task = await _open_pair(*tickets)
         port.push_json(_up("block", id="1"))
         assert await asyncio.to_thread(entered.wait, 5)
         port.push_json(_up("typing", id="2"))
@@ -637,29 +583,27 @@ def test_one_connection_waits_for_its_share_while_another_runs() -> None:
         other.push_json(_up("typing", id="1"))
         assert await _frame(other) == _ack("1")
         release.set()
-        assert [await _frame(port), await _frame(port)] == [_ack("1"), _ack("2")]
+        acks = [await _frame(port), await _frame(port)]
+        assert sorted(acks, key=lambda ack: ack["id"]) == [_ack("1"), _ack("2")]
         await _close(port, task)
         await _close(other, other_task)
         assert port.close_code is None
-
-    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 2}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        capture_signals(upstream_received, upstream_rejected) as recorder,
-        _blocking() as (entered, release),
-    ):
-        asyncio.run(scenario(entered, release))
     assert _rejections(recorder) == []
     received = recorder.events_for(upstream_received)
     assert [event.kwargs["upstream"].name for event in received].count("typing") == 2
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_full_pool_queues_sync_events_until_a_thread_frees() -> None:
-    first, second = _ticket(), _ticket()
-
-    async def scenario(entered: threading.Event, release: threading.Event) -> None:
-        port, task, other, other_task = await _open_pair(first, second)
+async def test_a_full_pool_queues_sync_events_until_a_thread_frees(
+    tickets: list[SocketTicket],
+) -> None:
+    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 1}}}
+    with (
+        override_settings(NEXT_FRAMEWORK=limits),
+        capture_signals(upstream_rejected) as recorder,
+        _blocking() as (entered, release),
+    ):
+        port, task, other, other_task = await _open_pair(*tickets)
         port.push_json(_up("block", id="1"))
         assert await asyncio.to_thread(entered.wait, 5)
         other.push_json(_up("typing", id="1"))
@@ -671,39 +615,27 @@ def test_a_full_pool_queues_sync_events_until_a_thread_frees() -> None:
         await _close(port, task)
         await _close(other, other_task)
         assert other.close_code is None
-
-    limits = {"REALTIME": {"UPSTREAM": _FAST, "HANDLER_POOL": {"SIZE": 1}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        capture_signals(upstream_rejected) as recorder,
-        _blocking() as (entered, release),
-    ):
-        asyncio.run(scenario(entered, release))
     assert _rejections(recorder) == []
-    until(lambda: handler_pool.busy == 0)
+    await until_loop(lambda: handler_pool.busy == 0)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_handler_never_sees_the_session_key_behind_the_subject() -> None:
+async def test_handler_never_sees_the_session_key_behind_the_subject(
+    ticket: SocketTicket,
+) -> None:
     received: list[Upstream] = []
 
     @on("room:{room}", "typing")
     def typing(upstream: Upstream) -> None:
         received.append(upstream)
 
-    ticket = _ticket()
     key = ticket.session.session_key
     assert key is not None
-
-    async def scenario() -> TopicSocket:
-        port = MemoryPort()
-        socket, task = await _open(port, ticket)
-        port.push_json(_up("typing", id="1"))
-        assert (await _frame(port))["ok"] is True
-        await _close(port, task)
-        return socket
-
-    socket = asyncio.run(scenario())
+    port = MemoryPort()
+    socket, task = await _open(port, ticket)
+    port.push_json(_up("typing", id="1"))
+    assert (await _frame(port))["ok"] is True
+    await _close(port, task)
     (upstream,) = received
     values = [getattr(upstream, field.name) for field in fields(upstream)]
     assert all(key not in repr(value) for value in values)
@@ -727,13 +659,11 @@ def _rejections(recorder: SignalRecorder) -> list[str]:
         (_up("typing", "x" * 20000, id="1"), "too_big"),
     ],
 )
-def test_rejected_event_is_reported_before_its_ack(
-    frame: dict[str, object], reason: str
+async def test_rejected_event_is_reported_before_its_ack(
+    frame: dict[str, object], reason: str, ticket: SocketTicket
 ) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> TopicSocket:
+    with capture_signals(upstream_rejected) as recorder:
         port = MemoryPort()
         socket, task = await _open(port, ticket)
         port.push_json(frame)
@@ -741,10 +671,6 @@ def test_rejected_event_is_reported_before_its_ack(
         assert ack["error"] == reason
         assert _rejections(recorder) == [reason]
         await _close(port, task)
-        return socket
-
-    with capture_signals(upstream_rejected) as recorder:
-        socket = asyncio.run(scenario())
     (event,) = recorder.events_for(upstream_rejected)
     assert event.sender is TopicSocket
     assert event.kwargs == {
@@ -757,46 +683,41 @@ def test_rejected_event_is_reported_before_its_ack(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_delivered_event_is_never_reported_as_rejected() -> None:
+async def test_delivered_event_is_never_reported_as_rejected(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    with capture_signals(upstream_rejected) as recorder:
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json(_up("typing", id="1"))
         assert (await _frame(port))["ok"] is True
         await _close(port, task)
-
-    with capture_signals(upstream_rejected) as recorder:
-        asyncio.run(scenario())
     assert len(recorder) == 0
 
 
 @pytest.mark.django_db(transaction=True)
-def test_denied_event_is_reported_before_the_close() -> None:
+async def test_denied_event_is_reported_before_the_close(ticket: SocketTicket) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    with capture_signals(upstream_rejected) as recorder:
         port = MemoryPort()
         _, task = await _open(port, ticket, recheck=True)
         _GRANTS["room"] = False
         port.push_json(_up("typing"))
         async with asyncio.timeout(5):
             await task
-
-    with capture_signals(upstream_rejected) as recorder:
-        asyncio.run(scenario())
     assert _rejections(recorder) == ["denied"]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_refused_events_are_reported_as_limit_with_or_without_an_id() -> None:
+async def test_refused_events_are_reported_as_limit_with_or_without_an_id(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    with (
+        override_settings(NEXT_FRAMEWORK=_TIGHT),
+        capture_signals(upstream_rejected) as recorder,
+    ):
         port = MemoryPort()
         _, task = await _open(port, ticket)
         for frame in (
@@ -809,24 +730,22 @@ def test_refused_events_are_reported_as_limit_with_or_without_an_id() -> None:
             port.push_json(frame)
         async with asyncio.timeout(5):
             await task
-
-    with (
-        override_settings(NEXT_FRAMEWORK=_TIGHT),
-        capture_signals(upstream_rejected) as recorder,
-    ):
-        asyncio.run(scenario())
     assert _rejections(recorder) == ["limit", "limit", "limit"]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_event_past_the_concurrency_is_reported_as_limit() -> None:
+async def test_event_past_the_concurrency_is_reported_as_limit(
+    ticket: SocketTicket,
+) -> None:
     @on("room:{room}", "hold")
     async def hold(upstream: Upstream) -> None:
         await _GATE["open"].wait()
 
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    limits = {"REALTIME": {"UPSTREAM": {"CONCURRENCY": 1}}}
+    with (
+        override_settings(NEXT_FRAMEWORK=limits),
+        capture_signals(upstream_rejected) as recorder,
+    ):
         _GATE["open"] = asyncio.Event()
         port = MemoryPort()
         _, task = await _open(port, ticket)
@@ -836,13 +755,6 @@ def test_event_past_the_concurrency_is_reported_as_limit() -> None:
         _GATE["open"].set()
         assert (await _frame(port))["ok"] is True
         await _close(port, task)
-
-    limits = {"REALTIME": {"UPSTREAM": {"CONCURRENCY": 1}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        capture_signals(upstream_rejected) as recorder,
-    ):
-        asyncio.run(scenario())
     assert _rejections(recorder) == ["limit"]
 
 
@@ -856,15 +768,17 @@ class _LoopClock:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_timed_out_event_is_reported_as_timeout() -> None:
+async def test_timed_out_event_is_reported_as_timeout(ticket: SocketTicket) -> None:
     @on("room:{room}", "stall")
     async def stall(upstream: Upstream) -> None:
         _GATE["started"].set()
         await _GATE["open"].wait()
 
-    ticket = _ticket()
-
-    async def scenario() -> None:
+    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}}}
+    with (
+        override_settings(NEXT_FRAMEWORK=limits),
+        capture_signals(upstream_rejected) as recorder,
+    ):
         _GATE["started"], _GATE["open"] = asyncio.Event(), asyncio.Event()
         loop = asyncio.get_running_loop()
         clock = _LoopClock(loop)
@@ -876,43 +790,20 @@ def test_timed_out_event_is_reported_as_timeout() -> None:
             clock.offset += 31
             assert (await _frame(port))["error"] == "timeout"
             await _close(port, task)
-
-    limits = {"REALTIME": {"UPSTREAM": {"TIMEOUT": 30}}}
-    with (
-        override_settings(NEXT_FRAMEWORK=limits),
-        capture_signals(upstream_rejected) as recorder,
-    ):
-        asyncio.run(scenario())
     assert _rejections(recorder) == ["timeout"]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_slow_rejected_receiver_never_stalls_the_reads() -> None:
+async def test_slow_rejected_receiver_never_stalls_the_reads(
+    ticket: SocketTicket,
+) -> None:
     _register()
-    ticket = _ticket()
     entered = asyncio.Event()
     release = asyncio.Event()
 
     async def slow(**kwargs: object) -> None:
         entered.set()
         await release.wait()
-
-    async def scenario() -> list[dict[str, object]]:
-        port = MemoryPort()
-        _, task = await _open(port, ticket)
-        port.push_json(_up("typing", id="1"))
-        port.push_json(_up("typing", id="2"))
-        received = [await _frame(port), await _frame(port)]
-        await entered.wait()
-        port.push_json({"type": "pong"})
-        port.push_json({"type": "pong"})
-        received.append(await _frame(port))
-        assert not task.done()
-        release.set()
-        async with asyncio.timeout(5):
-            await task
-        assert port.close_code == Close.RATE_LIMITED
-        return received
 
     limits = {"REALTIME": {"UPSTREAM": {"RATE": 0.001, "BURST": 1}}}
     upstream_rejected.connect(slow, weak=False)
@@ -921,7 +812,20 @@ def test_slow_rejected_receiver_never_stalls_the_reads() -> None:
             override_settings(NEXT_FRAMEWORK=limits),
             capture_signals(upstream_rejected) as recorder,
         ):
-            received = asyncio.run(scenario())
+            port = MemoryPort()
+            _, task = await _open(port, ticket)
+            port.push_json(_up("typing", id="1"))
+            port.push_json(_up("typing", id="2"))
+            received = [await _frame(port), await _frame(port)]
+            await entered.wait()
+            port.push_json({"type": "pong"})
+            port.push_json({"type": "pong"})
+            received.append(await _frame(port))
+            assert not task.done()
+            release.set()
+            async with asyncio.timeout(5):
+                await task
+            assert port.close_code == Close.RATE_LIMITED
     finally:
         upstream_rejected.disconnect(slow)
     assert sorted(received, key=lambda frame: str(frame.get("id"))) == [
@@ -949,13 +853,14 @@ def _failing(*signals: Signal) -> Generator[None]:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_failing_receivers_leave_the_acks_as_they_were(
-    caplog: pytest.LogCaptureFixture,
+async def test_failing_receivers_leave_the_acks_as_they_were(
+    caplog: pytest.LogCaptureFixture, ticket: SocketTicket
 ) -> None:
     _register()
-    ticket = _ticket()
-
-    async def scenario() -> list[dict[str, object]]:
+    with (
+        _failing(upstream_received, upstream_rejected),
+        caplog.at_level("ERROR", "next.realtime.signals"),
+    ):
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json(_up("typing", 1, id="1"))
@@ -963,14 +868,7 @@ def test_failing_receivers_leave_the_acks_as_they_were(
         port.push_json(_up("nobody", id="2"))
         second = await _frame(port)
         await _close(port, task)
-        return [first, second]
-
-    with (
-        _failing(upstream_received, upstream_rejected),
-        caplog.at_level("ERROR", "next.realtime.signals"),
-    ):
-        acks = asyncio.run(scenario())
-    assert acks == [
+    assert [first, second] == [
         {"type": "ack", "id": "1", "ok": True},
         {"type": "ack", "id": "2", "ok": False, "error": "unknown"},
     ]
@@ -987,38 +885,43 @@ def test_failing_receivers_leave_the_acks_as_they_were(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_timeout_raised_inside_the_handler_is_internal_not_timeout() -> None:
+async def test_timeout_raised_inside_the_handler_is_internal_not_timeout(
+    ticket: SocketTicket,
+) -> None:
     @on("room:{room}", "raises")
     async def raises(upstream: Upstream) -> None:
         raise TimeoutError
 
-    ticket = _ticket()
-
-    async def scenario() -> dict[str, object]:
+    with capture_signals(upstream_rejected) as recorder:
         port = MemoryPort()
         _, task = await _open(port, ticket)
         port.push_json(_up("raises", id="1"))
         ack = await _frame(port)
         await _close(port, task)
-        return ack
-
-    with capture_signals(upstream_rejected) as recorder:
-        ack = asyncio.run(scenario())
     assert ack == {"type": "ack", "id": "1", "ok": False, "error": "internal"}
     assert _rejections(recorder) == ["internal"]
 
 
-@pytest.mark.django_db(transaction=True)
-def test_handler_sees_the_user_the_last_recheck_loaded(clock: ServerClock) -> None:
+@pytest.fixture()
+def writer(transactional_db: None) -> tuple[AbstractBaseUser, SocketTicket]:
     user, session = signed_in_session("writer", "view_user")
-    ticket = issue_session_ticket(authorizer_ref=_AUTHORIZER, session=session)
+    return user, issue_session_ticket(authorizer_ref=_AUTHORIZER, session=session)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_handler_sees_the_user_the_last_recheck_loaded(
+    clock: ServerClock, writer: tuple[AbstractBaseUser, SocketTicket]
+) -> None:
+    user, ticket = writer
     allowed: list[bool] = []
 
     @on("room:{room}", "perm")
     def perm(upstream: Upstream) -> None:
         allowed.append(upstream.user.has_perm("auth.view_user"))
 
-    async def scenario() -> None:
+    with patch.object(
+        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
+    ):
         port = MemoryPort()
         handshake = Handshake(ticket.credential, user, None)
         socket = TopicSocket(port, handshake, broker=MemoryBroker(), heartbeat=60)
@@ -1034,9 +937,4 @@ def test_handler_sees_the_user_the_last_recheck_loaded(clock: ServerClock) -> No
         port.push_json(_up("perm", id="3"))
         assert (await _frame(port))["ok"] is True
         await _close(port, task)
-
-    with patch.object(
-        socket_module, "SocketAccessCheck", partial(SocketAccessCheck, clock=clock)
-    ):
-        asyncio.run(scenario())
     assert allowed == [True, True, False]

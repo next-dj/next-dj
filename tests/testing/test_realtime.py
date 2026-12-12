@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mappin
 from importlib import import_module
 
 import pytest
+from asgiref.sync import sync_to_async
 from asgiref.typing import ASGIReceiveCallable, ASGISendCallable, Scope
 from django.contrib.auth import (
     BACKEND_SESSION_KEY,
@@ -67,20 +68,16 @@ _ACCEPT = {"type": "websocket.accept", "subprotocol": None}
 class TestWebSocketCommunicator:
     """The communicator speaks the ASGI WebSocket events of any application."""
 
-    def test_scope_carries_the_path_query_headers_and_subprotocols(self) -> None:
+    async def test_scope_carries_the_path_query_headers_and_subprotocols(self) -> None:
         scopes: list[Scope] = []
-
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(
-                _scripted(_ACCEPT, scopes=scopes),
-                "/_next/ws/a%20b/?x=1",
-                headers=[(b"origin", b"http://testserver")],
-                subprotocols=["next"],
-            )
-            assert await communicator.connect() == (True, None)
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
+        communicator = WebSocketCommunicator(
+            _scripted(_ACCEPT, scopes=scopes),
+            "/_next/ws/a%20b/?x=1",
+            headers=[(b"origin", b"http://testserver")],
+            subprotocols=["next"],
+        )
+        assert await communicator.connect() == (True, None)
+        await communicator.disconnect()
         scope = scopes[0]
         assert scope["type"] == "websocket"
         assert scope["path"] == "/_next/ws/a b/"
@@ -89,14 +86,11 @@ class TestWebSocketCommunicator:
         assert scope["headers"] == [(b"origin", b"http://testserver")]
         assert scope["subprotocols"] == ["next"]
 
-    def test_connect_returns_the_accepted_subprotocol(self) -> None:
-        async def scenario() -> None:
-            accept = {"type": "websocket.accept", "subprotocol": "next"}
-            communicator = WebSocketCommunicator(_scripted(accept), "/")
-            assert await communicator.connect() == (True, "next")
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
+    async def test_connect_returns_the_accepted_subprotocol(self) -> None:
+        accept = {"type": "websocket.accept", "subprotocol": "next"}
+        communicator = WebSocketCommunicator(_scripted(accept), "/")
+        assert await communicator.connect() == (True, "next")
+        await communicator.disconnect()
 
     @pytest.mark.parametrize(
         ("close", "code"),
@@ -105,17 +99,33 @@ class TestWebSocketCommunicator:
             ({"type": "websocket.close"}, 1000),
         ],
     )
-    def test_connect_refused_returns_the_close_code(
+    async def test_connect_refused_returns_the_close_code(
         self, close: dict[str, object], code: int
     ) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(close), "/")
-            assert await communicator.connect() == (False, code)
+        communicator = WebSocketCommunicator(_scripted(close), "/")
+        assert await communicator.connect() == (False, code)
+        await communicator.disconnect()
+
+    async def test_disconnect_fails_on_an_app_that_outlives_the_timeout(self) -> None:
+        exited: list[bool] = []
+
+        async def hung(
+            scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
+        ) -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                exited.append(True)
+
+        communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with pytest.raises(AssertionError, match=r"ran on 0\.05s after"):
             await communicator.disconnect()
+        assert loop.time() - started < 1
+        assert exited == [True]
 
-        asyncio.run(scenario())
-
-    def test_disconnect_fails_on_an_app_that_outlives_the_timeout(self) -> None:
+    async def test_wait_ends_an_app_that_outlives_the_timeout(self) -> None:
         exited: list[bool] = []
 
         async def hung(
@@ -126,38 +136,13 @@ class TestWebSocketCommunicator:
             finally:
                 exited.append(True)
 
-        async def scenario() -> float:
-            communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
-            loop = asyncio.get_running_loop()
-            started = loop.time()
-            with pytest.raises(AssertionError, match=r"ran on 0\.05s after"):
-                await communicator.disconnect()
-            return loop.time() - started
-
-        assert asyncio.run(scenario()) < 1
+        communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
+        with pytest.raises(TimeoutError):
+            await communicator.wait()
+        assert communicator.future.cancelled()
         assert exited == [True]
 
-    def test_wait_ends_an_app_that_outlives_the_timeout(self) -> None:
-        exited: list[bool] = []
-
-        async def hung(
-            scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
-        ) -> None:
-            try:
-                await asyncio.Event().wait()
-            finally:
-                exited.append(True)
-
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(hung, "/", timeout=0.05)
-            with pytest.raises(TimeoutError):
-                await communicator.wait()
-            assert communicator.future.cancelled()
-
-        asyncio.run(scenario())
-        assert exited == [True]
-
-    def test_disconnect_raises_the_error_the_app_exits_with(self) -> None:
+    async def test_disconnect_raises_the_error_the_app_exits_with(self) -> None:
         async def failing(
             scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable
         ) -> None:
@@ -165,65 +150,50 @@ class TestWebSocketCommunicator:
             msg = "app failed"
             raise RuntimeError(msg)
 
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(failing, "/")
-            with pytest.raises(RuntimeError, match="app failed"):
-                await communicator.disconnect()
-
-        asyncio.run(scenario())
-
-    def test_connect_rejects_an_unexpected_event(self) -> None:
-        async def scenario() -> None:
-            send = {"type": "websocket.send", "text": "early"}
-            communicator = WebSocketCommunicator(_scripted(send), "/")
-            with pytest.raises(AssertionError, match=r"websocket\.accept"):
-                await communicator.connect()
+        communicator = WebSocketCommunicator(failing, "/")
+        with pytest.raises(RuntimeError, match="app failed"):
             await communicator.disconnect()
 
-        asyncio.run(scenario())
-
-    def test_frames_round_trip_as_text_bytes_and_json(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
+    async def test_connect_rejects_an_unexpected_event(self) -> None:
+        send = {"type": "websocket.send", "text": "early"}
+        communicator = WebSocketCommunicator(_scripted(send), "/")
+        with pytest.raises(AssertionError, match=r"websocket\.accept"):
             await communicator.connect()
-            await communicator.send_to("hi")
-            assert await communicator.receive_from() == "hi"
-            await communicator.send_to(bytes_data=b"\x00")
-            assert await communicator.receive_from() == b"\x00"
-            await communicator.send_json_to({"type": "pong"})
-            assert await communicator.receive_json_from() == {"type": "pong"}
-            await communicator.disconnect()
+        await communicator.disconnect()
 
-        asyncio.run(scenario())
+    async def test_frames_round_trip_as_text_bytes_and_json(self) -> None:
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
+        await communicator.connect()
+        await communicator.send_to("hi")
+        assert await communicator.receive_from() == "hi"
+        await communicator.send_to(bytes_data=b"\x00")
+        assert await communicator.receive_from() == b"\x00"
+        await communicator.send_json_to({"type": "pong"})
+        assert await communicator.receive_json_from() == {"type": "pong"}
+        await communicator.disconnect()
 
     @pytest.mark.parametrize(
         "frame", [{"text": "[1]"}, {"bytes": b"{}"}], ids=["array", "binary"]
     )
-    def test_receive_json_from_rejects_anything_but_an_object(
+    async def test_receive_json_from_rejects_anything_but_an_object(
         self, frame: dict[str, object]
     ) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
-            await communicator.connect()
-            await communicator.send_to(
-                text_data=frame.get("text"), bytes_data=frame.get("bytes")
-            )
-            with pytest.raises(AssertionError, match="JSON object"):
-                await communicator.receive_json_from()
-            await communicator.disconnect()
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
+        await communicator.connect()
+        await communicator.send_to(
+            text_data=frame.get("text"), bytes_data=frame.get("bytes")
+        )
+        with pytest.raises(AssertionError, match="JSON object"):
+            await communicator.receive_json_from()
+        await communicator.disconnect()
 
-        asyncio.run(scenario())
-
-    def test_receive_from_rejects_a_close(self) -> None:
-        async def scenario() -> None:
-            close = {"type": "websocket.close", "code": 4400}
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT, close), "/")
-            await communicator.connect()
-            with pytest.raises(AssertionError, match=r"websocket\.send"):
-                await communicator.receive_from()
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
+    async def test_receive_from_rejects_a_close(self) -> None:
+        close = {"type": "websocket.close", "code": 4400}
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT, close), "/")
+        await communicator.connect()
+        with pytest.raises(AssertionError, match=r"websocket\.send"):
+            await communicator.receive_from()
+        await communicator.disconnect()
 
     @pytest.mark.parametrize(
         ("close", "code"),
@@ -232,94 +202,78 @@ class TestWebSocketCommunicator:
             ({"type": "websocket.close"}, 1000),
         ],
     )
-    def test_receive_close_returns_the_code(
+    async def test_receive_close_returns_the_code(
         self, close: dict[str, object], code: int
     ) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT, close), "/")
-            await communicator.connect()
-            assert await communicator.receive_close() == code
-            await communicator.disconnect()
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT, close), "/")
+        await communicator.connect()
+        assert await communicator.receive_close() == code
+        await communicator.disconnect()
 
-        asyncio.run(scenario())
+    async def test_receive_close_rejects_a_frame(self) -> None:
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
+        await communicator.connect()
+        await communicator.send_to("hi")
+        with pytest.raises(AssertionError, match=r"websocket\.close"):
+            await communicator.receive_close()
+        await communicator.disconnect()
 
-    def test_receive_close_rejects_a_frame(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/")
-            await communicator.connect()
-            await communicator.send_to("hi")
-            with pytest.raises(AssertionError, match=r"websocket\.close"):
-                await communicator.receive_close()
-            await communicator.disconnect()
 
-        asyncio.run(scenario())
+@pytest.fixture()
+def room_ticket() -> SocketTicket:
+    return issue_socket_ticket(("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF)
 
 
 class TestMemoryPort:
     """The memory port records what a socket sends and feeds what a client says."""
 
-    def test_sent_frames_are_recorded_and_awaitable(self) -> None:
-        async def scenario() -> None:
-            port = MemoryPort()
-            await port.send('{"type": "ping"}')
-            await port.send("plain")
-            assert await port.receive_json() == {"type": "ping"}
-            assert await port.receive() == "plain"
-            assert port.sent == ['{"type": "ping"}', "plain"]
+    async def test_sent_frames_are_recorded_and_awaitable(self) -> None:
+        port = MemoryPort()
+        await port.send('{"type": "ping"}')
+        await port.send("plain")
+        assert await port.receive_json() == {"type": "ping"}
+        assert await port.receive() == "plain"
+        assert port.sent == ['{"type": "ping"}', "plain"]
 
-        asyncio.run(scenario())
+    async def test_receive_json_rejects_a_non_object(self) -> None:
+        port = MemoryPort()
+        await port.send("[]")
+        with pytest.raises(AssertionError, match="JSON object"):
+            await port.receive_json()
 
-    def test_receive_json_rejects_a_non_object(self) -> None:
-        async def scenario() -> None:
-            port = MemoryPort()
-            await port.send("[]")
-            with pytest.raises(AssertionError, match="JSON object"):
-                await port.receive_json()
+    async def test_close_keeps_the_first_code_and_refuses_later_sends(self) -> None:
+        port = MemoryPort()
+        await port.close(4401)
+        await port.close(1011)
+        assert port.close_code == 4401
+        with pytest.raises(OSError, match="closed"):
+            await port.send("late")
+        assert port.sent == []
 
-        asyncio.run(scenario())
-
-    def test_close_keeps_the_first_code_and_refuses_later_sends(self) -> None:
-        async def scenario() -> None:
-            port = MemoryPort()
-            await port.close(4401)
-            await port.close(1011)
-            assert port.close_code == 4401
-            with pytest.raises(OSError, match="closed"):
-                await port.send("late")
-            assert port.sent == []
-
-        asyncio.run(scenario())
-
-    def test_inbound_yields_pushed_frames_until_disconnect(self) -> None:
-        async def scenario() -> list[str | bytes]:
-            port = MemoryPort()
-            port.push("a")
-            port.push(b"b")
-            port.push_json({"type": "pong"})
-            port.disconnect()
-            with pytest.raises(OSError, match="closed"):
-                await port.send("after")
-            return [item async for item in port.inbound()]
-
-        assert asyncio.run(scenario()) == ["a", b"b", json.dumps({"type": "pong"})]
+    async def test_inbound_yields_pushed_frames_until_disconnect(self) -> None:
+        port = MemoryPort()
+        port.push("a")
+        port.push(b"b")
+        port.push_json({"type": "pong"})
+        port.disconnect()
+        with pytest.raises(OSError, match="closed"):
+            await port.send("after")
+        inbound = [item async for item in port.inbound()]
+        assert inbound == ["a", b"b", json.dumps({"type": "pong"})]
 
     @pytest.mark.django_db(transaction=True)
-    def test_drives_a_topic_socket_from_subscribe_to_hello(self) -> None:
-        ticket = issue_socket_ticket(("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF)
-        handshake = Handshake(ticket.credential, AnonymousUser(), None)
-
-        async def scenario() -> dict[str, object]:
-            port = MemoryPort()
-            port.push_json(ticket.subscribe_frame())
-            serving = asyncio.create_task(
-                TopicSocket(port, handshake).serve(port.inbound())
-            )
-            hello = await port.receive_json()
-            port.disconnect()
-            await serving
-            return hello
-
-        hello = asyncio.run(scenario())
+    async def test_drives_a_topic_socket_from_subscribe_to_hello(
+        self, room_ticket: SocketTicket
+    ) -> None:
+        handshake = Handshake(room_ticket.credential, AnonymousUser(), None)
+        port = MemoryPort()
+        port.push_json(room_ticket.subscribe_frame())
+        serving = asyncio.create_task(
+            TopicSocket(port, handshake).serve(port.inbound())
+        )
+        hello = await port.receive_json()
+        port.disconnect()
+        await serving
         assert hello["type"] == "hello"
         assert list(hello["topics"]) == ["room:1"]
 
@@ -342,6 +296,13 @@ class TokenBinding(TicketBinding):
         return None
 
 
+@pytest.fixture()
+def stored_session() -> SessionStore:
+    session = SessionStore()
+    session.create()
+    return session
+
+
 @pytest.mark.django_db()
 class TestIssueSocketTicket:
     """The ticket helper signs through the negotiation path, never by hand."""
@@ -360,27 +321,22 @@ class TestIssueSocketTicket:
         assert claims.transform_ref == "tests.support.realtime.refresh_envelope"
 
     @pytest.mark.django_db(transaction=True)
-    def test_the_async_twin_issues_from_an_event_loop(self) -> None:
-        session = SessionStore()
-        session.create()
-
-        async def scenario() -> tuple[SocketTicket, SocketTicket]:
-            fresh = await aissue_socket_ticket(
-                ("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF
-            )
-            bound = await aissue_socket_ticket(
-                ("room:2",),
-                authorizer_ref=ROOM_AUTHORIZER_REF,
-                transform_ref="tests.support.realtime.refresh_envelope",
-                session=session,
-            )
-            return fresh, bound
-
-        fresh, bound = asyncio.run(scenario())
-        assert fresh.session.exists(fresh.credential)
+    async def test_the_async_twin_issues_from_an_event_loop(
+        self, stored_session: SessionStore
+    ) -> None:
+        fresh = await aissue_socket_ticket(
+            ("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF
+        )
+        bound = await aissue_socket_ticket(
+            ("room:2",),
+            authorizer_ref=ROOM_AUTHORIZER_REF,
+            transform_ref="tests.support.realtime.refresh_envelope",
+            session=stored_session,
+        )
+        assert await sync_to_async(fresh.session.exists)(fresh.credential)
         assert verify_ticket(fresh.grant.token, fresh.credential).topics == ("room:1",)
-        assert bound.session is session
-        claims = verify_ticket(bound.grant.token, session.session_key)
+        assert bound.session is stored_session
+        claims = verify_ticket(bound.grant.token, stored_session.session_key)
         assert claims.topics == ("room:2",)
         assert claims.transform_ref == "tests.support.realtime.refresh_envelope"
 
@@ -471,102 +427,77 @@ class TestCommunicatorProtocol:
     """The communicator subscribes, sends events and tunnels requests by id."""
 
     @pytest.mark.django_db()
-    def test_subscribe_returns_the_hello_and_holds_what_came_before(self) -> None:
-        ticket = issue_socket_ticket(("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF)
+    async def test_subscribe_returns_the_hello_and_holds_what_came_before(
+        self, room_ticket: SocketTicket
+    ) -> None:
+        communicator = WebSocketCommunicator(_protocol_app(), "/")
+        await communicator.connect()
+        hello = await communicator.subscribe(room_ticket, {"room:1": 3})
+        assert hello == {"type": "hello", "topics": {}}
+        assert await communicator.receive_from() == "not json"
+        assert await communicator.receive_from() == b"\x00"
+        assert await communicator.receive_json_from() == {"type": "patches", "data": {}}
+        await communicator.disconnect()
 
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_protocol_app(), "/")
-            await communicator.connect()
-            hello = await communicator.subscribe(ticket, {"room:1": 3})
-            assert hello == {"type": "hello", "topics": {}}
-            assert await communicator.receive_from() == "not json"
-            assert await communicator.receive_from() == b"\x00"
-            assert await communicator.receive_json_from() == {
-                "type": "patches",
-                "data": {},
-            }
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
-
-    def test_send_up_returns_none_or_the_ack_error(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_protocol_app(), "/")
-            await communicator.connect()
-            assert await communicator.send_up("room:1", "typing", {"on": True}) is None
-            assert await communicator.send_up("room:1", "unknown") == "unknown"
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
+    async def test_send_up_returns_none_or_the_ack_error(self) -> None:
+        communicator = WebSocketCommunicator(_protocol_app(), "/")
+        await communicator.connect()
+        assert await communicator.send_up("room:1", "typing", {"on": True}) is None
+        assert await communicator.send_up("room:1", "unknown") == "unknown"
+        await communicator.disconnect()
 
     @pytest.mark.parametrize("name", ["bare", "bogus"])
-    def test_send_up_fails_readably_on_an_ack_without_a_known_error(
+    async def test_send_up_fails_readably_on_an_ack_without_a_known_error(
         self, name: str
     ) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_protocol_app(), "/")
-            await communicator.connect()
-            with pytest.raises(AssertionError, match="names a known error"):
-                await communicator.send_up("room:1", name)
-            await communicator.disconnect()
+        communicator = WebSocketCommunicator(_protocol_app(), "/")
+        await communicator.connect()
+        with pytest.raises(AssertionError, match="names a known error"):
+            await communicator.send_up("room:1", name)
+        await communicator.disconnect()
 
-        asyncio.run(scenario())
+    async def test_a_held_answer_is_found_before_waiting(self) -> None:
+        communicator = WebSocketCommunicator(_protocol_app(), "/")
+        await communicator.connect()
+        await communicator.send_json_to(
+            {"type": "up", "topic": "room:1", "name": "typing", "id": "2"}
+        )
+        assert await communicator.send_up("room:1", "typing") is None
+        assert await communicator.send_up("room:1", "unknown") is None
+        assert await communicator.receive_from() == "not json"
+        await communicator.disconnect()
 
-    def test_a_held_answer_is_found_before_waiting(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_protocol_app(), "/")
-            await communicator.connect()
-            await communicator.send_json_to(
-                {"type": "up", "topic": "room:1", "name": "typing", "id": "2"}
-            )
-            assert await communicator.send_up("room:1", "typing") is None
-            assert await communicator.send_up("room:1", "unknown") is None
-            assert await communicator.receive_from() == "not json"
-            await communicator.disconnect()
+    async def test_request_returns_the_reply_or_the_refusal(self) -> None:
+        communicator = WebSocketCommunicator(_protocol_app(), "/", timeout=5)
+        await communicator.connect()
+        reply = await communicator.request(
+            "POST", "/form/", headers={"accept": "*/*"}, body="a=1"
+        )
+        assert reply == Reply(201, {"content-type": "text/plain"}, "POST a=1")
+        refusal = await communicator.request("GET", "/refused/")
+        assert refusal is Refusal.LIMIT
+        await communicator.disconnect()
 
-        asyncio.run(scenario())
-
-    def test_request_returns_the_reply_or_the_refusal(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_protocol_app(), "/", timeout=5)
-            await communicator.connect()
-            reply = await communicator.request(
-                "POST", "/form/", headers={"accept": "*/*"}, body="a=1"
-            )
-            assert reply == Reply(201, {"content-type": "text/plain"}, "POST a=1")
-            refusal = await communicator.request("GET", "/refused/")
-            assert refusal is Refusal.LIMIT
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
-
-    def test_a_close_while_waiting_fails_the_wait_and_stays_held(self) -> None:
+    async def test_a_close_while_waiting_fails_the_wait_and_stays_held(self) -> None:
         event = {"type": "websocket.send", "text": json.dumps({"type": "event"})}
         close = {"type": "websocket.close", "code": 4401}
+        communicator = WebSocketCommunicator(
+            _scripted(_ACCEPT, event, close), "/", timeout=0.2
+        )
+        await communicator.connect()
+        with pytest.raises(AssertionError, match="'ack' frame"):
+            await communicator.send_up("room:1", "typing")
+        with pytest.raises(AssertionError, match="'http' frame"):
+            await communicator.request("GET", "/")
+        assert await communicator.receive_json_from() == {"type": "event"}
+        assert await communicator.receive_close() == 4401
+        await communicator.disconnect()
 
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(
-                _scripted(_ACCEPT, event, close), "/", timeout=0.2
-            )
-            await communicator.connect()
-            with pytest.raises(AssertionError, match="'ack' frame"):
-                await communicator.send_up("room:1", "typing")
-            with pytest.raises(AssertionError, match="'http' frame"):
-                await communicator.request("GET", "/")
-            assert await communicator.receive_json_from() == {"type": "event"}
-            assert await communicator.receive_close() == 4401
-            await communicator.disconnect()
-
-        asyncio.run(scenario())
-
-    def test_a_missing_answer_times_out(self) -> None:
-        async def scenario() -> None:
-            communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/", timeout=0.05)
-            await communicator.connect()
-            with pytest.raises(TimeoutError):
-                await communicator.send_up("room:1", "typing")
-
-        asyncio.run(scenario())
+    async def test_a_missing_answer_times_out(self) -> None:
+        communicator = WebSocketCommunicator(_scripted(_ACCEPT), "/", timeout=0.05)
+        await communicator.connect()
+        with pytest.raises(TimeoutError):
+            await communicator.send_up("room:1", "typing")
 
 
 def _response(
@@ -638,44 +569,31 @@ class TestSseReader:
         SseReader(_response(*_FRAMES)).close()
         assert not get_user_model().objects.exists()
 
-    def test_async_events_and_the_cancelling_close(self) -> None:
+    async def test_async_events_and_the_cancelling_close(self) -> None:
         finished: list[str] = []
-
-        async def scenario() -> list[SseEvent]:
-            async with SseReader(
-                _async_response(*_FRAMES, finished=finished)
-            ) as events:
-                return [await anext(events), await anext(events)]
-
-        assert asyncio.run(scenario()) == [
+        async with SseReader(_async_response(*_FRAMES, finished=finished)) as events:
+            read = [await anext(events), await anext(events)]
+        assert read == [
             SseEvent("next-patches", '{"seq": 1}', "e:1"),
             SseEvent("message", "a\nb"),
         ]
         assert finished == ["cancelled", "closed"]
 
-    def test_closing_an_async_stream_drains_frames_that_land_first(self) -> None:
+    async def test_closing_an_async_stream_drains_frames_that_land_first(self) -> None:
         finished: list[str] = []
-
-        async def scenario() -> None:
-            response = _async_response(*_FRAMES, finished=finished, idle=False)
-            reader = SseReader(response)
-            assert (await anext(reader)).id == "e:1"
-            await reader.aclose()
-
-        asyncio.run(scenario())
+        response = _async_response(*_FRAMES, finished=finished, idle=False)
+        reader = SseReader(response)
+        assert (await anext(reader)).id == "e:1"
+        await reader.aclose()
         assert finished == ["closed"]
 
-    def test_closing_an_unread_async_stream_never_starts_it(self) -> None:
+    async def test_closing_an_unread_async_stream_never_starts_it(self) -> None:
         finished: list[str] = []
-
-        async def scenario() -> None:
-            await SseReader(_async_response(*_FRAMES, finished=finished)).aclose()
-
-        asyncio.run(scenario())
+        await SseReader(_async_response(*_FRAMES, finished=finished)).aclose()
         assert finished == []
 
     @pytest.mark.parametrize("delay", [0, 0.01])
-    def test_a_cancelled_close_keeps_the_cancellation(self, delay: float) -> None:
+    async def test_a_cancelled_close_keeps_the_cancellation(self, delay: float) -> None:
         async def body() -> AsyncIterator[bytes]:
             yield _FRAMES[2]
             try:
@@ -684,28 +602,25 @@ class TestSseReader:
                 await asyncio.sleep(0.05)
                 raise
 
-        async def scenario() -> bool:
-            reader = SseReader(StreamingHttpResponse(body()))
-            assert (await anext(reader)).id == "e:1"
-            closing = asyncio.ensure_future(reader.aclose())
-            await asyncio.sleep(delay)
-            closing.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await closing
-            return closing.cancelled()
+        reader = SseReader(StreamingHttpResponse(body()))
+        assert (await anext(reader)).id == "e:1"
+        closing = asyncio.ensure_future(reader.aclose())
+        await asyncio.sleep(delay)
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        assert closing.cancelled()
 
-        assert asyncio.run(scenario()) is True
-
-    def test_iteration_matches_the_response_kind(self) -> None:
+    async def test_iteration_matches_the_response_kind(self) -> None:
         sync_reader = SseReader(_response())
         async_reader = SseReader(_async_response(finished=[], idle=False))
         with pytest.raises(TypeError, match="async for"):
             next(async_reader)
         with pytest.raises(TypeError, match="`for`"):
-            asyncio.run(anext(sync_reader))
+            await anext(sync_reader)
         with pytest.raises(TypeError, match="`close`"):
-            asyncio.run(sync_reader.aclose())
-        asyncio.run(async_reader.aclose())
+            await sync_reader.aclose()
+        await async_reader.aclose()
 
 
 def _publish_then_fail(published: PublishedMessages) -> None:
@@ -781,27 +696,25 @@ class TestTicketBindings:
     """The ticket helper presents what the configured binding reads."""
 
     @override_settings(NEXT_FRAMEWORK=_SIGNED, SESSION_ENGINE=_SIGNED_ENGINE)
-    def test_an_anonymous_visitor_carries_the_signed_visitor_cookie(self) -> None:
-        ticket = issue_socket_ticket(("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF)
+    async def test_an_anonymous_visitor_carries_the_signed_visitor_cookie(self) -> None:
+        ticket = await aissue_socket_ticket(
+            ("room:1",), authorizer_ref=ROOM_AUTHORIZER_REF
+        )
         assert list(ticket.cookies) == ["next_visitor"]
         assert ticket.credential.startswith("visitor:")
         name, value = ticket.cookie
         assert name == b"cookie"
         assert value.startswith(b"next_visitor=")
         handshake = Handshake(ticket.credential, AnonymousUser(), None)
-
-        async def scenario() -> dict[str, object]:
-            port = MemoryPort()
-            port.push_json(ticket.subscribe_frame())
-            serving = asyncio.create_task(
-                TopicSocket(port, handshake).serve(port.inbound())
-            )
-            hello = await port.receive_json()
-            port.disconnect()
-            await serving
-            return hello
-
-        assert asyncio.run(scenario())["type"] == "hello"
+        port = MemoryPort()
+        port.push_json(ticket.subscribe_frame())
+        serving = asyncio.create_task(
+            TopicSocket(port, handshake).serve(port.inbound())
+        )
+        hello = await port.receive_json()
+        port.disconnect()
+        await serving
+        assert hello["type"] == "hello"
 
     @override_settings(NEXT_FRAMEWORK=_SIGNED, SESSION_ENGINE=_SIGNED_ENGINE)
     def test_a_signed_in_session_binds_the_account(self) -> None:

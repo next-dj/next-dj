@@ -455,14 +455,14 @@ class TestGatedStream:
         assert chunk.state == "ready"
         assert "slow done" in chunk.html
 
-    def test_the_async_reader_releases_the_gate_after_the_shell(
+    async def test_the_async_reader_releases_the_gate_after_the_shell(
         self, gated_pages: Path
     ) -> None:
         with (
             routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS, DEFER={"DEADLINE": 2}),
             boundary_gate(component="card", after_shell=True),
         ):
-            page = asyncio.run(aread_stream(AsyncClient(), "/one/"))
+            page = await aread_stream(AsyncClient(), "/one/")
         assert "<p>card loading</p>" in page.shell
         assert page.chunks[0].state == "ready"
 
@@ -478,9 +478,11 @@ class TestGatedStream:
             assert page.boundary(page="pages/slow") is page.chunks[0]
         assert page.chunks[0].boundary == "pages/slow/loading.djx"
 
-    def test_the_async_reader_finds_a_chunk_by_name(self, gated_pages: Path) -> None:
+    async def test_the_async_reader_finds_a_chunk_by_name(
+        self, gated_pages: Path
+    ) -> None:
         with routed(gated_pages, COMPONENT_BACKENDS=COMPONENTS):
-            page = asyncio.run(aread_stream(AsyncClient(), "/one/"))
+            page = await aread_stream(AsyncClient(), "/one/")
         assert page.boundary("card") is page.chunks[0]
 
     def test_two_calls_of_one_component_are_ambiguous_by_name(

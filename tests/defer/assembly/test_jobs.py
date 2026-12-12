@@ -108,7 +108,9 @@ class TestJobScope:
         assert _closed(scope) is False
 
     @pytest.mark.parametrize("borrowed", [False, True])
-    def test_a_streamed_run_closes_only_a_scope_of_its_own(self, rf, borrowed) -> None:
+    async def test_a_streamed_run_closes_only_a_scope_of_its_own(
+        self, rf, borrowed
+    ) -> None:
         loader = Loader(lambda keys: _keyed([], keys))
         seen: list[RequestScope | None] = []
         lent = RequestScope()
@@ -121,13 +123,8 @@ class TestJobScope:
         assert session is not None
         context.run(prepare, session, None)
         source = StreamSource(session, rf.get("/"))
-
-        async def read() -> list[str]:
-            return [
-                piece.rendered.html async for batch in source.arun() for piece in batch
-            ]
-
-        assert asyncio.run(read()) == ["50"]
+        html = [piece.rendered.html async for batch in source.arun() for piece in batch]
+        assert html == ["50"]
         [scope] = seen
         assert scope is not None
         assert (scope is lent) is borrowed

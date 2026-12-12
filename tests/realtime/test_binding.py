@@ -439,12 +439,12 @@ def test_gateway_handshake_from_cookies_matches_the_builtin_endpoint(
 
 @pytest.mark.parametrize("engine", [_ENGINES[0]], indirect=True)
 @pytest.mark.usefixtures("realtime")
-def test_gateway_handshake_refuses_a_credential_that_is_gone(engine: str) -> None:
+async def test_gateway_handshake_refuses_a_credential_that_is_gone(engine: str) -> None:
     cookies = {settings.SESSION_COOKIE_NAME: "abcdefghijklmnopqrstuvwxyz012345"}
     with override_next_settings(
         REALTIME={"TICKET_BINDING": "next.realtime.SessionBinding"}
     ):
-        assert asyncio.run(Handshake.from_cookies(cookies)) is None
+        assert await Handshake.from_cookies(cookies) is None
 
 
 @pytest.mark.parametrize("engine", _ENGINES[:4], indirect=True)
@@ -619,12 +619,12 @@ def test_handshake_whose_credential_proves_no_subject_has_an_empty_one() -> None
         assert Handshake("gone", None, None).subject == ""
 
 
-def test_handshake_without_cookies_is_refused_before_the_pool(
+async def test_handshake_without_cookies_is_refused_before_the_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pooled = Mock(side_effect=AssertionError("pooled"))
     monkeypatch.setattr(socket_module, "worker_pool", pooled)
-    assert asyncio.run(Handshake.from_cookies({})) is None
+    assert await Handshake.from_cookies({}) is None
     pooled.assert_not_called()
 
 

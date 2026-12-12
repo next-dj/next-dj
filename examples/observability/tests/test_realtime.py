@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import logging
+from collections.abc import Iterator
 
 import pytest
 from django.core.asgi import get_asgi_application
@@ -144,9 +145,10 @@ class TestSseStream:
 
 @pytest.mark.django_db(transaction=True)
 class TestWebSocket:
-    def run(self, scenario) -> None:
+    @pytest.fixture()
+    def mounted(self) -> Iterator[None]:
         with override_websocket_mount(), memory_broker():
-            asyncio.run(scenario())
+            yield
 
     async def connected(self, *, presence: bool = False) -> WebSocketCommunicator:
         ticket = await aissue_socket_ticket(
@@ -161,15 +163,13 @@ class TestWebSocket:
         assert (await communicator.subscribe(ticket))["type"] == "hello"
         return communicator
 
-    def test_a_nudge_is_counted_and_republished_on_the_pulse_family(self) -> None:
-        async def scenario() -> None:
+    @pytest.mark.usefixtures("mounted")
+    async def test_a_nudge_is_counted_and_republished_on_the_pulse_family(self) -> None:
+        with capture_published(PULSE_TOPIC) as published:
             communicator = await self.connected()
             assert sample("next_realtime_streams_open", transport="ws") == 1
             assert await communicator.send_up(PULSE_TOPIC, "nudge") is None
             await communicator.disconnect()
-
-        with capture_published(PULSE_TOPIC) as published:
-            self.run(scenario)
         assert len(published) == 1
         assert sample("next_realtime_upstream_events_total", name="nudge") == 1
         assert sample("next_realtime_messages_published_total", family="obs") == 1
@@ -188,31 +188,28 @@ class TestWebSocket:
             communicator = await self.connected(presence=True)
             await communicator.disconnect()
 
-        self.run(scenario)
+        with override_websocket_mount(), memory_broker():
+            asyncio.run(scenario())
         assert sample("next_realtime_presence_snapshots_total", family="obs") >= 1
         assert sample("next_realtime_messages_published_total", family="obs") == 0
 
-    def test_an_event_without_a_handler_adds_no_series(self) -> None:
-        async def scenario() -> None:
-            communicator = await self.connected()
-            error = await communicator.send_up(PULSE_TOPIC, "shout")
-            assert isinstance(error, UpstreamError)
-            await communicator.disconnect()
-
-        self.run(scenario)
+    @pytest.mark.usefixtures("mounted")
+    async def test_an_event_without_a_handler_adds_no_series(self) -> None:
+        communicator = await self.connected()
+        error = await communicator.send_up(PULSE_TOPIC, "shout")
+        assert isinstance(error, UpstreamError)
+        await communicator.disconnect()
         assert sample("next_realtime_upstream_events_total", name="shout") is None
         assert sample("next_realtime_upstream_rejected_total", reason="unknown") == 1
 
-    def test_a_topic_the_ticket_does_not_grant_is_counted_without_its_name(
+    @pytest.mark.usefixtures("mounted")
+    async def test_a_topic_the_ticket_does_not_grant_is_counted_without_its_name(
         self,
     ) -> None:
-        async def scenario() -> None:
-            communicator = await self.connected()
-            error = await communicator.send_up("obs:elsewhere", "nudge")
-            assert error is UpstreamError.TOPIC
-            await communicator.disconnect()
-
-        self.run(scenario)
+        communicator = await self.connected()
+        error = await communicator.send_up("obs:elsewhere", "nudge")
+        assert error is UpstreamError.TOPIC
+        await communicator.disconnect()
         assert sample("next_realtime_upstream_rejected_total", reason="topic") == 1
         assert sample("next_realtime_upstream_events_total", name="nudge") is None
         reasons = {

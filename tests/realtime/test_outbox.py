@@ -33,46 +33,34 @@ class _TextBackend(JsonPartialProtocolBackend):
     content_type = "application/x-custom"
 
 
-def test_one_view_encodes_a_message_once_and_another_view_anew() -> None:
+async def test_one_view_encodes_a_message_once_and_another_view_anew() -> None:
     backend = JsonPartialProtocolBackend()
-
-    async def scenario() -> None:
-        box = Outbox()
-        message = _message()
-        times = iter([1, 2, 3])
-        view = View(backend, None, identified=True)
-        first = await box.frame(message, view, lambda: next(times))
-        assert await box.frame(message, view, lambda: next(times)) is first
-        other = await box.frame(message, view._replace(identified=False), lambda: 9)
-        assert other is not first
-        assert json.loads(first.text(42))["data"]["server_time"] == 42
-        assert outbox() is outbox()
-
-    asyncio.run(scenario())
+    box = Outbox()
+    message = _message()
+    times = iter([1, 2, 3])
+    view = View(backend, None, identified=True)
+    first = await box.frame(message, view, lambda: next(times))
+    assert await box.frame(message, view, lambda: next(times)) is first
+    other = await box.frame(message, view._replace(identified=False), lambda: 9)
+    assert other is not first
+    assert json.loads(first.text(42))["data"]["server_time"] == 42
+    assert outbox() is outbox()
 
 
-def test_an_unhashable_transform_is_encoded_for_each_subscriber() -> None:
+async def test_an_unhashable_transform_is_encoded_for_each_subscriber() -> None:
     transform = _Unhashable()
-
-    async def scenario() -> None:
-        box = Outbox()
-        view = View(JsonPartialProtocolBackend(), transform, identified=False)
-        message = _message()
-        await box.frame(message, view, lambda: 1)
-        await box.frame(message, view, lambda: 1)
-
-    asyncio.run(scenario())
+    box = Outbox()
+    view = View(JsonPartialProtocolBackend(), transform, identified=False)
+    message = _message()
+    await box.frame(message, view, lambda: 1)
+    await box.frame(message, view, lambda: 1)
     assert transform.calls == 2
 
 
-def test_an_unnumbered_message_skips_an_unhashable_transform() -> None:
+async def test_an_unnumbered_message_skips_an_unhashable_transform() -> None:
     transform = _Unhashable()
-
-    async def scenario() -> frames.SharedFrame:
-        view = View(JsonPartialProtocolBackend(), transform, identified=True)
-        return await Outbox().frame(_message(seq=0), view, lambda: 1)
-
-    frame = asyncio.run(scenario())
+    view = View(JsonPartialProtocolBackend(), transform, identified=True)
+    frame = await Outbox().frame(_message(seq=0), view, lambda: 1)
     assert json.loads(frame.text(7))["type"] == "patches"
     assert transform.calls == 0
 
@@ -85,24 +73,21 @@ def test_a_text_codec_frame_keeps_the_time_it_was_encoded_at() -> None:
     assert '\\"server_time\\":5' in frame.head
 
 
-def test_a_cancelled_encoding_is_left_quietly() -> None:
-    async def scenario() -> None:
-        box = Outbox()
-        gate = asyncio.Event()
+async def test_a_cancelled_encoding_is_left_quietly() -> None:
+    box = Outbox()
+    gate = asyncio.Event()
 
-        async def slow(message: Message) -> object:
-            await gate.wait()
-            return refresh_envelope()
+    async def slow(message: Message) -> object:
+        await gate.wait()
+        return refresh_envelope()
 
-        view = View(JsonPartialProtocolBackend(), slow, identified=True)
-        waiting = asyncio.ensure_future(box.frame(_message(), view, lambda: 1))
-        await asyncio.sleep(0)
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-        [held] = list(box._frames._entries.values())
-        held.frame.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await held.frame
-
-    asyncio.run(scenario())
+    view = View(JsonPartialProtocolBackend(), slow, identified=True)
+    waiting = asyncio.ensure_future(box.frame(_message(), view, lambda: 1))
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    [held] = list(box._frames._entries.values())
+    held.frame.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await held.frame

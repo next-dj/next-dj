@@ -34,7 +34,7 @@ from tests.support.graphs import (
     LEAF,
     MID,
     ROOT,
-    collect,
+    arun_graph,
     failing,
     register_two,
     run_graph,
@@ -78,7 +78,7 @@ class _Picks:
 class TestSerial:
     """A graph with no layer of two async callables runs in order with plain awaits."""
 
-    def test_the_serial_path_creates_no_task(
+    async def test_the_serial_path_creates_no_task(
         self, registry, inline, monkeypatch
     ) -> None:
         async def first() -> str:
@@ -94,9 +94,11 @@ class TestSerial:
         registry.register_context(LEAF, "second", second)
         monkeypatch.setattr(asyncio, "create_task", boom)
 
-        assert collect(registry).context_data == {"first": "A", "second": "AB"}
+        result = await registry.acollect_context(LEAF)
 
-    def test_consecutive_sync_callables_share_one_segment(
+        assert result.context_data == {"first": "A", "second": "AB"}
+
+    async def test_consecutive_sync_callables_share_one_segment(
         self, registry, inline
     ) -> None:
         async def c_async(b_sync: str) -> str:
@@ -107,12 +109,14 @@ class TestSerial:
         registry.register_context(LEAF, "c_async", c_async)
         registry.register_context(LEAF, "d_sync", lambda c_async: c_async + "d")
 
-        result = collect(registry)
+        result = await registry.acollect_context(LEAF)
 
         assert result.context_data["d_sync"] == "abcd"
         assert inline.calls == 2
 
-    def test_an_async_callable_matches_the_sync_merge(self, registry, inline) -> None:
+    async def test_an_async_callable_matches_the_sync_merge(
+        self, registry, inline
+    ) -> None:
         async def rows() -> list[int]:
             return [1, 2]
 
@@ -125,7 +129,7 @@ class TestSerial:
         registry.register_context(LEAF, "rows", rows, serialize=True)
         registry.register_context(LEAF, "total", total, serialize=True, serializer=_JS)
 
-        result = collect(registry)
+        result = await registry.acollect_context(LEAF)
 
         assert result.context_data == {"rows": [1, 2], "spread": 1, "total": 2}
         assert result.js_context == {"rows": 0, "spread": 1, "total": 2}
@@ -135,7 +139,7 @@ class TestSerial:
             "total": _JS,
         }
 
-    def test_a_zone_get_skips_the_callables_of_other_zones(
+    async def test_a_zone_get_skips_the_callables_of_other_zones(
         self, registry, inline
     ) -> None:
         async def boxed() -> str:
@@ -144,18 +148,20 @@ class TestSerial:
         registry.register_context(LEAF, "boxed", boxed, zone="box")
         registry.register_context(LEAF, "other", lambda: "other", zone="other")
 
-        result = collect(registry, requested_zones=frozenset({"box"}))
+        result = await registry.acollect_context(
+            LEAF, requested_zones=frozenset({"box"})
+        )
 
         assert result.context_data == {"boxed": "box"}
 
-    def test_url_kwargs_reach_both_colours(self, registry, inline) -> None:
+    async def test_url_kwargs_reach_both_colours(self, registry, inline) -> None:
         async def first(slug: str) -> str:
             return slug
 
         registry.register_context(LEAF, "first", first)
         registry.register_context(LEAF, "second", lambda slug: slug + "!")
 
-        result = collect(registry, url_kwargs={"slug": "post"})
+        result = await registry.acollect_context(LEAF, url_kwargs={"slug": "post"})
 
         assert result.context_data == {"first": "post", "second": "post!"}
 
@@ -163,29 +169,27 @@ class TestSerial:
 class TestParallel:
     """Independent async callables of one layer overlap and merge in run order."""
 
-    def test_async_callables_of_a_layer_overlap(self, registry) -> None:
-        events: dict[str, asyncio.Event] = {}
+    async def test_async_callables_of_a_layer_overlap(self, registry) -> None:
+        one_in = asyncio.Event()
+        two_in = asyncio.Event()
 
         async def one() -> int:
-            events["one"].set()
-            await asyncio.wait_for(events["two"].wait(), 1)
+            one_in.set()
+            await asyncio.wait_for(two_in.wait(), 1)
             return 1
 
         async def two() -> int:
-            events["two"].set()
-            await asyncio.wait_for(events["one"].wait(), 1)
+            two_in.set()
+            await asyncio.wait_for(one_in.wait(), 1)
             return 2
 
         register_two(registry, one, two)
 
-        async def main():
-            events["one"] = asyncio.Event()
-            events["two"] = asyncio.Event()
-            return await registry.acollect_context(LEAF)
+        result = await registry.acollect_context(LEAF)
 
-        assert asyncio.run(main()).context_data == {"one": 1, "two": 2}
+        assert result.context_data == {"one": 1, "two": 2}
 
-    def test_a_sync_callable_overlaps_the_async_ones(self, registry) -> None:
+    async def test_a_sync_callable_overlaps_the_async_ones(self, registry) -> None:
         reached = threading.Event()
 
         async def one() -> int:
@@ -201,9 +205,11 @@ class TestParallel:
         register_two(registry, one, two)
         registry.register_context(LEAF, "three", three)
 
-        assert collect(registry).context_data == {"one": 1, "three": True, "two": 2}
+        result = await registry.acollect_context(LEAF)
 
-    def test_each_callable_gets_a_stack_of_its_own(
+        assert result.context_data == {"one": 1, "three": True, "two": 2}
+
+    async def test_each_callable_gets_a_stack_of_its_own(
         self, registry, inline, monkeypatch
     ) -> None:
         stacks: list[list[str]] = []
@@ -223,12 +229,14 @@ class TestParallel:
 
         register_two(registry, one, two)
         monkeypatch.setattr(graph_module, "ResolutionContext", Recording)
-        collect(registry)
+        await registry.acollect_context(LEAF)
 
         assert len({id(stack) for stack in stacks}) == len(stacks) == 3
 
     @pytest.mark.parametrize("seed", range(25))
-    def test_random_graphs_merge_as_the_sequential_run(self, inline, seed) -> None:
+    async def test_random_graphs_merge_as_the_sequential_run(
+        self, inline, seed
+    ) -> None:
         registry = PageContextRegistry()
         picks = _Picks(seed)
         for file_path, inherit in ((ROOT, True), (MID, True), (LEAF, False)):
@@ -254,8 +262,10 @@ class TestParallel:
         zones = picks.choice([None, frozenset({"z1"})])
         graph = registry.graph(LEAF)
 
-        parallel = run_graph(replace(graph, parallel=True), requested_zones=zones)
-        serial = run_graph(replace(graph, parallel=False), requested_zones=zones)
+        parallel = await arun_graph(
+            replace(graph, parallel=True), requested_zones=zones
+        )
+        serial = await arun_graph(replace(graph, parallel=False), requested_zones=zones)
 
         assert parallel == serial
         assert list(parallel.context_data) == list(serial.context_data)
@@ -277,7 +287,7 @@ class TestParallel:
         assert parallel == expected
         assert list(parallel.context_data) == list(expected.context_data)
 
-    def test_the_earliest_failure_wins_and_later_siblings_are_cancelled(
+    async def test_the_earliest_failure_wins_and_later_siblings_are_cancelled(
         self, registry, inline
     ) -> None:
         cancelled: list[str] = []
@@ -304,10 +314,10 @@ class TestParallel:
         registry.register_context(LEAF, "c_fast", c_fast)
 
         with pytest.raises(LookupError, match="a"):
-            collect(registry)
+            await registry.acollect_context(LEAF)
         assert cancelled == ["b"]
 
-    def test_http404_keeps_its_type(self, registry, inline) -> None:
+    async def test_http404_keeps_its_type(self, registry, inline) -> None:
         from_view = Http404("missing")
 
         async def one() -> int:
@@ -319,10 +329,12 @@ class TestParallel:
         register_two(registry, one, two)
 
         with pytest.raises(Http404) as caught:
-            collect(registry)
+            await registry.acollect_context(LEAF)
         assert caught.value is from_view
 
-    def test_callables_after_a_failure_never_start(self, registry, inline) -> None:
+    async def test_callables_after_a_failure_never_start(
+        self, registry, inline
+    ) -> None:
         started: list[str] = []
 
         async def a_fail() -> int:
@@ -341,10 +353,10 @@ class TestParallel:
         registry.register_context(LEAF, "c_later", c_later)
 
         with pytest.raises(ValueError, match="a"):
-            collect(registry)
+            await registry.acollect_context(LEAF)
         assert started == []
 
-    def test_a_failing_sync_callable_is_raised_at_its_place(
+    async def test_a_failing_sync_callable_is_raised_at_its_place(
         self, registry, inline
     ) -> None:
         async def a_one() -> int:
@@ -363,7 +375,7 @@ class TestParallel:
         registry.register_context(LEAF, "b_fails", b_fails)
 
         with pytest.raises(KeyError, match="sync"):
-            collect(registry)
+            await registry.acollect_context(LEAF)
 
     def test_a_lane_stops_before_a_callable_past_the_failure(self, registry) -> None:
         registry.register_context(LEAF, "late", lambda: 1)
@@ -375,7 +387,7 @@ class TestParallel:
 
         assert lane.done == []
 
-    def test_skipped_callables_stay_out_of_a_parallel_merge(
+    async def test_skipped_callables_stay_out_of_a_parallel_merge(
         self, registry, inline
     ) -> None:
         called: list[str] = []
@@ -396,12 +408,14 @@ class TestParallel:
         registry.register_context(LEAF, "two", two)
         registry.register_context(LEAF, "zoned", lambda: 3, zone="other")
 
-        result = collect(registry, requested_zones=frozenset({"box"}))
+        result = await registry.acollect_context(
+            LEAF, requested_zones=frozenset({"box"})
+        )
 
         assert result.context_data == {"k": "root", "one": 1, "two": 2}
         assert called == []
 
-    def test_a_parallel_run_shares_a_dependency_two_callables_name(
+    async def test_a_parallel_run_shares_a_dependency_two_callables_name(
         self, registry, inline
     ) -> None:
         calls: list[int] = []
@@ -419,22 +433,21 @@ class TestParallel:
 
         register_two(registry, one, two)
 
-        async def main() -> tuple[object, object]:
+        with bound_dependency("graph_user", user):
+            shared = registry.graph(LEAF).shared
             async with render_scope({}):
                 memo = request_memo.get()
                 result = await registry.acollect_context(LEAF)
-                return result.context_data, request_memo.get() is memo
-
-        with bound_dependency("graph_user", user):
-            shared = registry.graph(LEAF).shared
-            context_data, same_memo = asyncio.run(main())
+                same_memo = request_memo.get() is memo
 
         assert shared == frozenset({"graph_user"})
-        assert context_data["one"] is context_data["two"]
+        assert result.context_data["one"] is result.context_data["two"]
         assert calls == [1]
         assert same_memo is True
 
-    def test_a_memo_already_sharing_the_keys_is_kept(self, registry, inline) -> None:
+    async def test_a_memo_already_sharing_the_keys_is_kept(
+        self, registry, inline
+    ) -> None:
         async def one(value=Depends("graph_user")) -> object:
             return request_memo.get()
 
@@ -444,7 +457,7 @@ class TestParallel:
         register_two(registry, one, two)
         memo = RequestMemo(RequestScope(), shared=frozenset({"graph_user"}))
 
-        async def main(held: RequestMemo | None) -> object:
+        async def memo_of_one(held: RequestMemo | None) -> object:
             token = request_memo.set(held)
             try:
                 return (await registry.acollect_context(LEAF)).context_data["one"]
@@ -452,10 +465,12 @@ class TestParallel:
                 request_memo.reset(token)
 
         with bound_dependency("graph_user", lambda: 1):
-            assert asyncio.run(main(memo)) is memo
-            assert asyncio.run(main(None)) is None
+            assert await memo_of_one(memo) is memo
+            assert await memo_of_one(None) is None
 
-    def test_a_factory_two_callables_name_runs_once(self, registry, inline) -> None:
+    async def test_a_factory_two_callables_name_runs_once(
+        self, registry, inline
+    ) -> None:
         """The factory yields to the loop, so the second callable meets it pending."""
         calls: list[int] = []
 
@@ -474,18 +489,15 @@ class TestParallel:
 
         register_two(registry, one, two)
 
-        async def main() -> dict[str, object]:
-            async with render_scope({}):
-                return (await registry.acollect_context(LEAF)).context_data
-
         assert registry.graph(LEAF).shared == frozenset({factory_key(fresh)})
-        context_data = asyncio.run(main())
+        async with render_scope({}):
+            context_data = (await registry.acollect_context(LEAF)).context_data
         assert context_data["one"] is context_data["two"]
         assert sorted(context_data["one"]) == ["one", "two"]
         assert calls == [1]
 
     @pytest.mark.parametrize("colour", ["async", "sync"])
-    def test_a_keyless_shape_error_cancels_the_later_siblings(
+    async def test_a_keyless_shape_error_cancels_the_later_siblings(
         self, registry, colour
     ) -> None:
         cancelled: list[str] = []
@@ -516,7 +528,7 @@ class TestParallel:
             PageContextShapeError,
             match=r"keyless `@context` spread_\w+ returned a non-mapping",
         ):
-            collect(registry)
+            await registry.acollect_context(LEAF)
         assert cancelled == ["a"]
 
     def test_a_failure_the_run_abandons_is_retrieved(self, registry) -> None:
@@ -588,9 +600,9 @@ def _phase(
     return graph, Phase(frozenset(selected), prior or {}, timings)
 
 
-def _arun(graph: ContextGraph, phase: Phase) -> dict[int, object]:
-    return asyncio.run(
-        arun_phase(graph, LEAF, phase, request=None, url_kwargs={}, dep_cache={})
+async def _arun(graph: ContextGraph, phase: Phase) -> dict[int, object]:
+    return await arun_phase(
+        graph, LEAF, phase, request=None, url_kwargs={}, dep_cache={}
     )
 
 
@@ -642,11 +654,11 @@ class TestGuardAnswer:
         assert caught.value.response["Location"] == "/in/"
         assert answering == []
 
-    def test_the_async_collection_raises_the_answer(
+    async def test_the_async_collection_raises_the_answer(
         self, registry, answering, inline
     ) -> None:
         with pytest.raises(GuardAnswer) as caught:
-            collect(registry)
+            await registry.acollect_context(LEAF)
 
         assert caught.value.response["Location"] == "/in/"
         assert answering == []
@@ -715,7 +727,7 @@ class TestPhases:
         assert phase.timings is not None
         assert set(phase.timings) == {0}
 
-    def test_a_serial_async_phase_merges_the_prior_results(
+    async def test_a_serial_async_phase_merges_the_prior_results(
         self, registry, inline
     ) -> None:
         async def later(a: int) -> int:
@@ -726,13 +738,13 @@ class TestPhases:
         registry.register_context(LEAF, "c", later)
         graph, phase = _phase(registry, {1, 2}, {0: 5}, timings={})
 
-        taken = _arun(graph, phase)
+        taken = await _arun(graph, phase)
 
         assert taken == {1: 2, 2: 10}
         assert phase.timings is not None
         assert set(phase.timings) == {1, 2}
 
-    def test_a_serial_async_phase_runs_its_sync_steps_before_a_later_prior_result(
+    async def test_a_serial_async_phase_runs_its_sync_steps_before_a_later_prior_result(
         self, registry, inline
     ) -> None:
         async def later(a: int, b: int) -> int:
@@ -743,12 +755,12 @@ class TestPhases:
         registry.register_context(LEAF, "c", later)
         graph, phase = _phase(registry, {0, 2}, {1: 5})
 
-        taken = _arun(graph, phase)
+        taken = await _arun(graph, phase)
 
         assert not graph.parallel
         assert taken == {0: 1, 2: 6}
 
-    def test_a_parallel_async_phase_skips_the_prior_results(
+    async def test_a_parallel_async_phase_skips_the_prior_results(
         self, registry, inline
     ) -> None:
         async def one() -> int:
@@ -765,12 +777,12 @@ class TestPhases:
         registry.register_context(LEAF, "two", two)
         graph, phase = _phase(registry, {1, 2}, {0: 100}, timings={})
 
-        taken = _arun(graph, phase)
+        taken = await _arun(graph, phase)
 
         assert graph.parallel
         assert taken == {1: 3, 2: 2}
 
-    def test_a_phase_leaves_out_a_step_it_did_not_select(
+    async def test_a_phase_leaves_out_a_step_it_did_not_select(
         self, registry, inline
     ) -> None:
         async def one() -> int:
@@ -780,7 +792,7 @@ class TestPhases:
         registry.register_context(LEAF, "two", lambda: 2)
         graph, phase = _phase(registry, {0})
 
-        assert _arun(graph, phase) == {0: 1}
+        assert await _arun(graph, phase) == {0: 1}
 
     def test_the_closure_follows_every_read(self, registry) -> None:
         registry.register_context(LEAF, "a", lambda: 1)

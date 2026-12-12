@@ -9,7 +9,7 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from django.core.handlers.asgi import ASGIRequest
 from django.db import connections
@@ -26,6 +26,7 @@ from .chunks import failure_log
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
     from pathlib import Path
+    from types import AsyncGeneratorType
 
     from django.http import HttpRequest
 
@@ -263,7 +264,7 @@ class Lifetime:
         The closing thread's context marks its hop in progress, which refuses a new one.
         """
         loop = self.loop
-        if loop is None or inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
+        if loop is None or not _parked(body):
             return False
         try:
             loop.call_soon_threadsafe(self.spawn, body, context=self.context)
@@ -281,10 +282,18 @@ class Lifetime:
 
     async def _aclosed(self, body: AsyncGenerator[bytes, None]) -> None:
         """Close `body` unless its reader resumed or closed it since the ask."""
-        if inspect.getasyncgenstate(body) != inspect.AGEN_SUSPENDED:
+        if not _parked(body):
             return
         with self.guard():
             await body.aclose()
+
+
+def _parked(body: AsyncGenerator[bytes, None]) -> bool:
+    """Whether `body` waits at a yield, which Python 3.15 also reports for an await."""
+    native = cast("AsyncGeneratorType[bytes, None]", body)
+    if native.ag_running:
+        return False
+    return inspect.getasyncgenstate(native) == inspect.AGEN_SUSPENDED
 
 
 __all__ = ["Announced", "Batches", "Lifetime", "StreamGrant", "release_connections"]

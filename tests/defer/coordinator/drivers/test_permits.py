@@ -50,17 +50,13 @@ def _closed(loop: asyncio.AbstractEventLoop) -> asyncio.AbstractEventLoop:
 class TestRequestPermits:
     """Tests for ``RequestPermits`` and the process permits."""
 
-    def test_a_release_beside_a_queueing_waiter_reaches_it(self) -> None:
+    async def test_a_release_beside_a_queueing_waiter_reaches_it(self) -> None:
         permits = RequestPermits(1)
         assert permits.take()
         lock = _Interleaved()
         permits._lock = lock
-
-        async def scenario() -> bool:
-            lock.between = permits.release
-            return await permits.wait(current_clock().now() + WAIT)
-
-        assert asyncio.run(scenario())
+        lock.between = permits.release
+        assert await permits.wait(current_clock().now() + WAIT)
         assert not permits.take()
 
     def test_take_spends_the_free_permits(self) -> None:
@@ -70,50 +66,38 @@ class TestRequestPermits:
         permits.release()
         assert permits.take()
 
-    def test_wait_returns_at_once_with_a_free_permit(self) -> None:
+    async def test_wait_returns_at_once_with_a_free_permit(self) -> None:
         permits = RequestPermits(1)
-        assert asyncio.run(permits.wait(current_clock().now()))
+        assert await permits.wait(current_clock().now())
 
-    def test_wait_gives_up_at_its_deadline(self) -> None:
+    async def test_wait_gives_up_at_its_deadline(self) -> None:
         permits = RequestPermits(1)
         assert permits.take()
-
-        async def scenario() -> bool:
+        with ManualClock() as clock:
             waiting = asyncio.ensure_future(permits.wait(1.0))
             await until_loop(lambda: clock.armed == (1.0,))
             clock.advance(1.0)
-            return await waiting
-
-        with ManualClock() as clock:
-            assert not asyncio.run(scenario())
+            assert not await waiting
         permits.release()
         assert permits.take()
 
-    def test_a_released_permit_reaches_the_oldest_waiter(self) -> None:
+    async def test_a_released_permit_reaches_the_oldest_waiter(self) -> None:
         permits = RequestPermits(1)
         assert permits.take()
-
-        async def scenario() -> bool:
-            waiting = asyncio.ensure_future(permits.wait(current_clock().now() + WAIT))
-            await asyncio.sleep(0)
-            permits.release()
-            return await waiting
-
-        assert asyncio.run(scenario())
+        waiting = asyncio.ensure_future(permits.wait(current_clock().now() + WAIT))
+        await asyncio.sleep(0)
+        permits.release()
+        assert await waiting
         assert not permits.take()
 
-    def test_a_cancelled_waiter_leaves_without_a_permit(self) -> None:
+    async def test_a_cancelled_waiter_leaves_without_a_permit(self) -> None:
         permits = RequestPermits(1)
         assert permits.take()
-
-        async def scenario() -> None:
-            waiting = asyncio.ensure_future(permits.wait(current_clock().now() + WAIT))
-            await asyncio.sleep(0)
-            waiting.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await waiting
-
-        asyncio.run(scenario())
+        waiting = asyncio.ensure_future(permits.wait(current_clock().now() + WAIT))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
         assert not permits.take()
         permits.release()
         assert permits.take()
@@ -158,16 +142,12 @@ class TestRequestPermits:
         assert not permits._waiters
         assert permits.take()
 
-    def test_a_grant_to_a_waiter_that_left_frees_the_permit(self) -> None:
+    async def test_a_grant_to_a_waiter_that_left_frees_the_permit(self) -> None:
         permits = RequestPermits(1)
         assert permits.take()
-
-        async def scenario() -> None:
-            gone: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-            gone.cancel()
-            permits._grant(gone)
-
-        asyncio.run(scenario())
+        gone: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        gone.cancel()
+        permits._grant(gone)
         assert permits.take()
 
     def test_the_process_permits_follow_max_request_jobs(self) -> None:

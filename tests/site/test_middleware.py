@@ -1,4 +1,3 @@
-import asyncio
 from inspect import iscoroutinefunction
 from unittest import mock
 
@@ -80,34 +79,32 @@ class TestRobotsHeaderMiddlewareAsync:
         middleware = RobotsHeaderMiddleware(_async_answer)
         assert iscoroutinefunction(middleware)
 
-    def test_a_bool_rule_stamps_without_a_thread_hop(self) -> None:
+    async def test_a_bool_rule_stamps_without_a_thread_hop(self) -> None:
         with (
             override_settings(NEXT_FRAMEWORK={"SITE": {"INDEXABLE": False}}),
             mock.patch("next.site.middleware.sync_to_async") as hop,
         ):
             middleware = RobotsHeaderMiddleware(_async_answer)
-            response = asyncio.run(middleware(RequestFactory().get("/admin/")))
+            response = await middleware(RequestFactory().get("/admin/"))
         assert response["X-Robots-Tag"] == "noindex, nofollow"
         hop.assert_not_called()
 
-    def test_a_callable_rule_is_asked_off_the_loop(self) -> None:
+    async def test_a_callable_rule_is_asked_off_the_loop(self) -> None:
         factory = RequestFactory()
         site = {"SITE": {"INDEXABLE": _live_only}}
         with override_settings(
             NEXT_FRAMEWORK=site, ALLOWED_HOSTS=["acme.example", "preview.example"]
         ):
             middleware = RobotsHeaderMiddleware(_async_answer)
-            live = asyncio.run(middleware(factory.get("/", HTTP_HOST="acme.example")))
-            preview = asyncio.run(
-                middleware(factory.get("/", HTTP_HOST="preview.example"))
-            )
+            live = await middleware(factory.get("/", HTTP_HOST="acme.example"))
+            preview = await middleware(factory.get("/", HTTP_HOST="preview.example"))
         assert live["X-Robots-Tag"] == "all"
         assert preview["X-Robots-Tag"] == "noindex, nofollow"
 
-    def test_the_auto_rule_follows_debug(self) -> None:
+    async def test_the_auto_rule_follows_debug(self) -> None:
         middleware = RobotsHeaderMiddleware(_async_answer)
         with override_settings(DEBUG=True):
-            closed = asyncio.run(middleware(RequestFactory().get("/")))
-        opened = asyncio.run(middleware(RequestFactory().get("/")))
+            closed = await middleware(RequestFactory().get("/"))
+        opened = await middleware(RequestFactory().get("/"))
         assert closed["X-Robots-Tag"] == "noindex, nofollow"
         assert opened["X-Robots-Tag"] == "all"

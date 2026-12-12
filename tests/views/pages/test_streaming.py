@@ -1,4 +1,3 @@
-import asyncio
 import re
 import zlib
 from pathlib import Path
@@ -613,7 +612,7 @@ class TestStreamedPage:
         )
         assert decoder.eof is True
 
-    def test_the_async_client_reads_the_stream(self, pages: Path) -> None:
+    async def test_the_async_client_reads_the_stream(self, pages: Path) -> None:
         write_component(
             pages,
             "broken",
@@ -632,9 +631,7 @@ class TestStreamedPage:
             boundary_errors("render"),
             capture_signals(boundary_settled, where=tag) as recorder,
         ):
-            page = asyncio.run(
-                aread_stream(AsyncClient(), "/both/", headers=tag.headers)
-            )
+            page = await aread_stream(AsyncClient(), "/both/", headers=tag.headers)
         assert page.response.is_async is True
         assert sorted(chunk.state for chunk in page.chunks) == ["error", "ready"]
         assert page.ended is True

@@ -1,9 +1,9 @@
 import asyncio
 import threading
 import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -94,8 +94,8 @@ def _pool_runner(pool: ThreadPoolExecutor):
     return run
 
 
-@contextmanager
-def _runner(kind: str) -> Iterator[None]:
+@asynccontextmanager
+async def _runner(kind: str) -> AsyncIterator[None]:
     """Install the request-thread runner or a pool runner for the block."""
     if kind == "request":
         token = segment_runner.set(run_on_request_thread)
@@ -104,12 +104,13 @@ def _runner(kind: str) -> Iterator[None]:
         finally:
             segment_runner.reset(token)
         return
-    with ThreadPoolExecutor(4) as pool:
-        token = segment_runner.set(_pool_runner(pool))
-        try:
-            yield
-        finally:
-            segment_runner.reset(token)
+    pool = ThreadPoolExecutor(4)
+    token = segment_runner.set(_pool_runner(pool))
+    try:
+        yield
+    finally:
+        segment_runner.reset(token)
+        await asyncio.to_thread(pool.shutdown)
 
 
 def _consumer(colour: str, name: str) -> Callable[..., object]:
@@ -133,17 +134,14 @@ async def _pad() -> int:
     return 0
 
 
-def _collect(
+async def _collect(
     registry: PageContextRegistry, url_kwargs: dict[str, object] | None = None
 ) -> dict[str, object]:
-    async def main() -> dict[str, object]:
-        async with render_scope({}):
-            result = await registry.acollect_context(
-                LEAF, None, url_kwargs or {}, dep_cache={}
-            )
-            return result.context_data
-
-    return asyncio.run(main())
+    async with render_scope({}):
+        result = await registry.acollect_context(
+            LEAF, None, url_kwargs or {}, dep_cache={}
+        )
+        return result.context_data
 
 
 CONSUMERS = [
@@ -164,7 +162,7 @@ class TestOncePerRender:
     @pytest.mark.parametrize("runner", RUNNERS)
     @pytest.mark.parametrize("colour", COLOURS)
     @pytest.mark.parametrize("consumers", CONSUMERS)
-    def test_a_shared_dependency_runs_once_whatever_its_colour(
+    async def test_a_shared_dependency_runs_once_whatever_its_colour(
         self, consumers, colour, runner
     ) -> None:
         counted = _Counted()
@@ -173,9 +171,10 @@ class TestOncePerRender:
         registry.register_context(LEAF, "two", _consumer(consumers[1], "memo_tenant"))
         registry.register_context(LEAF, "pad_a", _pad)
         registry.register_context(LEAF, "pad_b", _pad)
-        with bound_dependency("memo_tenant", counted.colour(colour)), _runner(runner):
-            graph = registry.graph(LEAF)
-            data = _collect(registry)
+        with bound_dependency("memo_tenant", counted.colour(colour)):
+            async with _runner(runner):
+                graph = registry.graph(LEAF)
+                data = await _collect(registry)
         assert graph.parallel
         assert graph.shared == frozenset({"memo_tenant"})
         assert counted.calls == 1
@@ -183,7 +182,9 @@ class TestOncePerRender:
 
     @pytest.mark.parametrize("runner", RUNNERS)
     @pytest.mark.parametrize("colour", COLOURS)
-    def test_a_shared_key_under_an_unshared_one_runs_once(self, colour, runner) -> None:
+    async def test_a_shared_key_under_an_unshared_one_runs_once(
+        self, colour, runner
+    ) -> None:
         counted = _Counted()
 
         def memo_user(tenant=Depends("memo_tenant")) -> object:
@@ -198,24 +199,24 @@ class TestOncePerRender:
         with (
             bound_dependency("memo_tenant", counted.colour(colour)),
             bound_dependency("memo_user", memo_user),
-            _runner(runner),
         ):
-            data = _collect(registry)
+            async with _runner(runner):
+                data = await _collect(registry)
         assert counted.calls == 1
         assert data["one"] is data["two"]
 
     @pytest.mark.parametrize("colour", COLOURS)
-    def test_a_failure_reaches_both_consumers_from_one_call(self, colour) -> None:
+    async def test_a_failure_reaches_both_consumers_from_one_call(self, colour) -> None:
         counted = _Counted(fails=True)
         registry = PageContextRegistry()
         registry.register_context(LEAF, "one", _consumer("async", "memo_tenant"))
         registry.register_context(LEAF, "two", _consumer("async", "memo_tenant"))
         with (
             bound_dependency("memo_tenant", counted.colour(colour)),
-            _runner("pool"),
             pytest.raises(RuntimeError, match="dependency failed"),
         ):
-            _collect(registry)
+            async with _runner("pool"):
+                await _collect(registry)
         assert counted.calls == 1
 
     @pytest.mark.parametrize(
@@ -225,7 +226,7 @@ class TestOncePerRender:
             pytest.param(("reader", "plain"), [], id="reader-first"),
         ],
     )
-    def test_a_sync_callable_past_a_failing_shared_key_does_not_run(
+    async def test_a_sync_callable_past_a_failing_shared_key_does_not_run(
         self, order, ran
     ) -> None:
         counted = _Counted(fails=True)
@@ -243,10 +244,10 @@ class TestOncePerRender:
         registry.register_context(LEAF, "pad", _pad)
         with (
             bound_dependency("memo_tenant", counted.colour("sync")),
-            _runner("pool"),
             pytest.raises(RuntimeError, match="dependency failed"),
         ):
-            _collect(registry)
+            async with _runner("pool"):
+                await _collect(registry)
         assert counted.calls == 1
         assert called == ran
 
@@ -263,7 +264,9 @@ class TestOncePerRenderThroughProviders:
     """A shared key a provider reaches beyond `Depends` runs once for the render."""
 
     @pytest.mark.parametrize("runner", RUNNERS)
-    def test_a_key_a_callable_context_source_reaches_runs_once(self, runner) -> None:
+    async def test_a_key_a_callable_context_source_reaches_runs_once(
+        self, runner
+    ) -> None:
         counted = _Counted()
 
         async def one(value=_LABEL) -> object:
@@ -275,19 +278,22 @@ class TestOncePerRenderThroughProviders:
         registry = PageContextRegistry()
         registry.register_context(LEAF, "one", one)
         registry.register_context(LEAF, "two", two)
-        with bound_dependency("memo_tenant", counted.sync), _runner(runner):
-            graph = registry.graph(LEAF)
-            data = _collect(registry)
+        with bound_dependency("memo_tenant", counted.sync):
+            async with _runner(runner):
+                graph = registry.graph(LEAF)
+                data = await _collect(registry)
         assert graph.shared == frozenset({"memo_tenant"})
         assert counted.calls == 1
         assert data["one"] is data["two"]
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize("runner", RUNNERS)
-    def test_the_scope_of_parented_rows_runs_once(self, scoped_models, runner) -> None:
-        editors = Group.objects.create(name="auth:editors")
-        owner = Permission.objects.get(codename="change_group")
-        editors.permissions.add(owner)
+    async def test_the_scope_of_parented_rows_runs_once(
+        self, scoped_models, runner
+    ) -> None:
+        editors = await Group.objects.acreate(name="auth:editors")
+        owner = await Permission.objects.aget(codename="change_group")
+        await editors.permissions.aadd(owner)
         scopes: list[object] = []
 
         def scope() -> str:
@@ -306,9 +312,10 @@ class TestOncePerRenderThroughProviders:
         )
         registry.register_context(LEAF, "one", one)
         registry.register_context(LEAF, "two", two)
-        with bound_dependency(SCOPE_DEPENDENCY, scope), _runner(runner):
-            graph = registry.graph(LEAF)
-            data = _collect(registry, {"group": editors.pk})
+        with bound_dependency(SCOPE_DEPENDENCY, scope):
+            async with _runner(runner):
+                graph = registry.graph(LEAF)
+                data = await _collect(registry, {"group": editors.pk})
         assert graph.parallel
         assert SCOPE_DEPENDENCY in graph.shared
         assert data["one"] == data["two"] == editors
@@ -333,31 +340,27 @@ class TestOncePerCall:
 
     @pytest.mark.parametrize("runner", RUNNERS)
     @pytest.mark.parametrize("colour", COLOURS)
-    def test_a_key_two_branches_name_runs_once(self, colour, runner) -> None:
+    async def test_a_key_two_branches_name_runs_once(self, colour, runner) -> None:
         counted = _Counted()
         instance = DependencyResolver()
         instance.register_dependency("memo_tenant", counted.colour(colour))
         both = _plan_consumers("memo_tenant")
-
-        async def main() -> tuple[object, object]:
-            async with render_scope({}):
-                return await instance.acall(both, make_resolution_context())
-
-        with _runner(runner):
-            first, second = asyncio.run(main())
+        async with _runner(runner), render_scope({}):
+            first, second = await instance.acall(both, make_resolution_context())
         assert counted.calls == 1
         assert first is second
 
     @pytest.mark.parametrize("colour", COLOURS)
-    def test_a_failure_is_kept_by_the_scope_and_never_cached(self, colour) -> None:
+    async def test_a_failure_is_kept_by_the_scope_and_never_cached(
+        self, colour
+    ) -> None:
         counted = _Counted(fails=True)
         instance = DependencyResolver()
         instance.register_dependency("memo_tenant", counted.colour(colour))
         consumer = _consumer("async", "memo_tenant")
         memo = RequestMemo(RequestScope(), shared=frozenset({"memo_tenant"}))
         contexts = [make_resolution_context() for _ in range(3)]
-
-        async def main() -> list[object]:
+        async with _runner("pool"):
             token = request_memo.set(memo)
             try:
                 concurrent = await asyncio.gather(
@@ -370,10 +373,7 @@ class TestOncePerCall:
             finally:
                 request_memo.reset(token)
             await memo.scope.close()
-            return [*concurrent, *later]
-
-        with _runner("pool"):
-            errors = asyncio.run(main())
+        errors = [*concurrent, *later]
         assert all(isinstance(error, RuntimeError) for error in errors)
         assert errors[0] is errors[1] is errors[2]
         assert counted.calls == 1
@@ -463,15 +463,14 @@ class TestSeed:
             pytest.param(frozenset({"memo_tenant"}), 1, id="shared"),
         ],
     )
-    def test_only_a_shared_key_is_resolved(self, memo, calls) -> None:
+    async def test_only_a_shared_key_is_resolved(self, memo, calls) -> None:
         counted = _Counted()
         instance = DependencyResolver()
         instance.register_dependency("memo_tenant", counted.sync)
         consumer = _consumer("sync", "memo_tenant")
         context = make_resolution_context()
-
-        async def main() -> None:
-            held = None if memo is None else RequestMemo(RequestScope(), shared=memo)
+        held = None if memo is None else RequestMemo(RequestScope(), shared=memo)
+        async with _runner("pool"):
             token = request_memo.set(held)
             try:
                 await instance.aseed(consumer, context)
@@ -480,9 +479,6 @@ class TestSeed:
                 request_memo.reset(token)
             if held is not None:
                 await held.scope.close()
-
-        with _runner("pool"):
-            asyncio.run(main())
         assert counted.calls == calls
         assert ("memo_tenant" in context.cache) is bool(calls)
 
@@ -511,7 +507,7 @@ _looping.__defaults__ = (_LOOPING,)
 class TestReachContract:
     """The plan compiler reads what a provider reaches through `static_reach`."""
 
-    def test_a_provider_reporting_nothing_reaches_no_key(self) -> None:
+    async def test_a_provider_reporting_nothing_reaches_no_key(self) -> None:
         class Silent(RegisteredParameterProvider):
             def can_handle(self, param, _context) -> bool:
                 return param.name == "silent"
@@ -529,7 +525,7 @@ class TestReachContract:
         plan = instance._aplan_for(consumer)
         assert plan.sources == ()
         context = make_resolution_context()
-        assert asyncio.run(instance.acall(consumer, context)) == "quiet"
+        assert await instance.acall(consumer, context) == "quiet"
 
     def test_an_inline_cycle_a_deferring_provider_may_break_compiles(self) -> None:
         async def consumer(v=_LOOPING) -> object:

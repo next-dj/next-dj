@@ -1,4 +1,3 @@
-import asyncio
 from unittest import mock
 
 import pytest
@@ -76,35 +75,31 @@ class TestLoadStaticBodyEdgeCases:
 class TestAsyncBody:
     """An `async def render` is awaited, any other body resolves in one segment."""
 
-    def test_an_async_render_body_is_dynamic(self, tmp_path) -> None:
+    async def test_an_async_render_body_is_dynamic(self, tmp_path) -> None:
         page_file = loaded_page(
             tmp_path, "async def render(request):\n    return '<b>async</b>'\n"
         )
         module, _error = load_page_module(page_file)
 
-        resolution = asyncio.run(
-            page.aresolve_page_body(
-                page_file, module, build_page_request(), dep_cache={}
-            )
+        resolution = await page.aresolve_page_body(
+            page_file, module, build_page_request(), dep_cache={}
         )
 
         assert resolution.body == "<b>async</b>"
         assert resolution.dynamic is True
 
-    def test_an_async_render_returning_no_body_is_refused(self, tmp_path) -> None:
+    async def test_an_async_render_returning_no_body_is_refused(self, tmp_path) -> None:
         page_file = loaded_page(tmp_path, "async def render():\n    return 1\n")
         module, _error = load_page_module(page_file)
 
         with pytest.raises(TypeError, match="must return a str, a compiled Template"):
-            asyncio.run(page.aresolve_page_body(page_file, module, dep_cache={}))
+            await page.aresolve_page_body(page_file, module, dep_cache={})
 
-    def test_a_static_body_resolves_in_one_segment(self, tmp_path) -> None:
+    async def test_a_static_body_resolves_in_one_segment(self, tmp_path) -> None:
         page_file = loaded_page(tmp_path, "template = '<p>static</p>'\n")
         module, _error = load_page_module(page_file)
 
-        resolution = asyncio.run(
-            page.aresolve_page_body(page_file, module, dep_cache={})
-        )
+        resolution = await page.aresolve_page_body(page_file, module, dep_cache={})
 
         assert isinstance(resolution.body, djx.Template)
         assert resolution.body.source == "<p>static</p>"

@@ -229,7 +229,7 @@ class TestAnnouncedThread:
     @pytest.mark.parametrize(
         "signal", [boundary_settled, boundary_state_written], ids=["settled", "written"]
     )
-    def test_a_receiver_runs_on_the_request_thread_of_an_async_stream(
+    async def test_a_receiver_runs_on_the_request_thread_of_an_async_stream(
         self, signal: Signal
     ) -> None:
         session = open_session()
@@ -247,29 +247,24 @@ class TestAnnouncedThread:
             seen.append((threading.get_ident(), read))
 
         ident = sync_to_async(threading.get_ident, thread_sensitive=True)
-
-        async def stream() -> tuple[int, int]:
+        signal.connect(receiver, sender=Job)
+        try:
             shared = await ident()
             async with ThreadSensitiveContext():
                 thread = await ident()
                 await outcomes.atake(Outcome(job, written))
-            return shared, thread
-
-        signal.connect(receiver, sender=Job)
-        try:
-            shared, thread = asyncio.run(stream())
         finally:
             signal.disconnect(receiver, sender=Job)
         assert thread != shared
         assert seen == [(thread, "read")]
 
-    def test_an_unheard_outcome_stays_on_the_loop(self) -> None:
+    async def test_an_unheard_outcome_stays_on_the_loop(self) -> None:
         session = open_session()
         job = make_job(session)
         session.queue(job)
         outcomes = Outcomes(session, None, streamed=True)
         with patch.object(assembly_outcomes, "on_request_thread") as hop:
-            piece = asyncio.run(outcomes.atake(Outcome(job, Rendered("R", Delta()))))
+            piece = await outcomes.atake(Outcome(job, Rendered("R", Delta())))
         hop.assert_not_called()
         assert piece.rendered.html == "R"
 
@@ -399,23 +394,18 @@ class TestStreamedOutcomes:
         assert "wrote the session, which a job cannot do" in caplog.text
         assert "defer='inline' at the call site" in caplog.text
 
-    def test_the_loop_announces_an_outcome_and_hops_for_an_error_ui(self) -> None:
+    async def test_the_loop_announces_an_outcome_and_hops_for_an_error_ui(self) -> None:
         session = open_session()
         first, second = make_job(session), make_job(session)
         session.queue(first)
         session.queue(second)
         outcomes = Outcomes(session, None, streamed=True)
         written = Rendered("R", Delta(), effects=Effects(session_modified=True))
-
-        async def take() -> tuple[object, object]:
-            one = await outcomes.atake(Outcome(first, written))
-            two = await outcomes.atake(Outcome(second, settled=ErrorKind.TIMEOUT))
-            return one, two
-
         with capture_signals(
             boundary_settled, boundary_state_written, where=_of_jobs(first, second)
         ) as recorder:
-            one, two = asyncio.run(take())
+            one = await outcomes.atake(Outcome(first, written))
+            two = await outcomes.atake(Outcome(second, settled=ErrorKind.TIMEOUT))
         assert one.rendered.html == "R"
         assert two.rendered.html == "F:timeout"
         names = [event.signal for event in recorder.events]

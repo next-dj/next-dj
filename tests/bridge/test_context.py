@@ -150,14 +150,11 @@ class TestRestore:
         assert _read(restored) == "set"
         assert captured.restore() is restored
 
-    def test_the_server_loop_of_the_thread_carries_it_instead(self) -> None:
+    async def test_the_server_loop_of_the_thread_carries_it_instead(self) -> None:
         def read() -> object:
             return _read(_captured_elsewhere().restore())
 
-        async def server() -> object:
-            return await sync_to_async(read)()
-
-        assert asyncio.run(server()) == "set"
+        assert await sync_to_async(read)() == "set"
         assert background_loop.current() is None
 
     @pytest.mark.parametrize("state", ["stopped", "closed"])
@@ -166,12 +163,9 @@ class TestRestore:
     ) -> None:
         assert _in_thread(_marked(state)) == ["set"]
 
-    def test_a_thread_running_a_loop_is_refused(self) -> None:
-        async def on_the_loop() -> None:
-            _captured_elsewhere().restore()
-
+    async def test_a_thread_running_a_loop_is_refused(self) -> None:
         with pytest.raises(RuntimeError, match="running an event loop"):
-            asyncio.run(on_the_loop())
+            _captured_elsewhere().restore()
 
     def test_the_wait_ends_at_the_deadline(self) -> None:
         captured = _captured_elsewhere()
@@ -206,14 +200,11 @@ class TestRestore:
 class TestArestore:
     """Tests for ``ContextSnapshot.arestore`` restoring a snapshot on the running loop."""
 
-    def test_the_capturing_loop_gets_the_context_itself(self) -> None:
-        async def scenario() -> bool:
-            captured = ContextSnapshot(contextvars.copy_context())
-            return await captured.arestore() is captured.context
+    async def test_the_capturing_loop_gets_the_context_itself(self) -> None:
+        captured = ContextSnapshot(contextvars.copy_context())
+        assert await captured.arestore() is captured.context
 
-        assert asyncio.run(scenario()) is True
-
-    def test_one_hop_carries_it_for_every_caller_on_the_loop(
+    async def test_one_hop_carries_it_for_every_caller_on_the_loop(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured = _captured_elsewhere()
@@ -226,60 +217,48 @@ class TestArestore:
 
         monkeypatch.setattr(context, "_landed", counted)
 
-        async def scenario() -> tuple[object, bool]:
-            first, second = await asyncio.gather(
-                captured.arestore(), captured.arestore()
-            )
-            again = await captured.arestore()
-            return _read(first), first is second is again
-
-        assert asyncio.run(scenario()) == ("set", True)
+        first, second = await asyncio.gather(captured.arestore(), captured.arestore())
+        again = await captured.arestore()
+        assert _read(first) == "set"
+        assert first is second is again
         assert len(landings) == 1
 
-    def test_a_cancelled_caller_leaves_the_carry_to_the_others(self) -> None:
+    async def test_a_cancelled_caller_leaves_the_carry_to_the_others(self) -> None:
         captured = _captured_elsewhere()
+        cancelled = asyncio.ensure_future(captured.arestore())
+        waiting = asyncio.ensure_future(captured.arestore())
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        assert _read(await waiting) == "set"
 
-        async def scenario() -> object:
-            cancelled = asyncio.ensure_future(captured.arestore())
-            waiting = asyncio.ensure_future(captured.arestore())
-            await asyncio.sleep(0)
-            cancelled.cancel()
-            return _read(await waiting)
-
-        assert asyncio.run(scenario()) == "set"
-
-    def test_a_saturated_default_executor_holds_no_carry_up(self) -> None:
+    async def test_a_saturated_default_executor_holds_no_carry_up(self) -> None:
         captured = _captured_elsewhere()
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        released = threading.Event()
+        blocker = loop.run_in_executor(None, released.wait, WAIT)
 
-        async def scenario() -> object:
-            loop = asyncio.get_running_loop()
-            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
-            released = threading.Event()
-            blocker = loop.run_in_executor(None, released.wait, WAIT)
+        async def carried() -> object:
+            restored = await captured.arestore()
+            released.set()
+            return _read(restored)
 
-            async def carried() -> object:
-                restored = await captured.arestore()
-                released.set()
-                return _read(restored)
-
-            try:
-                return await asyncio.wait_for(carried(), WAIT)
-            finally:
-                released.set()
-                await blocker
-
-        assert asyncio.run(scenario()) == "set"
+        try:
+            assert await asyncio.wait_for(carried(), WAIT) == "set"
+        finally:
+            released.set()
+            await blocker
 
 
 class TestLandingContext:
     """The hop that lands a snapshot on a loop runs in a copy of the captured context."""
 
-    def test_the_restored_context_carries_the_captured_values(self) -> None:
+    async def test_the_restored_context_carries_the_captured_values(self) -> None:
         marker = contextvars.ContextVar[str]("marker")
         captured_context = contextvars.Context()
         captured_context.run(marker.set, "captured")
         captured = ContextSnapshot(captured_context, thread=-1)
 
-        restored = asyncio.run(captured.arestore())
+        restored = await captured.arestore()
         assert restored is not captured_context
         assert restored[marker] == "captured"

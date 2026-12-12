@@ -83,7 +83,9 @@ def test_access_check_throttles_the_authorizer_to_one_call_per_interval(
     assert calls == ["a", "b", "a", "b"]
 
 
-def test_concurrent_async_rechecks_share_one_evaluation(clock: ServerClock) -> None:
+async def test_concurrent_async_rechecks_share_one_evaluation(
+    clock: ServerClock,
+) -> None:
     calls: list[str] = []
     entered = threading.Event()
     release = threading.Event()
@@ -103,15 +105,12 @@ def test_concurrent_async_rechecks_share_one_evaluation(clock: ServerClock) -> N
         clock=clock,
     )
 
-    async def scenario() -> list[Access]:
-        first = asyncio.create_task(check.acheck())
-        await asyncio.to_thread(entered.wait, 5)
-        second = asyncio.create_task(check.acheck())
-        await asyncio.sleep(0.01)
-        release.set()
-        return [await first, await second]
-
-    assert asyncio.run(scenario()) == [Access.GRANTED, Access.GRANTED]
+    first = asyncio.create_task(check.acheck())
+    await asyncio.to_thread(entered.wait, 5)
+    second = asyncio.create_task(check.acheck())
+    await asyncio.sleep(0.01)
+    release.set()
+    assert [await first, await second] == [Access.GRANTED, Access.GRANTED]
     assert calls == ["a"]
 
 
@@ -220,15 +219,15 @@ def test_bound_access_check_revokes_a_session_gone_before_its_first_check() -> N
     assert check.check() is Access.SESSION_REVOKED
 
 
-def test_async_access_check_nothing_to_check_grants_without_thread_hop() -> None:
+async def test_async_access_check_nothing_to_check_grants_without_thread_hop() -> None:
     check = AccessCheck(
         ("a",), authorizer=None, session_key=None, user=None, interval=1
     )
-    assert asyncio.run(check.acheck()) is Access.GRANTED
+    assert await check.acheck() is Access.GRANTED
 
 
 @pytest.mark.django_db(transaction=True)
-def test_async_access_check_runs_off_the_event_loop_thread() -> None:
+async def test_async_access_check_runs_off_the_event_loop_thread() -> None:
     threads: list[threading.Thread] = []
 
     def authorizer(_user: object, _topic: str) -> bool:
@@ -238,7 +237,7 @@ def test_async_access_check_runs_off_the_event_loop_thread() -> None:
     check = AccessCheck(
         ("a",), authorizer=authorizer, session_key=None, user=None, interval=1
     )
-    assert asyncio.run(check.acheck()) is Access.GRANTED
+    assert await check.acheck() is Access.GRANTED
     assert threads
     assert threads[0] is not threading.main_thread()
 
@@ -263,11 +262,8 @@ def test_access_check_passes_the_reloaded_user_to_the_authorizer() -> None:
     assert getattr(seen[0], "pk", None) == user.pk
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    "revocation", ["flush", "rotate", "password", "inactive", "swap"]
-)
-def test_access_check_invalidated_session_or_user_is_revoked(revocation: str) -> None:
+@pytest.fixture()
+def revoked_check(revocation: str) -> AccessCheck:
     user, session = signed_in_session()
     key = session.session_key
     if revocation == "flush":
@@ -285,8 +281,17 @@ def test_access_check_invalidated_session_or_user_is_revoked(revocation: str) ->
         store[SESSION_KEY] = str(other.pk)
         store[HASH_SESSION_KEY] = other.get_session_auth_hash()
         store.save()
-    check = AccessCheck(("a",), authorizer=None, session_key=key, user=user, interval=1)
-    assert asyncio.run(check.acheck()) is Access.SESSION_REVOKED
+    return AccessCheck(("a",), authorizer=None, session_key=key, user=user, interval=1)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "revocation", ["flush", "rotate", "password", "inactive", "swap"]
+)
+async def test_access_check_invalidated_session_or_user_is_revoked(
+    revoked_check: AccessCheck,
+) -> None:
+    assert await revoked_check.acheck() is Access.SESSION_REVOKED
 
 
 @pytest.mark.django_db(transaction=True)
@@ -304,11 +309,11 @@ def test_access_check_anonymous_session_stays_granted() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_run_detached_returns_the_result_from_a_pool_thread() -> None:
+async def test_run_detached_returns_the_result_from_a_pool_thread() -> None:
     def where(value: int) -> tuple[int, bool]:
         return value * 2, threading.current_thread() is threading.main_thread()
 
-    assert asyncio.run(run_detached(where, 21)) == (42, False)
+    assert await run_detached(where, 21) == (42, False)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -666,7 +671,7 @@ def _read(key: str, reload, clock: ServerClock, *, force: bool = False) -> _Requ
     return _Request((AccessCheck, key), reload, 10, clock, force)
 
 
-def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
+async def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
     clock: ServerClock,
 ) -> None:
     reads: list[str] = []
@@ -680,13 +685,13 @@ def test_liveness_shares_one_read_per_subject_until_a_heartbeat_passes(
     assert cache.load(_read("k", reload, clock)) == ("user", clock() + 30)
     assert cache.load(_read("k", reload, clock, force=True))[0] == "user"
     clock.advance(10)
-    assert asyncio.run(cache.aload(_read("k", reload, clock)))[0] == "user"
+    assert (await cache.aload(_read("k", reload, clock)))[0] == "user"
     assert reads == ["k", "k", "k"]
     cache.clear()
     assert cache.load(_read("k", _gone, clock)) is None
 
 
-def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
+async def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
     entered = threading.Event()
     release = threading.Event()
 
@@ -695,15 +700,11 @@ def test_liveness_joins_a_read_in_flight(clock: ServerClock) -> None:
         release.wait(5)
 
     cache = Liveness()
-
-    async def scenario() -> list[object]:
-        first = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
-        assert await asyncio.to_thread(entered.wait, 5)
-        second = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
-        release.set()
-        return [await first, await second]
-
-    assert asyncio.run(scenario()) == [None, None]
+    first = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+    assert await asyncio.to_thread(entered.wait, 5)
+    second = asyncio.ensure_future(cache.aload(_read("k", reload, clock)))
+    release.set()
+    assert [await first, await second] == [None, None]
 
 
 def test_a_failed_liveness_read_is_retried_by_the_next_caller(

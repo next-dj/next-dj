@@ -191,19 +191,15 @@ def test_redis_keys_extend_only_once_half_their_span_is_left(server, clock) -> N
     broker.close()
 
 
-def test_redis_async_scripts_are_bound_once_per_loop(server, clock) -> None:
+async def test_redis_async_scripts_are_bound_once_per_loop(server, clock) -> None:
     broker = _redis(server, clock)
-
-    async def scenario() -> None:
-        first = broker._loop_client().scripts
-        await broker.ajoin(TOPIC, "a", None, 30)
-        assert broker._loop_client().scripts is first
-        bound = [getattr(first, field.name) for field in fields(first)]
-        assert len(bound) == 7
-        assert len({id(script) for script in bound}) == 7
-        await broker.aclose()
-
-    asyncio.run(scenario())
+    first = broker._loop_client().scripts
+    await broker.ajoin(TOPIC, "a", None, 30)
+    assert broker._loop_client().scripts is first
+    bound = [getattr(first, field.name) for field in fields(first)]
+    assert len(bound) == 7
+    assert len({id(script) for script in bound}) == 7
+    await broker.aclose()
 
 
 _CALLS: dict[str, tuple[str, tuple[object, ...]]] = {
@@ -227,7 +223,7 @@ _CALLS: dict[str, tuple[str, tuple[object, ...]]] = {
     ids=["readonly", "oom", "clusterdown", "tryagain"],
 )
 @pytest.mark.parametrize("script", sorted(_CALLS))
-def test_redis_reports_an_unavailable_server_as_a_broker_failure(
+async def test_redis_reports_an_unavailable_server_as_a_broker_failure(
     server, clock, monkeypatch, script: str, failure: Exception
 ) -> None:
     broker = _redis(server, clock)
@@ -245,17 +241,13 @@ def test_redis_reports_an_unavailable_server_as_a_broker_failure(
     with pytest.raises(BrokerConnectionError) as caught:
         getattr(broker, method)(TOPIC, *args)
     assert caught.value.__cause__ is failure
-
-    async def scenario() -> None:
-        entry = broker._loop_client()
-        refusing = entry._replace(scripts=replace(entry.scripts, **{script: arefuse}))
-        monkeypatch.setattr(broker, "_loop_client", lambda: refusing)
-        with pytest.raises(BrokerConnectionError) as caught:
-            await getattr(broker, f"a{method}")(TOPIC, *args)
-        assert caught.value.__cause__ is failure
-
-    asyncio.run(scenario())
-    broker.close()
+    entry = broker._loop_client()
+    refusing = entry._replace(scripts=replace(entry.scripts, **{script: arefuse}))
+    monkeypatch.setattr(broker, "_loop_client", lambda: refusing)
+    with pytest.raises(BrokerConnectionError) as caught:
+        await getattr(broker, f"a{method}")(TOPIC, *args)
+    assert caught.value.__cause__ is failure
+    await broker.aclose()
 
 
 def test_redis_leaves_a_script_error_untranslated(server, clock, monkeypatch) -> None:
@@ -433,7 +425,7 @@ class _FlakyBroker(MemoryBroker):
         super().leave(topic, connection)
 
 
-def test_leave_logs_a_failed_topic_and_leaves_the_others(caplog) -> None:
+async def test_leave_logs_a_failed_topic_and_leaves_the_others(caplog) -> None:
     broker = _FlakyBroker(schedule=silent_schedule)
     members = {"room:1": None, "room:2": None}
     attendance = Attendance(broker, members, heartbeat=1)
@@ -443,14 +435,10 @@ def test_leave_logs_a_failed_topic_and_leaves_the_others(caplog) -> None:
 
     assert broker.presence("room:2") == Presence(0)
     assert "Could not leave the presence of 'room:1'" in caplog.text
-
-    async def scenario() -> Presence:
-        await attendance.ajoin()
-        await attendance.aleave()
-        return broker.presence("room:2")
-
     caplog.clear()
-    assert asyncio.run(scenario()) == Presence(0)
+    await attendance.ajoin()
+    await attendance.aleave()
+    assert broker.presence("room:2") == Presence(0)
     assert "Could not leave the presence of 'room:1'" in caplog.text
 
 
@@ -605,26 +593,23 @@ def test_sse_snapshot_skips_the_subscriber_transform(sync_stream) -> None:
     assert _detail(next(iterator)) == {"count": 1}
 
 
-def test_asgi_snapshot_after_hello_hides_the_members_of_a_count_stream(memory) -> None:
+async def test_asgi_snapshot_after_hello_hides_the_members_of_a_count_stream(
+    memory,
+) -> None:
     memory.join(TOPIC, "other", identify(None, TOPIC), 30)
     request = AsyncRequestFactory().get("/rooms/1/stream/")
     request.user = AnonymousUser()
     stream = TopicStream(
         request, TOPIC, presence=True, transform=skip_everything, heartbeat_seconds=5
     )
-
-    async def scenario() -> list[object]:
-        source = stream._async_messages(memory)
-        hello = await anext(source)
-        snapshot = await anext(source)
-        memory.presence_schedule.schedule(TOPIC, 0)
-        memory.leave(TOPIC, "other")
-        memory.presence_schedule.run_due(10)
-        live = await anext(source)
-        await source.aclose()
-        return [hello, snapshot, live]
-
-    _, snapshot, live = asyncio.run(scenario())
+    source = stream._async_messages(memory)
+    await anext(source)
+    snapshot = await anext(source)
+    memory.presence_schedule.schedule(TOPIC, 0)
+    memory.leave(TOPIC, "other")
+    memory.presence_schedule.run_due(10)
+    live = await anext(source)
+    await source.aclose()
     assert isinstance(snapshot, Message)
     assert not snapshot.numbered
     assert snapshot.envelope.ops[0].extras["detail"] == {"count": 2}
@@ -651,32 +636,34 @@ async def _ws_detail(port: MemoryPort) -> object:
     return op["detail"]
 
 
-@pytest.mark.django_db(transaction=True)
-def test_websocket_shows_members_only_to_an_identifying_ticket() -> None:
-    tickets = [
+@pytest.fixture()
+def tickets(transactional_db: None) -> list[SocketTicket]:
+    return [
         issue_session_ticket((TOPIC,), presence=True),
         issue_session_ticket((TOPIC,), presence=f"{_HERE}.identify"),
         issue_session_ticket((TOPIC,), transform_ref=f"{_HERE}.skip_everything"),
     ]
 
-    async def scenario() -> list[object]:
-        broker = _memory()
-        ports = [MemoryPort(), MemoryPort(), MemoryPort()]
-        tasks = [await _ws_open(ports[0], tickets[0], broker)]
-        first = await _ws_detail(ports[0])
-        tasks.append(await _ws_open(ports[1], tickets[1], broker))
-        second = await _ws_detail(ports[1])
-        tasks.append(await _ws_open(ports[2], tickets[2], broker))
-        broker.presence_schedule.run_due(10)
-        live = [await _ws_detail(port) for port in ports]
-        for port, task in zip(ports, tasks, strict=True):
-            port.disconnect()
-            async with asyncio.timeout(5):
-                await task
-        return [first, second, *live]
 
+@pytest.mark.django_db(transaction=True)
+async def test_websocket_shows_members_only_to_an_identifying_ticket(
+    tickets: list[SocketTicket],
+) -> None:
+    broker = _memory()
+    ports = [MemoryPort(), MemoryPort(), MemoryPort()]
+    tasks = [await _ws_open(ports[0], tickets[0], broker)]
+    first = await _ws_detail(ports[0])
+    tasks.append(await _ws_open(ports[1], tickets[1], broker))
+    second = await _ws_detail(ports[1])
+    tasks.append(await _ws_open(ports[2], tickets[2], broker))
+    broker.presence_schedule.run_due(10)
+    live = [await _ws_detail(port) for port in ports]
+    for port, task in zip(ports, tasks, strict=True):
+        port.disconnect()
+        async with asyncio.timeout(5):
+            await task
     member = [identify(None, TOPIC)]
-    assert asyncio.run(scenario()) == [
+    assert [first, second, *live] == [
         {"count": 1},
         {"count": 2, "members": member},
         {"count": 2},

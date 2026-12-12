@@ -91,34 +91,25 @@ def _in_thread[R](call: Callable[[], R]) -> R:
 class TestRouting:
     """asgiref sends a thread-sensitive call to the executor a context routes it to."""
 
-    def test_a_thread_sensitive_call_reaches_the_routed_executor(self) -> None:
+    async def test_a_thread_sensitive_call_reaches_the_routed_executor(self) -> None:
         with ThreadPoolExecutor(1) as pool:
             executor = _Counted(pool)
             worker = pool.submit(threading.get_ident).result(WAIT)
-
-            async def main() -> int:
-                route_to(executor)
-                assert current_executor() is executor
-                return await sync_to_async(threading.get_ident)()
-
-            assert asyncio.run(main()) == worker
+            route_to(executor)
+            assert current_executor() is executor
+            assert await sync_to_async(threading.get_ident)() == worker
         assert executor.calls == 1
 
-    def test_a_route_stays_in_the_context_that_set_it(self) -> None:
+    async def test_a_route_stays_in_the_context_that_set_it(self) -> None:
         executor = QuitParentExecutor()
+        before = current_executor()
 
-        async def main() -> tuple[object, object]:
-            before = current_executor()
+        async def child() -> object:
+            route_to(executor)
+            return current_executor()
 
-            async def child() -> object:
-                route_to(executor)
-                return current_executor()
-
-            inside = await asyncio.create_task(child())
-            assert current_executor() is before
-            return before, inside
-
-        assert asyncio.run(main())[1] is executor
+        assert await asyncio.create_task(child()) is executor
+        assert current_executor() is before
         contextvars.Context().run(route_to, executor)
         assert current_executor() is not executor
 
@@ -154,25 +145,21 @@ class TestRouting:
 class TestSensitiveContext:
     """A context that enters a `ThreadSensitiveContext` shares its thread."""
 
-    def test_an_entered_context_runs_its_calls_on_the_thread_of_the_owner(self) -> None:
-        async def main() -> tuple[object, int, int]:
-            async with ThreadSensitiveContext():
-                held = sensitive_context()
-                assert held is not None
-                first = await sync_to_async(threading.get_ident)()
+    async def test_an_entered_context_runs_its_calls_on_the_thread_of_the_owner(
+        self,
+    ) -> None:
+        async with ThreadSensitiveContext():
+            held = sensitive_context()
+            assert held is not None
+            first = await sync_to_async(threading.get_ident)()
 
-                async def elsewhere() -> int:
-                    assert sensitive_context() is None
-                    enter_sensitive(held)
-                    return await sync_to_async(threading.get_ident)()
+            async def elsewhere() -> int:
+                assert sensitive_context() is None
+                enter_sensitive(held)
+                return await sync_to_async(threading.get_ident)()
 
-                loop = asyncio.get_running_loop()
-                other = await loop.create_task(
-                    elsewhere(), context=contextvars.Context()
-                )
-            return held, first, other
-
-        held, first, other = asyncio.run(main())
+            loop = asyncio.get_running_loop()
+            other = await loop.create_task(elsewhere(), context=contextvars.Context())
         assert isinstance(held, ThreadSensitiveContext)
         assert first == other != threading.get_ident()
         assert sensitive_context() is None
@@ -181,15 +168,11 @@ class TestSensitiveContext:
 class TestLoopMarkers:
     """A `sync_to_async` call marks its thread with its loop and its child tasks."""
 
-    def test_a_call_from_a_loop_reads_the_loop_and_a_task_list(self) -> None:
-        async def main() -> tuple[object, object, object]:
-            seen = await sync_to_async(
-                lambda: (parent_loop(), parent_tasks()), thread_sensitive=False
-            )()
-            return asyncio.get_running_loop(), *seen
-
-        loop, marked, tasks = asyncio.run(main())
-        assert marked is loop
+    async def test_a_call_from_a_loop_reads_the_loop_and_a_task_list(self) -> None:
+        marked, tasks = await sync_to_async(
+            lambda: (parent_loop(), parent_tasks()), thread_sensitive=False
+        )()
+        assert marked is asyncio.get_running_loop()
         assert isinstance(tasks, list)
 
     def test_a_loop_marked_by_another_process_reads_as_none(
@@ -217,11 +200,12 @@ class TestLoopMarkers:
         assert after_unmarked is None
         assert marked is left
 
-    def test_cancelling_the_call_cancels_the_first_task_listed_on_its_thread(
+    async def test_cancelling_the_call_cancels_the_first_task_listed_on_its_thread(
         self,
     ) -> None:
         cancelled: Future[bool] = Future()
         listed = threading.Event()
+        loop = asyncio.get_running_loop()
 
         async def child() -> None:
             try:
@@ -230,68 +214,58 @@ class TestLoopMarkers:
                 cancelled.set_result(True)
                 raise
 
-        async def main() -> None:
-            loop = asyncio.get_running_loop()
+        def body() -> None:
+            tasks = parent_tasks()
+            assert tasks is not None
 
-            def body() -> None:
-                tasks = parent_tasks()
-                assert tasks is not None
+            def begin() -> None:
+                tasks.append(loop.create_task(child()))
+                listed.set()
 
-                def begin() -> None:
-                    tasks.append(loop.create_task(child()))
-                    listed.set()
+            loop.call_soon_threadsafe(begin)
+            cancelled.result(WAIT)
 
-                loop.call_soon_threadsafe(begin)
-                cancelled.result(WAIT)
-
-            outer = loop.create_task(sync_to_async(body, thread_sensitive=False)())
-            await asyncio.to_thread(listed.wait, WAIT)
-            outer.cancel()
-            with suppress(asyncio.CancelledError):
-                await outer
-
-        asyncio.run(main())
+        outer = loop.create_task(sync_to_async(body, thread_sensitive=False)())
+        await asyncio.to_thread(listed.wait, WAIT)
+        outer.cancel()
+        with suppress(asyncio.CancelledError):
+            await outer
         assert cancelled.result(0) is True
 
 
 class TestHandoff:
     """asgiref submits an eagerly started hop before its first await."""
 
-    def test_start_returns_the_unit_asgiref_queued_in_the_context_given(self) -> None:
+    async def test_start_returns_the_unit_asgiref_queued_in_the_context_given(
+        self,
+    ) -> None:
         queued: list[StealableTask[object]] = []
         handoff = Handoff(queued.append)
 
         def read() -> tuple[str, object, int]:
             return _held.get(), getattr(_local, "value", None), threading.get_ident()
 
-        async def main() -> object:
-            _held.set("request")
-            _local.value = "request"
-            context = contextvars.copy_context()
-            task, unit = handoff.start(read, context, asyncio.get_running_loop())
-            assert queued == [unit]
-            await asyncio.to_thread(unit.run)
-            return await task
-
-        held, local, ident = asyncio.run(main())
+        _held.set("request")
+        _local.value = "request"
+        context = contextvars.copy_context()
+        task, unit = handoff.start(read, context, asyncio.get_running_loop())
+        assert queued == [unit]
+        await asyncio.to_thread(unit.run)
+        held, local, ident = await task
         assert (held, local) == ("request", "request")
         assert ident != threading.get_ident()
 
-    def test_a_refusal_of_the_queue_is_raised_by_start(self) -> None:
+    async def test_a_refusal_of_the_queue_is_raised_by_start(self) -> None:
         def refuse(_task: StealableTask[object]) -> None:
             msg = "queue full"
             raise OverflowError(msg)
 
         handoff = Handoff(refuse)
+        context = contextvars.copy_context()
+        with pytest.raises(OverflowError, match="queue full"):
+            handoff.start(lambda: None, context, asyncio.get_running_loop())
 
-        async def main() -> None:
-            context = contextvars.copy_context()
-            with pytest.raises(OverflowError, match="queue full"):
-                handoff.start(lambda: None, context, asyncio.get_running_loop())
-
-        asyncio.run(main())
-
-    def test_a_hop_that_awaits_before_submitting_breaks_the_invariant_loudly(
+    async def test_a_hop_that_awaits_before_submitting_breaks_the_invariant_loudly(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         original = SyncToAsync.__call__
@@ -303,21 +277,17 @@ class TestHandoff:
         monkeypatch.setattr(SyncToAsync, "__call__", late)
         queued: list[StealableTask[object]] = []
         handoff = Handoff(queued.append)
-
-        async def main() -> None:
-            context = contextvars.copy_context()
-            with pytest.raises(RuntimeError, match=r"reorders SyncToAsync\.__call__"):
-                handoff.start(lambda: None, context, asyncio.get_running_loop())
-            await asyncio.sleep(0)
-
-        asyncio.run(main())
+        context = contextvars.copy_context()
+        with pytest.raises(RuntimeError, match=r"reorders SyncToAsync\.__call__"):
+            handoff.start(lambda: None, context, asyncio.get_running_loop())
+        await asyncio.sleep(0)
         assert queued == []
 
 
 class TestInlineExecutor:
     """A hop on the inline executor lands a context on the loop thread itself."""
 
-    def test_the_hop_moves_a_local_of_another_thread_onto_the_loop(self) -> None:
+    async def test_the_hop_moves_a_local_of_another_thread_onto_the_loop(self) -> None:
         def capture() -> contextvars.Context:
             _local.value = "elsewhere"
             return contextvars.copy_context()
@@ -329,16 +299,12 @@ class TestInlineExecutor:
             ident = await land()
             return ident, getattr(_local, "value", None)
 
-        async def main() -> tuple[int, object, int, object]:
-            before = parent_loop()
-            loop = asyncio.get_running_loop()
-            ident, value = await loop.create_task(landed(), context=captured.copy())
-            return ident, value, threading.get_ident(), (before, parent_loop())
-
-        ident, value, here, (before, after) = asyncio.run(main())
-        assert ident == here
+        before = parent_loop()
+        loop = asyncio.get_running_loop()
+        ident, value = await loop.create_task(landed(), context=captured.copy())
+        assert ident == threading.get_ident()
         assert value == "elsewhere"
-        assert after is before
+        assert parent_loop() is before
 
 
 class TestBridgeContract:
