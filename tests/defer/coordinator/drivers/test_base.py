@@ -1,9 +1,11 @@
+import asyncio
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 
 import pytest
 from django.test import override_settings
 
-from next.defer.coordinator.drivers.base import serial_notice
+from next.defer.coordinator.drivers.base import error_of, serial_notice
 from next.defer.markers import LaneFacts, ServerKind
 from tests.defer.coordinator.drivers.doubles import (
     CountingPool,
@@ -41,6 +43,12 @@ def _notes(caplog: pytest.LogCaptureFixture) -> list[str]:
         for record in caplog.records
         if record.name == "next.defer" and _NOTE in record.getMessage()
     ]
+
+
+def test_a_cancelled_future_ends_with_a_cancel_error() -> None:
+    future: Future[None] = Future()
+    future.cancel()
+    assert isinstance(error_of(future), asyncio.CancelledError)
 
 
 class TestSerialNotice:

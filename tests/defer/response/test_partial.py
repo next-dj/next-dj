@@ -589,6 +589,29 @@ class TestAsyncPartialStream:
         asyncio.run(suspended.aclose())
         assert handed is False
 
+    def test_a_body_its_reader_resumed_is_left_to_the_reader(self, async_rf) -> None:
+        life = Lifetime(
+            async_rf.get("/"), _Batches(), StreamGrant(), sender=PartialStream
+        )
+
+        async def run() -> bytes:
+            gate = asyncio.Event()
+
+            async def body() -> AsyncGenerator[bytes, None]:
+                yield b"first"
+                await gate.wait()
+                yield b"second"
+
+            async with aclosing(body()) as parts:
+                await anext(parts)
+                reading = asyncio.ensure_future(anext(parts))
+                await asyncio.sleep(0)
+                await life.spawn(parts)
+                gate.set()
+                return await reading
+
+        assert asyncio.run(run()) == b"second"
+
     def test_a_failure_settles_on_the_request_thread(
         self, async_rf, make_stream, rf
     ) -> None:
