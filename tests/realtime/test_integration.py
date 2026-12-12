@@ -348,6 +348,8 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
             attendee.kill()
             attendee.join(30)
             counts = _presence_counts(survivor, messages)
+        presence = survivor.presence(ROOM)
+        touched = survivor.touch(ROOM, CONNECTION, 30)
     finally:
         attendee.kill()
         attendee.join(30)
@@ -355,8 +357,8 @@ def test_redis_presence_of_a_killed_process_expires_and_is_announced(prefix) -> 
 
     assert attendee.exitcode == -signal.SIGKILL
     assert counts[-1:] == [1]
-    assert survivor.presence(ROOM) == Presence(1)
-    assert not survivor.touch(ROOM, CONNECTION, 30)
+    assert presence == Presence(1)
+    assert not touched
 
 
 def _next_snapshot(messages: Iterator[Message | None]) -> Message:

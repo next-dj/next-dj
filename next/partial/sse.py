@@ -303,17 +303,19 @@ class EventWriter[Item](OwnedStreamingResponse):
         futures = [future for future in pending if future is not None]
         for future in futures:
             future.cancel()
-        if futures:
-            await asyncio.wait(futures)
-        for future in futures:
-            error = None if future.cancelled() else future.exception()
-            if isinstance(error, Exception) and not isinstance(
-                error, StopAsyncIteration
-            ):
-                logger.warning("SSE source failed on disconnect", exc_info=error)
-        aclose = getattr(iterator, "aclose", None)
-        if callable(aclose):
-            await aclose()
+        try:
+            if futures:
+                await asyncio.wait(futures)
+            for future in futures:
+                error = None if future.cancelled() else future.exception()
+                if isinstance(error, Exception) and not isinstance(
+                    error, StopAsyncIteration
+                ):
+                    logger.warning("SSE source failed on disconnect", exc_info=error)
+        finally:
+            aclose = getattr(iterator, "aclose", None)
+            if callable(aclose):
+                await aclose()
 
     @abstractmethod
     def _event_frame(self, item: Item) -> bytes:

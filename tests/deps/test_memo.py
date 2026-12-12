@@ -22,6 +22,7 @@ from next.pages import Context, page
 from next.pages.registry import PageContextRegistry
 from next.requests import next_of
 from next.testing import make_resolution_context
+from next.transactions.connections import close_connections
 from tests.support import (
     bound_dependency,
     build_page_request,
@@ -76,10 +77,19 @@ class _Counted:
 
 
 def _pool_runner(pool: ThreadPoolExecutor):
-    """Return a segment runner that runs each segment on a thread of `pool`."""
+    """Return a segment runner that runs each segment on a thread of `pool`.
+
+    Pool threads end with the block, so each segment closes the connections it opened.
+    """
+
+    def closing(segment):
+        try:
+            return segment()
+        finally:
+            close_connections()
 
     def run(segment):
-        return asyncio.get_running_loop().run_in_executor(pool, segment)
+        return asyncio.get_running_loop().run_in_executor(pool, closing, segment)
 
     return run
 

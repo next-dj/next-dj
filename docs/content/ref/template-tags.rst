@@ -240,6 +240,7 @@ Partial rendering
 
    ``poll=<interval>`` re-GETs the body on the interval, a number of seconds or a string with the unit ``s`` or ``ms``, such as ``poll=5``, ``"5s"``, or ``"1500ms"``, from one second up to one day.
    A constant raises ``TemplateSyntaxError`` at parse time when it is a string without a unit, malformed, or out of bounds.
+   An unquoted duration with a unit, such as ``poll=5s``, raises ``TemplateSyntaxError`` at parse time as well.
    A variable or a filter chain, such as ``poll=job.poll_interval``, resolves on every render of the zone, and ``None``, ``""``, or a missing variable leaves the zone unpolled.
    A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` under ``DEBUG`` or ``STRICT_LOADING`` and otherwise renders the zone unpolled with a logged warning, see :doc:`/content/topics/partial-rendering/zones`.
 

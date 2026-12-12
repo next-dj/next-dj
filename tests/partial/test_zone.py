@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from django.core.exceptions import ObjectDoesNotExist
 from django.template import Context, Engine, TemplateSyntaxError
-from django.template.base import FilterExpression, Template
+from django.template.base import FilterExpression, Origin, Template
 from django.template.defaulttags import ForNode, IfNode
 from django.test import RequestFactory, override_settings
 
@@ -232,6 +232,23 @@ class TestZoneTagSyntax:
             TemplateSyntaxError, match=re.escape("{% zone %} poll= refuses its value, ")
         ):
             Template('{% zone "z" poll=' + number + " %}b{% endzone %}")
+
+    @pytest.mark.parametrize(
+        "duration",
+        [
+            pytest.param("5s", id="seconds"),
+            pytest.param("1500ms", id="milliseconds"),
+            pytest.param("1.5s", id="fractional-seconds"),
+            pytest.param("1e3s", id="exponent"),
+            pytest.param('5s|default:"1s"', id="filtered"),
+        ],
+    )
+    def test_an_unquoted_duration_fails_to_compile(self, duration: str) -> None:
+        with pytest.raises(
+            TemplateSyntaxError,
+            match=re.escape('{% zone %} poll= takes a quoted duration as "5s", got '),
+        ):
+            Template('{% zone "z" poll=' + duration + " %}b{% endzone %}")
 
     def test_an_unknown_filter_on_poll_fails_to_compile(self) -> None:
         with pytest.raises(TemplateSyntaxError, match="Invalid filter: 'nofilter'"):
@@ -524,7 +541,18 @@ class TestZoneOptions:
     def test_one_render_writes_the_poll_it_resolves_first(
         self, poll: str, context: dict[str, object], attrs: str
     ) -> None:
-        assert _options(poll).attrs_for("p", Context(context)) == attrs
+        assert _options(poll).attrs_for("p", None, Context(context)) == attrs
+
+    def test_a_refused_poll_warns_once_per_template(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        options = _options("interval")
+        context = Context({"interval": "soon"})
+        with caplog.at_level(logging.WARNING, logger=_ZONE_LOGGER):
+            for name in ("pages/a.djx", "pages/b.djx", "pages/a.djx"):
+                options.attrs_for("p", Origin(name), context)
+        warned = [r for r in caplog.records if r.name == _ZONE_LOGGER]
+        assert len(warned) == 2
 
     def test_parsed_html_attributes(self) -> None:
         template = Template('{% zone "p" class="a b" %}b{% endzone %}')

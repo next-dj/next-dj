@@ -494,6 +494,34 @@ class TestAsyncDisconnectCleanup:
         assert asyncio.run(scenario()).cancelled() is True
         assert "SSE source failed on disconnect" in caplog.text
 
+    def test_a_cancel_during_the_wait_still_closes_the_source(
+        self, async_request_obj: object
+    ) -> None:
+        source = _ClosingAsyncSource()
+
+        async def scenario() -> None:
+            release = asyncio.Event()
+
+            async def stubborn() -> None:
+                try:
+                    await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    await release.wait()
+
+            pull = asyncio.create_task(stubborn())
+            await asyncio.sleep(0)
+            stream = PatchEventStream(async_request_obj, _PlainAsyncSource(0))
+            cleanup = asyncio.create_task(stream._cleanup_async(source, pull))
+            await asyncio.sleep(0)
+            cleanup.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cleanup
+            release.set()
+            await pull
+
+        asyncio.run(scenario())
+        assert source.closed is True
+
 
 class _PlainAsyncSource:
     """Async source whose iterator is a plain object, not a generator."""
@@ -509,6 +537,17 @@ class _PlainAsyncSource:
             raise StopAsyncIteration
         self.left -= 1
         return _patches()
+
+
+class _ClosingAsyncSource(_PlainAsyncSource):
+    """Async source that records its close."""
+
+    def __init__(self) -> None:
+        super().__init__(0)
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
 
 
 class TestAsyncSourceWithoutAclose:

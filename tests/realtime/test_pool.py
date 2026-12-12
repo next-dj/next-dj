@@ -363,6 +363,32 @@ def test_a_reset_from_a_pool_thread_retires_it_without_joining_itself(
     assert not thread.is_alive()
 
 
+@pytest.mark.parametrize("kind", [WorkerPool, HandlerPool])
+def test_a_reset_on_a_loop_thread_retires_the_threads_without_joining_them(
+    kind: type[WorkerPool | HandlerPool],
+) -> None:
+    pool = _single(kind)
+    gate, started = threading.Event(), threading.Event()
+
+    def block() -> threading.Thread:
+        started.set()
+        gate.wait(WAIT)
+        return threading.current_thread()
+
+    call = pool.executor.submit(block)
+    assert started.wait(WAIT)
+
+    async def retire() -> None:
+        pool.reset()
+
+    asyncio.run(retire())
+    assert not call.done()
+    gate.set()
+    thread = call.result(WAIT)
+    thread.join(WAIT)
+    assert not thread.is_alive()
+
+
 def _blocked(executor: Executor, gate: threading.Event) -> None:
     started = threading.Event()
 

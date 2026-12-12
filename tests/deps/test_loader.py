@@ -31,6 +31,7 @@ from next.deps.runner import run_isolated, segment_runner
 from next.deps.scope import RequestScope
 from next.deps.signals import batch_finished, batch_started
 from next.testing import ManualClock, make_resolution_context
+from next.transactions.connections import close_connections
 from tests.support.deps import counted
 from tests.support.errors import BackendDownError, HaltError
 from tests.support.waits import until_loop
@@ -1954,6 +1955,7 @@ class TestRows:
                 finally:
                     await scope.close()
                     await sync_to_async(watch)(on=False)
+                    await sync_to_async(close_connections)()
             return found, view
 
         found, view = asyncio.run(scenario())

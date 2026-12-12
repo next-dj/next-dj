@@ -21,6 +21,7 @@ from django.db import close_old_connections
 from django.dispatch import Signal
 
 from next.bridge.hops import hop_on
+from next.bridge.loop import running_loop
 from next.bridge.tasks import StealableTask, contextless
 from next.caches import FORK, FRAMEWORK, SERIALS, lock
 from next.transactions.connections import close_connections
@@ -134,7 +135,12 @@ class _Workers(Executor):
 
 
 def _join(threads: tuple[threading.Thread, ...]) -> None:
-    """Join `threads` up to `CLOSE_TIMEOUT` in all, skipping the calling thread."""
+    """Join `threads` up to `CLOSE_TIMEOUT` in all, skipping the calling thread.
+
+    A loop thread joins none, as a pool call hopping back onto its loop would stall it.
+    """
+    if running_loop() is not None:
+        return
     current = threading.current_thread()
     deadline = time.monotonic() + CLOSE_TIMEOUT
     for thread in threads:

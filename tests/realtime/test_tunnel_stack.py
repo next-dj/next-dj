@@ -36,7 +36,7 @@ from next.forms.manager import form_action_manager
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.identity import SessionView
 from next.realtime import WebSocketApp, application
-from next.realtime.tunnel import DjangoTunnel, Tunnel
+from next.realtime.tunnel import DjangoTunnel, Tunnel, drain
 from next.testing.realtime import (
     SocketTicket,
     WebSocketCommunicator,
@@ -571,7 +571,8 @@ def test_sync_view_past_the_timeout_never_blocks_the_loop(
         second = await communicator.receive_json_from()
         await communicator.disconnect()
         _SLOW["release"].set()
-        assert await asyncio.to_thread(_SLOW["finished"].wait, 5)
+        await drain()
+        assert _SLOW["finished"].is_set()
         return [first, second]
 
     # The view must start inside the timeout, which a slow runner's thread hops delay.
@@ -599,7 +600,8 @@ def test_closing_the_socket_leaves_a_running_view_alone(
         await communicator.disconnect()
         still_running = not _SLOW["finished"].is_set()
         _SLOW["release"].set()
-        assert await asyncio.to_thread(_SLOW["finished"].wait, 5)
+        await drain()
+        assert _SLOW["finished"].is_set()
         return still_running
 
     assert asyncio.run(scenario())

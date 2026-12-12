@@ -9,6 +9,7 @@ from functools import partial
 from unittest.mock import patch
 
 import pytest
+from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AnonymousUser
 from django.dispatch import Signal
 from django.test import override_settings
@@ -1026,7 +1027,7 @@ def test_handler_sees_the_user_the_last_recheck_loaded(clock: ServerClock) -> No
         assert (await _frame(port))["type"] == "hello"
         port.push_json(_up("perm", id="1"))
         assert (await _frame(port))["ok"] is True
-        await asyncio.to_thread(user.user_permissions.clear)
+        await sync_to_async(user.user_permissions.clear)()
         port.push_json(_up("perm", id="2"))
         assert (await _frame(port))["ok"] is True
         clock.now = 60

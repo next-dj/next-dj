@@ -192,16 +192,16 @@ class ZoneOptions:
             return f' {POLL_ATTR}=""{self.fixed}'
         return self.fixed
 
-    def attrs_for(self, name: str, context: "Context") -> str:
-        """Return the wrapper attributes of zone `name` in one render."""
+    def attrs_for(self, name: str, origin: "Origin | None", context: "Context") -> str:
+        """Return the wrapper attributes of zone `name` from `origin` in one render."""
         if not isinstance(self.poll, FilterExpression):
             return self.fixed
-        ms = _resolved_poll(name, self.poll, context)
+        ms = _resolved_poll(name, origin, self.poll, context)
         return self.fixed if ms is None else f' {POLL_ATTR}="{ms}"{self.fixed}'
 
 
 def _resolved_poll(
-    name: str, expression: FilterExpression, context: "Context"
+    name: str, origin: "Origin | None", expression: FilterExpression, context: "Context"
 ) -> int | None:
     """Return the poll interval `poll=` of zone `name` resolves to, `None` for none.
 
@@ -217,7 +217,7 @@ def _resolved_poll(
             msg = f'{{% zone "{name}" %}} poll= refuses its value, {error}.'
             raise TemplateSyntaxError(msg) from error
         _failures.warn(
-            ("poll", name),
+            ("poll", str(origin), name),
             '{%% zone "%s" %%} poll= refuses its value, %s. The zone renders unpolled.',
             name,
             error,
@@ -263,12 +263,12 @@ class _BodyRender:
 
         A lookup that fails silently reads `string_if_invalid` off the bound template.
         """
-        context, options = self.context, self.options
+        context, options, origin = self.context, self.options, self.partial.origin
         if context.template is None and isinstance(options.poll, FilterExpression):
             with context.bind_template(self._owner()):
-                self.attrs = options.attrs_for(self.name, context)
+                self.attrs = options.attrs_for(self.name, origin, context)
         else:
-            self.attrs = options.attrs_for(self.name, context)
+            self.attrs = options.attrs_for(self.name, origin, context)
         return self.partial.render(context, page_template=self.page_template)
 
     def _owner(self) -> Template:
@@ -533,12 +533,15 @@ def _validate_delay(value: str) -> int | None:
 def _poll_option(parser: "Parser", raw: str) -> int | FilterExpression:
     """Return a constant poll interval in ms, or the expression each render resolves.
 
-    Django keeps an unquoted number as a `Variable` holding its literal, a constant too.
+    Django reads an unquoted number as its literal and an unquoted `5s` as a lookup.
     """
     expression = parser.compile_filter(raw)
     value = expression.var
     if isinstance(value, Variable):
         if value.lookups is not None:
+            if value.lookups[0][:1].isdigit():
+                msg = f'{{% zone %}} poll= takes a quoted duration as "5s", got {raw}.'
+                raise TemplateSyntaxError(msg)
             return expression
         value = value.literal
     if expression.filters:

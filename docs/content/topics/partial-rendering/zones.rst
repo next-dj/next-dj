@@ -118,6 +118,7 @@ The body renders inline on the first paint, and the runtime re-GETs the zone on 
 The interval follows the duration grammar of the framework.
 A number counts seconds, as in ``poll=5``, and a string names its unit, ``"5s"``, ``"1.5s"`` or ``"1500ms"``.
 A string without a unit, such as ``"3000"``, is refused.
+A duration with a unit takes quotes, and an unquoted ``poll=5s`` raises ``TemplateSyntaxError`` instead of reading a variable named ``5s``.
 The interval runs from one second up to one day.
 
 A constant ``poll=`` is checked when the template compiles.
@@ -129,7 +130,7 @@ A missing variable resolves to ``None`` as in any Django template, and ``|defaul
 A flag of the context turns into an interval through the ``yesno`` filter of :doc:`django:ref/templates/builtins`, as in ``poll=job.running|yesno:"5s,"``.
 A true flag polls every five seconds, and ``False`` or ``None`` resolve to ``""``, which renders the zone without polling.
 A resolved value outside the grammar or the bounds raises ``TemplateSyntaxError`` naming the zone and the value under ``DEBUG`` or ``NEXT_FRAMEWORK["STRICT_LOADING"]``.
-Otherwise the zone renders without polling, and the ``next.partial.zone`` logger writes a warning, rate-limited per zone.
+Otherwise the zone renders without polling, and the ``next.partial.zone`` logger writes a warning, rate-limited per zone name and the template that declares it.
 
 An interval from the context lets a zone stop polling once its work is done.
 
