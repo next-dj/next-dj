@@ -259,6 +259,8 @@ interface State {
   prefetcher?: Prefetcher | undefined;
   // The route table of the pages scope, undefined until it has loaded.
   table?: Table | undefined;
+  // The load of the table while it is on its way.
+  routing?: Promise<void> | undefined;
 }
 
 // One soft visit in flight, its target and what it learnt so far.
@@ -370,9 +372,7 @@ export function createRouter(
   const region = (target: Target): Bounds | undefined =>
     locate(document, state.chain, target);
 
-  async function loadTable(): Promise<void> {
-    const { routes } = state.cfg;
-    if (!routes) return;
+  async function loadTable(routes: string): Promise<void> {
     const controller = new AbortController();
     const disarm = kernel.arm(controller);
     try {
@@ -396,20 +396,22 @@ export function createRouter(
     }
   }
 
-  function owned(url: URL, el?: Element): boolean {
+  // Whether the router owns the URL, undefined while the route table is on its way.
+  function claim(url: URL, el?: Element): boolean | undefined {
     const { cfg, table } = state;
     const inside = !!el?.closest(`[${ATTR_ROUTER}]`);
-    return (
+    const owns =
       url.origin === location.origin &&
       !(url.hash && pathOf(url) === pathOf(location)) &&
       !el?.closest(OFF) &&
-      ("routes" in cfg
-        ? inside || isPage(table, url)
-        : !el || cfg.scope !== "opt_in" || inside) &&
+      ("routes" in cfg || !el || cfg.scope !== "opt_in" || inside) &&
       !cfg.exclude?.some((excluded) => url.pathname.startsWith(excluded)) &&
-      !history.foreign(pathOf(url))
-    );
+      !history.foreign(pathOf(url));
+    if (!owns || !("routes" in cfg) || inside) return owns;
+    return table || !state.routing ? isPage(table, url) : undefined;
   }
+
+  const owned = (url: URL, el?: Element): boolean => claim(url, el) === true;
 
   // A navigation names the layouts on screen, so the server sends only the slot that
   // changed. The declaration stays under the 1 KB the server reads of the header.
@@ -786,6 +788,21 @@ export function createRouter(
     }
   }
 
+  // An activation waits for the route table as a visit the next visit supersedes.
+  async function decide(target: URL, how: How): Promise<void> {
+    state.active?.abort();
+    const controller = (state.active = new AbortController());
+    state.bound = bare(target.href);
+    await state.routing;
+    if (state.active === controller) {
+      state.active = undefined;
+      state.bound = "";
+    }
+    if (controller.signal.aborted) return;
+    if (owned(target, how.trigger)) await navigate(target, how);
+    else leaveFor(target.href);
+  }
+
   const entryKey = (): string =>
     (host.state() as Partial<Entry> | null | undefined)?.key ?? "";
 
@@ -847,10 +864,12 @@ export function createRouter(
       )
         url = asUrl(trigger.href);
     }
-    if (!url || !trigger || !owned(url, trigger)) return;
+    if (!url || !trigger) return;
+    const claimed = claim(url, trigger);
+    if (claimed === false) return;
     event.preventDefault();
-    const scroll = !trigger.closest(`[${ATTR_SCROLL}=preserve]`);
-    void navigate(url, { trigger, scroll });
+    const how = { trigger, scroll: !trigger.closest(`[${ATTR_SCROLL}=preserve]`) };
+    void (claimed ? navigate(url, how) : decide(url, how));
   };
 
   const refreshKey = (): void => {
@@ -884,7 +903,11 @@ export function createRouter(
     if (kept) settle(() => history.place(kept));
     stop();
     stop = host.listen(onActivation);
-    void loadTable();
+    const { routes } = state.cfg;
+    if (routes)
+      state.routing = loadTable(routes).finally(() => {
+        state.routing = undefined;
+      });
     emitRouter("end", { url: location.href, status: "complete", initial: true });
     // The intent chunk marks the active links of the containers no render marked, so a
     // page holding one fetches it at once rather than once idle.

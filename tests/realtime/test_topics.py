@@ -48,7 +48,7 @@ from next.realtime.errors import BrokerConnectionError, InvalidTicketError
 from next.realtime.messages import Position
 from next.realtime.signals import stream_subscribed, stream_unsubscribed
 from next.realtime.tickets import verify_ticket
-from next.testing import SseEvent, SseReader, capture_signals, of_connection
+from next.testing import SseEvent, SseReader, capture_signals, of_connection, of_request
 from next.testing.realtime import WebSocketCommunicator, override_websocket_mount
 from tests.support.realtime import (
     LiveStreams,
@@ -1168,7 +1168,8 @@ def test_subscribed_receiver_reads_the_session_user_off_the_request(
     heard: list[object] = []
 
     def receiver(**kwargs: object) -> None:
-        heard.append(kwargs["request"].user.pk)
+        if kwargs["request"] is request:
+            heard.append(kwargs["request"].user.pk)
 
     async def read_async() -> str:
         stream = TopicStream(request, "poll:1", heartbeat_seconds=60)
@@ -1199,7 +1200,7 @@ def test_user_the_page_guard_loaded_is_kept_as_is(memory_broker: MemoryBroker) -
     request.session = SessionStore(session_key=key)
     request.user = original = SimpleLazyObject(lambda: user)
     assert request.user.pk == user.pk
-    with capture_signals(stream_subscribed) as recorder:
+    with capture_signals(stream_subscribed, where=of_request(request)) as recorder:
         stream = TopicStream(request, "poll:1", heartbeat_seconds=60)
         with SseReader(stream) as events:
             assert next(events).event == "next-hello"
@@ -1228,6 +1229,8 @@ def test_foreign_lazy_user_is_left_on_the_request_and_streamed(
     heard: list[tuple[object, object, bool]] = []
 
     def receiver(**kwargs: object) -> None:
+        if kwargs["request"] is not request:
+            return
         current = kwargs["user"]
         heard.append((current, current.pk, current.is_verified()))
 

@@ -42,6 +42,6 @@ def test_a_failing_case_reports_its_own_error_and_finalises_every_fixture(
     run.assert_outcomes(passed=1, failed=1, errors=0)
     output = run.stdout.str()
     assert DELIBERATE_FAILURE in output
-    assert "kept a task running" not in output
-    assert output.count("TEARDOWN F _shared_database") == 2
+    assert "the ASGI server kept" not in output
+    assert output.count("TEARDOWN F drained_servers") == 2
     assert output.count("TEARDOWN F page") == 2

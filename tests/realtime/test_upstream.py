@@ -448,6 +448,7 @@ async def test_slow_handler_times_out_on_its_own_pool(ticket: SocketTicket) -> N
             clock.offset += 31
             acks = [await _frame(port) for _ in range(3)]
             release.set()
+            await until_loop(lambda: handler_pool.busy == 0)
             await _close(port, task)
     assert sorted(ack["id"] for ack in acks) == ["0", "1", "2"]
     assert {ack["error"] for ack in acks} == {"timeout"}

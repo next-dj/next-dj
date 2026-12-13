@@ -4,6 +4,7 @@ import contextvars
 import os
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import Executor
 
 import pytest
@@ -407,3 +408,55 @@ def test_a_thread_whose_call_raised_an_interrupt_serves_on(
     assert executor.submit(threading.current_thread).result(WAIT).is_alive()
     executor.shutdown()
     assert "raised an interrupt" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [
+        pytest.param(lambda running, _executor: running.cancel(), id="cancelled"),
+        pytest.param(
+            lambda _running, executor: executor.shutdown(
+                wait=False, cancel_futures=True
+            ),
+            id="shut-down",
+        ),
+    ],
+)
+async def test_a_call_dropped_while_queued_gives_its_thread_back(
+    drop: Callable[[asyncio.Task[None], Executor], object],
+) -> None:
+    with override_next_settings(REALTIME={"HANDLER_POOL": {"SIZE": 1}}):
+        pool = HandlerPool()
+        executor = pool.executor
+    gate = threading.Event()
+    _blocked(executor, gate)
+    released: list[bool] = []
+    ran: list[str] = []
+    with Lease(pool.share(), lambda: released.append(True)):
+        thread = await pool.claim()
+        running = asyncio.Task(
+            thread.run(ran.append, "event"),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
+        )
+    drop(running, executor)
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await until_loop(lambda: bool(released))
+    assert pool.busy == 0
+    gate.set()
+    await asyncio.to_thread(executor.shutdown)
+    assert ran == []
+
+
+async def test_a_call_the_stopped_pool_refuses_gives_its_thread_back() -> None:
+    pool = HandlerPool()
+    released: list[bool] = []
+    ran: list[str] = []
+    with Lease(pool.share(), lambda: released.append(True)):
+        thread = await pool.claim()
+    pool.executor.shutdown(wait=False)
+    with pytest.raises(RuntimeError, match="shut down"):
+        await thread.run(ran.append, "event")
+    await until_loop(lambda: bool(released))
+    assert (pool.busy, ran) == (0, [])

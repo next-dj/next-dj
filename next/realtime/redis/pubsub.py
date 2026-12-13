@@ -194,6 +194,7 @@ class RedisFeed(BrokerFeed):
         self._watch = Watch(probe)
         self._sending = asyncio.Lock()
         self._started = asyncio.Event()
+        self._closed = False
         self._confirming: dict[str, deque[asyncio.Future[None]]] = {}
 
     @override
@@ -211,6 +212,8 @@ class RedisFeed(BrokerFeed):
             waiting.append(confirmed)
         try:
             async with self._sending:
+                if self._closed:
+                    raise BrokerConnectionError(_CLOSED)
                 with self._failures:
                     await self._pubsub.subscribe(*channels)
             self._started.set()
@@ -231,6 +234,8 @@ class RedisFeed(BrokerFeed):
         """Unsubscribe the topic channels, their acknowledgements read as answers."""
         channels = [self._channel(topic) for topic in topics]
         async with self._sending:
+            if self._closed:
+                return
             with self._failures:
                 await self._pubsub.unsubscribe(*channels)
 
@@ -274,14 +279,19 @@ class RedisFeed(BrokerFeed):
 
     @override
     async def aclose(self) -> None:
-        """Fail the subscribes still waiting and release the connection."""
+        """Fail the subscribes still waiting and release the connection.
+
+        The release waits for a command in flight, which may still be opening it.
+        """
+        self._closed = True
         closed = BrokerConnectionError(_CLOSED)
         for waiting in self._confirming.values():
             for confirmed in waiting:
                 if not confirmed.done():
                     confirmed.set_exception(closed)
         self._confirming.clear()
-        await self._pubsub.aclose()
+        async with self._sending:
+            await self._pubsub.aclose()
 
 
 def _settle(waiting: Sequence[asyncio.Future[None]]) -> None:

@@ -99,10 +99,21 @@ class TestAssembled:
         assert 'data-next-state="ready">R</div>' in html
 
     def test_a_forced_pool_places_every_job_on_the_pool(self, queued) -> None:
+        ids: list[str] = []
+
+        def render() -> str:
+            pieces = [queued(), queued()]
+            ids.extend(job.id for _, job in pieces)
+            return "".join(html for html, _ in pieces)
+
         with forcing_pool(), capture_signals(boundary_settled) as recorder:
-            assembled(lambda: queued()[0] + queued()[0], collector=None, request=None)
-        reasons = {str(event.kwargs["reason"]) for event in recorder}
-        assert reasons == {"pool"}
+            assembled(render, collector=None, request=None)
+        placed = {
+            event.kwargs["id"]: str(event.kwargs["reason"])
+            for event in recorder
+            if event.kwargs["id"] in ids
+        }
+        assert placed == dict.fromkeys(ids, "pool")
 
 
 class TestPageDeferrals:

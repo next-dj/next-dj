@@ -291,8 +291,9 @@ The client decides no path longer than ``next.urls.scope.LONGEST``, 512 characte
 What the table carries
 ~~~~~~~~~~~~~~~~~~~~~~
 
-The router bundle fetches the table once as it boots, and until it loads no URL is owned, so a click in that moment loads a document.
-A table that answers outside ``2xx`` or holds anything but a route table leaves every link outside ``data-next-router`` to the browser, and the router fires ``partial:error`` with the kind ``asset`` and the URL of the table.
+The router bundle fetches the table once as it boots.
+A click or GET form that the table decides waits for it, then visits a page in place and loads anything else as a document, and a later activation supersedes the wait.
+A table that answers outside ``2xx`` or holds anything but a route table loads such a waiting activation as a document, leaves every later link outside ``data-next-router`` to the browser, and makes the router fire ``partial:error`` with the kind ``asset`` and the URL of the table.
 The first row that matches a path decides, as Django resolves it, and a path without its trailing slash is read again with one while ``slash`` holds.
 
 The table carries a route exactly when it can, and otherwise errs toward a document, never toward a plain view.

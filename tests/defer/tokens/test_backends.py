@@ -3,6 +3,7 @@ import hashlib
 import itertools
 import logging
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -699,10 +700,11 @@ class TestRejection:
             for _attempt in range(50):
                 with pytest.raises(BoundaryTokenError):
                     backend.redeem(request_for(), "garbage", target())
+        here = threading.get_ident()
         refused = [
             (record.name, record.levelno)
             for record in caplog.records
-            if "was refused as" in record.getMessage()
+            if record.thread == here and "was refused as" in record.getMessage()
         ]
         assert refused == [
             ("next.defer", logging.WARNING),
@@ -719,7 +721,8 @@ class TestRejection:
         clock.advance(600)
         with caplog.at_level(logging.INFO):
             assert _reason(backend, token) is TokenRejection.EXPIRED
-        names = {record.name for record in caplog.records}
+        here = threading.get_ident()
+        names = {record.name for record in caplog.records if record.thread == here}
         assert "next.defer" in names
         assert not any(name.startswith("django.security") for name in names)
         reset_failure_logs()

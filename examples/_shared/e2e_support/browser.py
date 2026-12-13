@@ -5,13 +5,19 @@ import re
 import tempfile
 import uuid
 from collections.abc import Generator, Iterator
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import pytest
 from playwright.sync_api import ConsoleMessage, Error, Page, Request, Response, Route
 
+from e2e_support.server import (
+    DrainedServers,
+    LiveAsgiServer,
+    project_application,
+    serve_asgi,
+)
 from e2e_support.suite import call_passed
 
 
@@ -29,9 +35,6 @@ IGNORED_CONSOLE = (
 )
 
 HTTP_ERROR_STATUS = 400
-
-# How long teardown waits for the requests a page still has in flight to finish.
-SETTLE_TIMEOUT_MS = 2_000
 
 # A superseded GET is aborted on purpose by the latest-wins queue in wire.ts.
 BENIGN_FAILURES = ("net::ERR_ABORTED",)
@@ -101,6 +104,18 @@ EVENT_BRIDGE = """
   };
   subscribe();
 })();
+"""
+
+RUNTIME_READY = """
+() => {
+  if (typeof window.Next?.on !== "function") return false;
+  let ready = false;
+  const off = window.Next.on("ready", () => {
+    ready = true;
+  });
+  off();
+  return ready;
+}
 """
 
 
@@ -186,11 +201,11 @@ class PageProbe:
     def partial_requests(
         self, zone: str | None = None, *, since: int = 0
     ) -> list[Response]:
-        """Return responses the runtime stamped as partial, optionally one zone."""
+        """Return the partial responses other than prefetches, optionally one zone."""
         matched = []
         for response in self.responses[since:]:
             headers = response.request.headers
-            if headers.get("x-next-request") != "1":
+            if headers.get("x-next-request") != "1" or "x-next-prefetch" in headers:
                 continue
             if zone is not None:
                 targets = headers.get("x-next-zone", "").split(",")
@@ -243,27 +258,37 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
     return outcome
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, object, object]:
-    """Unload the pages of a passed test before any fixture, the database first.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Make every test that reaches the live server transactional, as its threads need.
 
-    Its streams then close while the test still holds the database.
+    pytest-django reads the marker, a `transactional_db` asked at run time comes late.
     """
-    page = getattr(item, "funcargs", {}).get("page")
-    if isinstance(page, Page) and call_passed(item):
-        for opened in page.context.pages:
-            with suppress(Error):
-                opened.goto("about:blank", timeout=SETTLE_TIMEOUT_MS)
-    return (yield)
+    for item in items:
+        if "server" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.django_db(transaction=True))
 
 
-def _settle(page: Page) -> None:
-    """Let the requests the page still has in flight finish before the test ends.
+@pytest.fixture(scope="session")
+def server() -> Iterator[LiveAsgiServer]:
+    """Serve the project under uvicorn for the whole session."""
+    with serve_asgi(project_application()) as running:
+        yield running
 
-    A teardown flush would race Django closing connections in `request_finished`.
+
+@pytest.fixture()
+def drained_servers(
+    request: pytest.FixtureRequest, server: LiveAsgiServer
+) -> Iterator[DrainedServers]:
+    """Drain the live servers after the browser contexts close, before the flush.
+
+    A request the browser dropped then finishes its writes while the test holds the db.
     """
-    with suppress(Error):
-        page.wait_for_load_state("networkidle", timeout=SETTLE_TIMEOUT_MS)
+    request.getfixturevalue("transactional_db")
+    with ExitStack() as stack:
+        servers = DrainedServers(stack, server)
+        yield servers
+        servers.drain()
 
 
 def bridge_events(page: Page) -> None:
@@ -275,7 +300,11 @@ def bridge_events(page: Page) -> None:
 
 @pytest.fixture()
 def next_probe(request: pytest.FixtureRequest) -> Iterator[PageProbe]:
-    """Stub the CDN, bridge the runtime events, and collect browser noise."""
+    """Stub the CDN, bridge the runtime events, and collect browser noise.
+
+    The page is set up after `drained_servers`, so its context closes before the drain.
+    """
+    request.getfixturevalue("drained_servers")
     page: Page = request.getfixturevalue("page")
     page.context.route(CDN_URL_PATTERN, _serve_from_cache)
     bridge_events(page)
@@ -286,30 +315,25 @@ def next_probe(request: pytest.FixtureRequest) -> Iterator[PageProbe]:
     yield collected
     collected.detach(page)
 
-    failed = not call_passed(request.node)
-    if not failed:
-        _settle(page)
     with suppress(Error):
         page.context.unroute_all(behavior="ignoreErrors")
-    if not failed:
+    if call_passed(request.node):
         # A failed test keeps its page open for the failure screenshot.
         page.close()
 
 
 @pytest.fixture(autouse=True)
 def _next_browser_probe(request: pytest.FixtureRequest) -> None:
-    """Attach the probe to every test that drives a browser, and only to those."""
-    if "page" not in request.fixturenames:
-        return
-    request.getfixturevalue("next_probe")
+    """Drain every test that reaches the live server, probe each one that has a page."""
+    if "server" in request.fixturenames:
+        request.getfixturevalue("drained_servers")
+    if "page" in request.fixturenames:
+        request.getfixturevalue("next_probe")
 
 
 def wait_for_runtime(page: Page, timeout: int = 10_000) -> None:
     """Block until the client runtime has booted and replayed its ready event."""
-    page.wait_for_function(
-        "() => window.Next !== undefined && window.Next.context !== undefined",
-        timeout=timeout,
-    )
+    page.wait_for_function(RUNTIME_READY, timeout=timeout)
 
 
 def mark_document(page: Page) -> None:

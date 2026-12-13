@@ -19,7 +19,7 @@ def pytest_ignore_collect(config: pytest.Config) -> bool | None:
     return ignore_browser_suite(config)
 
 
-def hand_session(context, live_server, user) -> None:
+def hand_session(context, base_url, user) -> None:
     """Hand the browser a session cookie signed in as `user`."""
     session = SessionStore()
     session[SESSION_KEY] = str(user.pk)
@@ -31,7 +31,7 @@ def hand_session(context, live_server, user) -> None:
             {
                 "name": settings.SESSION_COOKIE_NAME,
                 "value": session.session_key,
-                "domain": urlparse(live_server.url).hostname,
+                "domain": urlparse(base_url).hostname,
                 "path": "/",
             }
         ]
@@ -39,12 +39,12 @@ def hand_session(context, live_server, user) -> None:
 
 
 @pytest.fixture()
-def signed_in(context, live_server, admin_user) -> None:
+def signed_in(context, base_url, admin_user) -> None:
     """Hand the browser a session cookie for the superuser."""
-    hand_session(context, live_server, admin_user)
+    hand_session(context, base_url, admin_user)
 
 
 @pytest.fixture()
-def editor_signed_in(context, live_server, editor) -> None:
+def editor_signed_in(context, base_url, editor) -> None:
     """Hand the browser a session cookie for the seeded staff editor."""
-    hand_session(context, live_server, editor)
+    hand_session(context, base_url, editor)

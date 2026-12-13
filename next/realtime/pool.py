@@ -280,7 +280,7 @@ class Lease:
 
 
 class PoolThread:
-    """A claimed handler pool thread, given back when the handler on it returns."""
+    """A claimed handler pool thread, given back once its call ends or never runs."""
 
     __slots__ = ("_lease", "_pool", "_share")
 
@@ -305,27 +305,46 @@ class PoolThread:
 
         A sync-looking handler that returns an awaitable is awaited, so `ok` means done.
         """
-        loop = asyncio.get_running_loop()
-        outcome = await run_pooled(
-            self._pool.executor, self._call, loop, handler, event
-        )
+        returned = functools.partial(self._returned, asyncio.get_running_loop())
+        executor = _Returning(self._pool.executor, returned)
+        outcome = await run_pooled(executor, handler, event)
         if inspect.isawaitable(outcome):
             await outcome
 
-    def _call[T](
-        self, loop: asyncio.AbstractEventLoop, handler: Callable[[T], object], event: T
-    ) -> object:
-        """Call the handler on the pool thread and give the thread back as it exits.
+    def _returned(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Give the thread back from wherever its call ended, the lease on `loop`."""
+        self._pool.release(self._share)
+        if self._lease is not None:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._lease.give)
 
-        The thread outlives a cancelled await, so the share is freed from here.
-        """
+
+class _Returning(Executor):
+    """Submit to `executor` and call `returned` once the call ends or never runs.
+
+    A done callback runs on every end, a call cancelled while still queued included.
+    """
+
+    def __init__(self, executor: Executor, returned: Callable[[], None]) -> None:
+        """Queue onto `executor`, calling `returned` once per submitted call."""
+        self._executor = executor
+        self._returned = returned
+
+    @override
+    def submit[**P, R](
+        self, fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+    ) -> Future[R]:
+        """Queue the call, calling `returned` at once if the executor refuses it."""
         try:
-            return handler(event)
-        finally:
-            self._pool.release(self._share)
-            if self._lease is not None:
-                with suppress(RuntimeError):
-                    loop.call_soon_threadsafe(self._lease.give)
+            future = self._executor.submit(fn, *args, **kwargs)
+        except RuntimeError:
+            self._returned()
+            raise
+        future.add_done_callback(self._ended)
+        return future
+
+    def _ended(self, _future: Future[Any]) -> None:
+        self._returned()
 
 
 class HandlerPool:

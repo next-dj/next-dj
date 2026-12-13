@@ -1,10 +1,10 @@
 from collections.abc import Callable, Iterator
 
 import pytest
-from e2e_support.server import LiveAsgiServer, serve_realtime
+from e2e_support.server import DrainedServers, LiveAsgiServer, serve_realtime
 from e2e_support.suite import (
+    base_url,
     browser_context_args,
-    call_passed,
     django_db_modify_db_settings,
     ignore_browser_suite,
 )
@@ -21,17 +21,10 @@ def pytest_ignore_collect(config: pytest.Config) -> bool | None:
 
 
 @pytest.fixture(scope="session")
-def server(
-    request: pytest.FixtureRequest, django_db_setup: None
-) -> Iterator[LiveAsgiServer]:
+def server() -> Iterator[LiveAsgiServer]:
     """Serve the app under uvicorn with the WebSocket endpoint mounted."""
-    with serve_realtime(request) as running:
+    with serve_realtime() as running:
         yield running
-
-
-@pytest.fixture(scope="session")
-def base_url(server: LiveAsgiServer) -> str:
-    return server.url
 
 
 @pytest.fixture()
@@ -41,25 +34,17 @@ def cut_network(server: LiveAsgiServer) -> Callable[[], None]:
 
 
 @pytest.fixture(params=["wsproto", "websockets-sansio"])
-def asgi_server(request: pytest.FixtureRequest) -> Iterator[str]:
+def asgi_server(
+    request: pytest.FixtureRequest, drained_servers: DrainedServers
+) -> Iterator[str]:
     """Serve one app per WebSocket implementation uvicorn can speak."""
-    with serve_realtime(request, request.param) as server:
+    with drained_servers.realtime(request.param) as server:
         yield server.url
 
 
 @pytest.fixture()
 def tabs_or_spaces(demo_data: None) -> Poll:
     return Poll.objects.get(question="Tabs or spaces?")
-
-
-@pytest.fixture(autouse=True)
-def _shared_database(
-    request: pytest.FixtureRequest, transactional_db: None, server: LiveAsgiServer
-) -> Iterator[None]:
-    """Commit for real and finish a passed test's streams while it holds the db."""
-    yield
-    if call_passed(request.node):
-        server.drain()
 
 
 @pytest.fixture()

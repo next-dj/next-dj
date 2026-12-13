@@ -2,7 +2,7 @@ import asyncio
 import socket
 import threading
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from typing import override
 
 import pytest
@@ -11,12 +11,13 @@ from asgiref.typing import ASGIApplication
 from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler
 from django.core.asgi import get_asgi_application
 
-from e2e_support.suite import call_passed
 from next import realtime
 from next.testing import override_websocket_mount
 
 
 WEBSOCKET_IMPLEMENTATION = "websockets-sansio"
+
+DRAIN_POLL_S = 0.01
 
 
 class LiveAsgiServer(uvicorn.Server):
@@ -46,9 +47,9 @@ class LiveAsgiServer(uvicorn.Server):
             pytest.fail(f"the ASGI server did not cut its connections in {timeout}s.")
 
     def drain(self, timeout: float = 5.0) -> None:
-        """Wait for every request and socket task, so a closing stream finishes first.
+        """Wait until the browser closed every connection and each request finished.
 
-        Its `request_finished` must run while the test still holds the database.
+        A request the browser dropped still runs to its `request_finished` here.
         """
         loop = self.loop
         if loop is None:
@@ -58,7 +59,9 @@ class LiveAsgiServer(uvicorn.Server):
             settled.result(timeout)
         except TimeoutError:
             settled.cancel()
-            pytest.fail(f"the ASGI server kept a task running past {timeout}s.")
+            pytest.fail(
+                f"the ASGI server kept a connection or a task running past {timeout}s."
+            )
 
     async def _abort_connections(self) -> None:
         for connection in list(self.server_state.connections):
@@ -66,9 +69,12 @@ class LiveAsgiServer(uvicorn.Server):
                 connection.transport.abort()
 
     async def _settled(self) -> None:
-        pending = set(self.server_state.tasks)
-        if pending:
-            await asyncio.wait(pending)
+        state = self.server_state
+        while state.connections or state.tasks:
+            if state.tasks:
+                await asyncio.wait(set(state.tasks))
+            else:
+                await asyncio.sleep(DRAIN_POLL_S)
 
     @override
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
@@ -78,7 +84,9 @@ class LiveAsgiServer(uvicorn.Server):
 
 
 @contextmanager
-def serve_asgi(app: ASGIApplication, websocket: str) -> Generator[LiveAsgiServer]:
+def serve_asgi(
+    app: ASGIApplication, websocket: str = WEBSOCKET_IMPLEMENTATION
+) -> Generator[LiveAsgiServer]:
     """Serve an ASGI app under uvicorn on an ephemeral local port in a thread."""
     sock = socket.socket()
     try:
@@ -119,17 +127,45 @@ def serve_asgi(app: ASGIApplication, websocket: str) -> Generator[LiveAsgiServer
             thread.join(timeout=5)
 
 
+def project_application() -> ASGIApplication:
+    """Return the project's HTTP app with its static files, as `runserver` serves it."""
+    return ASGIStaticFilesHandler(get_asgi_application())
+
+
 @contextmanager
 def serve_realtime(
-    request: pytest.FixtureRequest, websocket: str = WEBSOCKET_IMPLEMENTATION
+    websocket: str = WEBSOCKET_IMPLEMENTATION,
 ) -> Generator[LiveAsgiServer]:
-    """Serve the project behind its realtime endpoint, drained after a passed test.
-
-    A failed test keeps its pages open for the screenshot, its streams outlive a drain.
-    """
+    """Serve the project behind its realtime endpoint, its WebSocket advertised."""
     with override_websocket_mount():
-        app = realtime.application(ASGIStaticFilesHandler(get_asgi_application()))
+        app = realtime.application(project_application())
         with serve_asgi(app, websocket) as server:
             yield server
-            if call_passed(request.node):
-                server.drain()
+
+
+class DrainedServers:
+    """The live servers one test reaches, drained once its browser contexts closed."""
+
+    def __init__(self, stack: ExitStack, server: LiveAsgiServer) -> None:
+        """Start from the session server, the one every page of the suite loads from."""
+        self._stack = stack
+        self._servers = [server]
+
+    @contextmanager
+    def realtime(
+        self, websocket: str = WEBSOCKET_IMPLEMENTATION
+    ) -> Generator[LiveAsgiServer]:
+        """Advertise the WebSocket for the block, serving the realtime app to the drain.
+
+        The server outlives the block, so the browser closes before its sockets drain.
+        """
+        with override_websocket_mount():
+            app = realtime.application(project_application())
+            server = self._stack.enter_context(serve_asgi(app, websocket))
+            self._servers.append(server)
+            yield server
+
+    def drain(self) -> None:
+        """Wait out every request the servers still run, the browser being gone."""
+        for server in self._servers:
+            server.drain()
