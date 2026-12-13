@@ -2,6 +2,7 @@ from collections.abc import Iterator
 
 import pytest
 from django import forms
+from django.core.exceptions import ValidationError
 from django.http import HttpRequest, HttpResponse
 
 from next.forms import ActionRegistration
@@ -40,6 +41,36 @@ def cross_row_action() -> Iterator[str]:
         )
     )
     yield "cross_row_rows"
+    backend.restore(snapshot)
+
+
+class _TitleForm(forms.Form):
+    title = forms.CharField()
+
+
+def _title_form() -> tuple[type[forms.Form], dict]:
+    return _TitleForm, {"initial": {}}
+
+
+def _refuse_title(form: _TitleForm) -> HttpResponse:
+    raise ValidationError({"title": "Taken"})
+
+
+@pytest.fixture()
+def refusing_action() -> Iterator[str]:
+    backend = form_action_manager.default_backend
+    snapshot = backend.snapshot()
+    form_action_manager.register_action(
+        ActionRegistration(
+            name="refusing_title",
+            file_path=__file__,
+            scope="shared",
+            handler=_refuse_title,
+            form_class=_title_form,
+            public=True,
+        )
+    )
+    yield "refusing_title"
     backend.restore(snapshot)
 
 
@@ -105,6 +136,21 @@ class TestInvalidFormMetaIsMachineReadable:
             "valid": False,
             "errors": {"title": ["This field is required."]},
         }
+
+
+def test_a_refused_handler_answers_with_the_invalid_envelope(
+    next_client: NextClient, refusing_action: str
+) -> None:
+    response = next_client.post_action(
+        refusing_action, {"title": "Ada"}, origin="/board_forms/", partial=True
+    )
+    assert response.status_code == 200
+    assert response["X-Next-Form"] == "invalid"
+    assert envelope_of(response).form_meta() == {
+        "uid": action_uid(refusing_action),
+        "valid": False,
+        "errors": {"title": ["Taken"]},
+    }
 
 
 class TestInvalidFormsetMetaCarriesNonFormErrors:

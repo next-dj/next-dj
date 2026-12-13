@@ -166,6 +166,37 @@ A string becomes the body of an HTTP 200 response, never a redirect target.
 A model instance with a ``get_absolute_url`` method redirects to that URL, the ``CreateView``-style idiom for a handler that saves and shows the result.
 Any other return value raises ``TypeError`` naming the handler, its file, and the accepted types, so a dict or a ``FieldFile`` never passes as an answer.
 
+.. _topics-forms-actions-on-invalid:
+
+The ``on_invalid`` method
+-------------------------
+
+``on_invalid`` answers a submission that ends invalid, the counterpart of ``on_valid``.
+It runs for a form that fails validation, for a refusal raised from a handler, ``on_valid``, or a wizard ``done``, see `Refusing a valid submission`_, and for a wizard step form that fails validation.
+
+.. code-block:: python
+   :caption: newsletter/pages/subscribe/page.py
+
+   from django.http import HttpRequest, JsonResponse
+
+   from next.forms import EmailField, Form
+
+   class SubscribeForm(Form):
+       email = EmailField()
+
+       def on_invalid(self, request: HttpRequest) -> JsonResponse | None:
+           if "application/json" in request.headers.get("Accept", ""):
+               return JsonResponse({"errors": self.errors.get_json_data()}, status=422)
+           return None
+
+``self`` is the bound form with its errors.
+The hook resolves through the injector like ``on_valid``, with ``request`` by its name, URL kwargs by name, and the dependency cache the dispatch shares, and an ``async def`` one raises ``AsyncCallableError`` when its class registers.
+The dispatcher calls it once the action transaction has closed and before the backend shapes the response, so a write the hook makes commits on its own.
+A response passes through unchanged, a string becomes the body of an HTTP 200 response, and a model instance with a ``get_absolute_url`` method redirects to that URL.
+``None``, the default, leaves the answer to the ``ResponseShaper`` of the backend and the default re-render, see :doc:`validation-rerender`.
+Any other return value raises ``TypeError``.
+The hook lives on ``next.forms.Form`` and ``next.forms.ModelForm``, so a plain ``django.forms.Form``, a wizard step among them, always takes the default answer.
+
 ``get_initial`` pre-populates the form
 --------------------------------------
 
@@ -368,6 +399,50 @@ A handler that returns a bare string sends it as the response body, so a redirec
 The marker only types the parameter.
 The framework still injects the same bound form a parameter named ``form`` would receive.
 See :doc:`/content/ref/decorators` for ``DForm`` and :doc:`/content/ref/forms` for ``FormProvider``.
+
+.. _topics-forms-actions-refusal:
+
+Refusing a valid submission
+---------------------------
+
+A :class:`~django.core.exceptions.ValidationError` raised from the body of an ``@action`` handler, an ``on_valid``, or a wizard ``done`` refuses a submission whose form validated.
+A service that checks what the form cannot see, such as stock or a balance, raises it, and the handler needs no ``try`` block.
+
+.. code-block:: python
+   :caption: shop/pages/products/[slug:sku]/page.py
+
+   from django.http import HttpRequest
+   from shop.services import place_order
+
+   from next import action
+   from next.forms import DForm, Form, IntegerField, redirect_to_origin
+
+   class OrderForm(Form):
+       quantity = IntegerField(min_value=1)
+
+       class Meta:
+           abstract = True
+
+   @action("place_order", form_class=OrderForm)
+   def order(request: HttpRequest, sku: str, form: DForm[OrderForm]):
+       place_order(request.user, sku, form.cleaned_data["quantity"])
+       return redirect_to_origin(request)
+
+``place_order`` writes the order and its stock reservation, then raises ``ValidationError({"quantity": "Only 3 left in stock."})`` when the stock runs short.
+
+- The action transaction rolls back, so the order row the service wrote is gone.
+- The errors land on the bound form.
+  A key of the error dict that names a field of the form lands on that field, and any other key and a message without a key land among the non-field errors.
+  A formset takes every message among its ``non_form_errors()``.
+- The origin page re-renders with the user's input through the invalid path, HTTP 200 with ``X-Next-Form: invalid``, and the ``on_invalid`` hook of the form answers first when it is declared.
+- One ``form_validation_failed`` is sent, and no ``action_dispatched`` and no success message.
+- A row the dependency cache holds is read again by the re-render, so the page shows what the database stores after the rollback.
+
+Only the call of the body is guarded, so a ``ValidationError`` from a dependency the handler declares, from ``get_initial``, or from a form factory raises like any other exception.
+A handler-only action registered without a ``form_class`` has no form to carry the errors, so a ``ValidationError`` it raises rolls the transaction back and answers as a server error.
+An action with ``atomic=False`` has no transaction to roll back, so the writes made before the refusal stay in the database while the form still re-renders with its errors.
+A call to an outside service, such as a payment provider or a mail server, stays done in every mode.
+A wizard ``done`` refuses on its last step form, see :ref:`topics-forms-wizard-refusal`.
 
 Dynamic form classes
 --------------------
@@ -704,11 +779,13 @@ Transactions
 ------------
 
 An action runs inside one transaction on each alias of ``TRANSACTIONS["ALIASES"]``, because a ``POST`` follows the method rule of next.dj views with or without ``ATOMIC_REQUESTS``, see ``TRANSACTIONS`` in :doc:`/content/ref/settings`.
-The dispatch runs the page rules, the guards, and ``check_permissions`` before it opens the transaction and commits it once the response object exists, so a refused request opens none, an exception rolls the work back, and a returned response commits it whatever its status.
+The dispatch runs the page rules, the guards, and ``check_permissions`` before it opens the transaction and commits it once the handler returns, so a refused request opens none, an exception rolls the work back, and a returned value commits it whatever its status.
+The response is shaped after the commit, so it renders what was saved.
 The form binds inside the transaction, so ``get_initial``, a ``form_class`` factory, the permissions checked on the bound row, and ``has_object_permission`` see the row the handler writes, and a ``select_for_update()`` in ``get_initial`` holds its lock until the commit.
 A check that must lock its row therefore belongs to ``has_object_permission``, and its refusal sends ``form_access_denied`` after the rollback, so a receiver that writes an audit row keeps it.
 A row the page rule loaded from the URL kwargs is read before the transaction and reused through the dependency cache, so a handler that locks it reloads it with ``select_for_update()``.
-A form that fails validation re-renders its origin page inside the same transaction.
+A form that fails validation is judged inside the transaction, and its origin page re-renders after the transaction has closed.
+A ``ValidationError`` raised from the handler body rolls the transaction back and answers as an invalid form, see `Refusing a valid submission`_.
 A :func:`~django.db.transaction.on_commit` hook registered inside the action fires when that transaction commits, after the handler returned, and not at the moment it is registered.
 
 A handler that does slow work outside the database, such as a sleep to a constant response time, an outbound HTTP call, or sending mail, holds a pooled connection inside an open transaction for as long as that work runs.
@@ -903,7 +980,7 @@ The template is interpolated with ``%`` formatting over ``cleaned_data``, the ex
 Override ``get_success_message(cleaned_data)`` for a dynamic message, for example to name attributes of the saved instance on a ``ModelForm``.
 An empty return value sends nothing.
 
-The message is sent only when the action outcome shapes into a response with a status below 400, so a failed validation flashes nothing.
+The message is sent only when the action outcome shapes into a response with a status below 400, so a failed validation flashes nothing, and a refusal flashes nothing either.
 On a ``FormWizard`` the message is sent once, after ``done`` succeeds, interpolated over the merged step data.
 Under the partial runtime a pending message becomes a toast patch of its own, one per message, see :doc:`/content/ref/partial-protocol`.
 

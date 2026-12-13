@@ -521,22 +521,12 @@ describe("Board", () => {
     );
   });
 
-  it("shows the reason a 400 refusal of the create names", async () => {
+  it("falls back to the network message for an HTTP error", async () => {
     render(<Board />);
-    submitNewCard(2, "Over the limit");
+    submitNewCard(2, "Bad request");
     await runtime.answer("error", {
       error: { kind: "http", status: 400, body: "Column has reached its WIP limit.\n" },
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      /^Column has reached its WIP limit\.×$/,
-    );
-    expect(screen.queryByText("Over the limit")).toBeNull();
-  });
-
-  it("falls back to the network message for a blank 400 or a 500", async () => {
-    render(<Board />);
-    submitNewCard(2, "Blank refusal");
-    await runtime.answer("error", { error: { kind: "http", status: 400, body: " " } });
     expect(screen.getByRole("alert")).toHaveTextContent(/Network error/);
     submitNewCard(2, "Server failure");
     await runtime.answer("error", {

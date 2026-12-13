@@ -2,11 +2,13 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from django.contrib import messages
-from django.core.exceptions import BadRequest
+from django.core.exceptions import BadRequest, ValidationError
 from django.db.models import Model
+from django.forms import BaseFormSet
 from django.http import HttpResponse, HttpResponseBase, HttpResponseRedirect
 
 from next.forms.origin import resolve_origin
@@ -21,6 +23,7 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from django import forms as django_forms
+    from django.forms import BaseForm
     from django.http import HttpRequest
 
     from next.forms.backends import FormActionBackend
@@ -66,6 +69,54 @@ class ActionOutcome:
     wizard: "FormWizard | None" = None
     page_path: "Path | None" = None
     origin: str | None = None
+
+
+class RefusalError(Exception):
+    """A `ValidationError` the body of a handler, `on_valid` or `done` raised.
+
+    It leaves the action block, so the transaction rolls back before the form answers.
+    """
+
+    def __init__(
+        self,
+        form: "BaseForm | BaseFormSet[BaseForm]",
+        error: ValidationError,
+        wizard: "FormWizard | None" = None,
+    ) -> None:
+        """Hold the bound form the errors land on and the wizard whose run refused."""
+        super().__init__(error)
+        self.form = form
+        self.error = error
+        self.wizard = wizard
+
+
+def refusable(
+    call: "Callable[..., object]",
+    resolved: dict[str, Any],
+    form: "BaseForm | BaseFormSet[BaseForm]",
+    wizard: "FormWizard | None" = None,
+) -> object:
+    """Call `call` with `resolved`, a `ValidationError` from its body refusing `form`.
+
+    Only the call itself is guarded, so its dependencies still fail as they raise.
+    """
+    try:
+        return call(**resolved)
+    except ValidationError as error:
+        raise RefusalError(form, error, wizard) from error
+
+
+def lay_error(form: "BaseForm | BaseFormSet[BaseForm]", error: ValidationError) -> None:
+    """Add `error` to the bound `form`, a key it has no field for as a non-field error.
+
+    A formset takes every message among its non-form errors.
+    """
+    laid = error.update_error_dict({})
+    if isinstance(form, BaseFormSet):
+        form.non_form_errors().extend(chain.from_iterable(laid.values()))
+        return
+    for name, errors in laid.items():
+        form.add_error(name if name in form.fields else None, errors)
 
 
 def send_success_message(

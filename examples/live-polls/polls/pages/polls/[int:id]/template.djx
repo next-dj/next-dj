@@ -1,3 +1,4 @@
+{% component "flash_messages" %}
 {% zone "poll-results" %}
   {% component "poll_chart" %}
 {% endzone %}

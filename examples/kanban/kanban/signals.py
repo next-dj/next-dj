@@ -15,7 +15,6 @@ from next.signals import stream_unsubscribed
 
 
 BOARD_ACTIONS = {"move_card_form": "target_column", "create_card_form": "column"}
-HTTP_ERROR_FLOOR = 400
 
 
 @receiver(action_dispatched)
@@ -24,12 +23,14 @@ def broadcast_board_change(
     action_name: str,
     form: django_forms.BaseForm | None,
     request: HttpRequest,
-    response_status: int,
     **_: object,
 ) -> None:
-    """Ask every other tab of the board to refresh it once the change commits."""
+    """Ask every other tab of the board to refresh it once the change commits.
+
+    A refused card never dispatches, so the signal alone means a committed change.
+    """
     field = BOARD_ACTIONS.get(action_name)
-    if field is None or form is None or response_status >= HTTP_ERROR_FLOOR:
+    if field is None or form is None:
         return
     column = form.cleaned_data[field]
     publish(board_topic(column.board_id), Patches(request).refresh(zone="board"))

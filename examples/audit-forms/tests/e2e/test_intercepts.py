@@ -27,6 +27,7 @@ def filed_request() -> AccessRequest:
         project_slug="engine",
         reason="Need read access for analysis.",
         expires_in_days=14,
+        approver_email="grace@example.com",
     )
 
 

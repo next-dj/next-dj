@@ -99,9 +99,9 @@ The tag also emits the CSRF token and the hidden ``_next_form_origin`` field on 
 
 .. note::
 
-   Keep file fields out of ``FormWizard`` steps.
-   Wizard storage persists each step's ``cleaned_data`` between requests, and an uploaded file does not survive that round trip.
-   The :checkcode:`next.forms.W006` check flags a ``FileField`` or ``ImageField`` in a static wizard step, so collect the upload in a standalone form action like the one on this page.
+   A ``FormWizard`` takes a file field on its last step only.
+   The draft stores the posted data of each step another step follows without its uploads, while the last step is never stored and ``done`` receives its uploads through ``form``.
+   The :checkcode:`next.forms.W021` check flags a ``FileField`` or ``ImageField`` on a static wizard step before the last, see :ref:`file fields in a wizard <topics-forms-wizard-files>`.
 
 Configure media storage.
 

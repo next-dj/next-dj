@@ -224,7 +224,9 @@ class TestVoteAction:
             origin=f"/polls/{poll.pk}/",
         )
 
-        assert response["X-Next-Form"] == "invalid"
+        assert response.status_code == 303
+        assert response["Location"] == f"/polls/{poll.pk}/"
+        assert "This poll is closed." in _detail_html(next_client, poll)
         choice.refresh_from_db()
         assert choice.votes == 0
 
@@ -289,7 +291,7 @@ class TestVoteAction:
                 {"poll": poll.pk, "choice": foreign_choice.pk},
                 origin=f"/polls/{poll.pk}/",
             )
-        assert response["X-Next-Form"] == "invalid"
+        assert response.status_code == 303
         foreign_choice.refresh_from_db()
         assert foreign_choice.votes == 0
         events = recorder.events_for(form_validation_failed)
@@ -302,7 +304,7 @@ class TestVoteAction:
 
 
 class TestPartialVote:
-    """A partial vote answers the voter, the zone re-renders on a bad choice."""
+    """A partial vote answers the voter, a bad choice re-renders the zone under a toast."""
 
     def test_valid_partial_vote_morphs_the_zone_and_pushes_context(
         self, next_client: NextClient, poll: Poll
@@ -348,7 +350,7 @@ class TestPartialVote:
         assert "live_results" in payload
         assert payload["live_results"]["poll_id"] == poll.pk
 
-    def test_invalid_partial_vote_morphs_the_results_zone(
+    def test_invalid_partial_vote_toasts_the_reason_over_the_results_zone(
         self, next_client: NextClient, poll: Poll, second_poll: Poll
     ) -> None:
         foreign_choice = second_poll.choices.first()
@@ -359,14 +361,12 @@ class TestPartialVote:
             partial="poll-results",
         )
         assert response.status_code == 200
-        assert response["X-Next-Form"] == "invalid"
         envelope = envelope_of(response)
-        assert envelope.op_verbs() == ["morph", "context"]
+        assert envelope.op_verbs() == ["morph", "context", "toast"]
         assert envelope.zone_targets() == ["poll-results"]
-        meta = envelope.form_meta()
-        assert meta is not None
-        assert meta["valid"] is False
-        assert "choice" in meta["errors"]
+        [toast] = envelope.toasts()
+        assert toast["variant"] == "error"
+        assert toast["text"].startswith("Select a valid choice.")
         html = envelope.html_for_zone("poll-results")
         assert 'data-poll-chart-data data-total-votes="0"' in html
         assert "Cast your vote" in html

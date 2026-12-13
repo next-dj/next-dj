@@ -227,7 +227,7 @@ def test_the_voting_tab_drops_the_echo_of_its_own_change(
     assert methods == ["POST"]
 
 
-def test_a_choice_that_drifted_to_another_poll_is_refused_and_changes_nothing(
+def test_a_choice_that_drifted_to_another_poll_is_refused_with_a_toast(
     page: Page,
     base_url: str,
     tabs_or_spaces: Poll,
@@ -242,8 +242,10 @@ def test_a_choice_that_drifted_to_another_poll_is_refused_and_changes_nothing(
 
     vote_for(page, spaces)
 
-    rejected = vote_posts(next_probe)
-    assert [response.headers.get("x-next-form") for response in rejected] == ["invalid"]
+    assert [response.status for response in vote_posts(next_probe)] == [200]
+    expect(page.locator("[data-next-toast='error']")).to_contain_text(
+        "Select a valid choice."
+    )
     expect(page.get_by_role("button", name="Spaces", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="Tabs", exact=True)).to_have_count(1)
     expect(votes_of(page, tabs)).to_have_text("0")

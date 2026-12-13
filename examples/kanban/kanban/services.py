@@ -1,10 +1,10 @@
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from kanban.models import Board, Card, Column
 
 
-class ColumnFullError(Exception):
-    """A card was refused because its column is at the WIP limit."""
+WIP_LIMIT_REACHED = "Column has reached its WIP limit."
 
 
 def move_card(card: Card, target_column: Column, target_position: int) -> Card:
@@ -39,7 +39,7 @@ def create_card(column: Column, *, title: str, body: str) -> Card:
     with transaction.atomic():
         locked = Column.objects.select_for_update().get(pk=column.pk)
         if locked.is_full():
-            raise ColumnFullError
+            raise ValidationError(WIP_LIMIT_REACHED, code="wip_limit")
         return Card.objects.create(
             column=locked, title=title, body=body, position=locked.cards.count()
         )

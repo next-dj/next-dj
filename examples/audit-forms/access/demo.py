@@ -32,13 +32,15 @@ def _signal(kind: str, **fields: object) -> AuditEntry:
 
 def _file(number: int) -> AccessRequest:
     """Store the request the requester `number` ends the wizard with."""
+    team = TEAMS[number % len(TEAMS)]
     return create_access_request(
         full_name=f"Requester {number:02d}",
         email=f"requester{number:02d}@example.com",
-        team=TEAMS[number % len(TEAMS)],
+        team=team,
         project_slug=PROJECTS[number % len(PROJECTS)],
         reason=f"Read access for the review number {number:02d}.",
         expires_in_days=7 + number,
+        approver_email=f"lead.{team.lower()}@example.com",
     )
 
 

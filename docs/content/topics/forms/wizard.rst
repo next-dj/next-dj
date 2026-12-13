@@ -3,7 +3,7 @@
 Form wizards
 ============
 
-A ``next.forms.FormWizard`` routes a sequence of step forms across requests, stores each step's draft, and finalises once on the last step.
+A ``next.forms.FormWizard`` routes a sequence of step forms across requests, stores the draft of each step another step follows, and finalises once on the last step.
 Each step is a plain ``django.forms.Form`` or ``django.forms.ModelForm``.
 
 .. contents::
@@ -101,10 +101,13 @@ See :ref:`Preventing registration <topics-forms-actions-abstract>` for the ``Met
 ``Meta.steps`` is required.
 An empty or missing list triggers the :checkcode:`next.forms.E008` system check and the wizard is not usable.
 
-Keep ``FileField`` and ``ImageField`` out of step forms.
-Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip.
-The :checkcode:`next.forms.W006` check flags a file field in a static step.
-Collect the upload in a standalone form action instead.
+.. _topics-forms-wizard-files:
+
+Put a ``FileField`` or ``ImageField`` on the last step.
+The draft stores the posted data of each step another step follows and none of its uploads, so a file on such a step never reaches ``done``.
+The last step is never stored, and ``done`` receives its bound form, uploads included, under the ``form`` parameter, see `The done method`_.
+The :checkcode:`next.forms.W021` check flags a file field on a static step before the last.
+The check reads ``Meta.steps`` alone, so a ``get_steps`` override keeps a step with a file field last in every list it returns.
 
 ``Meta.url_param`` names the URL kwarg that carries the active step.
 It defaults to ``"step"``, so a route segment of ``[step]`` works with no further configuration.
@@ -119,12 +122,14 @@ The ``done`` method
 -------------------
 
 ``done`` runs once after the last step validates.
-It receives ``request`` and the merged ``cleaned_data`` of every step, each validated again from its stored data right before ``done``, so the keys from each step form are flattened into one mapping.
-A step that no longer validates, or whose object check now refuses, sends the visitor back to that step instead of running ``done``.
+It receives ``request``, the merged ``cleaned_data`` of every step, and ``form``, the bound form of the last step.
+Each stored step is validated again from its stored data right before ``done``, the posted last step adds its own cleaned data, and the keys from each step form are flattened into one mapping.
+A stored step that no longer validates, or whose object check now refuses, sends the visitor back to that step instead of running ``done``.
 For a wizard whose steps are ModelForms over a single model, the merged dict maps straight onto a model constructor.
 A field declared by two steps takes the value of the later step in the ``get_steps()`` order.
 Call ``self.get_cleaned_data_for_step(step)`` when the per-step value matters.
 It binds the stored data of the step afresh and returns its cleaned data, or ``None`` when the step has not been submitted or no longer validates.
+For the step the request posts it returns the cleaned data of the posted form.
 
 .. code-block:: python
    :caption: finalising the wizard
@@ -145,16 +150,45 @@ The message is flashed once, after ``done`` succeeds, interpolated over the merg
 See :ref:`topics-forms-actions-success` for the message contract.
 
 ``done`` runs once per run, because the request that submits the last step claims the completion through the backend, and a second submission of that step goes back to the first step.
+A refusal, an exception raised from ``done``, or a failed commit gives the claim back, so a retry of the last step reaches ``done`` again with the earlier drafts intact.
 The session backend follows the last write of the session store for concurrent tabs of one visitor, while ``CacheFormWizardBackend`` holds a lock for each write, see :doc:`wizard-backend`.
 Re-check cross-step invariants inside ``done``, since the claim guards against a double run and not against data edited in the store.
+
+.. _topics-forms-wizard-refusal:
+
+Refusing from ``done``
+~~~~~~~~~~~~~~~~~~~~~~
+
+A :class:`~django.core.exceptions.ValidationError` raised from the body of ``done`` refuses the run.
+The action transaction rolls back, the errors land on the last step form, and the last step re-renders with the visitor's input through the invalid path, HTTP 200 with ``X-Next-Form: invalid``.
+
+.. code-block:: python
+   :caption: refusing a duplicate request
+
+   from access.services import open_request
+
+   def done(self, request: HttpRequest, cleaned_data):
+       open_request(**cleaned_data)
+       return redirect_to_origin(request)
+
+``open_request`` writes the request and its audit row, then raises ``ValidationError({"email": "A request for this project is already open."})`` when the person already holds one.
+``done`` needs no ``try`` block for it.
+A key of the error dict that names a field of the last step form lands on that field.
+Any other key, such as ``email`` of the ``identity`` step above, and a message without a key land among the non-field errors of the last step form.
+The rollback removes the rows the service wrote, the drafts of the earlier steps stay, and the claim is given back, so the visitor can correct an answer and submit the last step again.
+The refusal sends one ``form_validation_failed`` and no ``wizard_step_submitted``, ``wizard_completed``, ``action_dispatched``, or success message.
+With ``Meta.atomic = False`` there is no transaction to roll back, so the writes ``done`` made before the refusal stay in the database.
+A call to an outside service, such as a payment provider, stays done in every mode.
+Only the body of ``done`` is guarded, so a ``ValidationError`` from one of its dependencies raises like any other exception.
 
 ``done`` is dependency-injected
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The dispatcher resolves ``done`` through the same injector as an action handler or ``on_valid``.
 The classic signature ``done(self, request: HttpRequest, cleaned_data)`` reads ``request`` by its name, the same way a context function does, with or without the ``HttpRequest`` annotation.
-Only ``cleaned_data`` is reserved by parameter name.
-``cleaned_data`` is reserved the way ``form`` is on a handler, so it always carries the merged step data and wins over a provider or a URL kwarg of the same name.
+``cleaned_data`` and ``form`` are reserved by parameter name, the way ``form`` is on a handler.
+``cleaned_data`` always carries the merged step data and ``form`` the bound last step form, and each wins over a provider or a URL kwarg of the same name.
+An upload of the last step reaches ``done`` in ``cleaned_data`` and in ``form.files`` alike.
 Beyond the reserved names, ``done`` declares markers and named dependencies like any injected callable, and URL kwargs resolve by parameter name.
 
 .. code-block:: python
@@ -184,9 +218,9 @@ The return value of ``done`` follows the same coercion as an action handler.
 
 .. warning::
 
-   Returning ``None`` from ``done`` still finalises the wizard.
-   The dispatcher coerces ``None`` into a success re-render of the origin page with status 200, so the stored drafts are cleared and ``wizard_completed`` fires.
-   The user is left on the last step with no confirmation, so return an explicit redirect away from the wizard.
+   Every value ``done`` returns finalises the wizard once its transaction commits, ``None`` and an error status included.
+   The stored drafts are cleared and ``wizard_completed`` fires, so a run that must stay open for a retry raises ``ValidationError`` instead, see `Refusing from done`_.
+   The dispatcher coerces ``None`` into a success re-render of the origin page with status 200, which leaves the user on an empty last step with no confirmation, so return an explicit redirect away from the wizard.
 
 How step forms differ from standalone forms
 -------------------------------------------
@@ -203,12 +237,13 @@ The hooks below fire for a standalone ``next.forms`` action and never for a step
 ``on_valid`` is never called.
    A standalone form runs ``on_valid`` after it validates.
    A step does not.
-   The wizard saves the cleaned data, advances to the next step, and runs ``done`` once after the final step.
+   The wizard stores the posted data of a step another step follows, advances to the next step, and runs ``done`` once after the final step.
    Put per-step side effects nowhere, and put the single finalising write in ``done``.
 
 A step built on a ``next.forms`` base that defines ``get_initial`` or ``on_valid`` sees neither method run inside the wizard.
 Both are silently inert on a step class.
 A ``next.forms`` base does give a step the object-level ``has_object_permission`` hook, which the dispatcher enforces after the step binds, at the cost of the ``Meta.abstract`` flag, see :ref:`topics-forms-actions-dynamic-guards`.
+The same base gives a step the ``on_invalid`` hook, which answers a step that fails validation and, on the last step form, a refusal from ``done``, see :ref:`topics-forms-actions-on-invalid`.
 
 Rendering
 ---------
@@ -255,16 +290,17 @@ The zero-argument methods are auto-called by Django templates, so a template wri
      - ``True`` when the current step is the last step.
      - Zero-argument.
    * - ``completed_steps()``
-     - The names of steps that already have a saved draft.
+     - The names of steps that already have a saved draft, followed by the step the current POST validated.
      - Zero-argument.
    * - ``first_incomplete_step()``
-     - The first step without a saved draft, or ``None`` when every step is stored.
+     - The first step without data, or ``None`` when every step has it, the step the current POST validated counting as complete.
      - Zero-argument.
    * - ``get_all_cleaned_data()``
-     - The merged cleaned data of every saved step.
+     - The merged cleaned data of every saved step and of the step the current POST validated.
      - Zero-argument.
    * - ``get_cleaned_data_for_step(step)``
      - The cleaned data of ``step`` bound afresh from its stored data, or ``None`` when the step has not been submitted or no longer validates.
+       The step the current POST validated returns the cleaned data of its posted form.
      - Takes an argument, so call it from a ``@page.context`` or ``@component.context`` function and publish the result.
    * - ``next_step(step)``
      - The step after ``step``, or after the current step when the argument is omitted, and ``None`` on the last step.
@@ -336,15 +372,18 @@ The wizard lives on a route that captures the step segment, such as ``request/[s
 The captured kwarg name matches ``Meta.url_param``.
 A route that captures kwargs but not the ``Meta.url_param`` name raises :exc:`~django.core.exceptions.ImproperlyConfigured` at request time instead of silently pinning the wizard to its first step, which also covers shared wizards the static :checkcode:`next.forms.E012` check cannot see.
 
-On a valid non-final step the dispatcher saves the step data and redirects to the next step's URL.
+A valid step joins the data every wizard read sees for the rest of the request, and only then does the dispatcher read the step list.
+On a valid step another step follows the dispatcher saves the step data and redirects to the next step's URL.
 The redirect reuses the current page path and swaps the step segment, so ``request/identity/`` becomes ``request/scope/``.
-On a valid final step the dispatcher merges every stored step and calls ``done``.
+On a valid final step the dispatcher merges every stored step with the posted one and calls ``done``, and the final step is never stored.
 A direct POST to the final step does not finalise while an earlier step has no stored data.
-The dispatcher redirects to the first incomplete step instead, so a partial draft never reaches ``done``.
+The dispatcher redirects to the first incomplete step instead and drops the input of the final step, so a partial draft never reaches ``done``.
+A redirect of that kind, and a final step that loses the claim, sends neither ``wizard_step_submitted`` nor ``action_dispatched``.
 An invalid step re-renders the current step with its errors, and the draft already saved for earlier steps is left untouched.
 
 Back-navigation works through the same URL.
 Visiting an earlier step prefills its form from the saved draft, so the user sees the values they entered before.
+The final step has no draft, so it renders empty each time the visitor reaches it.
 The current step is always resolved from the URL kwarg, which keeps the browser back button and bookmarked step URLs working.
 
 A step value the route captures but ``get_steps`` does not list resolves to the first step rather than to a 404, so a stale bookmark or a step dropped by a conditional list lands the visitor at the start.
@@ -379,7 +418,9 @@ The hook reads the accumulated data through ``self.get_all_cleaned_data()`` and 
 When ``get_steps`` is not overridden it returns ``static_steps()``, a copy of ``Meta.steps``, and an override starts from that classmethod instead of repeating the declaration.
 The navigation helpers, the current-step resolution, and the final-step detection all read from ``get_steps``, so a conditional list flows through routing without extra wiring.
 ``done`` receives the merged data of the steps ``get_steps()`` lists at finish time only, in step order, so a step an edited answer dropped does not leak into ``done``.
-``get_all_cleaned_data()`` merges the same steps, while inside ``get_steps`` it merges every stored step, since no step list exists yet.
+``get_all_cleaned_data()`` merges the same steps, while inside ``get_steps`` it merges every stored step and the step the current POST validated, since no step list exists yet.
+A ``get_steps`` that adds a step after the posted one by its answer stores the posted step and advances to the added step.
+One whose answer opens a gap before the posted step redirects to the gap and drops the posted input.
 
 Cross-step inputs
 -----------------
@@ -402,9 +443,10 @@ The default ``get_form_kwargs`` returns an empty dict, so steps that need nothin
 Signals
 -------
 
-The wizard emits ``wizard_step_submitted`` after each step validates and ``wizard_completed`` after ``done`` returns a success response for the final step.
+The wizard emits ``wizard_step_submitted`` after each stored step validates, and for the final step once the run completes.
+It emits ``wizard_completed`` once ``done`` returned and the action transaction committed, whatever status the response of ``done`` carries.
 Both are sent with the wizard class as the sender, so a receiver connected with ``sender=MyWizard`` observes one wizard only.
-An error response from ``done``, status 400 or above, skips ``wizard_completed`` and keeps the saved drafts for retry.
+The drafts are cleared at the same moment, so a run that must stay open for a retry refuses through ``ValidationError``, see `Refusing from done`_.
 See :doc:`signals` for the payloads and the receiver-wiring pattern.
 
 System checks
@@ -415,7 +457,7 @@ System checks
 Add a ``[step]`` route segment or point ``Meta.url_param`` at the captured kwarg.
 :checkcode:`next.forms.W004` warns when wizards are registered and the configured backend needs Django sessions while ``django.contrib.sessions`` is not installed.
 :checkcode:`next.forms.W005` warns when a static ``Meta.steps`` form class is also registered as a standalone action, which the plain-Django-form step pattern avoids.
-:checkcode:`next.forms.W006` warns when a static step declares a ``FileField`` or ``ImageField``, whose uploads do not survive the draft round trip.
+:checkcode:`next.forms.W021` warns when a static step before the last declares a ``FileField`` or ``ImageField``, whose uploads the draft does not keep.
 :checkcode:`next.forms.W017` warns when two static steps declare the same field name, where ``get_all_cleaned_data()`` keeps the last value and ``get_cleaned_data_for_step`` gives per-step access, unless ``Meta.shared_fields`` of the wizard names the field.
 The static-step checks read ``static_steps()``, so a ``get_steps`` override is not visible to them.
 See :doc:`/content/ref/system-checks` for their conditions, and run ``uv run python manage.py check`` after editing a wizard or its backend.

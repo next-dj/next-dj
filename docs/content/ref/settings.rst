@@ -221,7 +221,7 @@ Default value.
        "OPTIONS": {},
    }
 
-The bundled ``SessionFormWizardBackend`` stores the posted data of each step in the Django session, so drafts share the durability of the session engine.
+The bundled ``SessionFormWizardBackend`` stores the posted data of each step another step follows in the Django session, so drafts share the durability of the session engine.
 It reads ``CACHE_ALIAS``, the cache its completion claims go to, defaulting to ``"default"``, and ``MAX_DRAFTS``, the most drafts one visitor keeps, an integer from 1 defaulting to ``8``.
 The bundled ``CacheFormWizardBackend`` stores drafts in the Django cache instead.
 It reads the same keys, with ``CACHE_ALIAS`` naming the cache the drafts live in, and adds ``TIMEOUT``, the draft expiry in seconds, defaulting to ``SESSION_COOKIE_AGE``.

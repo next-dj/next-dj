@@ -2,6 +2,7 @@ import re
 
 import pytest
 from access.models import AccessRequest, AuditEntry
+from access.services import SELF_APPROVAL
 from e2e_support.browser import (
     PageProbe,
     applied_count,
@@ -24,6 +25,7 @@ LOG_ROWS = "[data-next-zone='audit-rows'] tr"
 POLICY = "input[name='policy_acknowledged']"
 EMAIL_ERROR = "Enter a valid email address."
 REQUIRED_ERROR = "This field is required."
+APPROVER = "#id_approver_email"
 
 
 def open_wizard(page: Page) -> Locator:
@@ -159,6 +161,7 @@ def test_walking_every_step_closes_the_dialog_and_refreshes_the_list(
     expect(progress(dialog, "scope")).to_have_attribute("data-status", "saved")
     expect(dialog.get_by_text("Confirm and submit")).to_be_visible()
 
+    fill_field(page, dialog, APPROVER, "grace@example.com")
     dialog.get_by_role("button", name="Submit request").click()
 
     expect(page.locator(DIALOG)).to_have_count(0)
@@ -174,6 +177,48 @@ def test_walking_every_step_closes_the_dialog_and_refreshes_the_list(
     assert access_request.email == "ada@example.com"
     assert access_request.expires_in_days == 14
     expect(page.locator(f"[data-next-key='{access_request.pk}']")).to_have_count(1)
+
+
+def test_a_self_approval_is_refused_in_place_and_a_corrected_approver_files_it(
+    page: Page, base_url: str
+) -> None:
+    page.goto(base_url)
+    wait_for_runtime(page)
+    mark_document(page)
+    dialog = open_wizard(page)
+    fill_identity(page, dialog)
+    dialog.get_by_role("button", name="Continue").click()
+    expect(section(dialog, "scope")).to_have_attribute("data-state", "active")
+    fill_scope(page, dialog)
+    dialog.get_by_role("button", name="Continue").click()
+    expect(section(dialog, "approval")).to_have_attribute("data-state", "active")
+
+    fill_field(page, dialog, APPROVER, "ada@example.com")
+    seen = applied_count(page)
+    dialog.get_by_role("button", name="Submit request").click()
+    wait_for_apply(page, seen)
+
+    expect(section(dialog, "approval")).to_have_attribute("data-state", "errors")
+    expect(section(dialog, "approval")).to_contain_text(SELF_APPROVAL)
+    expect(dialog.locator(APPROVER)).to_have_value("ada@example.com")
+    expect(progress(dialog, "identity")).to_have_attribute("data-status", "saved")
+    expect(progress(dialog, "scope")).to_have_attribute("data-status", "saved")
+    expect(page.locator("[data-next-toast]")).to_have_count(0)
+    assert dialog.evaluate("element => element.open") is True
+    assert AccessRequest.objects.count() == 0
+
+    fill_field(page, dialog, APPROVER, "grace@example.com")
+    dialog.get_by_role("button", name="Submit request").click()
+
+    expect(page.locator(DIALOG)).to_have_count(0)
+    expect(page.locator("[data-next-toast='success']")).to_have_text(
+        "Access request submitted"
+    )
+    expect(page.locator(f"{REQUEST_LIST} li")).to_have_count(1)
+    assert_same_document(page)
+    filed = AccessRequest.objects.get()
+    assert filed.email == "ada@example.com"
+    assert filed.approver_email == "grace@example.com"
 
 
 def test_escape_dismisses_the_dialog_and_restores_the_url(

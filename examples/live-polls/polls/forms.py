@@ -1,3 +1,5 @@
+from itertools import chain
+
 from django import forms as django_forms
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
@@ -39,6 +41,17 @@ class VoteForm(Form):
         if poll is not None and not poll.accepts_votes():
             self.add_error(None, "This poll is closed.")
         return cleaned_data
+
+    def on_invalid(self, request: HttpRequest) -> HttpResponse:
+        """Toast why the vote was refused, since the buttons carry no error slot.
+
+        The runtime also gets the fresh results, a plain post a redirect with a flash.
+        """
+        reason = next(chain.from_iterable(self.errors.values()))
+        patches = Patches(request)
+        if is_partial_request(request):
+            patches.morph(zone="poll-results")
+        return patches.toast(reason, variant="error").response()
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
         """Cast the vote through the service, then morph the results zone."""

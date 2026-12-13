@@ -18,6 +18,7 @@ class AccessRequest(models.Model):
     project_slug = models.SlugField(max_length=64)
     reason = models.TextField()
     expires_in_days = models.PositiveSmallIntegerField()
+    approver_email = models.EmailField()
     status = models.CharField(max_length=12, default="pending")
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -44,6 +45,7 @@ class AccessRequest(models.Model):
         return [
             ("Receipt", self.receipt_number),
             ("Requester", f"{self.full_name} <{self.email}>"),
+            ("Approver", self.approver_email),
             ("Team", self.team),
             ("Project", self.project_slug),
             ("Access for", f"{days} day{pluralize(days)}"),

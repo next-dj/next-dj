@@ -34,17 +34,17 @@ The wizard API deliberately reuses the formtools names where the semantics match
    * - ``get_form_kwargs(step)``
      - ``get_form_kwargs(step)``, same name and shape.
    * - ``get_all_cleaned_data()``
-     - ``get_all_cleaned_data()``, same name, returns the merged dict of every live step, each validated again from its stored data.
+     - ``get_all_cleaned_data()``, same name, returns the merged dict of every listed step, each stored step validated again from its stored data.
    * - ``get_cleaned_data_for_step(step)``
      - ``get_cleaned_data_for_step(step)``, same name, returns ``None`` when the step has no stored data or no longer validates.
    * - ``done(form_list, **kwargs)``
-     - ``done(request, cleaned_data)``, receives the merged cleaned data instead of form instances.
+     - ``done(request, cleaned_data, form)``, receives the merged cleaned data and the bound last step form instead of every form instance.
    * - ``NamedUrlSessionWizardView`` and the named step URLs
      - The ``[step]`` route segment, matched by the default ``Meta.url_param`` of ``"step"``.
    * - ``storage_name`` with the session and cookie storages
      - The ``FORM_WIZARD_BACKEND`` setting with the session and cache backends.
    * - ``file_storage``
-     - No equivalent, see `Files in steps`_.
+     - No equivalent, uploads go on the last step, see `Files in steps`_.
    * - ``as_view()`` mounted in ``urlpatterns``
      - Auto-registration on subclassing, no URLconf entry.
 
@@ -70,8 +70,8 @@ Navigation to an earlier step is a plain link to its URL, built with ``wizard.go
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 formtools revalidates every form at the end and passes the instances into ``done``.
-The ``FormWizard`` stores the posted data of each step through the backend, validates every step again before ``done``, and passes one merged dict of their cleaned data.
-Per-step access goes through ``get_cleaned_data_for_step``.
+The ``FormWizard`` stores the posted data of each step another step follows through the backend, validates every stored step again before ``done``, and passes one merged dict of their cleaned data together with the posted last step.
+``done`` also receives the bound last step form under the ``form`` parameter, and per-step access goes through ``get_cleaned_data_for_step``.
 A field declared by two steps takes the value of the later step, and the :checkcode:`next.forms.W017` system check warns about such collisions unless ``Meta.shared_fields`` of the wizard names the field.
 
 Validation re-render is free
@@ -85,9 +85,10 @@ Files in steps
 ~~~~~~~~~~~~~~
 
 formtools supports uploads inside steps through ``file_storage``.
-The ``FormWizard`` has no ``file_storage`` equivalent.
-Wizard storage persists the posted data of each step between requests, and an uploaded file does not survive that round trip, so the :checkcode:`next.forms.W006` system check warns when a static step declares a ``FileField``.
-Collect the upload in a standalone form action instead, see :doc:`handle-file-uploads`.
+The ``FormWizard`` has no ``file_storage`` equivalent and takes uploads on its last step only.
+The draft stores the posted data of each step another step follows without its uploads, while the last step is never stored and ``done`` reads its uploads from ``form``.
+The :checkcode:`next.forms.W021` system check warns when a static step before the last declares a ``FileField`` or ``ImageField``.
+A flow with uploads on several steps moves them to the last step or collects them in a standalone form action, see :doc:`handle-file-uploads`.
 
 Verification
 ------------
@@ -100,7 +101,7 @@ Run the system checks after the port.
    uv run python manage.py check
 
 :checkcode:`next.forms.E008` catches an empty step list, and :checkcode:`next.forms.E012` a page-scoped wizard whose page path lacks the ``[step]`` segment.
-:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W006` a file field in a step, and :checkcode:`next.forms.W017` a field declared by two steps.
+:checkcode:`next.forms.W005` flags a step class doubling as a standalone action, :checkcode:`next.forms.W021` a file field on a step before the last, and :checkcode:`next.forms.W017` a field declared by two steps.
 Then walk the flow once.
 Fill the first step, use the browser back button to confirm the draft reappears, and finish to confirm ``done`` runs exactly once.
 

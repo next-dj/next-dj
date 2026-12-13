@@ -185,7 +185,7 @@ Point that backend at a shared cache such as Redis, and check that its ``TIMEOUT
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Both bundled wizard backends raise ``ImproperlyConfigured`` when a step is saved on a request without session support, see the previous entry.
-A draft stores the posted strings of each step, so no cleaned value has to fit a codec, see :doc:`/content/topics/forms/wizard-backend`.
+A draft stores the posted strings of each step another step follows, so no cleaned value has to fit a codec, see :doc:`/content/topics/forms/wizard-backend`.
 
 Components
 ----------

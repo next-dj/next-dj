@@ -133,12 +133,10 @@ function readCreatedId(responseUrl) {
   return raw && Number.isInteger(id) ? id : null;
 }
 
-// A refusal names its reason, field errors first and then the 400 body.
-function refusalMessage({ errors, error }) {
+// A refusal names its reason through the first error the form carries back.
+function refusalMessage({ errors }) {
   const [message] = Object.values(errors ?? {}).flat();
-  if (message) return message;
-  const body = error?.kind === "http" && error.status === 400 ? error.body.trim() : "";
-  return body || null;
+  return message || null;
 }
 
 const MOVE_FAILED = {

@@ -21,6 +21,7 @@ from kanban.realtime import (
     identify_member,
     public_profile,
 )
+from kanban.services import WIP_LIMIT_REACHED
 from kanban.signals import release_socket_drags
 
 from next import realtime
@@ -452,6 +453,23 @@ class TestCreateCard:
         )
         assert response["X-Next-Form"] == "invalid"
         assert progress.cards.filter(title="Over the limit").count() == 0
+
+    def test_a_limit_filled_after_validation_refuses_the_card_in_place(
+        self, next_client: NextClient, progress: Column
+    ) -> None:
+        with patch.object(Column, "is_full", side_effect=[False, True]):
+            response = next_client.post_action(
+                "create_card_form",
+                {"column": progress.pk, "title": "Late"},
+                origin=f"/board/{progress.board_id}/",
+                partial="board",
+            )
+        assert response.status_code == 200
+        assert response["X-Next-Form"] == "invalid"
+        meta = envelope_of(response).form_meta()
+        assert meta is not None
+        assert meta["errors"] == {"__all__": [WIP_LIMIT_REACHED]}
+        assert not progress.cards.filter(title="Late").exists()
 
     def test_a_column_on_a_board_outside_the_scope_is_refused(
         self, next_client: NextClient, board: Board
@@ -984,8 +1002,7 @@ class TestBoardBroadcast:
                 {"column": progress.pk, "title": "Late"},
                 origin=f"/board/{progress.board_id}/",
             )
-        assert response.status_code == 400
-        assert response.content.decode() == "Column has reached its WIP limit."
+        assert response["X-Next-Form"] == "invalid"
         assert len(published) == 0
 
     def test_other_actions_publish_nothing(

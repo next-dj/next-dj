@@ -66,15 +66,30 @@ A request to ``/_next/form/<uid>/`` follows a fixed pipeline.
 11. ``form.is_valid()`` runs.
     On a valid form the handler is called with the dependency-resolved parameters and its return value goes to the client.
     On an invalid form the dispatcher loads the origin page, reattaches the cached dependencies, and re-renders the template with ``form`` set to the bound failing form.
+12. A handler, an ``on_valid``, or a wizard ``done`` that raises :class:`~django.core.exceptions.ValidationError` from its body refuses the valid form.
+    The transaction rolls back, the errors land on the bound form, and the origin page re-renders exactly as for an invalid form.
+13. The ``on_invalid`` hook of an invalid or refused form runs once the transaction has closed, and a value it returns answers the request in place of the re-render.
 
 The pipeline stays inside the same request.
 A failing form does not redirect, the user stays on the same URL.
+
+.. _topics-forms-validation-rerender-refusal:
+
+Two ways into the re-render
+---------------------------
+
+A form reaches the re-render when its fields fail validation and when the code that runs on the valid form refuses it.
+The refusal is a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, typically by a service that checks what the form cannot see.
+A key of the error dict that names a field of the form lands on that field, and any other key and a message without a key land among the non-field errors, so ``{{ form.non_field_errors }}`` belongs in a template whose action can refuse.
+The re-render that follows a refusal is the one this page describes, with the same status, the same headers, and the user's input in the fields.
+See :ref:`topics-forms-actions-refusal` for the rollback and the signals.
 
 One response funnel
 -------------------
 
 Every outcome of the pipeline leaves through one funnel.
 The active backend's ``shape_response`` turns the dispatch outcome, a handler return value or a wizard advance or an invalid form, into the response sent to the client.
+An invalid form whose ``on_invalid`` hook returns a value answers with that value and skips the funnel, see :ref:`topics-forms-actions-on-invalid`.
 For an invalid form the default envelope asks the backend's ``render_invalid_page`` to produce the re-rendered page HTML.
 A custom backend overrides that one method to change how validation errors render, without touching the rest of the pipeline.
 The keyword ``uid`` names the dispatched action, so an action a ``component.py`` declares re-renders the whole page that rendered the component, with the bound form inside it.
@@ -97,6 +112,7 @@ Dependency cache.
    The re-render reuses each cached value without rerunning the provider.
    The one exception is a cached row that a failing ``ModelForm`` holds as its instance, such as a ``DObject`` row handed over through ``get_initial`` or ``get_form_kwargs``.
    Django validation writes the posted values into that instance, so the dispatcher drops every cache entry that holds it, and the page contexts load the row afresh and show what is stored while the form keeps the posted values and its errors.
+   After a refusal the dispatcher drops every cached model row, since the code that refused may have changed any of them before the rollback.
    A custom DI provider must therefore be idempotent across a render cycle.
 
 .. note::
@@ -157,6 +173,10 @@ The ``get_form_kwargs`` hook.
    Override ``get_form_kwargs`` to hand the constructor further arguments, such as a prefix or an instance loaded through ``DObject``.
    It runs on the same occasions, and the bound form on the re-render is the one built from its result, see :ref:`topics-forms-actions-form-kwargs`.
 
+The ``on_invalid`` hook.
+   Override ``on_invalid`` on a ``next.forms`` form class to answer an invalid or refused submission of that one action with a response of its own.
+   ``None`` leaves the request to the re-render, see :ref:`topics-forms-actions-on-invalid`.
+
 Redirecting back to the origin
 ------------------------------
 
@@ -200,6 +220,8 @@ Server side effects before validation
 Side effects belong inside the handler, after ``form.is_valid()`` returns true.
 The dispatcher does not call any side effect when validation fails.
 This guarantee makes it safe to put database writes and external calls inside the handler.
+A handler that refuses after it wrote loses those writes with the rolled back transaction unless the action runs with ``atomic=False``.
+An external call it made before the refusal stays done in every mode.
 
 .. warning::
 
@@ -213,11 +235,11 @@ Signals
 The signals below fire during the validation pipeline.
 
 ``form_validation_failed``.
-   Fires when ``form.is_valid()`` returns false.
+   Fires when ``form.is_valid()`` returns false, and once after the rollback of a refusal.
    Payload carries ``action_name``, ``uid``, ``request``, ``error_count``, and ``field_names``.
 
 ``action_dispatched``.
-   Fires after the handler returns successfully.
+   Fires after the handler returns successfully, and never for a refusal.
    Payload carries ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, and ``dep_cache``.
 
 See :doc:`signals` for the full list and payload shapes.

@@ -20,12 +20,14 @@ class CountingWizardBackend(FormWizardBackend):
         self.loads = 0
         self.saves = 0
         self.claims = 0
+        self.releases = 0
         self.clears = 0
 
     def reset_counts(self) -> None:
         self.loads = 0
         self.saves = 0
         self.claims = 0
+        self.releases = 0
         self.clears = 0
 
     def load(self, request: HttpRequest, storage_id: str) -> WizardDraft | None:
@@ -39,6 +41,12 @@ class CountingWizardBackend(FormWizardBackend):
     def claim(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
         self.claims += 1
         return self.inner.claim(request, storage_id, draft)
+
+    def release(
+        self, request: HttpRequest, storage_id: str, draft: WizardDraft
+    ) -> None:
+        self.releases += 1
+        self.inner.release(request, storage_id, draft)
 
     def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
         self.clears += 1

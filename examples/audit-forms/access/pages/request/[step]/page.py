@@ -45,8 +45,13 @@ class ScopeStep(AcknowledgedStep, django_forms.ModelForm):
         }
 
 
-class ApprovalStep(AcknowledgedStep):
-    """Final wizard step that only confirms the merged request."""
+class ApprovalStep(AcknowledgedStep, django_forms.ModelForm):
+    """Final wizard step naming who approves the merged request."""
+
+    class Meta:
+        model = AccessRequest
+        fields: ClassVar = ["approver_email"]
+        widgets: ClassVar = {"approver_email": ComponentWidget("input", type="email")}
 
 
 class AccessRequestWizard(FormWizard):
@@ -74,7 +79,10 @@ class AccessRequestWizard(FormWizard):
     def done(
         self, request: HttpRequest, cleaned_data: dict[str, Any]
     ) -> PatchResponse | HttpResponse:
-        """File the request, name it for the audit row, and close the wizard layer."""
+        """File the request, name it for the audit row, and close the wizard layer.
+
+        A `ValidationError` of the service re-renders the last step, drafts kept.
+        """
         fields = {k: v for k, v in cleaned_data.items() if k != POLICY_FIELD}
         access_request = create_access_request(**fields)
         note_filing(request, access_request)

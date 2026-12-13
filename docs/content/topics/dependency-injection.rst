@@ -114,7 +114,7 @@ The last column names what a site offers beyond the request and the providers ev
    * - A named dependency and a ``Depends`` factory
      - Awaited
      - The parameters of the callable that asks for it.
-   * - The form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, and ``on_valid``
+   * - The form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, ``on_valid``, and ``on_invalid``
      - Refused with ``AsyncCallableError``
      - The URL kwargs of the page the submission came from.
    * - An ``@action`` handler
@@ -122,7 +122,7 @@ The last column names what a site offers beyond the request and the providers ev
      - The bound form, as ``form`` or ``DForm[FormClass]``.
    * - A wizard ``done()``
      - Refused with ``AsyncCallableError``
-     - The merged ``cleaned_data`` of every step.
+     - The merged ``cleaned_data`` of every step, and the bound last step form as ``form``.
 
 :ref:`topics-pages-sync-callables` and :doc:`/content/topics/boundaries/async` cover how an awaited callable runs.
 Custom providers and tests call ``current_resolver().resolve_dependencies`` from ``next.deps`` to resolve a callable the same way.
@@ -147,7 +147,7 @@ Each one carries an explicit ``priority`` value, the resolver consults them from
 5. Context by name provider (priority 30).
    A parameter whose name matches a context key receives that context value.
 6. Form provider (priority 40).
-   A parameter named ``form`` or annotated ``DForm[FormClass]`` receives the bound form during action dispatch.
+   A parameter named ``form`` or annotated ``DForm[FormClass]`` receives the bound form during action dispatch, the bound last step form on a wizard ``done()``.
 7. Cleaned data provider (priority 40).
    A parameter named ``cleaned_data`` receives the merged wizard cleaned data on a wizard ``done()`` handler.
 8. HttpRequest provider (priority 50).

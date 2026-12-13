@@ -28,9 +28,10 @@ The inline validate pass never reports a file field.
    The authorization layers run before that pass, so a guarded action does not expose its validator to an anonymous caller, yet a hand-written client can still send multipart bytes to it and have them parsed and discarded.
    The request-level limits below are what bound that work, because no row is ever written on the validate path.
 
-Wizard steps hold no files.
-   Wizard storage persists each step's ``cleaned_data`` between requests and an uploaded file does not survive that round trip.
-   The :checkcode:`next.forms.W006` check reports a ``FileField`` or ``ImageField`` in a static wizard step.
+A wizard takes files on its last step only.
+   The draft stores the posted data of each step another step follows and none of its uploads, so a file on such a step never reaches ``done``.
+   The last step is never stored, so its uploads stay inside the request that submits it and reach ``done`` through its ``form``.
+   The :checkcode:`next.forms.W021` check reports a ``FileField`` or ``ImageField`` on a static wizard step before the last.
 
 Uploaded media never travels through the asset pipeline.
    The asset collector serves only assets its scanner registered, and it reads nothing from ``MEDIA_ROOT``.

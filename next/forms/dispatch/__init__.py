@@ -49,7 +49,7 @@ from next.requests import RequestKind
 from next.transactions import atomic_scope, request_atomic
 from next.wire import RESPONSE_ACTION, RESPONSE_FORM
 
-from .effects import Effect, after_commit, announce, open_transactions
+from .effects import Effect, after_commit, announce, open_transactions, run_effects
 from .permissions import (
     action_branch,
     check_login,
@@ -69,8 +69,11 @@ from .responses import (
     NO_ORIGIN_PAGE,
     ActionOutcome,
     ActionOutcomeKind,
+    RefusalError,
     ensure_http_response,
+    lay_error,
     normalize_handler_response,
+    refusable,
     send_success_message,
 )
 from .wizard import dispatch_wizard, maybe_validate_only
@@ -264,12 +267,43 @@ class FormActionDispatch:
     ) -> "HttpResponseBase":
         """Run the declared class's view check, route inside the transaction, answer.
 
-        A rotation the action swallowed still raises here, so the block rolls back.
         The response is shaped once the block commits, so it renders what was saved.
+        A refusal rolls the block back and answers as an invalid form.
         """
         denial = declared_view_permissions(meta, request, state)
         if denial is not None:
             return denial
+        try:
+            routed = FormActionDispatch._transacted(
+                backend, request, action_name, meta, state, pin
+            )
+        except RefusalError as refusal:
+            run_effects(state.aborts)
+            routed = state.refused(request, action_name, refusal)
+        except BaseException:
+            run_effects(state.aborts)
+            raise
+        if isinstance(routed, HttpResponseBase):
+            return routed
+        if routed.kind == ActionOutcomeKind.INVALID:
+            answered = state.answer_invalid(request, routed.form)
+            if answered is not None:
+                return answered
+        return state.answer(backend, request, routed)
+
+    @staticmethod
+    def _transacted(
+        backend: "FormActionBackend",
+        request: "HttpRequest",
+        action_name: str,
+        meta: "ActionMeta",
+        state: "DispatchState",
+        pin: "SessionPin | None",
+    ) -> "HttpResponseBase | ActionOutcome":
+        """Route the action inside its transaction.
+
+        A rotation the action swallowed still raises here, so the block rolls back.
+        """
         scope = atomic_scope(request, RequestKind.ACTION, meta.atomic)
         with request_atomic(scope):
             routed = FormActionDispatch._route(
@@ -277,9 +311,7 @@ class FormActionDispatch:
             )
             if pin is not None and pin.rotated:
                 raise SessionRotationError
-        if isinstance(routed, HttpResponseBase):
-            return routed
-        return state.answer(backend, request, routed)
+        return routed
 
     @staticmethod
     def _route(
@@ -441,43 +473,32 @@ class FormActionDispatch:
             return validated
         if not form.is_valid():
             state.emit_form_validation_failed(request, params.action_name, form)
-            state.forget_row(request, getattr(form, "instance", None))
-            return ActionOutcome(
-                kind=ActionOutcomeKind.INVALID,
-                action_name=params.action_name,
-                uid=state.uid,
-                form=form,
-                url_kwargs=state.url_kwargs,
-                page_path=state.page_path,
-                origin=state.origin,
-            )
+            state.forget_rows(request, getattr(form, "instance", None))
+            return state.invalid(params.action_name, form)
 
         spend_grants(request)
+        answered: Callable[..., object]
         if params.handler is None:
-            next_form = cast("NextBaseForm", form)
+            answered = cast("NextBaseForm", form).on_valid
             resolved = current_resolver().resolve_dependencies(
-                next_form.on_valid,
+                answered,
                 request=request,
                 _cache=state.dep_cache,
                 _stack=state.dep_stack,
                 **state.url_kwargs,
             )
-            start = time.perf_counter()
-            raw = next_form.on_valid(**resolved)
-            answered: Callable[..., object] = next_form.on_valid
         else:
+            answered = params.handler
             resolved = current_resolver().resolve_dependencies(
-                params.handler,
+                answered,
                 request=request,
                 form=form,
                 _cache=state.dep_cache,
                 _stack=state.dep_stack,
                 **state.url_kwargs,
             )
-            start = time.perf_counter()
-            raw = params.handler(**resolved)
-            answered = params.handler
-
+        start = time.perf_counter()
+        raw = refusable(answered, resolved, form)
         duration_ms = (time.perf_counter() - start) * 1000
         result = normalize_handler_response(raw, answered)
         state.succeed(request, form, dict(form.cleaned_data), rerenders=result is None)
@@ -551,9 +572,11 @@ class DispatchState:
     guard: "AccessRule" = OPEN
     denial: "tuple[HookLayer, DenialReason] | None" = None
     prelude: list[Effect] = field(default_factory=list)
-    """Effects the response waits on, the flash an in-place re-render shows."""
+    """Effects the response waits on, the end of a wizard run and an in-place flash."""
     reports: "list[Callable[[HttpResponseBase], None]]" = field(default_factory=list)
     """Effects that read the response, the signals and what a success leaves."""
+    aborts: list[Effect] = field(default_factory=list)
+    """Effects owed when the action block exits by an exception, a refusal included."""
 
     def answer(
         self,
@@ -626,17 +649,75 @@ class DispatchState:
         """Return the validated origin URL path."""
         return self.origin_match.origin
 
-    def forget_row(self, request: "HttpRequest", row: object) -> None:
-        """Drop every cache entry holding `row`, so the re-render loads it afresh.
+    def forget_rows(self, request: "HttpRequest", *rows: object) -> None:
+        """Drop each cache entry holding a model row of `rows`, so a re-render reads it.
 
         A failed `ModelForm` still writes posted values into the row the contexts read.
         """
-        if not isinstance(row, Model):
+        held = {id(row): row for row in rows if isinstance(row, Model)}
+        if not held:
             return
-        forget_result(request, row)
-        stale = [key for key, value in self.dep_cache.items() if value is row]
+        for row in held.values():
+            forget_result(request, row)
+        stale = [key for key, value in self.dep_cache.items() if id(value) in held]
         for key in stale:
             del self.dep_cache[key]
+
+    def invalid(
+        self,
+        action_name: str,
+        form: "BaseForm | BaseFormSet[BaseForm]",
+        wizard: "FormWizard | None" = None,
+    ) -> ActionOutcome:
+        """Return the outcome that re-renders the origin with the bound `form`."""
+        return ActionOutcome(
+            kind=ActionOutcomeKind.INVALID,
+            action_name=action_name,
+            uid=self.uid,
+            form=cast("django_forms.Form", form),
+            url_kwargs=self.url_kwargs,
+            wizard=wizard,
+            page_path=self.page_path,
+            origin=self.origin,
+        )
+
+    def refused(
+        self, request: "HttpRequest", action_name: str, refusal: RefusalError
+    ) -> ActionOutcome:
+        """Lay a refusal on its form once the block rolled back, dropping what it owed.
+
+        Rows the action changed before it refused are read again by the re-render.
+        """
+        self.prelude.clear()
+        self.reports.clear()
+        form, wizard = refusal.form, refusal.wizard
+        lay_error(form, refusal.error)
+        if wizard is not None:
+            wizard.forget_held_step()
+        rows = (getattr(form, "instance", None), *self.dep_cache.values())
+        self.forget_rows(request, *rows)
+        self.emit_form_validation_failed(request, action_name, form)
+        return self.invalid(action_name, form, wizard)
+
+    def answer_invalid(
+        self, request: "HttpRequest", form: "django_forms.Form | None"
+    ) -> "HttpResponseBase | None":
+        """Return what the `on_invalid` hook of `form` answers, `None` for the shaper.
+
+        A form without the override costs no resolver call.
+        """
+        if not getattr(form, "_has_on_invalid", False):
+            return None
+        hook = cast("NextBaseForm", form).on_invalid
+        resolved = current_resolver().resolve_dependencies(
+            hook,
+            request=request,
+            _cache=self.dep_cache,
+            _stack=self.dep_stack,
+            **self.url_kwargs,
+        )
+        result = normalize_handler_response(hook(**resolved), hook)
+        return None if result is None else ensure_http_response(result)
 
     def emit_action_dispatched(
         self,

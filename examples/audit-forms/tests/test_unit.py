@@ -44,6 +44,7 @@ FILING = {
     "project_slug": "engine",
     "reason": "reads",
     "expires_in_days": 7,
+    "approver_email": "grace@example.com",
 }
 
 
@@ -102,6 +103,7 @@ def create_access_request():
                 "project_slug": "compilers",
                 "reason": "docs",
                 "expires_in_days": 3,
+                "approver_email": "ada@example.com",
                 **fields,
             }
         )
@@ -196,7 +198,7 @@ class TestWizardSteps:
         [
             ("identity", ["full_name", "email", "team"]),
             ("scope", ["project_slug", "reason", "expires_in_days"]),
-            ("approval", []),
+            ("approval", ["approver_email"]),
         ],
     )
     def test_step_owns_its_own_fields(self, step, expected_fields) -> None:
@@ -229,7 +231,7 @@ class TestWizardSteps:
         wizard = _wizard("identity")
         owned = _step_section._fields_by_step(wizard)
         assert all(POLICY_FIELD not in fields for fields in owned.values())
-        assert owned["approval"] == []
+        assert owned["approval"] == ["approver_email"]
 
     def test_wizard_declares_three_ordered_steps(self) -> None:
         names = [name for name, _ in _wizard_class().Meta.steps]
@@ -455,10 +457,14 @@ class TestStepFormValidation:
         assert form.is_valid()
         assert form.cleaned_data["project_slug"] == "engine"
 
-    def test_approval_step_is_always_valid(self) -> None:
-        form = _step_form("approval")(data={})
-        assert form.is_valid()
-        assert form.cleaned_data == {POLICY_FIELD: False}
+    @pytest.mark.parametrize(
+        ("data", "valid"),
+        [({}, False), ({"approver_email": "grace@example.com"}, True)],
+        ids=["no-approver", "approver"],
+    )
+    def test_approval_step_requires_an_approver(self, data, valid) -> None:
+        form = _step_form("approval")(data=data)
+        assert form.is_valid() is valid
 
 
 class TestStepSectionStates:
@@ -487,7 +493,9 @@ class TestStepSectionStates:
         built = self._by_key(_step_section.sections(wizard.current_form(), wizard))
         approval = built["approval"]
         assert approval["review"] is True
-        assert approval["fields"] == []
+        assert [field.name for field in approval["fields"]] == ["approver_email"]
+        labels = [entry["label"] for entry in approval["entries"]]
+        assert "Approver email" not in labels
         assert ("Team", "Computing") in [
             (entry["label"], entry["value"]) for entry in approval["entries"]
         ]
@@ -665,6 +673,7 @@ class TestReceipt:
             "",
             f"Receipt     AR-{access_request.pk:05d}",
             "Requester   Grace Hopper <grace@example.com>",
+            "Approver    ada@example.com",
             "Team        Compilers",
             "Project     compilers",
             "Access for  1 day",

@@ -11,7 +11,7 @@ from access.models import (
     AuditEntry,
     AuditEntryQuerySet,
 )
-from access.services import create_access_request
+from access.services import SELF_APPROVAL, create_access_request
 from django.core.cache import caches
 from django.core.checks import run_checks
 from django.core.management import call_command
@@ -55,7 +55,8 @@ SCOPE = {
     "reason": "Need read access for analysis.",
     "expires_in_days": "14",
 }
-APPROVAL: dict[str, str] = {}
+APPROVAL = {"approver_email": "grace@example.com"}
+OWN_APPROVER = {"approver_email": "Ada@Example.com"}
 
 
 def _post_step(next_client, step: str, data: dict[str, str]):
@@ -112,6 +113,7 @@ def service_filed_request() -> AccessRequest:
         project_slug="compilers",
         reason="docs",
         expires_in_days=3,
+        approver_email="ada@example.com",
     )
 
 
@@ -199,6 +201,7 @@ class TestFullSubmission:
         assert ar.project_slug == "engine"
         assert ar.reason == "Need read access for analysis."
         assert ar.expires_in_days == 14
+        assert ar.approver_email == "grace@example.com"
 
         events = recorder.events_for(action_dispatched)
         assert len(events) == 3
@@ -300,6 +303,72 @@ class TestValidationFailure:
         )
         assert fixed.status_code == 302
         assert fixed["Location"] == "/request/scope/"
+
+
+class TestSelfApprovalRefusal:
+    def test_the_refusal_rerenders_the_last_step_with_the_input(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        with SignalRecorder(action_dispatched, form_validation_failed) as recorder:
+            response = _post_step(next_client, "approval", OWN_APPROVER)
+
+        assert response.status_code == 200
+        assert response["X-Next-Form"] == "invalid"
+        body = response.content.decode()
+        assert SELF_APPROVAL in body
+        assert 'value="Ada@Example.com"' in body
+        assert 'data-step-section="approval" data-state="errors"' in body
+        assert not AccessRequest.objects.exists()
+        assert not AuditEntry.objects.receipts().exists()
+        assert recorder.events_for(action_dispatched) == []
+        [failed] = recorder.events_for(form_validation_failed)
+        assert list(failed.kwargs["field_names"]) == ["approver_email"]
+
+    def test_the_refusal_keeps_the_drafts_of_the_earlier_steps(
+        self, next_client
+    ) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        _post_step(next_client, "approval", OWN_APPROVER)
+        bucket = _cached_draft(next_client.session.session_key)
+        assert set(bucket) == {"identity", "scope"}
+
+    def test_a_corrected_approver_files_the_request(self, next_client) -> None:
+        _post_step(next_client, "identity", IDENTITY)
+        _post_step(next_client, "scope", SCOPE)
+        _post_step(next_client, "approval", OWN_APPROVER)
+
+        response = _post_step(next_client, "approval", APPROVAL)
+
+        filed = AccessRequest.objects.get()
+        assert response.status_code == 303
+        assert response["Location"] == f"/request/{filed.pk}/audit/?just=1"
+        assert filed.email == "ada@example.com"
+        assert filed.approver_email == "grace@example.com"
+        assert filed.audit_entries.receipts().count() == 1
+
+    def test_the_refusal_morphs_the_wizard_zone_and_keeps_the_layer(
+        self, next_client
+    ) -> None:
+        _post_step_partial(next_client, "identity", IDENTITY)
+        _post_step_partial(next_client, "scope", SCOPE)
+
+        response = _post_step_partial(next_client, "approval", OWN_APPROVER)
+
+        assert response.status_code == 200
+        assert response["X-Next-Form"] == "invalid"
+        envelope = envelope_of(response)
+        assert envelope.zone_targets() == ["access-wizard"]
+        assert "layer.close" not in envelope.op_verbs()
+        assert envelope.toasts() == []
+        meta = envelope.form_meta()
+        assert meta is not None
+        assert "approver_email" in meta["errors"]
+        html = envelope.html_for_zone("access-wizard")
+        assert SELF_APPROVAL in html
+        assert "Confirm and submit" in html
 
 
 class TestAccessDenied:

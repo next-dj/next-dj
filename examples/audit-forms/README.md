@@ -11,7 +11,7 @@ The example focuses on the form-action subsystem of next-dj: a custom backend wi
 | `/` | Landing page. "Start a new request" opens the wizard in a modal layer and refreshes the recent-requests list when it closes. Each recent request opens its audit trail as a modal peek over the landing, with the honest `/request/<id>/audit/` URL in the address bar (section 12). |
 | `/request/identity/` | Step 1: full name, email, team. Saved sections show "✓ saved" pills. |
 | `/request/scope/` | Step 2: project slug, free-form reason, expiry days. |
-| `/request/approval/` | Step 3: read-only confirmation summary. |
+| `/request/approval/` | Step 3: confirmation summary and the approver's email. A requester named as their own approver gets this step back with the error (section 4a). |
 | `/request/<id>/audit/` | Per-request audit trail, opened on submit with a "✅ Submitted" banner. Once the filing is recorded, "View the receipt" opens the receipt as a modal. |
 | `/request/<id>/receipt/` | The receipt of a filed request, a page whose body comes from `render()`. `?format=txt` downloads it as plain text. The page only reads, the `receipt_issued` row is written with the filing (section 13). |
 | `/admin/audit/` | Global audit log, newest first. The table pages by cursor: it grows as you scroll, drops old batches from the top, and a reload restores the window the address names. The per-channel totals load once they scroll into view, behind a skeleton. Filter by `kind` via `?kind=…` (`access_denied` included). Backend rows linked to a request open a summary of that request as a modal over the log. |
@@ -171,9 +171,23 @@ Each step is a bare `django.forms.ModelForm` (or `Form`). The wizard owns dispat
 
 - `IdentityStep`: a `ModelForm` on `["full_name", "email", "team"]`.
 - `ScopeStep`: a `ModelForm` on `["project_slug", "reason", "expires_in_days"]`.
-- `ApprovalStep`: a fieldless `Form` that only confirms the merged request.
+- `ApprovalStep`: a `ModelForm` on `["approver_email"]`, rendered under the summary of the two earlier steps.
 
-The wizard binds the current step's form to the POST, validates only that step's fields, and saves the cleaned data through the wizard backend. On a non-final step it 302-redirects to the next step's URL, computed by swapping the `[step]` segment of the origin path. On the final step it calls `done(request, cleaned_data)` with the merged dict of every step, so one `create_access_request` call in [`access/services.py`](access/services.py) builds the row once, past the acknowledgement control field every step carries. No per-step `.save()`, no hidden id fields, no hand-written routing.
+The wizard binds the current step's form to the POST and validates only that step's fields. On a non-final step it stores the posted data through the wizard backend and 302-redirects to the next step's URL, computed by swapping the `[step]` segment of the origin path. The final step is never stored. Its validated form stays in the request, and the wizard calls `done(request, cleaned_data)` with the merged dict of every step, so one `create_access_request` call in [`access/services.py`](access/services.py) builds the row once, past the acknowledgement control field every step carries. No per-step `.save()`, no hidden id fields, no hand-written routing.
+
+### 4a. A filing the service refuses
+
+`create_access_request` refuses a request whose approver is the requester. The two addresses come from two steps, so no step form sees both, and the service that files the request owns the rule. It raises Django's own `ValidationError` before it writes anything:
+
+```python
+# access/services.py
+if approver_email.casefold() == email.casefold():
+    raise ValidationError({"approver_email": SELF_APPROVAL})
+```
+
+`done` calls the service without a `try`. The dispatcher reads a `ValidationError` from the body of `done` as a refusal. The action transaction rolls back, the message lands on the `approver_email` field of the posted approval form, and the approval step re-renders with the typed address, answering `200` with `X-Next-Form: invalid`. No toast and no success message go out, `form_validation_failed` fires once with `approver_email` in its `field_names`, and `action_dispatched` stays silent. Inside the modal the refusal morphs the `access-wizard` zone like any invalid step, and the dialog stays open.
+
+The identity and scope drafts survive the refusal, since only the final step was refused and it was never stored. Correcting the approver and submitting the last step again reaches `done` once more and files the request. `TestSelfApprovalRefusal` pins the re-render, the kept drafts, the corrected resubmission and the partial envelope, and the browser suite walks the same flow inside the modal.
 
 ### 5. Composite components, one job each
 
@@ -199,7 +213,7 @@ The correlation column on `AuditEntry.request` is populated on two rows: the `re
 
 ### 7. Wizard backend, not hidden form fields
 
-Each step posts only its visible fields plus the framework's hidden `_next_form_origin` (emitted by the `{% form %}` tag). The dispatcher resolves that origin URL against the URLconf to recover the typed `step` kwarg, and `_step_from_origin` in the audit backend does the same for the audit rows. The cleaned data goes to the configured `FORM_WIZARD_BACKEND`. The framework default is the session-backed `SessionFormWizardBackend`, and this example points the setting elsewhere:
+Each step posts only its visible fields plus the framework's hidden `_next_form_origin` (emitted by the `{% form %}` tag). The dispatcher resolves that origin URL against the URLconf to recover the typed `step` kwarg, and `_step_from_origin` in the audit backend does the same for the audit rows. The posted data of every step but the last goes to the configured `FORM_WIZARD_BACKEND`. The framework default is the session-backed `SessionFormWizardBackend`, and this example points the setting elsewhere:
 
 ```python
 # config/settings.py

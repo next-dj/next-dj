@@ -867,6 +867,16 @@ class _CleanStepsWizard(FormWizard):
         steps: ClassVar = [("name", _PlainStep)]
 
 
+class _LastFileStepWizard(FormWizard):
+    """Wizard whose only file field sits on the last static step."""
+
+    class Meta:
+        """A clean step, then a file-carrying one."""
+
+        abstract = True
+        steps: ClassVar = [("name", _PlainStep), ("docs", _FileStep)]
+
+
 def _isolated_backend_with(
     monkeypatch, *registrations: ActionRegistration
 ) -> RegistryFormActionBackend:
@@ -884,19 +894,19 @@ def _wizard_registration(name: str, wizard_class: type) -> ActionRegistration:
 
 
 class TestCheckWizardStepFileFields:
-    """next.forms.W006 warns about a FileField inside static steps."""
+    """next.forms.W021 warns about a FileField in a static step before the last."""
 
     def test_file_and_image_steps_each_warn(self, monkeypatch) -> None:
-        """FileField and ImageField steps each produce one next.forms.W006 warning."""
+        """FileField and ImageField steps each produce one next.forms.W021 warning."""
         _isolated_backend_with(
             monkeypatch, _wizard_registration("file_wizard", _FileStepsWizard)
         )
         warnings = check_wizard_step_file_fields()
-        assert [w.id for w in warnings] == ["next.forms.W006", "next.forms.W006"]
+        assert [w.id for w in warnings] == ["next.forms.W021", "next.forms.W021"]
         assert "'docs'" in warnings[0].msg
         assert "'photo'" in warnings[1].msg
         assert "_FileStepsWizard" in warnings[0].msg
-        assert "do not survive" in warnings[0].msg
+        assert "never reaches done()" in warnings[0].msg
 
     @pytest.mark.parametrize(
         "registration",
@@ -904,6 +914,10 @@ class TestCheckWizardStepFileFields:
             pytest.param(
                 _wizard_registration("clean_wizard", _CleanStepsWizard),
                 id="steps-without-file-fields",
+            ),
+            pytest.param(
+                _wizard_registration("last_file_wizard", _LastFileStepWizard),
+                id="file-field-on-the-last-step",
             ),
             pytest.param(
                 ActionRegistration(

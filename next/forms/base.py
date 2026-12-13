@@ -13,7 +13,13 @@ from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Model
 from django.forms.forms import BaseForm as DjangoBaseForm, DeclarativeFieldsMetaclass
 from django.forms.models import BaseModelForm as DjangoBaseModelForm, ModelFormMetaclass
-from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import (
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBase,
+    HttpResponseRedirect,
+)
 
 from next.caches import pure_cache
 from next.conf import next_framework_settings
@@ -386,6 +392,7 @@ FORM_HOOKS: Final = (
     "get_initial",
     "get_success_message",
     "on_valid",
+    "on_invalid",
 )
 """Hooks both form bases declare, each refused at class creation when async."""
 
@@ -417,6 +424,29 @@ class _PermissionHooks:
 
     def has_object_permission(self) -> PermissionOutcome:
         """Object-level gate after binding, DI-resolved. None or True allows."""
+        return None
+
+
+class _InvalidHook:
+    """Opt-in DI-resolved answer to an invalid submission, shared by both form bases.
+
+    The presence flag spares the dispatcher a resolver call for an undeclared hook.
+    """
+
+    _has_on_invalid: bool = False
+
+    @override
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Stamp the per-subclass hook-presence flag via __func__ identity."""
+        super().__init_subclass__(**kwargs)
+        cls._has_on_invalid = stamp_hook_flag(_InvalidHook.on_invalid, cls.on_invalid)
+
+    def on_invalid(self, request: HttpRequest) -> HttpResponseBase | str | None:
+        """Answer a submission that failed, `None` leaving it to the response shaper.
+
+        It runs after the action transaction closed, so its writes stand on their own.
+        """
+        del request
         return None
 
 
@@ -458,8 +488,8 @@ class FormKwargsHook:
         return initial_form_kwargs(cls, initial_data)
 
 
-class BaseForm(FormKwargsHook, _PermissionHooks, DjangoBaseForm):
-    """Custom `BaseForm` extended with `get_initial` and `on_valid`."""
+class BaseForm(FormKwargsHook, _PermissionHooks, _InvalidHook, DjangoBaseForm):
+    """Custom `BaseForm` extended with `get_initial`, `on_valid` and `on_invalid`."""
 
     _hooks_refused: ClassVar[bool] = True
     """Whether the class refused its async hooks, so registration skips them."""
@@ -489,8 +519,8 @@ class BaseForm(FormKwargsHook, _PermissionHooks, DjangoBaseForm):
         return redirect_to_origin(request)
 
 
-class BaseModelForm(FormKwargsHook, _PermissionHooks, _DjangoModelForm):
-    """Custom `BaseModelForm` with `get_initial` and `on_valid` support."""
+class BaseModelForm(FormKwargsHook, _PermissionHooks, _InvalidHook, _DjangoModelForm):
+    """Custom `BaseModelForm` with `get_initial`, `on_valid` and `on_invalid`."""
 
     _hooks_refused: ClassVar[bool] = True
     """Whether the class refused its async hooks, so registration skips them."""

@@ -4,17 +4,12 @@ from django import forms as django_forms
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import AbstractBaseUser, AnonymousUser
 from django.db.models import QuerySet
-from django.http import (
-    HttpRequest,
-    HttpResponse,
-    HttpResponseBadRequest,
-    HttpResponseRedirect,
-)
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 
 from kanban.deps import CARD_PARAM, DCard
 from kanban.models import Board, Card, Column
 from kanban.services import (
-    ColumnFullError,
+    WIP_LIMIT_REACHED,
     add_column,
     create_card,
     move_card,
@@ -30,7 +25,6 @@ from next.urls import page_reverse, with_query
 
 BOARD_PAGE = "board/[int:board]"
 BOARD_SETTINGS_PAGE = "board/[int:board]/settings"
-WIP_LIMIT_REACHED = "Column has reached its WIP limit."
 
 
 class MoveCardForm(Form):
@@ -130,18 +124,16 @@ class CreateCardForm(Form):
         return cleaned
 
     def on_valid(self, request: HttpRequest) -> HttpResponse:
-        """Append the card through the service, which rechecks the limit under lock."""
+        """Append the card through the service, which rechecks the limit under lock.
+
+        A `ValidationError` of the service re-renders the form with its message.
+        """
         column = self.cleaned_data["column"]
-        try:
-            card = create_card(
-                column,
-                title=self.cleaned_data["title"],
-                body=self.cleaned_data.get("body", ""),
-            )
-        except ColumnFullError:
-            return HttpResponseBadRequest(
-                WIP_LIMIT_REACHED, content_type="text/plain; charset=utf-8"
-            )
+        card = create_card(
+            column,
+            title=self.cleaned_data["title"],
+            body=self.cleaned_data.get("body", ""),
+        )
         # The redirect names the new row as move_card does, so a fetch learns the id.
         return HttpResponseRedirect(
             with_query(page_reverse(BOARD_PAGE, board=column.board_id), created=card.pk)
