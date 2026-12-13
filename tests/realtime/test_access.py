@@ -3,6 +3,7 @@ import math
 import os
 import threading
 from collections.abc import Iterator
+from concurrent.futures import Future
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
@@ -21,6 +22,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from next.identity import session_user, stored_session
+from next.realtime import access as access_module
 from next.realtime.access import Access, AccessCheck, Liveness, _Request
 from next.realtime.limits import heartbeat_seconds
 from next.realtime.pool import run_detached
@@ -739,6 +741,52 @@ def test_a_check_reports_when_it_falls_due(clock: ServerClock) -> None:
     assert check.check() is Access.GRANTED
     assert check.verdict is Access.GRANTED
     assert check.due_in() == 4
+
+
+class _HeldPool:
+    def __init__(self) -> None:
+        self.answers: list[Future[object]] = []
+
+    def submit(self, fn, /, *args, **kwargs) -> Future[object]:
+        answer: Future[object] = Future()
+        self.answers.append(answer)
+        return answer
+
+
+async def test_a_cancelled_caller_leaves_the_shared_read_to_the_others(
+    clock: ServerClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _HeldPool()
+    monkeypatch.setattr(access_module, "worker_pool", pool)
+    cache = Liveness()
+    first = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    second = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    [answer] = pool.answers
+    assert not answer.cancelled()
+    answer.set_result(None)
+    assert await second is None
+
+
+async def test_a_read_cancelled_on_the_pool_is_read_again(
+    clock: ServerClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pool = _HeldPool()
+    monkeypatch.setattr(access_module, "worker_pool", pool)
+    cache = Liveness()
+    waiting = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    await asyncio.sleep(0)
+    pool.answers[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    retry = asyncio.ensure_future(cache.aload(_read("k", _gone, clock)))
+    await asyncio.sleep(0)
+    pool.answers[1].set_result(None)
+    assert await retry is None
+    assert len(pool.answers) == 2
 
 
 def test_a_failed_read_the_cache_already_dropped_is_left_alone(

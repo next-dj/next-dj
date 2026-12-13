@@ -67,9 +67,12 @@ class Liveness:
         return _live(held, held.answer.result())
 
     async def aload(self, read: "_Request") -> Live:
-        """Return the liveness a request asks for, awaiting a due read off the loop."""
+        """Return the liveness a request asks for, awaiting a due read off the loop.
+
+        The shield keeps a cancelled caller from cancelling the read others share.
+        """
         held = self._claim(read)
-        return _live(held, await asyncio.wrap_future(held.answer))
+        return _live(held, await asyncio.shield(asyncio.wrap_future(held.answer)))
 
     def _claim(self, read: "_Request") -> _Read:
         """Return the read to wait on, starting one on the worker pool if none is fresh.
@@ -89,8 +92,8 @@ class Liveness:
         return held
 
     def _settled(self, key: tuple[type, str], held: _Read, _done: object) -> None:
-        """Drop a read that failed, so the next caller reads the store again."""
-        if held.answer.exception() is None:
+        """Drop a read that failed or was cancelled, so the next caller reads again."""
+        if not held.answer.cancelled() and held.answer.exception() is None:
             return
         with self._lock:
             if self._reads.get(key) is held:
