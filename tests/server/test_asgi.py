@@ -103,7 +103,8 @@ class TestAsgiServer:
         assert speaks_websocket() is True
 
     def test_no_library_speaks_no_websocket(self, monkeypatch) -> None:
-        monkeypatch.setattr(asgi.importlib.util, "find_spec", lambda _: None)
+        monkeypatch.setitem(sys.modules, "websockets", None)
+        monkeypatch.setitem(sys.modules, "wsproto", None)
         assert speaks_websocket() is False
 
 

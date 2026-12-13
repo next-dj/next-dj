@@ -1,9 +1,10 @@
+import sys
 from unittest.mock import patch
 
 import pytest
 from django.test import override_settings
 
-from next.server import asgi, checks
+from next.server import checks
 from next.server.checks import check_dev_server
 from next.testing import override_next_settings
 from tests.support import check_ids
@@ -34,10 +35,10 @@ class TestRunserverOverrideOrderCheck:
 
     @staticmethod
     def _ids(apps_list: list[str], *, uvicorn: bool = True) -> list[str]:
-        spec = object() if uvicorn else None
+        missing = {} if uvicorn else {"uvicorn": None}
         with (
             override_settings(INSTALLED_APPS=apps_list),
-            patch.object(asgi.importlib.util, "find_spec", return_value=spec),
+            patch.dict(sys.modules, missing),
         ):
             return check_ids(checks.check_runserver_override_order(app_configs=None))
 
@@ -60,10 +61,7 @@ class TestRunserverOverrideOrderCheck:
         assert self._ids(apps_list, uvicorn=False) == []
 
     def test_any_app_above_next_with_a_runserver_emits_a_warning(self) -> None:
-        with (
-            patch.object(checks, "get_commands", return_value={"runserver": "daphne"}),
-            patch.object(asgi.importlib.util, "find_spec", return_value=object()),
-        ):
+        with patch.object(checks, "get_commands", return_value={"runserver": "daphne"}):
             messages = checks.check_runserver_override_order(app_configs=None)
         assert check_ids(messages) == ["next.server.W001"]
         assert "daphne" in messages[0].msg
