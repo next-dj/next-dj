@@ -732,7 +732,6 @@ class TestDriveUnderServerLoop:
                 drive(slow)
             except asyncio.CancelledError:
                 outcome.append("cancelled")
-                raise
 
         async def server() -> None:
             async with ThreadSensitiveContext():
@@ -742,17 +741,16 @@ class TestDriveUnderServerLoop:
                 with pytest.raises(asyncio.CancelledError):
                     await request
 
-        # The loop reports the unread cancel of asgiref once its future is collected.
-        reported: list[BaseException] = []
+        reported: list[dict[str, object]] = []
         with asyncio.Runner() as runner:
             runner.get_loop().set_exception_handler(
-                lambda _loop, context: reported.append(context["exception"])
+                lambda _loop, context: reported.append(context)
             )
             runner.run(server())
         view_ident, *rest = outcome
         assert rest == ["cancelled"]
         assert cleanup == [view_ident]
-        assert {type(error) for error in reported} <= {asyncio.CancelledError}
+        assert reported == []
 
 
 class TestDriveUnderDjangoHandlers:

@@ -139,7 +139,7 @@ A visit
 ~~~~~~~
 
 ``router.ts`` owns plain same-origin links and GET forms, under the default scope only those whose URL the route table of ``routes.ts`` names as a page.
-The table loads once at boot from the URL in ``$router.routes``, and until then the router owns no URL.
+The table loads once at boot from the URL in ``$router.routes``, and ``decide`` holds an activation that arrives earlier until the table settles, then visits it in place or calls ``host.assign``.
 ``isPage`` decodes the path, refuses one past 512 characters or holding a control character, cuts the script prefix, and lets the first row that matches decide, reading the path again with a slash while the table says the server appends one.
 
 It sends the request with the layouts on screen and reads the envelope.

@@ -30,7 +30,7 @@ from next.deps.runner import batch_scope
 from next.deps.scope import RequestScope
 from next.diagnostics import degraded, watch_degraded
 from next.pages.responses import mark_shared_render
-from next.testing import capture_signals
+from next.testing import capture_signals, of_request
 from tests.support.boundaries import make_call, make_job, open_session
 from tests.support.waits import WAIT
 
@@ -312,7 +312,9 @@ class TestStreamFacts:
     def _placed(
         session: ResponseJobs, source: StreamSource
     ) -> tuple[ResponseJobs, list[str]]:
-        with capture_signals(boundary_settled) as recorder:
+        with capture_signals(
+            boundary_settled, where=of_request(source.request)
+        ) as recorder:
             list(source.run())
         return session, [str(event.kwargs["reason"]) for event in recorder]
 

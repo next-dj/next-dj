@@ -3,8 +3,8 @@ import warnings
 
 import pytest
 from django.conf import settings
-from pytest_django.live_server_helper import LiveServer
 
+from e2e_support.server import LiveAsgiServer
 from e2e_support.settings import CONTEXT_ARGS
 
 
@@ -52,9 +52,9 @@ def django_db_modify_db_settings(tmp_path_factory: pytest.TempPathFactory) -> No
 
 
 @pytest.fixture(scope="session")
-def base_url(live_server: LiveServer) -> str:
+def base_url(server: LiveAsgiServer) -> str:
     """Point playwright at the live server instead of pytest-base-url's default."""
-    return live_server.url
+    return server.url
 
 
 @pytest.fixture(scope="session")

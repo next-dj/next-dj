@@ -213,9 +213,15 @@ def tick(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> lis
 
 @pytest.fixture(autouse=True)
 def _reload_next_framework_settings_after_test() -> Generator[None, None, None]:
-    """Reload the global ``next_framework_settings`` after each test (teardown only)."""
+    """Reload the framework settings after the test, then stop the background loop.
+
+    The reload joins the defer pools first, so no late job of theirs starts the loop.
+    """
     yield
-    next_framework_settings.reload()
+    try:
+        next_framework_settings.reload()
+    finally:
+        background_loop.stop()
 
 
 @pytest.fixture(autouse=True)
@@ -527,15 +533,6 @@ def fresh_transaction_declarations() -> Generator[None, None, None]:
 def layout_pages(tmp_path: Path) -> dict[str, Path]:
     """Write a page tree under two layouts and return its `page.py` files by name."""
     return layout_tree(tmp_path / "pages")
-
-
-@pytest.fixture(autouse=True)
-def _stopped_background_loop() -> Iterator[None]:
-    """Join the process loop a test started, so the next test starts without it."""
-    before = background_loop.current()
-    yield
-    if background_loop.current() is not before:
-        background_loop.stop()
 
 
 @pytest.fixture()

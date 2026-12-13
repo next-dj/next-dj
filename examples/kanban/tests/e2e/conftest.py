@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator
 
 import pytest
 from e2e_support.browser import wait_for_runtime
-from e2e_support.server import serve_realtime
+from e2e_support.server import DrainedServers
 from e2e_support.suite import (
     base_url,
     browser_context_args,
@@ -36,11 +36,9 @@ def fresh_broker() -> Iterator[None]:
 
 
 @pytest.fixture()
-def asgi_server(
-    request: pytest.FixtureRequest, transactional_db: None
-) -> Iterator[str]:
+def asgi_server(drained_servers: DrainedServers) -> Iterator[str]:
     """Serve the realtime-wrapped app under uvicorn, so boards negotiate a WebSocket."""
-    with serve_realtime(request) as server:
+    with drained_servers.realtime() as server:
         yield server.url
 
 

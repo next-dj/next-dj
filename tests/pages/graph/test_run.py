@@ -39,6 +39,7 @@ from tests.support.graphs import (
     register_two,
     run_graph,
 )
+from tests.support.waits import WAIT
 
 
 _READING_FACTORY = Depends(lambda a: a)
@@ -200,7 +201,7 @@ class TestParallel:
             return 2
 
         def three() -> bool:
-            return reached.wait(1)
+            return reached.wait(WAIT)
 
         register_two(registry, one, two)
         registry.register_context(LEAF, "three", three)
@@ -299,7 +300,7 @@ class TestParallel:
 
         async def b_slow() -> int:
             try:
-                await asyncio.sleep(1)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancelled.append("b")
                 raise
@@ -510,7 +511,7 @@ class TestParallel:
 
         async def a_slow() -> int:
             try:
-                await asyncio.sleep(1)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
                 cancelled.append("a")
                 raise

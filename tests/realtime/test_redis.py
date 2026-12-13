@@ -470,9 +470,38 @@ async def test_redis_feed_close_fails_the_listens_still_waiting(clients) -> None
     await feed.aclose()
     with pytest.raises(BrokerConnectionError, match="closed"):
         await listening
+    with pytest.raises(BrokerConnectionError, match="closed"):
+        await feed.listen(("b",))
     await feed.unlisten(("a",))
-    pubsub.unsubscribe.assert_awaited_once_with("next:topic:a")
+    pubsub.subscribe.assert_awaited_once_with("next:topic:a", "next:topic:a")
+    pubsub.unsubscribe.assert_not_awaited()
     pubsub.aclose.assert_awaited_once_with()
+
+
+async def test_redis_feed_close_waits_for_the_subscribe_opening_its_connection(
+    clients,
+) -> None:
+    opened = asyncio.Event()
+    order: list[str] = []
+
+    async def subscribe(*channels: str) -> None:
+        await opened.wait()
+        order.append("subscribe")
+
+    pubsub = AsyncMock(spec=redis.asyncio.client.PubSub)
+    pubsub.subscribe.side_effect = subscribe
+    pubsub.aclose.side_effect = lambda: order.append("aclose")
+    feed = _feed(RedisBroker(), pubsub)
+    listening = asyncio.ensure_future(feed.listen(("a",)))
+    await until_loop(lambda: pubsub.subscribe.await_count == 1)
+    closing = asyncio.ensure_future(feed.aclose())
+    await asyncio.sleep(0)
+    assert order == []
+    opened.set()
+    await closing
+    assert order == ["subscribe", "aclose"]
+    with pytest.raises(BrokerConnectionError, match="closed"):
+        await listening
 
 
 def test_redis_sync_subscription_reconnect_raises_connection_error(

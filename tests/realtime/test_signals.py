@@ -735,17 +735,20 @@ class TestPooledSend:
         barrier = threading.Barrier(2, timeout=5)
         threads: list[int] = []
 
+        class Stream:
+            pass
+
         def receiver(**_kwargs: object) -> None:
             barrier.wait()
             threads.append(threading.get_ident())
 
-        first = StreamLifecycle(object(), "ws")
-        second = StreamLifecycle(object(), "ws")
-        stream_subscribed.connect(receiver, weak=False)
+        first = StreamLifecycle(Stream(), "ws")
+        second = StreamLifecycle(Stream(), "ws")
+        stream_subscribed.connect(receiver, sender=Stream, weak=False)
         try:
             await asyncio.gather(first.aopen(("room:1",)), second.aopen(("room:2",)))
         finally:
-            stream_subscribed.disconnect(receiver)
+            stream_subscribed.disconnect(receiver, sender=Stream)
         assert len(set(threads)) == 2
         assert threading.get_ident() not in threads
 

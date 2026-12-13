@@ -20,6 +20,7 @@ from next.defer.policy import open_streams
 from next.defer.signals import page_stream_closed
 from next.lifecycle import lifecycle
 from next.partial.signals import sse_stream_closed
+from next.realtime.pool import handler_pool
 from next.realtime.signals import stream_unsubscribed
 from next.urls.signals import routes_reloaded
 from tests.support.waits import WAIT
@@ -53,10 +54,11 @@ class Snapshot:
     sources: tuple[str, ...]
     receivers: frozenset[tuple[str, str]]
     streams: int
+    claims: int
 
 
 def snapshot() -> Snapshot:
-    """Record the settings, the ports, the participants, the sources, the open streams.
+    """Record the settings, ports, participants, sources, streams and pool claims.
 
     The copy catches a test that edits the framework mapping in place.
     """
@@ -80,7 +82,14 @@ def snapshot() -> Snapshot:
     participants = tuple((item.name, type(item)) for item in lifecycle)
     named = tuple(source.name for source in sources())
     return Snapshot(
-        values, framework, slots, participants, named, _receivers(), open_streams.open
+        values,
+        framework,
+        slots,
+        participants,
+        named,
+        _receivers(),
+        open_streams.open,
+        handler_pool.busy,
     )
 
 
@@ -183,4 +192,6 @@ def leaked(before: Snapshot, after: Snapshot) -> list[str]:
     )
     if before.streams != after.streams:
         found.append("next.defer.policy.open_streams")
+    if before.claims != after.claims:
+        found.append("next.realtime.pool.handler_pool.busy")
     return found

@@ -471,12 +471,83 @@ describe("the pages scope", () => {
     expect(calls.map((call) => call.url)).toEqual([at(ROUTES)]);
   });
 
-  it("leaves every link to the browser until the table loads", () => {
-    const [reply] = held();
+  const SLOTTED =
+    `<!--nx:s L1 S1--><main><h1>Home</h1>${LINKS}` +
+    '<form id="form" action="/b/"><input name="q" value="1"></form>' +
+    "</main><!--/nx:s L1 S1-->";
+
+  const byId = (id: string): Element => document.getElementById(id)!;
+
+  // Boot with the table held back, released with the answer a case gives it.
+  function loading() {
+    const [reply, release] = held();
     serve(reply);
-    setup({ router: PAGES, page: LINKS });
-    expect(click(document.getElementById("page")!)).toBe(false);
+    return { ...setup({ router: PAGES, page: SLOTTED }), release };
+  }
+
+  it.each([
+    ["a page link soft", () => click(byId("page")), table, [at("/b/")], [], "B"],
+    [
+      "a GET form to a page soft",
+      () => submit(byId("form")),
+      table,
+      [at("/b/?q=1")],
+      [],
+      "B",
+    ],
+    [
+      "a link to a route that is no page hard",
+      () => click(byId("plain")),
+      table,
+      [],
+      [at("/accounts/logout/")],
+      "Home",
+    ],
+    [
+      "a page link hard when the table fails",
+      () => click(byId("page")),
+      () => new Response("nope", { status: 500 }),
+      [],
+      [at("/b/")],
+      "Home",
+    ],
+  ])(
+    "holds %s until the table loads",
+    async (_name, activate, reply, requested, assigned, shown) => {
+      const { host, release } = loading();
+      expect(activate()).toBe(true);
+      expect(calls).toHaveLength(1);
+      release(reply());
+      await vi.waitFor(() =>
+        expect([
+          calls.slice(1).map((call) => call.url),
+          host.assigned,
+          heading(),
+        ]).toEqual([requested, assigned, shown]),
+      );
+    },
+  );
+
+  it.each([
+    ["a modified click", { ctrlKey: true }],
+    ["a middle click", { button: 1 }],
+  ])("leaves %s to the browser while the table loads", async (_name, init) => {
+    const { host, seams, release } = loading();
+    expect(click(byId("page"), init)).toBe(false);
+    release(table());
+    await vi.waitFor(() => expect(seams.owned(new URL(at("/b/")))).toBe(true));
     expect(calls).toHaveLength(1);
+    expect(host.assigned).toEqual([]);
+  });
+
+  it("visits only the latest of the clicks that waited for the table", async () => {
+    const { host, release } = loading();
+    expect(click(byId("page"))).toBe(true);
+    expect(click(byId("bare"))).toBe(true);
+    release(table());
+    await vi.waitFor(() => expect(heading()).toBe("B"));
+    expect(calls.slice(1).map((call) => call.url)).toEqual([at("/c")]);
+    expect(host.assigned).toEqual([]);
   });
 
   it("visits a page of the table soft", async () => {

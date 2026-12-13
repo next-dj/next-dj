@@ -1,6 +1,7 @@
 import pytest
 from django.core.signals import setting_changed
 
+from next.realtime.pool import handler_pool
 from tests.support.leaks import leaked, snapshot
 from tests.support.state import Rule, Unit, framework_state, scan
 
@@ -271,7 +272,7 @@ class TestReport:
 
 
 class TestLeakGuard:
-    """The leak guard names a test that unwires a source from its signal."""
+    """The leak guard names a test that unwires a source or holds a pool thread."""
 
     def test_a_disconnected_settings_receiver_is_named(self) -> None:
         uid = "next.conf.settings.reload_on_setting_changed"
@@ -285,4 +286,14 @@ class TestLeakGuard:
             setting_changed.receivers = held
             setting_changed.sender_receivers_cache.clear()
         assert found == [f"the {uid} receiver of setting_changed"]
+        assert leaked(before, snapshot()) == []
+
+    async def test_a_held_handler_thread_is_named(self) -> None:
+        before = snapshot()
+        thread = await handler_pool.claim()
+        try:
+            found = leaked(before, snapshot())
+        finally:
+            thread.give()
+        assert found == ["next.realtime.pool.handler_pool.busy"]
         assert leaked(before, snapshot()) == []

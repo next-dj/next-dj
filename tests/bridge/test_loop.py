@@ -237,10 +237,12 @@ class TestBackgroundLoop:
         self, loop_owner, caplog: pytest.LogCaptureFixture
     ) -> None:
         loop = loop_owner.get()
+        thread = asyncio.run_coroutine_threadsafe(_loop_thread(), loop).result(WAIT)
         loop_owner.call_soon(fail)
         future = asyncio.run_coroutine_threadsafe(asyncio.sleep(0, "done"), loop)
         assert future.result(WAIT) == "done"
-        reports = [r for r in caplog.records if r.name == "next.bridge"]
+        own = [r for r in caplog.records if r.thread == thread.ident]
+        reports = [r for r in own if r.name == "next.bridge"]
         assert len(reports) == 1
         message = reports[0].getMessage()
         assert message.startswith("Exception in callback fail()")
@@ -248,9 +250,7 @@ class TestBackgroundLoop:
         assert reports[0].exc_info is not None
         assert reports[0].exc_info[0] is ValueError
         assert not [
-            r
-            for r in caplog.records
-            if r.name == "asyncio" and "fail()" in r.getMessage()
+            r for r in own if r.name == "asyncio" and "fail()" in r.getMessage()
         ]
 
     def test_the_package_logger_leaves_the_asyncio_logger_unfiltered(self) -> None:

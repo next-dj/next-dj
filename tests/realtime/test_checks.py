@@ -1,5 +1,5 @@
-import importlib.util
 import math
+import sys
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -137,7 +137,7 @@ def test_check_reports_invalid_broker_and_options_shapes() -> None:
 
 
 def test_check_reports_missing_redis_extra(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setitem(sys.modules, "redis", None)
     config = {"REALTIME": {"BROKER": {"BACKEND": "next.realtime.RedisBroker"}}}
     with override_settings(NEXT_FRAMEWORK=config):
         assert {message.id for message in check_realtime_settings()} == {

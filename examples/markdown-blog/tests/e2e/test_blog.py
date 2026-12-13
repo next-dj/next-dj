@@ -177,8 +177,8 @@ def test_only_a_post_opened_as_a_document_greets_the_reader(
     expect(page).to_have_url(f"{base_url}/posts/hello-world/")
     expect(page.locator("article header h1")).to_have_text("Hello, world")
     expect(page.locator(f"{BODY} pre code")).to_have_count(1)
-    expect(page.locator(LANDING)).to_have_count(0)
     assert_same_document(page)
+    expect(page.locator(LANDING)).to_have_count(0)
 
 
 def serve_tall(route: Route) -> None:
