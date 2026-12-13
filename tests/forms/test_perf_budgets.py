@@ -111,16 +111,17 @@ class TestWizardStorageRoundTripBudgets:
     def test_final_step_submit_budget(
         self, client_no_csrf, counting_wizard_backend
     ) -> None:
-        """Finalisation pays one load, one save, one claim, and one clear."""
+        """Finalisation pays one load, one claim and one clear, and stores nothing."""
         _post_step(client_no_csrf, "budget_wizard", "identity", {"name": "Ada"})
         counting_wizard_backend.reset_counts()
         resp = _post_step(client_no_csrf, "budget_wizard", "scope", {"scope": "ops"})
         assert resp.status_code == 302
         assert resp.url == "/thanks/"
-        assert counting_wizard_backend.saves == 1
-        # The order check, the save and the revalidation share one load.
+        assert counting_wizard_backend.saves == 0
+        # The order check and the revalidation share one load.
         assert counting_wizard_backend.loads == 1
         assert counting_wizard_backend.claims == 1
+        assert counting_wizard_backend.releases == 0
         assert counting_wizard_backend.clears == 1
 
     def test_invalid_step_rerender_budget(

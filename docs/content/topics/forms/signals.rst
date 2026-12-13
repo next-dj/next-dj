@@ -75,7 +75,8 @@ action_dispatched
 -----------------
 
 Fires after a handler runs and the response has been coerced.
-It also fires once per valid wizard step.
+It also fires once per stored wizard step and once for the last step of a completed run.
+A refusal through ``ValidationError`` sends nothing, and neither does a last step that redirects to a missing step or loses the completion claim.
 A step advance runs no handler and reports ``duration_ms`` as ``0.0``, and the finalising step times the ``done`` call.
 The sender is ``FormActionDispatch``.
 
@@ -138,6 +139,7 @@ form_validation_failed
 ----------------------
 
 Fires when the bound form fails validation during dispatch.
+It also fires once for a refusal, a :class:`~django.core.exceptions.ValidationError` raised from the body of a handler, an ``on_valid``, or a wizard ``done``, after the action transaction rolled back, with the counts read off the form the refusal's errors landed on, see :ref:`topics-forms-actions-refusal`.
 The sender is ``FormActionDispatch``.
 
 The payload carries ``action_name``, ``uid``, ``request``, ``error_count``, and ``field_names``.
@@ -197,7 +199,8 @@ The payload carries ``step``, ``cleaned_data``, ``uid``, and ``request``.
    def log_step(sender, *, step, cleaned_data, **kwargs) -> None:
        logger.info("step %s submitted for %s", step, sender.__name__)
 
-The signal fires once per validated step, so a multi-step submission emits one event per step.
+The signal fires once per stored step, and for the last step once the run completes, so a finished wizard emits one event per step.
+A last step that does not finish the run, because it redirects to a missing step, loses the completion claim, or is refused, sends no event.
 Connect without ``sender`` to observe every wizard and read the class from the ``sender`` argument.
 
 .. _topics-forms-signals-wizard-completed:
@@ -205,7 +208,7 @@ Connect without ``sender`` to observe every wizard and read the class from the `
 wizard_completed
 ----------------
 
-Fires after the wizard ``done`` method runs for the final step and its response shapes below HTTP 400.
+Fires once the wizard ``done`` method returned for the final step and the action transaction committed, whatever status its response carries.
 The sender is the wizard class, so a receiver connected with ``sender=MyWizard`` fires for that wizard only.
 
 The payload carries ``cleaned_data``, ``uid``, and ``request``.
@@ -222,8 +225,8 @@ The payload carries ``cleaned_data``, ``uid``, and ``request``.
    def log_completion(sender, *, cleaned_data, **kwargs) -> None:
        logger.info("wizard %s completed", sender.__name__)
 
-The signal fires once per completed wizard, after ``done`` returns a success response.
-An error response from ``done``, status 400 or above, skips the signal and keeps the saved drafts for retry.
+The signal fires once per completed wizard, together with the clearing of its drafts.
+A refusal through ``ValidationError``, an exception raised from ``done``, and a failed commit skip the signal and keep the saved drafts for a retry, see :ref:`topics-forms-wizard-refusal`.
 
 .. _topics-forms-signals-form-access-denied:
 

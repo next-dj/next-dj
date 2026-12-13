@@ -1,6 +1,6 @@
 """Wizard drafts, the one codec every backend stores them by, and the bundled backends.
 
-A draft keeps the posted data of each step, so a completion revalidates every step.
+A draft keeps the posted data of each step another step follows, never the last one.
 """
 
 import secrets
@@ -198,6 +198,15 @@ class FormWizardBackend(ABC):
         """Take the completion of the run of `draft` at its version, once in all."""
 
     @abstractmethod
+    def release(
+        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
+    ) -> None:
+        """Give back the claim `claim` took on `draft`, so a retry of its version wins.
+
+        A claim that rolls back with the action transaction has nothing to give back.
+        """
+
+    @abstractmethod
     def clear(self, request: "HttpRequest", storage_id: str, run: str) -> None:
         """Drop the stored draft of `run`, keeping one a later run started."""
 
@@ -312,12 +321,25 @@ class _DraftTable(FormWizardBackend):
         self, request: "HttpRequest", storage_id: str, draft: WizardDraft
     ) -> bool:
         """Add the claim key of the run at its version, which only one caller adds."""
+        key = self._claim_key(request, storage_id, draft)
+        return bool(self._cache().add(key, value=True, timeout=self._max_age()))
+
+    @override
+    def release(
+        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
+    ) -> None:
+        """Delete the claim key of the run at its version."""
+        self._cache().delete(self._claim_key(request, storage_id, draft))
+
+    def _claim_key(
+        self, request: "HttpRequest", storage_id: str, draft: WizardDraft
+    ) -> str:
+        """Return the cache key that claims the run of `draft` at its version."""
         session_key = _session_key(request, create=True)
         if not session_key:
             raise _no_sessions(self)
         run = f"{draft.run}:{draft.version}"
-        key = f"next_wizard:claim:{session_key}:{storage_id}:{run}"
-        return bool(self._cache().add(key, value=True, timeout=self._max_age()))
+        return f"next_wizard:claim:{session_key}:{storage_id}:{run}"
 
     @override
     def clear(self, request: "HttpRequest", storage_id: str, run: str) -> None:

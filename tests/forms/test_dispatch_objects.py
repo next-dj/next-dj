@@ -200,6 +200,7 @@ class TestUnboundObjectOnDispatch:
 _EDIT_PAGE = """
 from django import forms
 from django.contrib.auth.models import Group
+from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 
 from next import context
@@ -236,6 +237,13 @@ class GroupEditForm(ModelForm):
 def update_group(form: GroupEditForm) -> HttpResponse:
     form.save()
     return HttpResponse(form.instance.name)
+
+
+@action("group_refuse", form_class=GroupEditForm)
+def refuse_group(group: DObject[Group]) -> HttpResponse:
+    group.name = "t:changed"
+    group.save()
+    raise ValidationError("Taken")
 """
 
 
@@ -251,19 +259,32 @@ def edit_page(tmp_path: Path, scoped_models: None) -> Generator[None, None, None
 @pytest.mark.django_db()
 @pytest.mark.usefixtures("edit_page")
 class TestInvalidModelFormRerender:
-    """An invalid `ModelForm` re-renders its origin over rows it never touched."""
+    """An invalid or refused `ModelForm` re-renders its origin over the stored row."""
 
     @pytest.mark.parametrize("partial", [False, True], ids=["full", "partial"])
-    def test_the_page_shows_the_stored_row(self, *, partial: bool) -> None:
+    @pytest.mark.parametrize(
+        ("action", "data"),
+        [
+            pytest.param("group_edit", {"name": "t:new"}, id="invalid"),
+            pytest.param(
+                "group_refuse", {"name": "t:new", "confirm": "y"}, id="refused"
+            ),
+        ],
+    )
+    def test_the_page_shows_the_stored_row(
+        self, action: str, data: dict[str, str], *, partial: bool
+    ) -> None:
         group = Group.objects.create(name="t:old")
         response = NextClient().post_action(
-            "group_edit", {"name": "t:new"}, origin=f"/{group.pk}/", partial=partial
+            action, data, origin=f"/{group.pk}/", partial=partial
         )
         assert response.status_code == 200
         assert response["X-Next-Form"] == "invalid"
         html = response.content.decode()
         assert "<h1>t:old</h1>" in html
         assert "t:new" not in html
+        assert "t:changed" not in html
+        assert Group.objects.get(pk=group.pk).name == "t:old"
 
     def test_a_valid_post_saves_through_the_shared_row(self) -> None:
         group = Group.objects.create(name="t:old")

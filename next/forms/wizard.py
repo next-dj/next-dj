@@ -181,6 +181,7 @@ class FormWizard:
         self._steps_cache: list[tuple[str, type[DjangoForm]]] | None = None
         self._step_map_cache: dict[str, type[DjangoForm]] | None = None
         self._resolving = False
+        self._held: tuple[str, DjangoForm] | None = None
 
     @classmethod
     def _meta(cls) -> object:
@@ -223,10 +224,14 @@ class FormWizard:
 
     def _hold(self, draft: WizardDraft) -> None:
         """Take `draft` as the current one, so every derived answer is read again."""
-        _request_drafts(self.request)[self.storage_id] = draft
-        self._draft = draft
+        self._take(draft)
         self._cleaned = {}
         self._invalidate_step_caches()
+
+    def _take(self, draft: WizardDraft) -> None:
+        """Take `draft` as the current one, keeping the answers it cannot change."""
+        _request_drafts(self.request)[self.storage_id] = draft
+        self._draft = draft
 
     def _stored_class(self, step: str) -> "type[DjangoForm] | None":
         """Return the form class of `step`, the declared one while `get_steps` runs.
@@ -246,12 +251,19 @@ class FormWizard:
         posted = MultiValueDict({name: list(values) for name, values in data.items()})
         return form_class(posted, **self.get_form_kwargs(step))
 
+    def _held_step(self) -> str | None:
+        """Return the name of the step this request holds, `None` for none."""
+        return None if self._held is None else self._held[0]
+
     def get_cleaned_data_for_step(self, step: str) -> dict[str, Any] | None:
         """Return the revalidated cleaned data of `step`, `None` unstored or invalid.
 
         Each read binds the stored data afresh, so a row or a choice gone since fails.
         A hook of the step that reads the step itself while it binds reads no data.
+        The step this request holds reads its validated form, whatever storage holds.
         """
+        if self._held is not None and self._held[0] == step:
+            return dict(self._held[1].cleaned_data)
         if step not in self._cleaned:
             self._cleaned[step] = None
             form = self.bind_step(step)
@@ -263,31 +275,51 @@ class FormWizard:
         return None if held is None else dict(held)
 
     def get_all_cleaned_data(self) -> dict[str, Any]:
-        """Return the merged cleaned data of every live step that revalidates.
+        """Return the merged cleaned data of every listed step that revalidates.
 
-        Within `get_steps` no step is live yet, so every stored step merges.
+        Within `get_steps` no step is listed yet, so every stored and held step merges.
         """
-        names = list(self.draft.steps) if self._resolving else self.step_names()
+        names = self.completed_steps() if self._resolving else self.step_names()
         merged: dict[str, Any] = {}
         for name in names:
             merged.update(self.get_cleaned_data_for_step(name) or {})
         return merged
 
     def completed_steps(self) -> list[str]:
-        """Return the names of steps that already have stored data."""
-        return list(self.draft.steps)
+        """Return the steps with stored data, then the step this request holds."""
+        names = list(self.draft.steps)
+        held = self._held_step()
+        if held is not None and held not in names:
+            names.append(held)
+        return names
 
     def first_incomplete_step(self, before: str | None = None) -> str | None:
-        """Return the first step without stored data, only up to `before` when given.
+        """Return the first step without data, only up to `before` when given.
 
         The first step has nothing before it, so asking for it reads no storage.
         """
+        held = self._held_step()
         for name in self.step_names():
             if name == before:
                 return None
-            if name not in self.draft.steps:
+            if name not in self.draft.steps and name != held:
                 return name
         return None
+
+    def hold_step(self, step: str, form: "DjangoForm") -> None:
+        """Take the validated `form` as the data of `step` for the rest of the request.
+
+        Every read sees it, and the dispatcher stores it only when another step follows.
+        """
+        self._held = (step, form)
+        self._cleaned = {}
+        self._invalidate_step_caches()
+
+    def forget_held_step(self) -> None:
+        """Drop the step this request holds, so every read sees storage alone again."""
+        self._held = None
+        self._cleaned = {}
+        self._invalidate_step_caches()
 
     def save_step(self, step: str, data: StepData) -> bool:
         """Store the posted data of `step` as the next version of the draft.
@@ -297,7 +329,10 @@ class FormWizard:
         for _attempt in range(_SAVE_ATTEMPTS):
             draft = self.draft.with_step(step, data)
             if self._backend.save(self.request, self.storage_id, draft):
-                self._hold(draft)
+                if self._held_step() == step:
+                    self._take(draft)
+                else:
+                    self._hold(draft)
                 return True
             stored = self._backend.load(self.request, self.storage_id)
             self._hold(WizardDraft.fresh() if stored is None else stored)
@@ -306,6 +341,10 @@ class FormWizard:
     def claim(self) -> bool:
         """Take the completion of this run at its version, True for one request only."""
         return self._backend.claim(self.request, self.storage_id, self.draft)
+
+    def release(self) -> None:
+        """Give back the claim of this run at its version, so a retry may finish it."""
+        self._backend.release(self.request, self.storage_id, self.draft)
 
     def clear_storage(self) -> None:
         """Drop the stored draft of this run through the backend."""
@@ -405,7 +444,10 @@ class FormWizard:
     def done(
         self, request: HttpRequest, cleaned_data: dict[str, Any]
     ) -> HttpResponseBase:
-        """Finalise the wizard after the last step. Subclasses must override."""
+        """Finalise the wizard after the last step. Subclasses must override.
+
+        It may take `form`, the last step form, and refuse with a `ValidationError`.
+        """
         msg = f"{type(self).__name__} must implement done(request, cleaned_data)."
         raise NotImplementedError(msg)
 

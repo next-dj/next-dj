@@ -106,7 +106,7 @@ Set ``NEXT_FRAMEWORK["FORM_AUTODISCOVER"] = False`` to disable the automatic imp
 Handling submissions
 --------------------
 
-Override ``on_valid`` to run code after the form passes validation, and declare ``get_initial`` as a classmethod to prepopulate the form before its first render.
+Override ``on_valid`` to run code after the form passes validation, ``on_invalid`` to answer a submission that fails it, and declare ``get_initial`` as a classmethod to prepopulate the form before its first render.
 Declare ``get_form_kwargs`` as a classmethod when the constructor needs further arguments, such as an ``instance`` the scope may see.
 The framework calls these hooks through the dependency injector, so each may declare any parameter the injector resolves.
 The default ``on_valid`` saves first on a ``ModelForm``, then follows ``Meta.success_url`` when it is declared and the origin page otherwise, with ``Meta.success_message`` queued as a flash message.
@@ -131,7 +131,7 @@ next.dj keeps the same set of decisions and moves them onto the form class itsel
      - ``on_valid``, a method on the form class
      - :doc:`actions`
    * - ``form_invalid(form)``
-     - Nothing to write, the dispatcher re-renders the origin page with the bound form and its errors
+     - Nothing to write, the dispatcher re-renders the origin page with the bound form and its errors, and ``on_invalid`` on the form class answers instead when it returns a value
      - :doc:`validation-rerender`
    * - ``success_url``
      - ``Meta.success_url``, which the default ``on_valid`` follows

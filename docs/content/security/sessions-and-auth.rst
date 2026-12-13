@@ -46,7 +46,8 @@ Where the framework writes to the session
 -----------------------------------------
 
 Two subsystems write, the multi-step ``FormWizard`` and the WebSocket ticket negotiation of realtime streams.
-The posted data of each step is persisted between requests so the flow can span several POSTs, and the store is a ``FormWizardBackend`` chosen through ``FORM_WIZARD_BACKEND``.
+The posted data of each step another step follows is persisted between requests so the flow can span several POSTs, and the store is a ``FormWizardBackend`` chosen through ``FORM_WIZARD_BACKEND``.
+The last step is never persisted, so what it collects stays inside the request that submits it.
 The dispatcher validates every step again from that data before ``done``, so a stored step never reaches ``done`` without passing its form.
 
 The bundled ``SessionFormWizardBackend`` writes one ``_next_wizard`` key into ``request.session``, a table of the visitor's drafts by storage id, capped at ``MAX_DRAFTS`` and pruned of drafts older than ``SESSION_COOKIE_AGE`` on every write.

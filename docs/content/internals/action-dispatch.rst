@@ -64,25 +64,34 @@ Pipeline
        ValidateOnly -- "no, form_class" --> Validate{"Form valid"}
        ValidateOnly -- "no, wizard_class" --> WizardValid{"Step valid"}
        Validate -- yes --> Handler["Run handler"]
-       Handler --> Response["Handler response"]
-       Handler --> ActionDispatched
-       Validate -- no --> Origin{"Origin resolves"}
+       Handler -- returns --> Response["Handler response"]
+       Handler -- returns --> ActionDispatched
+       Handler -- "raises ValidationError" --> Refused["Roll back, lay errors on the form"]
+       Refused --> FormFailed
+       Refused --> OnInvalid
+       Validate -- no --> OnInvalid{"on_invalid answers"}
+       OnInvalid -- "a response" --> HookResponse["Hook response"]
+       OnInvalid -- "None or no hook" --> Origin{"Origin resolves"}
        Origin -- no --> BadRequest["HTTP 400"]
        Origin -- yes --> ShareCache["Reuse dep cache on request"]
        ShareCache --> RenderOrigin["Render origin page"]
        RenderOrigin --> RerenderHTML["HTTP 200 with bound form"]
        Validate -- no --> FormFailed["form_validation_failed signal"]
-       WizardValid -- no --> Origin
+       WizardValid -- no --> OnInvalid
        WizardValid -- no --> FormFailed
-       WizardValid -- yes --> SaveStep["Save step draft"]
+       WizardValid -- yes --> StepsLeft{"Another step follows"}
+       StepsLeft -- yes --> SaveStep["Save step draft"]
        SaveStep --> StepSubmitted["wizard_step_submitted signal"]
-       SaveStep --> StepsLeft{"Steps remaining"}
-       StepsLeft -- yes --> Advance["HTTP 302 to next step"]
-       StepsLeft -- no --> Done["Run done with merged data"]
-       Done -- "status < 400" --> Completed["Clear drafts, wizard_completed signal"]
-       Done -- "status >= 400" --> KeepDrafts["Drafts kept for retry"]
+       SaveStep --> Advance["HTTP 302 to next step"]
+       StepsLeft -- "no, a step is missing" --> Gap["HTTP 302 to the missing step, input dropped"]
+       StepsLeft -- "no, every step held" --> Claim{"Claim the run"}
+       Claim -- lost --> FirstStep["HTTP 302 to the first step"]
+       Claim -- won --> Done["Run done with merged data and the last step form"]
+       Done -- "returns, commit" --> Completed["Clear drafts, wizard_step_submitted and wizard_completed signals"]
+       Done -- "raises ValidationError" --> Release["Release the claim, drafts kept"]
+       Release --> Refused
        Advance --> ActionDispatched
-       Done --> ActionDispatched
+       Completed --> ActionDispatched
 
 Modules
 -------
@@ -273,6 +282,12 @@ The transaction opens once they pass and wraps the form factory, ``get_initial``
 The checks on the bound row stay inside because the row they judge is the row the handler writes, and a ``select_for_update()`` in ``get_initial`` raises outside a transaction.
 A refusal inside the block is announced after the block exits, so a ``form_access_denied`` receiver never runs in a transaction its refusal rolls back.
 A rotation a tunneled action swallowed raises ``SessionRotationError`` before the block exits, so the block rolls back.
+The response is shaped once the block has exited, so an invalid re-render and the ``on_invalid`` hook run outside the transaction.
+
+A :class:`~django.core.exceptions.ValidationError` from the body of a handler, an ``on_valid``, or a wizard ``done`` leaves the block as a ``RefusalError`` of ``next.forms.dispatch.responses``, which carries the bound form, the error, and the wizard.
+The block rolls back, and the dispatcher catches the refusal after it.
+It drops the effects the success would have run, lays the errors on the form, drops the wizard step the request held, forgets every cached model row, sends ``form_validation_failed``, and answers the ``INVALID`` outcome.
+Effects owed on an exit by exception, the release of a won wizard claim, run after any exception leaves the block, a refusal included, and never on a normal exit.
 
 Validate-only short circuit
 ---------------------------
@@ -397,12 +412,12 @@ The forms subsystem sends the signals below.
 
 - ``action_registered`` fires at import time, once per registration when the registry stores the action target, and again for every declared action when the backends are rebuilt from a change to ``NEXT_FRAMEWORK``.
   The target is a handler, a form class, or a wizard class.
-- ``form_validation_failed`` fires at request time, once per failing submission, including a failing wizard step.
-- ``action_dispatched`` fires at request time, once per successful handler invocation and once per valid wizard step, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
+- ``form_validation_failed`` fires at request time, once per failing submission, including a failing wizard step and a refusal through ``ValidationError``.
+- ``action_dispatched`` fires at request time, once per successful handler invocation, once per stored wizard step, and once for the last step of a completed run, with the action name, the action uid, the live request, the bound form (``None`` for form-less actions), the URL kwargs, the handler duration, the response status, and the dispatch dependency cache in the payload.
   A wizard step advance runs no handler and reports ``duration_ms`` as ``0.0``.
-- ``wizard_step_submitted`` fires at request time after a wizard step validates, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
-- ``wizard_completed`` fires at request time after the wizard ``done`` method returns a response below HTTP 400, with the wizard class as the sender and the merged cleaned data in the payload.
-  An error response from ``done`` skips the signal and keeps the saved drafts.
+- ``wizard_step_submitted`` fires at request time after a wizard step validates and is stored, and for the last step once the run completes, with the wizard class as the sender and the step name plus a copy of its cleaned data in the payload.
+- ``wizard_completed`` fires at request time once the wizard ``done`` method returned and the action transaction committed, whatever status its response carries, with the wizard class as the sender and the merged cleaned data in the payload.
+  A refusal, an exception from ``done``, and a failed commit skip the signal and keep the saved drafts.
 - ``form_access_denied`` fires at request time when the admission of the owner or of the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path, with the action name, the action uid, the live request, the ``layer`` (``"page"``, ``"view"``, or ``"object"``), and the ``reason`` (``"raised"``, ``"denied"``, or ``"response"``) in the payload.
   A ``"page"`` denial is always ``"denied"``, for a refused rule and for a guard step that raised a 403.
 - ``form_backend_loaded`` fires once per ``FORM_ACTION_BACKENDS`` entry the loader turns into an instance, on first use and again on every rebuild a change to ``NEXT_FRAMEWORK`` triggers, and a skipped entry sends nothing.

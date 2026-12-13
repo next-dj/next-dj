@@ -46,7 +46,8 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``action_dispatched``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``form``, ``url_kwargs``, ``duration_ms``, ``response_status``, ``dep_cache``
-     - After an action handler runs and the response is coerced, and once per valid wizard step.
+     - After an action handler runs and the response is coerced, once per stored wizard step, and once for the last step of a completed run.
+       A refusal through ``ValidationError`` sends nothing.
        ``form`` is the bound form, or ``None`` for handler-only actions.
        ``duration_ms`` times the handler call and is ``0.0`` on a wizard step advance, which runs no handler.
        ``dep_cache`` is a copy of the dispatch dependency-injection cache.
@@ -207,7 +208,7 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``form_validation_failed``
      - ``FormActionDispatch``
      - ``action_name``, ``uid``, ``request``, ``error_count``, ``field_names``
-     - When the bound form fails validation during dispatch.
+     - When the bound form fails validation during dispatch, and once after the rollback of a refusal through ``ValidationError``.
    * - ``html_injected``
      - An ``AssetManager`` instance
      - ``html_before``, ``html_after``, ``collector``, ``placeholders_replaced``, ``injected_bytes``, ``request``
@@ -422,13 +423,13 @@ Each family owns its own signal rather than sharing one, so a receiver connected
    * - ``wizard_completed``
      - The wizard class
      - ``cleaned_data``, ``uid``, ``request``
-     - After the wizard ``done`` method runs for the final step and its response is below HTTP 400.
-       An error response from ``done`` skips the signal and keeps the saved drafts.
+     - Once the wizard ``done`` method returned for the final step and the action transaction committed, whatever status its response carries.
+       A refusal, an exception from ``done``, and a failed commit skip the signal and keep the saved drafts.
        ``cleaned_data`` is the merged mapping passed to ``done``.
    * - ``wizard_step_submitted``
      - The wizard class
      - ``step``, ``cleaned_data``, ``uid``, ``request``
-     - After a ``FormWizard`` step validates during dispatch.
+     - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
        ``cleaned_data`` is a copy of that step's validated data.
    * - ``zone_registered``
      - The compiled page template class

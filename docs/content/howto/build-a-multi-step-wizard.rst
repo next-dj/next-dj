@@ -89,6 +89,7 @@ The ``{% form %}`` tag publishes ``form`` for the current step and ``wizard`` fo
 
 A valid step saves its draft and advances, the final step calls ``done``, and an invalid step re-renders with errors.
 Per-step drafts persist through the configured wizard backend (see :doc:`/content/topics/forms/wizard-backend`).
+The final step is never stored, so it renders empty whenever the visitor reaches it, and a field that should not sit in the session, such as an upload or a secret, belongs on it.
 A back link or a progress indicator builds on ``wizard.goto`` and ``wizard.step_names``, see the wizard template API in :doc:`/content/topics/forms/wizard`.
 
 Finalise the wizard
@@ -99,6 +100,33 @@ The ``create`` call in the wizard above is the whole finaliser.
 ``done`` redirects to a result page rather than back to the wizard, because a successful finish clears the stored drafts and the wizard route would render an emptied final step.
 The result page here is the per-request audit page of the ``audit-forms`` example, and any routed page outside the ``[step]`` segment works.
 :doc:`/content/topics/forms/wizard` documents the ``done`` contract, its return-value coercion, and the idempotency requirement.
+
+Refuse a run that cannot finish
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A rule the step forms cannot check alone, such as one open request per person and project, refuses from ``done`` with a :class:`~django.core.exceptions.ValidationError`.
+
+.. code-block:: python
+   :caption: access/pages/request/[step]/page.py, the finaliser with a refusal
+
+   from django.core.exceptions import ValidationError
+
+   class AccessRequestWizard(FormWizard):
+       ...
+
+       def done(self, request: HttpRequest, cleaned_data: dict[str, Any]) -> HttpResponse:
+           open_requests = AccessRequest.objects.filter(
+               email=cleaned_data["email"], project_slug=cleaned_data["project_slug"]
+           )
+           if open_requests.exists():
+               raise ValidationError({"email": "You already have an open request for this project."})
+           obj = AccessRequest.objects.create(**cleaned_data)
+           return HttpResponseRedirect(f"/request/{obj.pk}/audit/")
+
+The refusal rolls back every write ``done`` made before it and re-renders the final step with the message among its non-field errors, since ``email`` belongs to the first step.
+Render ``{{ form.non_field_errors }}`` in the step template so the message shows.
+The drafts of the earlier steps stay, so the visitor goes back to the first step, changes the address or the project, and submits the final step again.
+A ``done`` that returns any response, an error status included, ends the run and clears the drafts, so a ``ValidationError`` is the way to answer the visitor and keep them.
 
 Verification
 ------------

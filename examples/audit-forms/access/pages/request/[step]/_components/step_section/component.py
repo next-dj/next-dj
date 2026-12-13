@@ -32,12 +32,13 @@ def sections(form: django_forms.Form, wizard: FormWizard) -> list[dict[str, Any]
     owned_by_step = _fields_by_step(wizard)
     labels = _field_labels(wizard)
     invalid = bool(form.is_bound and form.errors)
+    reviewing = wizard.is_last()
     built = []
     for name in wizard.step_names():
         owned = owned_by_step[name]
         is_active = name == active
         state = _state(is_active=is_active, saved=name in completed, invalid=invalid)
-        review = is_active and not owned
+        review = is_active and reviewing
         fields = [form[n] for n in owned if n in form.fields] if is_active else []
         summarised = _summarised(owned_by_step, name, state, review=review)
         built.append(
@@ -62,7 +63,8 @@ def _summarised(
 ) -> list[str]:
     """Return the fields a section lists as values rather than as inputs."""
     if review:
-        return [field for step in owned_by_step.values() for field in step]
+        others = [fields for step, fields in owned_by_step.items() if step != name]
+        return [field for fields in others for field in fields]
     return owned_by_step[name] if state == "saved" else []
 
 

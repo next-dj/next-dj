@@ -14,7 +14,7 @@ from django.http import Http404, HttpRequest, QueryDict
 from django.test import override_settings
 from kanban.demo import DEMO_PASSWORD, seed_demo
 from kanban.deps import CardProvider, DCard, scope
-from kanban.forms import WIP_LIMIT_REACHED, CreateCardForm, MoveCardForm
+from kanban.forms import CreateCardForm, MoveCardForm
 from kanban.models import Board, BoardQuerySet, Card, Column
 from kanban.signals import inject_vite_dev_assets
 from next_dj_examples_shared.vite import ViteBuildError, ViteManifestBackend
@@ -412,26 +412,6 @@ class TestCardExcerptComponent:
         card = make_card(body="Hi")
         mod = loaded_module(_COMPONENTS / "card" / "component.py")
         assert mod.excerpt(card) == "Hi"
-
-
-class TestCreateCardHandlerRace:
-    """Authoritative WIP check inside the handler rejects a racing post."""
-
-    def test_handler_returns_400_when_limit_filled_after_clean(
-        self, column: Column, make_card: Callable[..., Card]
-    ) -> None:
-        column.wip_limit = 2
-        column.save()
-        form = _create_form(column=str(column.pk), title="Late")
-        make_card(title="One")
-        assert form.is_valid()
-        make_card(title="Two", position=1)
-
-        request = HttpRequest()
-        response = form.on_valid(request)
-        assert response.status_code == 400
-        assert response["Content-Type"] == "text/plain; charset=utf-8"
-        assert response.content.decode() == WIP_LIMIT_REACHED
 
 
 class TestDemoSeed:

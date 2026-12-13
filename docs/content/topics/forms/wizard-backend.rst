@@ -3,7 +3,7 @@
 Wizard backend
 ==============
 
-A wizard backend persists per-step draft data between requests.
+A wizard backend persists per-step draft data between requests, for each step another step follows.
 Every wizard in a project shares one backend, chosen once through ``NEXT_FRAMEWORK["FORM_WIZARD_BACKEND"]``.
 The default backend stores drafts in the Django session.
 
@@ -21,6 +21,7 @@ Backends treat the id as an opaque string.
 
 A backend stores ``WizardDraft`` values of ``next.forms.drafts``.
 A draft holds the ``run`` token of one pass through the wizard, a ``version`` that grows by one with each saved step, the time it was last ``touched``, and the ``steps``, the raw posted data of each saved step by field name.
+The dispatcher saves a step only when another step follows it, so the step that finishes the run never reaches the backend, its uploads included.
 ``encode_draft`` and ``decode_draft`` turn a draft into plain JSON and back, the one codec every bundled backend stores by, and ``decode_draft`` answers ``None`` for anything ``encode_draft`` never wrote.
 
 ``load(request, storage_id) -> WizardDraft | None``.
@@ -34,18 +35,28 @@ A draft holds the ``run`` token of one pass through the wizard, a ``version`` th
    Takes the completion of the run of ``draft`` at its version, ``True`` for one request in all.
    A request that loses the claim goes back to the first step, so two submissions of the last step never both run ``done``.
 
+``release(request, storage_id, draft)``.
+   Gives back the claim ``claim`` took on ``draft``, so a later submission of the same version wins it again.
+   A backend that takes its claim as a row written inside the action transaction has nothing to give back, since the rollback removes the row, and implements ``release`` with an empty body.
+
 ``clear(request, storage_id, run)``.
    Drops the stored draft of ``run`` and keeps one a later run started.
 
 A backend subclasses ``FormWizardBackend`` and implements every one of these methods.
 The wizard reads and writes through this contract alone, so the backend choice is invisible to the wizard class.
 
+The claim lives through the completion as below.
+
+- The request that submits the last step claims the run after every stored step validates again, right before ``done``.
+- A ``ValidationError`` from ``done``, any other exception from it, and a failed commit release the claim, and the draft stays as it was, so a retry of the last step reaches ``done`` again.
+- A ``done`` that returns and commits keeps the claim and clears the draft, so a late resend of the same version loses the claim and goes back to the first step.
+
 Revalidation
 ------------
 
 A draft keeps what each step posted, never its ``cleaned_data``.
 Every read of a step binds its stored data to the step form again, so ``get_cleaned_data_for_step`` and ``get_all_cleaned_data`` answer what the step validates to now.
-Before ``done`` runs, the dispatcher binds every step in the order ``get_steps`` declares, validates each, and answers the object check of each again.
+Before ``done`` runs, the dispatcher binds every stored step in the order ``get_steps`` declares, validates each, and answers the object check of each again, while the posted last step adds the cleaned data of its own bound form.
 A step that no longer validates, because a row it names is gone or a choice was withdrawn, sends the visitor back to it instead of completing.
 The merged ``cleaned_data`` ``done`` receives follows that server step order, so a later step overwrites a key an earlier one set whatever order the visitor saved them in.
 
@@ -114,11 +125,12 @@ Sensitive data in drafts
 
 .. warning::
 
-   ``save`` writes the posted data of each step into the store as it arrived.
+   ``save`` writes the posted data of each step another step follows into the store as it arrived.
    The session backend keeps it for the session lifetime, and the cache backend keeps it until ``TIMEOUT``, which defaults to ``SESSION_COOKIE_AGE``.
    A wizard that collects personal data leaves that data in the store for the full lifetime.
 
-   Set a short ``TIMEOUT`` on the cache backend for drafts that hold personal data, prefer an encrypted backend over a plain shared store, and note that the dispatcher clears the draft once ``done`` succeeds and its transaction commits, so only a draft that never completes lingers.
+   Set a short ``TIMEOUT`` on the cache backend for drafts that hold personal data, prefer an encrypted backend over a plain shared store, and note that the dispatcher clears the draft once ``done`` returns and its transaction commits, so only a draft that never completes lingers.
+   The last step never reaches the store, so a secret, a key, or an upload a wizard collects on its last step stays inside the request that submits it.
    See :doc:`/content/deployment/checklist` for the production review.
 
 Draft expiry mid-wizard
@@ -218,9 +230,15 @@ Point ``FORM_WIZARD_BACKEND["BACKEND"]`` at the class to use it.
                    return False
            return True
 
+       def _claim_key(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> str:
+           return f"{self._key(request, storage_id)}:claim:{draft.run}:{draft.version}"
+
        def claim(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> bool:
-           key = f"{self._key(request, storage_id)}:claim:{draft.run}:{draft.version}"
+           key = self._claim_key(request, storage_id, draft)
            return bool(self._client.set(key, 1, nx=True, ex=86400))
+
+       def release(self, request: HttpRequest, storage_id: str, draft: WizardDraft) -> None:
+           self._client.delete(self._claim_key(request, storage_id, draft))
 
        def clear(self, request: HttpRequest, storage_id: str, run: str) -> None:
            stored = self.load(request, storage_id)

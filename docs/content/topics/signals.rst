@@ -93,16 +93,16 @@ Every signal the framework emits is listed below with the subsystem that emits i
      - After the backend stores an action target for a name.
    * - ``action_dispatched``
      - Forms
-     - After an action handler runs and the response is coerced, and once per valid wizard step.
+     - After an action handler runs and the response is coerced, once per stored wizard step, and once for the last step of a completed run.
    * - ``form_validation_failed``
      - Forms
-     - When a bound form fails validation during dispatch.
+     - When a bound form fails validation during dispatch, or a ``ValidationError`` from a handler, ``on_valid``, or ``done`` refuses it.
    * - ``wizard_step_submitted``
      - Forms
-     - After a ``FormWizard`` step validates during dispatch.
+     - After a ``FormWizard`` step validates and is stored, and for the last step once the run completes.
    * - ``wizard_completed``
      - Forms
-     - After the wizard ``done`` method returns a response below HTTP 400 for the final step.
+     - Once the wizard ``done`` method returned for the final step and the action transaction committed, whatever status its response carries.
    * - ``form_access_denied``
      - Forms
      - When the access rule of the page tree, the origin page, a dynamic permission hook, or a registered permission on the bound form denies a request, never on the static guard path.

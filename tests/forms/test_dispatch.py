@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Generator
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,7 @@ from django import forms as django_forms
 from django.conf import settings
 from django.contrib.auth.models import Group
 from django.contrib.sessions.backends.db import SessionStore
-from django.core.exceptions import BadRequest
+from django.core.exceptions import BadRequest, ValidationError
 from django.core.handlers.base import BaseHandler
 from django.db import connection, connections, transaction
 from django.http import (
@@ -44,10 +45,15 @@ from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.responses import (
     MISSING_ORIGIN,
     NO_ORIGIN_PAGE,
+    lay_error,
     normalize_handler_response,
 )
 from next.forms.manager import build_form_namespace_for_action, form_action_manager
-from next.forms.signals import action_dispatched, wizard_completed
+from next.forms.signals import (
+    action_dispatched,
+    form_validation_failed,
+    wizard_completed,
+)
 from next.forms.uid import ORIGIN_FIELD_NAME
 from next.forms.wizard import FormWizard
 from next.pages import page
@@ -1628,12 +1634,17 @@ class TestWizardDispatchViaClient:
         resp = client_no_csrf.post(url, data={"name": "Ada"}, follow=False)
         assert resp.status_code == 400
 
-    def test_done_error_response_preserves_draft(
-        self, client_no_csrf, http_request
+    @pytest.mark.parametrize(
+        ("answer", "status"),
+        [
+            pytest.param(None, 200, id="none-rerenders"),
+            pytest.param(HttpResponseBadRequest("downstream failed"), 400, id="400"),
+        ],
+    )
+    def test_done_finishes_the_run_whatever_its_status(
+        self, client_no_csrf, http_request, answer: HttpResponse | None, status: int
     ) -> None:
-        """A done() error response keeps the saved draft so the user can retry."""
-
-        class FailingDoneWizard(FormWizard):
+        class AnsweringDoneWizard(FormWizard):
             class Meta:
                 """Open to everyone on purpose."""
 
@@ -1643,61 +1654,29 @@ class TestWizardDispatchViaClient:
                     ("scope", WizardScopeStep),
                 ]
 
-            def done(self, request, cleaned_data) -> HttpResponse:
-                return HttpResponseBadRequest("downstream failed")
+            def done(self, request, cleaned_data) -> HttpResponse | None:
+                return answer
 
-        self._post_step(
-            client_no_csrf, "identity", {"name": "Ada"}, action="failing_done_wizard"
-        )
-        resp = self._post_step(
-            client_no_csrf, "scope", {"scope": "ops"}, action="failing_done_wizard"
-        )
-        assert resp.status_code == 400
-        session_key = client_no_csrf.session.session_key
-        store = SessionStore(session_key=session_key)
-        req = http_request(method="GET", session=store, resolver_match=None)
-        namespace = build_form_namespace_for_action("failing_done_wizard", req)
-        assert namespace.form.initial == {"name": "Ada"}
-
-    def test_done_none_coerces_to_success_and_clears_draft(
-        self, client_no_csrf, http_request
-    ) -> None:
-        """A done() None return re-renders, clears the drafts, fires completion."""
-
-        class NoneDoneWizard(FormWizard):
-            class Meta:
-                """Open to everyone on purpose."""
-
-                public = True
-                steps: ClassVar = [
-                    ("identity", WizardIdentityStep),
-                    ("scope", WizardScopeStep),
-                ]
-
-            def done(self, request, cleaned_data) -> None:
-                """Return None to exercise the success coercion."""
-
-        completed: list[dict] = []
-
-        def on_completed(sender, **kwargs) -> None:
-            completed.append(kwargs)
-
-        wizard_completed.connect(on_completed)
-        try:
+        with capture_signals(wizard_completed) as completed:
             self._post_step(
-                client_no_csrf, "identity", {"name": "Ada"}, action="none_done_wizard"
+                client_no_csrf,
+                "identity",
+                {"name": "Ada"},
+                action="answering_done_wizard",
             )
             resp = self._post_step(
-                client_no_csrf, "scope", {"scope": "ops"}, action="none_done_wizard"
+                client_no_csrf,
+                "scope",
+                {"scope": "ops"},
+                action="answering_done_wizard",
             )
-        finally:
-            wizard_completed.disconnect(on_completed)
-        assert resp.status_code == 200
-        assert completed[0]["cleaned_data"] == {"name": "Ada", "scope": "ops"}
+        assert resp.status_code == status
+        merged = [event.kwargs["cleaned_data"] for event in completed.events]
+        assert merged == [{"name": "Ada", "scope": "ops"}]
         session_key = client_no_csrf.session.session_key
         store = SessionStore(session_key=session_key)
         req = http_request(method="GET", session=store, resolver_match=None)
-        namespace = build_form_namespace_for_action("none_done_wizard", req)
+        namespace = build_form_namespace_for_action("answering_done_wizard", req)
         assert namespace.form.initial == {}
 
     def test_back_navigation_prefills_from_storage(
@@ -1982,14 +1961,13 @@ def record_action_kind(request: HttpRequest, kind: RequestKind) -> tuple[str, ..
     return ()
 
 
-def _writing_handler(*, status: int = 200, fail: bool = False):
+def _writing_handler(*, status: int = 200, raises: Exception | None = None):
     def handler(request: HttpRequest) -> HttpResponse:
         on_commit(lambda: _ACTION_EVENTS.append("commit"))
         _ACTION_EVENTS.append(f"atomic={connection.in_atomic_block}")
         Group.objects.create(name="from-action")
-        if fail:
-            msg = "action failed"
-            raise ValueError(msg)
+        if raises is not None:
+            raise raises
         return HttpResponse(status=status)
 
     return handler
@@ -2030,9 +2008,16 @@ class TestActionTransaction:
         assert _ACTION_EVENTS == ["atomic=True", "commit"]
         assert Group.objects.filter(name="from-action").exists()
 
-    def test_an_exception_rolls_back(self, http_request) -> None:
-        meta = _atomic_meta(_writing_handler(fail=True))
-        with pytest.raises(ValueError, match="action failed"):
+    @pytest.mark.parametrize(
+        "raises",
+        [
+            pytest.param(ValueError("action failed"), id="error"),
+            pytest.param(ValidationError("action failed"), id="refusal-without-form"),
+        ],
+    )
+    def test_an_exception_rolls_back(self, http_request, raises: Exception) -> None:
+        meta = _atomic_meta(_writing_handler(raises=raises))
+        with pytest.raises(type(raises), match="action failed"):
             FormActionDispatch.dispatch(
                 RegistryFormActionBackend(), _post(http_request), "atomic_probe", meta
             )
@@ -2192,7 +2177,9 @@ class TestLazyActionTransaction:
         assert Group.objects.filter(name="from-action").exists()
 
     def test_a_failure_after_the_write_rolls_back(self, http_request) -> None:
-        meta = _atomic_meta(_writing_handler(fail=True), atomic=_LAZY_ACTION)
+        meta = _atomic_meta(
+            _writing_handler(raises=ValueError("action failed")), atomic=_LAZY_ACTION
+        )
         with pytest.raises(ValueError, match="action failed"):
             FormActionDispatch.dispatch(
                 RegistryFormActionBackend(), _post(http_request), "atomic_probe", meta
@@ -2265,3 +2252,220 @@ class TestActionTransactionWiring:
         )
         view = RegistryFormActionBackend()._action_view
         assert BaseHandler().make_view_atomic(view) is view
+
+
+class _NameForm(Form):
+    """A form the refusal tests bind."""
+
+    class Meta:
+        """Unregistered, the tests build its action themselves."""
+
+        abstract = True
+
+    name = django_forms.CharField(max_length=5)
+
+
+_NameRows = django_forms.formset_factory(_NameForm)
+
+
+def _refusing_handler(request: HttpRequest, form: _NameForm) -> HttpResponse:
+    Group.objects.create(name="from-action")
+    raise ValidationError({"name": "Taken"})
+
+
+def _named_post(http_request, name: str, origin: str = "/"):
+    post = _origin_post(origin)
+    post["name"] = name
+    return http_request(method="POST", POST=post, FILES=None)
+
+
+class TestRefusalErrors:
+    """A refusal lands on the bound form, a key it lacks as a non-field error."""
+
+    @pytest.mark.parametrize(
+        ("error", "errors"),
+        [
+            pytest.param("Sold out", {"__all__": ["Sold out"]}, id="message"),
+            pytest.param({"name": "Taken"}, {"name": ["Taken"]}, id="field"),
+            pytest.param({"plan": "Gone"}, {"__all__": ["Gone"]}, id="other-field"),
+        ],
+    )
+    def test_a_form_takes_the_error(self, error: object, errors: dict) -> None:
+        form = _NameForm({"name": "Ada"})
+        assert form.is_valid()
+        lay_error(form, ValidationError(error))
+        assert form.errors == errors
+
+    def test_a_formset_takes_every_message_among_its_non_form_errors(self) -> None:
+        rows = _NameRows(
+            {"form-TOTAL_FORMS": "1", "form-INITIAL_FORMS": "0", "form-0-name": "Ada"}
+        )
+        assert rows.is_valid()
+        lay_error(rows, ValidationError({"name": "Taken", "plan": "Gone"}))
+        assert rows.non_form_errors() == ["Taken", "Gone"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("atomic", "kept"),
+    [
+        pytest.param(True, False, id="atomic"),
+        pytest.param(WRITES, False, id="writes"),
+        pytest.param(False, True, id="autocommit"),
+    ],
+)
+def test_a_refusal_answers_invalid_after_its_transaction(
+    http_request, atomic: object, *, kept: bool
+) -> None:
+    meta = _atomic_meta(
+        _refusing_handler, form_class=_NameForm, atomic=AtomicOverride(atomic=atomic)
+    )
+    with capture_signals(form_validation_failed) as failed:
+        response = FormActionDispatch.dispatch(
+            RegistryFormActionBackend(),
+            _named_post(http_request, "Ada"),
+            "atomic_probe",
+            meta,
+        )
+    assert response.status_code == 200
+    assert response["X-Next-Form"] == "invalid"
+    assert [event.kwargs["field_names"] for event in failed] == [("name",)]
+    assert Group.objects.filter(name="from-action").exists() is kept
+
+
+class _AnsweringForm(Form):
+    """A form whose `on_invalid` answers what the test asks for."""
+
+    class Meta:
+        """Unregistered, the tests build its action themselves."""
+
+        abstract = True
+
+    name = django_forms.CharField(max_length=5)
+    answer: ClassVar[list[object]] = [None]
+    seen: ClassVar[list[tuple[str, str]]] = []
+
+    def on_invalid(
+        self, request: HttpRequest, step: str, token: str = Depends("token")
+    ) -> HttpResponse | str | None:
+        type(self).seen.append((step, token))
+        return self.answer[0]
+
+
+def _answering_handler(
+    form: _AnsweringForm, token: str = Depends("token")
+) -> HttpResponse:
+    if form.cleaned_data["name"] == "Bo":
+        msg = "Sold out"
+        raise ValidationError(msg)
+    return HttpResponse("saved")
+
+
+class _AnsweringWizard(FormWizard):
+    """One step whose form answers its own failure."""
+
+    class Meta:
+        """Unregistered, the tests build its action themselves."""
+
+        abstract = True
+        steps: ClassVar = [("identity", _AnsweringForm)]
+
+    def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponse:
+        return HttpResponse("done")
+
+
+_INVALID_ORIGIN = "/request/identity/"
+
+
+@pytest.mark.django_db()
+class TestOnInvalidHook:
+    """`on_invalid` answers every invalid outcome once the transaction closed."""
+
+    @pytest.fixture(autouse=True)
+    def token_calls(self) -> Generator[list[str], None, None]:
+        _AnsweringForm.answer[0] = None
+        _AnsweringForm.seen.clear()
+        calls: list[str] = []
+
+        def token() -> str:
+            calls.append("token")
+            return "tkn"
+
+        with bound_dependency("token", token):
+            yield calls
+
+    def _dispatch(self, http_request, name: str, **declared: object) -> HttpResponse:
+        meta = _atomic_meta(declared.pop("handler", None), **declared)
+        request = _named_post(http_request, name, _INVALID_ORIGIN)
+        return FormActionDispatch.dispatch(
+            RegistryFormActionBackend(), request, "atomic_probe", meta
+        )
+
+    @pytest.mark.parametrize(
+        ("name", "declared"),
+        [
+            pytest.param(
+                "toolong",
+                {"form_class": _AnsweringForm, "handler": _answering_handler},
+                id="invalid-field",
+            ),
+            pytest.param(
+                "Bo",
+                {"form_class": _AnsweringForm, "handler": _answering_handler},
+                id="refusal",
+            ),
+            pytest.param("toolong", {"wizard_class": _AnsweringWizard}, id="wizard"),
+        ],
+    )
+    def test_the_hook_answers_every_invalid_outcome(
+        self, http_request, token_calls: list[str], name: str, declared: dict
+    ) -> None:
+        _AnsweringForm.answer[0] = HttpResponse("answered", status=422)
+        response = self._dispatch(http_request, name, **declared)
+        assert (response.status_code, response.content) == (422, b"answered")
+        assert _AnsweringForm.seen == [("identity", "tkn")]
+        assert token_calls == ["token"]
+
+    @pytest.mark.parametrize(
+        ("answer", "status", "body", "invalid"),
+        [
+            pytest.param("plain", 200, b"plain", False, id="str"),
+            pytest.param(None, 200, None, True, id="none"),
+        ],
+    )
+    def test_a_plain_answer_is_coerced_and_none_leaves_the_shaper(
+        self,
+        http_request,
+        answer: str | None,
+        status: int,
+        body: bytes | None,
+        *,
+        invalid: bool,
+    ) -> None:
+        _AnsweringForm.answer[0] = answer
+        response = self._dispatch(
+            http_request,
+            "toolong",
+            form_class=_AnsweringForm,
+            handler=_answering_handler,
+        )
+        assert response.status_code == status
+        assert (response.get("X-Next-Form") == "invalid") is invalid
+        if body is not None:
+            assert response.content == body
+
+    @pytest.mark.parametrize(
+        ("form_class", "declared"),
+        [
+            pytest.param(Form, False, id="form"),
+            pytest.param(ModelForm, False, id="model-form"),
+            pytest.param(_AnsweringForm, True, id="override"),
+        ],
+    )
+    def test_the_flag_follows_the_override(
+        self, form_class: type, *, declared: bool
+    ) -> None:
+        assert form_class._has_on_invalid is declared
+
+    def test_the_base_hook_answers_nothing(self, http_request) -> None:
+        assert Form().on_invalid(http_request()) is None

@@ -174,12 +174,6 @@ The configured wizard backend needs Django sessions to store steps.
 W_FORMS_WIZARD_STEP_IS_ACTION: Final = CheckCode("next.forms.W005")
 """A static `Meta.steps` form class is registered as a standalone form action."""
 
-W_FORMS_WIZARD_STEP_FILE_FIELD: Final = CheckCode("next.forms.W006")
-"""A static `Meta.steps` form declares a `FileField` or `ImageField`.
-
-Its uploads do not survive the wizard draft storage between requests.
-"""
-
 W_FORMS_PERMISSION_WITHOUT_AUTH: Final = CheckCode("next.forms.W008")
 """An action declares `permission_required` without `django.contrib.auth` installed."""
 
@@ -285,6 +279,14 @@ W_FORMS_IDEMPOTENCY_CACHE_DUMMY: Final = CheckCode("next.forms.W020")
 Every resend of a submission then runs the action again.
 """
 
+W_FORMS_WIZARD_STORED_STEP_FILE_FIELD: Final = CheckCode("next.forms.W021")
+"""A static `Meta.steps` form before the last declares a `FileField` or `ImageField`.
+
+The draft stores the posted data of every step another step follows and no upload, so
+the file never reaches `done`. The last step is never stored, and `done` receives its
+uploads through its `form`. Only `Meta.steps` is read, never what `get_steps` returns.
+"""
+
 __all__ = [
     "E_FORMS_ACTION_NAME_COLLISION",
     "E_FORMS_ACTION_ON_CLASS",
@@ -329,6 +331,6 @@ __all__ = [
     "W_FORMS_WIDGET_FIELD_TYPE",
     "W_FORMS_WIZARD_FIELD_COLLISION",
     "W_FORMS_WIZARD_SESSIONS_MISSING",
-    "W_FORMS_WIZARD_STEP_FILE_FIELD",
     "W_FORMS_WIZARD_STEP_IS_ACTION",
+    "W_FORMS_WIZARD_STORED_STEP_FILE_FIELD",
 ]

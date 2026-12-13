@@ -13,8 +13,8 @@ from next.forms.codes import (
     E_FORMS_WIZARD_URL_PARAM_MISSING,
     W_FORMS_WIZARD_FIELD_COLLISION,
     W_FORMS_WIZARD_SESSIONS_MISSING,
-    W_FORMS_WIZARD_STEP_FILE_FIELD,
     W_FORMS_WIZARD_STEP_IS_ACTION,
+    W_FORMS_WIZARD_STORED_STEP_FILE_FIELD,
 )
 from next.forms.drafts import CacheFormWizardBackend, SessionFormWizardBackend
 
@@ -136,7 +136,7 @@ def check_wizard_url_param_route(*args: object, **kwargs: object) -> list[CheckM
 def check_wizard_step_file_fields(
     *args: object, **kwargs: object
 ) -> list[CheckMessage]:
-    """Warn when a static wizard step declares a FileField or ImageField.
+    """Warn when a static wizard step another step follows declares a file field.
 
     Only static Meta.steps are inspected, `get_steps` dynamics are not visible.
     """
@@ -145,17 +145,17 @@ def check_wizard_step_file_fields(
         wizard_class = meta.wizard_class
         if wizard_class is None:
             continue
-        for step_name, step_class in wizard_class.static_steps():
+        for step_name, step_class in wizard_class.static_steps()[:-1]:
             base_fields = getattr(step_class, "base_fields", {})
             if not any(isinstance(field, FileField) for field in base_fields.values()):
                 continue
             messages.append(
-                W_FORMS_WIZARD_STEP_FILE_FIELD.emit(
+                W_FORMS_WIZARD_STORED_STEP_FILE_FIELD.emit(
                     f"FormWizard {wizard_class.__name__!r} step {step_name!r} "
-                    "declares a FileField. Wizard storage persists "
-                    "cleaned_data between requests and uploaded files do not "
-                    "survive that round-trip. Collect the upload in a "
-                    "standalone form action instead."
+                    "declares a FileField and another step follows it. The draft "
+                    "stores the posted data of such a step without its uploads, "
+                    "so the file never reaches done(). Move the field to the "
+                    "last step, whose form done() receives as form."
                 )
             )
     return messages

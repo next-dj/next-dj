@@ -154,14 +154,6 @@ class TestSessionFormWizardBackend:
         with pytest.raises(ImproperlyConfigured, match="requires Django sessions"):
             backend.claim(request, "wiz", _draft("a"))
 
-    def test_claim_once_per_version(self) -> None:
-        backend = SessionFormWizardBackend()
-        request = _request()
-        draft = _draft("a", run=WizardDraft.fresh().run)
-        assert backend.claim(request, "wiz", draft) is True
-        assert backend.claim(request, "wiz", draft) is False
-        assert backend.claim(request, "wiz", draft.with_step("a", {})) is True
-
     @pytest.mark.parametrize(
         ("options", "named"),
         [
@@ -263,3 +255,17 @@ class TestCacheFormWizardBackend:
     def test_no_config_reads_the_defaults(self) -> None:
         backend = CacheFormWizardBackend()
         assert (backend.cache_alias, backend.max_drafts) == ("default", 8)
+
+
+@pytest.mark.parametrize(
+    "backend_class", [SessionFormWizardBackend, CacheFormWizardBackend]
+)
+def test_claim_once_per_version_until_released(backend_class) -> None:
+    backend = backend_class()
+    request = _request()
+    draft = _draft("a", run=WizardDraft.fresh().run)
+    assert backend.claim(request, "wiz", draft) is True
+    assert backend.claim(request, "wiz", draft) is False
+    backend.release(request, "wiz", draft)
+    assert backend.claim(request, "wiz", draft) is True
+    assert backend.claim(request, "wiz", draft.with_step("a", {})) is True

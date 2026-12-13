@@ -411,12 +411,14 @@ class TestWizardStorageInteraction:
         assert wizard.draft.run != run
 
     def test_claim_is_taken_once_per_version(self) -> None:
-        """A second claim of one run at one version is refused."""
+        """A second claim of one run at one version is refused until released."""
         request = _request()
         wizard = DemoWizard(request)
         wizard.save_step("identity", {"name": ("Ada",)})
         assert wizard.claim() is True
         assert DemoWizard(request).claim() is False
+        wizard.release()
+        assert DemoWizard(request).claim() is True
         wizard.save_step("identity", {"name": ("Bo",)})
         assert wizard.claim() is True
 
@@ -427,6 +429,74 @@ class TestWizardStorageInteraction:
         assert wizard.wizard_id == "demo_wizard"
         assert wizard.storage_id.endswith(":demo_wizard")
         assert wizard.storage_id != wizard.wizard_id
+
+
+def _hold(wizard: FormWizard, step: str, data: dict) -> None:
+    form = wizard.step_form_class(step)(data)
+    assert form.is_valid()
+    wizard.hold_step(step, form)
+
+
+class TestWizardHeldStep:
+    """The step a request holds counts as data for every read, never for storage."""
+
+    def test_every_read_sees_the_held_step(self) -> None:
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
+        _hold(wizard, "scope", {"scope": "ops"})
+        assert wizard.get_cleaned_data_for_step("scope") == {"scope": "ops"}
+        assert wizard.get_all_cleaned_data() == {"name": "Ada", "scope": "ops"}
+        assert wizard.completed_steps() == ["identity", "scope"]
+        assert wizard.first_incomplete_step() == "approval"
+        assert list(wizard.draft.steps) == ["identity"]
+
+    def test_the_held_step_wins_over_its_stored_data(self) -> None:
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
+        _hold(wizard, "identity", {"name": "Bo"})
+        assert wizard.get_cleaned_data_for_step("identity") == {"name": "Bo"}
+        assert wizard.completed_steps() == ["identity"]
+
+    def test_get_steps_reads_the_held_step_afresh(self) -> None:
+        class HeldConditionalWizard(CountingStepsWizard):
+            def get_steps(self):
+                steps = super().get_steps()
+                if self.get_all_cleaned_data().get("name") == "needs-detail":
+                    steps.insert(1, ("optional", OptionalStep))
+                return steps
+
+        wizard = HeldConditionalWizard(_request())
+        assert wizard.step_names() == ["identity", "scope"]
+        _hold(wizard, "identity", {"name": "needs-detail"})
+        assert wizard.step_names() == ["identity", "optional", "scope"]
+        assert wizard.get_steps_calls == 2
+
+    @pytest.mark.parametrize(
+        ("saved", "data", "calls"),
+        [
+            pytest.param("identity", {"name": ("Ada",)}, 2, id="held-step"),
+            pytest.param("scope", {"scope": ("ops",)}, 3, id="another-step"),
+        ],
+    )
+    def test_only_storing_the_held_step_keeps_the_step_list(
+        self, saved: str, data: dict, calls: int
+    ) -> None:
+        wizard = CountingStepsWizard(_request())
+        _hold(wizard, "identity", {"name": "Ada"})
+        wizard.step_names()
+        assert wizard.save_step(saved, data)
+        wizard.step_names()
+        assert wizard.get_steps_calls == calls
+        assert list(wizard.draft.steps) == [saved]
+
+    def test_a_forgotten_step_leaves_storage_alone(self) -> None:
+        wizard = DemoWizard(_request())
+        wizard.save_step("identity", {"name": ("Ada",)})
+        _hold(wizard, "scope", {"scope": "ops"})
+        wizard.forget_held_step()
+        assert wizard.get_cleaned_data_for_step("scope") is None
+        assert wizard.completed_steps() == ["identity"]
+        assert wizard.first_incomplete_step() == "scope"
 
 
 class TestWizardRequestLoadMemo:

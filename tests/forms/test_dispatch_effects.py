@@ -1,4 +1,6 @@
 import dataclasses
+from contextlib import contextmanager
+from functools import partial
 from typing import ClassVar
 from unittest.mock import patch
 
@@ -7,7 +9,9 @@ from django import forms as django_forms
 from django.contrib.auth.models import AnonymousUser, Group
 from django.contrib.messages import get_messages
 from django.core.checks import Error
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.test import Client, override_settings
 from django.urls import path as url_path
@@ -24,7 +28,13 @@ from next.forms.checks import check_action_routes_csrf
 from next.forms.dispatch import FormActionDispatch
 from next.forms.dispatch.effects import _Join, after_commit
 from next.forms.manager import form_action_manager
-from next.forms.signals import action_dispatched, form_access_denied, wizard_completed
+from next.forms.signals import (
+    action_dispatched,
+    form_access_denied,
+    form_validation_failed,
+    wizard_completed,
+    wizard_step_submitted,
+)
 from next.forms.uid import (
     ORIGIN_FIELD_NAME,
     SCOPE_DIGEST_LENGTH,
@@ -32,7 +42,8 @@ from next.forms.uid import (
     scope_digest,
 )
 from next.forms.wizard import wizard_backend_manager
-from next.testing import capture_signals
+from next.testing import capture_signals, override_next_settings
+from next.transactions import request_atomic
 from tests.support.forms import serve_form_backends
 
 
@@ -75,7 +86,7 @@ class EffectsStepThree(Form):
 
 
 class EffectsWizard(FormWizard):
-    """Three steps whose completion records, flashes, or fails on demand."""
+    """Three steps whose completion records, flashes, or raises on demand."""
 
     class Meta:
         """Open to everyone, flashing on completion."""
@@ -89,19 +100,91 @@ class EffectsWizard(FormWizard):
         ]
 
     done_payloads: ClassVar[list[dict]] = []
-    fail: ClassVar[list[bool]] = [False]
+    done_reads: ClassVar[list[tuple]] = []
+    raises: ClassVar[list[Exception | None]] = [None]
+
+    def done(
+        self, request: HttpRequest, cleaned_data: dict, form: EffectsStepThree
+    ) -> HttpResponseRedirect:
+        Group.objects.create(name=f"wizard-{cleaned_data['name']}")
+        if self.raises[0] is not None:
+            raise self.raises[0]
+        type(self).done_payloads.append(cleaned_data)
+        type(self).done_reads.append(
+            (
+                form.cleaned_data,
+                self.get_cleaned_data_for_step("approval"),
+                self.get_all_cleaned_data(),
+                self.completed_steps(),
+            )
+        )
+        return HttpResponseRedirect("/thanks/")
+
+
+class GrowingWizard(FormWizard):
+    """Two steps, a third one listed once the second answers `more`."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+        steps: ClassVar = [("identity", EffectsStepOne), ("scope", EffectsStepTwo)]
+
+    done_payloads: ClassVar[list[dict]] = []
+
+    def get_steps(self) -> list:
+        steps = self.static_steps()
+        if self.get_all_cleaned_data().get("scope") == "more":
+            steps.append(("approval", EffectsStepThree))
+        return steps
 
     def done(self, request: HttpRequest, cleaned_data: dict) -> HttpResponseRedirect:
-        Group.objects.create(name=f"wizard-{cleaned_data['name']}")
-        if self.fail[0]:
-            msg = "done failed"
-            raise RuntimeError(msg)
         type(self).done_payloads.append(cleaned_data)
         return HttpResponseRedirect("/thanks/")
 
 
+class InsertingWizard(GrowingWizard):
+    """The growing wizard, its third step listed ahead of the second."""
+
+    def get_steps(self) -> list:
+        steps = super().get_steps()
+        return [steps[0], *steps[2:], steps[1]]
+
+
+class UploadStep(Form):
+    """Last step of the upload wizard, its file field required on demand."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+
+    attachment = django_forms.FileField(required=False)
+
+
+class UploadWizard(FormWizard):
+    """A name, then an upload `done` reads."""
+
+    class Meta:
+        """Open to everyone on purpose."""
+
+        public = True
+        steps: ClassVar = [("identity", EffectsStepOne), ("attachment", UploadStep)]
+
+    received: ClassVar[list[tuple[bytes, bool]]] = []
+
+    def done(
+        self, request: HttpRequest, cleaned_data: dict, form: UploadStep
+    ) -> HttpResponseRedirect:
+        upload = cleaned_data["attachment"]
+        type(self).received.append(
+            (upload.read(), form.cleaned_data["attachment"] is upload)
+        )
+        return HttpResponseRedirect("/thanks/")
+
+
 class EffectsForm(Form):
-    """A form that writes, flashes and can fail after its write."""
+    """A form that writes, flashes and can raise after its write."""
 
     class Meta:
         """Open to everyone, flashing on success."""
@@ -109,15 +192,14 @@ class EffectsForm(Form):
         public = True
         success_message = "Saved %(name)s."
 
-    fail: ClassVar[list[bool]] = [False]
+    raises: ClassVar[list[Exception | None]] = [None]
 
     name = django_forms.CharField(max_length=20)
 
     def on_valid(self, request: HttpRequest) -> HttpResponseRedirect:
         Group.objects.create(name=self.cleaned_data["name"])
-        if self.fail[0]:
-            msg = "on_valid failed"
-            raise RuntimeError(msg)
+        if self.raises[0] is not None:
+            raise self.raises[0]
         return HttpResponseRedirect("/done/")
 
 
@@ -141,9 +223,12 @@ class UndeclaredForm(Form):
 @pytest.fixture(autouse=True)
 def _reset() -> None:
     EffectsWizard.done_payloads.clear()
-    EffectsWizard.fail[0] = False
+    EffectsWizard.done_reads.clear()
+    EffectsWizard.raises[0] = None
+    GrowingWizard.done_payloads.clear()
+    UploadWizard.received.clear()
     EffectsStepTwo.allowed[0] = True
-    EffectsForm.fail[0] = False
+    EffectsForm.raises[0] = None
 
 
 def _post(client: Client, action: str, data: dict, origin: str = "/"):
@@ -215,6 +300,16 @@ class TestWizardOrder:
         assert [event.kwargs["cleaned_data"] for event in recorder.events] == [expected]
         assert _messages(response) == ["Done Ada."]
 
+    def test_a_resent_completion_goes_back_to_the_first_step(
+        self, client_no_csrf
+    ) -> None:
+        _complete_two_steps(client_no_csrf)
+        assert _step(client_no_csrf, "approval", {"approver": "Bo"}).url == "/thanks/"
+        response = _step(client_no_csrf, "approval", {"approver": "Bo"})
+        assert response.url == "/request/identity/"
+        assert len(EffectsWizard.done_payloads) == 1
+        assert Group.objects.filter(name="wizard-Ada").count() == 1
+
     def test_a_lost_claim_goes_back_to_the_first_step(self, client_no_csrf) -> None:
         _complete_two_steps(client_no_csrf)
         with patch.object(EffectsWizard, "claim", return_value=False):
@@ -241,7 +336,7 @@ class TestWizardOrder:
         self, client_no_csrf
     ) -> None:
         _complete_two_steps(client_no_csrf)
-        EffectsWizard.fail[0] = True
+        EffectsWizard.raises[0] = RuntimeError("done failed")
         with (
             capture_signals(wizard_completed) as completed,
             capture_signals(action_dispatched) as dispatched,
@@ -250,11 +345,165 @@ class TestWizardOrder:
             _step(client_no_csrf, "approval", {"approver": "Bo"})
         assert (completed.events, dispatched.events) == ([], [])
         assert not Group.objects.filter(name="wizard-Ada").exists()
-        session = client_no_csrf.session
-        request = HttpRequest()
-        request.session = session
-        assert EffectsWizard(request).completed_steps() == ["identity", "scope"]
+        assert _drafted(client_no_csrf) == ["identity", "scope"]
         assert wizard_backend_manager.get() is not None
+
+    def test_done_reads_the_posted_last_step(self, client_no_csrf) -> None:
+        _complete_two_steps(client_no_csrf)
+        _step(client_no_csrf, "approval", {"approver": "Bo"})
+        [(posted, step, merged, completed)] = EffectsWizard.done_reads
+        assert posted == step == {"approver": "Bo"}
+        assert merged == {"name": "Ada", "scope": "ops", "approver": "Bo"}
+        assert completed == ["identity", "scope", "approval"]
+
+    def test_a_step_the_posted_answer_adds_is_stored_first(
+        self, client_no_csrf
+    ) -> None:
+        post = partial(_post, client_no_csrf, "growing_wizard")
+        assert post({"name": "Ada"}, "/request/identity/").url == "/request/scope/"
+        assert post({"scope": "more"}, "/request/scope/").url == "/request/approval/"
+        assert post({"approver": "Bo"}, "/request/approval/").url == "/thanks/"
+        expected = {"name": "Ada", "scope": "more", "approver": "Bo"}
+        assert GrowingWizard.done_payloads == [expected]
+
+    def test_a_last_step_whose_answer_opens_a_gap_is_dropped(
+        self, client_no_csrf
+    ) -> None:
+        post = partial(_post, client_no_csrf, "inserting_wizard")
+        post({"name": "Ada"}, "/request/identity/")
+        response = post({"scope": "more"}, "/request/scope/")
+        assert response.url == "/request/approval/"
+        assert _drafted(client_no_csrf, InsertingWizard) == ["identity"]
+
+    @pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+    def test_the_last_step_upload_reaches_done(
+        self, client_no_csrf, monkeypatch, *, required: bool
+    ) -> None:
+        field = UploadStep.base_fields["attachment"]
+        monkeypatch.setattr(field, "required", required)
+        post = partial(_post, client_no_csrf, "upload_wizard")
+        post({"name": "Ada"}, "/request/identity/")
+        upload = SimpleUploadedFile("egress.conf", b"PrivateKey = x")
+        response = post({"attachment": upload}, "/request/attachment/")
+        assert response.url == "/thanks/"
+        assert UploadWizard.received == [(b"PrivateKey = x", True)]
+
+
+_BACKENDS = pytest.mark.parametrize(
+    "backend",
+    ["next.forms.SessionFormWizardBackend", "next.forms.CacheFormWizardBackend"],
+    ids=["session", "cache"],
+)
+
+
+def _drafted(
+    client: Client, wizard_class: type[FormWizard] = EffectsWizard
+) -> list[str]:
+    request = HttpRequest()
+    request.session = client.session
+    return list(wizard_class(request).draft.steps)
+
+
+def _failing_commit(scope: object):
+    @contextmanager
+    def block():
+        with transaction.atomic():
+            yield
+            msg = "commit failed"
+            raise DatabaseError(msg)
+
+    del scope
+    return block()
+
+
+@pytest.mark.django_db(transaction=True)
+class TestWizardRetry:
+    """The last step never reaches storage, and a run that did not commit retries."""
+
+    @_BACKENDS
+    @pytest.mark.parametrize(
+        ("raises", "stored"),
+        [
+            pytest.param(None, [], id="success"),
+            pytest.param(
+                ValidationError("Sold out"), ["identity", "scope"], id="refusal"
+            ),
+            pytest.param(
+                RuntimeError("done failed"), ["identity", "scope"], id="error"
+            ),
+        ],
+    )
+    def test_the_last_step_is_never_stored(
+        self, backend: str, raises: Exception | None, stored: list[str]
+    ) -> None:
+        client = Client(raise_request_exception=False)
+        EffectsWizard.raises[0] = raises
+        with override_next_settings(FORM_WIZARD_BACKEND={"BACKEND": backend}):
+            _complete_two_steps(client)
+            _step(client, "approval", {"approver": "Bo"})
+            assert _drafted(client) == stored
+
+    @pytest.mark.parametrize(
+        ("raises", "block", "status"),
+        [
+            pytest.param(
+                ValidationError("Sold out"), request_atomic, 200, id="refusal"
+            ),
+            pytest.param(RuntimeError("done failed"), request_atomic, 500, id="error"),
+            pytest.param(None, _failing_commit, 500, id="commit"),
+        ],
+    )
+    def test_a_run_that_did_not_commit_completes_on_retry(
+        self, raises: Exception | None, block: object, status: int
+    ) -> None:
+        client = Client(raise_request_exception=False)
+        _complete_two_steps(client)
+        EffectsWizard.raises[0] = raises
+        with patch("next.forms.dispatch.request_atomic", block):
+            response = _step(client, "approval", {"approver": "Bo"})
+        assert response.status_code == status
+        assert not Group.objects.exists()
+        EffectsWizard.raises[0] = None
+        assert _step(client, "approval", {"approver": "Bo"}).url == "/thanks/"
+        assert Group.objects.filter(name="wizard-Ada").count() == 1
+
+
+_DISPATCH_SIGNALS = (
+    action_dispatched,
+    form_access_denied,
+    form_validation_failed,
+    wizard_completed,
+    wizard_step_submitted,
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("action", "error", "field_names"),
+    [
+        pytest.param("form", {"name": "Taken"}, ("name",), id="form-field"),
+        pytest.param("form", "Sold out", ("__all__",), id="form-message"),
+        pytest.param("wizard", {"name": "Taken"}, ("__all__",), id="wizard-field"),
+    ],
+)
+def test_a_refusal_rolls_back_and_announces_one_failure(
+    client_no_csrf, action: str, error: object, field_names: tuple
+) -> None:
+    if action == "wizard":
+        _complete_two_steps(client_no_csrf)
+        EffectsWizard.raises[0] = ValidationError(error)
+        submit = partial(_step, client_no_csrf, "approval", {"approver": "Bo"})
+    else:
+        EffectsForm.raises[0] = ValidationError(error)
+        submit = partial(_post, client_no_csrf, "effects_form", {"name": "Ada"})
+    with capture_signals(*_DISPATCH_SIGNALS) as recorder:
+        response = submit()
+    assert response.status_code == 200
+    assert response["X-Next-Form"] == "invalid"
+    announced = [(event.signal, event.kwargs.get("field_names")) for event in recorder]
+    assert announced == [(form_validation_failed, field_names)]
+    assert not Group.objects.exists()
+    assert _messages(response) == []
 
 
 @pytest.mark.django_db(transaction=True)
@@ -264,7 +513,7 @@ class TestPostCommitEffects:
     def test_a_failure_after_the_write_flashes_and_announces_nothing(
         self, client_no_csrf
     ) -> None:
-        EffectsForm.fail[0] = True
+        EffectsForm.raises[0] = RuntimeError("on_valid failed")
         with (
             capture_signals(action_dispatched) as recorder,
             pytest.raises(RuntimeError, match="on_valid failed"),

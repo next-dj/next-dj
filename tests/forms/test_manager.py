@@ -49,6 +49,7 @@ class TestAsyncActionRefusal:
         ("hook", "wrap"),
         [
             ("on_valid", _bound),
+            ("on_invalid", _bound),
             ("get_success_message", _bound),
             ("has_object_permission", _bound),
             ("get_initial", classmethod),

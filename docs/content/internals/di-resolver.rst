@@ -16,7 +16,7 @@ The resolver is the ``DependencyResolver`` that ``current_resolver()`` of ``next
 It compiles each callable once into an injection plan and replays that plan on every call.
 Every page context function, every page render, and every component context function is invoked through the resolver.
 The form dispatch adds its own call sites.
-These are the form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, the ``@action`` handler, ``on_valid``, and ``wizard.done``.
+These are the form-class factory, ``get_initial``, ``get_form_kwargs``, ``check_permissions``, ``has_object_permission``, the ``@action`` handler, ``on_valid``, ``on_invalid``, and ``wizard.done``.
 
 Pipeline
 --------
